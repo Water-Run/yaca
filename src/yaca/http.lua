@@ -10,7 +10,7 @@ local sched = require("yaca.sched")
 
 local M = {}
 
-M.USER_AGENT = "yaca/2.0"
+M.USER_AGENT = "yaca/1.0"
 
 -- Split an http(s) URL into its parts.
 --@param url string Absolute URL such as https://api.example.com/v1/chat/completions.

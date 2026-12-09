@@ -19,7 +19,7 @@ local dialogs = require("yaca.ui.dialogs")
 local t = i18n.t
 local M = {}
 
-M.VERSION = "2.0.0-dev"
+M.VERSION = "1.0.0"
 
 -- Format a token count compactly.
 --@param value integer|nil Token count.

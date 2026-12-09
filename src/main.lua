@@ -7,8 +7,8 @@ Description: Entry point of yaca.exe. Starts the window application, or one of t
 
 local native = require("yaca.native")
 
-local argv = {}
-for index = 1, #(arg or {}) do argv[index] = arg[index] end
+-- Arguments come from the wide command line: the launcher's ANSI argv loses non-ANSI characters.
+local argv = native.sys_args()
 
 -- Dispatch to the application or a self-test according to the command line.
 --@param none Uses the enclosing argv table.

@@ -89,7 +89,8 @@ XP 不认识的清单元素会被忽略。
 - C 运行库是 msvcrt，不用 UCRT。构建最后审计 PE：32 位、GUI 子系统 5.1、
   导入 DLL 白名单、禁用的 Vista+ 符号。
 - 系统 TLS 不可用（XP 只有 TLS 1.0），HTTPS 全部走 Mbed TLS；熵源补丁改用 CryptoAPI。
-- 路径全部用 UTF-8 ↔ UTF-16 的宽字符 API，中文路径可用。命令输出不是 UTF-8 时按
+- 路径全部用 UTF-8 ↔ UTF-16 的宽字符 API，中文路径可用。启动器给的 `arg` 是 ANSI，
+  程序改用 `native.sys_args()`（`GetCommandLineW`）取参数。命令输出不是 UTF-8 时按
   OEM 代码页转换。
 - 旧版 RichEdit（Server 2008 上观察到）会丢弃只含段落符的插入，`window.append`
   会把单独的换行合并到下一段文字里。
@@ -100,8 +101,8 @@ XP 不认识的清单元素会被忽略。
 |---|---|
 | `src/` | Lua 应用，入口 `main.lua` |
 | `native/` | 原生层、资源脚本、清单、图标 |
-| `assets/logo.svg` | 矢量 Logo（只用圆），`tools/make_icon.py` 由它生成 `native/yaca.ico` |
+| `logo.svg` | 矢量 Logo（只用圆），`tools/make_icon.py` 由它生成 `native/yaca.ico` |
 | `tools/` | 构建、依赖锁、注释检查、图标生成 |
 | `third_party/patches/` | 第三方源码补丁 |
 | `test/run.lua` | 单元测试 |
-| `release/` | 随发行包分发的上手指南 |
+| `README.txt`、`README-zh.txt` | 用户文档，随发行包分发 |

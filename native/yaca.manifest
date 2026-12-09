@@ -6,7 +6,7 @@ File: yaca.manifest
 Description: Application manifest: Common Controls 6 visual styles, system DPI awareness, supported Windows versions and asInvoker execution level. Windows XP ignores the elements it does not know.
 -->
 <assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
-  <assemblyIdentity type="win32" name="WaterRun.yaca" version="2.0.0.0" processorArchitecture="x86"/>
+  <assemblyIdentity type="win32" name="WaterRun.yaca" version="1.0.0.0" processorArchitecture="x86"/>
   <description>yaca</description>
   <dependency>
     <dependentAssembly>

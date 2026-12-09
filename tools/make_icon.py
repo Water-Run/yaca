@@ -2,7 +2,7 @@
 # Author: WaterRun
 # Date: 2026-12-09
 # File: make_icon.py
-# Description: Renders assets/logo.svg (circles only) into native/yaca.ico and an optional PNG preview with Pillow, so the executable icon always matches the vector logo.
+# Description: Renders logo.svg (circles only) into native/yaca.ico and an optional PNG preview with Pillow, so the executable icon always matches the vector logo.
 
 """Usage: python tools/make_icon.py [preview.png]
 
@@ -18,7 +18,7 @@ import sys
 from PIL import Image, ImageDraw
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-SVG = ROOT / "assets" / "logo.svg"
+SVG = ROOT / "logo.svg"
 ICO = ROOT / "native" / "yaca.ico"
 # BMP-encoded entries only: Windows XP cannot read PNG-compressed icon images.
 SIZES = [16, 24, 32, 48, 64, 128]

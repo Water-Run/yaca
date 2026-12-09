@@ -458,7 +458,27 @@ static int l_sys_info(lua_State *L)
   return 1;
 }
 
+/* Lua: sys_args() returns the command line arguments as UTF-8, without the program name.
+ * The luainstaller launcher passes ANSI argv, which loses characters outside the code page.
+ * @param L lua_State* Lua state receiving the list.
+ * @return int result 1 value: array of argument strings (empty when parsing fails).
+ */
+static int l_sys_args(lua_State *L)
+{
+  int count = 0, index;
+  LPWSTR *list = CommandLineToArgvW(GetCommandLineW(), &count);
+  lua_newtable(L);
+  if (list == NULL) return 1;
+  for (index = 1; index < count; index++) {
+    yaca_push_wide(L, list[index], -1);
+    lua_rawseti(L, -2, index);
+  }
+  LocalFree(list);
+  return 1;
+}
+
 static const luaL_Reg fs_functions[] = {
+  {"sys_args", l_sys_args},
   {"fs_read", l_fs_read},
   {"fs_write", l_fs_write},
   {"fs_append", l_fs_append},

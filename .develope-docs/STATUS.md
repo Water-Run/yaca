@@ -1,6 +1,6 @@
 # 当前状态
 
-更新日期：2026-12-09。版本 `2.0.0-dev`，阶段：重启后的首个可运行版本，未发布。
+更新日期：2026-12-09。版本 `1.0.0`（未发布），阶段：重启后的首个可运行版本。版本号采用 x.y.z。
 
 ## 已完成
 
@@ -11,8 +11,12 @@
   会话保存与打开。
 - 界面：主窗口（工作目录栏、RichEdit 对话、输入框、状态栏、菜单）、模型设置（含连接测试）、
   操作确认、打开对话；中英文界面；按 DPI 缩放；Common Controls 6 视觉样式。
-- Logo：`assets/logo.svg`，由 Lua Logo 去掉文字、两个圆改成对视的智能体，只用圆；
+- Logo：根目录 `logo.svg`，由 Lua Logo 去掉文字、两个圆改成对视的智能体，只用圆；
   已生成图标并嵌入 exe。
+- 用户文档改为传统软件风格的纯文本：`README.txt`、`README-zh.txt`、`THIRD_PARTY_NOTICES.txt`；
+  上手内容并入 README，随发行包分发。
+- 命令行参数改从 `GetCommandLineW` 读取（`native.sys_args`），中文路径作为参数或拖放到 exe 上可用；
+  luainstaller 启动器传入的 `arg` 是 ANSI 编码。
 - 旧终端版保留在标签 `legacy-tui`。
 
 ## 验证记录（2026-12-09）
@@ -33,10 +37,11 @@
   只代表 Vista 内核。XP 需重点看 RichEdit 4.1、字体回退（无 Consolas / 微软雅黑）、
   Mbed TLS 握手、作业对象。
 - 真实模型服务的端到端使用（只用本地模拟服务验证过协议）。
-- 发行流程：打包 `yaca.exe` + `release/` 上手指南 + 许可证，发布前更新 README 的发布状态。
+- 发行流程：打包 `yaca.exe`、`README.txt`、`README-zh.txt`、`LICENSE`、`THIRD_PARTY_NOTICES.txt`，发布前更新 README 的发布状态。
 - 注释的全仓人工语义 Review 只覆盖了本次编写时的自查，尚未单独复核。
 - 已知限制：一次只能有一个模型请求；HTTP 代理只支持 HTTP CONNECT；不支持 gzip 响应；
   `read` 一次最多读 512 KB；API Key 明文存放。
-- 可考虑：多模型配置切换、导出对话为 Markdown、附带工具包（7-Zip、curl 等）、
-  luainstaller 上游支持“额外静态 C 源码 / GUI 子系统 / 更多系统 DLL”，届时可去掉
-  编译器包装与 GDI 运行时加载。
+- 可考虑：多模型配置切换、导出对话为 Markdown、附带工具包（7-Zip、curl 等）。
+- luainstaller 1.9.0 计划解决本项目打包时遇到的阻碍（luainstaller 仓库 `dev/PLAN-1.9.0.adoc`，
+  B1–B13）。发布后改用其公开选项，去掉自写 `linit.c`、编译器包装、GDI 运行时加载、
+  专用解释器和 `native.sys_args`。

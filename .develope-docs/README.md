@@ -1,6 +1,6 @@
 # yaca 开发文档
 
-yaca 2.0 是一次重启：从终端程序改成单文件的 Windows 图形程序。旧的终端版本
+yaca 1.0.0 起是单文件的 Windows 图形程序，由早先的终端程序重启而来。旧的终端版本
 完整保留在 Git 标签 `legacy-tui`（提交 `a7e5d5e`）里，需要时用
 `git show legacy-tui:路径` 或 `git checkout legacy-tui` 查看。
 

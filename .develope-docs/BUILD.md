@@ -78,5 +78,5 @@ schtasks /Delete /TN yacaui /F
 
 ## 更新图标
 
-改 `assets/logo.svg` 后运行 `python tools/make_icon.py [预览.png]`，重新生成
+改根目录的 `logo.svg` 后运行 `python tools/make_icon.py [预览.png]`，重新生成
 `native/yaca.ico`。图标只含 BMP 编码的条目（16–128 px），XP 读不了 PNG 压缩的图标。

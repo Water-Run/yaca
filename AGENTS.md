@@ -22,22 +22,26 @@
 
 # 文档风格
 
-用户文档（`README.md`、`README-zh.md`、`release/*-QUICKSTART*.md`）是写给人看的，
-不是写给 agent 的。修改时保持这样：
+行文风格是第一要求。用户文档是 `README.txt`、`README-zh.txt` 和 `THIRD_PARTY_NOTICES.txt`，
+按传统软件随附文本的写法：严肃、简洁、概要。
 
-- 只写当前版本。不写变更记录、发布背书，也不写“自 vX.Y 起”这类历史。日志在 git 里。
-- 说到用户需要的地方就停。砍掉边界情况穷举、参数语义铺陈和实现内部细节。只有出错才用得上的
-  细节不进 README（quickstart 的排错表可以有）。
-- 用人会说的短句。不写规格书腔，不写层层限定，不写对冲链。
-- 语气平静，陈述事实。用 “doesn't” / “不会”，不用 “never” / “绝不”；行为上的绝对说法用
-  “by design” / “设计上” 放软。描述程序做什么，不说教。
-- 有意识地用 GitHub Markdown：参考数据用表格，长列表放进 `<details>`，注意事项用引用块。
-  标题下面只放语言切换链接，不放徽章，也不放导航行。`README.md` 和 `README-zh.md` 结构对齐，
-  中英文 quickstart 也对齐。
-- 定位写在开头：通用 Agent；传统 Windows 图形程序；单个 exe，XP SP3 到 Windows 11 双击即用；
-  单文件便携、开箱即用（U 盘插上就用）；能长程开发，但更常用于排障修复。
+- 纯文本，UTF-8。每行不超过 78 列（中文约 38 字）。不用 Markdown 语法。
+- 开头依次是：名称与版本、一句话说明、版权与许可、发布状态、另一语言版本的文件名。
+- 编号章节，标题大写（中文直接写标题），先列目录。参考数据用对齐的两列文本。
+- 只写当前版本。不写变更记录、开发过程和未来计划。日志在 git 里。
+- 只写用户需要的内容：是什么、要求、安装、配置、使用、文件、排错、构建、许可。
+  不写实现细节，不穷举边界情况。
+- 用陈述句，语气平静克制。不用感叹、口语、营销用语和绝对化措辞。
+- 定位写在“简介”开头：通用 AI Agent；传统 Windows 程序；单个 exe，XP SP3 到 Windows 11
+  无需安装；便携，U 盘即用；能承担长时间开发，但更常用于现场排障修复。
   不要写成“又一个编程 Agent”。
-- 验收记录、资格证据、构建复现步骤放 `.develope-docs/`，不进 README 或 quickstart。
-- 发布状态标记：未发布时 README 须含 “target qualification pending”，README-zh 须含
-  “目标资格验证待完成”，quickstart 须写明资格验证“待”完成。目前靠人工检查。
+- 两种语言的 README 章节编号与内容一一对应。
+- 发布状态：未发布时 README.txt 须含 “Target qualification pending”，README-zh.txt 须含
+  “目标资格验证待完成”。目前靠人工检查。
+- 验收记录、资格证据、构建细节放 `.develope-docs/`（开发文档用 Markdown，中文）。
 - 只给机器看的说明留在这里，不进用户文档。
+
+# 版本
+
+版本号采用 x.y.z，当前为 1.0.0。修改版本时同步 `src/yaca/app.lua`、`native/yaca.rc`、
+`native/yaca.manifest`、`src/yaca/http.lua` 的 User-Agent 和两份 README。
