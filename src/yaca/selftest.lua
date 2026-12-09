@@ -1,0 +1,356 @@
+--[[
+Author: WaterRun
+Date: 2026-12-09
+File: selftest.lua
+Description: Built-in checks used to verify a build on a target machine without a person at the screen: renders the windows into BMP files, performs an HTTPS request, and exercises the tools against a scratch folder. Each writes a plain-text report.
+]]
+
+local native = require("yaca.native")
+local util = require("yaca.util")
+local sched = require("yaca.sched")
+local http = require("yaca.http")
+local kit = require("yaca.ui.kit")
+local window = require("yaca.ui.window")
+local dialogs = require("yaca.ui.dialogs")
+local tools = require("yaca.agent.tools")
+local prompt = require("yaca.agent.prompt")
+
+local M = {}
+
+local SAMPLE = [[## Disk check
+
+Drive **C:** is almost full. The largest folders are:
+
+- `C:\Windows\SoftwareDistribution\Download` - 6.2 GB of old update files
+- `C:\Users\Admin\AppData\Local\Temp` - 3.1 GB
+
+Run this to clear the update cache:
+
+```bat
+net stop wuauserv
+rd /s /q C:\Windows\SoftwareDistribution\Download
+net start wuauserv
+```
+
+> 中文显示测试：磁盘空间不足，建议清理临时文件。]]
+
+-- Append lines to a report file.
+--@param path string Report path.
+--@param lines table Lines to write.
+--@return nil No return value.
+--@effect Writes the file.
+local function write_report(path, lines)
+    native.fs_write(path, table.concat(lines, "\r\n") .. "\r\n")
+end
+
+-- Wait for a number of milliseconds inside a scheduled coroutine.
+--@param milliseconds integer Delay.
+--@return nil No return value.
+--@effect Yields until a native timer fires.
+local function pause(milliseconds)
+    local key = "selftest-pause:" .. native.now_ms()
+    -- Wake the paused self-test coroutine.
+    --@param none No arguments.
+    --@return nil No return value.
+    sched.after(milliseconds, function()
+        sched.wake(key)
+    end)
+    sched.wait(key)
+end
+
+-- Ignore a dialog result during the self-test.
+--@param ... any Dialog callback arguments (unused).
+--@return nil No return value.
+local function ignore(...)
+end
+
+-- Render the main window and dialogs into BMP files.
+--@param app_module table yaca.app module.
+--@param directory string Output folder for images and report.txt.
+--@return integer Exit code.
+--@effect Creates windows, writes files and runs the message loop.
+function M.ui(app_module, directory)
+    directory = util.canonical(native.fs_full_path(directory))
+    require("yaca.fsx").mkdirs(directory)
+    local report = { "yaca " .. app_module.VERSION .. " ui self-test" }
+    local app = app_module.start({ "--selftest" })
+    local view = app.window
+    local info = native.ui_init()
+    report[#report + 1] = string.format("dpi=%d ui_font=%s mono_font=%s rich=%s font_px=%d",
+        info.dpi, info.ui_font, info.mono_font, info.rich_class, info.font_px)
+    report[#report + 1] = "system=" .. prompt.system_line()
+    -- Fill the transcript, capture each window, then quit.
+    --@param none No arguments.
+    --@return nil No return value.
+    local function script()
+        window.truncate(view, 0)
+        window.user_message(view, "帮我看看 C 盘为什么满了 / Why is drive C full?")
+        window.tool_line(view, "exec", "dir C:\\ /a", "running")
+        window.tool_result(view, " Volume in drive C has no label.\n Directory of C:\\\n\n2026-12-09  10:00    <DIR>  Windows", false)
+        window.tool_line(view, "delete", "delete C:\\Windows\\Temp\\x.log", "denied")
+        window.begin_reply(view)
+        window.stream_delta(view, "text", SAMPLE)
+        window.end_reply(view, SAMPLE)
+        window.set_status(view, "Ready", "gpt-test  |  standard", "in 1.2k / out 300 tokens")
+        pause(1200)
+        local ok, err = native.ui_capture(view.window, util.join(directory, "main.bmp"))
+        report[#report + 1] = "main.bmp " .. (ok and "ok" or tostring(err))
+        local settings_dialog = dialogs.settings(view.window, app.settings, ignore)
+        pause(900)
+        ok, err = native.ui_capture(settings_dialog, util.join(directory, "settings.bmp"))
+        report[#report + 1] = "settings.bmp " .. (ok and "ok" or tostring(err))
+        kit.close_modal(settings_dialog)
+        local approval, finish = dialogs.approval(view.window, {
+            kind = "exec", reason = "exec",
+            description = "net stop wuauserv\n\n(in C:\\Users\\Admin)",
+        }, ignore)
+        pause(900)
+        ok, err = native.ui_capture(approval, util.join(directory, "approval.bmp"))
+        report[#report + 1] = "approval.bmp " .. (ok and "ok" or tostring(err))
+        finish("deny")
+        report[#report + 1] = "transcript_chars=" .. native.ui_rich_length(view.transcript)
+        report[#report + 1] = "result=PASS"
+        write_report(util.join(directory, "report.txt"), report)
+        native.ui_quit(0)
+    end
+    -- Record a failure in the report and quit with an error code.
+    --@param message string Error with traceback.
+    --@return nil No return value.
+    local function failed(message)
+        report[#report + 1] = "result=FAIL " .. message
+        write_report(util.join(directory, "report.txt"), report)
+        native.ui_quit(1)
+    end
+    sched.spawn(script, failed)
+    return native.ui_run()
+end
+
+-- Fetch a URL over the built-in HTTPS client and report the outcome.
+--@param url string Address to fetch.
+--@param report_path string Report file path.
+--@param proxy string|nil Optional HTTP proxy.
+--@return integer Exit code: 0 when a response arrived.
+--@effect Opens a network connection and writes the report.
+function M.net(url, report_path, proxy)
+    native.ui_init()
+    -- Route native events to the scheduler.
+    --@param event table Native event.
+    --@return nil No return value.
+    native.events_set_handler(function(event)
+        sched.dispatch(event)
+    end)
+    local code = 1
+    -- Perform the request and quit the loop.
+    --@param none No arguments.
+    --@return nil No return value.
+    local function script()
+        local started = native.now_ms()
+        local response, err = http.request({ url = url, method = "GET", timeout_ms = 30000, proxy = http.parse_proxy(proxy) })
+        local lines = { "yaca net self-test", "url=" .. url, "elapsed_ms=" .. (native.now_ms() - started) }
+        if response then
+            lines[#lines + 1] = "status=" .. response.status
+            lines[#lines + 1] = "body_bytes=" .. #response.body
+            lines[#lines + 1] = "body_head=" .. util.truncate(response.body:gsub("%s+", " "), 200)
+            code = 0
+        else
+            lines[#lines + 1] = "error=" .. tostring(err)
+        end
+        write_report(report_path, lines)
+        native.ui_quit(code)
+    end
+    -- Record an unexpected failure.
+    --@param message string Error with traceback.
+    --@return nil No return value.
+    local function failed(message)
+        write_report(report_path, { "yaca net self-test", "error=" .. message })
+        native.ui_quit(1)
+    end
+    sched.spawn(script, failed)
+    native.ui_run()
+    return code
+end
+
+-- Run one complete agent turn against a model endpoint, approving every request automatically.
+--@param endpoint string Model endpoint URL (usually a local test server).
+--@param protocol string "openai" or "anthropic".
+--@param directory string Scratch workspace and data folder.
+--@param report_path string Report file path.
+--@return integer Exit code: 0 when the turn finished with tool use and a final answer.
+--@effect Sends requests to the endpoint, runs approved tools in the scratch folder and writes the report.
+function M.agent(endpoint, protocol, directory, report_path)
+    local loop = require("yaca.agent.loop")
+    local sessions = require("yaca.sessions")
+    native.ui_init()
+    -- Route native events to the scheduler.
+    --@param event table Native event.
+    --@return nil No return value.
+    native.events_set_handler(function(event)
+        sched.dispatch(event)
+    end)
+    directory = util.canonical(native.fs_full_path(directory))
+    require("yaca.fsx").mkdirs(util.join(directory, "data\\sessions"))
+    local settings = {
+        protocol = protocol, endpoint = endpoint, model = "mock", api_key = "test", max_tokens = 0,
+        context_window = 128000, permission = "standard", max_steps = 8, proxy = "", timeout = 30,
+        data_dir = util.join(directory, "data"), language = "en",
+    }
+    local lines = { "yaca agent self-test", "protocol=" .. protocol }
+    local counts = { text = 0, tools = 0, asks = 0, errors = 0 }
+    local agent
+    -- Append one line to the report.
+    --@param line string Report line.
+    --@return nil No return value.
+    local function log(line)
+        lines[#lines + 1] = line
+    end
+    local ui = {
+        -- Count streamed text.
+        --@param text string Delta.
+        --@return nil No return value.
+        on_text = function(text) counts.text = counts.text + #text end,
+        -- Ignore reasoning text.
+        --@param text string Delta.
+        --@return nil No return value.
+        on_reasoning = function(text) end,
+        -- Record the final reply.
+        --@param reply table Final reply.
+        --@return nil No return value.
+        on_assistant_end = function(reply) log("reply stop=" .. reply.stop_reason .. " text=" .. util.truncate(reply.text, 80)) end,
+        -- Record a tool call.
+        --@param call table Tool call.
+        --@param description string Human description.
+        --@param state string Call state.
+        --@return nil No return value.
+        on_tool = function(call, description, state)
+            counts.tools = counts.tools + 1
+            log("tool " .. call.name .. " " .. state)
+        end,
+        -- Record a tool result.
+        --@param call table Tool call.
+        --@param text string Result text.
+        --@param failed boolean True when the call failed.
+        --@return nil No return value.
+        on_tool_result = function(call, text, failed)
+            log("result " .. call.name .. (failed and " FAILED " or " ok ") .. util.truncate(text:gsub("%s+", " "), 80))
+        end,
+        -- Record a notice.
+        --@param text string Notice.
+        --@return nil No return value.
+        on_notice = function(text) log("notice " .. text) end,
+        -- Record an error.
+        --@param text string Error message.
+        --@return nil No return value.
+        on_error = function(text)
+            counts.errors = counts.errors + 1
+            log("error " .. tostring(text))
+        end,
+        -- Finish the self-test when the turn ends.
+        --@param busy boolean True while the turn runs.
+        --@return nil No return value.
+        on_busy = function(busy)
+            if busy then return end
+            local pass = counts.errors == 0 and counts.tools >= 2 and counts.asks >= 1 and counts.text > 0
+                and #agent.session.messages >= 5
+            log(string.format("messages=%d text_bytes=%d tools=%d approvals=%d", #agent.session.messages, counts.text, counts.tools, counts.asks))
+            log(pass and "result=PASS" or "result=FAIL")
+            write_report(report_path, lines)
+            native.ui_quit(pass and 0 or 1)
+        end,
+        -- Record usage updates.
+        --@param session table Session.
+        --@return nil No return value.
+        on_usage = function(session) end,
+        -- Approve every request on the next loop iteration.
+        --@param request table Approval request.
+        --@return nil No return value.
+        ask = function(request)
+            counts.asks = counts.asks + 1
+            log("ask " .. request.kind .. " " .. request.reason)
+            -- Deliver the approval after the turn has started waiting.
+            --@param none No arguments.
+            --@return nil No return value.
+            sched.after(10, function()
+                loop.answer(agent, request.key, "allow")
+            end)
+        end,
+    }
+    agent = loop.new(settings, sessions.new(directory), ui)
+    loop.submit(agent, "List the folder and run a command.")
+    return native.ui_run()
+end
+
+-- Exercise every tool against a scratch folder and report each result.
+--@param directory string Scratch folder (created; files inside are overwritten).
+--@param report_path string Report file path.
+--@return integer Exit code: 0 when every check passed.
+--@effect Writes files, starts cmd.exe and writes the report.
+function M.core(directory, report_path)
+    native.ui_init()
+    -- Route native events to the scheduler.
+    --@param event table Native event.
+    --@return nil No return value.
+    native.events_set_handler(function(event)
+        sched.dispatch(event)
+    end)
+    directory = util.canonical(native.fs_full_path(directory))
+    require("yaca.fsx").mkdirs(directory)
+    local lines, failures = { "yaca core self-test", "system=" .. prompt.system_line() }, 0
+    local context = {
+        workspace = directory,
+        -- Report that the self-test is never cancelled.
+        --@param none No arguments.
+        --@return boolean Always false.
+        cancelled = function()
+            return false
+        end,
+        -- Ignore process cancel registration.
+        --@param fn function|nil Stop function (unused).
+        --@return nil No return value.
+        set_canceller = function(fn)
+        end,
+    }
+    -- Run one tool and check its output.
+    --@param name string Tool name.
+    --@param args table Tool arguments.
+    --@param expect string Plain text that must appear in the result.
+    --@param should_fail boolean|nil True when the tool is expected to report a failure.
+    --@return nil No return value.
+    local function check(name, args, expect, should_fail)
+        local ok, text, failed = pcall(tools[name].run, context, args)
+        local pass = ok and (not failed) == (not should_fail) and tostring(text):find(expect, 1, true) ~= nil
+        if not pass then failures = failures + 1 end
+        lines[#lines + 1] = string.format("%s %s: %s", pass and "PASS" or "FAIL", name, util.truncate(tostring(text):gsub("%s+", " "), 160))
+    end
+    -- Run every check and quit the loop.
+    --@param none No arguments.
+    --@return nil No return value.
+    local function script()
+        check("write", { path = "测试\\hello.txt", content = "line one\nline two 中文\n" }, "Wrote")
+        check("read", { path = "测试\\hello.txt" }, "line two 中文")
+        check("edit", { path = "测试\\hello.txt", old = "line one", new = "line 1" }, "Edited")
+        check("search", { query = "LINE 1" }, "hello.txt:1")
+        check("search", { query = "*.txt", mode = "name" }, "hello.txt")
+        check("list", { depth = 2 }, "hello.txt")
+        check("rename", { from = "测试\\hello.txt", to = "测试\\renamed.txt" }, "Renamed")
+        check("exec", { command = "ver & echo 中文输出 & cd" }, "exit code 0")
+        check("exec", { command = "type 测试\\renamed.txt" }, "line 1")
+        check("exec", { command = "ping -n 30 127.0.0.1", timeout = 2 }, "time limit", true)
+        check("lua", { code = "local s = 0 for i = 1, 100 do s = s + i end print(s) return #fs.list('.')" }, "5050")
+        check("delete", { path = "测试\\renamed.txt" }, "Deleted")
+        lines[#lines + 1] = failures == 0 and "result=PASS" or ("result=FAIL " .. failures)
+        write_report(report_path, lines)
+        native.ui_quit(failures == 0 and 0 or 1)
+    end
+    -- Record an unexpected failure.
+    --@param message string Error with traceback.
+    --@return nil No return value.
+    local function failed(message)
+        lines[#lines + 1] = "result=FAIL " .. message
+        write_report(report_path, lines)
+        native.ui_quit(1)
+    end
+    sched.spawn(script, failed)
+    return native.ui_run()
+end
+
+return M

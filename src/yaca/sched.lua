@@ -1,0 +1,146 @@
+--[[
+Author: WaterRun
+Date: 2026-12-09
+File: sched.lua
+Description: Cooperative scheduler joining Lua coroutines with native events. Long work (an agent turn) runs in a coroutine and waits on keys; event sinks route HTTP, process and timer events and wake the waiting coroutine.
+]]
+
+local native = require("yaca.native")
+
+local M = {}
+
+local waiting = {}
+local sinks = {}
+--@metatable error_handlers Weak-keyed map from scheduled coroutines to their error callbacks.
+--@field __mode string Fixed "k": finished coroutines are collected with their entry.
+local error_handlers = setmetatable({}, { __mode = "k" })
+local tick_serial = 0
+
+-- Resume a coroutine and report a failure through its error handler.
+--@param thread thread Coroutine to resume.
+--@param ... any Values returned from its pending wait.
+--@return nil No return value.
+--@effect Runs coroutine code; calls the registered error handler on failure.
+local function resume(thread, ...)
+    local ok, err = coroutine.resume(thread, ...)
+    if not ok then
+        local handler = error_handlers[thread]
+        local message = debug.traceback(thread, tostring(err))
+        if handler then handler(message) else error(message, 0) end
+    end
+end
+
+-- Start a function as a scheduled coroutine.
+--@param body function Work to run; it may call sched.wait and sched.tick.
+--@param on_error function|nil Receives the traceback text when body raises an error.
+--@return thread The started coroutine.
+--@effect Runs body until its first wait.
+function M.spawn(body, on_error)
+    local thread = coroutine.create(body)
+    error_handlers[thread] = on_error
+    resume(thread)
+    return thread
+end
+
+-- Suspend the running coroutine until wake(key) is called.
+--@param key string Unique wait key, such as "http:12".
+--@return any Values passed to wake.
+--@error Raises an error when called outside a scheduled coroutine.
+function M.wait(key)
+    local thread, main = coroutine.running()
+    if main then error("sched.wait called outside a coroutine", 2) end
+    waiting[key] = thread
+    return coroutine.yield()
+end
+
+-- Resume the coroutine waiting on a key.
+--@param key string Wait key.
+--@param ... any Values returned from that coroutine's wait call.
+--@return boolean True when a coroutine was waiting.
+--@effect Runs coroutine code synchronously.
+function M.wake(key, ...)
+    local thread = waiting[key]
+    if not thread then return false end
+    waiting[key] = nil
+    resume(thread, ...)
+    return true
+end
+
+-- Tell whether a coroutine waits on a key.
+--@param key string Wait key.
+--@return boolean True when someone waits.
+function M.is_waiting(key)
+    return waiting[key] ~= nil
+end
+
+-- Let the message loop run once, then continue the running coroutine.
+--@param none No arguments.
+--@return nil No return value.
+--@effect Posts a tick event through the native queue and yields.
+function M.tick()
+    tick_serial = tick_serial + 1
+    local key = "tick:" .. tick_serial
+    native.events_post("tick", tick_serial, "tick")
+    M.wait(key)
+end
+
+local timer_serial = 1000
+
+-- Call a function once after a delay, from the message loop.
+--@param milliseconds integer Delay in milliseconds.
+--@param callback function Called with no arguments when the delay elapses.
+--@return function Cancel function; calling it before the delay prevents the callback.
+--@effect Arms a native timer.
+function M.after(milliseconds, callback)
+    timer_serial = timer_serial + 1
+    local id = timer_serial
+    -- Stop the timer and forget its sink.
+    --@param none No arguments.
+    --@return nil No return value.
+    local function cancel()
+        native.timer_stop(id)
+        M.off("timer", id)
+    end
+    -- Fire the callback once on the first timer tick.
+    --@param event table Native timer event (unused).
+    --@return nil No return value.
+    M.on("timer", id, function(event)
+        cancel()
+        callback()
+    end)
+    native.timer_start(id, milliseconds)
+    return cancel
+end
+
+-- Register a sink receiving every event of one source and id.
+--@param source string Event source ("http", "proc", "timer").
+--@param id integer Handle id.
+--@param sink function Called as sink(event).
+--@return nil No return value.
+function M.on(source, id, sink)
+    sinks[source .. ":" .. id] = sink
+end
+
+-- Remove a sink.
+--@param source string Event source.
+--@param id integer Handle id.
+--@return nil No return value.
+function M.off(source, id)
+    sinks[source .. ":" .. id] = nil
+end
+
+-- Route one native event that is not a user interface event.
+--@param event table Event with source, type, id, number and optional data.
+--@return boolean True when a sink or waiter consumed it.
+--@effect Calls sinks and may resume coroutines.
+function M.dispatch(event)
+    if event.source == "tick" then return M.wake("tick:" .. event.id) end
+    local sink = sinks[event.source .. ":" .. event.id]
+    if sink then
+        sink(event)
+        return true
+    end
+    return false
+end
+
+return M

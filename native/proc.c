@@ -1,0 +1,220 @@
+/*
+Author: WaterRun
+Date: 2026-12-09
+File: proc.c
+Description: Starts child processes without a console window, streams their merged stdout/stderr to Lua as events and terminates whole process trees through job objects.
+*/
+
+#include "yaca.h"
+
+#include <stdlib.h>
+#include <string.h>
+
+#define PROC_SLOTS 32
+#define PROC_CHUNK 16384
+
+/* @struct proc_slot State of one running child process.
+ * @field used int Non-zero while the slot is owned by a running process.
+ * @field id int Public handle id reported to Lua.
+ * @field process HANDLE Child process handle.
+ * @field job HANDLE Job object containing the child tree, or NULL when assignment failed.
+ * @field output HANDLE Read end of the merged output pipe.
+ * @field cancelled LONG Set to 1 once Lua requested termination.
+ */
+typedef struct proc_slot {
+  int used;
+  int id;
+  HANDLE process;
+  HANDLE job;
+  HANDLE output;
+  LONG cancelled;
+} proc_slot;
+
+static proc_slot g_slots[PROC_SLOTS];
+static CRITICAL_SECTION g_proc_lock;
+static int g_proc_lock_ready;
+static int g_next_proc_id = 1;
+
+/* Initializes the slot lock on first use.
+ * @param none No arguments.
+ * @return void result The lock is ready afterwards.
+ */
+static void proc_lock_init(void)
+{
+  if (!g_proc_lock_ready) {
+    InitializeCriticalSection(&g_proc_lock);
+    g_proc_lock_ready = 1;
+  }
+}
+
+/* Reads child output until end of file, then reports the exit code and frees the slot.
+ * @param parameter LPVOID Pointer to the proc_slot owned by this thread.
+ * @return DWORD result Always 0.
+ * @effect Pushes "data" and "exit" events and closes all child handles.
+ */
+static DWORD WINAPI proc_reader(LPVOID parameter)
+{
+  proc_slot *slot = (proc_slot *)parameter;
+  char buffer[PROC_CHUNK];
+  DWORD got = 0;
+  DWORD exit_code = 0;
+  int id = slot->id;
+  while (ReadFile(slot->output, buffer, sizeof(buffer), &got, NULL) && got > 0) {
+    yaca_event_push("proc", id, "data", 0, buffer, got);
+  }
+  WaitForSingleObject(slot->process, INFINITE);
+  GetExitCodeProcess(slot->process, &exit_code);
+  yaca_event_push("proc", id, "exit", (long long)(int)exit_code,
+                  slot->cancelled ? "cancelled" : NULL, slot->cancelled ? 9 : 0);
+  EnterCriticalSection(&g_proc_lock);
+  CloseHandle(slot->output);
+  CloseHandle(slot->process);
+  if (slot->job != NULL) CloseHandle(slot->job);
+  memset(slot, 0, sizeof(*slot));
+  LeaveCriticalSection(&g_proc_lock);
+  return 0;
+}
+
+/* Lua: proc_start(command_line, cwd) starts a hidden child with merged output events.
+ * @param L lua_State* Lua state holding the full command line and working directory.
+ * @return int result 1 value: process id handle, or nil and an error message.
+ * @effect Starts a process and a reader thread.
+ */
+static int l_proc_start(lua_State *L)
+{
+  WCHAR *command = yaca_check_wide(L, 1);
+  WCHAR *directory = yaca_check_wide(L, 2);
+  SECURITY_ATTRIBUTES inherit;
+  STARTUPINFOW startup;
+  PROCESS_INFORMATION info;
+  HANDLE read_end = NULL, write_end = NULL, null_input;
+  HANDLE job;
+  HANDLE thread;
+  proc_slot *slot = NULL;
+  int index;
+  DWORD code;
+  proc_lock_init();
+  inherit.nLength = sizeof(inherit);
+  inherit.lpSecurityDescriptor = NULL;
+  inherit.bInheritHandle = TRUE;
+  if (!CreatePipe(&read_end, &write_end, &inherit, 0)) {
+    code = GetLastError();
+    free(command);
+    free(directory);
+    return yaca_push_win_error(L, "pipe", code);
+  }
+  SetHandleInformation(read_end, HANDLE_FLAG_INHERIT, 0);
+  null_input = CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, &inherit,
+                           OPEN_EXISTING, 0, NULL);
+  memset(&startup, 0, sizeof(startup));
+  startup.cb = sizeof(startup);
+  startup.dwFlags = STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW;
+  startup.wShowWindow = SW_HIDE;
+  startup.hStdInput = null_input;
+  startup.hStdOutput = write_end;
+  startup.hStdError = write_end;
+  memset(&info, 0, sizeof(info));
+  if (!CreateProcessW(NULL, command, NULL, NULL, TRUE,
+                      CREATE_NO_WINDOW | CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT,
+                      NULL, directory[0] ? directory : NULL, &startup, &info)) {
+    code = GetLastError();
+    CloseHandle(read_end);
+    CloseHandle(write_end);
+    if (null_input != INVALID_HANDLE_VALUE) CloseHandle(null_input);
+    free(command);
+    free(directory);
+    return yaca_push_win_error(L, "start process", code);
+  }
+  free(command);
+  free(directory);
+  CloseHandle(write_end);
+  if (null_input != INVALID_HANDLE_VALUE) CloseHandle(null_input);
+  job = CreateJobObjectW(NULL, NULL);
+  if (job != NULL && !AssignProcessToJobObject(job, info.hProcess)) {
+    CloseHandle(job);
+    job = NULL; /* already inside a non-nestable job: fall back to TerminateProcess */
+  }
+  EnterCriticalSection(&g_proc_lock);
+  for (index = 0; index < PROC_SLOTS; index++) {
+    if (!g_slots[index].used) {
+      slot = &g_slots[index];
+      slot->used = 1;
+      slot->id = g_next_proc_id++;
+      slot->process = info.hProcess;
+      slot->job = job;
+      slot->output = read_end;
+      slot->cancelled = 0;
+      break;
+    }
+  }
+  LeaveCriticalSection(&g_proc_lock);
+  if (slot == NULL) {
+    TerminateProcess(info.hProcess, 1);
+    CloseHandle(info.hThread);
+    CloseHandle(info.hProcess);
+    CloseHandle(read_end);
+    if (job != NULL) CloseHandle(job);
+    lua_pushnil(L);
+    lua_pushliteral(L, "too many running processes");
+    return 2;
+  }
+  lua_pushinteger(L, slot->id);
+  thread = CreateThread(NULL, 0, proc_reader, slot, 0, NULL);
+  if (thread == NULL) {
+    code = GetLastError();
+    TerminateProcess(info.hProcess, 1);
+    CloseHandle(info.hThread);
+    EnterCriticalSection(&g_proc_lock);
+    CloseHandle(slot->output);
+    CloseHandle(slot->process);
+    if (slot->job != NULL) CloseHandle(slot->job);
+    memset(slot, 0, sizeof(*slot));
+    LeaveCriticalSection(&g_proc_lock);
+    return yaca_push_win_error(L, "reader thread", code);
+  }
+  CloseHandle(thread);
+  ResumeThread(info.hThread);
+  CloseHandle(info.hThread);
+  return 1;
+}
+
+/* Lua: proc_kill(id) terminates a running child and all processes in its job.
+ * @param L lua_State* Lua state holding the process id handle.
+ * @return int result 1 value: true when a running process was signalled.
+ * @effect Terminates processes; the exit event follows asynchronously.
+ */
+static int l_proc_kill(lua_State *L)
+{
+  int id = (int)luaL_checkinteger(L, 1);
+  int index, done = 0;
+  proc_lock_init();
+  EnterCriticalSection(&g_proc_lock);
+  for (index = 0; index < PROC_SLOTS; index++) {
+    proc_slot *slot = &g_slots[index];
+    if (slot->used && slot->id == id) {
+      slot->cancelled = 1;
+      if (slot->job != NULL) TerminateJobObject(slot->job, 1);
+      else TerminateProcess(slot->process, 1);
+      done = 1;
+      break;
+    }
+  }
+  LeaveCriticalSection(&g_proc_lock);
+  lua_pushboolean(L, done);
+  return 1;
+}
+
+static const luaL_Reg proc_functions[] = {
+  {"proc_start", l_proc_start},
+  {"proc_kill", l_proc_kill},
+  {NULL, NULL}
+};
+
+/* Registers the child process functions into the module table on top of the stack.
+ * @param L lua_State* Lua state whose top value is the module table.
+ * @return void result Adds functions in place.
+ */
+void yaca_open_proc(lua_State *L)
+{
+  luaL_setfuncs(L, proc_functions, 0);
+}

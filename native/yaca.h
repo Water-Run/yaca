@@ -1,0 +1,155 @@
+/*
+Author: WaterRun
+Date: 2026-12-09
+File: yaca.h
+Description: Shared declarations for the yaca native layer: UTF-8/UTF-16 helpers, the cross-thread event queue and per-subsystem Lua registration.
+*/
+
+#ifndef YACA_H
+#define YACA_H
+
+#ifndef _WIN32_WINNT
+#define _WIN32_WINNT 0x0501
+#endif
+#ifndef WINVER
+#define WINVER 0x0501
+#endif
+#ifndef UNICODE
+#define UNICODE
+#endif
+#ifndef _UNICODE
+#define _UNICODE
+#endif
+
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#include <windows.h>
+#include <stddef.h>
+
+#include "lua.h"
+#include "lauxlib.h"
+
+/* Private window message posted to the hidden notify window whenever the event queue becomes non-empty. */
+#define YACA_WM_WAKE (WM_APP + 0x51)
+
+/* Converts UTF-8 bytes to a newly allocated NUL-terminated UTF-16 string.
+ * @param text const_char* UTF-8 input bytes; may contain no NUL inside the given length.
+ * @param length size_t Number of input bytes to convert.
+ * @return WCHAR*|NULL result Caller-owned string released with free(), or NULL on invalid UTF-8 or allocation failure.
+ */
+WCHAR *yaca_wide(const char *text, size_t length);
+
+/* Converts a UTF-16 string to newly allocated UTF-8 bytes.
+ * @param wide const_WCHAR* UTF-16 input.
+ * @param length int Number of WCHAR units, or -1 for a NUL-terminated input.
+ * @param out_length size_t* Receives the UTF-8 byte count excluding the terminator; may be NULL.
+ * @return char*|NULL result Caller-owned NUL-terminated UTF-8 released with free(), or NULL on failure.
+ */
+char *yaca_utf8(const WCHAR *wide, int length, size_t *out_length);
+
+/* Pushes a UTF-16 string onto the Lua stack as UTF-8.
+ * @param L lua_State* Lua state receiving the value.
+ * @param wide const_WCHAR* UTF-16 input.
+ * @param length int Number of WCHAR units, or -1 for a NUL-terminated input.
+ * @return void result Pushes exactly one string (empty on conversion failure).
+ */
+void yaca_push_wide(lua_State *L, const WCHAR *wide, int length);
+
+/* Reads a required Lua string argument as a caller-owned UTF-16 copy.
+ * @param L lua_State* Lua state holding the argument.
+ * @param index int Stack index of the UTF-8 string argument.
+ * @return WCHAR* result Caller-owned string released with free().
+ * @error Raises a Lua error when the argument is missing, not valid UTF-8, or memory is exhausted.
+ */
+WCHAR *yaca_check_wide(lua_State *L, int index);
+
+/* Pushes nil and a formatted Windows error message for the given code.
+ * @param L lua_State* Lua state receiving the two values.
+ * @param what const_char* Short ASCII description of the failed operation.
+ * @param code DWORD Windows error code, usually from GetLastError().
+ * @return int result Always 2, the number of pushed values.
+ */
+int yaca_push_win_error(lua_State *L, const char *what, DWORD code);
+
+/* Initializes the event queue and its hidden notify window on the UI thread.
+ * @param none No arguments.
+ * @return int result 1 on success, 0 when the window class or window cannot be created.
+ * @effect Creates a message-only window owned by the calling thread.
+ */
+int yaca_events_init(void);
+
+/* Appends one event to the cross-thread queue and wakes the UI thread when needed.
+ * @param source const_char* Event source name such as "ui", "http", "proc", "timer" or "tick".
+ * @param id int Handle id the event belongs to.
+ * @param type const_char* Event type within the source, such as "data" or "exit".
+ * @param number long_long Numeric payload (status, exit code, size); 0 when unused.
+ * @param data const_char* Optional payload bytes copied into the queue; may be NULL.
+ * @param size size_t Payload byte count.
+ * @return void result Drops the event silently only when memory is exhausted.
+ * @effect Thread-safe; may post YACA_WM_WAKE to the notify window.
+ */
+void yaca_event_push(const char *source, int id, const char *type, long long number,
+                     const char *data, size_t size);
+
+/* Delivers all queued events to the registered Lua handler unless a delivery is already running.
+ * @param none No arguments.
+ * @return void result Lua errors raised by the handler are reported with a message box.
+ * @effect Calls into Lua on the UI thread.
+ */
+void yaca_events_dispatch(void);
+
+/* Returns the hidden notify window used for wake-ups and timers.
+ * @param none No arguments.
+ * @return HWND result Notify window, or NULL before yaca_events_init succeeded.
+ */
+HWND yaca_events_window(void);
+
+/* Registers the event queue Lua functions into the module table on top of the stack.
+ * @param L lua_State* Lua state whose top value is the module table.
+ * @return void result Adds functions to the table in place.
+ */
+void yaca_open_events(lua_State *L);
+
+/* Registers the Win32 user interface functions into the module table on top of the stack.
+ * @param L lua_State* Lua state whose top value is the module table.
+ * @return void result Adds functions to the table in place.
+ */
+void yaca_open_ui(lua_State *L);
+
+/* Registers the UTF-8 file system and system information functions into the module table.
+ * @param L lua_State* Lua state whose top value is the module table.
+ * @return void result Adds functions to the table in place.
+ */
+void yaca_open_fs(lua_State *L);
+
+/* Registers the child process functions into the module table on top of the stack.
+ * @param L lua_State* Lua state whose top value is the module table.
+ * @return void result Adds functions to the table in place.
+ */
+void yaca_open_proc(lua_State *L);
+
+/* Registers the HTTPS client functions into the module table on top of the stack.
+ * @param L lua_State* Lua state whose top value is the module table.
+ * @return void result Adds functions to the table in place.
+ */
+void yaca_open_net(lua_State *L);
+
+/* Opens the yaca.native module with every subsystem registered.
+ * @param L lua_State* Lua state requiring the module.
+ * @return int result Always 1: the module table.
+ */
+int luaopen_yaca_native(lua_State *L);
+
+/* Stores the Lua state used by the UI thread for event delivery.
+ * @param L lua_State* Main Lua state, or NULL to detach.
+ * @return void result Replaces the stored state.
+ */
+void yaca_set_main_state(lua_State *L);
+
+/* Returns the Lua state used by the UI thread for event delivery.
+ * @param none No arguments.
+ * @return lua_State* result Stored main state, or NULL before ui_run.
+ */
+lua_State *yaca_main_state(void);
+
+#endif

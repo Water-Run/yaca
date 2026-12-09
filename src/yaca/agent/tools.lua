@@ -1,0 +1,628 @@
+--[[
+Author: WaterRun
+Date: 2026-12-09
+File: tools.lua
+Description: The agent's tools (list, read, search, write, edit, rename, delete, exec, lua): JSON schemas sent to the model, the paths each call touches for permission checks, a human description for approval prompts, and the implementations.
+]]
+
+local native = require("yaca.native")
+local json = require("yaca.json")
+local util = require("yaca.util")
+local fsx = require("yaca.fsx")
+local sched = require("yaca.sched")
+
+local M = {}
+
+M.RESULT_LIMIT = 30000
+M.READ_BYTES = 512 * 1024
+M.READ_LINES = 400
+
+-- Build a JSON schema object for tool parameters.
+--@param properties table Property schemas by name.
+--@param required table Names of required properties.
+--@return table JSON schema with explicit object and array markers.
+local function schema(properties, required)
+    return { type = "object", properties = json.object(properties), required = json.array(required) }
+end
+
+-- Resolve a tool path argument against the workspace.
+--@param context table Tool context with workspace.
+--@param path string|nil Relative or absolute path; nil or empty means the workspace.
+--@return string Canonical absolute path.
+local function resolve(context, path)
+    if type(path) ~= "string" or path == "" then return context.workspace end
+    return util.canonical(util.join(context.workspace, path))
+end
+
+-- Show a path relative to the workspace when it lies inside it.
+--@param context table Tool context with workspace.
+--@param path string Canonical absolute path.
+--@return string Relative path, "." for the workspace, or the absolute path.
+local function display(context, path)
+    if util.is_within(path, context.workspace) then
+        local relative = path:sub(#util.normalize(context.workspace) + 2)
+        return relative ~= "" and relative or "."
+    end
+    return path
+end
+
+-- Run a child process from a scheduled coroutine and collect its output.
+--@param context table Tool context: set_canceller(fn) lets the agent stop the process.
+--@param command_line string Full command line for CreateProcess.
+--@param directory string Working directory.
+--@param timeout_seconds integer Time limit after which the process tree is killed.
+--@return string Output text decoded to UTF-8.
+--@return integer|nil Exit code, or nil when the process could not start.
+--@return string|nil "timeout", "cancelled" or a start error.
+--@effect Starts processes and yields until they exit.
+local function run_process(context, command_line, directory, timeout_seconds)
+    local id, err = native.proc_start(command_line, directory)
+    if not id then return "", nil, err end
+    local chunks, size, timed_out = {}, 0, false
+    -- Keep process output up to a generous cap and wake the tool when the process exits.
+    --@param event table Native proc event ("data" or "exit").
+    --@return nil No return value.
+    sched.on("proc", id, function(event)
+        if event.type == "data" then
+            if size < 4 * 1024 * 1024 then
+                chunks[#chunks + 1] = event.data
+                size = size + #event.data
+            end
+        elseif event.type == "exit" then
+            sched.off("proc", id)
+            sched.wake("proc:" .. id, event.number, event.data)
+        end
+    end)
+    -- Kill the process tree when the time limit passes.
+    --@param none No arguments.
+    --@return nil No return value.
+    local cancel_timer = sched.after(timeout_seconds * 1000, function()
+        timed_out = true
+        native.proc_kill(id)
+    end)
+    -- Let the agent's Stop button kill the process tree.
+    --@param none No arguments.
+    --@return nil No return value.
+    context.set_canceller(function()
+        native.proc_kill(id)
+    end)
+    local code, note = sched.wait("proc:" .. id)
+    cancel_timer()
+    context.set_canceller(nil)
+    local bytes = table.concat(chunks)
+    local text = utf8.len(bytes) and bytes or native.text_decode(bytes, "oem")
+    text = util.lf(util.valid_utf8(text))
+    local reason = timed_out and "timeout" or (note == "cancelled" and "cancelled" or nil)
+    return text, code, reason
+end
+
+M.list = {
+    name = "list",
+    kind = "read",
+    description = "List a directory: names, sizes and modification dates. Directories end with \\. Use depth 2 or 3 to see nested folders (large trees are cut off).",
+    parameters = schema({
+        path = { type = "string", description = "Directory, relative to the workspace or absolute. Default: the workspace." },
+        depth = { type = "integer", description = "How many levels to show, 1-3. Default 1." },
+    }, {}),
+    -- Report the directory a list call reads.
+    --@param context table Tool context.
+    --@param args table Call arguments.
+    --@return table Canonical paths.
+    paths = function(context, args)
+        return { resolve(context, args.path) }
+    end,
+    -- Summarize a list call for people.
+    --@param context table Tool context.
+    --@param args table Call arguments.
+    --@return string Description.
+    describe = function(context, args)
+        return "list " .. display(context, resolve(context, args.path))
+    end,
+    -- List a directory tree up to the requested depth.
+    --@param context table Tool context.
+    --@param args table Call arguments.
+    --@return string Listing text.
+    --@return boolean True when the call failed.
+    run = function(context, args)
+        local root = resolve(context, args.path)
+        local depth = math.max(1, math.min(3, math.tointeger(args.depth) or 1))
+        local lines, count = {}, 0
+        -- Append one directory level, recursing while depth remains.
+        --@param directory string Absolute directory.
+        --@param prefix string Indentation for this level.
+        --@param level integer Current depth, starting at 1.
+        --@return boolean|nil False when the directory cannot be read.
+        --@return string|nil Error message on failure.
+        local function walk(directory, prefix, level)
+            local entries, err = native.fs_list(directory)
+            if not entries then return false, err end
+            table.sort(entries, fsx.by_name)
+            for _, entry in ipairs(entries) do
+                count = count + 1
+                if count > 1500 then
+                    lines[#lines + 1] = prefix .. "... (listing cut off)"
+                    return true
+                end
+                local date = os.date("%Y-%m-%d %H:%M", entry.mtime)
+                if entry.dir then
+                    lines[#lines + 1] = string.format("%s%s\\    %s", prefix, entry.name, date)
+                    if level < depth and not fsx.SKIP_DIRECTORIES[entry.name] then
+                        walk(util.join(directory, entry.name), prefix .. "  ", level + 1)
+                    end
+                else
+                    lines[#lines + 1] = string.format("%s%s    %s    %s", prefix, entry.name, util.format_size(entry.size), date)
+                end
+            end
+            return true
+        end
+        local ok, err = walk(root, "", 1)
+        if not ok then return "Cannot list " .. root .. ": " .. tostring(err), true end
+        if #lines == 0 then return root .. " is empty.", false end
+        return root .. "\n" .. table.concat(lines, "\n"), false
+    end,
+}
+
+M.read = {
+    name = "read",
+    kind = "read",
+    description = "Read a text file. Returns numbered lines. Use offset and limit to page through long files.",
+    parameters = schema({
+        path = { type = "string", description = "File, relative to the workspace or absolute." },
+        offset = { type = "integer", description = "First line to return, 1-based. Default 1." },
+        limit = { type = "integer", description = "Maximum number of lines. Default 400." },
+    }, { "path" }),
+    -- Report the file a read call reads.
+    --@param context table Tool context.
+    --@param args table Call arguments.
+    --@return table Canonical paths.
+    paths = function(context, args)
+        return { resolve(context, args.path) }
+    end,
+    -- Summarize a read call for people.
+    --@param context table Tool context.
+    --@param args table Call arguments.
+    --@return string Description.
+    describe = function(context, args)
+        return "read " .. display(context, resolve(context, args.path))
+    end,
+    -- Read a slice of numbered lines from a text file.
+    --@param context table Tool context.
+    --@param args table Call arguments.
+    --@return string Numbered lines or an error.
+    --@return boolean True when the call failed.
+    run = function(context, args)
+        local path = resolve(context, args.path)
+        local stat = fsx.stat(path)
+        if not stat then return "File not found: " .. path, true end
+        if stat.dir then return path .. " is a directory; use list.", true end
+        local text, truncated, binary = fsx.read_text(path, M.READ_BYTES)
+        if not text then return "Cannot read " .. path .. ": " .. tostring(truncated), true end
+        if binary then return path .. " looks like a binary file (" .. util.format_size(stat.size) .. ").", true end
+        local lines = util.lines(text)
+        local offset = math.max(1, math.tointeger(args.offset) or 1)
+        local limit = math.max(1, math.min(2000, math.tointeger(args.limit) or M.READ_LINES))
+        local out = {}
+        for number = offset, math.min(#lines, offset + limit - 1) do
+            out[#out + 1] = string.format("%6d  %s", number, util.truncate(lines[number], 2000))
+        end
+        local last = offset + #out - 1
+        local footer
+        if last < #lines or truncated then
+            footer = string.format("\n[lines %d-%d of %s%d; continue with offset %d]", offset, last,
+                truncated and "at least " or "", #lines, last + 1)
+        else
+            footer = string.format("\n[end of file, %d lines]", #lines)
+        end
+        if #out == 0 then return string.format("%s has %d lines; offset %d is past the end.", path, #lines, offset), true end
+        return table.concat(out, "\n") .. footer, false
+    end,
+}
+
+M.search = {
+    name = "search",
+    kind = "read",
+    description = "Search files under a folder. mode \"content\" (default) finds lines containing the text (case-insensitive); mode \"name\" finds files whose name matches a wildcard like *.log. Set lua_pattern to true to treat query as a Lua pattern.",
+    parameters = schema({
+        query = { type = "string", description = "Text, wildcard (name mode) or Lua pattern to look for." },
+        path = { type = "string", description = "Folder to search. Default: the workspace." },
+        mode = { type = "string", enum = json.array({ "content", "name" }), description = "content or name. Default content." },
+        glob = { type = "string", description = "Only search files whose name matches this wildcard, e.g. *.c" },
+        lua_pattern = { type = "boolean", description = "Treat query as a Lua pattern instead of plain text." },
+    }, { "query" }),
+    -- Report the folder a search call reads.
+    --@param context table Tool context.
+    --@param args table Call arguments.
+    --@return table Canonical paths.
+    paths = function(context, args)
+        return { resolve(context, args.path) }
+    end,
+    -- Summarize a search call for people.
+    --@param context table Tool context.
+    --@param args table Call arguments.
+    --@return string Description.
+    describe = function(context, args)
+        return string.format("search %q in %s", tostring(args.query), display(context, resolve(context, args.path)))
+    end,
+    -- Walk the folder and collect matching names or lines.
+    --@param context table Tool context.
+    --@param args table Call arguments.
+    --@return string Matches or a no-match note.
+    --@return boolean True when the call failed.
+    run = function(context, args)
+        local root = resolve(context, args.path)
+        local query = tostring(args.query or "")
+        if query == "" then return "query is empty", true end
+        local stat = fsx.stat(root)
+        if not stat or not stat.dir then return "Not a folder: " .. root, true end
+        local name_mode = args.mode == "name"
+        local filter = type(args.glob) == "string" and args.glob ~= "" and util.glob_pattern(args.glob) or nil
+        local needle = args.lua_pattern and query or util.escape_pattern(query:lower())
+        local name_pattern = name_mode and (args.lua_pattern and query or util.glob_pattern(query)) or nil
+        local results, files = {}, 0
+        -- Check one file against the search and stop after enough matches.
+        --@param path string Absolute file path.
+        --@param entry table Directory entry with name and size.
+        --@return boolean|nil False to stop the walk.
+        local function visit(path, entry)
+            if context.cancelled() then return false end
+            local name = entry.name:lower()
+            if filter and not name:find(filter) then return true end
+            if name_mode then
+                if name:find(name_pattern) then
+                    results[#results + 1] = string.format("%s    %s", display(context, path), util.format_size(entry.size))
+                end
+            elseif entry.size <= 2 * 1024 * 1024 then
+                files = files + 1
+                if files % 40 == 0 then sched.tick() end
+                local text, _, binary = fsx.read_text(path)
+                if text and not binary then
+                    local number = 0
+                    for line in (text .. "\n"):gmatch("(.-)\n") do
+                        number = number + 1
+                        local haystack = args.lua_pattern and line or line:lower()
+                        local ok, found = pcall(string.find, haystack, needle)
+                        if not ok then error("invalid Lua pattern: " .. tostring(found)) end
+                        if found then
+                            results[#results + 1] = string.format("%s:%d: %s", display(context, path), number, util.truncate(util.trim(line), 300))
+                            if #results >= 300 then return false end
+                        end
+                    end
+                end
+            end
+            return #results < 300
+        end
+        local ok, err = pcall(fsx.walk, root, visit, sched.tick)
+        if not ok then return tostring(err), true end
+        if #results == 0 then return "No matches.", false end
+        local suffix = #results >= 300 and "\n[stopped after 300 matches; narrow the search]" or ""
+        return table.concat(results, "\n") .. suffix, false
+    end,
+}
+
+M.write = {
+    name = "write",
+    kind = "write",
+    description = "Create a file or replace its whole content. Parent folders are created. Use edit for small changes to existing files.",
+    parameters = schema({
+        path = { type = "string", description = "File, relative to the workspace or absolute." },
+        content = { type = "string", description = "Complete new file content." },
+    }, { "path", "content" }),
+    -- Report the file a write call changes.
+    --@param context table Tool context.
+    --@param args table Call arguments.
+    --@return table Canonical paths.
+    paths = function(context, args)
+        return { resolve(context, args.path) }
+    end,
+    -- Summarize a write call for people.
+    --@param context table Tool context.
+    --@param args table Call arguments.
+    --@return string Description including a content preview.
+    describe = function(context, args)
+        local content = tostring(args.content or "")
+        local path = resolve(context, args.path)
+        local verb = fsx.stat(path) and "overwrite " or "create "
+        return verb .. display(context, path) .. " (" .. util.format_size(#content) .. ")\n\n" .. util.truncate(content, 1500)
+    end,
+    -- Write the file, keeping CRLF line ends when the existing file uses them.
+    --@param context table Tool context.
+    --@param args table Call arguments.
+    --@return string Confirmation or error.
+    --@return boolean True when the call failed.
+    run = function(context, args)
+        local path = resolve(context, args.path)
+        local content = tostring(args.content or "")
+        local existing = native.fs_read(path, 65536)
+        if existing and existing:find("\r\n", 1, true) then content = util.lf(content):gsub("\n", "\r\n") end
+        local ok, err = fsx.mkdirs(util.dirname(path))
+        if not ok then return "Cannot create folder for " .. path .. ": " .. tostring(err), true end
+        ok, err = native.fs_write(path, content)
+        if not ok then return "Cannot write " .. path .. ": " .. tostring(err), true end
+        return "Wrote " .. display(context, path) .. " (" .. util.format_size(#content) .. ").", false
+    end,
+}
+
+M.edit = {
+    name = "edit",
+    kind = "write",
+    description = "Replace exact text in a file. old must match the file exactly once (include surrounding lines to make it unique) unless all is true.",
+    parameters = schema({
+        path = { type = "string", description = "File, relative to the workspace or absolute." },
+        old = { type = "string", description = "Exact text to replace." },
+        new = { type = "string", description = "Replacement text." },
+        all = { type = "boolean", description = "Replace every occurrence. Default false." },
+    }, { "path", "old", "new" }),
+    -- Report the file an edit call changes.
+    --@param context table Tool context.
+    --@param args table Call arguments.
+    --@return table Canonical paths.
+    paths = function(context, args)
+        return { resolve(context, args.path) }
+    end,
+    -- Summarize an edit call as a small before/after view.
+    --@param context table Tool context.
+    --@param args table Call arguments.
+    --@return string Description.
+    describe = function(context, args)
+        local before = util.truncate(tostring(args.old or ""), 1200)
+        local after = util.truncate(tostring(args.new or ""), 1200)
+        return "edit " .. display(context, resolve(context, args.path)) .. "\n\n--- before\n" .. before .. "\n+++ after\n" .. after
+    end,
+    -- Apply the replacement, matching LF text against CRLF files too.
+    --@param context table Tool context.
+    --@param args table Call arguments.
+    --@return string Confirmation or error.
+    --@return boolean True when the call failed.
+    run = function(context, args)
+        local path = resolve(context, args.path)
+        local bytes, err = native.fs_read(path)
+        if not bytes then return "Cannot read " .. path .. ": " .. tostring(err), true end
+        local crlf = bytes:find("\r\n", 1, true) ~= nil
+        local text = util.lf(bytes)
+        local old, new = util.lf(tostring(args.old or "")), util.lf(tostring(args.new or ""))
+        if old == "" then return "old must not be empty", true end
+        local count, position = 0, 1
+        while true do
+            local found = text:find(old, position, true)
+            if not found then break end
+            count = count + 1
+            position = found + #old
+        end
+        if count == 0 then return "old text not found in " .. display(context, path) .. ". Read the file again and copy the text exactly.", true end
+        if count > 1 and not args.all then
+            return string.format("old text occurs %d times; add surrounding lines to make it unique or set all to true.", count), true
+        end
+        local pieces, cursor = {}, 1
+        while true do
+            local found = text:find(old, cursor, true)
+            if not found then break end
+            pieces[#pieces + 1] = text:sub(cursor, found - 1)
+            pieces[#pieces + 1] = new
+            cursor = found + #old
+            if not args.all then break end
+        end
+        pieces[#pieces + 1] = text:sub(cursor)
+        local result = table.concat(pieces)
+        if crlf then result = result:gsub("\n", "\r\n") end
+        local ok, write_err = native.fs_write(path, result)
+        if not ok then return "Cannot write " .. path .. ": " .. tostring(write_err), true end
+        return string.format("Edited %s (%d replacement%s).", display(context, path), args.all and count or 1,
+            (args.all and count or 1) == 1 and "" or "s"), false
+    end,
+}
+
+M.rename = {
+    name = "rename",
+    kind = "write",
+    description = "Move or rename a file or folder. Fails when the target exists.",
+    parameters = schema({
+        from = { type = "string", description = "Existing path." },
+        to = { type = "string", description = "New path." },
+    }, { "from", "to" }),
+    -- Report both paths a rename call changes.
+    --@param context table Tool context.
+    --@param args table Call arguments.
+    --@return table Canonical paths.
+    paths = function(context, args)
+        return { resolve(context, args.from), resolve(context, args.to) }
+    end,
+    -- Summarize a rename call for people.
+    --@param context table Tool context.
+    --@param args table Call arguments.
+    --@return string Description.
+    describe = function(context, args)
+        return "rename " .. display(context, resolve(context, args.from)) .. " -> " .. display(context, resolve(context, args.to))
+    end,
+    -- Move the file or folder.
+    --@param context table Tool context.
+    --@param args table Call arguments.
+    --@return string Confirmation or error.
+    --@return boolean True when the call failed.
+    run = function(context, args)
+        local from, to = resolve(context, args.from), resolve(context, args.to)
+        if fsx.stat(to) then return "Target already exists: " .. to, true end
+        fsx.mkdirs(util.dirname(to))
+        local ok, err = native.fs_rename(from, to)
+        if not ok then return "Cannot rename: " .. tostring(err), true end
+        return "Renamed " .. display(context, from) .. " to " .. display(context, to) .. ".", false
+    end,
+}
+
+M.delete = {
+    name = "delete",
+    kind = "write",
+    description = "Delete a file or an empty folder.",
+    parameters = schema({
+        path = { type = "string", description = "File or empty folder to delete." },
+    }, { "path" }),
+    -- Report the path a delete call removes.
+    --@param context table Tool context.
+    --@param args table Call arguments.
+    --@return table Canonical paths.
+    paths = function(context, args)
+        return { resolve(context, args.path) }
+    end,
+    -- Summarize a delete call for people.
+    --@param context table Tool context.
+    --@param args table Call arguments.
+    --@return string Description.
+    describe = function(context, args)
+        return "delete " .. display(context, resolve(context, args.path))
+    end,
+    -- Remove the file or empty folder.
+    --@param context table Tool context.
+    --@param args table Call arguments.
+    --@return string Confirmation or error.
+    --@return boolean True when the call failed.
+    run = function(context, args)
+        local path = resolve(context, args.path)
+        if util.normalize(path):lower() == util.normalize(context.workspace):lower() then
+            return "Refusing to delete the workspace itself.", true
+        end
+        local ok, err = native.fs_remove(path)
+        if not ok then return "Cannot delete " .. path .. ": " .. tostring(err), true end
+        return "Deleted " .. display(context, path) .. ".", false
+    end,
+}
+
+M.exec = {
+    name = "exec",
+    kind = "exec",
+    description = "Run a command with cmd.exe and return its output and exit code. No console window and no input; do not start interactive programs. Default time limit 120 seconds (max 1800).",
+    parameters = schema({
+        command = { type = "string", description = "Command line, as typed at a cmd.exe prompt." },
+        cwd = { type = "string", description = "Working directory. Default: the workspace." },
+        timeout = { type = "integer", description = "Time limit in seconds." },
+    }, { "command" }),
+    -- Report the working directory of a command.
+    --@param context table Tool context.
+    --@param args table Call arguments.
+    --@return table Canonical paths.
+    paths = function(context, args)
+        return { resolve(context, args.cwd) }
+    end,
+    -- Summarize a command for people.
+    --@param context table Tool context.
+    --@param args table Call arguments.
+    --@return string Description.
+    describe = function(context, args)
+        local cwd = resolve(context, args.cwd)
+        return tostring(args.command or "") .. "\n\n(in " .. cwd .. ")"
+    end,
+    -- Run the command through cmd.exe and report output and exit code.
+    --@param context table Tool context.
+    --@param args table Call arguments.
+    --@return string Output and exit status.
+    --@return boolean True when the command failed.
+    run = function(context, args)
+        local command = tostring(args.command or "")
+        if command:match("^%s*$") then return "command is empty", true end
+        local cwd = resolve(context, args.cwd)
+        local timeout = math.max(1, math.min(1800, math.tointeger(args.timeout) or 120))
+        local shell = native.env_get("ComSpec") or "cmd.exe"
+        local output, code, reason = run_process(context, '"' .. shell .. '" /d /s /c "' .. command .. '"', cwd, timeout)
+        if not code then return "Cannot start the command: " .. tostring(reason), true end
+        output = util.clip_middle(output, M.RESULT_LIMIT)
+        local status
+        if reason == "timeout" then status = "[stopped after " .. timeout .. " s time limit]"
+        elseif reason == "cancelled" then status = "[stopped by the user]"
+        else status = "[exit code " .. code .. "]" end
+        if output == "" then output = "(no output)" end
+        return output .. "\n" .. status, code ~= 0 or reason ~= nil
+    end,
+}
+
+M.lua = {
+    name = "lua",
+    kind = "exec",
+    description = "Run Lua 5.5 code inside yaca for calculations, text processing or file work when no suitable command exists. print() output is returned. Standard libraries are available, plus fs.read(path), fs.write(path, text) and fs.list(path) with UTF-8 paths.",
+    parameters = schema({
+        code = { type = "string", description = "Lua source code." },
+    }, { "code" }),
+    -- Report the workspace as the folder Lua code may touch.
+    --@param context table Tool context.
+    --@param args table Call arguments.
+    --@return table Canonical paths.
+    paths = function(context, args)
+        return { context.workspace }
+    end,
+    -- Show the code for approval.
+    --@param context table Tool context.
+    --@param args table Call arguments.
+    --@return string Description.
+    describe = function(context, args)
+        return util.truncate(tostring(args.code or ""), 3000)
+    end,
+    -- Run the code in a fresh environment with an instruction budget.
+    --@param context table Tool context.
+    --@param args table Call arguments.
+    --@return string Printed output and return values, or the error.
+    --@return boolean True when the code failed.
+    run = function(context, args)
+        local output = {}
+        local environment = {}
+        for _, name in ipairs({ "assert", "error", "ipairs", "next", "pairs", "pcall", "select", "tonumber",
+            "tostring", "type", "xpcall", "rawequal", "rawget", "rawset", "rawlen", "setmetatable", "getmetatable" }) do
+            environment[name] = _G[name]
+        end
+        environment.string, environment.table, environment.math = string, table, math
+        environment.utf8, environment.os, environment.io = utf8, os, io
+        environment.fs = {
+            read = native.fs_read, write = native.fs_write, list = native.fs_list, stat = native.fs_stat,
+        }
+        -- Capture print output instead of writing to the (absent) console.
+        --@param ... any Values to print.
+        --@return nil No return value.
+        environment.print = function(...)
+            local parts = {}
+            for index = 1, select("#", ...) do parts[index] = tostring((select(index, ...))) end
+            output[#output + 1] = table.concat(parts, "\t")
+        end
+        local chunk, err = load(tostring(args.code or ""), "=lua", "t", environment)
+        if not chunk then return "Syntax error: " .. tostring(err), true end
+        local thread = coroutine.create(chunk)
+        -- Abort code that runs too long so the window stays responsive.
+        --@param none No arguments.
+        --@return nil Does not return normally once the budget is spent.
+        debug.sethook(thread, function()
+            error("stopped: the code used its instruction budget (about 200 million steps)", 0)
+        end, "", 200000000)
+        local results = table.pack(coroutine.resume(thread))
+        local text = table.concat(output, "\n")
+        if not results[1] then return util.clip_middle(text .. (text ~= "" and "\n" or "") .. "Error: " .. tostring(results[2]), M.RESULT_LIMIT), true end
+        if results.n > 1 then
+            local values = {}
+            for index = 2, results.n do values[#values + 1] = tostring(results[index]) end
+            text = text .. (text ~= "" and "\n" or "") .. "=> " .. table.concat(values, ", ")
+        end
+        return util.clip_middle(text ~= "" and text or "(no output)", M.RESULT_LIMIT), false
+    end,
+}
+
+M.ORDER = { "list", "read", "search", "write", "edit", "rename", "delete", "exec", "lua" }
+
+-- Return the tool definitions sent to the model.
+--@param readonly boolean True to offer only reading tools.
+--@return table Array of {name, description, parameters}.
+function M.definitions(readonly)
+    local result = {}
+    for _, name in ipairs(M.ORDER) do
+        local tool = M[name]
+        if not readonly or tool.kind == "read" then
+            result[#result + 1] = { name = tool.name, description = tool.description, parameters = tool.parameters }
+        end
+    end
+    return result
+end
+
+-- Look up a tool by name.
+--@param name string Tool name from the model.
+--@return table|nil Tool, or nil when unknown.
+function M.get(name)
+    for _, known in ipairs(M.ORDER) do
+        if known == name then return M[name] end
+    end
+    return nil
+end
+
+return M

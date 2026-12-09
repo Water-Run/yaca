@@ -1,0 +1,26 @@
+# Build outputs and download cache
+build/
+out/
+/bin/
+
+# Compiled artifacts
+*.o
+*.a
+*.dll
+*.exe
+*.luac
+*.pyc
+__pycache__/
+
+# Local yaca data (settings with API keys, conversations)
+__yaca__/
+
+# Editors and systems
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+*.log
+.env
+.env.*

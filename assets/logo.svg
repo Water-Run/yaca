@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+Author: WaterRun
+Date: 2026-12-09
+File: logo.svg
+Description: yaca logo, after the Lua logo without its lettering. The planet and its moon become two agents looking at each other: each has one eye whose pupil points along the line between them. Circles only.
+-->
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <title>yaca</title>
+  <!-- orbit -->
+  <circle cx="128" cy="128" r="120" fill="none" stroke="#808080" stroke-width="3" stroke-dasharray="9 7"/>
+  <!-- the larger agent: body, eye, pupil looking up-right -->
+  <circle cx="128" cy="128" r="88" fill="#000080"/>
+  <circle cx="164.8" cy="91.2" r="28" fill="#ffffff"/>
+  <circle cx="174.0" cy="82.0" r="12" fill="#000080"/>
+  <!-- the smaller agent on the orbit: body, eye, pupil looking down-left -->
+  <circle cx="212.9" cy="43.1" r="28" fill="#000080"/>
+  <circle cx="205.8" cy="50.2" r="12" fill="#ffffff"/>
+  <circle cx="202.0" cy="54.0" r="5.5" fill="#000080"/>
+</svg>

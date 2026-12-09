@@ -1,0 +1,486 @@
+/*
+Author: WaterRun
+Date: 2026-12-09
+File: fs.c
+Description: UTF-8 file system and system information functions built on wide-character Win32 APIs, so non-ASCII paths work on every supported Windows version.
+*/
+
+#include "yaca.h"
+
+#include <stdlib.h>
+#include <string.h>
+
+/* Signature of RtlGetVersion, loaded dynamically from ntdll.
+ * @param info OSVERSIONINFOEXW* Structure receiving the true system version.
+ * @return LONG result NTSTATUS, zero on success.
+ */
+typedef LONG (WINAPI *rtl_get_version_fn)(OSVERSIONINFOEXW *info);
+
+/* Signature of IsWow64Process, loaded dynamically because early XP lacks it.
+ * @param process HANDLE Process to query.
+ * @param result BOOL* Receives TRUE for a 32-bit process on 64-bit Windows.
+ * @return BOOL result Non-zero on success.
+ */
+typedef BOOL (WINAPI *is_wow64_process_fn)(HANDLE process, BOOL *result);
+
+/* Converts a FILETIME to Unix seconds.
+ * @param time const_FILETIME* Windows timestamp in 100 ns units since 1601.
+ * @return lua_Integer result Seconds since 1970-01-01 UTC.
+ */
+static lua_Integer unix_seconds(const FILETIME *time)
+{
+  ULARGE_INTEGER value;
+  value.LowPart = time->dwLowDateTime;
+  value.HighPart = time->dwHighDateTime;
+  return (lua_Integer)((value.QuadPart / 10000000ULL) - 11644473600ULL);
+}
+
+/* Lua: fs_read(path, max_bytes?) reads a whole file or its first max_bytes bytes.
+ * @param L lua_State* Lua state holding the path and optional byte limit.
+ * @return int result 2 values: bytes and a truncated flag, or nil and an error message.
+ */
+static int l_fs_read(lua_State *L)
+{
+  WCHAR *path = yaca_check_wide(L, 1);
+  lua_Integer limit = luaL_optinteger(L, 2, -1);
+  HANDLE file;
+  LARGE_INTEGER size;
+  DWORD want, got = 0;
+  char *buffer;
+  int truncated = 0;
+  file = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                     NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+  free(path);
+  if (file == INVALID_HANDLE_VALUE) return yaca_push_win_error(L, "open", GetLastError());
+  if (!GetFileSizeEx(file, &size)) {
+    DWORD code = GetLastError();
+    CloseHandle(file);
+    return yaca_push_win_error(L, "stat", code);
+  }
+  if (size.QuadPart > 0x7fffffffLL && (limit < 0 || limit > 0x7fffffffLL)) {
+    CloseHandle(file);
+    lua_pushnil(L);
+    lua_pushliteral(L, "file is too large to read at once");
+    return 2;
+  }
+  want = (DWORD)size.QuadPart;
+  if (limit >= 0 && (LONGLONG)limit < size.QuadPart) {
+    want = (DWORD)limit;
+    truncated = 1;
+  }
+  buffer = (char *)malloc(want > 0 ? want : 1);
+  if (buffer == NULL) {
+    CloseHandle(file);
+    return luaL_error(L, "out of memory reading file");
+  }
+  while (got < want) {
+    DWORD chunk = 0;
+    if (!ReadFile(file, buffer + got, want - got, &chunk, NULL)) {
+      DWORD code = GetLastError();
+      free(buffer);
+      CloseHandle(file);
+      return yaca_push_win_error(L, "read", code);
+    }
+    if (chunk == 0) break;
+    got += chunk;
+  }
+  CloseHandle(file);
+  lua_pushlstring(L, buffer, got);
+  free(buffer);
+  lua_pushboolean(L, truncated);
+  return 2;
+}
+
+/* Writes all bytes to an open handle.
+ * @param file HANDLE Writable file handle.
+ * @param data const_char* Bytes to write.
+ * @param size size_t Number of bytes.
+ * @return int result 1 on success, 0 on failure with GetLastError() set.
+ */
+static int write_all(HANDLE file, const char *data, size_t size)
+{
+  while (size > 0) {
+    DWORD chunk = size > 0x100000 ? 0x100000 : (DWORD)size;
+    DWORD written = 0;
+    if (!WriteFile(file, data, chunk, &written, NULL)) return 0;
+    data += written;
+    size -= written;
+  }
+  return 1;
+}
+
+/* Lua: fs_write(path, bytes) replaces a file through a sibling temporary file.
+ * @param L lua_State* Lua state holding the path and content bytes.
+ * @return int result 1 value true, or nil and an error message.
+ * @effect Creates, flushes and renames a temporary file; leaves the old file intact on failure.
+ */
+static int l_fs_write(lua_State *L)
+{
+  size_t size = 0;
+  WCHAR *path = yaca_check_wide(L, 1);
+  const char *data = luaL_checklstring(L, 2, &size);
+  size_t length = wcslen(path);
+  WCHAR *temporary = (WCHAR *)malloc((length + 16) * sizeof(WCHAR));
+  HANDLE file;
+  if (temporary == NULL) {
+    free(path);
+    return luaL_error(L, "out of memory");
+  }
+  memcpy(temporary, path, length * sizeof(WCHAR));
+  wcscpy(temporary + length, L".yaca-tmp");
+  file = CreateFileW(temporary, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+  if (file == INVALID_HANDLE_VALUE) {
+    DWORD code = GetLastError();
+    free(path);
+    free(temporary);
+    return yaca_push_win_error(L, "create", code);
+  }
+  if (!write_all(file, data, size) || !FlushFileBuffers(file)) {
+    DWORD code = GetLastError();
+    CloseHandle(file);
+    DeleteFileW(temporary);
+    free(path);
+    free(temporary);
+    return yaca_push_win_error(L, "write", code);
+  }
+  CloseHandle(file);
+  if (!MoveFileExW(temporary, path, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+    DWORD code = GetLastError();
+    DeleteFileW(temporary);
+    free(path);
+    free(temporary);
+    return yaca_push_win_error(L, "replace", code);
+  }
+  free(path);
+  free(temporary);
+  lua_pushboolean(L, 1);
+  return 1;
+}
+
+/* Lua: fs_append(path, bytes) appends bytes, creating the file when needed.
+ * @param L lua_State* Lua state holding the path and bytes.
+ * @return int result 1 value true, or nil and an error message.
+ * @effect Writes to the file.
+ */
+static int l_fs_append(lua_State *L)
+{
+  size_t size = 0;
+  WCHAR *path = yaca_check_wide(L, 1);
+  const char *data = luaL_checklstring(L, 2, &size);
+  HANDLE file = CreateFileW(path, FILE_APPEND_DATA, FILE_SHARE_READ, NULL, OPEN_ALWAYS,
+                            FILE_ATTRIBUTE_NORMAL, NULL);
+  free(path);
+  if (file == INVALID_HANDLE_VALUE) return yaca_push_win_error(L, "open", GetLastError());
+  if (!write_all(file, data, size)) {
+    DWORD code = GetLastError();
+    CloseHandle(file);
+    return yaca_push_win_error(L, "append", code);
+  }
+  CloseHandle(file);
+  lua_pushboolean(L, 1);
+  return 1;
+}
+
+/* Pushes a table describing one file from its find data.
+ * @param L lua_State* Lua state receiving the table.
+ * @param data const_WIN32_FIND_DATAW* Directory entry information.
+ * @return void result Pushes one table with name, dir, size and mtime fields.
+ */
+static void push_entry(lua_State *L, const WIN32_FIND_DATAW *data)
+{
+  ULARGE_INTEGER size;
+  size.LowPart = data->nFileSizeLow;
+  size.HighPart = data->nFileSizeHigh;
+  lua_createtable(L, 0, 4);
+  yaca_push_wide(L, data->cFileName, -1);
+  lua_setfield(L, -2, "name");
+  lua_pushboolean(L, (data->dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0);
+  lua_setfield(L, -2, "dir");
+  lua_pushinteger(L, (lua_Integer)size.QuadPart);
+  lua_setfield(L, -2, "size");
+  lua_pushinteger(L, unix_seconds(&data->ftLastWriteTime));
+  lua_setfield(L, -2, "mtime");
+}
+
+/* Lua: fs_list(path) lists one directory without recursion.
+ * @param L lua_State* Lua state holding the directory path.
+ * @return int result 1 value: array of entry tables, or nil and an error message.
+ */
+static int l_fs_list(lua_State *L)
+{
+  WCHAR *path = yaca_check_wide(L, 1);
+  size_t length = wcslen(path);
+  WCHAR *pattern = (WCHAR *)malloc((length + 3) * sizeof(WCHAR));
+  WIN32_FIND_DATAW data;
+  HANDLE find;
+  int index = 0;
+  if (pattern == NULL) {
+    free(path);
+    return luaL_error(L, "out of memory");
+  }
+  memcpy(pattern, path, length * sizeof(WCHAR));
+  if (length > 0 && pattern[length - 1] != L'\\' && pattern[length - 1] != L'/') pattern[length++] = L'\\';
+  pattern[length++] = L'*';
+  pattern[length] = 0;
+  free(path);
+  find = FindFirstFileW(pattern, &data);
+  free(pattern);
+  if (find == INVALID_HANDLE_VALUE) {
+    DWORD code = GetLastError();
+    if (code == ERROR_FILE_NOT_FOUND) {
+      lua_newtable(L);
+      return 1;
+    }
+    return yaca_push_win_error(L, "list", code);
+  }
+  lua_newtable(L);
+  do {
+    if (wcscmp(data.cFileName, L".") == 0 || wcscmp(data.cFileName, L"..") == 0) continue;
+    push_entry(L, &data);
+    lua_rawseti(L, -2, ++index);
+  } while (FindNextFileW(find, &data));
+  FindClose(find);
+  return 1;
+}
+
+/* Lua: fs_stat(path) describes a file or directory.
+ * @param L lua_State* Lua state holding the path.
+ * @return int result 1 value: table with dir, size and mtime, or nil and an error message.
+ */
+static int l_fs_stat(lua_State *L)
+{
+  WCHAR *path = yaca_check_wide(L, 1);
+  WIN32_FILE_ATTRIBUTE_DATA data;
+  ULARGE_INTEGER size;
+  BOOL ok = GetFileAttributesExW(path, GetFileExInfoStandard, &data);
+  free(path);
+  if (!ok) return yaca_push_win_error(L, "stat", GetLastError());
+  size.LowPart = data.nFileSizeLow;
+  size.HighPart = data.nFileSizeHigh;
+  lua_createtable(L, 0, 3);
+  lua_pushboolean(L, (data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0);
+  lua_setfield(L, -2, "dir");
+  lua_pushinteger(L, (lua_Integer)size.QuadPart);
+  lua_setfield(L, -2, "size");
+  lua_pushinteger(L, unix_seconds(&data.ftLastWriteTime));
+  lua_setfield(L, -2, "mtime");
+  return 1;
+}
+
+/* Lua: fs_mkdir(path) creates one directory level; an existing directory counts as success.
+ * @param L lua_State* Lua state holding the path.
+ * @return int result 1 value true, or nil and an error message.
+ * @effect Creates a directory.
+ */
+static int l_fs_mkdir(lua_State *L)
+{
+  WCHAR *path = yaca_check_wide(L, 1);
+  BOOL ok = CreateDirectoryW(path, NULL);
+  DWORD code = GetLastError();
+  if (!ok && code == ERROR_ALREADY_EXISTS) {
+    DWORD attributes = GetFileAttributesW(path);
+    ok = attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_DIRECTORY);
+  }
+  free(path);
+  if (!ok) return yaca_push_win_error(L, "mkdir", code);
+  lua_pushboolean(L, 1);
+  return 1;
+}
+
+/* Lua: fs_remove(path) deletes a file or an empty directory.
+ * @param L lua_State* Lua state holding the path.
+ * @return int result 1 value true, or nil and an error message.
+ * @effect Deletes the file system object.
+ */
+static int l_fs_remove(lua_State *L)
+{
+  WCHAR *path = yaca_check_wide(L, 1);
+  DWORD attributes = GetFileAttributesW(path);
+  BOOL ok;
+  if (attributes == INVALID_FILE_ATTRIBUTES) {
+    DWORD code = GetLastError();
+    free(path);
+    return yaca_push_win_error(L, "remove", code);
+  }
+  if (attributes & FILE_ATTRIBUTE_READONLY) SetFileAttributesW(path, attributes & ~FILE_ATTRIBUTE_READONLY);
+  ok = (attributes & FILE_ATTRIBUTE_DIRECTORY) ? RemoveDirectoryW(path) : DeleteFileW(path);
+  if (!ok) {
+    DWORD code = GetLastError();
+    free(path);
+    return yaca_push_win_error(L, "remove", code);
+  }
+  free(path);
+  lua_pushboolean(L, 1);
+  return 1;
+}
+
+/* Lua: fs_rename(from, to) moves a file or directory without replacing an existing target.
+ * @param L lua_State* Lua state holding the source and destination paths.
+ * @return int result 1 value true, or nil and an error message.
+ * @effect Renames the file system object.
+ */
+static int l_fs_rename(lua_State *L)
+{
+  WCHAR *from = yaca_check_wide(L, 1);
+  WCHAR *to = yaca_check_wide(L, 2);
+  BOOL ok = MoveFileExW(from, to, MOVEFILE_COPY_ALLOWED | MOVEFILE_WRITE_THROUGH);
+  DWORD code = GetLastError();
+  free(from);
+  free(to);
+  if (!ok) return yaca_push_win_error(L, "rename", code);
+  lua_pushboolean(L, 1);
+  return 1;
+}
+
+/* Lua: fs_full_path(path) resolves a path against the current directory.
+ * @param L lua_State* Lua state holding the path.
+ * @return int result 1 value: absolute path, or nil and an error message.
+ */
+static int l_fs_full_path(lua_State *L)
+{
+  WCHAR *path = yaca_check_wide(L, 1);
+  WCHAR buffer[32768];
+  DWORD length = GetFullPathNameW(path, 32768, buffer, NULL);
+  free(path);
+  if (length == 0 || length >= 32768) return yaca_push_win_error(L, "full path", GetLastError());
+  yaca_push_wide(L, buffer, (int)length);
+  return 1;
+}
+
+/* Lua: fs_exe_path() returns the absolute path of the running executable.
+ * @param L lua_State* Lua state receiving the path.
+ * @return int result 1 value: executable path, or nil and an error message.
+ */
+static int l_fs_exe_path(lua_State *L)
+{
+  WCHAR buffer[32768];
+  DWORD length = GetModuleFileNameW(NULL, buffer, 32768);
+  if (length == 0 || length >= 32768) return yaca_push_win_error(L, "module path", GetLastError());
+  yaca_push_wide(L, buffer, (int)length);
+  return 1;
+}
+
+/* Lua: fs_cwd() returns the current working directory.
+ * @param L lua_State* Lua state receiving the path.
+ * @return int result 1 value: directory path, or nil and an error message.
+ */
+static int l_fs_cwd(lua_State *L)
+{
+  WCHAR buffer[32768];
+  DWORD length = GetCurrentDirectoryW(32768, buffer);
+  if (length == 0 || length >= 32768) return yaca_push_win_error(L, "current directory", GetLastError());
+  yaca_push_wide(L, buffer, (int)length);
+  return 1;
+}
+
+/* Lua: fs_drives() lists logical drive roots such as "C:\\".
+ * @param L lua_State* Lua state receiving the list.
+ * @return int result 1 value: array of drive root strings.
+ */
+static int l_fs_drives(lua_State *L)
+{
+  WCHAR buffer[512];
+  DWORD length = GetLogicalDriveStringsW(511, buffer);
+  WCHAR *cursor = buffer;
+  int index = 0;
+  lua_newtable(L);
+  if (length == 0 || length > 511) return 1;
+  while (*cursor) {
+    yaca_push_wide(L, cursor, -1);
+    lua_rawseti(L, -2, ++index);
+    cursor += wcslen(cursor) + 1;
+  }
+  return 1;
+}
+
+/* Lua: env_get(name) reads an environment variable.
+ * @param L lua_State* Lua state holding the variable name.
+ * @return int result 1 value: the value, or nil when unset.
+ */
+static int l_env_get(lua_State *L)
+{
+  WCHAR *name = yaca_check_wide(L, 1);
+  WCHAR buffer[32768];
+  DWORD length = GetEnvironmentVariableW(name, buffer, 32768);
+  free(name);
+  if (length == 0 || length >= 32768) {
+    lua_pushnil(L);
+    return 1;
+  }
+  yaca_push_wide(L, buffer, (int)length);
+  return 1;
+}
+
+/* Lua: sys_info() reports the real Windows version and machine facts.
+ * @param L lua_State* Lua state receiving the table.
+ * @return int result 1 value: table with major, minor, build, service_pack, server, wow64, computer, user and ui_language.
+ */
+static int l_sys_info(lua_State *L)
+{
+  OSVERSIONINFOEXW version;
+  rtl_get_version_fn rtl_get_version;
+  is_wow64_process_fn is_wow64_process;
+  BOOL wow64 = FALSE;
+  WCHAR name[256];
+  DWORD length;
+  memset(&version, 0, sizeof(version));
+  version.dwOSVersionInfoSize = sizeof(version);
+  rtl_get_version = (rtl_get_version_fn)(void *)GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "RtlGetVersion");
+  if (rtl_get_version == NULL || rtl_get_version(&version) != 0) {
+    version.dwOSVersionInfoSize = sizeof(version);
+    GetVersionExW((OSVERSIONINFOW *)&version);
+  }
+  is_wow64_process = (is_wow64_process_fn)(void *)GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "IsWow64Process");
+  if (is_wow64_process != NULL) is_wow64_process(GetCurrentProcess(), &wow64);
+  lua_createtable(L, 0, 9);
+  lua_pushinteger(L, (lua_Integer)version.dwMajorVersion);
+  lua_setfield(L, -2, "major");
+  lua_pushinteger(L, (lua_Integer)version.dwMinorVersion);
+  lua_setfield(L, -2, "minor");
+  lua_pushinteger(L, (lua_Integer)version.dwBuildNumber);
+  lua_setfield(L, -2, "build");
+  yaca_push_wide(L, version.szCSDVersion, -1);
+  lua_setfield(L, -2, "service_pack");
+  lua_pushboolean(L, version.wProductType != VER_NT_WORKSTATION);
+  lua_setfield(L, -2, "server");
+  lua_pushboolean(L, wow64);
+  lua_setfield(L, -2, "wow64");
+  length = 256;
+  if (GetComputerNameW(name, &length)) yaca_push_wide(L, name, (int)length);
+  else lua_pushliteral(L, "");
+  lua_setfield(L, -2, "computer");
+  length = 256;
+  if (GetUserNameW(name, &length)) yaca_push_wide(L, name, -1);
+  else lua_pushliteral(L, "");
+  lua_setfield(L, -2, "user");
+  lua_pushinteger(L, (lua_Integer)GetUserDefaultUILanguage());
+  lua_setfield(L, -2, "ui_language");
+  return 1;
+}
+
+static const luaL_Reg fs_functions[] = {
+  {"fs_read", l_fs_read},
+  {"fs_write", l_fs_write},
+  {"fs_append", l_fs_append},
+  {"fs_list", l_fs_list},
+  {"fs_stat", l_fs_stat},
+  {"fs_mkdir", l_fs_mkdir},
+  {"fs_remove", l_fs_remove},
+  {"fs_rename", l_fs_rename},
+  {"fs_full_path", l_fs_full_path},
+  {"fs_exe_path", l_fs_exe_path},
+  {"fs_cwd", l_fs_cwd},
+  {"fs_drives", l_fs_drives},
+  {"env_get", l_env_get},
+  {"sys_info", l_sys_info},
+  {NULL, NULL}
+};
+
+/* Registers the file system and system information functions into the module table.
+ * @param L lua_State* Lua state whose top value is the module table.
+ * @return void result Adds functions in place.
+ */
+void yaca_open_fs(lua_State *L)
+{
+  luaL_setfuncs(L, fs_functions, 0);
+}

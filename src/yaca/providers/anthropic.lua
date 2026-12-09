@@ -1,0 +1,167 @@
+--[[
+Author: WaterRun
+Date: 2026-12-09
+File: anthropic.lua
+Description: Anthropic Messages protocol adapter: maps yaca messages and tools to content blocks (merging consecutive same-role turns as the API requires) and folds streamed events into text, thinking and tool calls.
+]]
+
+local json = require("yaca.json")
+
+local M = {}
+
+M.API_VERSION = "2023-06-01"
+
+-- Convert yaca conversation messages to alternating Messages API turns.
+--@param messages table yaca messages.
+--@return table Wire messages whose content is always an array of blocks.
+local function wire_messages(messages)
+    local out = {}
+    -- Append blocks to the last turn when it has the same role, otherwise start a new turn.
+    --@param role string "user" or "assistant".
+    --@param blocks table Content blocks to add.
+    --@return nil No return value.
+    local function push(role, blocks)
+        if #blocks == 0 then return end
+        local last = out[#out]
+        if last and last.role == role then
+            for _, block in ipairs(blocks) do last.content[#last.content + 1] = block end
+        else
+            out[#out + 1] = { role = role, content = json.array(blocks) }
+        end
+    end
+    for _, message in ipairs(messages) do
+        if message.role == "user" then
+            push("user", { { type = "text", text = message.content ~= "" and message.content or "(empty)" } })
+        elseif message.role == "assistant" then
+            local blocks = {}
+            if message.content and message.content ~= "" then blocks[#blocks + 1] = { type = "text", text = message.content } end
+            for _, call in ipairs(message.tool_calls or {}) do
+                local input = json.decode(call.arguments ~= "" and call.arguments or "{}")
+                if type(input) ~= "table" then input = {} end
+                blocks[#blocks + 1] = { type = "tool_use", id = call.id, name = call.name, input = json.object(input) }
+            end
+            if #blocks == 0 then blocks[1] = { type = "text", text = "(no reply)" } end
+            push("assistant", blocks)
+        elseif message.role == "tool" then
+            push("user", { {
+                type = "tool_result",
+                tool_use_id = message.tool_call_id,
+                content = message.content ~= "" and message.content or "(no output)",
+                is_error = message.is_error or nil,
+            } })
+        end
+    end
+    return out
+end
+
+-- Build the HTTP request for one streamed message.
+--@param model table Model settings: endpoint, name, api_key, max_tokens.
+--@param system string System prompt.
+--@param messages table yaca messages.
+--@param tools table Tool definitions with name, description and parameters.
+--@return table Request with url, headers and body.
+function M.build(model, system, messages, tools)
+    local body = {
+        model = model.name,
+        max_tokens = (model.max_tokens and model.max_tokens > 0) and model.max_tokens or 8192,
+        system = system,
+        messages = wire_messages(messages),
+        stream = true,
+    }
+    if tools and #tools > 0 then
+        body.tools = json.array()
+        for _, tool in ipairs(tools) do
+            body.tools[#body.tools + 1] = { name = tool.name, description = tool.description, input_schema = tool.parameters }
+        end
+    end
+    local headers = {
+        { "Content-Type", "application/json" },
+        { "Accept", "text/event-stream" },
+        { "anthropic-version", M.API_VERSION },
+    }
+    if model.api_key and model.api_key ~= "" then headers[#headers + 1] = { "x-api-key", model.api_key } end
+    return { url = model.endpoint, headers = headers, body = json.encode(body) }
+end
+
+-- Create the accumulation state for one streamed reply.
+--@param none No arguments.
+--@return table Empty stream state.
+function M.new_state()
+    return { text = {}, blocks = {}, stop_reason = nil, usage = {}, done = false }
+end
+
+-- Fold one Server-Sent Event into the stream state.
+--@param state table Stream state from new_state.
+--@param event_name string SSE event name such as content_block_delta.
+--@param data string SSE data payload.
+--@param emit function Receives live deltas: {type="text"|"reasoning", text=} and {type="tool", name=}.
+--@return string|nil Error message when the stream reports a failure.
+function M.feed(state, event_name, data, emit)
+    local event = json.decode(data)
+    if type(event) ~= "table" then return nil end
+    local kind = event.type or event_name
+    if kind == "error" then
+        local err = type(event.error) == "table" and event.error or {}
+        return tostring(err.message or data)
+    elseif kind == "message_start" then
+        local usage = type(event.message) == "table" and event.message.usage or nil
+        if type(usage) == "table" then
+            state.usage.input = (json.value(usage.input_tokens) or 0)
+                + (json.value(usage.cache_read_input_tokens) or 0)
+                + (json.value(usage.cache_creation_input_tokens) or 0)
+        end
+    elseif kind == "content_block_start" then
+        local block = type(event.content_block) == "table" and event.content_block or {}
+        local index = (math.tointeger(json.value(event.index)) or 0) + 1
+        state.blocks[index] = { type = block.type, id = block.id, name = block.name, json = {} }
+        if block.type == "tool_use" then emit({ type = "tool", name = block.name }) end
+    elseif kind == "content_block_delta" then
+        local index = (math.tointeger(json.value(event.index)) or 0) + 1
+        local delta = type(event.delta) == "table" and event.delta or {}
+        local block = state.blocks[index]
+        if delta.type == "text_delta" and type(delta.text) == "string" then
+            state.text[#state.text + 1] = delta.text
+            emit({ type = "text", text = delta.text })
+        elseif delta.type == "thinking_delta" and type(delta.thinking) == "string" then
+            emit({ type = "reasoning", text = delta.thinking })
+        elseif delta.type == "input_json_delta" and block and type(delta.partial_json) == "string" then
+            block.json[#block.json + 1] = delta.partial_json
+        end
+    elseif kind == "message_delta" then
+        local delta = type(event.delta) == "table" and event.delta or {}
+        if type(delta.stop_reason) == "string" then state.stop_reason = delta.stop_reason end
+        if type(event.usage) == "table" then state.usage.output = json.value(event.usage.output_tokens) end
+    elseif kind == "message_stop" then
+        state.done = true
+    end
+    return nil
+end
+
+-- Produce the final reply from the stream state.
+--@param state table Stream state after the last event.
+--@return table Reply with text, tool_calls, stop_reason ("end", "tool_use", "max_tokens" or raw) and usage.
+function M.finish(state)
+    local calls = {}
+    for index = 1, #state.blocks do
+        local block = state.blocks[index]
+        if block and block.type == "tool_use" then
+            local arguments = table.concat(block.json)
+            calls[#calls + 1] = { id = block.id or ("toolu_" .. index), name = block.name or "", arguments = arguments ~= "" and arguments or "{}" }
+        end
+    end
+    local reason = state.stop_reason
+    if reason == "end_turn" or reason == "stop_sequence" then reason = "end" end
+    if #calls > 0 then reason = "tool_use" end
+    return { text = table.concat(state.text), tool_calls = calls, stop_reason = reason or "end", usage = state.usage }
+end
+
+-- Extract a readable message from an error response body.
+--@param body string Response body.
+--@return string|nil Error message when the body has the usual shape.
+function M.error_message(body)
+    local decoded = json.decode(body or "")
+    if type(decoded) == "table" and type(decoded.error) == "table" then return tostring(decoded.error.message) end
+    return nil
+end
+
+return M

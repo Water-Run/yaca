@@ -1,0 +1,159 @@
+--[[
+Author: WaterRun
+Date: 2026-12-09
+File: openai.lua
+Description: OpenAI Chat Completions protocol adapter: maps yaca messages and tools to the wire format and folds streamed chunks into text, reasoning and tool calls. Works with most OpenAI-compatible services and local servers.
+]]
+
+local json = require("yaca.json")
+
+local M = {}
+
+-- Convert yaca conversation messages to Chat Completions messages.
+--@param system string System prompt.
+--@param messages table yaca messages (user, assistant with tool_calls, tool).
+--@return table Wire messages.
+local function wire_messages(system, messages)
+    local out = { { role = "system", content = system } }
+    for _, message in ipairs(messages) do
+        if message.role == "user" then
+            out[#out + 1] = { role = "user", content = message.content }
+        elseif message.role == "assistant" then
+            local item = { role = "assistant", content = message.content ~= "" and message.content or json.null }
+            if message.tool_calls and #message.tool_calls > 0 then
+                item.tool_calls = json.array()
+                for _, call in ipairs(message.tool_calls) do
+                    item.tool_calls[#item.tool_calls + 1] = {
+                        id = call.id,
+                        type = "function",
+                        ["function"] = { name = call.name, arguments = call.arguments },
+                    }
+                end
+            end
+            out[#out + 1] = item
+        elseif message.role == "tool" then
+            out[#out + 1] = { role = "tool", tool_call_id = message.tool_call_id, content = message.content }
+        end
+    end
+    return out
+end
+
+-- Build the HTTP request for one streamed completion.
+--@param model table Model settings: endpoint, name, api_key, max_tokens.
+--@param system string System prompt.
+--@param messages table yaca messages.
+--@param tools table Tool definitions with name, description and parameters.
+--@return table Request with url, headers and body.
+function M.build(model, system, messages, tools)
+    local body = {
+        model = model.name,
+        messages = wire_messages(system, messages),
+        stream = true,
+        stream_options = { include_usage = true },
+    }
+    if tools and #tools > 0 then
+        body.tools = json.array()
+        for _, tool in ipairs(tools) do
+            body.tools[#body.tools + 1] = {
+                type = "function",
+                ["function"] = { name = tool.name, description = tool.description, parameters = tool.parameters },
+            }
+        end
+    end
+    if model.max_tokens and model.max_tokens > 0 then body.max_tokens = model.max_tokens end
+    local headers = { { "Content-Type", "application/json" }, { "Accept", "text/event-stream" } }
+    if model.api_key and model.api_key ~= "" then headers[#headers + 1] = { "Authorization", "Bearer " .. model.api_key } end
+    return { url = model.endpoint, headers = headers, body = json.encode(body) }
+end
+
+-- Create the accumulation state for one streamed reply.
+--@param none No arguments.
+--@return table Empty stream state.
+function M.new_state()
+    return { text = {}, calls = {}, stop_reason = nil, usage = {}, done = false }
+end
+
+-- Fold one Server-Sent Event into the stream state.
+--@param state table Stream state from new_state.
+--@param event_name string SSE event name (unused by this protocol).
+--@param data string SSE data payload.
+--@param emit function Receives live deltas: {type="text"|"reasoning", text=} and {type="tool", name=}.
+--@return string|nil Error message when the stream reports a failure.
+function M.feed(state, event_name, data, emit)
+    if data == "[DONE]" then
+        state.done = true
+        return nil
+    end
+    local chunk = json.decode(data)
+    if type(chunk) ~= "table" then return nil end
+    if type(chunk.error) == "table" then return tostring(chunk.error.message or data) end
+    if type(chunk.usage) == "table" then
+        state.usage.input = json.value(chunk.usage.prompt_tokens) or state.usage.input
+        state.usage.output = json.value(chunk.usage.completion_tokens) or state.usage.output
+    end
+    local choice = type(chunk.choices) == "table" and chunk.choices[1] or nil
+    if type(choice) ~= "table" then return nil end
+    local delta = type(choice.delta) == "table" and choice.delta or {}
+    local content = json.value(delta.content)
+    if type(content) == "string" and content ~= "" then
+        state.text[#state.text + 1] = content
+        emit({ type = "text", text = content })
+    end
+    local reasoning = json.value(delta.reasoning_content) or json.value(delta.reasoning)
+    if type(reasoning) == "string" and reasoning ~= "" then emit({ type = "reasoning", text = reasoning }) end
+    if type(delta.tool_calls) == "table" then
+        for _, part in ipairs(delta.tool_calls) do
+            local index = (math.tointeger(json.value(part.index)) or 0) + 1
+            local call = state.calls[index]
+            if not call then
+                call = { id = "", name = "", arguments = {} }
+                state.calls[index] = call
+            end
+            if type(json.value(part.id)) == "string" and part.id ~= "" then call.id = part.id end
+            local fn = type(part["function"]) == "table" and part["function"] or {}
+            if type(json.value(fn.name)) == "string" and fn.name ~= "" then
+                call.name = call.name .. fn.name
+                emit({ type = "tool", name = call.name })
+            end
+            if type(json.value(fn.arguments)) == "string" then call.arguments[#call.arguments + 1] = fn.arguments end
+        end
+    end
+    local finish = json.value(choice.finish_reason)
+    if type(finish) == "string" then state.stop_reason = finish end
+    return nil
+end
+
+-- Produce the final reply from the stream state.
+--@param state table Stream state after the last event.
+--@return table Reply with text, tool_calls, stop_reason ("end", "tool_use", "max_tokens" or raw) and usage.
+function M.finish(state)
+    local calls = {}
+    for index = 1, #state.calls do
+        local call = state.calls[index]
+        if call and call.name ~= "" then
+            calls[#calls + 1] = {
+                id = call.id ~= "" and call.id or ("call_" .. index),
+                name = call.name,
+                arguments = table.concat(call.arguments),
+            }
+        end
+    end
+    local reason = state.stop_reason
+    if reason == "stop" then reason = "end"
+    elseif reason == "tool_calls" or reason == "function_call" then reason = "tool_use"
+    elseif reason == "length" then reason = "max_tokens" end
+    if #calls > 0 then reason = "tool_use" end
+    return { text = table.concat(state.text), tool_calls = calls, stop_reason = reason or "end", usage = state.usage }
+end
+
+-- Extract a readable message from an error response body.
+--@param body string Response body.
+--@return string|nil Error message when the body has the usual shape.
+function M.error_message(body)
+    local decoded = json.decode(body or "")
+    if type(decoded) == "table" and type(decoded.error) == "table" then return tostring(decoded.error.message) end
+    if type(decoded) == "table" and type(decoded.error) == "string" then return decoded.error end
+    return nil
+end
+
+return M
