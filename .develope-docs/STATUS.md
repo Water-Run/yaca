@@ -11,7 +11,7 @@
   会话保存与打开。
 - 界面：主窗口（工作目录栏、RichEdit 对话、输入框、状态栏、菜单）、模型设置（含连接测试）、
   操作确认、打开对话；中英文界面；按 DPI 缩放；Common Controls 6 视觉样式。
-- Logo：根目录 `logo.svg`，由 Lua Logo 去掉文字、两个圆改成对视的智能体，只用圆；
+- Logo：根目录 `logo.svg`，由 Lua Logo 去掉文字、两个圆改成对视微笑的智能体（眼睛与月牙形的嘴都由圆构成），只用圆；
   已生成图标并嵌入 exe。
 - 用户文档改为传统软件风格的纯文本：`README.txt`、`README-zh.txt`、`THIRD_PARTY_NOTICES.txt`；
   上手内容并入 README，随发行包分发。
