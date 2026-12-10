@@ -541,7 +541,7 @@ end
 --@error Exits the build on failure.
 local function main()
     if arg[1] == "clean" then
-        local version = read_file(ROOT .. "/README.txt"):match("^yaca (%d+%.%d+%.%d+)[\r\n]")
+        local version = read_file(ROOT .. "/README.adoc"):match("^= yaca (%d+%.%d+%.%d+)[\r\n]")
         for _, path in ipairs({ SRC, OBJ, PREFIX, GEN, BUILD .. "/tools" }) do rmtree(path) end
         remove_product(BUILD .. "/host/lua.exe")
         remove_product(OUT .. "/yaca.exe")

@@ -24,12 +24,25 @@
 
 # 文档风格
 
-行文风格是第一要求。用户文档是 `README.txt`、`README-zh.txt` 和 `THIRD_PARTY_NOTICES.txt`，
-按传统软件随附文本的写法：严肃、简洁、概要。
+行文风格是第一要求。用户文档是 `README.adoc`、`README-zh.adoc` 和
+`THIRD_PARTY_NOTICES.adoc`，用 AsciiDoc 编写并在 GitHub 上渲染。语气按传统软件
+随附文档的写法：严肃、简洁、概要，行文流畅自然。
 
-- 纯文本，UTF-8。每行不超过 78 列（中文约 38 字）。不用 Markdown 语法。
-- 开头依次是：名称与版本、一句话说明、版权与许可、发布状态、另一语言版本的文件名。
-- 编号章节，标题大写（中文直接写标题），先列目录。参考数据用对齐的两列文本。
+- AsciiDoc，UTF-8，不用 Markdown。源文本每行不超过 78 列（中文约 38 字），
+  在记事本里也要读得通：不用 HTML 透传块和 `include::`。
+- 头部属性沿用现有三份文件：`:toc: macro`、`:sectnums:`、`:sectanchors:`、
+  `:experimental:`，以及 `env-github` 下的提示框图标。
+- 开头依次是：标题 `= yaca x.y.z`（打包脚本从首行读版本）、Logo、一句话说明、
+  版权与许可、发布状态、语言切换链接，然后是 `toc::[]`。
+- 章节编号由 `:sectnums:` 生成，每节有显式锚点。参考数据用表格；菜单、按钮、
+  按键用 `menu:`、`btn:`、`kbd:`；提示框只用于风险和状态，不要滥用。
+- 中文里行内格式紧挨汉字时用非受限写法（`**粗体**`）；行内代码、宏和网址前后
+  留空格、标点或换行，否则不会被识别。
+- 发行包内三份文档改名为 `.txt`、换成 CRLF，互链随之改写，由
+  `tools/package_release.py` 完成。仓库里只维护 `.adoc`。
+- 改完用 Asciidoctor 渲染检查，不得有警告，方法见 BUILD.md。
+- Logo 是根目录的 `logo.svg`，只用圆。深色配色写在 SVG 内的 `<style>` 里，
+  图标生成器只读属性，ICO 不受影响。
 - 只写当前版本。不写变更记录、开发过程和未来计划。日志在 git 里。
 - 只写用户需要的内容：是什么、要求、安装、配置、使用、文件、排错、构建、许可。
   不写实现细节，不穷举边界情况。
@@ -38,12 +51,13 @@
   无需安装；便携，U 盘即用；能承担长时间开发，但更常用于现场排障修复。
   不要写成“又一个编程 Agent”。
 - 两种语言的 README 章节编号与内容一一对应。
-- 发布状态：未发布时 README.txt 须含 “Target qualification pending”，README-zh.txt 须含
-  “目标资格验证待完成”。目前靠人工检查。
+- 发布状态：未发布时 README.adoc 与 THIRD_PARTY_NOTICES.adoc 须含
+  “Target qualification pending”，README-zh.adoc 须含“目标资格验证待完成”，
+  都放在 IMPORTANT 提示框中。目前靠人工检查。
 - 验收记录、资格证据、构建细节放 `.develope-docs/`（开发文档用 Markdown，中文）。
 - 只给机器看的说明留在这里，不进用户文档。
 
 # 版本
 
 版本号采用 x.y.z，当前为 1.0.0。修改版本时同步 `src/yaca/app.lua`、`native/yaca.rc`、
-`native/yaca.manifest`、`src/yaca/http.lua` 的 User-Agent 和两份 README。
+`native/yaca.manifest`、`src/yaca/http.lua` 的 User-Agent，以及三份用户文档的标题。

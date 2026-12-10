@@ -1,0 +1,85 @@
+= yaca 1.0.0: Third-Party Notices
+:toc: macro
+:toc-title: Contents
+:toclevels: 1
+:sectnums:
+:sectanchors:
+ifdef::env-github[]
+:tip-caption: :bulb:
+:note-caption: :information_source:
+:important-caption: :heavy_exclamation_mark:
+:caution-caption: :fire:
+:warning-caption: :warning:
+endif::[]
+
+*Components distributed inside the portable Windows AI agent.*
+
+Copyright (C) 2026 WaterRun.
+yaca is licensed under the GNU General Public License v3.0. See
+link:LICENSE[LICENSE].
+
+IMPORTANT: Development version, not yet released.
+Target qualification pending.
+
+The user guide is in link:README.adoc[README] (English) and
+link:README-zh.adoc[README-zh] (简体中文).
+
+toc::[]
+
+[#components]
+== Components
+
+`yaca.exe` contains the following third-party software. Each component
+remains under its own license.
+
+[cols="2,2,3",options="header"]
+|===
+|Component |Purpose |License
+
+|https://www.lua.org/[Lua] 5.5.1
+|Application runtime
+|MIT License; see <<lua-license>>
+
+|https://www.trustedfirmware.org/projects/mbed-tls/[Mbed TLS] 3.6.7
+|HTTPS support. This copy uses an entropy source compatible with
+Windows XP.
+|Apache License 2.0
+
+|https://curl.se/docs/caextract.html[Mozilla CA list] 2026-08-13
+|Trusted root certificates
+|Mozilla Public License 2.0
+
+|https://github.com/Water-Run/luainstaller[luainstaller] 1.8.3
+|Packaging tool and launcher
+|GNU Lesser General Public License v3.0
+
+|https://www.mingw-w64.org/[MinGW-w64] and libgcc from GCC 16
+|Windows startup code and GCC runtime support
+|ZPL 2.1 and the GCC Runtime Library Exception, each for its own part
+|===
+
+[#lua-license]
+== Lua license notice
+
+....
+Copyright (C) 1994-2026 Lua.org, PUC-Rio.
+
+Permission is hereby granted, free of charge, to any person obtaining
+a copy of this software and associated documentation files (the
+"Software"), to deal in the Software without restriction, including
+without limitation the rights to use, copy, modify, merge, publish,
+distribute, sublicense, and/or sell copies of the Software, and to
+permit persons to whom the Software is furnished to do so, subject to
+the following conditions:
+
+The above copyright notice and this permission notice shall be
+included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
+TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
+SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+....
