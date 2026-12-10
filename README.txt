@@ -30,8 +30,9 @@ through Windows 11 without installation.
 
 Copy it to a USB stick, plug it into a machine that needs attention, and
 double-click it. yaca reads files, runs commands and changes the system
-on your behalf, asking before each change. It can carry long development
-work, but is mostly used to diagnose and fix problems on the spot.
+on your behalf, subject to the selected permissions. It can handle long
+development projects, but is mostly used to diagnose and fix problems
+on the spot.
 
 Features:
 
@@ -39,7 +40,7 @@ Features:
     or runtime libraries are required.
   - Settings and conversations stay in a folder next to yaca.exe.
   - Works with OpenAI-compatible and Anthropic model services.
-  - Shows every write, deletion and command before it runs.
+  - Supports one-time and session approvals for writes and commands.
 
 
 2. SYSTEM REQUIREMENTS
@@ -72,7 +73,8 @@ The first start opens Settings > Model and connection.
   Model name       The model ID given by the service.
   API key          Leave empty for a local server without a key.
   Context length   Tokens the model accepts. Default 128000.
-  Max output       0 uses the service default.
+  Max output       With 0, OpenAI uses the service default and Anthropic
+                   uses 8192 tokens.
   HTTP proxy       Optional, for example 127.0.0.1:7890
   Timeout          Seconds to wait for the service. Default 300.
 

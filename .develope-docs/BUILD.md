@@ -9,7 +9,7 @@
 | MSYS2 的 `mingw-w64-i686-gcc`、`mingw-w64-i686-binutils` | 32 位 msvcrt 编译器、windres、objdump、strip |
 | Git for Windows | `git`、`patch`、`curl`，以及 Git Bash |
 | 任意 Lua 5.5 解释器（如 `lua55`） | 启动构建脚本 |
-| Python 3 与 `tools/comment_check_requirements.txt`、Pillow | 注释检查；重新生成图标时用 |
+| Python 3 | 发行打包使用标准库；注释检查需安装 `tools/comment_check_requirements.txt`，生成图标需 Pillow |
 
 ```sh
 pacman -S --needed mingw-w64-i686-gcc mingw-w64-i686-binutils
@@ -24,7 +24,7 @@ pacman -S --needed mingw-w64-i686-gcc mingw-w64-i686-binutils
 
 ```sh
 lua55 tools/build.lua          # 产物 build/out/yaca.exe
-lua55 tools/build.lua clean    # 清理输出，保留下载缓存
+lua55 tools/build.lua clean    # 清理构建产物，保留下载缓存和便携数据
 ```
 
 构建脚本依次：
@@ -32,23 +32,41 @@ lua55 tools/build.lua clean    # 清理输出，保留下载缓存
 1. 下载并按 `tools/deps.lua` 的 SHA-256 校验 Lua、Mbed TLS、CA 证书；按标签和提交
    克隆 luainstaller。缓存在 `build/cache/`。
 2. 解压，对 Mbed TLS 应用 `third_party/patches/mbedtls-3.6.7-winxp.patch`（校验摘要）。
+   归档或补丁摘要改变时重新解压。依赖对象缓存同时核对编译器路径、版本及编译选项。
 3. 编译 Lua（去掉 `lua.c`、`luac.c`、`linit.c`）、Mbed TLS、`native/*.c` 和生成的
    CA 证书源文件，归档为 `build/prefix/lib/liblua.a`。
 4. 用同一个库链接 32 位控制台解释器 `build/host/lua.exe`。
 5. 编译资源，生成编译器包装，用 luainstaller 打包 `src/main.lua`（`--file-mode no-extract`）。
-6. strip，并审计 PE（见 [ARCHITECTURE.md](ARCHITECTURE.md#兼容性约束)），
-   导入表写到 `build/out/imports.txt`。
+6. 在 `build/obj/package/` 内 strip 并审计 PE。审计通过后安装到 `build/out/`，
+   写入 `imports.txt`。打包或审计失败时可以继续使用之前的 exe。
+
+## 发行打包
+
+在仓库根目录运行：
+
+```sh
+lua55 tools/build.lua dist
+```
+
+该命令先构建并审计本次的可执行文件，再用 Python 3 标准库生成
+`build/out/yaca-1.0.0-win32.zip`。ZIP 根目录包含 `yaca.exe`、`README.txt`、
+`README-zh.txt`、`LICENSE` 和 `THIRD_PARTY_NOTICES.txt`。包名取自两份 README
+首行的版本。普通构建和打包都保留输出目录里的 `__yaca__`。
+`clean` 在输出目录中只移除 `yaca.exe`、`imports.txt` 和当前版本的发行 ZIP。
 
 ## 测试
 
 ```sh
 build/host/lua.exe test/run.lua
+python test/http_transport.py build/out/yaca.exe
 python tools/check_code_comments.py --summary-only
 ```
 
 `test/run.lua` 覆盖 JSON、路径、INI、URL、SSE、两种协议的流式解析和请求构造、
 权限、Markdown、压缩触发、文件工具和会话存储。它在 `build/host/lua.exe` 下运行，
 文件相关测试用的是真实原生函数，临时文件在 `build/test-scratch/`。
+`test/http_transport.py` 在回环地址上用发行程序核对分块响应、传输中断、无正文状态、
+普通 HTTP 代理和连接失败。Windows Server 2008 上也可用 Python 2.7 运行这个测试。
 
 ## 自检模式
 
@@ -63,7 +81,25 @@ python tools/check_code_comments.py --summary-only
 
 `--selftest-agent` 会自动批准所有操作，只能指向测试服务。
 
-## 在目标机上验证
+## XP SP3 和 Windows 7 SP1 逻辑验证
+
+对要交付的同一份 `yaca.exe` 核对以下项目，并把结果与包摘要记入 [STATUS.md](STATUS.md)。
+
+- 审计最终 PE 的架构、GUI 子系统版本、导入 DLL 及符号；复核本次新增的静态和动态 API。
+  构建使用 i686、msvcrt、`WINVER=0x0501` 和 `_WIN32_WINNT=0x0501`。
+- 检查版本探测、RichEdit 和字体的回退路径。XP 大小的 `NONCLIENTMETRICSW`
+  以消息字体字段结尾。系统消息字体查询失败时，程序再查询系统图标标题字体。
+  参考 [Microsoft 的结构说明](https://learn.microsoft.com/en-us/windows/win32/api/winuser/ns-winuser-nonclientmetricsw)
+  和 [RichEdit 版本表](https://learn.microsoft.com/en-us/windows/win32/controls/about-rich-edit-controls)。
+- 检查 TLS 的 CryptoAPI 熵源、内置 CA 及作业对象的异常分支。XP 和 Windows 7
+  每个进程只允许加入一个作业。子进程已属于不可嵌套作业时，取消回退为终止直接子进程。
+  参考 [Microsoft 的作业对象说明](https://learn.microsoft.com/en-us/windows/win32/procthread/job-objects)。
+
+## Windows Server 2008 实机验证
+
+先运行 `ssh jump`，再运行 `ssh win2008`。在独立测试目录解压发行 ZIP，
+核对 ZIP 和 exe 的 SHA-256。核心、HTTPS 以及两个协议的模拟服务测试均使用解压出的 exe。
+界面自检另在交互桌面运行，核对三张 BMP 的可见内容及报告。
 
 通过 SSH 运行时进程在 Session 0，没有可见桌面，截图是全黑的。界面自检要放到已登录
 用户的交互会话里，例如：
@@ -75,6 +111,20 @@ schtasks /Delete /TN yacaui /F
 ```
 
 `--selftest-core` 和 `--selftest-net` 在 SSH 会话里直接运行即可。
+
+## 真实模型回合
+
+将同一份便携包解压到独立目录，在主窗口选择一个空工作目录，设置协议、完整接口地址、
+模型 ID 和标准权限。两种协议分别创建新对话，执行以下两轮：
+
+1. 要求模型用 `write` 创建 `proof.txt`，内容为 `YACA_OK`。核对确认框里的文件名和
+   内容，允许一次。模型答复后，检查文件恰为 7 字节。
+2. 在工作目录的 `input.txt` 写入随机标记。消息中只给文件名，要求模型用 `read`
+   读取并回答标记。核对最终回复，退出后检查 `__yaca__/sessions/` 中的会话，
+   确认两次工具结果的 ID 都与相应调用匹配。
+
+记录客户端系统、exe 摘要、服务端、模型 ID、流式响应和确认次数。最近一次实机结果见
+[STATUS.md](STATUS.md#真实模型回合2026-12-10)。
 
 ## 更新图标
 

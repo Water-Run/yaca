@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-09
+Date: 2026-12-10
 File: util.lua
 Description: Pure string and Windows path helpers shared by the agent, tools and user interface. No I/O.
 ]]
@@ -48,7 +48,7 @@ end
 --@return boolean True when text was shortened.
 function M.truncate(text, limit)
     if #text <= limit then return text, false end
-    local stop = limit
+    local stop = math.max(0, limit)
     while stop > 0 do
         local byte = text:byte(stop + 1)
         if not byte or byte < 0x80 or byte >= 0xC0 then break end
@@ -57,21 +57,24 @@ function M.truncate(text, limit)
     return text:sub(1, stop), true
 end
 
--- Keep the head and tail of long text and mark the omitted middle.
+-- Keep the head and tail of long text within the budget, including the omission marker.
 --@param text string Valid UTF-8 text.
 --@param limit integer Maximum number of bytes to keep in total.
---@return string Possibly shortened text with an omission marker.
+--@return string Shortened text, or just a UTF-8 prefix when the marker would consume the budget.
 function M.clip_middle(text, limit)
     if #text <= limit then return text end
-    local head = M.truncate(text, math.floor(limit * 0.6))
-    local tail_budget = limit - #head
+    local marker = "\n\n[... %d bytes omitted ...]\n\n"
+    local available = limit - #string.format(marker, #text)
+    if available <= 0 then return (M.truncate(text, limit)) end
+    local head = M.truncate(text, math.floor(available * 0.6))
+    local tail_budget = available - #head
     local tail_start = #text - tail_budget + 1
     while tail_start <= #text do
         local byte = text:byte(tail_start)
         if byte < 0x80 or byte >= 0xC0 then break end
         tail_start = tail_start + 1
     end
-    return head .. string.format("\n\n[... %d bytes omitted ...]\n\n", tail_start - #head - 1) .. text:sub(tail_start)
+    return head .. string.format(marker, tail_start - #head - 1) .. text:sub(tail_start)
 end
 
 -- Split text into lines without their terminators.
@@ -110,7 +113,7 @@ end
 
 -- Join a base directory and a relative path.
 --@param base string Absolute directory.
---@param relative string Relative or absolute path.
+--@param relative string|nil Relative or absolute path; nil retains the base.
 --@return string Joined path; an absolute relative argument wins.
 function M.join(base, relative)
     if relative == nil or relative == "" or relative == "." then return M.normalize(base) end

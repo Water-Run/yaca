@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-09
+Date: 2026-12-10
 File: selftest.lua
 Description: Built-in checks used to verify a build on a target machine without a person at the screen: renders the windows into BMP files, performs an HTTPS request, and exercises the tools against a scratch folder. Each writes a plain-text report.
 ]]
@@ -34,13 +34,15 @@ net start wuauserv
 
 > 中文显示测试：磁盘空间不足，建议清理临时文件。]]
 
--- Append lines to a report file.
+-- Finish a self-test after attempting to save its report.
 --@param path string Report path.
---@param lines table Lines to write.
+--@param lines table Ordered report lines.
+--@param code integer Exit code for the tested operation.
 --@return nil No return value.
---@effect Writes the file.
-local function write_report(path, lines)
-    native.fs_write(path, table.concat(lines, "\r\n") .. "\r\n")
+--@effect Writes the report and quits the message loop with code 1 if writing failed.
+local function finish_report(path, lines, code)
+    local written = native.fs_write(path, table.concat(lines, "\r\n") .. "\r\n")
+    native.ui_quit(written and code or 1)
 end
 
 -- Wait for a number of milliseconds inside a scheduled coroutine.
@@ -67,7 +69,7 @@ end
 -- Render the main window and dialogs into BMP files.
 --@param app_module table yaca.app module.
 --@param directory string Output folder for images and report.txt.
---@return integer Exit code.
+--@return integer Zero when three captures and a nonempty transcript were recorded, otherwise one.
 --@effect Creates windows, writes files and runs the message loop.
 function M.ui(app_module, directory)
     directory = util.canonical(native.fs_full_path(directory))
@@ -79,9 +81,22 @@ function M.ui(app_module, directory)
     report[#report + 1] = string.format("dpi=%d ui_font=%s mono_font=%s rich=%s font_px=%d",
         info.dpi, info.ui_font, info.mono_font, info.rich_class, info.font_px)
     report[#report + 1] = "system=" .. prompt.system_line()
+    -- Capture one window or fail the scheduled script with the image name and OS error.
+    --@param handle integer Native window handle id.
+    --@param filename string BMP file name within the self-test directory.
+    --@return nil No return value.
+    --@effect Writes a BMP and records its name in the report.
+    --@error Raises when capture or writing fails.
+    local function capture(handle, filename)
+        local ok, err = native.ui_capture(handle, util.join(directory, filename))
+        if not ok then error(filename .. ": " .. tostring(err)) end
+        report[#report + 1] = filename .. " ok"
+    end
     -- Fill the transcript, capture each window, then quit.
     --@param none No arguments.
     --@return nil No return value.
+    --@effect Writes three BMP files and the UI report.
+    --@error Raises if capture fails or the transcript has no characters.
     local function script()
         window.truncate(view, 0)
         window.user_message(view, "帮我看看 C 盘为什么满了 / Why is drive C full?")
@@ -93,33 +108,30 @@ function M.ui(app_module, directory)
         window.end_reply(view, SAMPLE)
         window.set_status(view, "Ready", "gpt-test  |  standard", "in 1.2k / out 300 tokens")
         pause(1200)
-        local ok, err = native.ui_capture(view.window, util.join(directory, "main.bmp"))
-        report[#report + 1] = "main.bmp " .. (ok and "ok" or tostring(err))
+        capture(view.window, "main.bmp")
         local settings_dialog = dialogs.settings(view.window, app.settings, ignore)
         pause(900)
-        ok, err = native.ui_capture(settings_dialog, util.join(directory, "settings.bmp"))
-        report[#report + 1] = "settings.bmp " .. (ok and "ok" or tostring(err))
+        capture(settings_dialog, "settings.bmp")
         kit.close_modal(settings_dialog)
         local approval, finish = dialogs.approval(view.window, {
             kind = "exec", reason = "exec",
             description = "net stop wuauserv\n\n(in C:\\Users\\Admin)",
         }, ignore)
         pause(900)
-        ok, err = native.ui_capture(approval, util.join(directory, "approval.bmp"))
-        report[#report + 1] = "approval.bmp " .. (ok and "ok" or tostring(err))
+        capture(approval, "approval.bmp")
         finish("deny")
-        report[#report + 1] = "transcript_chars=" .. native.ui_rich_length(view.transcript)
+        local length = native.ui_rich_length(view.transcript)
+        report[#report + 1] = "transcript_chars=" .. length
+        assert(length > 0, "empty transcript")
         report[#report + 1] = "result=PASS"
-        write_report(util.join(directory, "report.txt"), report)
-        native.ui_quit(0)
+        finish_report(util.join(directory, "report.txt"), report, 0)
     end
     -- Record a failure in the report and quit with an error code.
     --@param message string Error with traceback.
     --@return nil No return value.
     local function failed(message)
         report[#report + 1] = "result=FAIL " .. message
-        write_report(util.join(directory, "report.txt"), report)
-        native.ui_quit(1)
+        finish_report(util.join(directory, "report.txt"), report, 1)
     end
     sched.spawn(script, failed)
     return native.ui_run()
@@ -129,7 +141,7 @@ end
 --@param url string Address to fetch.
 --@param report_path string Report file path.
 --@param proxy string|nil Optional HTTP proxy.
---@return integer Exit code: 0 when a response arrived.
+--@return integer Zero when an HTTP response arrived and its report was saved, otherwise one.
 --@effect Opens a network connection and writes the report.
 function M.net(url, report_path, proxy)
     native.ui_init()
@@ -139,35 +151,32 @@ function M.net(url, report_path, proxy)
     native.events_set_handler(function(event)
         sched.dispatch(event)
     end)
-    local code = 1
     -- Perform the request and quit the loop.
     --@param none No arguments.
     --@return nil No return value.
+    --@effect Fetches the test URL, writes its HTTP result and quits the loop.
     local function script()
         local started = native.now_ms()
         local response, err = http.request({ url = url, method = "GET", timeout_ms = 30000, proxy = http.parse_proxy(proxy) })
-        local lines = { "yaca net self-test", "url=" .. url, "elapsed_ms=" .. (native.now_ms() - started) }
+        local elapsed = (native.now_ms() - started) & 0xffffffff
+        local lines = { "yaca net self-test", "url=" .. url, "elapsed_ms=" .. elapsed }
         if response then
             lines[#lines + 1] = "status=" .. response.status
             lines[#lines + 1] = "body_bytes=" .. #response.body
             lines[#lines + 1] = "body_head=" .. util.truncate(response.body:gsub("%s+", " "), 200)
-            code = 0
         else
             lines[#lines + 1] = "error=" .. tostring(err)
         end
-        write_report(report_path, lines)
-        native.ui_quit(code)
+        finish_report(report_path, lines, response and 0 or 1)
     end
     -- Record an unexpected failure.
     --@param message string Error with traceback.
     --@return nil No return value.
     local function failed(message)
-        write_report(report_path, { "yaca net self-test", "error=" .. message })
-        native.ui_quit(1)
+        finish_report(report_path, { "yaca net self-test", "error=" .. message }, 1)
     end
     sched.spawn(script, failed)
-    native.ui_run()
-    return code
+    return native.ui_run()
 end
 
 -- Run one complete agent turn against a model endpoint, approving every request automatically.
@@ -177,6 +186,7 @@ end
 --@param report_path string Report file path.
 --@return integer Exit code: 0 when the turn finished with tool use and a final answer.
 --@effect Sends requests to the endpoint, runs approved tools in the scratch folder and writes the report.
+--@error Setup errors propagate to the entry point before the agent loop starts.
 function M.agent(endpoint, protocol, directory, report_path)
     local loop = require("yaca.agent.loop")
     local sessions = require("yaca.sessions")
@@ -216,13 +226,12 @@ function M.agent(endpoint, protocol, directory, report_path)
         --@param reply table Final reply.
         --@return nil No return value.
         on_assistant_end = function(reply) log("reply stop=" .. reply.stop_reason .. " text=" .. util.truncate(reply.text, 80)) end,
-        -- Record a tool call.
+        -- Record a tool call in the report.
         --@param call table Tool call.
         --@param description string Human description.
         --@param state string Call state.
         --@return nil No return value.
         on_tool = function(call, description, state)
-            counts.tools = counts.tools + 1
             log("tool " .. call.name .. " " .. state)
         end,
         -- Record a tool result.
@@ -231,6 +240,8 @@ function M.agent(endpoint, protocol, directory, report_path)
         --@param failed boolean True when the call failed.
         --@return nil No return value.
         on_tool_result = function(call, text, failed)
+            if failed then counts.errors = counts.errors + 1
+            else counts.tools = counts.tools + 1 end
             log("result " .. call.name .. (failed and " FAILED " or " ok ") .. util.truncate(text:gsub("%s+", " "), 80))
         end,
         -- Record a notice.
@@ -249,12 +260,13 @@ function M.agent(endpoint, protocol, directory, report_path)
         --@return nil No return value.
         on_busy = function(busy)
             if busy then return end
+            local messages = agent.session.messages
+            local last = messages[#messages]
             local pass = counts.errors == 0 and counts.tools >= 2 and counts.asks >= 1 and counts.text > 0
-                and #agent.session.messages >= 5
+                and last and last.role == "assistant" and #(last.tool_calls or {}) == 0 and last.content ~= ""
             log(string.format("messages=%d text_bytes=%d tools=%d approvals=%d", #agent.session.messages, counts.text, counts.tools, counts.asks))
             log(pass and "result=PASS" or "result=FAIL")
-            write_report(report_path, lines)
-            native.ui_quit(pass and 0 or 1)
+            finish_report(report_path, lines, pass and 0 or 1)
         end,
         -- Record usage updates.
         --@param session table Session.
@@ -315,6 +327,7 @@ function M.core(directory, report_path)
     --@param expect string Plain text that must appear in the result.
     --@param should_fail boolean|nil True when the tool is expected to report a failure.
     --@return nil No return value.
+    --@effect Runs the named tool in the scratch workspace and records its result.
     local function check(name, args, expect, should_fail)
         local ok, text, failed = pcall(tools[name].run, context, args)
         local pass = ok and (not failed) == (not should_fail) and tostring(text):find(expect, 1, true) ~= nil
@@ -335,19 +348,18 @@ function M.core(directory, report_path)
         check("exec", { command = "ver & echo 中文输出 & cd" }, "exit code 0")
         check("exec", { command = "type 测试\\renamed.txt" }, "line 1")
         check("exec", { command = "ping -n 30 127.0.0.1", timeout = 2 }, "time limit", true)
-        check("lua", { code = "local s = 0 for i = 1, 100 do s = s + i end print(s) return #fs.list('.')" }, "5050")
+        check("lua", { code = "assert(fs.read('测试/renamed.txt'):find('line 1', 1, true)) "
+            .. "local s = 0 for i = 1, 100 do s = s + i end return s" }, "5050")
         check("delete", { path = "测试\\renamed.txt" }, "Deleted")
         lines[#lines + 1] = failures == 0 and "result=PASS" or ("result=FAIL " .. failures)
-        write_report(report_path, lines)
-        native.ui_quit(failures == 0 and 0 or 1)
+        finish_report(report_path, lines, failures == 0 and 0 or 1)
     end
     -- Record an unexpected failure.
     --@param message string Error with traceback.
     --@return nil No return value.
     local function failed(message)
         lines[#lines + 1] = "result=FAIL " .. message
-        write_report(report_path, lines)
-        native.ui_quit(1)
+        finish_report(report_path, lines, 1)
     end
     sched.spawn(script, failed)
     return native.ui_run()

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # Author: WaterRun
-# Date: 2026-10-20
+# Date: 2026-12-10
 # File: check_code_comments.py
 # Description: Inventories owned source declarations and rejects missing or mismatched contract comments.
 
@@ -13,6 +13,7 @@ This checker and its parsers are build tools, not yaca runtime dependencies.
 import argparse
 import collections
 import datetime
+import hashlib
 import importlib
 import json
 import pathlib
@@ -26,6 +27,7 @@ from tree_sitter import Language, Parser
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 LANGUAGES = {".lua": "lua", ".c": "c", ".h": "c", ".py": "python",
              ".sh": "bash", ".ps1": "powershell"}
+HEADER_ONLY = {".rc", ".manifest", ".svg"}
 FUNCTIONS = {"lua": {"function_declaration", "function_definition"},
              "c": {"function_definition", "preproc_function_def"},
              "python": {"function_definition", "lambda"},
@@ -83,7 +85,8 @@ def source_paths():
     result = subprocess.check_output(
         ["git", "ls-files", "--cached", "--others", "--exclude-standard", "-z"], cwd=ROOT)
     paths = sorted(set(pathlib.Path(name) for name in result.decode("utf-8").split("\0") if name))
-    return [path for path in paths if path.suffix in LANGUAGES and (ROOT / path).is_file()]
+    return [path for path in paths if (path.suffix in LANGUAGES or path.suffix in HEADER_ONLY)
+            and (ROOT / path).is_file()]
 
 
 # Validate fixed file-header fields with either LF or CRLF line endings.
@@ -98,8 +101,10 @@ def header_errors(path, source):
         text = text.partition("\n")[2]
     if path.suffix == ".lua":
         match = re.match(r"--\[\[\n(.*?)\n\]\]", text, re.S)
-    elif path.suffix in {".c", ".h"}:
+    elif path.suffix in {".c", ".h", ".rc"}:
         match = re.match(r"/\*\n(.*?)\n\*/", text, re.S)
+    elif path.suffix in {".manifest", ".svg"}:
+        match = re.match(r"(?:<\?xml[^?]*\?>\s*)?<!--\n(.*?)\n-->", text, re.S)
     elif path.suffix == ".ps1":
         match = re.match(r"<#\n(.*?)\n#>", text, re.S)
     else:
@@ -285,6 +290,26 @@ def declaration_kind(node, source, language):
     return None
 
 
+# Count explicit return expressions in a Lua function, excluding any nested functions.
+#@param node Node Lua function whose own return statements are being checked.
+#@return int Largest number of expressions in a single return; forwarded results need semantic review.
+def explicit_returns(node):
+    largest = 0
+    pending = list(node.named_children)
+    while pending:
+        child = pending.pop()
+        if child.type in FUNCTIONS["lua"]:
+            continue
+        if child.type == "return_statement":
+            for values in child.named_children:
+                if values.type == "expression_list":
+                    count = sum(item.type != "comment" for item in values.named_children)
+                    largest = max(largest, count)
+        else:
+            pending.extend(child.named_children)
+    return largest
+
+
 # Check one declaration's markers against its actual signature.
 #@param kind str Contract category.
 #@param params list[str]|None Formal parameters, with None for positional shell signatures.
@@ -431,12 +456,19 @@ def audit_source(path, source, parser, language=None, check_header=True):
         params = parameters(node, source, language) if kind in {"function", "callback"} else None
         fields = declared_fields(node, source, language) if kind not in {"function", "callback"} else []
         errors = contract_errors(kind, params, doc) + field_errors(fields, doc)
+        if language == "lua" and kind == "function":
+            returns = explicit_returns(node)
+            markers = len(re.findall(r"@return\b", doc))
+            if markers < returns:
+                errors.append("document each of the %d explicit return positions" % returns)
         if kind in {"function", "callback"} and offset >= 0:
             if offset in used:
                 errors.append("one comment block cannot document multiple functions")
             used.add(offset)
-        record = {"kind": kind, "line": node.start_point.row + 1,
-                  "name": spelling(source, node.child_by_field_name("name")),
+        name = spelling(source, node.child_by_field_name("name"))
+        if language == "c" and not name and kind in {"function", "callback"}:
+            name = c_name(node.child_by_field_name("declarator"), source)
+        record = {"kind": kind, "line": node.start_point.row + 1, "name": name,
                   "parameters": params, "fields": fields, "errors": errors}
         result["declarations"].append(record)
         for error in errors:
@@ -459,11 +491,18 @@ def audit_source(path, source, parser, language=None, check_header=True):
 
 # Audit a file without accepting parse errors as an implicit exemption.
 #@param path Path Repository-relative source path.
-#@param parser Parser Grammar selected for the file suffix.
-#@return dict Source inventory and all actionable violations for this file.
+#@param parser Parser|None Grammar for source files, or None for header-only resources.
+#@return dict File digest, declaration inventory and violations; resources report header violations only.
 #@effect Reads the source; never rewrites it.
 def audit_file(path, parser):
-    return audit_source(path, (ROOT / path).read_bytes(), parser)
+    source = (ROOT / path).read_bytes()
+    if path.suffix in HEADER_ONLY:
+        report = {"path": path.as_posix(), "declarations": [],
+                  "errors": [{"line": 1, "message": message} for message in header_errors(path, source)]}
+    else:
+        report = audit_source(path, source, parser)
+    report["sha256"] = hashlib.sha256(source).hexdigest()
+    return report
 
 
 # Run the complete inventory and fail when any owned source violates the standard.
@@ -479,7 +518,7 @@ def main():
     for name in set(LANGUAGES.values()):
         grammar = importlib.import_module("tree_sitter_" + name)
         parsers[name] = Parser(Language(grammar.language()))
-    reports = [audit_file(path, parsers[LANGUAGES[path.suffix]]) for path in source_paths()]
+    reports = [audit_file(path, parsers.get(LANGUAGES.get(path.suffix))) for path in source_paths()]
     totals = collections.Counter()
     failures = 0
     for report in reports:

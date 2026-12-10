@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-09
+Date: 2026-12-10
 File: json.lua
 Description: Small JSON encoder and decoder for model API traffic and saved sessions. Arrays and objects created empty can be marked explicitly so they keep their JSON type.
 ]]
@@ -17,6 +17,7 @@ M.null = {}
 -- Mark a table as a JSON array, even when empty.
 --@param value table|nil Table to mark; a new table when nil.
 --@return table The same table.
+--@effect Records the array interpretation of the result in the module's weak registry.
 function M.array(value)
     value = value or {}
     kinds[value] = "array"
@@ -26,6 +27,7 @@ end
 -- Mark a table as a JSON object, even when empty.
 --@param value table|nil Table to mark; a new table when nil.
 --@return table The same table.
+--@effect Records the object interpretation of the result in the module's weak registry.
 function M.object(value)
     value = value or {}
     kinds[value] = "object"
@@ -65,6 +67,13 @@ local function is_array(value)
     return count > 0 and count == #value
 end
 
+-- Test for a JSON object, including an empty object from the decoder.
+--@param value any Decoded or explicitly marked value.
+--@return boolean True for object tables, excluding null and arrays.
+function M.is_object(value)
+    return type(value) == "table" and value ~= M.null and not is_array(value)
+end
+
 local encode_value
 
 -- Encode a table as a JSON array or object with sorted object keys.
@@ -72,7 +81,8 @@ local encode_value
 --@param out table Output buffer receiving string fragments.
 --@param depth integer Current nesting depth.
 --@return nil No return value.
---@error Raises an error for cycles deeper than 200 levels or unsupported keys.
+--@effect Appends encoded fragments to out.
+--@error Raises for excessive nesting, non-string object keys or unsupported nested values.
 local function encode_table(value, out, depth)
     if depth > 200 then error("json: nesting too deep") end
     if is_array(value) then
@@ -105,7 +115,8 @@ end
 --@param out table Output buffer receiving string fragments.
 --@param depth integer Current nesting depth.
 --@return nil No return value.
---@error Raises an error for functions, userdata, NaN or infinity.
+--@effect Appends encoded fragments to out.
+--@error Raises for unsupported types, non-finite numbers, invalid keys or excessive nesting.
 encode_value = function(value, out, depth)
     local kind = type(value)
     if value == nil or value == M.null then
@@ -167,21 +178,25 @@ function M.decode(text)
     -- Decode a string literal starting at the current position.
     --@param none Uses the enclosing position.
     --@return string Decoded UTF-8 text.
+    --@error Raises a positioned error for malformed escapes, control bytes or invalid UTF-8.
     local function decode_string()
         local parts = {}
         position = position + 1
         while true do
             local start = position
-            local stop = text:find('["\\]', position)
+            local stop = text:find('["\\%z\1-\31]', position)
             if not stop then fail("unterminated string") end
             parts[#parts + 1] = text:sub(start, stop - 1)
             position = stop + 1
-            if text:sub(stop, stop) == '"' then break end
+            local terminator = text:sub(stop, stop)
+            if terminator == '"' then break end
+            if terminator ~= "\\" then fail("unescaped control character") end
             local escape = text:sub(position, position)
             position = position + 1
             if escape == "u" then
-                local code = tonumber(text:sub(position, position + 3), 16)
-                if not code then fail("bad unicode escape") end
+                local digits = text:match("^%x%x%x%x", position)
+                if not digits then fail("bad unicode escape") end
+                local code = tonumber(digits, 16)
                 position = position + 4
                 if code >= 0xD800 and code <= 0xDBFF and text:sub(position, position + 1) == "\\u" then
                     local low = tonumber(text:sub(position + 2, position + 5), 16)
@@ -198,12 +213,41 @@ function M.decode(text)
                 parts[#parts + 1] = map[escape]
             end
         end
-        return table.concat(parts)
+        local value = table.concat(parts)
+        if not utf8.len(value) then fail("invalid UTF-8 in string") end
+        return value
+    end
+
+    -- Parse a JSON number, consuming each required component before converting it.
+    --@param none Reads and advances the enclosing byte position.
+    --@return number Finite numeric value.
+    --@error Raises a positioned error for an invalid numeral or an out-of-range value.
+    local function decode_number()
+        local start = position
+        if text:sub(position, position) == "-" then position = position + 1 end
+        local first, last = text:find("^[0-9]+", position)
+        if not first then fail("expected number") end
+        if last > first and text:sub(first, first) == "0" then fail("leading zero") end
+        position = last + 1
+        if text:sub(position, position) == "." then
+            first, last = text:find("^[0-9]+", position + 1)
+            if not first then fail("expected fraction digits") end
+            position = last + 1
+        end
+        if text:find("^[eE]", position) then
+            first, last = text:find("^[-+]?[0-9]+", position + 1)
+            if not first then fail("expected exponent digits") end
+            position = last + 1
+        end
+        local value = tonumber(text:sub(start, position - 1))
+        if not value or math.abs(value) == math.huge then fail("number out of range") end
+        return math.tointeger(value) or value
     end
 
     -- Decode the value starting at the current position.
     --@param depth integer Current nesting depth.
     --@return any Decoded value.
+    --@error Raises a positioned decode error for malformed input or excessive nesting.
     decode_value = function(depth)
         if depth > 200 then fail("nesting too deep") end
         skip()
@@ -258,16 +302,14 @@ function M.decode(text)
             position = position + 4
             return M.null
         else
-            local number = text:match("^-?%d+%.?%d*[eE]?[-+]?%d*", position)
-            if not number or number == "" then fail("unexpected character") end
-            position = position + #number
-            return math.tointeger(tonumber(number)) or tonumber(number)
+            return decode_number()
         end
     end
 
     -- Decode one complete document and reject trailing bytes.
     --@param none Uses the enclosing text.
     --@return any Decoded document.
+    --@error Raises if the document is malformed or contains a second value.
     local function decode_document()
         local value = decode_value(0)
         skip()

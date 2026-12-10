@@ -1,19 +1,24 @@
 --[[
 Author: WaterRun
-Date: 2026-12-09
+Date: 2026-12-10
 File: build.lua
 Description: Builds the single-file yaca.exe: verifies pinned sources, compiles Lua 5.5, Mbed TLS and the native layer into one static Lua library, packages src/ with luainstaller (no-extract single file) and audits the result for Windows XP compatibility.
 ]]
 
 -- Usage (from Git Bash in the repository root):
 --   lua55 tools/build.lua            build build/out/yaca.exe
+--   lua55 tools/build.lua dist       build, audit and create the portable ZIP
 --   lua55 tools/build.lua clean      remove build outputs, keep the download cache
 -- Environment:
 --   YACA_MINGW32  directory holding an i686 msvcrt gcc (default C:/SoftWare/msys2/mingw32/bin)
 
 local deps = dofile("tools/deps.lua")
 
-local ROOT = (io.popen("cd"):read("l") or "."):gsub("\\", "/")
+local ROOT
+do
+    local cwd_pipe <close> = assert(io.popen("cd"))
+    ROOT = assert(cwd_pipe:read("l")):gsub("\\", "/")
+end
 local MINGW = (os.getenv("YACA_MINGW32") or "C:/SoftWare/msys2/mingw32/bin"):gsub("\\", "/")
 local BUILD = ROOT .. "/build"
 local CACHE = BUILD .. "/cache"
@@ -83,9 +88,9 @@ end
 
 -- Quote one argument for cmd.exe / CreateProcess command lines.
 --@param value string Raw argument.
---@return string Argument wrapped in double quotes when it contains spaces or quotes.
+--@return string Argument wrapped in quotes when it contains whitespace, quotes or command separators.
 local function quote(value)
-    if value:find('[%s"]') then
+    if value:find('[%s"&|<>^()]') then
         return '"' .. value:gsub('"', '\\"') .. '"'
     end
     return value
@@ -96,6 +101,7 @@ end
 --@param description string What the command does, for the failure message.
 --@return nil No return value.
 --@effect Starts a child process; exits the build on a non-zero status.
+--@error Stops the build if the child command fails.
 local function run(arguments, description)
     local parts = {}
     for index, value in ipairs(arguments) do parts[index] = quote(value) end
@@ -108,36 +114,58 @@ end
 --@param command string Complete command line.
 --@return string Captured output (possibly empty).
 --@effect Starts a child process.
+--@error Stops the build if the command cannot run, returns a nonzero status or its output cannot be read.
 local function capture(command)
-    local pipe = assert(io.popen(PATH_PREFIX .. command, "r"))
-    local output = pipe:read("a") or ""
-    pipe:close()
+    local pipe, message = io.popen(PATH_PREFIX .. command, "r")
+    if not pipe then die(tostring(message)) end
+    local output, err = pipe:read("a")
+    local ok = pipe:close()
+    if not output or not ok then die("command failed: " .. command .. (err and ("\n" .. err) or "")) end
     return output
 end
 
 -- Test whether a path exists.
 --@param path string File or directory path.
 --@return boolean True when the path can be opened or listed.
+--@effect Queries cmd.exe for directories when opening the path as a file fails.
 local function exists(path)
     local file = io.open(path, "rb")
     if file then file:close() return true end
-    return os.execute('if exist "' .. path:gsub("/", "\\") .. '\\*" (exit 0) else (exit 1)') == true
+    return os.execute('if exist "' .. path:gsub("/", "\\") .. '" (exit 0) else (exit 1)') == true
 end
 
 -- Create a directory and its parents.
 --@param path string Directory path with forward slashes.
 --@return nil No return value.
 --@effect Creates directories.
+--@error Stops the build if directory creation fails.
 local function mkdir(path)
-    os.execute('if not exist "' .. path:gsub("/", "\\") .. '" mkdir "' .. path:gsub("/", "\\") .. '"')
+    if not os.execute('if not exist "' .. path:gsub("/", "\\") .. '" mkdir "' .. path:gsub("/", "\\") .. '"') then
+        die("cannot create " .. path)
+    end
 end
 
 -- Delete a directory tree.
 --@param path string Directory path with forward slashes.
 --@return nil No return value.
 --@effect Removes files.
+--@error Stops the build if the directory tree cannot be removed.
 local function rmtree(path)
-    os.execute('if exist "' .. path:gsub("/", "\\") .. '" rmdir /s /q "' .. path:gsub("/", "\\") .. '"')
+    if not os.execute('if exist "' .. path:gsub("/", "\\") .. '" rmdir /s /q "' .. path:gsub("/", "\\") .. '"') then
+        die("cannot clean " .. path)
+    end
+end
+
+-- Remove one named build product if present, preserving all adjacent files.
+--@param path string Absolute file path of the build product.
+--@return nil No return value.
+--@effect Deletes the named file.
+--@error Stops if the existing file cannot be removed.
+local function remove_product(path)
+    if exists(path) then
+        local ok, err = os.remove(path)
+        if not ok then die("cannot remove " .. path .. ": " .. tostring(err)) end
+    end
 end
 
 -- Read a whole file.
@@ -147,8 +175,9 @@ end
 local function read_file(path)
     local file = io.open(path, "rb")
     if not file then die("cannot read " .. path) end
-    local data = file:read("a")
+    local data, err = file:read("a")
     file:close()
+    if not data then die("cannot read " .. path .. ": " .. tostring(err)) end
     return data
 end
 
@@ -157,17 +186,20 @@ end
 --@param data string Bytes to write.
 --@return nil No return value.
 --@effect Creates or replaces the file; stops the build on failure.
+--@error Stops on an open, write or close failure.
 local function write_file(path, data)
     local file = io.open(path, "wb")
     if not file then die("cannot write " .. path) end
-    file:write(data)
-    file:close()
+    local written, write_err = file:write(data)
+    local closed, close_err = file:close()
+    if not written or not closed then die("cannot write " .. path .. ": " .. tostring(write_err or close_err)) end
 end
 
 -- Compute the SHA-256 of a file with certutil, which every supported build host has.
 --@param path string File path.
---@return string Lower-case hexadecimal digest, or an empty string on failure.
+--@return string Lower-case hexadecimal digest, or empty text if the successful output has no digest.
 --@effect Starts certutil.
+--@error Stops if certutil fails.
 local function sha256(path)
     local output = capture('certutil -hashfile "' .. path:gsub("/", "\\") .. '" SHA256')
     local digest = output:match("\n%s*([%x ]+)\r?\n")
@@ -178,15 +210,22 @@ end
 --@param entry table Dependency entry with url, file and sha256.
 --@return string Path of the verified cached file.
 --@effect May download over the network; stops the build on a digest mismatch.
+--@error Stops on a failed download, digest mismatch or failure to install a verified file.
 local function fetch(entry)
     local path = CACHE .. "/" .. entry.file
+    local input = path
     if not exists(path) then
         say("download", entry.url)
-        run({ "curl", "-fsSL", "-o", path, entry.url }, "download " .. entry.file)
+        input = path .. ".part"
+        run({ "curl", "-fsSL", "-o", input, entry.url }, "download " .. entry.file)
     end
-    local digest = sha256(path)
+    local digest = sha256(input)
     if digest ~= entry.sha256 then
         die(entry.file .. " digest " .. digest .. " does not match the pinned " .. entry.sha256)
+    end
+    if input ~= path then
+        local ok, err = os.rename(input, path)
+        if not ok then die("cannot install " .. path .. ": " .. tostring(err)) end
     end
     return path
 end
@@ -195,6 +234,7 @@ end
 --@param none No arguments.
 --@return string Path of the luainstaller checkout.
 --@effect May clone over the network; stops the build when the commit differs.
+--@error Stops if the checkout cannot be obtained or does not match the pinned commit.
 local function fetch_luainstaller()
     local entry = deps.luainstaller
     local path = CACHE .. "/" .. entry.directory
@@ -212,10 +252,14 @@ end
 --@param archive string Verified archive path.
 --@return string Extracted source directory.
 --@effect Runs tar and, for Mbed TLS, applies the pinned XP patch.
+--@error Stops if archive extraction or the pinned patch check or application fails.
 local function extract(entry, archive)
     local directory = SRC .. "/" .. entry.directory
     local stamp = directory .. "/.yaca-ready"
-    if exists(stamp) then return directory end
+    local identity = entry.sha256 .. "\n" .. (entry.patch_sha256 or "") .. "\n"
+    local patch = entry.patch and (ROOT .. "/" .. entry.patch)
+    if patch and sha256(patch) ~= entry.patch_sha256 then die(entry.patch .. " digest does not match deps.lua") end
+    if exists(stamp) and read_file(stamp) == identity then return directory end
     rmtree(directory)
     mkdir(SRC)
     say("extract", entry.file)
@@ -225,13 +269,13 @@ local function extract(entry, archive)
     else
         run({ "tar", "--force-local", "-xf", archive, "-C", SRC }, "extract " .. entry.file)
     end
-    if entry.patch then
-        local patch = ROOT .. "/" .. entry.patch
-        if sha256(patch) ~= entry.patch_sha256 then die(entry.patch .. " digest does not match deps.lua") end
+    if patch then
+        local bundled = capture("git --exec-path"):gsub("%s+$", "") .. "/../../../usr/bin/patch.exe"
+        local patch_tool = exists(bundled) and bundled or "patch"
         say("patch", entry.patch)
-        run({ "patch", "--batch", "--forward", "--fuzz=0", "-p1", "-d", directory, "-i", patch }, "apply " .. entry.patch)
+        run({ patch_tool, "--batch", "--forward", "--fuzz=0", "-p1", "-d", directory, "-i", patch }, "apply " .. entry.patch)
     end
-    write_file(stamp, "ok\n")
+    write_file(stamp, identity)
     return directory
 end
 
@@ -255,6 +299,7 @@ end
 --@param extra table Additional compiler flags.
 --@return table Object paths in source order.
 --@effect Starts one compiler process per missing object; stops the build on the first failure.
+--@error Stops on compiler or object installation failure; the partial object is never reused.
 local function compile(sources, out_directory, includes, extra)
     mkdir(out_directory)
     local objects, built = {}, 0
@@ -269,8 +314,11 @@ local function compile(sources, out_directory, includes, extra)
             arguments[#arguments + 1] = "-c"
             arguments[#arguments + 1] = source
             arguments[#arguments + 1] = "-o"
-            arguments[#arguments + 1] = object
+            local partial = object .. ".part"
+            arguments[#arguments + 1] = partial
             run(arguments, "compile " .. source)
+            local ok, err = os.rename(partial, object)
+            if not ok then die("cannot install " .. object .. ": " .. tostring(err)) end
             built = built + 1
         end
     end
@@ -318,8 +366,17 @@ local function write_wrapper(resource)
         "rem Generated by tools/build.lua: adds yaca GUI link inputs when an executable is linked.",
         "setlocal",
         'set "PATH=' .. MINGW:gsub("/", "\\") .. ';%PATH%"',
-        'set "ARGS= %* "',
-        'if not "%ARGS: -o =%"=="%ARGS%" if "%ARGS: -c =%"=="%ARGS%" if "%ARGS: -shared =%"=="%ARGS%" goto link',
+        'set "YACA_LINK="',
+        ":scan",
+        'if "%~1"=="" goto scanned',
+        'if "%~1"=="-c" goto plain',
+        'if "%~1"=="-shared" goto plain',
+        'if "%~1"=="-o" set "YACA_LINK=1"',
+        "shift",
+        "goto scan",
+        ":scanned",
+        "if defined YACA_LINK goto link",
+        ":plain",
         '"' .. GCC:gsub("/", "\\") .. '" %*',
         "exit /b %ERRORLEVEL%",
         ":link",
@@ -336,6 +393,15 @@ end
 --@return nil No return value.
 --@effect Compiles sources and writes build/prefix/{include,lib}.
 local function build_library(lua_dir, tls_dir, pem)
+    mkdir(OBJ)
+    local stamp = OBJ .. "/dependency-inputs.txt"
+    local identity = table.concat({ deps.lua.sha256, deps.mbedtls.sha256, deps.mbedtls.patch_sha256,
+        GCC, capture(quote(GCC) .. " -dumpfullversion -dumpversion"), table.concat(CFLAGS, " ") }, "\n")
+    if not exists(stamp) or read_file(stamp) ~= identity then
+        rmtree(OBJ .. "/lua")
+        rmtree(OBJ .. "/mbedtls")
+        write_file(stamp, identity)
+    end
     local lua_sources = {}
     for _, name in ipairs(c_files(lua_dir .. "/src")) do
         if name ~= "lua.c" and name ~= "luac.c" and name ~= "linit.c" then
@@ -370,7 +436,7 @@ local function build_library(lua_dir, tls_dir, pem)
         write_file(PREFIX .. "/include/" .. header, read_file(lua_dir .. "/src/" .. header))
     end
     local library = PREFIX .. "/lib/liblua.a"
-    os.remove(library)
+    remove_product(library)
     -- Feed the object list through a response file: the command line would exceed cmd.exe limits.
     local response = OBJ .. "/objects.rsp"
     local quoted = {}
@@ -420,10 +486,12 @@ end
 --@param wrapper string Compiler wrapper path.
 --@param lua string 32-bit interpreter built from the same Lua sources.
 --@return string Path of the produced executable.
---@effect Runs luainstaller with LUAI_CC pointing at the wrapper.
+--@effect Clears a build-owned staging directory and creates the executable there.
+--@error Stops if luainstaller fails or omits the executable.
 local function package(luainstaller, wrapper, lua)
-    rmtree(OUT)
-    mkdir(OUT)
+    local staging = OBJ .. "/package"
+    rmtree(staging)
+    mkdir(staging)
     local command = table.concat({
         'set "LUAI_CC=' .. wrapper:gsub("/", "\\") .. '"',
         '&& set "LUA_PATH=" && set "LUA_CPATH="',
@@ -431,47 +499,55 @@ local function package(luainstaller, wrapper, lua)
         "-b --file --file-mode no-extract",
         "--lua-prefix " .. quote(PREFIX),
         "--max-deps 200",
-        "-o " .. quote(OUT .. "/yaca"),
+        "-o " .. quote(staging .. "/yaca"),
         quote(ROOT .. "/src/main.lua"),
     }, " ")
     say("luainstaller", deps.luainstaller.version)
     if not os.execute('cd /d "' .. ROOT:gsub("/", "\\") .. '" && ' .. command) then die("luainstaller failed") end
-    for _, candidate in ipairs({ OUT .. "/yaca.exe", OUT .. "/yaca/yaca.exe" }) do
+    for _, candidate in ipairs({ staging .. "/yaca.exe", staging .. "/yaca/yaca.exe" }) do
         if exists(candidate) then return candidate end
     end
-    die("luainstaller produced no yaca.exe under " .. OUT)
+    die("luainstaller produced no yaca.exe under " .. staging)
 end
 
 -- Check the PE header and imports of the final executable for Windows XP compatibility.
 --@param exe string Executable path.
---@return nil No return value.
---@effect Runs objdump; stops the build on any violation and writes build/out/imports.txt.
+--@return string Import report for the successfully audited executable.
+--@effect Runs objdump on the staged executable.
+--@error Stops if objdump fails, PE metadata is missing, or an import violates the XP baseline.
 local function audit(exe)
     local dump = capture(quote(OBJDUMP) .. " -p " .. quote(exe))
-    write_file(OUT .. "/imports.txt", dump)
     if not dump:find("file format pei%-i386") then die("yaca.exe is not a 32-bit PE") end
     local subsystem = dump:match("Subsystem%s+(%x+)")
     if subsystem ~= "00000002" then die("subsystem is " .. tostring(subsystem) .. ", expected 2 (Windows GUI)") end
     local major = dump:match("MajorSubsystemVersion%s+(%d+)")
     local minor = dump:match("MinorSubsystemVersion%s+(%d+)")
     if major ~= "5" or minor ~= "1" then die("subsystem version is " .. tostring(major) .. "." .. tostring(minor)) end
-    for dll in dump:gmatch("DLL Name: ([%w%._%-]+)") do
+    if not dump:find("DLL Name: ", 1, true) then die("missing DLL import table") end
+    for dll in dump:gmatch("DLL Name: ([^%s]+)") do
         if not ALLOWED_DLLS[dll:lower()] then die("unexpected DLL import: " .. dll) end
     end
     for _, banned in ipairs(BANNED_IMPORTS) do
         if dump:find(banned, 1, true) then die("post-XP import found: " .. banned) end
     end
     say("audit", "PE32 GUI 5.1, imports limited to system DLLs present on XP")
+    return dump
 end
 
 -- Run the complete build.
 --@param none Uses the global arg table.
 --@return nil No return value.
---@effect Builds build/out/yaca.exe or exits with an error.
+--@effect Cleans build outputs, or builds and audits yaca.exe and optionally packages the ZIP.
+--@error Exits the build on failure.
 local function main()
     if arg[1] == "clean" then
-        for _, path in ipairs({ SRC, OBJ, PREFIX, GEN, OUT, BUILD .. "/tools" }) do rmtree(path) end
-        say("clean done (cache kept)")
+        local version = read_file(ROOT .. "/README.txt"):match("^yaca (%d+%.%d+%.%d+)[\r\n]")
+        for _, path in ipairs({ SRC, OBJ, PREFIX, GEN, BUILD .. "/tools" }) do rmtree(path) end
+        remove_product(BUILD .. "/host/lua.exe")
+        remove_product(OUT .. "/yaca.exe")
+        remove_product(OUT .. "/imports.txt")
+        if version then remove_product(OUT .. "/yaca-" .. version .. "-win32.zip") end
+        say("clean done (cache and portable user data kept)")
         return
     end
     if not exists(GCC) then die("i686 gcc not found at " .. GCC .. " (set YACA_MINGW32)") end
@@ -487,12 +563,16 @@ local function main()
     local wrapper = write_wrapper(build_resources())
     local exe = package(luainstaller, wrapper, host_lua)
     run({ STRIP, "--strip-all", exe }, "strip")
-    audit(exe)
-    if exe ~= OUT .. "/yaca.exe" then
-        write_file(OUT .. "/yaca.exe", read_file(exe))
-    end
+    local imports = audit(exe)
+    mkdir(OUT)
+    run({ "move", "/Y", exe:gsub("/", "\\"), ((OUT .. "/yaca.exe"):gsub("/", "\\")) },
+        "install audited yaca.exe")
+    write_file(OUT .. "/imports.txt", imports)
     local size = #read_file(OUT .. "/yaca.exe")
     say("done", OUT .. "/yaca.exe", string.format("%.1f KiB", size / 1024), "sha256=" .. sha256(OUT .. "/yaca.exe"))
+    if arg[1] == "dist" then
+        run({ "python", "tools/package_release.py" }, "create distribution ZIP")
+    end
 end
 
 main()

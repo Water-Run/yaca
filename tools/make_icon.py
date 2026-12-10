@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # Author: WaterRun
-# Date: 2026-12-09
+# Date: 2026-12-10
 # File: make_icon.py
 # Description: Renders logo.svg (circles only) into native/yaca.ico and an optional PNG preview with Pillow, so the executable icon always matches the vector logo.
 
@@ -28,6 +28,7 @@ SUPERSAMPLE = 8
 # Read every circle element with its attributes from the logo.
 #@param text str SVG source.
 #@return list[dict] Circles in drawing order with cx, cy, r, fill, stroke, width and dash.
+#@error Raises KeyError for missing coordinates or ValueError for invalid numeric attributes.
 def read_circles(text):
     circles = []
     for match in re.finditer(r"<circle\s([^>]*)/>", text):
@@ -44,6 +45,7 @@ def read_circles(text):
 # Convert #rrggbb to an RGBA tuple.
 #@param value str Hex color.
 #@return tuple[int,int,int,int] Opaque RGBA color.
+#@error Raises ValueError if a channel is not hexadecimal.
 def color(value):
     return tuple(int(value[index:index + 2], 16) for index in (1, 3, 5)) + (255,)
 
@@ -83,6 +85,7 @@ def render(circles, size):
 #@param none Reads sys.argv for the optional preview path.
 #@return None No return value.
 #@effect Writes native/yaca.ico and the preview PNG when requested.
+#@error Propagates SVG parsing and image file I/O failures.
 def main():
     circles = read_circles(SVG.read_text(encoding="utf-8"))
     images = [render(circles, size) for size in SIZES]

@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-09
+Date: 2026-12-10
 File: tools.lua
 Description: The agent's tools (list, read, search, write, edit, rename, delete, exec, lua): JSON schemas sent to the model, the paths each call touches for permission checks, a human description for approval prompts, and the implementations.
 ]]
@@ -29,8 +29,10 @@ end
 --@param context table Tool context with workspace.
 --@param path string|nil Relative or absolute path; nil or empty means the workspace.
 --@return string Canonical absolute path.
+--@error Raises if the path contains a NUL that a Win32 string would truncate.
 local function resolve(context, path)
     if type(path) ~= "string" or path == "" then return context.workspace end
+    if path:find("\0", 1, true) then error("a Windows path cannot contain NUL", 2) end
     return util.canonical(util.join(context.workspace, path))
 end
 
@@ -40,7 +42,9 @@ end
 --@return string Relative path, "." for the workspace, or the absolute path.
 local function display(context, path)
     if util.is_within(path, context.workspace) then
-        local relative = path:sub(#util.normalize(context.workspace) + 2)
+        local root = util.normalize(context.workspace)
+        local start = #root + (root:sub(-1) == "\\" and 1 or 2)
+        local relative = path:sub(start)
         return relative ~= "" and relative or "."
     end
     return path
@@ -131,7 +135,7 @@ M.list = {
         --@param directory string Absolute directory.
         --@param prefix string Indentation for this level.
         --@param level integer Current depth, starting at 1.
-        --@return boolean|nil False when the directory cannot be read.
+        --@return boolean True after listing this level or reaching the entry limit; false on a listing error.
         --@return string|nil Error message on failure.
         local function walk(directory, prefix, level)
             local entries, err = native.fs_list(directory)
@@ -146,7 +150,7 @@ M.list = {
                 local date = os.date("%Y-%m-%d %H:%M", entry.mtime)
                 if entry.dir then
                     lines[#lines + 1] = string.format("%s%s\\    %s", prefix, entry.name, date)
-                    if level < depth and not fsx.SKIP_DIRECTORIES[entry.name] then
+                    if level < depth and not entry.reparse and not fsx.SKIP_DIRECTORIES[entry.name] then
                         walk(util.join(directory, entry.name), prefix .. "  ", level + 1)
                     end
                 else
@@ -165,7 +169,7 @@ M.list = {
 M.read = {
     name = "read",
     kind = "read",
-    description = "Read a text file. Returns numbered lines. Use offset and limit to page through long files.",
+    description = "Read numbered lines from the first 512 KB of a text file. Use offset and limit to select lines within this prefix.",
     parameters = schema({
         path = { type = "string", description = "File, relative to the workspace or absolute." },
         offset = { type = "integer", description = "First line to return, 1-based. Default 1." },
@@ -207,9 +211,11 @@ M.read = {
         end
         local last = offset + #out - 1
         local footer
-        if last < #lines or truncated then
-            footer = string.format("\n[lines %d-%d of %s%d; continue with offset %d]", offset, last,
-                truncated and "at least " or "", #lines, last + 1)
+        if #out == 0 and truncated then return "Offset is beyond the first 512 KB of " .. path .. ".", true end
+        if last < #lines then
+            footer = string.format("\n[lines %d-%d; continue with offset %d]", offset, last, last + 1)
+        elseif truncated then
+            footer = "\n[end of the first 512 KB; file continues]"
         else
             footer = string.format("\n[end of file, %d lines]", #lines)
         end
@@ -262,7 +268,8 @@ M.search = {
         -- Check one file against the search and stop after enough matches.
         --@param path string Absolute file path.
         --@param entry table Directory entry with name and size.
-        --@return boolean|nil False to stop the walk.
+        --@return boolean False on cancellation or at the match limit, true to keep walking.
+        --@error Raises for an invalid Lua pattern; the enclosing search returns the message.
         local function visit(path, entry)
             if context.cancelled() then return false end
             local name = entry.name:lower()
@@ -329,6 +336,7 @@ M.write = {
     --@param args table Call arguments.
     --@return string Confirmation or error.
     --@return boolean True when the call failed.
+    --@effect Creates missing parent directories and atomically replaces the target file.
     run = function(context, args)
         local path = resolve(context, args.path)
         local content = tostring(args.content or "")
@@ -373,6 +381,7 @@ M.edit = {
     --@param args table Call arguments.
     --@return string Confirmation or error.
     --@return boolean True when the call failed.
+    --@effect Replaces the file only after a successful match.
     run = function(context, args)
         local path = resolve(context, args.path)
         local bytes, err = native.fs_read(path)
@@ -438,10 +447,12 @@ M.rename = {
     --@param args table Call arguments.
     --@return string Confirmation or error.
     --@return boolean True when the call failed.
+    --@effect Creates missing destination directories and moves the source.
     run = function(context, args)
         local from, to = resolve(context, args.from), resolve(context, args.to)
         if fsx.stat(to) then return "Target already exists: " .. to, true end
-        fsx.mkdirs(util.dirname(to))
+        local made, why = fsx.mkdirs(util.dirname(to))
+        if not made then return "Cannot create the destination directory: " .. tostring(why), true end
         local ok, err = native.fs_rename(from, to)
         if not ok then return "Cannot rename: " .. tostring(err), true end
         return "Renamed " .. display(context, from) .. " to " .. display(context, to) .. ".", false
@@ -474,6 +485,7 @@ M.delete = {
     --@param args table Call arguments.
     --@return string Confirmation or error.
     --@return boolean True when the call failed.
+    --@effect Removes the named file or empty directory.
     run = function(context, args)
         local path = resolve(context, args.path)
         if util.normalize(path):lower() == util.normalize(context.workspace):lower() then
@@ -514,6 +526,7 @@ M.exec = {
     --@param args table Call arguments.
     --@return string Output and exit status.
     --@return boolean True when the command failed.
+    --@effect Starts a child in the selected directory and waits for exit, cancellation or timeout.
     run = function(context, args)
         local command = tostring(args.command or "")
         if command:match("^%s*$") then return "command is empty", true end
@@ -532,10 +545,28 @@ M.exec = {
     end,
 }
 
+-- Bind a native file operation to the workspace of an approved Lua call.
+--@param context table Tool context with the selected workspace.
+--@param operation function One of fs_read, fs_write, fs_list or fs_stat.
+--@return function File operation accepting a relative or absolute UTF-8 path.
+local function workspace_fs(context, operation)
+    -- Forward the resolved path, all remaining arguments and the native results.
+    --@param path string File or directory path.
+    --@param ... any Optional read limit or required write content, depending on the operation.
+    --@return string|table|boolean|nil Bytes, directory entries, attributes or write success.
+    --@return boolean|string|nil Truncation flag for reads, or a message on failure.
+    --@effect Accesses the requested file or directory and replaces its contents for fs.write.
+    --@error Raises on invalid arguments.
+    return function(path, ...)
+        assert(type(path) == "string" and path ~= "", "expected a nonempty file path")
+        return operation(resolve(context, path), ...)
+    end
+end
+
 M.lua = {
     name = "lua",
     kind = "exec",
-    description = "Run Lua 5.5 code inside yaca for calculations, text processing or file work when no suitable command exists. print() output is returned. Standard libraries are available, plus fs.read(path), fs.write(path, text) and fs.list(path) with UTF-8 paths.",
+    description = "Run Lua 5.5 code for calculations, text processing or file work. print() output is returned. fs.read, fs.write, fs.list and fs.stat accept UTF-8 paths relative to the workspace or absolute paths. For standard io and os calls, use the absolute workspace path in the workspace variable.",
     parameters = schema({
         code = { type = "string", description = "Lua source code." },
     }, { "code" }),
@@ -558,6 +589,7 @@ M.lua = {
     --@param args table Call arguments.
     --@return string Printed output and return values, or the error.
     --@return boolean True when the code failed.
+    --@effect Runs the approved code with file and process access under the current account.
     run = function(context, args)
         local output = {}
         local environment = {}
@@ -567,8 +599,12 @@ M.lua = {
         end
         environment.string, environment.table, environment.math = string, table, math
         environment.utf8, environment.os, environment.io = utf8, os, io
+        environment.workspace = context.workspace
         environment.fs = {
-            read = native.fs_read, write = native.fs_write, list = native.fs_list, stat = native.fs_stat,
+            read = workspace_fs(context, native.fs_read),
+            write = workspace_fs(context, native.fs_write),
+            list = workspace_fs(context, native.fs_list),
+            stat = workspace_fs(context, native.fs_stat),
         }
         -- Capture print output instead of writing to the (absent) console.
         --@param ... any Values to print.
@@ -584,6 +620,7 @@ M.lua = {
         -- Abort code that runs too long so the window stays responsive.
         --@param none No arguments.
         --@return nil Does not return normally once the budget is spent.
+        --@error Raises inside the approved Lua coroutine to stop it when the instruction budget expires.
         debug.sethook(thread, function()
             error("stopped: the code used its instruction budget (about 200 million steps)", 0)
         end, "", 200000000)

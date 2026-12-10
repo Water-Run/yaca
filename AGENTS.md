@@ -17,6 +17,8 @@
 
 - 产物是一个 32 位 `yaca.exe`，从 Windows XP SP3 到 Windows 11 都要能运行。
 - 只用 XP 已有的 API；更新的 API 必须运行时探测。构建脚本的 PE 审计必须通过。
+- Windows XP SP3 和 Windows 7 SP1 只做逻辑验证。旧系统实机验证使用 Windows
+  Server 2008，通过 `ssh jump` 后执行 `ssh win2008` 登录。
 - 不引入需要安装的运行库，不改成运行时解包。原生代码进静态 Lua 库，不做成 DLL。
 - 配置、会话等数据只写在 exe 旁边的 `__yaca__`。
 

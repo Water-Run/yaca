@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-09
+Date: 2026-12-10
 File: markdown.lua
 Description: Converts the Markdown subset models usually write (headings, lists, quotes, fenced code, inline code, bold, italic, links) into styled text segments for the RichEdit transcript.
 ]]
@@ -20,12 +20,14 @@ M.THEME = {
 --@param base table Style inherited by every segment (copied, not changed).
 --@param out table Segment list receiving {text, style} entries.
 --@return nil No return value.
+--@effect Appends newly styled segments to out.
 local function inline(line, base, out)
     local position = 1
     -- Append text with a style derived from the base style.
     --@param text string Segment text.
     --@param extra table|nil Style fields to add.
     --@return nil No return value.
+    --@effect Appends a segment with a copied style to the enclosing output list.
     local function emit(text, extra)
         if text == "" then return end
         local style = {}

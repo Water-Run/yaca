@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-09
+Date: 2026-12-10
 File: sessions.lua
 Description: Stores conversations as JSON files in __yaca__/sessions so they travel with the executable, and lists them for the Open Conversation dialog.
 ]]
@@ -42,7 +42,8 @@ end
 --@param session table Session record.
 --@return boolean|nil True on success, nil on failure.
 --@return string|nil Error message on failure.
---@effect Replaces the session file.
+--@effect Updates session.updated and attempts an atomic replacement of the session file.
+--@error JSON encoding raises if the caller supplies values that cannot be serialized.
 function M.save(data_dir, session)
     session.updated = os.time()
     -- Metadata goes first, in a fixed order, so list() can read titles from the file head.
@@ -59,7 +60,37 @@ function M.save(data_dir, session)
     return native.fs_write(path_of(data_dir, session.id), table.concat(fields, ","))
 end
 
--- Load a session from disk.
+-- Accept JSON arrays and the empty tables written for empty lists by older builds.
+--@param value any Value returned by the JSON decoder.
+--@return boolean True for a list, excluding the shared JSON null sentinel.
+local function is_list(value)
+    return type(value) == "table" and value ~= json.null and (value[1] ~= nil or next(value) == nil)
+end
+
+-- Validate a stored message and normalize optional Chat Completions fields.
+--@param message any Decoded message from the private, newly read session record.
+--@return boolean True when the conversation renderer and protocol adapters can use this message.
+--@effect Maps absent or null content to empty text and null tool calls to nil on success.
+local function prepare_message(message)
+    if type(message) ~= "table" then return false end
+    if message.role ~= "user" and message.role ~= "assistant" and message.role ~= "tool" then return false end
+    local content = json.value(message.content)
+    if content ~= nil and type(content) ~= "string" then return false end
+    if message.role == "tool" and type(message.tool_call_id) ~= "string" then return false end
+    local calls = json.value(message.tool_calls)
+    if calls ~= nil then
+        if not is_list(calls) then return false end
+        for _, call in ipairs(calls) do
+            if type(call) ~= "table" or type(call.id) ~= "string" or type(call.name) ~= "string"
+                or type(call.arguments) ~= "string" then return false end
+        end
+    end
+    message.content = content or ""
+    message.tool_calls = calls
+    return true
+end
+
+-- Load a session from disk, using its selected filename as the id on future saves.
 --@param data_dir string Absolute data folder.
 --@param id string Session id.
 --@return table|nil Session record, or nil when missing or corrupt.
@@ -68,12 +99,16 @@ function M.load(data_dir, id)
     local bytes, err = native.fs_read(path_of(data_dir, id))
     if not bytes then return nil, err end
     local record, decode_err = json.decode(bytes)
-    if type(record) ~= "table" or type(record.messages) ~= "table" then return nil, decode_err or "not a yaca session" end
-    record.usage = type(record.usage) == "table" and record.usage or { input = 0, output = 0 }
-    for _, message in ipairs(record.messages) do
-        message.content = json.value(message.content) or ""
-        message.tool_calls = json.value(message.tool_calls)
+    if type(record) ~= "table" or not is_list(record.messages) then return nil, decode_err or "not a yaca session" end
+    for index, message in ipairs(record.messages) do
+        if not prepare_message(message) then return nil, "invalid session message " .. index end
     end
+    record.id = id
+    record.title = type(record.title) == "string" and record.title or ""
+    record.workspace = type(record.workspace) == "string" and record.workspace or ""
+    local usage = type(record.usage) == "table" and record.usage or {}
+    record.usage = { input = math.tointeger(usage.input) or 0, output = math.tointeger(usage.output) or 0 }
+    record.last_input = math.tointeger(record.last_input)
     return record
 end
 

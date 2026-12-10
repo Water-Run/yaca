@@ -1,6 +1,6 @@
 /*
 Author: WaterRun
-Date: 2026-12-09
+Date: 2026-12-10
 File: linit_yaca.c
 Description: Replaces Lua's linit.c inside the yaca static Lua library so every interpreter built from it also preloads the yaca.native module.
 */
@@ -17,6 +17,7 @@ Description: Replaces Lua's linit.c inside the yaca static Lua library so every 
 /* Opens the yaca.native module; defined in core.c.
  * @param L lua_State* Lua state requiring the module.
  * @return int result Always 1: the module table.
+ * @error Raises if the event subsystem cannot be initialized.
  */
 int luaopen_yaca_native(lua_State *L);
 

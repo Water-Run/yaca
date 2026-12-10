@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-09
+Date: 2026-12-10
 File: compact.lua
 Description: Keeps long conversations inside the model's context window: estimates the size of the next request and, when it gets too large, replaces older history with a model-written summary while keeping the latest exchange.
 ]]
@@ -81,20 +81,15 @@ end
 --@param hooks table on_start(request_id) for cancellation.
 --@return boolean|nil True when the history was compacted, nil on failure.
 --@return string|nil Error message on failure.
---@effect Calls the model and changes session.messages.
+--@effect Sends older messages to the model, replaces them with a summary on success,
+-- and clears the previous input-token estimate. The current exchange stays intact.
 function M.run(session, model_settings, context_window, hooks)
     local messages = session.messages
     local start = tail_start(messages)
-    local tail = {}
-    for index = start, #messages do tail[#tail + 1] = messages[index] end
-    if M.estimate(tail) > context_window * 0.3 then
-        -- The latest exchange is itself huge: keep only its user request.
-        tail = { messages[start] }
-    end
     local older = {}
     for index = 1, start - 1 do older[#older + 1] = messages[index] end
     if #older == 0 then return nil, "nothing to compact" end
-    local budget = math.max(16000, math.floor(context_window * 1.5))
+    local budget = math.floor(context_window * 1.5)
     local request = { { role = "user", content = "Summarize this conversation:\n\n" .. transcript(older, budget) } }
     local reply, err = model.complete(model_settings, M.SUMMARY_PROMPT, request, {}, hooks)
     if not reply then return nil, err end
@@ -102,7 +97,7 @@ function M.run(session, model_settings, context_window, hooks)
     if summary == "" then return nil, "the model returned an empty summary" end
     local rebuilt = { { role = "user", content = "[Summary of the earlier conversation]\n\n" .. summary } }
     rebuilt[#rebuilt + 1] = { role = "assistant", content = "Understood. I will continue from this summary." }
-    for _, message in ipairs(tail) do rebuilt[#rebuilt + 1] = message end
+    for index = start, #messages do rebuilt[#rebuilt + 1] = messages[index] end
     session.messages = rebuilt
     session.last_input = nil
     return true

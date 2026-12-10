@@ -1,6 +1,6 @@
 /*
 Author: WaterRun
-Date: 2026-12-09
+Date: 2026-12-10
 File: net.c
 Description: Minimal HTTP/1.1 client over Winsock and statically linked Mbed TLS. Each request runs on a worker thread and streams its response head and decoded body to Lua as events, so TLS 1.2/1.3 works on Windows XP without system TLS.
 */
@@ -8,6 +8,8 @@ Description: Minimal HTTP/1.1 client over Winsock and statically linked Mbed TLS
 #include "yaca.h"
 
 #include <stdio.h>
+#include <ctype.h>
+#include <errno.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -50,7 +52,7 @@ typedef struct http_job {
   char *request;
   size_t request_size;
   int timeout_ms;
-  LONG cancelled;
+  volatile LONG cancelled;
   struct http_job *next;
 } http_job;
 
@@ -153,14 +155,15 @@ static int conn_wait(http_conn *conn, int write)
 {
   int waited = 0;
   while (!conn->job->cancelled) {
-    fd_set set;
+    fd_set set, exceptions;
     struct timeval slice;
     int ready;
     FD_ZERO(&set);
     FD_SET(conn->socket, &set);
+    exceptions = set;
     slice.tv_sec = 0;
     slice.tv_usec = NET_SLICE_MS * 1000;
-    ready = select(0, write ? NULL : &set, write ? &set : NULL, NULL, &slice);
+    ready = select(0, write ? NULL : &set, write ? &set : NULL, write ? &exceptions : NULL, &slice);
     if (ready > 0) return 1;
     if (ready < 0) return -1;
     waited += NET_SLICE_MS;
@@ -276,7 +279,7 @@ static int conn_line(http_conn *conn, size_t *line_end)
   }
 }
 
-/* Opens a TCP connection to host:port with a bounded connect wait.
+/* Resolves a host synchronously, then tries each address with a bounded socket wait.
  * @param conn http_conn* Connection receiving the socket.
  * @param host const_char* Host name or address literal.
  * @param port int TCP port.
@@ -286,7 +289,7 @@ static int conn_connect(http_conn *conn, const char *host, int port)
 {
   struct addrinfo hints, *list = NULL, *item;
   char service[16];
-  int status;
+  int status, last_error = 0;
   memset(&hints, 0, sizeof(hints));
   hints.ai_family = AF_UNSPEC;
   hints.ai_socktype = SOCK_STREAM;
@@ -294,30 +297,41 @@ static int conn_connect(http_conn *conn, const char *host, int port)
   snprintf(service, sizeof(service), "%d", port);
   status = getaddrinfo(host, service, &hints, &list);
   if (status != 0) {
+    if (conn->job->cancelled) return conn_fail(conn, "cancelled", 0);
     snprintf(conn->error, sizeof(conn->error), "cannot resolve %s (error %d)", host, status);
     return -1;
   }
   for (item = list; item != NULL && !conn->job->cancelled; item = item->ai_next) {
     u_long nonblocking = 1;
     SOCKET handle = socket(item->ai_family, item->ai_socktype, item->ai_protocol);
-    if (handle == INVALID_SOCKET) continue;
-    ioctlsocket(handle, FIONBIO, &nonblocking);
-    if (connect(handle, item->ai_addr, (int)item->ai_addrlen) == 0
-        || WSAGetLastError() == WSAEWOULDBLOCK) {
-      int error = 0, error_size = sizeof(error);
-      conn->socket = handle;
-      if (conn_wait(conn, 1) == 1
-          && getsockopt(handle, SOL_SOCKET, SO_ERROR, (char *)&error, &error_size) == 0
-          && error == 0) {
+    if (handle == INVALID_SOCKET) {
+      last_error = WSAGetLastError();
+      continue;
+    }
+    if (ioctlsocket(handle, FIONBIO, &nonblocking) == SOCKET_ERROR) {
+      last_error = WSAGetLastError();
+      closesocket(handle);
+      continue;
+    }
+    conn->socket = handle;
+    status = connect(handle, item->ai_addr, (int)item->ai_addrlen);
+    last_error = status == 0 ? 0 : WSAGetLastError();
+    if (last_error == WSAEWOULDBLOCK) {
+      int error_size = sizeof(last_error);
+      int ready = conn_wait(conn, 1);
+      if (ready == 0) last_error = WSAETIMEDOUT;
+      else if (ready < 0 || getsockopt(handle, SOL_SOCKET, SO_ERROR, (char *)&last_error, &error_size) != 0)
+        last_error = WSAGetLastError();
+    }
+    if (last_error == 0) {
         freeaddrinfo(list);
         return 0;
-      }
-      conn->socket = INVALID_SOCKET;
     }
+    conn->socket = INVALID_SOCKET;
     closesocket(handle);
   }
   freeaddrinfo(list);
-  return conn_fail(conn, "cannot connect", WSAGetLastError());
+  return conn_fail(conn, "cannot connect", last_error);
 }
 
 /* Finds the blank line ending a response head that starts at conn->start, receiving more bytes as needed.
@@ -349,16 +363,20 @@ static int conn_tunnel(http_conn *conn)
 {
   char request[600];
   size_t head_end;
+  const char *open = strchr(conn->job->host, ':') ? "[" : "";
+  const char *close = *open ? "]" : "";
   int length = snprintf(request, sizeof(request),
-                        "CONNECT %s:%d HTTP/1.1\r\nHost: %s:%d\r\nProxy-Connection: keep-alive\r\n\r\n",
-                        conn->job->host, conn->job->port, conn->job->host, conn->job->port);
+                        "CONNECT %s%s%s:%d HTTP/1.1\r\nHost: %s%s%s:%d\r\nProxy-Connection: keep-alive\r\n\r\n",
+                        open, conn->job->host, close, conn->job->port, open, conn->job->host, close, conn->job->port);
   if (length <= 0 || length >= (int)sizeof(request)) return conn_fail(conn, "host name too long", 0);
   if (conn_write(conn, request, (size_t)length) != 0) return -1;
   if (conn_head(conn, &head_end) <= 0) return conn_fail(conn, "proxy closed the connection", 0);
   if (head_end - conn->start < 12 || conn->buffer[conn->start + 9] != '2') {
-    char *line_end = strstr(conn->buffer + conn->start, "\r\n");
-    if (line_end != NULL) *line_end = 0;
-    snprintf(conn->error, sizeof(conn->error), "proxy refused the tunnel: %.180s", conn->buffer + conn->start);
+    const char *line = conn->buffer + conn->start;
+    const char *cr = (const char *)memchr(line, '\r', head_end - conn->start);
+    size_t length = cr != NULL ? (size_t)(cr - line) : head_end - conn->start;
+    snprintf(conn->error, sizeof(conn->error), "proxy refused the tunnel: %.*s",
+             (int)(length < 180 ? length : 180), line);
     return -1;
   }
   conn->start = head_end + 4;
@@ -411,12 +429,17 @@ static int stream_chunked(http_conn *conn)
     char *end_of_number;
     if (conn_line(conn, &line_end) <= 0) return conn_fail(conn, "connection closed inside a chunk header", 0);
     conn->buffer[line_end] = 0;
+    if (!isxdigit((unsigned char)conn->buffer[conn->start])) return conn_fail(conn, "malformed chunk size", 0);
+    errno = 0;
     size = strtoll(conn->buffer + conn->start, &end_of_number, 16);
-    if (end_of_number == conn->buffer + conn->start || size < 0) return conn_fail(conn, "malformed chunk size", 0);
+    while (*end_of_number == ' ' || *end_of_number == '\t') end_of_number++;
+    if (errno == ERANGE || (*end_of_number && *end_of_number != ';')) return conn_fail(conn, "malformed chunk size", 0);
     conn->start = line_end + 2;
     if (size == 0) {
       for (;;) {
-        if (conn_line(conn, &line_end) <= 0) return 0;
+        int got = conn_line(conn, &line_end);
+        if (got < 0) return -1;
+        if (got == 0) return conn_fail(conn, "connection closed inside chunk trailers", 0);
         if (line_end == conn->start) {
           conn->start = line_end + 2;
           return 0;
@@ -426,11 +449,12 @@ static int stream_chunked(http_conn *conn)
     }
     if (stream_body(conn, size) != 0) return -1;
     if (conn_line(conn, &line_end) <= 0) return conn_fail(conn, "connection closed after a chunk", 0);
+    if (line_end != conn->start) return conn_fail(conn, "missing chunk terminator", 0);
     conn->start = line_end + 2;
   }
 }
 
-/* Case-insensitively searches the header block for a header and returns its trimmed value.
+/* Finds a header case-insensitively and copies its value without surrounding spaces and tabs.
  * @param headers const_char* NUL-terminated header block without the status line.
  * @param name const_char* Header name followed by a colon, such as "content-length:".
  * @param out char* Buffer receiving the value.
@@ -451,6 +475,7 @@ static int header_value(const char *headers, const char *name, char *out, size_t
         value++;
         value_length--;
       }
+      while (value_length && (value[value_length - 1] == ' ' || value[value_length - 1] == '\t')) value_length--;
       if (value_length >= size) value_length = size - 1;
       memcpy(out, value, value_length);
       out[value_length] = 0;
@@ -490,16 +515,26 @@ static int read_response(http_conn *conn)
   memcpy(headers + (head_end - conn->start), "\r\n", 3);
   conn->start = head_end + 4;
   yaca_event_push("http", conn->job->id, "head", status, headers, strlen(headers));
-  if (header_value(headers, "transfer-encoding:", value, sizeof(value)) && strstr(value, "chunked") != NULL) {
+  if (status == 204 || status == 304) {
     free(headers);
+    return 0;
+  }
+  if (header_value(headers, "transfer-encoding:", value, sizeof(value)) && _stricmp(value, "identity") != 0) {
+    free(headers);
+    if (_stricmp(value, "chunked") != 0) return conn_fail(conn, "unsupported transfer encoding", 0);
     return stream_chunked(conn);
   }
   if (header_value(headers, "content-length:", value, sizeof(value))) {
+    long long count;
+    char *end;
     free(headers);
-    return stream_body(conn, _atoi64(value));
+    errno = 0;
+    count = strtoll(value, &end, 10);
+    if (!isdigit((unsigned char)value[0]) || *end || errno == ERANGE)
+      return conn_fail(conn, "invalid content length", 0);
+    return stream_body(conn, count);
   }
   free(headers);
-  if (status == 204 || status == 304) return 0;
   return stream_body(conn, -1);
 }
 
@@ -600,13 +635,15 @@ finish:
   return 0;
 }
 
-/* Copies an optional string field from the options table.
+/* Copies an optional string field, distinguishing an absent field from allocation failure.
  * @param L lua_State* Lua state whose argument 1 is the options table.
  * @param name const_char* Field name.
+ * @param destination char** Receives the owned copy, or NULL when absent.
  * @param size size_t* Receives the byte length; may be NULL.
- * @return char*|NULL result Caller-owned NUL-terminated copy, or NULL when the field is absent.
+ * @return int result 1 for a copied or absent field, 0 when allocation failed.
+ * @ownership The job releases any allocated destination in job_free.
  */
-static char *copy_field(lua_State *L, const char *name, size_t *size)
+static int copy_field(lua_State *L, const char *name, char **destination, size_t *size)
 {
   size_t length = 0;
   const char *value;
@@ -614,8 +651,9 @@ static char *copy_field(lua_State *L, const char *name, size_t *size)
   lua_getfield(L, 1, name);
   value = lua_tolstring(L, -1, &length);
   if (value == NULL) {
+    *destination = NULL;
     lua_pop(L, 1);
-    return NULL;
+    return 1;
   }
   copy = (char *)malloc(length + 1);
   if (copy != NULL) {
@@ -624,7 +662,8 @@ static char *copy_field(lua_State *L, const char *name, size_t *size)
     if (size != NULL) *size = length;
   }
   lua_pop(L, 1);
-  return copy;
+  *destination = copy;
+  return copy != NULL;
 }
 
 /* Reads an integer field from the options table.
@@ -644,7 +683,8 @@ static int integer_field(lua_State *L, const char *name, int fallback)
 
 /* Lua: http_start{host, port, tls, request, timeout_ms?, proxy_host?, proxy_port?} starts a request.
  * @param L lua_State* Lua state whose argument 1 is the options table.
- * @return int result 1 value: request id, or nil and an error message.
+ * @return int result 1 on success (request id), 2 on startup failure (nil, message).
+ * @error Raises on invalid options or insufficient memory for the job.
  * @effect Starts a worker thread that performs network I/O.
  */
 static int l_http_start(lua_State *L)
@@ -659,9 +699,11 @@ static int l_http_start(lua_State *L)
   }
   job = (http_job *)calloc(1, sizeof(http_job));
   if (job == NULL) return luaL_error(L, "out of memory");
-  job->host = copy_field(L, "host", NULL);
-  job->request = copy_field(L, "request", &job->request_size);
-  job->proxy_host = copy_field(L, "proxy_host", NULL);
+  if (!copy_field(L, "host", &job->host, NULL) || !copy_field(L, "request", &job->request, &job->request_size)
+      || !copy_field(L, "proxy_host", &job->proxy_host, NULL)) {
+    job_free(job);
+    return luaL_error(L, "out of memory copying HTTP options");
+  }
   job->port = integer_field(L, "port", 443);
   job->proxy_port = integer_field(L, "proxy_port", 8080);
   job->timeout_ms = integer_field(L, "timeout_ms", 300000);
@@ -693,10 +735,10 @@ static int l_http_start(lua_State *L)
   return 1;
 }
 
-/* Lua: http_cancel(id) asks a running request to stop; an "error" event with "cancelled" follows.
+/* Lua: http_cancel(id) requests cancellation of a job that has not yet left the active list.
  * @param L lua_State* Lua state holding the request id.
- * @return int result 1 value: true when the request was still running.
- * @effect Sets the cancellation flag observed by the worker within one poll slice.
+ * @return int result 1 boolean: true when the id matched a worker still on the active list.
+ * @effect Sets the flag checked before connection and between socket polls.
  */
 static int l_http_cancel(lua_State *L)
 {

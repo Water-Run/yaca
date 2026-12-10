@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-09
+Date: 2026-12-10
 File: fsx.lua
 Description: File system conveniences over yaca.native: recursive directory creation, text reads with encoding repair and cooperative recursive walks for search.
 ]]
@@ -31,7 +31,11 @@ end
 --@effect Creates directories.
 function M.mkdirs(path)
     path = util.normalize(path)
-    if native.fs_stat(path) then return true end
+    local existing = native.fs_stat(path)
+    if existing then
+        if existing.dir then return true end
+        return nil, "not a directory: " .. path
+    end
     local parent = util.dirname(path)
     if parent ~= path then
         local ok, err = M.mkdirs(parent)
@@ -42,7 +46,7 @@ end
 
 -- Tell whether a path exists.
 --@param path string Absolute path.
---@return table|nil Stat table (dir, size, mtime) when it exists.
+--@return table|nil Stat table (dir, reparse, size, mtime) when it exists and is accessible.
 function M.stat(path)
     return (native.fs_stat(path))
 end
@@ -58,14 +62,27 @@ function M.read_text(path, limit)
     if not bytes then return nil, truncated end
     if bytes:find("\0", 1, true) then return "", truncated, true end
     bytes = bytes:gsub("^\239\187\191", "")
-    if not utf8.len(bytes) then
+    local valid, invalid = utf8.len(bytes)
+    if not valid and truncated and #bytes - invalid < 3 then
+        -- Preserve a valid prefix if the read stopped partway through its next character.
+        local lead = bytes:byte(invalid)
+        local width
+        if lead >= 0xC2 and lead <= 0xDF then width = 2
+        elseif lead >= 0xE0 and lead <= 0xEF then width = 3
+        elseif lead >= 0xF0 and lead <= 0xF4 then width = 4 end
+        if width and #bytes - invalid + 1 < width and not bytes:find("[^\128-\191]", invalid + 1) then
+            bytes = bytes:sub(1, invalid - 1)
+            valid = true
+        end
+    end
+    if not valid then
         local decoded = native.text_decode(bytes, "ansi")
         bytes = utf8.len(decoded) and decoded or util.valid_utf8(bytes)
     end
     return util.lf(bytes), truncated, false
 end
 
--- Walk a directory tree depth-first, calling visit for every file.
+-- Walk readable directories depth-first, skipping configured directory names and reparse points.
 --@param root string Absolute directory to start from.
 --@param visit function Called as visit(path, entry); returning false stops the walk.
 --@param yield function|nil Called every few hundred entries so long walks keep the UI responsive.
@@ -82,11 +99,13 @@ function M.walk(root, visit, yield)
             local path = util.join(directory, entry.name)
             seen = seen + 1
             if yield and seen % 300 == 0 then yield() end
-            if entry.dir then
-                if not M.SKIP_DIRECTORIES[entry.name] then stack[#stack + 1] = path end
-            else
-                count = count + 1
-                if visit(path, entry) == false then return count end
+            if not entry.reparse then
+                if entry.dir then
+                    if not M.SKIP_DIRECTORIES[entry.name] then stack[#stack + 1] = path end
+                else
+                    count = count + 1
+                    if visit(path, entry) == false then return count end
+                end
             end
         end
     end

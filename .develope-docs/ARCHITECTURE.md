@@ -39,7 +39,7 @@ Lua 只在 UI 线程运行。`ui_run()` 是唯一的消息循环。
   `{source, type, id, number, data}`。交付期间不会重入；`MessageBox` 等模态循环里
   到达的事件留在队列里，等外层交付结束后继续。
 - 窗口消息（点击、菜单、尺寸、关闭、输入框回车）也走同一个队列，
-  由 `ui/kit.lua` 按句柄分发。
+  由 `ui/kit.lua` 按句柄分发。销毁窗口时清除其回调和待交付的旧控件通知。
 
 一轮对话在 `sched.spawn` 启动的协程里运行。需要等待时调用 `sched.wait(key)`：
 HTTP 结束、进程退出、用户回答确认框、定时器到期都会 `sched.wake(key)`。
@@ -56,7 +56,9 @@ HTTP 结束、进程退出、用户回答确认框、定时器到期都会 `sche
    ask 时弹确认框并等待；执行工具，结果写回会话。
 4. 每一步后保存会话；达到 `MaxSteps` 或用户停止时结束。
 
-停止会取消正在进行的 HTTP 请求、结束正在运行的进程树，并拒绝待回答的确认框。
+停止会取消正在进行的 HTTP 请求，并拒绝待回答的确认。运行中的命令按作业对象
+终止进程树；旧系统不允许分配子作业时终止直接子进程。递归搜索跳过重解析点。
+显式操作工作目录下的链接路径需要单次确认。
 
 会话内部消息格式与协议无关：`user` / `assistant`（含 `tool_calls`，参数是 JSON
 文本）/ `tool`（`tool_call_id`、内容、`is_error`）。两个协议适配器负责与线上格式
@@ -84,8 +86,8 @@ XP 不认识的清单元素会被忽略。
 ## 兼容性约束
 
 - 只用 XP SP3 已有的 API；构建时 `_WIN32_WINNT=0x0501`，编译选项 `-march=i686`
-  （不要求 SSE2）。Vista 以后的 API（如 `RtlGetVersion`、`IsWow64Process`）运行时
-  探测。
+  （不要求 SSE2）。版本查询和 WOW64 检测通过 `GetProcAddress` 取得
+  `RtlGetVersion` 和 `IsWow64Process`。获取版本失败时退回 `GetVersionExW`。
 - C 运行库是 msvcrt，不用 UCRT。构建最后审计 PE：32 位、GUI 子系统 5.1、
   导入 DLL 白名单、禁用的 Vista+ 符号。
 - 系统 TLS 不可用（XP 只有 TLS 1.0），HTTPS 全部走 Mbed TLS；熵源补丁改用 CryptoAPI。

@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-09
+Date: 2026-12-10
 File: prompt.lua
 Description: Builds the agent's system prompt: role and working rules, live facts about the Windows machine and workspace, and project instructions from AGENTS.md, CLAUDE.md or YACA.md.
 ]]
@@ -53,7 +53,8 @@ end
 
 -- Describe the machine in one line.
 --@param none No arguments.
---@return string Facts such as "Windows 7 Service Pack 1 (6.1.7601), 32-bit yaca on 64-bit Windows".
+--@return string Facts such as "Windows 7 Service Pack 1 (6.1.7601), 64-bit Windows".
+--@return table Machine, version and account fields returned by native.sys_info().
 function M.system_line()
     local info = native.sys_info()
     local parts = { M.windows_name(info) }

@@ -1,6 +1,6 @@
 /*
 Author: WaterRun
-Date: 2026-12-09
+Date: 2026-12-10
 File: core.c
 Description: Implements text conversion helpers, the thread-safe event queue that feeds Lua on the UI thread, and the yaca.native module entry point.
 */
@@ -42,6 +42,7 @@ static int g_handler_ref = LUA_NOREF;
  * @param text const_char* UTF-8 input bytes.
  * @param length size_t Number of input bytes to convert.
  * @return WCHAR*|NULL result Caller-owned string, or NULL on invalid UTF-8 or allocation failure.
+ * @ownership The caller frees the returned buffer.
  */
 WCHAR *yaca_wide(const char *text, size_t length)
 {
@@ -70,6 +71,7 @@ WCHAR *yaca_wide(const char *text, size_t length)
  * @param length int Number of WCHAR units, or -1 for a NUL-terminated input.
  * @param out_length size_t* Receives the byte count excluding the terminator; may be NULL.
  * @return char*|NULL result Caller-owned NUL-terminated UTF-8, or NULL on failure.
+ * @ownership The caller frees the returned buffer.
  */
 char *yaca_utf8(const WCHAR *wide, int length, size_t *out_length)
 {
@@ -118,14 +120,41 @@ void yaca_push_wide(lua_State *L, const WCHAR *wide, int length)
  * @param L lua_State* Lua state holding the argument.
  * @param index int Stack index of the UTF-8 string argument.
  * @return WCHAR* result Caller-owned string released with free().
- * @error Raises a Lua error for a missing, non-UTF-8 or unallocatable argument.
+ * @ownership The caller frees the returned buffer.
+ * @error Raises for a missing argument, embedded NUL, invalid UTF-8 or allocation failure.
  */
 WCHAR *yaca_check_wide(lua_State *L, int index)
 {
   size_t length = 0;
   const char *text = luaL_checklstring(L, index, &length);
-  WCHAR *wide = yaca_wide(text, length);
+  WCHAR *wide;
+  luaL_argcheck(L, memchr(text, 0, length) == NULL, index, "embedded NUL in Windows string");
+  wide = yaca_wide(text, length);
   if (wide == NULL) luaL_argerror(L, index, "expected valid UTF-8 text");
+  return wide;
+}
+
+/* Converts two required Win32 string arguments without leaking the first on a second-argument error.
+ * @param L lua_State* Lua state holding both UTF-8 strings.
+ * @param first int Stack index of the first argument.
+ * @param second int Stack index of the second argument.
+ * @param other WCHAR** Receives the second UTF-16 buffer on success.
+ * @return WCHAR* result First UTF-16 buffer.
+ * @ownership The caller frees both buffers on success.
+ * @error Raises on invalid text, embedded NUL or allocation failure before transferring ownership.
+ */
+WCHAR *yaca_check_wide_pair(lua_State *L, int first, int second, WCHAR **other)
+{
+  size_t length;
+  const char *text = luaL_checklstring(L, second, &length);
+  WCHAR *wide;
+  luaL_argcheck(L, memchr(text, 0, length) == NULL, second, "embedded NUL in Windows string");
+  wide = yaca_check_wide(L, first);
+  *other = yaca_wide(text, length);
+  if (*other == NULL) {
+    free(wide);
+    luaL_argerror(L, second, "expected valid UTF-8 text");
+  }
   return wide;
 }
 
@@ -203,9 +232,13 @@ int yaca_events_init(void)
   window_class.lpfnWndProc = notify_proc;
   window_class.hInstance = GetModuleHandleW(NULL);
   window_class.lpszClassName = L"YacaNotify";
-  if (!RegisterClassW(&window_class) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) return 0;
+  if (!RegisterClassW(&window_class) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) {
+    DeleteCriticalSection(&g_queue_lock);
+    return 0;
+  }
   g_notify_window = CreateWindowExW(0, L"YacaNotify", L"", 0, 0, 0, 0, 0, HWND_MESSAGE,
                                     NULL, GetModuleHandleW(NULL), NULL);
+  if (g_notify_window == NULL) DeleteCriticalSection(&g_queue_lock);
   return g_notify_window != NULL;
 }
 
@@ -225,7 +258,7 @@ HWND yaca_events_window(void)
  * @param number long_long Numeric payload.
  * @param data const_char* Optional payload bytes copied into the queue.
  * @param size size_t Payload byte count.
- * @return void result Drops the event only when memory is exhausted.
+ * @return void result Drops the event before initialization or when allocation fails.
  * @effect Thread-safe; may post YACA_WM_WAKE.
  */
 void yaca_event_push(const char *source, int id, const char *type, long long number,
@@ -264,6 +297,7 @@ void yaca_event_push(const char *source, int id, const char *type, long long num
 /* Removes the oldest queued event.
  * @param none No arguments.
  * @return yaca_event*|NULL result Caller-owned event, or NULL when the queue is empty.
+ * @ownership The dispatcher frees the payload and its containing event.
  */
 static yaca_event *pop_event(void)
 {
@@ -278,6 +312,33 @@ static yaca_event *pop_event(void)
   }
   LeaveCriticalSection(&g_queue_lock);
   return event;
+}
+
+/* Drops queued UI messages for controls that have been destroyed before their ids can be reused.
+ * @param retired const_unsigned_char* Map indexed by the retired handle ids.
+ * @param count size_t Number of entries in the map.
+ * @return void result Leaves other events in FIFO order.
+ * @effect Removes matching UI events under the queue lock and frees their payloads.
+ */
+void yaca_discard_ui_events(const unsigned char *retired, size_t count)
+{
+  yaca_event *event, *previous = NULL;
+  EnterCriticalSection(&g_queue_lock);
+  event = g_queue_head;
+  while (event != NULL) {
+    yaca_event *next = event->next;
+    if (event->id >= 0 && (size_t)event->id < count && retired[event->id] && strcmp(event->source, "ui") == 0) {
+      if (previous != NULL) previous->next = next;
+      else g_queue_head = next;
+      if (g_queue_tail == event) g_queue_tail = previous;
+      free(event->data);
+      free(event);
+    } else {
+      previous = event;
+    }
+    event = next;
+  }
+  LeaveCriticalSection(&g_queue_lock);
 }
 
 /* Adds a traceback to a Lua error raised by the event handler.
@@ -419,7 +480,7 @@ static int l_text_decode(lua_State *L)
   return 1;
 }
 
-/* Lua: now_ms() returns a monotonic millisecond counter.
+/* Lua: now_ms() returns the low 32 bits of the system uptime in milliseconds.
  * @param L lua_State* Lua state receiving the value.
  * @return int result 1 value: milliseconds since system start (wraps after 49.7 days).
  */
@@ -432,6 +493,7 @@ static int l_now_ms(lua_State *L)
 /* Lua: random_bytes(count) returns cryptographically random bytes.
  * @param L lua_State* Lua state holding the byte count (1..256).
  * @return int result 1 value: the bytes, or 2 values nil and an error message.
+ * @error Raises if the requested byte count is not an integer from 1 through 256.
  */
 static int l_random_bytes(lua_State *L)
 {

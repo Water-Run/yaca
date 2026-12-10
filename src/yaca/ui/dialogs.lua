@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-09
+Date: 2026-12-10
 File: dialogs.lua
 Description: The application's dialogs: model and connection settings with a live connection test, the tool approval prompt, and the saved conversation picker.
 ]]
@@ -42,6 +42,7 @@ end
 function M.settings(owner, settings, on_saved)
     local width, label_width, control_width = 560, 170, 360
     local dialog = kit.create("dialog", owner, { text = t("settings_title"), width = width, height = 452 })
+    local closed, test_request = false, nil
     local controls = {}
     -- Create a label and control pair for the form.
     --@param key string i18n key of the label.
@@ -102,10 +103,13 @@ function M.settings(owner, settings, on_saved)
         return candidate
     end
 
-    -- Close the dialog without saving.
-    --@param event table Native event (unused).
+    -- Retire this dialog before its control ids can be reused by another window.
+    --@param event table|nil Native event, or nil after a successful save (unused).
     --@return nil No return value.
+    --@effect Cancels a pending connection test and destroys the modal window.
     local function close(event)
+        closed = true
+        if test_request then native.http_cancel(test_request) end
         kit.close_modal(dialog)
     end
     kit.on(dialog, "close", close)
@@ -115,6 +119,7 @@ function M.settings(owner, settings, on_saved)
     -- Validate, save and close.
     --@param event table Native event (unused).
     --@return nil No return value.
+    --@effect Writes config.ini before updating the live settings and closing the dialog.
     local function do_save(event)
         local candidate, err = collect()
         if not candidate then
@@ -122,13 +127,13 @@ function M.settings(owner, settings, on_saved)
             return
         end
         local language_changed = candidate.language ~= settings.language
-        for field_name, value in pairs(candidate) do settings[field_name] = value end
-        local ok, save_err = config.save(settings)
+        local ok, save_err = config.save(candidate)
         if not ok then
             native.ui_text(result, tostring(save_err))
             return
         end
-        kit.close_modal(dialog)
+        for field_name, value in pairs(candidate) do settings[field_name] = value end
+        close()
         if language_changed then native.ui_message(owner, t("app_title"), t("restart_language"), "info") end
         on_saved()
     end
@@ -146,16 +151,24 @@ function M.settings(owner, settings, on_saved)
         end
         native.ui_text(result, t("testing"))
         native.ui_enable(test, false)
+        -- Record the request id so closing this dialog can stop its connection test.
+        --@param id integer Native HTTP request id.
+        --@return nil No return value.
+        local function on_start(id)
+            test_request = id
+        end
         -- Run the test request in a coroutine and report back to the dialog if it is still open.
         --@param none No arguments.
         --@return nil No return value.
+        --@effect Sends a ping using the candidate connection, then updates the label if still open.
         local function run_test()
             local settings_for_test = config.model(candidate)
             settings_for_test.timeout_ms = 30000
             local reply, request_err = model.complete(settings_for_test, "Reply with the single word OK.",
-                { { role = "user", content = "ping" } }, {}, {})
-            local ok = pcall(native.ui_enable, test, true)
-            if not ok then return end
+                { { role = "user", content = "ping" } }, {}, { on_start = on_start })
+            test_request = nil
+            if closed then return end
+            native.ui_enable(test, true)
             if reply then
                 native.ui_text(result, t("test_ok", util.truncate(util.trim(reply.text), 80)))
             else
@@ -166,7 +179,10 @@ function M.settings(owner, settings, on_saved)
         --@param message string Error with traceback.
         --@return nil No return value.
         local function on_failure(message)
-            pcall(native.ui_text, result, message)
+            test_request = nil
+            if closed then return end
+            native.ui_enable(test, true)
+            native.ui_text(result, message)
         end
         sched.spawn(run_test, on_failure)
     end)
@@ -181,6 +197,7 @@ end
 --@param request table Approval request: kind, reason and description.
 --@param on_answer function Called once with "allow", "always" or "deny".
 --@return integer Dialog handle.
+--@return function Finish callback taking the answer; repeated calls have no effect.
 --@effect Creates a modal dialog.
 function M.approval(owner, request, on_answer)
     local width, height = 560, 340
@@ -196,7 +213,7 @@ function M.approval(owner, request, on_answer)
     native.ui_move(allow, kit.px(16), kit.px(height - 42), kit.px(100), kit.px(26))
     native.ui_move(always, kit.px(124), kit.px(height - 42), kit.px(170), kit.px(26))
     native.ui_move(deny, kit.px(width - 116), kit.px(height - 42), kit.px(100), kit.px(26))
-    if request.kind == "read" then native.ui_enable(always, false) end
+    if request.reason ~= request.kind then native.ui_enable(always, false) end
     local answered = false
     -- Close the prompt and report the answer exactly once.
     --@param answer string "allow", "always" or "deny".
@@ -301,12 +318,17 @@ function M.open_session(owner, data_dir, on_open)
     -- Delete the highlighted conversation after confirmation.
     --@param event table Native event (unused).
     --@return nil No return value.
+    --@effect Removes the selected session file only after confirmation and refreshes the list on success.
     kit.on(delete, "click", function(event)
         local position = native.ui_index(combo)
         local item = list[position]
         if not item then return end
         if native.ui_message(dialog, t("delete"), t("delete_confirm"), "yesno") ~= "yes" then return end
-        sessions.delete(data_dir, item.id)
+        local removed, err = sessions.delete(data_dir, item.id)
+        if not removed then
+            native.ui_message(dialog, t("delete"), tostring(err), "error")
+            return
+        end
         table.remove(list, position)
         if #list == 0 then
             kit.close_modal(dialog)

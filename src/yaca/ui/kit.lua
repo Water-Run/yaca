@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-09
+Date: 2026-12-10
 File: kit.lua
 Description: Small layer over the native window functions: event handler registration per window handle, modal dialog bookkeeping and DPI-scaled layout helpers.
 ]]
@@ -19,9 +19,14 @@ local modal_stack = {}
 --@param options table|nil Creation options (text, width, height, default, password, readonly, mono...).
 --@return integer New handle id.
 --@effect Creates a native window.
+--@error Propagates native window creation and invalid-handle errors.
 function M.create(kind, parent, options)
     local id = native.ui_create(kind, parent or 0, options or {})
-    owners[id] = parent and (owners[parent] or parent) or id
+    if kind == "window" or kind == "dialog" then
+        owners[id] = id
+    else
+        owners[id] = owners[parent] or parent
+    end
     return id
 end
 
@@ -30,6 +35,7 @@ end
 --@param event_type string Event type such as "click", "close", "resize", "submit".
 --@param handler function Called as handler(event).
 --@return nil No return value.
+--@effect Replaces the callback for this handle and event type.
 function M.on(id, event_type, handler)
     handlers[id] = handlers[id] or {}
     handlers[id][event_type] = handler

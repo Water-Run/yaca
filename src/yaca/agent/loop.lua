@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-09
+Date: 2026-12-10
 File: loop.lua
 Description: The agent loop. One user message starts a turn in a coroutine: call the model, stream its reply, check permission for each tool call, run the tool, feed results back and repeat until the model answers without tools, the step limit is reached or the user stops it.
 ]]
@@ -53,6 +53,7 @@ local function tool_context(agent)
         -- Register how to stop the tool's current child process.
         --@param fn function|nil Stop function, or nil when the process ended.
         --@return nil No return value.
+        --@effect Replaces the current stop callback on the agent.
         set_canceller = function(fn)
             agent.canceller = fn
         end,
@@ -85,7 +86,7 @@ local function run_call(agent, call, context)
     local tool = tools.get(call.name)
     if not tool then return "Unknown tool: " .. tostring(call.name), true end
     local args = json.decode(call.arguments ~= "" and call.arguments or "{}")
-    if type(args) ~= "table" then return "Arguments are not valid JSON: " .. util.truncate(call.arguments, 300), true end
+    if not json.is_object(args) then return "Tool arguments must be a JSON object.", true end
     for key, value in pairs(args) do args[key] = json.value(value) end
     local ok_paths, paths = pcall(tool.paths, context, args)
     if not ok_paths then return "Invalid arguments: " .. tostring(paths), true end
@@ -98,11 +99,11 @@ local function run_call(agent, call, context)
     if decision == "ask" then
         local answer = ask(agent, { tool = tool.name, kind = tool.kind, description = description, reason = reason })
         if agent.cancelled then return "Stopped by the user before the action ran.", true end
-        if answer == "deny" then
+        if answer ~= "allow" and answer ~= "always" then
             agent.ui.on_tool(call, description, "denied")
             return "The user denied this action. Do not retry it; ask or choose another way.", true
         end
-        if answer == "always" and tool.kind ~= "read" then agent.grants[tool.kind] = true end
+        if answer == "always" and reason == tool.kind then agent.grants[tool.kind] = true end
     end
     agent.ui.on_tool(call, description, "running")
     local ok, text, failed = pcall(tool.run, context, args)
@@ -135,6 +136,7 @@ local function turn(agent)
     -- Remember the in-flight request so Stop can cancel it.
     --@param id integer Native request id.
     --@return nil No return value.
+    --@effect Stores the active HTTP id on the agent.
     local function on_start(id)
         agent.http_id = id
     end
@@ -199,12 +201,13 @@ end
 --@param agent table Agent state.
 --@param text string User message.
 --@return boolean True when the turn started, false while another turn runs.
---@effect Adds the message to the session and starts the turn coroutine.
+--@effect Saves the user's message before contacting the model and starts the turn coroutine.
 function M.submit(agent, text)
     if agent.running then return false end
     local session = agent.session
     session.messages[#session.messages + 1] = { role = "user", content = text }
     if session.title == "" then session.title = util.truncate(util.trim(text:gsub("%s+", " ")), 60) end
+    save(agent)
     agent.running = true
     agent.cancelled = false
     agent.ui.on_busy(true)
@@ -249,6 +252,7 @@ function M.compact_now(agent)
     -- Remember the summary request so Stop can cancel it.
     --@param id integer Native request id.
     --@return nil No return value.
+    --@effect Stores the active HTTP id on the agent.
     local function on_start(id)
         agent.http_id = id
     end

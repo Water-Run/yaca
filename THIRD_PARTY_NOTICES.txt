@@ -1,33 +1,61 @@
-THIRD-PARTY NOTICES
+yaca 1.0.0
+Third-party notices for the portable Windows AI agent.
 
-yaca.exe contains code from the following projects. Exact versions and
-source digests are pinned in tools\deps.lua.
+Copyright (C) 2026 WaterRun
+yaca is licensed under the GNU General Public License v3.0. See LICENSE.
 
-  Lua 5.5.1
-    https://www.lua.org/
-    License: MIT
-    Use: application runtime
+Development version. Not yet released. Target qualification pending.
+User guides are in README.txt (English) and README-zh.txt (Chinese).
 
-  Mbed TLS 3.6.7
-    https://www.trustedfirmware.org/projects/mbed-tls/
-    License: Apache-2.0
-    Use: TLS 1.2 and 1.3 for HTTPS. Patched to use CryptoAPI on
-    Windows XP; see third_party\patches\mbedtls-3.6.7-winxp.patch
 
-  Mozilla CA certificate list, 2026-08-13
-    https://curl.se/docs/caextract.html
-    License: MPL-2.0
-    Use: trusted root certificates for HTTPS
+CONTENTS
 
-  luainstaller 1.8.3
-    https://github.com/Water-Run/luainstaller
-    License: LGPL-3.0
-    Use: build tool; its generated launcher starts the program
+  1. Components
+  2. Lua license notice
 
-  MinGW-w64 runtime and libgcc (GCC 16)
-    https://www.mingw-w64.org/
-    License: ZPL 2.1 / GCC Runtime Library Exception
-    Use: C runtime startup code linked into the executable
 
-The full license texts are available from each project. yaca itself is
-licensed under the GNU General Public License v3.0; see LICENSE.
+1. COMPONENTS
+
+  Lua 5.5.1              Application runtime. MIT license.
+                         https://www.lua.org/
+
+  Mbed TLS 3.6.7         HTTPS support. Apache License 2.0. This copy
+                         uses a Windows XP-compatible entropy source.
+                         https://www.trustedfirmware.org/projects/mbed-tls/
+
+  Mozilla CA list        Trusted root certificates. Mozilla Public
+  2026-08-13             License 2.0.
+                         https://curl.se/docs/caextract.html
+
+  luainstaller 1.8.3     Packaging tool and launcher. GNU Lesser
+                         General Public License v3.0.
+                         https://github.com/Water-Run/luainstaller
+
+  MinGW-w64 and libgcc   Windows runtime startup code and GCC runtime
+  GCC 16                 support. ZPL 2.1 and the GCC Runtime
+                         Library Exception apply to their respective parts.
+                         https://www.mingw-w64.org/
+
+
+2. LUA LICENSE NOTICE
+
+Copyright (C) 1994-2026 Lua.org, PUC-Rio.
+
+Permission is hereby granted, free of charge, to any person obtaining
+a copy of this software and associated documentation files (the
+"Software"), to deal in the Software without restriction, including
+without limitation the rights to use, copy, modify, merge, publish,
+distribute, sublicense, and/or sell copies of the Software, and to
+permit persons to whom the Software is furnished to do so, subject to
+the following conditions:
+
+The above copyright notice and this permission notice shall be
+included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
+TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
+SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.

@@ -1,6 +1,6 @@
 /*
 Author: WaterRun
-Date: 2026-12-09
+Date: 2026-12-10
 File: proc.c
 Description: Starts child processes without a console window, streams their merged stdout/stderr to Lua as events and terminates whole process trees through job objects.
 */
@@ -64,9 +64,9 @@ static DWORD WINAPI proc_reader(LPVOID parameter)
   }
   WaitForSingleObject(slot->process, INFINITE);
   GetExitCodeProcess(slot->process, &exit_code);
+  EnterCriticalSection(&g_proc_lock);
   yaca_event_push("proc", id, "exit", (long long)(int)exit_code,
                   slot->cancelled ? "cancelled" : NULL, slot->cancelled ? 9 : 0);
-  EnterCriticalSection(&g_proc_lock);
   CloseHandle(slot->output);
   CloseHandle(slot->process);
   if (slot->job != NULL) CloseHandle(slot->job);
@@ -77,13 +77,13 @@ static DWORD WINAPI proc_reader(LPVOID parameter)
 
 /* Lua: proc_start(command_line, cwd) starts a hidden child with merged output events.
  * @param L lua_State* Lua state holding the full command line and working directory.
- * @return int result 1 value: process id handle, or nil and an error message.
+ * @return int result 1 on success (yaca process id), 2 on failure (nil, message).
  * @effect Starts a process and a reader thread.
  */
 static int l_proc_start(lua_State *L)
 {
-  WCHAR *command = yaca_check_wide(L, 1);
-  WCHAR *directory = yaca_check_wide(L, 2);
+  WCHAR *directory;
+  WCHAR *command = yaca_check_wide_pair(L, 1, 2, &directory);
   SECURITY_ATTRIBUTES inherit;
   STARTUPINFOW startup;
   PROCESS_INFORMATION info;
@@ -103,9 +103,19 @@ static int l_proc_start(lua_State *L)
     free(directory);
     return yaca_push_win_error(L, "pipe", code);
   }
-  SetHandleInformation(read_end, HANDLE_FLAG_INHERIT, 0);
-  null_input = CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, &inherit,
-                           OPEN_EXISTING, 0, NULL);
+  null_input = INVALID_HANDLE_VALUE;
+  if (SetHandleInformation(read_end, HANDLE_FLAG_INHERIT, 0)) {
+    null_input = CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, &inherit,
+                             OPEN_EXISTING, 0, NULL);
+  }
+  if (null_input == INVALID_HANDLE_VALUE) {
+    code = GetLastError();
+    CloseHandle(read_end);
+    CloseHandle(write_end);
+    free(command);
+    free(directory);
+    return yaca_push_win_error(L, "prepare child handles", code);
+  }
   memset(&startup, 0, sizeof(startup));
   startup.cb = sizeof(startup);
   startup.dwFlags = STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW;
@@ -120,7 +130,7 @@ static int l_proc_start(lua_State *L)
     code = GetLastError();
     CloseHandle(read_end);
     CloseHandle(write_end);
-    if (null_input != INVALID_HANDLE_VALUE) CloseHandle(null_input);
+    CloseHandle(null_input);
     free(command);
     free(directory);
     return yaca_push_win_error(L, "start process", code);
@@ -128,7 +138,7 @@ static int l_proc_start(lua_State *L)
   free(command);
   free(directory);
   CloseHandle(write_end);
-  if (null_input != INVALID_HANDLE_VALUE) CloseHandle(null_input);
+  CloseHandle(null_input);
   job = CreateJobObjectW(NULL, NULL);
   if (job != NULL && !AssignProcessToJobObject(job, info.hProcess)) {
     CloseHandle(job);
@@ -159,12 +169,12 @@ static int l_proc_start(lua_State *L)
     return 2;
   }
   lua_pushinteger(L, slot->id);
+  EnterCriticalSection(&g_proc_lock);
   thread = CreateThread(NULL, 0, proc_reader, slot, 0, NULL);
   if (thread == NULL) {
     code = GetLastError();
     TerminateProcess(info.hProcess, 1);
     CloseHandle(info.hThread);
-    EnterCriticalSection(&g_proc_lock);
     CloseHandle(slot->output);
     CloseHandle(slot->process);
     if (slot->job != NULL) CloseHandle(slot->job);
@@ -173,15 +183,24 @@ static int l_proc_start(lua_State *L)
     return yaca_push_win_error(L, "reader thread", code);
   }
   CloseHandle(thread);
-  ResumeThread(info.hThread);
+  if (ResumeThread(info.hThread) == (DWORD)-1) {
+    code = GetLastError();
+    TerminateProcess(info.hProcess, 1);
+    CloseHandle(info.hThread);
+    /* The reader owns the process, pipe and job; it releases them on exit. */
+    LeaveCriticalSection(&g_proc_lock);
+    return yaca_push_win_error(L, "resume process", code);
+  }
   CloseHandle(info.hThread);
+  LeaveCriticalSection(&g_proc_lock);
   return 1;
 }
 
 /* Lua: proc_kill(id) terminates a running child and all processes in its job.
  * @param L lua_State* Lua state holding the process id handle.
  * @return int result 1 value: true when a running process was signalled.
- * @effect Terminates processes; the exit event follows asynchronously.
+ * @effect Terminates the job tree, or just the direct child when no job was assigned.
+ * The reader delivers the exit event asynchronously.
  */
 static int l_proc_kill(lua_State *L)
 {
@@ -192,10 +211,8 @@ static int l_proc_kill(lua_State *L)
   for (index = 0; index < PROC_SLOTS; index++) {
     proc_slot *slot = &g_slots[index];
     if (slot->used && slot->id == id) {
-      slot->cancelled = 1;
-      if (slot->job != NULL) TerminateJobObject(slot->job, 1);
-      else TerminateProcess(slot->process, 1);
-      done = 1;
+      done = slot->job != NULL ? TerminateJobObject(slot->job, 1) : TerminateProcess(slot->process, 1);
+      if (done) slot->cancelled = 1;
       break;
     }
   }

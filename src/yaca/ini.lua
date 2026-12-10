@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-09
+Date: 2026-12-10
 File: ini.lua
 Description: Reads and writes the INI dialect of __yaca__/config.ini: [Section] headers, Key = Value lines and ; or # comments. Section and key order is kept so hand edits survive a save.
 ]]
@@ -18,6 +18,7 @@ end
 --@param document table INI document.
 --@param name string Section name.
 --@return table Section with ordered keys and values.
+--@effect Adds the missing section to the document and its section order.
 local function section(document, name)
     local found = document.sections[name]
     if not found then
@@ -67,8 +68,9 @@ end
 --@param document table INI document, changed in place.
 --@param name string Section name.
 --@param key string Key name.
---@param value string|nil Value to store; nil removes the key.
+--@param value string|number|nil Value to store as a single line; nil removes the key.
 --@return nil No return value.
+--@effect Mutates the section's values and its ordered list of keys.
 function M.set(document, name, key, value)
     local target = section(document, name)
     if value == nil then

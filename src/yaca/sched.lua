@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-09
+Date: 2026-12-10
 File: sched.lua
 Description: Cooperative scheduler joining Lua coroutines with native events. Long work (an agent turn) runs in a coroutine and waits on keys; event sinks route HTTP, process and timer events and wake the waiting coroutine.
 ]]
@@ -21,6 +21,7 @@ local tick_serial = 0
 --@param ... any Values returned from its pending wait.
 --@return nil No return value.
 --@effect Runs coroutine code; calls the registered error handler on failure.
+--@error Raises the traceback when there is no error handler.
 local function resume(thread, ...)
     local ok, err = coroutine.resume(thread, ...)
     if not ok then
@@ -34,7 +35,8 @@ end
 --@param body function Work to run; it may call sched.wait and sched.tick.
 --@param on_error function|nil Receives the traceback text when body raises an error.
 --@return thread The started coroutine.
---@effect Runs body until its first wait.
+--@effect Runs body until it yields or completes.
+--@error Propagates unhandled coroutine failures.
 function M.spawn(body, on_error)
     local thread = coroutine.create(body)
     error_handlers[thread] = on_error
@@ -76,11 +78,14 @@ end
 -- Let the message loop run once, then continue the running coroutine.
 --@param none No arguments.
 --@return nil No return value.
---@effect Posts a tick event through the native queue and yields.
+--@effect Yields until a Win32 timer lets the message loop process pending input and painting.
 function M.tick()
     tick_serial = tick_serial + 1
     local key = "tick:" .. tick_serial
-    native.events_post("tick", tick_serial, "tick")
+    -- Resume only after returning to Win32; a directly queued event can run in the same dispatch.
+    --@param none No arguments.
+    --@return nil No return value.
+    M.after(1, function() M.wake(key) end)
     M.wait(key)
 end
 
@@ -91,6 +96,7 @@ local timer_serial = 1000
 --@param callback function Called with no arguments when the delay elapses.
 --@return function Cancel function; calling it before the delay prevents the callback.
 --@effect Arms a native timer.
+--@error Raises when the timer cannot be registered.
 function M.after(milliseconds, callback)
     timer_serial = timer_serial + 1
     local id = timer_serial
@@ -108,7 +114,10 @@ function M.after(milliseconds, callback)
         cancel()
         callback()
     end)
-    native.timer_start(id, milliseconds)
+    if not native.timer_start(id, milliseconds) then
+        M.off("timer", id)
+        error("could not start a timer")
+    end
     return cancel
 end
 

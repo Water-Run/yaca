@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-09
+Date: 2026-12-10
 File: anthropic.lua
 Description: Anthropic Messages protocol adapter: maps yaca messages and tools to content blocks (merging consecutive same-role turns as the API requires) and folds streamed events into text, thinking and tool calls.
 ]]
@@ -37,7 +37,7 @@ local function wire_messages(messages)
             if message.content and message.content ~= "" then blocks[#blocks + 1] = { type = "text", text = message.content } end
             for _, call in ipairs(message.tool_calls or {}) do
                 local input = json.decode(call.arguments ~= "" and call.arguments or "{}")
-                if type(input) ~= "table" then input = {} end
+                if not json.is_object(input) then input = {} end
                 blocks[#blocks + 1] = { type = "tool_use", id = call.id, name = call.name, input = json.object(input) }
             end
             if #blocks == 0 then blocks[1] = { type = "text", text = "(no reply)" } end
@@ -95,10 +95,11 @@ end
 --@param event_name string SSE event name such as content_block_delta.
 --@param data string SSE data payload.
 --@param emit function Receives live deltas: {type="text"|"reasoning", text=} and {type="tool", name=}.
---@return string|nil Error message when the stream reports a failure.
+--@return string|nil Error message for a malformed payload or provider failure.
+--@effect Updates state and emits live deltas to the caller.
 function M.feed(state, event_name, data, emit)
-    local event = json.decode(data)
-    if type(event) ~= "table" then return nil end
+    local event, decode_err = json.decode(data)
+    if not json.is_object(event) then return decode_err or "Invalid Messages event." end
     local kind = event.type or event_name
     if kind == "error" then
         local err = type(event.error) == "table" and event.error or {}
@@ -139,8 +140,15 @@ end
 
 -- Produce the final reply from the stream state.
 --@param state table Stream state after the last event.
---@return table Reply with text, tool_calls, stop_reason ("end", "tool_use", "max_tokens" or raw) and usage.
+--@return table|nil Reply with text, completed tool calls, stop reason and usage, or nil on truncation.
+--@return string|nil Error when the connection ended before a terminal event or stop reason.
 function M.finish(state)
+    if not state.done and not state.stop_reason then
+        return nil, "Model stream ended before the reply was complete."
+    end
+    if state.stop_reason == "max_tokens" then
+        return { text = table.concat(state.text), tool_calls = {}, stop_reason = "max_tokens", usage = state.usage }
+    end
     local calls = {}
     for index = 1, #state.blocks do
         local block = state.blocks[index]

@@ -1,6 +1,6 @@
 /*
 Author: WaterRun
-Date: 2026-12-09
+Date: 2026-12-10
 File: ui.c
 Description: Thin Win32 user interface binding for Lua: top-level windows, dialogs, standard controls, a RichEdit transcript, menus, message boxes, a folder picker and window capture. Layout and behaviour live in Lua; this file only creates, moves and reports.
 */
@@ -174,9 +174,11 @@ static gdi_api g_gdi;
  */
 static int load_gdi(void)
 {
-  HMODULE gdi = LoadLibraryW(L"gdi32.dll");
-  HMODULE controls = LoadLibraryW(L"comctl32.dll");
-  if (gdi == NULL || controls == NULL) return 0;
+  HMODULE gdi, controls;
+  if (g_gdi.init_controls != NULL) return 1;
+  gdi = LoadLibraryW(L"gdi32.dll");
+  controls = LoadLibraryW(L"comctl32.dll");
+  if (gdi == NULL || controls == NULL) goto failed;
   g_gdi.get_device_caps = (get_device_caps_fn)(void *)GetProcAddress(gdi, "GetDeviceCaps");
   g_gdi.create_font = (create_font_fn)(void *)GetProcAddress(gdi, "CreateFontIndirectW");
   g_gdi.enum_fonts = (enum_fonts_fn)(void *)GetProcAddress(gdi, "EnumFontFamiliesExW");
@@ -188,9 +190,14 @@ static int load_gdi(void)
   g_gdi.delete_object = (delete_object_fn)(void *)GetProcAddress(gdi, "DeleteObject");
   g_gdi.delete_dc = (delete_dc_fn)(void *)GetProcAddress(gdi, "DeleteDC");
   g_gdi.init_controls = (init_controls_fn)(void *)GetProcAddress(controls, "InitCommonControlsEx");
-  return g_gdi.get_device_caps && g_gdi.create_font && g_gdi.enum_fonts && g_gdi.create_dc
+  if (g_gdi.get_device_caps && g_gdi.create_font && g_gdi.enum_fonts && g_gdi.create_dc
          && g_gdi.create_dib && g_gdi.select_object && g_gdi.bit_blt && g_gdi.gdi_flush
-         && g_gdi.delete_object && g_gdi.delete_dc && g_gdi.init_controls;
+         && g_gdi.delete_object && g_gdi.delete_dc && g_gdi.init_controls) return 1;
+failed:
+  memset(&g_gdi, 0, sizeof(g_gdi));
+  if (controls != NULL) FreeLibrary(controls);
+  if (gdi != NULL) FreeLibrary(gdi);
+  return 0;
 }
 
 static ui_handle g_handles[UI_MAX_HANDLES];
@@ -211,6 +218,7 @@ static HWND g_active_top;
 static int handle_id(HWND window)
 {
   int index;
+  if (window == NULL) return 0;
   for (index = UI_FIRST_ID; index < UI_MAX_HANDLES; index++) {
     if (g_handles[index].window == window) return index;
   }
@@ -274,7 +282,7 @@ static int font_exists(const WCHAR *face)
   return found;
 }
 
-/* Creates the shared UI and monospace fonts from the system message font.
+/* Creates the shared UI and monospace fonts from the system message or icon title font.
  * @param none No arguments.
  * @return void result Sets g_font_ui, g_font_mono, g_logfont_ui and g_mono_face.
  */
@@ -285,11 +293,11 @@ static void create_fonts(void)
   static const WCHAR *mono_faces[] = {L"Consolas", L"Lucida Console", L"Courier New"};
   size_t index;
   memset(&metrics, 0, sizeof(metrics));
+  /* WINVER=0x0501 selects the layout ending at lfMessageFont, also accepted on later systems. */
   metrics.cbSize = sizeof(metrics);
   if (!SystemParametersInfoW(SPI_GETNONCLIENTMETRICS, metrics.cbSize, &metrics, 0)) {
-    /* XP does not know iPaddedBorderWidth (added in Vista); retry with the older size. */
-    metrics.cbSize = sizeof(metrics) - sizeof(int);
-    SystemParametersInfoW(SPI_GETNONCLIENTMETRICS, metrics.cbSize, &metrics, 0);
+    SystemParametersInfoW(SPI_GETICONTITLELOGFONT, sizeof(metrics.lfMessageFont),
+                          &metrics.lfMessageFont, 0);
   }
   g_logfont_ui = metrics.lfMessageFont;
   if (g_logfont_ui.lfHeight == 0) g_logfont_ui.lfHeight = -MulDiv(9, g_dpi, 72);
@@ -391,6 +399,7 @@ static LRESULT CALLBACK top_proc(HWND window, UINT message, WPARAM wparam, LPARA
  * @param L lua_State* Lua state receiving the result.
  * @return int result 1 value: table with dpi, ui_font, mono_font, rich_class and line height in pixels.
  * @effect Loads msftedit.dll or riched20.dll and initializes OLE for shell dialogs.
+ * @error Raises if required entry points or RichEdit are unavailable or the window class cannot be registered.
  */
 static int l_ui_init(lua_State *L)
 {
@@ -409,10 +418,6 @@ static int l_ui_init(lua_State *L)
       controls.dwICC = ICC_BAR_CLASSES;
       g_gdi.init_controls(&controls);
     }
-    OleInitialize(NULL);
-    if (LoadLibraryW(L"msftedit.dll") != NULL) g_rich_class = L"RICHEDIT50W";
-    else LoadLibraryW(L"riched20.dll");
-    create_fonts();
     memset(&window_class, 0, sizeof(window_class));
     window_class.cbSize = sizeof(window_class);
     window_class.lpfnWndProc = top_proc;
@@ -423,7 +428,12 @@ static int l_ui_init(lua_State *L)
     /* Icon resource 1 is the logo; the stock icon is only a fallback. */
     window_class.hIcon = LoadIconW(GetModuleHandleW(NULL), MAKEINTRESOURCEW(1));
     if (window_class.hIcon == NULL) window_class.hIcon = LoadIconW(NULL, (LPCWSTR)IDI_APPLICATION);
-    RegisterClassExW(&window_class);
+    if (!RegisterClassExW(&window_class) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS)
+      return luaL_error(L, "cannot register yaca window class (Windows error %d)", (int)GetLastError());
+    if (LoadLibraryW(L"msftedit.dll") != NULL) g_rich_class = L"RICHEDIT50W";
+    else if (LoadLibraryW(L"riched20.dll") == NULL) return luaL_error(L, "cannot load RichEdit");
+    OleInitialize(NULL);
+    create_fonts();
     g_ui_ready = 1;
   }
   lua_createtable(L, 0, 5);
@@ -473,7 +483,8 @@ static int option_int(lua_State *L, const char *name, int fallback)
 
 /* Reads the optional "text" field from the options table as UTF-16.
  * @param L lua_State* Lua state holding the options table at index 3.
- * @return WCHAR* result Caller-owned string; empty when absent.
+ * @return WCHAR*|NULL result UTF-16 text, empty when absent, or NULL if allocation fails.
+ * @ownership The caller frees the returned buffer.
  */
 static WCHAR *option_text(lua_State *L)
 {
@@ -490,7 +501,7 @@ static WCHAR *option_text(lua_State *L)
   return text;
 }
 
-/* Lua: ui_create(kind, parent_id, options) creates a hidden window or control.
+/* Lua: ui_create(kind, parent_id, options) creates a hidden top-level window or a visible child.
  * @param L lua_State* Lua state holding the kind name, parent id (0 for none) and options table.
  * @return int result 1 value: the new handle id.
  * @error Raises a Lua error for an unknown kind, a full registry or a failed creation.
@@ -646,20 +657,23 @@ static int l_ui_create(lua_State *L)
 /* Lua: ui_destroy(id) destroys a window and every child, freeing their handle ids.
  * @param L lua_State* Lua state holding the handle id.
  * @return int result 0 values.
- * @effect Destroys windows; re-enables the owner of a destroyed dialog.
+ * @effect Destroys the window and its children, releasing their ids and queued UI notifications.
  */
 static int l_ui_destroy(lua_State *L)
 {
   ui_handle *handle = check_handle(L, 1);
   HWND window = handle->window;
+  unsigned char retired[UI_MAX_HANDLES] = {0};
   int index;
   for (index = UI_FIRST_ID; index < UI_MAX_HANDLES; index++) {
     HWND candidate = g_handles[index].window;
     if (candidate != NULL && (candidate == window || IsChild(window, candidate))) {
+      retired[index] = 1;
       memset(&g_handles[index], 0, sizeof(ui_handle));
     }
   }
   DestroyWindow(window);
+  yaca_discard_ui_events(retired, UI_MAX_HANDLES);
   return 0;
 }
 
@@ -709,6 +723,7 @@ static int l_ui_scale(lua_State *L)
  * @param L lua_State* Lua state holding the handle id and optional UTF-8 text.
  * @return int result 0 values when setting, 1 value (the text) when reading.
  * @effect Changes the window text when setting.
+ * @error Raises for an invalid handle, invalid Win32 text or failure to allocate the read buffer.
  */
 static int l_ui_text(lua_State *L)
 {
@@ -796,6 +811,7 @@ static int l_ui_items(lua_State *L)
 /* Lua: ui_index(id, index?) sets or returns the 1-based selection of a drop-down list.
  * @param L lua_State* Lua state holding the combo id and optional index.
  * @return int result 0 values when setting, 1 value (index, 0 for none) when reading.
+ * @effect Changes the selected list item when an index is supplied.
  */
 static int l_ui_index(lua_State *L)
 {
@@ -811,6 +827,7 @@ static int l_ui_index(lua_State *L)
 /* Lua: ui_checked(id, value?) sets or returns a check box state.
  * @param L lua_State* Lua state holding the check box id and optional boolean.
  * @return int result 0 values when setting, 1 boolean when reading.
+ * @effect Changes the check mark when a value is supplied.
  */
 static int l_ui_checked(lua_State *L)
 {
@@ -885,6 +902,7 @@ static int style_int(lua_State *L, const char *name, int fallback)
  * @param L lua_State* Lua state holding the RichEdit id, UTF-8 text and a style table with optional bold, italic, mono, color, back, scale (percent) and indent (pixels).
  * @return int result 0 values.
  * @effect Inserts text; keeps the view pinned to the bottom when it already was.
+ * @error Raises for an invalid control or text that cannot be converted to UTF-16.
  */
 static int l_ui_rich_append(lua_State *L)
 {
@@ -985,57 +1003,93 @@ static int l_ui_rich_truncate(lua_State *L)
   return 0;
 }
 
-/* Lua: ui_menu(window_id, spec) installs a menu bar built from nested tables.
- * @param L lua_State* Lua state holding the window id and an array of {text=, items={ {id=, text=, checked=} | {separator=true} }}.
+/* Populates a menu bar within the protected Lua call made by l_ui_menu.
+ * @param L lua_State* Stack holds the menu specification and the caller-owned bar.
  * @return int result 0 values.
- * @effect Replaces the window's menu bar.
+ * @effect Appends popup menus and their items to the bar.
+ * @ownership Each attached popup belongs to the bar; a failed attachment is destroyed here.
+ * @error Raises on an invalid specification, conversion failure or failed Win32 menu operation.
+ */
+static int populate_menu(lua_State *L)
+{
+  HMENU bar = (HMENU)lua_touserdata(L, 2);
+  lua_Integer top, top_count = (lua_Integer)lua_rawlen(L, 1);
+  for (top = 1; top <= top_count; top++) {
+    HMENU popup;
+    WCHAR *title;
+    lua_Integer item, item_count;
+    lua_rawgeti(L, 1, top);
+    luaL_checktype(L, -1, LUA_TTABLE);
+    lua_getfield(L, -1, "text");
+    title = yaca_check_wide(L, -1);
+    popup = CreatePopupMenu();
+    if (popup == NULL || !AppendMenuW(bar, MF_POPUP | MF_STRING, (UINT_PTR)popup, title)) {
+      if (popup != NULL) DestroyMenu(popup);
+      free(title);
+      return luaL_error(L, "cannot add popup menu");
+    }
+    free(title);
+    lua_pop(L, 1);
+    lua_getfield(L, -1, "items");
+    item_count = lua_istable(L, -1) ? (lua_Integer)lua_rawlen(L, -1) : 0;
+    for (item = 1; item <= item_count; item++) {
+      BOOL ok;
+      lua_rawgeti(L, -1, item);
+      luaL_checktype(L, -1, LUA_TTABLE);
+      lua_getfield(L, -1, "separator");
+      if (lua_toboolean(L, -1)) {
+        ok = AppendMenuW(popup, MF_SEPARATOR, 0, NULL);
+      } else {
+        UINT flags = MF_STRING;
+        UINT_PTR id;
+        WCHAR *label;
+        lua_getfield(L, -2, "checked");
+        if (lua_toboolean(L, -1)) flags |= MF_CHECKED;
+        lua_pop(L, 1);
+        lua_getfield(L, -2, "id");
+        id = (UINT_PTR)luaL_checkinteger(L, -1);
+        lua_pop(L, 1);
+        lua_getfield(L, -2, "text");
+        label = yaca_check_wide(L, -1);
+        ok = AppendMenuW(popup, flags, id, label);
+        free(label);
+        lua_pop(L, 1);
+      }
+      if (!ok) return luaL_error(L, "cannot add menu item");
+      lua_pop(L, 2);
+    }
+    lua_pop(L, 2);
+  }
+  return 0;
+}
+
+/* Lua: ui_menu(window_id, spec) installs a menu bar built from nested tables.
+ * @param L lua_State* Lua state holding the window id and an array of {text, items} menu descriptions.
+ * @return int result 0 values.
+ * @effect Replaces the window's menu and disposes of the old bar only after successful installation.
+ * @ownership The window owns the installed bar; failures destroy the entire uninstalled tree.
+ * @error Raises for an invalid window or item, or failure to build or install the menu.
  */
 static int l_ui_menu(lua_State *L)
 {
   ui_handle *handle = check_handle(L, 1);
-  HMENU bar = CreateMenu();
-  lua_Integer top_count, top, item_count, item;
+  HMENU previous, bar;
   luaL_checktype(L, 2, LUA_TTABLE);
-  top_count = (lua_Integer)lua_rawlen(L, 2);
-  for (top = 1; top <= top_count; top++) {
-    HMENU popup = CreatePopupMenu();
-    WCHAR *title;
-    lua_rawgeti(L, 2, top);
-    lua_getfield(L, -1, "items");
-    item_count = lua_istable(L, -1) ? (lua_Integer)lua_rawlen(L, -1) : 0;
-    for (item = 1; item <= item_count; item++) {
-      lua_rawgeti(L, -1, item);
-      lua_getfield(L, -1, "separator");
-      if (lua_toboolean(L, -1)) {
-        AppendMenuW(popup, MF_SEPARATOR, 0, NULL);
-      } else {
-        WCHAR *text;
-        UINT flags = MF_STRING;
-        lua_getfield(L, -2, "checked");
-        if (lua_toboolean(L, -1)) flags |= MF_CHECKED;
-        lua_pop(L, 1);
-        lua_getfield(L, -2, "text");
-        text = yaca_check_wide(L, -1);
-        lua_pop(L, 1);
-        lua_getfield(L, -2, "id");
-        AppendMenuW(popup, flags, (UINT_PTR)lua_tointeger(L, -1), text);
-        lua_pop(L, 1);
-        free(text);
-      }
-      lua_pop(L, 2);
-    }
-    lua_pop(L, 1);
-    lua_getfield(L, -1, "text");
-    title = yaca_check_wide(L, -1);
-    AppendMenuW(bar, MF_POPUP | MF_STRING, (UINT_PTR)popup, title);
-    free(title);
-    lua_pop(L, 2);
+  lua_pushcfunction(L, populate_menu);
+  lua_pushvalue(L, 2);
+  bar = CreateMenu();
+  if (bar == NULL) return luaL_error(L, "cannot create menu bar");
+  lua_pushlightuserdata(L, bar);
+  if (lua_pcall(L, 2, 0, 0) != LUA_OK) {
+    DestroyMenu(bar);
+    return lua_error(L);
   }
-  {
-    HMENU previous = GetMenu(handle->window);
-    SetMenu(handle->window, bar);
-    if (previous != NULL) DestroyMenu(previous);
+  previous = GetMenu(handle->window);
+  if (!SetMenu(handle->window, bar)) {
+    DestroyMenu(bar);
+    return luaL_error(L, "cannot install menu bar");
   }
+  if (previous != NULL) DestroyMenu(previous);
   DrawMenuBar(handle->window);
   return 0;
 }
@@ -1075,9 +1129,9 @@ static int l_ui_message(lua_State *L)
 {
   lua_Integer owner_id = luaL_optinteger(L, 1, 0);
   HWND owner = owner_id != 0 ? check_handle(L, 1)->window : NULL;
-  WCHAR *title = yaca_check_wide(L, 2);
-  WCHAR *text = yaca_check_wide(L, 3);
   const char *kind = luaL_optstring(L, 4, "info");
+  WCHAR *text;
+  WCHAR *title = yaca_check_wide_pair(L, 2, 3, &text);
   UINT flags = MB_OK | MB_ICONINFORMATION;
   int answer;
   if (strcmp(kind, "warning") == 0) flags = MB_OK | MB_ICONWARNING;
@@ -1111,14 +1165,14 @@ static int CALLBACK browse_proc(HWND window, UINT message, LPARAM lparam, LPARAM
 
 /* Lua: ui_browse_folder(owner_id, title, initial?) asks the user to pick a folder.
  * @param L lua_State* Lua state holding the owner id, prompt text and optional initial folder.
- * @return int result 1 value: chosen folder path, or nil when cancelled.
+ * @return int result 1 value: chosen folder path, or nil on cancellation or conversion failure.
  * @effect Shows a modal shell dialog.
  */
 static int l_ui_browse_folder(lua_State *L)
 {
   HWND owner = luaL_optinteger(L, 1, 0) != 0 ? check_handle(L, 1)->window : NULL;
-  WCHAR *title = yaca_check_wide(L, 2);
-  WCHAR *initial = lua_isnoneornil(L, 3) ? NULL : yaca_check_wide(L, 3);
+  WCHAR *initial = NULL;
+  WCHAR *title = lua_isnoneornil(L, 3) ? yaca_check_wide(L, 2) : yaca_check_wide_pair(L, 2, 3, &initial);
   WCHAR path[MAX_PATH];
   BROWSEINFOW browse;
   LPITEMIDLIST item;
@@ -1155,9 +1209,7 @@ static int write_bmp(const WCHAR *path, const BYTE *pixels, int width, int heigh
   BITMAPINFOHEADER info;
   DWORD row = ((DWORD)width * 3 + 3) & ~3u;
   DWORD size = row * (DWORD)height;
-  DWORD written;
   HANDLE file = CreateFileW(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
-  int ok;
   if (file == INVALID_HANDLE_VALUE) return 0;
   memset(&file_header, 0, sizeof(file_header));
   memset(&info, 0, sizeof(info));
@@ -1171,16 +1223,19 @@ static int write_bmp(const WCHAR *path, const BYTE *pixels, int width, int heigh
   info.biBitCount = 24;
   info.biCompression = BI_RGB;
   info.biSizeImage = size;
-  ok = WriteFile(file, &file_header, sizeof(file_header), &written, NULL)
-       && WriteFile(file, &info, sizeof(info), &written, NULL)
-       && WriteFile(file, pixels, size, &written, NULL);
-  CloseHandle(file);
-  return ok;
+  if (!yaca_write_all(file, &file_header, sizeof(file_header)) || !yaca_write_all(file, &info, sizeof(info))
+      || !yaca_write_all(file, pixels, size)) {
+    DWORD code = GetLastError();
+    CloseHandle(file);
+    SetLastError(code);
+    return 0;
+  }
+  return CloseHandle(file);
 }
 
 /* Lua: ui_capture(id, path) renders a window into a BMP file, for automated visual checks.
  * @param L lua_State* Lua state holding the window id and destination path.
- * @return int result 1 value true, or nil and an error message.
+ * @return int result 1 on success (true), 2 on failure (nil, message).
  * @effect Writes an image file.
  */
 static int l_ui_capture(lua_State *L)
@@ -1188,17 +1243,22 @@ static int l_ui_capture(lua_State *L)
   ui_handle *handle = check_handle(L, 1);
   WCHAR *path = yaca_check_wide(L, 2);
   RECT rect;
-  HDC screen, memory;
-  HBITMAP bitmap;
-  HGDIOBJ previous;
+  HDC screen = NULL, memory = NULL;
+  HBITMAP bitmap = NULL;
+  HGDIOBJ previous = NULL;
   BITMAPINFO info;
   BYTE *pixels = NULL;
-  int width, height, ok;
-  GetWindowRect(handle->window, &rect);
+  int width, height;
+  BOOL rendered;
+  DWORD code;
+  const char *operation = "capture window";
+  if (!GetWindowRect(handle->window, &rect)) goto failed;
   width = rect.right - rect.left;
   height = rect.bottom - rect.top;
   screen = GetDC(NULL);
+  if (screen == NULL) goto failed;
   memory = g_gdi.create_dc(screen);
+  if (memory == NULL) goto failed;
   memset(&info, 0, sizeof(info));
   info.bmiHeader.biSize = sizeof(info.bmiHeader);
   info.bmiHeader.biWidth = width;
@@ -1207,25 +1267,33 @@ static int l_ui_capture(lua_State *L)
   info.bmiHeader.biBitCount = 24;
   info.bmiHeader.biCompression = BI_RGB;
   bitmap = g_gdi.create_dib(screen, &info, DIB_RGB_COLORS, (void **)&pixels, NULL, 0);
-  ReleaseDC(NULL, screen);
-  if (bitmap == NULL || pixels == NULL) {
-    g_gdi.delete_dc(memory);
-    free(path);
-    return yaca_push_win_error(L, "capture bitmap", GetLastError());
-  }
+  if (bitmap == NULL || pixels == NULL) goto failed;
   previous = g_gdi.select_object(memory, bitmap);
-  if (!PrintWindow(handle->window, memory, 0)) {
+  if (previous == NULL || previous == HGDI_ERROR) goto failed;
+  rendered = PrintWindow(handle->window, memory, 0);
+  if (!rendered) {
     HDC window_dc = GetWindowDC(handle->window);
-    g_gdi.bit_blt(memory, 0, 0, width, height, window_dc, 0, 0, SRCCOPY);
+    if (window_dc == NULL) goto failed;
+    rendered = g_gdi.bit_blt(memory, 0, 0, width, height, window_dc, 0, 0, SRCCOPY);
+    code = GetLastError();
     ReleaseDC(handle->window, window_dc);
+    if (!rendered) goto cleanup;
   }
-  g_gdi.gdi_flush();
-  ok = write_bmp(path, pixels, width, height);
-  g_gdi.select_object(memory, previous);
-  g_gdi.delete_object(bitmap);
-  g_gdi.delete_dc(memory);
+  if (!g_gdi.gdi_flush()) goto failed;
+  operation = "write capture";
+  if (!write_bmp(path, pixels, width, height)) goto failed;
+  operation = NULL;
+  code = ERROR_SUCCESS;
+  goto cleanup;
+failed:
+  code = GetLastError();
+cleanup:
+  if (previous != NULL && previous != HGDI_ERROR) g_gdi.select_object(memory, previous);
+  if (bitmap != NULL) g_gdi.delete_object(bitmap);
+  if (memory != NULL) g_gdi.delete_dc(memory);
+  if (screen != NULL) ReleaseDC(NULL, screen);
   free(path);
-  if (!ok) return yaca_push_win_error(L, "write capture", GetLastError());
+  if (operation != NULL) return yaca_push_win_error(L, operation, code ? code : ERROR_GEN_FAILURE);
   lua_pushboolean(L, 1);
   return 1;
 }
@@ -1234,13 +1302,15 @@ static int l_ui_capture(lua_State *L)
  * @param L lua_State* Lua state used for event delivery.
  * @return int result 1 value: the exit code passed to ui_quit.
  * @effect Dispatches window messages and queued events on this thread.
+ * @error Raises when GetMessageW fails.
  */
 static int l_ui_run(lua_State *L)
 {
   MSG message;
+  BOOL received;
   yaca_set_main_state(L);
   yaca_events_dispatch();
-  while (GetMessageW(&message, NULL, 0, 0) > 0) {
+  while ((received = GetMessageW(&message, NULL, 0, 0)) > 0) {
     HWND root = message.hwnd != NULL ? GetAncestor(message.hwnd, GA_ROOT) : NULL;
     if (root != NULL && root == g_active_top && handle_id(root) != 0
         && g_handles[handle_id(root)].kind == UI_DIALOG && IsDialogMessageW(root, &message)) {
@@ -1249,6 +1319,7 @@ static int l_ui_run(lua_State *L)
     TranslateMessage(&message);
     DispatchMessageW(&message);
   }
+  if (received == -1) return luaL_error(L, "GetMessageW failed (Windows error %d)", (int)GetLastError());
   lua_pushinteger(L, (lua_Integer)message.wParam);
   return 1;
 }

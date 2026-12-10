@@ -10,4 +10,5 @@ yaca 1.0.0 起是单文件的 Windows 图形程序，由早先的终端程序重
 | [BUILD.md](BUILD.md) | 工具链准备、构建、测试、在目标机上验证 |
 | [CODING-STANDARD.md](CODING-STANDARD.md) | 文件头与注释约束（验收要求） |
 | [STATUS.md](STATUS.md) | 当前状态、已做的验证、待办 |
+| [REVIEW-1.0.0.md](REVIEW-1.0.0.md) | 1.0.0 逐文件语义复核、范围和源码摘要 |
 | [coding-style.txt](coding-style.txt) | 通用代码风格参考 |

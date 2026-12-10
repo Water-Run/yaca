@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-09
+Date: 2026-12-10
 File: openai.lua
 Description: OpenAI Chat Completions protocol adapter: maps yaca messages and tools to the wire format and folds streamed chunks into text, reasoning and tool calls. Works with most OpenAI-compatible services and local servers.
 ]]
@@ -78,14 +78,15 @@ end
 --@param event_name string SSE event name (unused by this protocol).
 --@param data string SSE data payload.
 --@param emit function Receives live deltas: {type="text"|"reasoning", text=} and {type="tool", name=}.
---@return string|nil Error message when the stream reports a failure.
+--@return string|nil Error message for a malformed payload or provider failure.
+--@effect Updates state and emits live deltas to the caller.
 function M.feed(state, event_name, data, emit)
     if data == "[DONE]" then
         state.done = true
         return nil
     end
-    local chunk = json.decode(data)
-    if type(chunk) ~= "table" then return nil end
+    local chunk, err = json.decode(data)
+    if not json.is_object(chunk) then return err or "Invalid Chat Completions event." end
     if type(chunk.error) == "table" then return tostring(chunk.error.message or data) end
     if type(chunk.usage) == "table" then
         state.usage.input = json.value(chunk.usage.prompt_tokens) or state.usage.input
@@ -103,6 +104,7 @@ function M.feed(state, event_name, data, emit)
     if type(reasoning) == "string" and reasoning ~= "" then emit({ type = "reasoning", text = reasoning }) end
     if type(delta.tool_calls) == "table" then
         for _, part in ipairs(delta.tool_calls) do
+            if not json.is_object(part) then return "Invalid streamed tool call." end
             local index = (math.tointeger(json.value(part.index)) or 0) + 1
             local call = state.calls[index]
             if not call then
@@ -125,8 +127,15 @@ end
 
 -- Produce the final reply from the stream state.
 --@param state table Stream state after the last event.
---@return table Reply with text, tool_calls, stop_reason ("end", "tool_use", "max_tokens" or raw) and usage.
+--@return table|nil Reply with text, completed tool calls, stop reason and usage, or nil on truncation.
+--@return string|nil Error when the connection ended before a terminal event or stop reason.
 function M.finish(state)
+    if not state.done and not state.stop_reason then
+        return nil, "Model stream ended before the reply was complete."
+    end
+    if state.stop_reason == "length" then
+        return { text = table.concat(state.text), tool_calls = {}, stop_reason = "max_tokens", usage = state.usage }
+    end
     local calls = {}
     for index = 1, #state.calls do
         local call = state.calls[index]
@@ -141,7 +150,7 @@ function M.finish(state)
     local reason = state.stop_reason
     if reason == "stop" then reason = "end"
     elseif reason == "tool_calls" or reason == "function_call" then reason = "tool_use"
-    elseif reason == "length" then reason = "max_tokens" end
+    end
     if #calls > 0 then reason = "tool_use" end
     return { text = table.concat(state.text), tool_calls = calls, stop_reason = reason or "end", usage = state.usage }
 end

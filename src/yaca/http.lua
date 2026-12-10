@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-09
+Date: 2026-12-10
 File: http.lua
 Description: HTTP requests from scheduled coroutines over the native worker-thread client, plus URL/proxy parsing and an incremental Server-Sent Events parser for streamed model replies.
 ]]
@@ -10,25 +10,34 @@ local sched = require("yaca.sched")
 
 local M = {}
 
-M.USER_AGENT = "yaca/1.0"
+M.USER_AGENT = "yaca/1.0.0"
 
 -- Split an http(s) URL into its parts.
 --@param url string Absolute URL such as https://api.example.com/v1/chat/completions.
 --@return table|nil Parts with scheme, host, port, path and tls, or nil when invalid.
 --@return string|nil Error description when invalid.
 function M.parse_url(url)
-    local scheme, rest = tostring(url or ""):match("^(%a[%w+.-]*)://(.+)$")
+    url = tostring(url or "")
+    if url:find("[%c%s]") then return nil, "the address contains unescaped whitespace or control bytes" end
+    local scheme, rest = url:match("^(%a[%w+.-]*)://(.+)$")
     if not scheme then return nil, "the address must start with http:// or https://" end
     scheme = scheme:lower()
     if scheme ~= "http" and scheme ~= "https" then return nil, "only http and https addresses are supported" end
     local authority, path = rest:match("^([^/?#]+)(.*)$")
     if not authority then return nil, "the address has no host" end
     authority = authority:gsub("^.*@", "")
-    local host, port = authority:match("^(.-):(%d+)$")
-    host = host or authority
-    if host:match("^%[.*%]$") then host = host:sub(2, -2) end
-    if host == "" then return nil, "the address has no host" end
-    port = tonumber(port) or (scheme == "https" and 443 or 80)
+    local host, suffix
+    if authority:sub(1, 1) == "[" then
+        host, suffix = authority:match("^%[([^%[%]]+)%](.*)$")
+    else
+        host, suffix = authority:match("^([^:%[%]]+)(.*)$")
+    end
+    if not host then return nil, "invalid or missing host" end
+    local port = scheme == "https" and 443 or 80
+    if suffix ~= "" then
+        port = tonumber(suffix:match("^:([0-9]+)$") or "")
+        if not port or port < 1 or port > 65535 then return nil, "invalid port" end
+    end
     path = path:gsub("#.*$", "")
     if path == "" or path:sub(1, 1) == "?" then path = "/" .. path end
     return { scheme = scheme, host = host, port = port, path = path, tls = scheme == "https" }
@@ -51,14 +60,15 @@ end
 --@param method string Request method.
 --@param headers table Array of {name, value} pairs.
 --@param body string|nil Request body.
+--@param proxy table|nil Configured proxy; plain HTTP requests use an absolute target.
 --@return string Request bytes.
-local function build_request(parts, method, headers, body)
+local function build_request(parts, method, headers, body, proxy)
     local host = parts.host:find(":", 1, true) and ("[" .. parts.host .. "]") or parts.host
     if (parts.tls and parts.port ~= 443) or (not parts.tls and parts.port ~= 80) then
         host = host .. ":" .. parts.port
     end
     local lines = {
-        method .. " " .. parts.path .. " HTTP/1.1",
+        method .. " " .. (proxy and not parts.tls and ("http://" .. host) or "") .. parts.path .. " HTTP/1.1",
         "Host: " .. host,
         "User-Agent: " .. M.USER_AGENT,
         "Accept-Encoding: identity",
@@ -85,8 +95,9 @@ end
 
 -- Perform a request from inside a scheduled coroutine.
 --@param options table url, method, headers, body, timeout_ms, proxy, on_start(id), on_head(status, headers) and on_data(chunk).
---@return table|nil Response with status, headers and body (body only when on_data is absent).
+--@return table|nil Response with status, headers and body; successful streamed bodies stay empty.
 --@return string|nil Error description on failure, "cancelled" after a cancel.
+--@return table|nil Partial response on worker failure, including any buffered error body.
 --@effect Opens a network connection on a worker thread and yields until the response ends.
 function M.request(options)
     local parts, err = M.parse_url(options.url)
@@ -96,7 +107,7 @@ function M.request(options)
         host = parts.host,
         port = parts.port,
         tls = parts.tls,
-        request = build_request(parts, options.method or "GET", options.headers, options.body),
+        request = build_request(parts, options.method or "GET", options.headers, options.body, proxy),
         timeout_ms = options.timeout_ms or 300000,
         proxy_host = proxy and proxy.host or nil,
         proxy_port = proxy and proxy.port or nil,

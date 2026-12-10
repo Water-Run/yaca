@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-09
+Date: 2026-12-10
 File: config.lua
 Description: Locates the portable data folder next to yaca.exe and loads or saves __yaca__/config.ini as a typed settings table.
 ]]
@@ -18,8 +18,9 @@ M.HEADER = "yaca settings. Edit here or through the Settings dialog. Keep this f
 -- Find the data folder beside the executable.
 --@param none No arguments.
 --@return string Absolute path of the __yaca__ folder (not created here).
+--@error Raises the native error when the executable's location cannot be determined.
 function M.data_dir()
-    local exe = native.fs_exe_path() or (native.fs_cwd() .. "\\yaca.exe")
+    local exe = assert(native.fs_exe_path())
     return util.join(util.dirname(exe), "__yaca__")
 end
 
@@ -40,7 +41,7 @@ end
 -- Load settings, creating the data folder when needed.
 --@param data_dir string Absolute data folder path.
 --@return table Settings table; missing or invalid values get defaults.
---@effect Creates the data and sessions folders.
+--@effect Attempts to create the data and sessions folders; unreadable settings use defaults.
 function M.load(data_dir)
     fsx.mkdirs(data_dir)
     fsx.mkdirs(util.join(data_dir, "sessions"))
@@ -72,13 +73,13 @@ function M.load(data_dir)
     }
 end
 
--- Save settings, keeping unknown keys and comments-free hand edits in place.
+-- Save settings in the existing key order, including unknown keys.
 --@param settings table Settings table from load.
 --@return boolean|nil True on success, nil on failure.
 --@return string|nil Error message on failure.
---@effect Rewrites config.ini.
+--@effect Replaces config.ini and installs the new INI document in settings on success.
 function M.save(settings)
-    local document = settings.document or ini.new()
+    local document = settings.document and ini.parse(ini.serialize(settings.document)) or ini.new()
     ini.set(document, "Model", "Protocol", settings.protocol)
     ini.set(document, "Model", "Endpoint", settings.endpoint)
     ini.set(document, "Model", "Name", settings.model)
@@ -91,8 +92,9 @@ function M.save(settings)
     ini.set(document, "Network", "ProxyUrl", settings.proxy)
     ini.set(document, "Network", "TimeoutSeconds", settings.timeout)
     ini.set(document, "Interface", "Language", settings.language)
-    settings.document = document
-    return native.fs_write(settings.path, ini.serialize(document, M.HEADER))
+    local ok, err = native.fs_write(settings.path, ini.serialize(document, M.HEADER))
+    if ok then settings.document = document end
+    return ok, err
 end
 
 -- Tell whether the model connection is filled in.

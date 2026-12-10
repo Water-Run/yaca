@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-09
+Date: 2026-12-10
 File: i18n.lua
 Description: User interface strings in Simplified Chinese and English. The language follows the Windows UI language unless config.ini sets one.
 ]]
@@ -53,7 +53,7 @@ local STRINGS = {
         model_name = "模型名称",
         api_key = "API Key",
         context_window = "上下文长度",
-        max_output = "最大输出（0 = 服务端默认）",
+        max_output = "最大输出（0 = 默认）",
         proxy = "HTTP 代理（可空）",
         timeout = "超时（秒）",
         language = "界面语言",
@@ -73,6 +73,7 @@ local STRINGS = {
         approval_text = "yaca 想要%s（%s）：",
         reason_read_outside = "读取工作目录以外的内容",
         reason_outside = "会改动工作目录以外的内容",
+        reason_linked = "路径中的链接可能指向工作目录以外",
         reason_write = "会改动文件",
         reason_exec = "会在这台电脑上运行代码",
         allow = "允许",
@@ -134,7 +135,7 @@ local STRINGS = {
         model_name = "Model name",
         api_key = "API key",
         context_window = "Context length",
-        max_output = "Max output (0 = server default)",
+        max_output = "Max output (0 = default)",
         proxy = "HTTP proxy (optional)",
         timeout = "Timeout (seconds)",
         language = "Language",
@@ -154,6 +155,7 @@ local STRINGS = {
         approval_text = "yaca wants to %s (%s):",
         reason_read_outside = "reads outside the workspace",
         reason_outside = "changes something outside the workspace",
+        reason_linked = "a link in the path may lead outside the workspace",
         reason_write = "changes files",
         reason_exec = "runs code on this computer",
         allow = "Allow",
@@ -178,6 +180,7 @@ M.language = "en"
 --@param setting string "auto", "zh" or "en".
 --@param ui_language integer Windows UI language id from sys_info().
 --@return string Chosen language code.
+--@effect Sets the language used by subsequent lookups.
 function M.choose(setting, ui_language)
     if setting == "zh" or setting == "en" then
         M.language = setting
@@ -191,6 +194,7 @@ end
 --@param key string String key.
 --@param ... any Values for string.format placeholders.
 --@return string Localized text, or the key itself when missing.
+--@error Propagates a formatting error when supplied values do not match the placeholders.
 function M.t(key, ...)
     local text = STRINGS[M.language][key] or STRINGS.en[key] or key
     if select("#", ...) > 0 then return string.format(text, ...) end
