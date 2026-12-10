@@ -35,7 +35,7 @@ XP 和 Win7 SP1 按约定做逻辑验证。XP 的逐 DLL 匹配、版本号及�
 ## 用户文档改版（2026-12-10）
 
 用户文档由纯文本改为 reStructuredText：`README.rst`、`README-zh.rst`、
-`THIRD_PARTY_NOTICES.rst`，在 GitHub 上以 Logo、字段表、目录、表格和提示框呈现，
+`THIRD_PARTY_NOTICES.rst`，在 GitHub 上以 Logo、字段表、目录、表格和块引用式的风险提示呈现，
 行文重写。标题下的说明行和“简介”首句写出名称 Yet Another Coding Agent；GitHub
 仓库简介改为以 “Yaca -- Yet Another Coding Agent” 开头。新增界面语言、新对话、
 打开数据文件夹三项说明，并写明项目说明只读取找到的第一个文件。`logo.svg` 与
@@ -50,15 +50,15 @@ XP 和 Win7 SP1 按约定做逻辑验证。XP 的逐 DLL 匹配、版本号及�
 | 语义复核 | 已逐项核对 `package_release.py` 新增的 `document_bytes`、`readme_version` 及改写后的 `package_release`，以及 `build.lua` 的 clean 分支 |
 | 核心自检 | Windows 11 上 `build/out/yaca.exe --selftest-core` 为 PASS |
 | ZIP 内容 | 五个成员齐全；四份文档全部为 CRLF，没有残留的 `.rst` 互链 |
-| 文档渲染 | docutils 0.23.1 以 html4 输出、警告即失败的方式渲染三份文档，通过；已核对中文粗体、行内代码及链接 |
+| 文档渲染 | docutils 0.23.1 以 html4 输出、警告即失败的方式渲染三份文档，通过；推送后取回 GitHub 的渲染结果，核对了 Logo、字段表、目录链接、表格、块引用、中文粗体、行内代码及链接 |
 
 [逐文件复核记录](REVIEW-1.0.0.md) 中 `tools/build.lua`、`tools/package_release.py`
 的摘要对应改版之前的内容。
 
 本轮重新构建覆盖了 `build/out` 中通过最终验收的 exe 和 ZIP（摘要见上文）。
 参与编译的源码均未改动，但新 exe 与验收时的 exe 不是同一字节，SHA-256 为
-`3b4ee7360f22efb72a2757ed74d5fff1223eac611529a78e3c660effc928b31d`，新 ZIP 为
-`f14d63a630c5212c4e3857e73006cd662d127c31ae50929f3ebd7a446aade39e`。
+`b5e22a17b3fc03fd5f70639345ac9a7e44c9288cdbbf1d78104ac3f7ceb6a711`，新 ZIP 为
+`ce134371b12f1fa6d804f50095337b449d4ac22bb946fc389833e7e5bd6cc8a8`。
 发布前需要用最终产物重新执行 Server 2008 上的核对。
 
 ## 已完成

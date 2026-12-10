@@ -63,11 +63,9 @@ Model             A model that supports tool calling.
 yaca needs no installation. Copy ``yaca.exe`` to any folder you can
 write to, such as ``D:\yaca`` or a USB stick, and run it there.
 
-.. note::
-
-   Avoid folders that need administrator rights to write, such as
-   ``C:\Program Files``. yaca keeps its data beside the program and must
-   be able to create it there.
+   **Note:** Avoid folders that need administrator rights to write, such
+   as ``C:\Program Files``. yaca keeps its data beside the program and
+   must be able to create it there.
 
 To upgrade, quit yaca and replace ``yaca.exe``. To remove it, delete
 ``yaca.exe`` and the ``__yaca__`` folder next to it.
@@ -164,11 +162,9 @@ Read-only  Only reads. Writing, deleting and commands are refused.
 Each request for approval offers **Allow**, **Allow for this session**
 and **Deny**.
 
-.. caution::
-
-   Commands and Lua code run with your own user rights, like any program
-   you start yourself. yaca asks first but does not sandbox them. Read
-   each request before you approve it.
+   **Caution:** Commands and Lua code run with your own user rights,
+   like any program you start yourself. yaca asks first but does not
+   sandbox them. Read each request before you approve it.
 
 
 7. Files
@@ -183,10 +179,8 @@ and **Deny**.
 
 **File > Open data folder** opens ``__yaca__`` in Explorer.
 
-.. warning::
-
-   ``config.ini`` holds the API key in plain text. Clear it before you
-   lend the USB stick to anyone.
+   **Warning:** ``config.ini`` holds the API key in plain text. Clear it
+   before you lend the USB stick to anyone.
 
 
 8. Troubleshooting
