@@ -2,7 +2,7 @@
 # Author: WaterRun
 # Date: 2026-12-10
 # File: package_release.py
-# Description: Packages the audited executable and its accompanying documents for distribution. The AsciiDoc documents ship as CRLF .txt files so that Notepad on every supported Windows opens them.
+# Description: Packages the audited executable and its accompanying documents for distribution. The reStructuredText documents ship as CRLF .txt files so that Notepad on every supported Windows opens them.
 
 import re
 import stat
@@ -12,8 +12,8 @@ from pathlib import Path
 
 
 # Repository documents and the names they carry inside the ZIP.
-DOCUMENTS = {"README.adoc": "README.txt", "README-zh.adoc": "README-zh.txt",
-             "THIRD_PARTY_NOTICES.adoc": "THIRD_PARTY_NOTICES.txt", "LICENSE": "LICENSE"}
+DOCUMENTS = {"README.rst": "README.txt", "README-zh.rst": "README-zh.txt",
+             "THIRD_PARTY_NOTICES.rst": "THIRD_PARTY_NOTICES.txt", "LICENSE": "LICENSE"}
 
 
 # Prepare one document for the ZIP: point cross-references at the shipped names and use CRLF.
@@ -27,14 +27,14 @@ def document_bytes(path):
     return text.replace("\r\n", "\n").replace("\n", "\r\n").encode("utf-8")
 
 
-# Read the version from a README title line of the form "= yaca x.y.z".
-#@param path Path README in AsciiDoc.
+# Read the version from a README title line of the form "yaca x.y.z".
+#@param path Path README in reStructuredText.
 #@return str|None Version, or None when the first line has another form.
 #@error Propagates I/O and UTF-8 decoding failures.
 def readme_version(path):
     with path.open(encoding="utf-8") as readme:
         title = readme.readline().rstrip("\r\n")
-    match = re.fullmatch(r"= yaca ([0-9]+\.[0-9]+\.[0-9]+)", title)
+    match = re.fullmatch(r"yaca ([0-9]+\.[0-9]+\.[0-9]+)", title)
     return match.group(1) if match else None
 
 
@@ -49,10 +49,10 @@ def package_release(root):
     for path in [exe] + [root / name for name in DOCUMENTS]:
         if not path.is_file():
             raise FileNotFoundError(f"missing distribution file: {path}")
-    version = readme_version(root / "README.adoc")
+    version = readme_version(root / "README.rst")
     if version is None:
-        raise ValueError("expected '= yaca x.y.z' on the first line of README.adoc")
-    if readme_version(root / "README-zh.adoc") != version:
+        raise ValueError("expected 'yaca x.y.z' on the first line of README.rst")
+    if readme_version(root / "README-zh.rst") != version:
         raise ValueError("README versions differ")
 
     members = [(exe, "yaca.exe", exe.read_bytes())]

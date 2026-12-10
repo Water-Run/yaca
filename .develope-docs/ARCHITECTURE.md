@@ -103,8 +103,8 @@ XP 不认识的清单元素会被忽略。
 |---|---|
 | `src/` | Lua 应用，入口 `main.lua` |
 | `native/` | 原生层、资源脚本、清单、图标 |
-| `logo.svg` | 矢量 Logo（只用圆，内含深色配色），`tools/make_icon.py` 由它生成 `native/yaca.ico` |
+| `logo.svg` | 矢量 Logo（只用圆），`tools/make_icon.py` 由它生成 `native/yaca.ico` |
 | `tools/` | 构建、依赖锁、注释检查、图标生成 |
 | `third_party/patches/` | 第三方源码补丁 |
 | `test/run.lua` | 单元测试 |
-| `README.adoc`、`README-zh.adoc`、`THIRD_PARTY_NOTICES.adoc` | 用户文档（AsciiDoc），发行包内改名为 `.txt` 随附 |
+| `README.rst`、`README-zh.rst`、`THIRD_PARTY_NOTICES.rst` | 用户文档（reStructuredText），发行包内改名为 `.txt` 随附 |

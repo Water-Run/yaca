@@ -34,12 +34,13 @@ XP 和 Win7 SP1 按约定做逻辑验证。XP 的逐 DLL 匹配、版本号及�
 
 ## 用户文档改版（2026-12-10）
 
-用户文档由纯文本改为 AsciiDoc：`README.adoc`、`README-zh.adoc`、
-`THIRD_PARTY_NOTICES.adoc`，在 GitHub 上以 Logo、目录、编号章节、表格、按键和
-提示框呈现，行文重写。新增界面语言、新对话、打开数据文件夹三项说明，并写明项目
-说明只读取找到的第一个文件。`logo.svg` 增加深色配色，图标由生成器重绘后与仓库
-ICO 逐字节相同。发行包内三份文档改名为 `.txt`，互链随之改写，连同 `LICENSE`
-转为 CRLF；`build.lua clean` 改从 `README.adoc` 标题读版本。
+用户文档由纯文本改为 reStructuredText：`README.rst`、`README-zh.rst`、
+`THIRD_PARTY_NOTICES.rst`，在 GitHub 上以 Logo、字段表、目录、表格和提示框呈现，
+行文重写。标题下的说明行和“简介”首句写出名称 Yet Another Coding Agent；GitHub
+仓库简介改为以 “Yaca -- Yet Another Coding Agent” 开头。新增界面语言、新对话、
+打开数据文件夹三项说明，并写明项目说明只读取找到的第一个文件。`logo.svg` 与
+图标保持不变。发行包内三份文档改名为 `.txt`，互链随之改写，连同 `LICENSE`
+转为 CRLF；`build.lua clean` 改从 `README.rst` 标题读版本。
 
 | 项目 | 结果 |
 |---|---|
@@ -48,16 +49,16 @@ ICO 逐字节相同。发行包内三份文档改名为 `.txt`，互链随之改
 | 注释结构检查 | 42 个文件、556 个声明，0 缺项 |
 | 语义复核 | 已逐项核对 `package_release.py` 新增的 `document_bytes`、`readme_version` 及改写后的 `package_release`，以及 `build.lua` 的 clean 分支 |
 | 核心自检 | Windows 11 上 `build/out/yaca.exe --selftest-core` 为 PASS |
-| ZIP 内容 | 五个成员齐全；四份文档全部为 CRLF，没有残留的 `.adoc` 互链 |
-| 文档渲染 | asciidoctor.js 3.0.4 以 `env-github` 渲染三份文档，无警告；已核对中文粗体、行内代码、菜单宏及网址 |
+| ZIP 内容 | 五个成员齐全；四份文档全部为 CRLF，没有残留的 `.rst` 互链 |
+| 文档渲染 | docutils 0.23.1 以 html4 输出、警告即失败的方式渲染三份文档，通过；已核对中文粗体、行内代码及链接 |
 
-[逐文件复核记录](REVIEW-1.0.0.md) 中 `logo.svg`、`tools/build.lua`、
-`tools/package_release.py` 的摘要对应改版之前的内容。
+[逐文件复核记录](REVIEW-1.0.0.md) 中 `tools/build.lua`、`tools/package_release.py`
+的摘要对应改版之前的内容。
 
-本轮重新构建覆盖了 `build/out` 中通过最终验收的 exe 和 ZIP（摘要见上表）。
+本轮重新构建覆盖了 `build/out` 中通过最终验收的 exe 和 ZIP（摘要见上文）。
 参与编译的源码均未改动，但新 exe 与验收时的 exe 不是同一字节，SHA-256 为
-`e8626d71afc6ec5b6381096c81880acacb2c2ceb3a51aeccc15c1fb78bd7987f`，新 ZIP 为
-`40899d741a0a2d5bc1d7602d27b26ca0e6fa57809987f4398d6e8f68ea13c3c2`。
+`3b4ee7360f22efb72a2757ed74d5fff1223eac611529a78e3c660effc928b31d`，新 ZIP 为
+`f14d63a630c5212c4e3857e73006cd662d127c31ae50929f3ebd7a446aade39e`。
 发布前需要用最终产物重新执行 Server 2008 上的核对。
 
 ## 已完成
@@ -71,7 +72,7 @@ ICO 逐字节相同。发行包内三份文档改名为 `.txt`，互链随之改
   操作确认、打开对话；中英文界面；按 DPI 缩放；Common Controls 6 视觉样式。
 - Logo：根目录 `logo.svg`，由 Lua Logo 去掉文字、两个圆改成对视微笑的智能体（眼睛与月牙形的嘴都由圆构成），只用圆；
   已生成图标并嵌入 exe。
-- 用户文档使用 AsciiDoc：`README.adoc`、`README-zh.adoc`、`THIRD_PARTY_NOTICES.adoc`，
+- 用户文档使用 reStructuredText：`README.rst`、`README-zh.rst`、`THIRD_PARTY_NOTICES.rst`，
   上手内容并入 README；发行包内改名为 CRLF 的 `.txt` 随附。
 - 命令行参数改从 `GetCommandLineW` 读取（`native.sys_args`），中文路径作为参数或拖放到 exe 上可用；
   luainstaller 启动器传入的 `arg` 是 ANSI 编码。

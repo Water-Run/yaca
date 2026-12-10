@@ -51,9 +51,9 @@ lua55 tools/build.lua dist
 该命令先构建并审计本次的可执行文件，再用 Python 3 标准库生成
 `build/out/yaca-1.0.0-win32.zip`。ZIP 根目录包含 `yaca.exe`、`README.txt`、
 `README-zh.txt`、`LICENSE` 和 `THIRD_PARTY_NOTICES.txt`。三份 `.txt` 由仓库中
-同名的 `.adoc` 改名而来，文档之间的互链改写为包内文件名；这三份文档和 `LICENSE`
+同名的 `.rst` 改名而来，文档之间的互链改写为包内文件名；这三份文档和 `LICENSE`
 统一转为 CRLF，旧版记事本才能正常分行。`yaca.exe` 原样放入。包名取自两份 README
-首行 `= yaca x.y.z` 中的版本，两者不一致时不打包。普通构建和打包都保留输出目录里的 `__yaca__`。
+首行 `yaca x.y.z` 中的版本，两者不一致时不打包。普通构建和打包都保留输出目录里的 `__yaca__`。
 `clean` 在输出目录中只移除 `yaca.exe`、`imports.txt` 和当前版本的发行 ZIP。
 
 ## 测试
@@ -132,17 +132,23 @@ schtasks /Delete /TN yacaui /F
 
 改根目录的 `logo.svg` 后运行 `python tools/make_icon.py [预览.png]`，重新生成
 `native/yaca.ico`。图标只含 BMP 编码的条目（16–128 px），XP 读不了 PNG 压缩的图标。
-生成器只读 `<circle>` 的属性，SVG 内 `<style>` 中的深色配色只影响网页显示。
 
 ## 检查用户文档
 
-用户文档是 AsciiDoc。改完后用 Asciidoctor 渲染一遍，不得有警告。`env-github`
-与 `-s` 模拟 GitHub 的渲染方式。asciidoctor.js 装在仓库外的临时目录即可：
+用户文档是 reStructuredText。改完后用 docutils 渲染一遍，不得有警告。下列选项
+接近 GitHub 的处理方式：html4 输出，不处理 `include` 和 `raw`。docutils 装在
+仓库外的虚拟环境即可：
 
 ```sh
-npm install --prefix <临时目录> asciidoctor@3.0.4
-<临时目录>/node_modules/.bin/asciidoctor -v --failure-level=WARN -a env-github -s     -D <临时目录>/out README.adoc README-zh.adoc THIRD_PARTY_NOTICES.adoc
+<venv>/Scripts/python -m pip install docutils
+for f in README README-zh THIRD_PARTY_NOTICES; do
+    <venv>/Scripts/python -m docutils --writer=html4 --halt=warning \
+        --no-file-insertion --no-raw --syntax-highlight=none \
+        $f.rst <临时目录>/$f.html
+done
 ```
 
-再打开生成的 HTML，核对 Logo、目录、章节编号、表格、按键与菜单，以及中文
-粗体、行内代码和网址是否都被识别。
+再打开生成的 HTML，核对 Logo、目录、表格，以及中文里的粗体、行内代码和链接
+是否都被识别。推送后可用
+`gh api repos/Water-Run/yaca/contents/<文件> -H "Accept: application/vnd.github.html"`
+取回 GitHub 实际渲染的结果。
