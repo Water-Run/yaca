@@ -181,7 +181,7 @@ static int l_markdown(lua_State *L)
   MD_PARSER parser;
   md_stream stream = { L, 0, 0 };
   memset(&parser, 0, sizeof(parser));
-  parser.flags = MD_DIALECT_GITHUB;
+  parser.flags = MD_DIALECT_GITHUB | MD_FLAG_NOHTML;
   if (!lua_toboolean(L, 2)) parser.flags |= MD_FLAG_HIGHLIGHT | MD_FLAG_INSERT;
   parser.enter_block = enter_block;
   parser.leave_block = leave_block;

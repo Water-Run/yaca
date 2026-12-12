@@ -100,6 +100,9 @@ beside **+** opens **All chats**, **Workspaces**, **Settings** and other
 pages. Each chat keeps its own workspace, draft, mode, model choice
 and reasoning level.
 
+Point to a conversation to mark or unmark it with the bookmark icon.
+The three dots open its menu without switching conversations.
+
 The left pane shows **Marked chats**, **Recent chats** and the
 **Workspace tree**. Click a heading to fold or expand its section.
 Click the arrow in a square to open a full list. Drag a divider to
@@ -137,11 +140,12 @@ and results appear in the conversation. You can switch to another tab
 while the task runs.
 
 ========  =================================================================
-File      Start or open a chat, open Markdown, choose a folder or exit.
+File      Start or open a chat, choose a workspace, restart or exit.
 Edit      Undo, cut, copy, paste, delete, select all or find text.
 View      Show the navigation pane, focus the editor or switch tabs.
 Chat      Ask a side question, mark a chat, stop or resume a task, inspect
           permissions or copy a reply.
+Tools     Open Markdown, the editor, Lua, ZIP, Git or remote connections.
 Settings  Configure models, appearance, permissions, input, SSH and backups.
 Help      Read Getting started, review shortcuts or check for updates.
 ========  =================================================================
@@ -219,6 +223,9 @@ choose **Custom**.
    Point to the light to see the round-trip time. To check tool
    support, try reading the sample log in section 4.
 
+5. Click **Save**. The back button returns to the list when editing an
+   existing connection, or to service selection when adding one.
+
 .. image:: docs/images/en/connection.png
    :alt: Choose a DeepSeek model with Windows protection selected
    :align: center
@@ -229,7 +236,7 @@ a different account, you may need to enter the API key again.
 
 **For a USB drive**, use **Password encryption**. Enter the key and
 type a password of 3 to 36 characters twice on the same page. Supply
-an optional hint and click **Encrypt**.
+an optional hint and click **Save** to encrypt the key.
 After restarting yaca, enter the password the first time you use this
 connection. You can retry or cancel without sending a model request.
 This is the default when Windows protection is unavailable.
@@ -268,7 +275,7 @@ Choose **Settings > Model connections**. Each connection
 has its own model name, endpoint, key, token limits, timeout and proxy.
 
 1. Click **Add**, or select a row and click **Edit**. Enter the details
-   and return to **Model connections** to see the updated row.
+   and click **Save** or press ``Ctrl+S``. Testing does not save edits.
 2. Drag the preferred connection to the top. You can also use **Move up**
    and **Move down**.
 3. Start a chat. Check the model and reasoning level before sending.
@@ -656,8 +663,8 @@ user. Removing a profile does not change the remote computer.
 
 Use **Additional connection instructions** for details specific to one
 host. On first use of an SSH alias, yaca gives those instructions to
-the model before it requests the command again. For RDP, the program
-shows the instructions to you before launching Remote Desktop. Local
+the model before it requests the command again. The model also receives
+the matching instructions before launching Remote Desktop. Local
 notes stay private. Keep passwords and private keys out of instructions.
 
 .. image:: docs/images/en/ssh.png
@@ -677,14 +684,15 @@ You do not need a separate ``ssh.exe``.
    **Caution**  Remote output is sent to the model and saved in the
    conversation. A remote command may keep running after disconnection.
 
-For RDP, enter the alias, host and port and click **Remote Desktop**.
-The Windows client (``mstsc.exe``) handles sign-in. RDP profiles, notes
-and passwords are excluded from the model's tool list.
+For RDP, enter the alias, host and port. Click **Save**, then **Remote
+Desktop**, or ask the model to call ``rdp`` with the saved alias. The
+Shell rule applies. Windows opens ``mstsc.exe`` for you to sign in. The
+model cannot see credentials, the remote screen or the login result.
 
 6.5 Code editor
 ~~~~~~~~~~~~~~~
 
-Choose **File > Code editor**. Enter code or open a text file of up to
+Choose **Tools > Code editor**. Enter code or open a text file of up to
 2 MB. The editor shows line numbers and basic syntax highlighting for
 common scripts and source files. Large files use less highlighting.
 
@@ -698,7 +706,7 @@ the two copies.
 6.6 Git repository
 ~~~~~~~~~~~~~~~~~~
 
-Choose **File > Git repository**, check the path and click **Refresh**.
+Choose **Tools > Git repository**, check the path and click **Refresh**.
 You can read the branch, commit IDs and up to 100 first-parent commits
 in a local SHA-1 repository without installing Git. This read-only view
 does not commit, push or synchronize with remote services.
@@ -706,7 +714,7 @@ does not commit, push or synchronize with remote services.
 6.7 Extracting a ZIP
 ~~~~~~~~~~~~~~~~~~~~
 
-Choose **File > Extract ZIP** and click **Open ZIP**. Check the names
+Choose **Tools > Extract ZIP** and click **Open ZIP**. Check the names
 in the list. For an older Chinese archive, select **GBK** or **Big5**
 if needed. Specify a new folder under an existing local directory and
 click **Extract**. An existing destination will not be overwritten.
@@ -829,7 +837,7 @@ effect.
 ~~~~~~~~~~~~~~~~~~~~
 
 Choose **Chat > View last reply** to read the reply in a separate
-tab. To open a local document, choose **File > Open Markdown file**
+tab. To open a local document, choose **Tools > Open Markdown file**
 or press ``Ctrl+M``. You can also drop a ``.md`` file onto ``yaca.exe``
 or supply its path at startup. Use a UTF-8 or local ANSI text file up
 to 2 MiB.

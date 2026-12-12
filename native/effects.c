@@ -69,8 +69,8 @@ static void stop_idle(void)
  */
 static void present(const motion_track *track, int last)
 {
-  if (track->effect == YACA_FOLD) {
-    yaca_event_push("ui", track->sink, "fold", track->value, NULL, 0);
+  if (track->effect == YACA_FOLD || track->effect == YACA_MODE) {
+    yaca_event_push("ui", track->sink, track->effect == YACA_MODE ? "mode_frame" : "fold", track->value, NULL, 0);
   } else if (track->effect == YACA_SCROLL) {
     if (last) SendMessageW(track->window, WM_VSCROLL, SB_BOTTOM, 0);
     else {
@@ -79,6 +79,8 @@ static void present(const motion_track *track, int last)
     }
   } else {
     int partial = !IsRectEmpty(&track->area);
+    if (track->effect == YACA_HOVER && track->paint != track->window)
+      InvalidateRect(track->window, NULL, FALSE);
     InvalidateRect(track->paint, partial ? &track->area : NULL, partial);
   }
 }
@@ -107,6 +109,10 @@ static void CALLBACK advance(HWND window, UINT message, UINT_PTR timer, DWORD st
       tracks[i] = tracks[--active];
     } else {
       double remaining = 1.0 - (double)age / next.duration;
+      if (next.effect == YACA_MODE) {
+        double t = 1.0 - remaining;
+        remaining = 1.0 - t * t * (3.0 - 2.0 * t);
+      }
       next.value = next.to + (int)((next.from - (double)next.to) * remaining * remaining * remaining);
       tracks[i].value = next.value;
     }
@@ -161,7 +167,7 @@ int yaca_fx_start(HWND window, int effect, int from, int to, DWORD duration, int
 {
   int i = find_track(window, effect);
   if (i >= 0) {
-    if (effect != YACA_FOLD && effect != YACA_SCROLL) from = tracks[i].value;
+    if (effect != YACA_FOLD && effect != YACA_MODE && effect != YACA_SCROLL) from = tracks[i].value;
     tracks[i] = tracks[--active];
   }
   if (!enabled || !clock_window || !duration || from == to || active >= TRACK_LIMIT ||

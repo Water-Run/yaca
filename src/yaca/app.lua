@@ -598,6 +598,14 @@ local function use_session(app, session)
         end
     end
     for _, id in ipairs({ tab.button, chat.window.recent_list, chat.window.folder_list }) do kit.on(id, "context", context) end
+    -- Toggle a mark directly from a new chat's recent list without replacing its input.
+    --@param event table One-based recent item hit by the pointer.
+    --@return nil No return value.
+    --@effect Keeps the originating draft and document active.
+    kit.on(chat.window.recent_list, "bookmark", function(event)
+        local item = app.recent[event.number]
+        if item then navigation.mark(app, item) end
+    end)
     navigation.fill(app, chat.window)
     sync(chat)
     chat.agent = loop.new(chat.settings, session, agent_ui(chat))
@@ -684,32 +692,34 @@ function M.preflight(app)
     if #pending > 0 then return nil, t("restart_pending", table.concat(pending, ", ")) end
 end
 
--- Reopen only the selected workspace and saved XML after a successful Windows elevation request.
+-- Reopen the selected workspace and saved XML after an ordinary or elevated launch.
 --@param app table Outer application.
 --@param chat table Conversation whose permissions were being reviewed.
+--@param elevate boolean Whether this restart explicitly requests elevation.
 --@return boolean True when Windows launched the new process.
 --@effect Confirms loss of temporary UI state, starts this binary and exits only after a successful launch.
-function M.restart(app, chat)
-    if (chat and chat.closed) or native.sys_admin() == true then return false end
+function M.restart(app, chat, elevate)
+    if (chat and chat.closed) or (elevate and native.sys_admin() == true) then return false end
+    local caption = t(elevate and "restart_admin" or "restart")
     local blocked, pending = M.preflight(app)
-    if blocked then native.ui_message(app.root, t("restart_admin"), blocked, "info") return false end
-    local confirm = (pending and pending .. "\n\n" or "") .. t("restart_confirm")
-    if native.ui_message(app.root, t("restart_admin"), confirm, "yesno") ~= "yes" then return false end
+    if blocked then native.ui_message(app.root, caption, blocked, "info") return false end
+    local confirm = (pending and pending .. "\n\n" or "") .. t(elevate and "restart_confirm" or "restart_normal")
+    if native.ui_message(app.root, caption, confirm, "restart") ~= "yes" then return false end
     blocked = M.preflight(app)
-    if blocked then native.ui_message(app.root, t("restart_admin"), blocked, "info") return false end
+    if blocked then native.ui_message(app.root, caption, blocked, "info") return false end
     local session, name = chat and chat.session or sessions.new(app.workspace), ""
     if #session.messages > 0 then
         local workspace, stem = sessions.location(session.id)
         if not workspace or sessions.mirror(workspace) ~= sessions.mirror(session.workspace) then
             local saved, reason = sessions.save(app.settings.data_dir, session)
-            if not saved then native.ui_message(app.root, t("restart_admin"), tostring(reason), "error") return false end
+            if not saved then native.ui_message(app.root, caption, tostring(reason), "error") return false end
             workspace, stem = sessions.location(session.id)
         end
         name = stem
     end
-    local ok, err = native.ui_restart_admin(app.root, session.workspace, name)
+    local ok, err = native.ui_restart(app.root, session.workspace, name, elevate)
     if not ok then
-        if err ~= "cancelled" then native.ui_message(app.root, t("restart_admin"), tostring(err), "error") end
+        if err ~= "cancelled" then native.ui_message(app.root, caption, tostring(err), "error") end
         return false
     end
     M.quit(app, true)
@@ -893,6 +903,9 @@ local function on_menu(app, id)
     --@effect Opens a document or runs a shared shell action.
     local function navigate(key) on_menu(app, menu[key]) end
     if id == menu.exit then M.quit(app)
+    elseif id == menu.save_form then
+        local section = selected and selected.current
+        if section and section.save then section.save() end
     elseif id == menu.close_tab then close_tab(selected)
     elseif id == menu.previous or id == menu.next then tabs.cycle(deck, id == menu.next and 1 or -1)
     elseif id == menu.move_left or id == menu.move_right then
@@ -940,7 +953,7 @@ local function on_menu(app, id)
             { "chat", "search", "mark", "folder", "plus", "settings", "file", "file", "folder", "home", "keyboard", "update", "info" },
             7, t("more_pages"))
         if actions[key] then navigate(actions[key]) end
-    elseif id == menu.admin then M.restart(app, chat)
+    elseif id == menu.admin or id == menu.restart then M.restart(app, chat, id == menu.admin)
     elseif id == menu.add_workspace then app.add_workspace(selected.chat)
     elseif id == menu.workspace then
         navigation.refresh(app)
@@ -1009,6 +1022,13 @@ local function on_menu(app, id)
             end
             local tab = utility(app, row, t("settings_title"), "model", true)
             if not tab then return end
+            -- Retire the temporary identity along with the only page holding its draft.
+            --@param none Captures this editor's profile.
+            --@return nil No return value.
+            --@effect Prevents the missing-connection prompt from referring to a discarded form.
+            tab.retired = function()
+                if app.new_profile == row then app.new_profile = nil end
+            end
             -- Complete a valid connection without affecting an in-flight request.
             --@param candidate table Validated editor fields.
             --@return boolean|nil True when the active list and configuration were updated.
@@ -1024,7 +1044,7 @@ local function on_menu(app, id)
                 if not ok then return nil, err end
                 row.new = nil
                 if row == app.new_profile then app.new_profile = nil end
-                app.profiles = rows
+                app.profiles, app.saved_profile = rows, row
                 saved()
                 return true
             end
@@ -1033,6 +1053,7 @@ local function on_menu(app, id)
             --@return nil No return value.
             --@effect Flushes validated fields before a change of section.
             local function previous(target)
+                if tab.body then kit.dispatch({ id = tab.body, type = "close" }) end
                 if target == "choose_channel" then edit(nil) else navigate(target) end
             end
             dialogs.settings(tab, row, apply, previous)

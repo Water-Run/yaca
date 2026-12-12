@@ -12,6 +12,7 @@ local fsx = require("yaca.fsx")
 local sched = require("yaca.sched")
 local permission = require("yaca.agent.permission")
 local ssh = require("yaca.agent.ssh")
+local connections = require("yaca.remote")
 local control = require("yaca.agent.control")
 
 local M = {}
@@ -825,6 +826,36 @@ M.ssh = {
     run = ssh.run,
 }
 
+M.rdp = {
+    name = "rdp", kind = "exec",
+    description = "Open a saved Remote Desktop alias in the interactive Windows RDP client on the user's request. The user handles sign-in. No remote shell, credentials, pixels or login status are available through this tool.",
+    parameters = schema({ target = { type = "string", description = "Saved RDP alias." } }, { "target" }),
+    -- The desktop action has no local file operands.
+    --@param context table Active task.
+    --@param args table Validated alias.
+    --@return table Empty local path list.
+    paths = function(context, args) return {} end,
+    -- Show the exact saved destination in the local approval dialog.
+    --@param context table Active task and saved profiles.
+    --@param args table Validated alias.
+    --@return string Descriptive local approval text.
+    describe = function(context, args)
+        local row = connections.desktop(context.ssh, args.target)
+        return row and ("RDP  " .. row.alias .. "\n" .. row.host .. "  ·  " .. row.port) or "RDP unavailable"
+    end,
+    -- Delegate only a validated saved destination to the Windows client.
+    --@param context table Live application connections.
+    --@param args table Single requested alias.
+    --@return string Result of process launch, never a claim about a remote login.
+    --@return boolean True on failure.
+    --@effect Opens an interactive RDP window without passwords or shell commands.
+    run = function(context, args)
+        local row = connections.desktop(context.ssh, args.target)
+        if not row or not connections.connect(row) then return "Cannot open this Remote Desktop connection.", true end
+        return "Remote Desktop client started for " .. row.alias .. ". The user handles sign-in. Connection status is unknown.", false
+    end,
+}
+
 M.yaca = {
     name = "yaca", kind = "read",
     description = "Inspect or control Yaca using only the actions offered for this conversation.",
@@ -851,7 +882,7 @@ M.yaca = {
     end,
 }
 
-M.ORDER = { "list", "read", "search", "write", "edit", "rename", "delete", "pwsh", "powershell", "exec", "lua", "ssh", "yaca" }
+M.ORDER = { "list", "read", "search", "write", "edit", "rename", "delete", "pwsh", "powershell", "exec", "lua", "ssh", "rdp", "yaca" }
 
 -- Return the tool definitions sent to the model.
 --@param mode string|boolean Permission key or compatibility flag for the read-only profile.
@@ -863,6 +894,7 @@ M.ORDER = { "list", "read", "search", "write", "edit", "rename", "delete", "pwsh
 function M.definitions(mode, user, shells, remote, settings)
     local matrix = permission.matrix(type(mode) == "string" and mode or mode and "readonly" or "standard", user)
     local result, aliases = {}, ssh.aliases(remote)
+    local desktops = matrix.Shell ~= "deny" and connections.desktops(remote) or {}
     local order = settings and settings.shell_order
     local next_shell = 0
     for _, name in ipairs(M.ORDER) do
@@ -874,6 +906,7 @@ function M.definitions(mode, user, shells, remote, settings)
         local tool = M[name]
         local available = (name ~= "pwsh" and name ~= "powershell") or (shells and shells[name])
         if name == "ssh" then available = #aliases > 0 end
+        if name == "rdp" then available = #desktops > 0 end
         if name == "lua" and settings and settings.lua_enabled == false then available = false end
         if name == "yaca" then
             local actions = control.actions(settings)
@@ -885,7 +918,11 @@ function M.definitions(mode, user, shells, remote, settings)
         elseif available and permission.rule(matrix, tool.kind, name) ~= "deny" then
             local description = tool.description
             if name == "ssh" then description = description .. " Target aliases: " .. table.concat(aliases, ", ") end
-            result[#result + 1] = { name = tool.name, description = description, parameters = tool.parameters }
+            local parameters = tool.parameters
+            if name == "rdp" then
+                parameters = schema({ target = { type = "string", enum = json.array(desktops) } }, { "target" })
+            end
+            result[#result + 1] = { name = tool.name, description = description, parameters = parameters }
         end
     end
     return result

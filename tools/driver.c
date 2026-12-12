@@ -300,6 +300,31 @@ static int operate(lua_State *L)
     send_control(window, WM_LBUTTONUP, 0, MAKELPARAM(12, start + 2 * row));
     lua_pushinteger(L, selected);
     return 2;
+  } else if (!strcmp(action, "hover") || !strcmp(action, "leave")) {
+    result = send_control(window, action[0] == 'h' ? WM_MOUSEMOVE : WM_MOUSELEAVE, 0, MAKELPARAM(8, 8));
+  } else if (!strcmp(action, "bookmark")) {
+    RECT rect;
+    GetClientRect(window, &rect);
+    int h = (int)send_control(window, LB_GETITEMHEIGHT, 0, 0);
+    LPARAM hit = MAKELPARAM(rect.right - h / 3, h * (arg - 1) + h / 4);
+    send_control(window, WM_MOUSEMOVE, 0, hit);
+    send_control(window, WM_LBUTTONDOWN, MK_LBUTTON, hit);
+    result = send_control(window, WM_LBUTTONUP, 0, hit);
+  } else if (!strcmp(action, "width")) {
+    RECT rect;
+    GetWindowRect(window, &rect);
+    result = rect.right - rect.left;
+  } else if (!strcmp(action, "split_drag")) {
+    RECT rc;
+    GetWindowRect(window, &rc);
+    int x = rc.left + 2;
+    send_control(window, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(2, 15));
+    for (int i = 1; i <= 32; ++i) {
+      GetWindowRect(window, &rc);
+      send_control(window, WM_MOUSEMOVE, MK_LBUTTON, MAKELPARAM(x + MulDiv(arg,i,32) - rc.left,15));
+    }
+    GetWindowRect(window, &rc);
+    result = send_control(window, WM_LBUTTONUP, 0, MAKELPARAM(x + arg - rc.left, 15));
   } else if (!strcmp(action, "tab_drop")) {
     HWND dest = (HWND)(INT_PTR)luaL_checkinteger(L, 3);
     luaL_argcheck(L, owned(dest) && GetParent(window) == GetParent(dest), 3, "invalid destination tab");

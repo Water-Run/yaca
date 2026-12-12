@@ -31,7 +31,7 @@ M.MENU = {
     marked = 1017, mark = 1018, storage = 1019,
     add_workspace = 1021, shells = 1211, lua = 1212, editor = 1022, git = 1023,
     config = 1024, move_left = 1025, move_right = 1026,
-    zip = 1027,
+    zip = 1027, save_form = 1028, restart = 1029,
 }
 
 M.COLORS = {
@@ -67,7 +67,7 @@ local function navigation(self)
     self.setup = action(self, M.MENU.connections, { text = t("connect"), primary = true, symbol = "arrow" })
     self.recent_open = action(self, M.MENU.open, { text = t("recent"), symbol = "running", section = true })
     self.folder_open = action(self, M.MENU.workspace, { text = t("folders"), symbol = "folder", section = true })
-    self.recent_list = kit.create("list", root)
+    self.recent_list = kit.create("list", root, { history = true })
     self.folder_list = kit.create("list", root)
     self.recent_none = kit.create("label", root, { text = t("no_sessions"), muted = true })
     self.folder_none = kit.create("label", root, { text = t("no_folders"), muted = true })
@@ -101,16 +101,13 @@ function M.shell(handlers)
             { id = M.MENU.open, text = t("menu_open") .. "\tCtrl+O" },
             { id = M.MENU.marked, text = t("marked") },
             { separator = true },
-            { id = M.MENU.document, text = t("menu_document") .. "\tCtrl+M" },
-            { id = M.MENU.editor, text = t("editor_title") },
-            { id = M.MENU.zip, text = t("zip") },
-            { id = M.MENU.git, text = t("git_title") },
             { id = M.MENU.workspace, text = t("menu_workspace") .. "\tCtrl+Shift+O" },
             { id = M.MENU.add_workspace, text = t("workspace_new") .. "..." },
             { id = M.MENU.data, text = t("menu_data") },
             { separator = true },
             { id = M.MENU.close_tab, text = t("close_tab") .. "\tCtrl+W" },
-            { id = M.MENU.exit, text = t("menu_exit") .. "\tAlt+F4" },
+            { id = M.MENU.restart, text = t("restart") .. "..." },
+            { id = M.MENU.exit, text = t("menu_exit") },
         } },
         { text = t("menu_edit"), items = {
             { id = 1401, text = t("edit_undo") .. "\tCtrl+Z" },
@@ -149,6 +146,15 @@ function M.shell(handlers)
             { id = M.MENU.user, text = "User" },
             { separator = true },
             { id = M.MENU.permissions, text = t("menu_permissions") },
+        } },
+        { text = t("menu_tools"), items = {
+            { id = M.MENU.document, text = t("menu_document") .. "\tCtrl+M" },
+            { id = M.MENU.editor, text = t("editor_title") },
+            { id = M.MENU.lua, text = t("lua_title") .. "..." },
+            { separator = true },
+            { id = M.MENU.zip, text = t("zip") },
+            { id = M.MENU.git, text = t("git_title") },
+            { id = M.MENU.ssh, text = t("ssh_title") .. "..." },
         } },
         { text = t("menu_settings"), items = {
             { id = M.MENU.options, text = t("general") },
@@ -189,7 +195,7 @@ function M.shell(handlers)
     --@effect Focuses the editor or dispatches a menu command.
     kit.on(root, "shortcut", function(event)
         local commands = { [27] = M.MENU.stop, [112] = M.MENU.help, [624] = M.MENU.shortcuts, [66] = M.MENU.toggle,
-            [68] = M.MENU.mark, [188] = M.MENU.connections,
+            [68] = M.MENU.mark, [188] = M.MENU.connections, [83] = M.MENU.save_form,
             [289] = M.MENU.move_left, [290] = M.MENU.move_right,
             [84] = M.MENU.new, [87] = M.MENU.close_tab, [76] = M.MENU.focus,
             [9] = M.MENU.next, [265] = M.MENU.previous, [74] = M.MENU.btw, [77] = M.MENU.document, [78] = M.MENU.new, [79] = M.MENU.open, [335] = M.MENU.workspace, [323] = M.MENU.copy }

@@ -200,6 +200,8 @@ void yaca_surface_reset(void);
 #define YACA_REVEAL 6
 #define YACA_REORDER 7
 #define YACA_SETTLE 8
+#define YACA_TAB_SHIFT 9
+#define YACA_MODE 10
 
 /* Attach the application clock or detach it when the top-level window is being destroyed.
  * @param window HWND Frame window or NULL at shutdown.

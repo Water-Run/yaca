@@ -28,7 +28,10 @@ function M.show(owner, settings, saved)
     local remove = kit.create("button", form, { text = t("delete"), danger = true })
     local protocol = kit.create("combo", form)
     local kind_label = kit.create("label", form, { text = t("remote_type") })
-    local connect = kit.create("button", form, { text = t("remote_rdp"), primary = true })
+    local connect = kit.create("button", form, { text = t("remote_rdp") })
+    local save = kit.create("button", form, { text = t("save"), primary = true })
+    local cancel = kit.create("button", form, { text = t("cancel") })
+    native.ui_tip(save, t("save") .. "  Ctrl+S")
     local hint = kit.create("label", form, { small = true, muted = true })
     local status = kit.create("label", form, { small = true, muted = true })
     local edits, labels, snapshot = {}, {}, {}
@@ -81,7 +84,9 @@ function M.show(owner, settings, saved)
         local top = shell and 472 or 376
         kit.place(labels.prompt, x, top, span, 23)
         kit.place(edits.prompt, x, top + 25, span, h - top - 84)
-        kit.place(status, x, h - 51, span, 42)
+        kit.place(status, x, h - 51, span - 188, 42)
+        kit.place(cancel, x + span - 180, h - 51, 86, 31)
+        kit.place(save, x + span - 86, h - 51, 86, 31)
         native.ui_text(hint, t(shell and "ssh_hint" or "rdp_info"))
     end
     kit.reflow(form, layout)
@@ -95,8 +100,8 @@ function M.show(owner, settings, saved)
             rows[i] = row.kind:upper() .. "   " .. row.alias .. (row.note ~= "" and "  ·  " .. row.note or "")
         end
         kit.items(list, rows, index)
-        native.ui_enable(remove, index > 0)
-        native.ui_enable(connect, index > 0 and kind == "rdp" and not owner.invalid)
+        native.ui_enable(remove, index > 0 and not owner.dirty)
+        native.ui_enable(connect, index > 0 and kind == "rdp" and not owner.dirty and not owner.invalid)
     end
     -- Bind an existing entry or a blank SSH draft, remembering programmatic values for change filtering.
     --@param i integer Saved index or zero to start a new profile.
@@ -105,6 +110,7 @@ function M.show(owner, settings, saved)
     local function bind(i)
         local row = settings.remotes[i] or remote.blank()
         index, kind, owner.invalid = i, row.kind, false
+        owner.dirty = false
         native.ui_index(protocol, kind == "rdp" and 2 or 1)
         for _, field in ipairs(fields) do
             snapshot[field] = tostring(row[field] or "")
@@ -127,7 +133,7 @@ function M.show(owner, settings, saved)
         return not not ok
     end
     -- Save a valid alias, host and protocol with no credentials inherited across service changes.
-    --@param event table|nil Delayed edit completion.
+    --@param event table|nil Save button or Ctrl+S.
     --@return nil No return value.
     --@effect Publishes one entry atomically or leaves an invalid edit visible for correction.
     local function apply(event)
@@ -149,15 +155,21 @@ function M.show(owner, settings, saved)
         local target = index == 0 and #rows + 1 or index
         rows[target] = row
         if publish(rows) then
-            index = target
-            native.ui_text(status, kind == "ssh" and t(ssh.ready(row) and "remote_active" or "remote_password") or "")
-            refresh()
+            bind(target)
+            native.ui_text(status, kind == "ssh" and not ssh.ready(row) and t("remote_password") or t("code_saved"))
         end
     end
+    owner.save = apply
+    kit.on(save, "click", apply)
+    -- Revert only the current draft, retaining all other profiles and their session credentials.
+    --@param event table Explicit cancel click.
+    --@return nil No return value.
+    --@effect Restores the last saved state and recalculates credential visibility.
+    kit.on(cancel, "click", function(event) bind(index) end)
     -- Discard any old password when a server identity changes.
     --@param event table Notification for a single field.
     --@return nil No return value.
-    --@effect Coalesces typing and disables connection launch until validation.
+    --@effect Leaves the saved alias unchanged and disables launch and deletion until Save or Cancel.
     local function changed(event)
         for _, field in ipairs(fields) do
             if edits[field] == event.id then
@@ -171,7 +183,9 @@ function M.show(owner, settings, saved)
             end
         end
         native.ui_enable(connect, false)
-        kit.edited(owner, apply)
+        native.ui_enable(remove, false)
+        owner.dirty = true
+        native.ui_text(status, t("code_dirty"))
     end
     for _, id in pairs(edits) do kit.on(id, "change", changed) end
     -- Switch protocol without copying credentials from SSH to the RDP client.
@@ -189,7 +203,7 @@ function M.show(owner, settings, saved)
         snapshot.port = kind == "rdp" and "3389" or "22"
         native.ui_text(edits.port, snapshot.port)
         native.ui_layout(form, layout, width, height)
-        if index > 0 or native.ui_text(edits.host) ~= "" then changed(event) end
+        changed(event)
     end)
     -- Change the selected record, asking before abandoning a partially entered one.
     --@param event table Add action or list selection.
@@ -198,7 +212,7 @@ function M.show(owner, settings, saved)
     local function choose(event)
         local next_index = event.id == add and 0 or native.ui_index(list)
         kit.flush(owner)
-        if owner.invalid and native.ui_message(owner.root, t("ssh_title"), t("code_discard"), "yesno") ~= "yes" then
+        if owner.dirty and native.ui_message(owner.root, t("ssh_title"), t("code_discard"), "yesno") ~= "yes" then
             native.ui_index(list, index)
             return
         end
@@ -226,11 +240,9 @@ function M.show(owner, settings, saved)
     kit.on(connect, "click", function(event)
         kit.flush(owner)
         local row = settings.remotes[index]
-        if not row or owner.invalid or row.kind ~= "rdp" or remote.issue(settings.remotes, index, row) then return end
+        if not row or owner.dirty or owner.invalid or row.kind ~= "rdp" or remote.issue(settings.remotes, index, row) then return end
         if row.prompt ~= "" and native.ui_message(owner.root, row.alias, row.prompt, "okcancel") ~= "ok" then return end
-        local host = row.host
-        if host:find(":", 1, true) and host:sub(1, 1) ~= "[" then host = "[" .. host .. "]" end
-        if not native.ui_rdp(host, row.port) then native.ui_message(owner.root, t("ssh_title"), t("rdp_missing"), "error") end
+        if not remote.connect(row) then native.ui_message(owner.root, t("ssh_title"), t("rdp_missing"), "error") end
     end)
     bind(#settings.remotes > 0 and 1 or 0)
     kit.show_modal(form, owner)

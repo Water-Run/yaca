@@ -6,6 +6,7 @@ Description: Typed remote profiles shared by Settings, the SSH tool and the inte
 ]]
 
 local ini = require("yaca.ini")
+local native = require("yaca.native")
 local util = require("yaca.util")
 local ssh = require("yaca.agent.ssh")
 local M = { limit = 128 }
@@ -47,6 +48,42 @@ function M.issue(rows, index, row)
         if i ~= index and target.alias:lower() == row.alias:lower() then return "alias_duplicate" end
     end
     if index == 0 and #rows >= M.limit then return "model_limit" end
+end
+
+-- Resolve an unambiguous RDP alias, checking the actual record again at the dispatch boundary.
+--@param rows table|nil Named remote profiles shared by the application.
+--@param alias string|nil Alias requested by the user or model.
+--@return table|nil Validated RDP record, never an SSH profile or substituted host.
+function M.desktop(rows, alias)
+    if type(alias) ~= "string" then return nil end
+    for index, row in ipairs(rows or {}) do
+        if row.kind == "rdp" and row.alias:lower() == alias:lower() and not M.issue(rows, index, row) then return row end
+    end
+end
+
+-- Return only public aliases for usable desktop connections.
+--@param rows table|nil Saved profiles with possible duplicate names.
+--@return table Names in profile order, empty when the Windows client is unavailable.
+--@effect Checks the fixed system path without launching anything or performing a network lookup.
+function M.desktops(rows)
+    local aliases = {}
+    for _, row in ipairs(rows or {}) do
+        if row.kind == "rdp" and M.desktop(rows, row.alias) == row then aliases[#aliases + 1] = row.alias end
+    end
+    if #aliases > 0 and not native.ui_rdp() then return {} end
+    return aliases
+end
+
+-- Start the interactive Windows client for a checked target, without passing authentication data.
+--@param row table Named RDP profile resolved immediately before dispatch.
+--@return boolean|nil True after process creation, nil for invalid inputs or Windows errors.
+--@return string|nil Diagnostic without any credentials.
+--@effect Launches mstsc.exe with the host and port only. Does not establish or verify a login.
+function M.connect(row)
+    if not row or row.kind ~= "rdp" or M.issue({ row }, 1, row) then return nil, "Invalid RDP connection" end
+    local host = row.host
+    if host:find(":", 1, true) and host:sub(1, 1) ~= "[" then host = "[" .. host .. "]" end
+    return native.ui_rdp(host, row.port)
 end
 
 -- Read numbered remote profiles. Unrecognized types cannot become SSH targets.

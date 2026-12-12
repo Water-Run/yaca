@@ -48,7 +48,7 @@ void yaca_surface_reset(void)
 HDC yaca_surface_begin(HDC dest, RECT area)
 {
   int w = area.right - area.left, h = area.bottom - area.top;
-  if (surface.saved || w < 1 || h < 1 || w > 2560 || h > 256 ||
+  if (surface.saved || w < 1 || h < 1 || w > (h <= 128 ? 8192 : 2560) || h > 256 ||
       GetDeviceCaps(dest, TECHNOLOGY) != DT_RASDISPLAY) return dest;
   if (surface.width < w || surface.height < h) {
     int width = max(surface.width, (w + 127) & ~127);

@@ -188,6 +188,11 @@ end
 --@effect Ensures exactly one settings tab and releases per-section handlers on removal.
 function M.section(app, tab, key, title, menu)
     if not tab.sections then create(tab, app, menu) end
+    local previous = tab.current
+    if previous and previous.key ~= key and previous.can_leave then
+        if not previous.can_leave() then tab.place_section() return nil end
+        kit.dispatch({ id = previous.body, type = "close" })
+    end
     local existing = tab.sections[key]
     if existing then tab.show_section(existing) return nil end
     if native.ui_available() < 56 then native.ui_message(app.root, t("options"), t("tab_limit"), "info") return nil end

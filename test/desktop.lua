@@ -377,7 +377,17 @@ test("independent remote targets", function()
     assert(ssh.instructions(context, "test-3"):find(rows[3].prompt, 1, true))
     assert(not ssh.target(rows, "test-2") and not remote.host("name /admin"))
     local list = require("yaca.agent.tools").definitions("standard", {}, {}, rows)
-    local description = list[#list].description
+    local description, desktop
+    for _, spec in ipairs(list) do
+        if spec.name == "ssh" then description = spec.description end
+        if spec.name == "rdp" then desktop = spec.parameters.properties.target.enum end
+    end
+    if native.ui_rdp() then equal(table.concat(desktop, ","), "test-2") end
+    equal(remote.desktop(rows, "TEST-2"), rows[2])
+    equal(remote.desktop(rows, "test-1"), nil)
+    for _, spec in ipairs(require("yaca.agent.tools").definitions("readonly", {}, {}, rows)) do
+        assert(spec.name ~= "rdp" and spec.name ~= "ssh")
+    end
     assert(description:find("test-1", 1, true) and description:find("test-3", 1, true))
     assert(not description:find("test-2", 1, true) and not description:find("local note", 1, true))
     local settings = assert(config.load(temp("remote")))

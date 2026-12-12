@@ -16,6 +16,7 @@ local history = require("yaca.agent.history")
 local prompt = require("yaca.agent.prompt")
 local tools = require("yaca.agent.tools")
 local ssh = require("yaca.agent.ssh")
+local remote = require("yaca.remote")
 local permission = require("yaca.agent.permission")
 local control = require("yaca.agent.control")
 local compact = require("yaca.agent.compact")
@@ -102,6 +103,13 @@ local function run_call(agent, call, context)
         if not kind or not context.control then return "Application control unavailable or denied.", true end
     end
     if call.name == "lua" and agent.settings.lua_enabled == false then return "Lua tool disabled.", true end
+    local desktop
+    if call.name == "rdp" then
+        desktop = remote.desktop(context.ssh, args.target)
+        if not desktop or context.ssh ~= agent.settings.remotes or not native.ui_rdp() then
+            return "Remote Desktop alias unavailable.", true
+        end
+    end
     if call.name == "ssh" and (not ssh.target(context.ssh, args.target)
         or context.ssh ~= agent.settings.remotes) then
         return "SSH target unavailable.", true
@@ -110,6 +118,14 @@ local function run_call(agent, call, context)
     if not ok_paths then return "Invalid arguments: " .. tostring(paths), true end
     local description = tool.describe(context, args)
     local decision, reason = permission.decide(agent.settings.permission, kind, paths, context.workspace, agent.settings.user_rules, call.name)
+    if desktop and decision ~= "deny" and (desktop.prompt or "") ~= "" then
+        context.introduced = context.introduced or {}
+        if not context.introduced[desktop] then
+            context.introduced[desktop] = true
+            return "RDP has not started. Read the user's instructions for " .. desktop.alias ..
+                " and request the same alias again only if appropriate.\n" .. desktop.prompt, false
+        end
+    end
     if call.name == "ssh" and decision ~= "deny" then
         local instructions = ssh.instructions(context, args.target)
         if instructions then return instructions, false end
@@ -144,7 +160,7 @@ local function run_call(agent, call, context)
             return "Permissions or target changed during review. The action was not run.", true
         end
     end
-    if call.name == "ssh" and context.ssh ~= agent.settings.remotes then
+    if (call.name == "ssh" or desktop) and context.ssh ~= agent.settings.remotes then
         return "Remote connection changed before dispatch.", true
     end
     if call.name == "lua" and agent.settings.lua_enabled == false then return "Lua tool disabled.", true end

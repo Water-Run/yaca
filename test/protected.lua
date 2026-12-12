@@ -51,7 +51,7 @@ f.case("Windows key defaults, password hint, cancel, retry and single delivery",
     for _, bad in ipairs({ "", "中文", string.rep("a", 37) }) do
         op(first, "text", bad)
         op(confirm, "text", bad)
-        f.click(page, "Encrypt")
+        f.click(page, "Save")
         f.control(page, "Static", "Enter a password of 3 to 36 characters.")
         assert(not native.fs_read(data .. "\\config.ini"):find("pw1:", 1, true))
     end
@@ -59,12 +59,12 @@ f.case("Windows key defaults, password hint, cancel, retry and single delivery",
     op(confirm, "text", password)
     for _, forbidden in ipairs({ password, api_key }) do
         op(reminder, "text", "avoid " .. forbidden)
-        f.click(page, "Encrypt")
+        f.click(page, "Save")
         f.control(page, "Static", "Remove the password or key from the hint.")
         assert(not native.fs_read(data .. "\\config.ini"):find(forbidden, 1, true))
     end
     op(reminder, "text", "fixture note")
-    f.click(page, "Encrypt")
+    f.click(page, "Save")
     -- Wait for authenticated encryption and the subsequent INI write to finish.
     --@param none Uses only the synthetic installation.
     --@return boolean True when the encrypted record is present.
@@ -130,6 +130,9 @@ if secret.windows_available() then
         op(f.control(page, "Edit"), "text", "http://127.0.0.1:" .. port .. "/v1/chat/completions")
         op(f.control(page, "Edit", nil, 2), "text", "unit-model")
         op(f.control(page, "Edit", nil, 3), "text", key)
+        f.wait(360)
+        assert(not native.fs_read(data .. "\\config.ini"):find("win1:", 1, true))
+        f.click(page, "Save")
         -- Wait for the application's deferred write before the simulated restart.
         --@param none Captures only the fixture installation.
         --@return boolean True when the default Windows envelope has been committed.

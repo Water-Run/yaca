@@ -79,7 +79,7 @@ end
 --@param item table Header summary.
 --@param compact boolean True for the dock.
 --@return string Two lines of text for the owner-drawn list.
---@return integer Native signal color for the status label.
+--@return integer Status color with bit eight set for a bookmarked row.
 function M.row(app, item, compact)
     local state, color = M.activity(app, item)
     local stamp = appearance.stamp(app.settings, item.updated, compact)
@@ -89,7 +89,7 @@ function M.row(app, item, compact)
     local status = backup.status(app, item)
     text = text .. "   " .. t((compact and "backup_short_" or "backup_") .. status)
     if not compact then text = text .. "    " .. util.truncate(item.workspace, 395) end
-    return text, color
+    return text, color | (app.settings.marked[item.hash] and 256 or 0)
 end
 
 -- Repaint activity without rereading the file catalog on each streamed token.
@@ -156,7 +156,7 @@ function M.refresh(app, cached)
         if settings.marked[item.hash] then app.marked[#app.marked + 1] = item end
     end
     if app.nav then
-        app.nav.browser.roots()
+        if not cached then app.nav.browser.roots() end
         app.reflow()
     end
     M.paint(app)
@@ -707,7 +707,7 @@ function M.workspaces(tab, app, initial)
     local remove = kit.create("button", form, { text = t("workspace_delete"), danger = true })
     local relocate = kit.create("button", form, { text = t("relocate") })
     local folder = kit.create("label", form, { muted = true, ellipsis = true })
-    local chats = kit.create("list", form)
+    local chats = kit.create("list", form, { history = true })
     local empty = kit.create("label", form, { muted = true, center = true })
     local use = kit.create("button", form, { text = t("workspace_use"), primary = true })
     local open = kit.create("button", form, { text = t("open") })
@@ -766,6 +766,14 @@ function M.workspaces(tab, app, initial)
     --@return nil No return value.
     --@effect Acts only on the selected XML.
     kit.on(chats, "context", function(event) M.context(app, items[event.number], event) end)
+    -- Mark the pointed row without changing the current workspace or conversation.
+    --@param event table One-based hit-tested row.
+    --@return nil No return value.
+    --@effect Toggles a saved mark if this workspace still owns the row.
+    kit.on(chats, "bookmark", function(event)
+        local item = items[event.number]
+        if item then M.mark(app, item) end
+    end)
     -- Start physical folder navigation only on explicit request.
     --@param event table Add button click.
     --@return nil No return value.
@@ -897,11 +905,11 @@ function M.dock(app, menu)
     --@return nil No return value.
     --@effect Opens the dedicated folder picker.
     kit.on(create, "click", function(event) app.add_workspace() end)
-    local split = kit.create("button", app.root, { symbol = "split", flat = true })
+    local split = kit.create("button", app.root, { text = t("resize_navigation"), symbol = "split", flat = true })
     local divider = kit.create("button", panel.page, { symbol = "divider", flat = true })
     for i, key in ipairs({ "marked", "recent" }) do
         local section = sections[i]
-        section.list = kit.create("list", panel.page)
+        section.list = kit.create("list", panel.page, { history = true })
         section.empty = kit.create("label", panel.page, { text = t(i == 1 and "no_marks" or "no_sessions"), muted = true })
         -- Open a listed conversation, reusing an existing tab if present.
         --@param event table List click or activation.
@@ -918,6 +926,14 @@ function M.dock(app, menu)
         --@return nil No return value.
         --@effect Opens the conversation context menu.
         kit.on(section.list, "context", function(event) M.context(app, app[key][event.number], event) end)
+        -- Resolve the clicked row against its own group rather than the current selection.
+        --@param event table Bookmark command and one-based row position.
+        --@return nil No return value.
+        --@effect Invalidates the affected groups without opening the conversation.
+        kit.on(section.list, "bookmark", function(event)
+            local item = app[key][event.number]
+            if item then M.mark(app, item) end
+        end)
     end
     panel.pins, panel.list = sections[1].list, sections[2].list
     local status = kit.create("label", panel.page, { ellipsis = true, small = true, muted = true })
@@ -943,14 +959,12 @@ function M.dock(app, menu)
         local field = event.id == split and "nav_width" or "nav_rows"
         local value = event.id == split and math.min(580, math.max(190, event.number))
             or math.min(1000, math.max(46, event.number - panel.start))
-        if settings[field] ~= value then
-            settings[field] = value
-            app.reflow()
-        end
-        if event.type == "drop" then app.save_nav() end
+        if settings[field] == value then return end
+        settings[field] = value
+        app.reflow()
+        app.save_nav()
     end
     for _, id in ipairs({ split, divider }) do
-        kit.on(id, "drag", drag)
         kit.on(id, "drop", drag)
     end
     -- Position the folding groups and preserve the document's minimum usable width.
