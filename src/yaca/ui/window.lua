@@ -148,7 +148,7 @@ function M.shell(handlers)
             { separator = true },
             { id = M.MENU.priorities, text = t("priorities") },
             { id = M.MENU.storage, text = t("storage") },
-            { id = M.MENU.admin, text = t("win_rights") },
+            { id = M.MENU.admin, text = t("admin_request") .. "..." },
             { separator = true },
             { id = M.MENU.options, text = t("options") },
         } },

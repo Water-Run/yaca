@@ -624,6 +624,8 @@ local function discard(chat)
     question.close(chat)
     motion.stop(chat.window)
     local deck = chat.tab.deck
+    local browser = tabs.find(deck, "folders")
+    if browser and browser.launcher == chat then browser.launcher = nil end
     local inspector = tabs.find(deck, "permissions")
     if inspector and inspector.subject == chat then tabs.remove(inspector) end
     tabs.remove(chat.tab)
@@ -776,22 +778,16 @@ local function on_menu(app, id)
         local key = native.ui_popup(deck.more, { t("new"), t("marked"), t("history"), t("folders"), t("reader"),
             t("options"), t("guide_title"), t("shortcuts"), t("updates"), t("about_short") })
         if actions[key] then navigate(actions[key]) end
-    elseif id == menu.admin then
-        local tab = utility(app, "admin", t("win_rights"), "uac", false)
-        if tab then
-            -- Elevate only the latest conversation when all pages are idle.
-            --@param none Uses the current application token.
-            --@return nil No return value.
-            --@effect Asks Windows for consent before restarting.
-            dialogs.identity(tab, function() M.restart(app, current(app)) end)
-        end
+    elseif id == menu.admin then M.restart(app, chat)
     elseif id == menu.workspace then
         local path = app.requested_folder or (chat and chat.session.workspace or app.workspace)
         local wanted = app.requested_folder
         app.requested_folder = nil
         local tab = utility(app, "folders", t("folders"), "folder", false)
+        if deck.active.key ~= "folders" then return end
         if tab then navigation.open(tab, app, path)
-        elseif wanted then deck.active.browser.reset(path) end
+        elseif wanted or selected.chat then deck.active.browser.reset(path) end
+        deck.active.launcher = selected.chat
     elseif id == menu.new then use_session(app, sessions.new(chat and chat.session.workspace or app.workspace))
     elseif id == menu.focus then
         if chat then tabs.select(chat.tab) native.ui_focus(chat.window.input) else navigate("new") end
@@ -980,7 +976,7 @@ end
 function M.change_workspace(app, workspace, tab)
     app.workspace = workspace
     remember_workspace(app, workspace)
-    local chat = tab.back and tab.back.chat
+    local chat = tab.launcher
     if not chat or chat.closed or chat.agent.running or #chat.session.messages > 0 then
         use_session(app, sessions.new(workspace))
         return

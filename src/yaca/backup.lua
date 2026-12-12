@@ -31,7 +31,7 @@ end
 function M.root(settings, computer)
     local identity = computer:lower() .. "\0" .. util.canonical(settings.data_dir):lower()
     local name = "yaca-" .. util.hex(native.sha256(identity)):sub(1, 24)
-    return util.join(settings.backup_dir, name)
+    return util.join(util.canonical(settings.backup_dir), name)
 end
 
 -- Convert an absolute path to a Unicode extended-length path without accepting device aliases.

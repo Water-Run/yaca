@@ -71,6 +71,7 @@ function M.ui(app_module, directory)
     directory = util.canonical(native.fs_full_path(directory))
     require("yaca.fsx").mkdirs(directory)
     local report = { "yaca " .. app_module.VERSION .. " ui self-test" }
+    report[#report + 1] = native.lua_release
     local app = app_module.start({ "--selftest" })
     if not app then return 1 end
     local view = app.tabs.active.chat.window
@@ -122,6 +123,10 @@ function M.ui(app_module, directory)
             app.menu(command)
             pause(320)
             assert(not app.tabs.active.chat and app.tabs.active.body, "expected an embedded document")
+            if command == menu.help then
+                assert(app.tabs.active.illustrated, "missing guide picture")
+                report[#report + 1] = "guide image decoded"
+            end
             capture(app.root, filename)
             app.menu(menu.close_tab)
         end
@@ -143,7 +148,6 @@ function M.ui(app_module, directory)
         page(menu.storage, "storage.bmp")
         page(menu.marked, "marked.bmp")
         page(menu.workspace, "workspace.bmp")
-        page(menu.admin, "admin.bmp")
         page(menu.appearance, "appearance.bmp")
         page(menu.updates, "updates.bmp")
         page(menu.permissions, "permissions.bmp")

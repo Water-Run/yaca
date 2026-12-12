@@ -171,6 +171,22 @@ typedef struct yaca_pose {
  */
 void yaca_draw_mark(HDC dc, int size, const yaca_pose *pose, COLORREF background);
 
+/* Decode one local guide picture.
+ * @param id int Trusted RCDATA identifier.
+ * @return HBITMAP result Decoded picture, or NULL when unavailable.
+ * @ownership The caller deletes the bitmap.
+ */
+HBITMAP yaca_picture(int id);
+
+/* Paint a decoded guide illustration at its original aspect ratio.
+ * @param dc HDC Saved device context.
+ * @param bounds RECT Available client area.
+ * @param image HBITMAP Decoded illustration.
+ * @return void result No return value.
+ * @effect Draws the bitmap inside the bounds.
+ */
+void yaca_paint_picture(HDC dc, RECT bounds, HBITMAP image);
+
 /* Register the embedded Markdown parser with the Lua module table.
  * @param L lua_State* Stack ending with the native module table.
  * @return void result Installs the parser on that table.

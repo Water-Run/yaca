@@ -72,6 +72,7 @@ typedef struct ui_span {
  * @field min_height int Minimum top-level height or fixed child form height in pixels.
  * @field flag int Test status, split drag state or editor completion flag.
  * @field density int Logical list row height.
+ * @field picture HBITMAP Optional decoded illustration owned by this control.
  * @field tab int Button role in the strip: caption, close or command.
  * @field form HWND Optional settings form managed by a page viewport.
  * @field sizing int Guard against recursive scrollbar layout.
@@ -106,6 +107,7 @@ typedef struct ui_handle {
   int min_width;
   int min_height;
   int flag, density;
+  HBITMAP picture;
   int tab, sizing, strip;
   HWND form;
   int rule;
@@ -855,7 +857,10 @@ static LRESULT paint_item(const DRAWITEMSTRUCT *item)
   handle = &g_handles[id];
   saved = SaveDC(item->hDC);
   if (!saved) return FALSE;
-  if (handle->tab) {
+  if (handle->picture) {
+    fill_area(item->hDC, &item->rcItem, palette(GRAY10, COLOR_WINDOW));
+    yaca_paint_picture(item->hDC, item->rcItem, handle->picture);
+  } else if (handle->tab) {
     paint_tab(handle, item);
   } else if (handle->kind == UI_LOGO) {
     int size = item->rcItem.bottom - item->rcItem.top;
@@ -2177,6 +2182,7 @@ static int l_ui_destroy(lua_State *L)
     HWND candidate = g_handles[index].window;
     if (candidate != NULL && (candidate == window || IsChild(window, candidate))) {
       retired[index] = 1;
+      if (g_handles[index].picture) DeleteObject(g_handles[index].picture);
       free(g_handles[index].spans);
       memset(&g_handles[index], 0, sizeof(ui_handle));
     }
@@ -2949,6 +2955,25 @@ static int l_ui_tree(lua_State *L)
   return 0;
 }
 
+/* Lua: ui_picture(control, id) replaces just the current chapter image.
+ * @param L lua_State* Button control and embedded resource id, zero to unload.
+ * @return int result One boolean indicating whether an illustration was loaded.
+ * @effect Invalidates the native preview for painting.
+ * @ownership Frees the previous image before decoding its replacement.
+ * @error Raises on an invalid handle or invalid resource number.
+ */
+static int l_ui_picture(lua_State *L)
+{
+  ui_handle *handle = check_handle(L, 1);
+  int id = (int)luaL_checkinteger(L, 2);
+  luaL_argcheck(L, !id || (id >= 401 && id <= 516), 2, "unknown illustration");
+  if (handle->picture) DeleteObject(handle->picture);
+  handle->picture = id ? yaca_picture(id) : NULL;
+  InvalidateRect(handle->window, NULL, TRUE);
+  lua_pushboolean(L, handle->picture != NULL);
+  return 1;
+}
+
 /* Lua: ui_manual(zh) obtains the embedded release manual without network or disk access.
  * @param L lua_State* Boolean choosing the Chinese edition.
  * @return int result Complete UTF-8 source or an empty string in a test host without resources.
@@ -3294,6 +3319,7 @@ static const luaL_Reg ui_functions[] = {
   {"ui_file", l_ui_file},
   {"ui_tray", l_ui_tray},
   {"ui_manual", l_ui_manual},
+  {"ui_picture", l_ui_picture},
   {"ui_capture", l_ui_capture},
   {"ui_run", l_ui_run},
   {"ui_quit", l_ui_quit},

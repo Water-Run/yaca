@@ -26,10 +26,11 @@ end
 --@param selected integer One-based active index.
 --@param first integer Previous leading tab.
 --@param pages table|nil Optional page descriptors with native caption measurements.
+--@param elevated boolean|nil Reserve one shield only for an elevated process.
 --@return table Strip geometry, including the selected tab even when the strip overflows.
-function M.measure(width, count, selected, first, pages)
+function M.measure(width, count, selected, first, pages, elevated)
     local compact = width < 810
-    local actions = compact and 114 or 296
+    local actions = (compact and 76 or 170) + (elevated and 34 or 0)
     local available = width - actions - 102
     local minimum = 112
     local overflow = count * minimum > available
@@ -93,7 +94,7 @@ function M.layout(deck)
     if w <= 0 or h <= 0 or not deck.active then return end
     local dpi = kit.px(96)
     local width = w * 96 // dpi
-    local g = M.measure(width, #deck.items, index(deck, deck.active), deck.first, deck.items)
+    local g = M.measure(width, #deck.items, index(deck, deck.active), deck.first, deck.items, deck.badge ~= nil)
     deck.first = g.first
     local height = M.height
     native.ui_frame(deck.root, kit.px(height), 0)
@@ -114,8 +115,9 @@ function M.layout(deck)
     kit.place(deck.add, g.plus, 0, 36, height)
     kit.place(deck.more, g.plus + 36, 0, 24, height)
     local x = g.actions
+    if deck.badge then kit.place(deck.badge, x, 0, 34, height) x = x + 34 end
     for i, button in ipairs(deck.actions) do
-        local size = g.compact and 38 or ({ 126, 88, 82 })[i]
+        local size = g.compact and 38 or ({ 88, 82 })[i]
         kit.place(button, x, 0, size, height)
         x = x + size
     end
@@ -258,10 +260,12 @@ function M.create(root, callbacks, menu)
     deck.more = button("new_page", "down", menu.more)
     deck.prev = button("previous_tab", "prev", menu.previous)
     deck.next = button("next_tab", "next", menu.next)
-    local admin = native.sys_admin()
-    local badge = admin == nil and "badge_unknown" or admin and "badge_admin" or "badge_user"
-    deck.actions = { button(badge, "uac", menu.admin), button("options", "settings", menu.options),
-        button("about_short", "info", menu.about) }
+    if native.sys_admin() == true then
+        deck.badge = kit.create("button", root, { tab = 3, symbol = "uac" })
+        native.ui_enable(deck.badge, false)
+    end
+    native.ui_menu_enable(root, menu.admin, deck.badge == nil)
+    deck.actions = { button("options", "settings", menu.options), button("about_short", "info", menu.about) }
     -- Fit the active document when the frame changes size.
     --@param event table Resize notification.
     --@return nil No return value.

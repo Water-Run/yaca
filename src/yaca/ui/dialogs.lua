@@ -15,7 +15,6 @@ local motion = require("yaca.ui.motion")
 local config = require("yaca.config")
 local appearance = require("yaca.ui.appearance")
 local permission = require("yaca.agent.permission")
-local prompt = require("yaca.agent.prompt")
 local navigation = require("yaca.ui.navigation")
 local sessions = require("yaca.sessions")
 local util = require("yaca.util")
@@ -848,7 +847,7 @@ function M.options(owner, settings, navigate, saved)
     local targets = { { "connections", "connections", "model" }, { "ssh", "ssh_title", "monitor" },
         { "appearance", "appearance", "settings" }, { "priorities", "priorities", "chat" },
         { "modes", "mode_order", "panel" }, { "permissions", "permissions", "shield" },
-        { "admin", "win_rights", "uac" }, { "updates", "updates_short", "info" },
+        { "updates", "updates_short", "info" },
         { "storage", "storage", "disk" } }
     child(dialog, "label", { text = t("related"), strong = true }, 14, 16, 166, 24)
     for i, item in ipairs(targets) do
@@ -959,30 +958,6 @@ function M.options(owner, settings, navigate, saved)
     kit.show_modal(dialog, owner)
     native.ui_focus(default)
     return dialog
-end
-
--- Inspect the process token without implying that changing chat mode elevates Windows.
---@param owner table Window privileges tab.
---@param restart function Initiates the application's guarded elevation request.
---@return nil No return value.
---@effect Displays the current Windows identity and a restart action if applicable.
-function M.identity(owner, restart)
-    local dialog = kit.form(owner, { text = t("win_rights"), width = 560, height = 248 })
-    local info, admin = native.sys_info(), native.sys_admin()
-    local token = t(admin == nil and "admin_unknown" or admin and "admin_on" or "admin_off")
-    child(dialog, "label", { text = t("win_rights"), heading = true }, 24, 16, 512, 32)
-    child(dialog, "label", { text = prompt.windows_name(info) .. "    " .. info.computer .. "\\" .. info.user,
-        end_ellipsis = true }, 24, 58, 512, 24)
-    child(dialog, "label", { text = token, strong = true }, 24, 94, 512, 24)
-    child(dialog, "label", { text = t("process_note"), muted = true }, 24, 126, 512, 51)
-    local elevate = child(dialog, "button", { text = t("restart_admin"), symbol = "uac", left = true }, 24, 184, 286, 36)
-    native.ui_enable(elevate, admin ~= true)
-    -- Request elevation only if this instance is not already elevated.
-    --@param event table Click from this privileges page.
-    --@return nil No return value.
-    --@effect Delegates confirmation and relaunch to the controller.
-    kit.on(elevate, "click", function(event) if admin ~= true then restart() end end)
-    kit.show_modal(dialog, owner)
 end
 
 -- Show only the workspace and tool policy for the most recently selected chat.
@@ -1116,7 +1091,8 @@ function M.about(owner, version, directory, navigate, animate)
     owner.mark = { hero = mark, shown = true, reduced = not animate }
     child(form, "label", { text = "yaca " .. version, center = true, title = true }, 16, 115, 460, 36)
     child(form, "label", { text = "Yet Another Coding Agent", center = true, strong = true }, 16, 153, 460, 24)
-    child(form, "label", { text = t("app_type"), center = true, muted = true }, 16, 178, 460, 24)
+    child(form, "label", { text = t("app_type") .. "    ·    " .. native.lua_release,
+        center = true, muted = true }, 16, 178, 460, 24)
     child(form, "label", { text = t("about_license"), center = true, muted = true }, 16, 204, 460, 24)
     child(form, "label", { text = t("about_data"), center = true, small = true, muted = true }, 16, 249, 460, 18)
     child(form, "label", { text = directory, center = true, ellipsis = true }, 16, 270, 460, 24)

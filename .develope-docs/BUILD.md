@@ -9,7 +9,7 @@
 | MSYS2 的 `mingw-w64-i686-gcc`、`mingw-w64-i686-binutils` | 32 位 msvcrt 编译器、windres、objdump、strip |
 | Git for Windows | `git`、`patch`、`curl`，以及 Git Bash |
 | 任意 Lua 5.5 解释器（如 `lua55`） | 启动构建脚本 |
-| Python 3 | 发行打包使用标准库；注释检查需安装 `tools/comment_check_requirements.txt`，生成图标需 Pillow |
+| Python 3（辅助工具） | 用于独立窗口及网络回归、docutils、Pillow 和注释检查。构建与生成发行程序使用 Lua |
 
 ```sh
 pacman -S --needed mingw-w64-i686-gcc mingw-w64-i686-binutils
@@ -63,7 +63,8 @@ lua55 tools/build.lua preview D:/Coding/luainstaller
 lua55 tools/build.lua dist
 ```
 
-命令先构建并审计，再由 Python 标准库核对版本、架构和 GUI 子系统。
+命令先构建并审计，再用同一 32 位 Lua 宿主运行 `tools/package_release.lua`，
+核对版本、架构、GUI 子系统、输出目录及逐字节一致性。
 `build/release/v1.0.0/yaca.exe` 是唯一上传附件。目录外的
 `build/release/v1.0.0.md` 是包含字节数和 SHA-256 的发布说明草稿。
 发布前的核对流程见 [发行约定](RELEASE.md)。`clean` 只清理对应版本的指定产物，
@@ -107,7 +108,7 @@ Server 2008 上的 Python 2.7 运行，最后一个参数也可以指向联调�
 `test/tabs.py` 使用两条并行回环请求，验证后台审批归属、模式与草稿隔离、权限页重新绑定、
 XML 文件、窄窗口中的十个标签和批量关闭。`test/window.py` 在独立临时目录中运行便携程序，生成英文界面和两条测试会话。
 它通过实际窗口检查首次启动、示例填入、草稿保留、数字输入校验、密钥显隐、定时外观、
-四模式切换、拖动输入优先级、多连接排序、按标题查找、删除当前会话后退出、窄窗口布局和使用指南。只接触测试
+四模式切换、拖动输入优先级、多连接排序、按标题查找、删除当前会话后退出、窄窗口布局和上手导引。只接触测试
 进程及其临时文件，不连接模型。可在 Windows 11 和 Server 2008 的 SSH 会话中运行。
 
 `test/btw.py` 分别在两个协议下保持主回复未完成，在同一进程里发起随问。

@@ -365,12 +365,18 @@ def exercise(proc, data):
     close_page(main, marked)
     click(proc, history, u"Open")
     idle(main)
+    deadline = time.time() + 8
+    while u"Beta" not in text(main) and time.time() < deadline:
+        time.sleep(0.04)
     other = find(proc, main, u"Edit")
     assert u"Beta" in text(main) and other != editor and not text(other)
     text(other, u"Beta draft")
     assert ui.PostMessageW(main, 273, 1001, None)
-    time.sleep(0.2)
-    blank = find(proc, main, u"Edit")
+    deadline = time.time() + 8
+    while u"Start 2" not in text(main) and time.time() < deadline:
+        time.sleep(0.04)
+    assert u"Start 2" in text(main)
+    blank = find(proc, find(proc, title=u"Start 2"), u"Edit")
     assert blank != editor and blank != other and not text(blank)
     assert text(editor) == draft
     assert ui.PostMessageW(main, 273, 1002, None)
@@ -379,6 +385,9 @@ def exercise(proc, data):
     time.sleep(0.15)
     click(proc, history, u"Open")
     idle(main)
+    deadline = time.time() + 8
+    while u"Beta" not in text(main) and time.time() < deadline:
+        time.sleep(0.04)
     assert find(proc, main, u"Edit") == other and text(other) == u"Beta draft"
     text(other, u"")
     assert ui.PostMessageW(main, 273, 1002, None)

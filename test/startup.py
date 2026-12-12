@@ -6,6 +6,7 @@
 
 from __future__ import print_function
 import os
+import ctypes as c
 import shutil
 import subprocess
 import sys
@@ -90,18 +91,19 @@ def main(exe):
         main_window = find(proc)
         time.sleep(0.3)
         assert u"Reopen" in text(main_window)
-        assert ui.PostMessageW(main_window, 273, 1016, None)
-        permissions = find(proc, title=u"Windows privileges")
-        button = find(proc, permissions, u"Button", u"Restart as administrator")
-        if ui.IsWindowEnabled(button):
-            click(proc, permissions, u"Restart as administrator")
+        ui.GetMenu.argtypes = [c.c_void_p]
+        ui.GetMenu.restype = c.c_void_p
+        ui.GetMenuState.argtypes = [c.c_void_p, c.c_uint, c.c_uint]
+        state = ui.GetMenuState(ui.GetMenu(main_window), 1016, 0)
+        assert state != -1
+        if not (state & 3):
+            assert ui.PostMessageW(main_window, 273, 1016, None)
             question = find(proc, kind=u"#32770", title=u"Restart as administrator")
             assert ui.PostMessageW(question, 273, 7, None)
             idle(main_window)
             assert proc.poll() is None
             print("Elevation cancelled before invoking the shell")
         else:
-            assert ui.PostMessageW(main_window, 273, 1006, None)
             print("Elevation disabled for administrator")
         assert ui.PostMessageW(main_window, 16, 0, None)
         closed(proc, 0)
