@@ -819,6 +819,8 @@ Choose **File > Open data folder** to see the files in ``__yaca__``.
 For a workspace at ``C:\Logs``, the XML files are in
 ``__yaca__\CONTEXT\C\Logs``. A share at ``\\server\share`` maps to
 ``CONTEXT\UNC\server\share``. Preserve the filenames and folder structure.
+Keep the ``.yaca-workspace`` markers so that folders added by hand
+remain visible in the tree even before their first conversation.
 yaca can read the main messages and tool results of a ``0.1.0`` chat.
 Continuing it creates a new file. Each XML file is limited to 32 MiB.
 Start a new conversation as you approach the limit. Compacting the

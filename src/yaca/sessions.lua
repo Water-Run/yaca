@@ -136,18 +136,43 @@ function M.path(directory, id)
     return util.join(directory, "CONTEXT\\" .. id .. ".xml")
 end
 
--- Register an existing folder by creating only its empty Context mirror. No placeholder chat is written.
+local registration = ".yaca-workspace"
+local signature = "yaca workspace 1\r\n"
+
+-- Distinguish an explicit workspace from a directory used only to reach a nested workspace.
+--@param path string Exact registration file inside a checked Context mirror.
+--@param entry table Directory entry or file information.
+--@return boolean True only for the small registration file written by this program.
+--@effect Reads at most one byte more than the signature and never follows a directory link.
+local function registered(path, entry)
+    return not entry.dir and not entry.reparse and entry.size == #signature
+        and native.fs_read(path, #signature + 1) == signature
+end
+
+-- Keep an explicitly selected folder visible even when only its children have conversations.
 --@param directory string Portable data directory.
 --@param workspace string Absolute Windows working directory, already checked by the asynchronous picker.
 --@return boolean|nil True if the directory is registered.
 --@return string|nil Path diagnostic.
---@effect Creates only safe components below the program's CONTEXT directory.
+--@effect Writes a fixed marker inside the mirror, with no path, conversation or user data.
 function M.register(directory, workspace)
     local mirror = M.mirror(workspace)
     if not mirror then return nil, "Invalid workspace" end
     local path, err = resolve(directory, mirror .. "\\workspace-check", true)
     if not path then return nil, err end
-    return true
+    local marker = util.join(util.dirname(path), registration)
+    -- Serialize explicit registration with conversation saves and removal of the same mirror.
+    --@param none Captures the verified marker path.
+    --@return boolean|nil True for an existing or newly published registration.
+    --@return string|nil Conflict or write error.
+    --@effect Never replaces a foreign file at the reserved name.
+    local function add()
+        local entry = native.fs_stat(marker)
+        if not entry then return native.fs_write(marker, signature, true) end
+        if registered(marker, entry) then return true end
+        return nil, "workspace_changed"
+    end
+    return native.fs_locked(util.join(physical(directory), "CONTEXT\\.workspace-lock"), add)
 end
 
 -- Build a deletion preview restricted to this directory's own messages. Children are independent workspaces.
@@ -168,7 +193,7 @@ end
 --@param expected table Confirmed catalog entries including their file stamps and byte counts.
 --@return boolean|nil True on completion.
 --@return string|nil Failure key or Windows diagnostic.
---@effect Stages known XML under the same private mirror, removes it after validation and prunes empty mirror folders.
+--@effect Stages known XML and the verified registration under the same mirror, then prunes empty ancestors.
 function M.remove_workspace(directory, workspace, expected)
     local mirror = M.mirror(workspace)
     if not mirror then return nil, "workspace_invalid" end
@@ -215,6 +240,9 @@ function M.remove_workspace(directory, workspace, expected)
             end
         end
         if #paths ~= #expected then return nil, "workspace_changed" end
+        local marker = util.join(parent, registration)
+        local entry = native.fs_stat(marker)
+        if entry and registered(marker, entry) then paths[#paths + 1] = marker end
         for _, path in ipairs(paths) do
             local staging = path .. ".remove-" .. util.hex(native.random_bytes(8))
             -- Move a single file only under its normal writer lock.
@@ -317,7 +345,7 @@ end
 -- Build the disposable catalog from the mirror. Ignore locks, archive directories and links.
 --@param data_dir string Portable data folder.
 --@param limit integer|nil Maximum displayed rows.
---@param folders table|nil Optional output index of registered Context leaves and populated directories.
+--@param folders table|nil Optional index of explicit registrations, legacy empty leaves and directories with XML.
 --@return table Ordered summaries with the exact relative address of each XML.
 --@effect Reads up to 8192 bytes of each candidate. Malformed headers remain visible by filename.
 function M.list(data_dir, limit, folders)
@@ -337,6 +365,9 @@ function M.list(data_dir, limit, folders)
             if not entry.reparse then
                 if entry.dir and valid(entry.name) then
                     stack[#stack + 1] = relative .. entry.name .. "\\"
+                elseif folders and entry.name == registration and registered(util.join(parent, entry.name), entry) then
+                    local path = M.location(relative .. "workspace-check")
+                    if path then folders[path:lower()] = path end
                 elseif not entry.dir and entry.name:sub(-4):lower() == ".xml" then
                     local id = relative .. entry.name:sub(1, -5)
                     local workspace, name = M.location(id)

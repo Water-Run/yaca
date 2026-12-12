@@ -2,8 +2,9 @@
 
 ## 定位
 
-一个 32 位 `yaca.exe`，Windows XP SP3 到 Windows 11 双击即用；配置与对话放在
-exe 旁边的 `__yaca__`。Agent 结构参照 Claude Code、Codex 这类现有 Harness：
+单个 32 位 `yaca.exe`，配置与对话放在程序旁边的 `__yaca__`。兼容设计以
+Windows 2000 为下限，原有 XP SP3 至 Windows 11 的兼容要求不变，验证范围见
+[状态页](STATUS.md)。Agent 循环参考 Claude Code、Codex、OpenCode 和 Pi。
 每个对话标签使用独立的 Agent 循环。工具注册、权限、上下文和项目说明由相同模块处理。
 
 ## 分层
@@ -16,12 +17,13 @@ exe 旁边的 `__yaca__`。Agent 结构参照 Claude Code、Codex 这类现有 H
 │   agent/   loop · history · tools · permission · prompt · compact · btw│
 │   model.lua + providers/openai · anthropic ─ 流式协议适配               │
 │   http.lua（请求、SSE）· sched.lua（协程调度）· config · sessions      │
-│   json · ini · util · fsx · i18n                                       │
+│   json · ini · util · fsx · i18n · secret                              │
 ├──────────────────────────────────────────────────────────────────────┤
 │ 原生层（native/，静态模块 yaca.native，由启动器预载）                  │
 │   core.c  事件队列、UTF-8/UTF-16、定时器、随机数、代码页转换            │
 │   ui.c · mark.c  Win32 窗口、GDI、RichEdit、剪贴板、截图和图标动画       │
 │   fs.c    宽字符文件 API、系统信息                                      │
+│   secret.c 系统用户保护和密码加密                                      │
 │   proc.c  无窗口子进程、合并输出、作业对象结束进程树                    │
 │   net.c   Winsock + Mbed TLS 的 HTTP/1.1 客户端（工作线程）             │
 ├──────────────────────────────────────────────────────────────────────┤
@@ -169,6 +171,8 @@ yaca 的调度由 Win32 事件和 Lua 协程完成。
 目录链接、权限不足和 I/O 失败不触发自动重建。
 
 沿用 `legacy-tui` 的 `CONTEXT/C/...` 和 `CONTEXT/UNC/server/share/...` 镜像。
+手动添加的目录写入固定内容的 `.yaca-workspace` 标记，便于区分空工作目录和路径中间层。
+原有 XML 和空的叶目录仍可识别。移除时只处理确认过的直属 XML 和通过校验的登记标记。
 工作目录由父目录决定，编号取逻辑路径 SHA-256 的前 16 位大写十六进制。
 列表用目录条目大小及完整 FILETIME 缓存头部，单文件最多读取 8192 字节。
 打开时 Expat 按 64 KiB 流式读取，同步计算版本摘要。拒绝 DTD 和处理指令。

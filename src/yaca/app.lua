@@ -1240,10 +1240,10 @@ function M.start(argv)
     --@param path string Selected physical path.
     --@param tab table Originating picker.
     --@return nil No return value.
-    --@effect Creates the mirror only and returns to a conversation in the chosen directory.
+    --@effect Registers the selected folder inside Context and returns to its conversation without writing into the project.
     app.register = function(path, tab)
         local ok, err = sessions.register(settings.data_dir, path)
-        if not ok then native.ui_message(app.root, t("workspace_new"), tostring(err), "error") return end
+        if not ok then native.ui_message(app.root, t("workspace_new"), t(tostring(err)), "error") return end
         navigation.refresh(app)
         tab.browser.close()
         kit.close_modal(tab.body)

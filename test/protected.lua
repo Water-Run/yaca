@@ -29,6 +29,14 @@ f.case("Windows key defaults, password hint, cancel, retry and single delivery",
     local storage = f.control(page, "ComboBox", nil, 2)
     assert(op(storage, "index") == 1)
     assert(op(storage, "choices") == (secret.windows_available() and 3 or 2))
+    op(storage, "choose", op(storage, "choices"))
+    local warning = f.control(nil, "#32770", "Key storage")
+    f.control(warning, "Static", "Write this key to config.ini in plain text? Anyone with access to the file can use the key.")
+    op(warning, "menu", 7)
+    -- Declining plaintext must restore the first protected option before any key is entered.
+    --@param none Uses the private editor and its confirmation.
+    --@return boolean True when the dialog is gone and the protected default has been restored.
+    f.until_ready(function() return not op(warning, "exists") and op(storage, "index") == 1 end, "decline plaintext")
     op(storage, "choose", secret.windows_available() and 2 or 1)
     f.wait(150)
     op(f.control(page, "Edit"), "text", "http://127.0.0.1:" .. port .. "/v1/chat/completions")
@@ -41,6 +49,12 @@ f.case("Windows key defaults, password hint, cancel, retry and single delivery",
     local box = f.control(nil, nil, "Set password")
     op(f.control(box, "Edit"), "text", password)
     op(f.control(box, "Edit", nil, 2), "text", password)
+    for _, forbidden in ipairs({ password, api_key }) do
+        op(f.control(box, "Edit", nil, 3), "text", "avoid " .. forbidden)
+        f.click(box, "OK")
+        f.control(box, "Static", "Remove the password or key from the hint.")
+        assert(not native.fs_read(data .. "\\config.ini"):find(forbidden, 1, true))
+    end
     op(f.control(box, "Edit", nil, 3), "text", "fixture note")
     f.click(box, "OK")
     -- Wait for authenticated encryption and the subsequent INI write to finish.
@@ -87,3 +101,44 @@ f.case("Windows key defaults, password hint, cancel, retry and single delivery",
         assert(not log:find(message, 1, true) and not log:find(password, 1, true) and not log:find(api_key, 1, true))
     end
 end)
+
+if secret.windows_available() then
+    -- Exercise the default in a real user session without selecting a storage method.
+    --@param root string Disposable executable folder.
+    --@param data string Temporary settings and log folder.
+    --@return nil No return value.
+    --@effect Saves a synthetic Windows-protected key, restarts the program and sends one local request.
+    --@error Rejects plaintext, a password prompt or a missing or duplicate local request after restart.
+    f.case("Default Windows protection after restart", function(root, data)
+        local port = wire.listen()
+        f.configure(data)
+        f.start(root, root)
+        local main = f.control()
+        local picker = f.menu(main, 1020, "Add model")
+        f.click(picker, "Custom")
+        local page = f.control(main, nil, "Model and connection")
+        local key = "windows-synthetic-credential"
+        op(f.control(page, "Edit"), "text", "http://127.0.0.1:" .. port .. "/v1/chat/completions")
+        op(f.control(page, "Edit", nil, 2), "text", "unit-model")
+        op(f.control(page, "Edit", nil, 3), "text", key)
+        -- Wait for the application's deferred write before the simulated restart.
+        --@param none Captures only the fixture installation.
+        --@return boolean True when the default Windows envelope has been committed.
+        f.until_ready(function() return native.fs_read(data .. "\\config.ini"):find("win1:", 1, true) ~= nil end, "default protection")
+        local settings = assert(config.load(data))
+        assert(settings.api_key == "" and not settings.source:find(key, 1, true))
+        op(main, "close")
+        f.exit(0)
+        f.start(root, root)
+        main = f.control()
+        op(f.control(main, "Edit"), "text", "Local test")
+        f.click(main, "Send")
+        local peer, header = wire.request(15000)
+        assert(peer and header:find("Bearer " .. key, 1, true))
+        f.answer(peer, f.stream("openai", "LOCAL_ACCEPTED"))
+        f.expect(main, "LOCAL_ACCEPTED")
+        assert(not wire.request(200))
+        op(main, "close")
+        f.exit(0)
+    end)
+end

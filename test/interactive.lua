@@ -27,6 +27,10 @@ local function run()
     out:write(report:read("a"))
     out:flush()
     assert(result == 0, "visual self-test failed")
+    arg = { executable }
+    dofile("test/protected.lua")
+    out:write("Key defaults and restart: ", require("yaca.secret").windows_available() and "Windows + password" or "password", " PASS\r\n")
+    out:flush()
     arg = { executable, "figures-" .. id, "C:\\YacaSample" }
     dofile("test/manual_screens.lua")
     out:write("Manual: 18 pictures per language PASS\r\n")
