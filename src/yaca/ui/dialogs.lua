@@ -78,7 +78,8 @@ function M.providers(owner, choose)
     --@param event table Activation of the connections link.
     --@return nil No return value.
     --@effect Opens the saved profiles without creating a model.
-    kit.on(back, "click", function(event) choose(nil) end)
+    owner.back_step = function(event) choose(nil) end
+    kit.on(back, "click", owner.back_step)
     for index = 1, catalog.custom do
         local item = catalog.rows[index]
         local id = kit.create("button", form, { text = service_name(item), symbol = "provider",
@@ -101,8 +102,8 @@ function M.providers(owner, choose)
         local rows = (#catalog.rows + 1) // 2
         local step = math.max(37, math.min(80, (h - 61) // (rows + 1)))
         local x, width = 17, w - 34
-        kit.place(title, x, 9, width - 207, 30)
-        kit.place(back, w - 216, 8, 200, 30)
+        kit.place(back, x, 8, 193, 30)
+        kit.place(title, x + 205, 9, width - 205, 30)
         local cell = (width + 10) // 2
         for i = 1, #buttons - 1 do
             kit.place(buttons[i], x + (i - 1) % 2 * cell, 50 + (i - 1) // 2 * step, cell - 10, step - 7)
@@ -123,10 +124,12 @@ end
 function M.settings(owner, settings, on_saved, navigate)
     local provider = settings.preset or catalog.index(settings)
     local service = catalog.rows[provider]
-    local form = kit.form(owner, { text = t("settings_title"), resize = true, min_width = 464, min_height = service and 554 or 594 })
+    local form = kit.form(owner, { text = t("settings_title"), resize = true, min_width = 515, min_height = service and 663 or 701 })
     local heading = kit.create("label", form, { text = (settings.new and t("account_step") .. "   ·   " or "") ..
         service_name(service), heading = true, end_ellipsis = true })
-    local list = kit.create("button", form, { text = t("connections"), symbol = "next", flat = true })
+    local adding = settings.new
+    local list = kit.create("button", form, { text = t(adding and "choose_channel" or "connections"),
+        symbol = "prev", left = true, flat = true })
     local labels, inputs = {}, {}
     -- Add one aligned property with its accessible label.
     --@param id string Property key.
@@ -180,6 +183,10 @@ function M.settings(owner, settings, on_saved, navigate)
     local fields = { { "context_window", "context_window" }, { "max_tokens", "max_output" }, { "timeout", "timeout" } }
     for _, f in ipairs(fields) do property(f[1], f[2], "edit", { text = tostring(settings[f[1]]) }) end
     local proxy = property("proxy", "proxy", "edit", { text = settings.proxy })
+    local password = property("password", "key_required", "edit", { password = true })
+    local repeat_key = property("confirmation", "key_repeat", "edit", { password = true })
+    local reminder = property("hint", "key_hint", "edit", { text = settings.key_hint or "" })
+    local seal
     local test = kit.create("button", form, { symbol = "light", text = t("test"), flat = true })
     local result = kit.create("label", form, { muted = true, end_ellipsis = true })
     local busy, cancel_probe, custom_name, width, height
@@ -190,13 +197,15 @@ function M.settings(owner, settings, on_saved, navigate)
     --@effect Resizes the dialog in response to service-specific inputs and page size.
     local function layout(w, h)
         width, height = w, h
-        local stacked = w < 670
+        local stacked = w < 743
         local rows = service and (custom_name and 4 or 3) or 5
+        local creating = not locked and method == "password"
+        if creating then rows = rows + (stacked and 3 or 2) end
         local height = 105 + rows * 36 + (stacked and 57 or 0)
         local x, y, body = kit.group(form, 1, t("model_access_group"), 12, 44, w - 24, height)
         local caption = body >= 550 and 146 or 113
-        kit.place(heading, 14, 10, w - 234, 28)
-        kit.place(list, w - 215, 7, 200, 30)
+        kit.place(list, 17, 8, 193, 30)
+        kit.place(heading, 222, 9, w - 239, 30)
         for _, id in ipairs({ "protocol", "endpoint", "model", "name", "storage", "key" }) do
             if inputs[id] then
                 local show = id ~= "name" or not service or custom_name == true
@@ -210,7 +219,7 @@ function M.settings(owner, settings, on_saved, navigate)
                         kit.place(effort_label, ex, ey + 6, stacked and caption or 145, 22)
                         kit.place(effort, stacked and x + caption or ex + 148, ey, stacked and body - caption or 131, 220)
                     end
-                    kit.place(inputs[id], x + caption, y, body - caption - (id == "storage" and not stacked and 291 or id == "key" and (locked and 240 or method == "password" and 196 or 78) or 0),
+                    kit.place(inputs[id], x + caption, y, body - caption - (id == "storage" and not stacked and 291 or id == "key" and (locked and 240 or 78) or 0),
                         (id == "protocol" or id == "model" or id == "storage") and 220 or 31)
                     if id == "key" then
                         native.ui_show(protect, locked or method == "password")
@@ -218,16 +227,33 @@ function M.settings(owner, settings, on_saved, navigate)
                         native.ui_show(reveal, not locked)
                         native.ui_enable(key, not locked and not busy)
                         native.ui_enable(storage, not locked and not busy)
-                        native.ui_text(protect, t(locked and "key_unlock" or secret.mode(settings) == "password" and "key_redo" or "key_set"))
+                        native.ui_text(protect, t(locked and "key_unlock" or "key_encrypt"))
                         kit.place(reveal, x + body - 72, y, 72, 30)
-                        kit.place(protect, x + body - (locked and 234 or 190), y, 112, 31)
+                        if locked then kit.place(protect, x + body - 234, y, 112, 31) end
                         kit.place(replace, x + body - 116, y, 116, 31)
                     end
                     y = y + (id == "storage" and stacked and 72 or 36)
                 end
             end
         end
-        native.ui_text(privacy, t(method == "password" and "key_portable" or method == "windows" and "key_local" or "key_warning"))
+        for _, id in ipairs({ "password", "confirmation", "hint" }) do
+            native.ui_show(labels[id], creating)
+            native.ui_show(inputs[id], creating)
+        end
+        if creating then
+            local half = (body - 16) // 2
+            local tx, ty = stacked and x or x + half + 16, stacked and y + 36 or y
+            kit.place(labels.password, x, y + 6, caption - 2, 23)
+            kit.place(password, x + caption, y, (stacked and body or half) - caption, 31)
+            kit.place(labels.confirmation, tx, ty + 6, caption - 2, 23)
+            kit.place(repeat_key, tx + caption, ty, (stacked and body or half) - caption, 31)
+            y = ty + 36
+            kit.place(labels.hint, x, y + 6, caption - 2, 23)
+            kit.place(reminder, x + caption, y, body - caption - 125, 31)
+            kit.place(protect, x + body - 119, y, 119, 31)
+            y = y + 36
+        end
+        native.ui_text(privacy, t(creating and "key_hint_note" or method == "password" and "key_portable" or method == "windows" and "key_local" or "key_warning"))
         local advice_h = stacked and 38 or 23
         kit.place(advice, x, y + 2, body, advice_h)
         kit.place(privacy, x, y + advice_h + 3, body, 42)
@@ -294,12 +320,14 @@ function M.settings(owner, settings, on_saved, navigate)
     --@effect Enables editing only when the probe for this snapshot has finished.
     local function display(state, error_text)
         busy = state.flag == 4
+        owner.probing = busy
         for _, control in pairs(inputs) do native.ui_enable(control, not busy) end
         native.ui_enable(reveal, not busy)
         native.ui_enable(storage, not busy and not locked)
         native.ui_enable(key, not busy and not locked)
         native.ui_enable(protect, not busy)
         native.ui_enable(replace, not busy)
+        native.ui_enable(effort, not busy and #levels > 1)
         probe.paint(test, state)
         native.ui_text(result, error_text or state.detail or t(locked and "key_locked" or service and "model_access" or "live"))
     end
@@ -322,7 +350,9 @@ function M.settings(owner, settings, on_saved, navigate)
         if busy then return end
         local row, reason = collect()
         if row and row.api_key ~= "" and method ~= "plain" then
-            if method == secret.mode(settings) and row.api_key == secret.peek(settings) then
+            if method == "password" and (native.ui_text(password) ~= "" or native.ui_text(repeat_key) ~= "") then
+                row, reason = nil, t("key_set_first")
+            elseif method == secret.mode(settings) and row.api_key == secret.peek(settings) then
                 row.api_key, row.protected_key, row.key_hint = "", settings.protected_key, settings.key_hint
             elseif method == "windows" then
                 if not secret.windows(row, row.api_key) then row, reason = nil, t("key_failed") end
@@ -376,6 +406,7 @@ function M.settings(owner, settings, on_saved, navigate)
             return
         end
         method = next_method
+        if method ~= "password" then native.ui_text(password, "") native.ui_text(repeat_key, "") end
         layout(width, height)
         if native.ui_text(key) ~= "" then apply() end
     end)
@@ -402,14 +433,36 @@ function M.settings(owner, settings, on_saved, navigate)
         kit.flush(owner)
         local row, reason = collect()
         if not row or row.api_key == "" then native.ui_text(result, reason or t("missing_key")) return end
-        row.key_hint = settings.key_hint or ""
-        -- The worker has replaced the raw key in this private candidate before publication.
-        --@param none Uses the authenticated candidate.
+        local pass = native.ui_text(password)
+        local n = utf8.len(pass) or 0
+        if n < 3 or n > 36 then native.ui_text(result, t("key_empty")) native.ui_focus(password) return end
+        if pass ~= native.ui_text(repeat_key) then native.ui_text(result, t("key_mismatch")) native.ui_focus(repeat_key) return end
+        row.key_hint = util.trim(native.ui_text(reminder))
+        if row.key_hint:find(pass, 1, true) or row.key_hint:find(row.api_key, 1, true) then
+            native.ui_text(result, t("key_bad_hint"))
+            native.ui_focus(reminder)
+            return
+        end
+        owner.running = true
+        display({ flag = 4, text = t("key_wait") }, t("key_wait"))
+        -- Only publish an encrypted snapshot while this editor still owns the worker.
+        --@param ok boolean True when the worker authenticated and sealed the candidate.
         --@return nil No return value.
-        --@effect Updates the sealed profile and enables a later password change.
-        keys.dialog(owner.root, row, row.api_key, function()
-            if commit(row) then layout(width, height) end
-        end)
+        --@effect Locks the published key and clears the transient masked inputs.
+        local function protected(ok)
+            seal, owner.running = nil, false
+            if not ok then display({ flag = 0, text = t("test") }, t("key_failed")) return end
+            if not commit(row) then secret.forget(row) return end
+            locked, replacing = true, false
+            native.ui_text(key, "")
+            native.ui_text(password, "")
+            native.ui_text(repeat_key, "")
+            native.ui_password(key, true)
+            native.ui_checked(reveal, false)
+            layout(width, height)
+        end
+        seal = secret.password(row, pass, row.api_key, protected)
+        if not seal then protected(false) end
     end)
     -- Allow the user to replace an unavailable device-bound key without requesting the old account.
     --@param event table Replace action.
@@ -449,13 +502,15 @@ function M.settings(owner, settings, on_saved, navigate)
     --@param event table Button click.
     --@return nil No return value.
     --@effect Retains this editor while displaying its catalog.
-    kit.on(list, "click", function(event) navigate("connections") end)
+    owner.back_step = function(event) navigate(adding and "choose_channel" or "connections") end
+    kit.on(list, "click", owner.back_step)
     -- Cancel a pending check before dropping the document.
     --@param event table Close notification.
     --@return nil No return value.
     --@effect Detaches network callbacks and releases the form.
     kit.on(form, "close", function(event)
         if cancel_probe then cancel_probe() end
+        if seal then seal() seal = nil end
         kit.close_modal(form)
     end)
     -- Restore only completed results for this exact connection.
@@ -685,9 +740,10 @@ function M.appearance(owner, settings, on_saved)
     local mode = kit.radios(form, { t("time"), t("light"), t("dark") }, index_of(appearance.modes, settings.theme))
     local start_label = kit.create("label", form, { text = t("light_start") })
     local end_label = kit.create("label", form, { text = t("light_end") })
-    local start = kit.create("edit", form, { mono = true })
-    local finish = kit.create("edit", form, { mono = true })
-    local hint = kit.create("label", form, { muted = true, small = true })
+    local range = kit.create("button", form, { text = t("time_axis"), symbol = "dayrange", flat = true })
+    local hint = kit.create("label", form, { muted = true, small = true, text = t("axis_hint") })
+    local morning, evening
+    native.ui_tip(range, t("axis_hint"))
     local size_label = kit.create("label", form, { text = t("reading_size") })
     local size = kit.create("slider", form, { value = settings.text_scale })
     local amount = kit.create("label", form, { text = settings.text_scale .. "%", right = true })
@@ -719,11 +775,10 @@ function M.appearance(owner, settings, on_saved)
         local right = x + half + 20
         kit.place(mode_label, x, y + 6, 131, 22)
         kit.radio_row(mode, x + 138, y + 2, span - 138, 116)
-        kit.place(start_label, x, y + 40, half, 21)
-        kit.place(end_label, right, y + 40, half, 21)
-        kit.place(start, x, y + 64, math.min(half, 216), 29)
-        kit.place(finish, right, y + 64, math.min(half, 216), 29)
-        kit.place(hint, x, y + 102, span, 38)
+        kit.place(start_label, x, y + 37, half, 23)
+        kit.place(end_label, right, y + 37, half, 23)
+        kit.place(range, x, y + 60, span, 34)
+        kit.place(hint, x, y + 98, span, 38)
         x, y, span = kit.group(form, 2, t("display_options"), 12, 187, w - 24, 156)
         kit.place(size_label, x, y + 6, 131, 23)
         local slider_w = math.min(370, span - 201)
@@ -747,13 +802,11 @@ function M.appearance(owner, settings, on_saved)
     --@effect Preserves an incomplete schedule while reformatting valid values.
     local function reload(event)
         for i, id in ipairs(mode) do native.ui_checked(id, appearance.modes[i] == settings.theme) end
-        if not owner.invalid then
-            native.ui_text(start, appearance.clock(appearance.minutes(settings.light_start), settings.clock12))
-            native.ui_text(finish, appearance.clock(appearance.minutes(settings.light_end), settings.clock12))
-            native.ui_text(hint, t(settings.clock12 and "hours_hint_12" or "hours_hint"))
-        end
-        native.ui_enable(start, settings.theme == "time")
-        native.ui_enable(finish, settings.theme == "time")
+        morning, evening = appearance.minutes(settings.light_start), appearance.minutes(settings.light_end)
+        native.ui_flag(range, morning * 2048 + evening)
+        native.ui_text(start_label, t("light_start") .. "    " .. appearance.clock(morning, settings.clock12))
+        native.ui_text(end_label, t("light_end") .. "    " .. appearance.clock(evening, settings.clock12))
+        for _, id in ipairs({ range, start_label, end_label, hint }) do native.ui_enable(id, settings.theme == "time") end
     end
     -- Validate the interval before updating the display.
     --@param event table Native control notification.
@@ -761,11 +814,8 @@ function M.appearance(owner, settings, on_saved)
     --@effect Restarts the scheduled palette only when the appearance changes.
     local function changed(event)
         local theme = appearance.modes[kit.radio_index(mode)]
-        native.ui_enable(start, theme == "time")
-        native.ui_enable(finish, theme == "time")
-        local from, until_time = appearance.schedule(native.ui_text(start), native.ui_text(finish))
-        owner.invalid = theme == "time" and not from
-        native.ui_text(hint, t(owner.invalid and "bad_hours" or settings.clock12 and "hours_hint_12" or "hours_hint"))
+        for _, id in ipairs({ range, start_label, end_label, hint }) do native.ui_enable(id, theme == "time") end
+        local from, until_time = appearance.clock(morning, false), appearance.clock(evening, false)
         local changes = { theme = theme, animate = native.ui_checked(animate),
             prefer_sans = native.ui_checked(sans), prefer_mono = native.ui_checked(mono),
             text_scale = native.ui_index(size), high_contrast = native.ui_checked(contrast),
@@ -775,6 +825,8 @@ function M.appearance(owner, settings, on_saved)
         if not different then return end
         local ok, err = config.change(settings, changes)
         if not ok then owner.invalid = true native.ui_text(hint, tostring(err)) return end
+        owner.invalid = false
+        native.ui_text(hint, t("axis_hint"))
         on_saved()
     end
     kit.on(form, "reload", reload)
@@ -789,7 +841,17 @@ function M.appearance(owner, settings, on_saved)
         native.ui_zoom(preview, scale)
         kit.edited(owner, changed)
     end)
-    for _, control in ipairs({ start, finish }) do kit.on(control, "change", changed) end
+    -- Show both endpoints immediately, including overnight intervals, but write only a settled pair.
+    --@param event table Two packed eleven-bit local minute values.
+    --@return nil No return value.
+    --@effect Updates the clock labels and schedules one settings write.
+    kit.on(range, "interval", function(event)
+        if kit.radio_index(mode) ~= 1 then return end
+        morning, evening = event.number >> 11, event.number & 2047
+        native.ui_text(start_label, t("light_start") .. "    " .. appearance.clock(morning, settings.clock12))
+        native.ui_text(end_label, t("light_end") .. "    " .. appearance.clock(evening, settings.clock12))
+        kit.edited(owner, changed)
+    end)
     for _, control in ipairs({ contrast, sans, mono, animate }) do kit.on(control, "click", changed) end
     reload()
     kit.show_modal(form, owner)
@@ -924,6 +986,7 @@ function M.connections(owner, app, edit, publish)
         --@effect Updates the list unless its tab is closed.
         cancel_probe = probe.run(selected, function(state)
             running, dots = state.flag == 4 and key or nil, state
+            owner.probing = running ~= nil
             display()
         end)
     end)
@@ -1000,10 +1063,11 @@ end
 --@param owner table General section.
 --@param settings table Portable preferences.
 --@param saved function Applies valid changes to all views.
+--@param navigate function Dispatches a named application command.
 --@return nil No return value.
 --@effect Updates only general settings, leaving model and permission drafts untouched.
-function M.options(owner, settings, saved)
-    local form = kit.form(owner, { text = t("general"), resize = true, min_width = 510, min_height = 614 })
+function M.options(owner, settings, saved, navigate)
+    local form = kit.form(owner, { text = t("general"), resize = true, min_width = 510, min_height = 660 })
     local languages = kit.radios(form, { t("language_auto"), "简体中文", "English" }, index_of(LANGUAGES, settings.language))
     local clock_label = kit.create("label", form, { text = t("time_format") })
     local clock = kit.radios(form, { t("hours_24"), t("hours_12") }, settings.clock12 and 2 or 1)
@@ -1012,14 +1076,23 @@ function M.options(owner, settings, saved)
     kit.items(date, { "yyyy-MM-dd", "yyyy/MM/dd", "dd/MM/yyyy", "MM/dd/yyyy" }, settings.date_style)
     local sample = kit.create("label", form, { muted = true })
     local restart = kit.create("label", form, { text = "*  " .. t("restart_language"), small = true, muted = true })
-    local tray = kit.create("check", form, { text = t("tray") })
-    native.ui_checked(tray, settings.tray)
+    local behavior = kit.create("label", form, { text = t("close_action") })
+    local tray = kit.radios(form, { t("close_exit"), t("tray") }, settings.tray and 2 or 1)
+    local warning = kit.create("check", form, { text = t("confirm_exit") })
+    native.ui_checked(warning, settings.confirm_exit)
     local sidebar = kit.create("check", form, { text = t("show_sidebar") })
     native.ui_checked(sidebar, settings.sidebar)
     local startup = kit.create("check", form, { text = t("update_auto") })
     native.ui_checked(startup, settings.automatic)
     local directory = kit.create("label", form, { text = settings.data_dir, ellipsis = true })
     local open_data = kit.create("button", form, { text = t("open_data"), symbol = "folder" })
+    local open_config = kit.create("button", form, { text = t("open_config"), symbol = "file" })
+    native.ui_tip(open_config, settings.path)
+    -- Use the same command as the Settings menu; never send the file to a model.
+    --@param event table Activation of the configuration button.
+    --@return nil No return value.
+    --@effect Opens the portable INI in Windows Notepad.
+    kit.on(open_config, "click", function(event) navigate("config") end)
     native.ui_tip(directory, settings.data_dir)
     -- Open only the local data directory of this running portable copy.
     --@param event table Button activation.
@@ -1059,10 +1132,13 @@ function M.options(owner, settings, saved)
         kit.place(date, dx + col, dy, wide and math.min(188, remaining - col) or 142, 180)
         local sx = wide and x + col or x + col + 152
         kit.place(sample, sx, y + 43, x + span - sx, 23)
-        local offset = wide and -25 or 0
-        x, y, span = kit.group(form, 3, t("window_options"), 12, 222, page, 90 + offset)
-        kit.place(tray, x, y, wide and half or span, 25)
-        kit.place(startup, wide and right or x, wide and y or y + 28, wide and remaining or span, 25)
+        local offset = 8
+        x, y, span = kit.group(form, 3, t("window_options"), 12, 222, page, 98)
+        kit.place(behavior, x, y + 4, col, 24)
+        kit.place(tray[1], x + col, y, 110, 25)
+        kit.place(tray[2], x + col + 114, y, span - col - 114, 25)
+        kit.place(warning, x, y + 33, half, 25)
+        kit.place(startup, wide and right or x + half + 22, y + 33, wide and remaining or half, 25)
         x, y, span = kit.group(form, 4, t("navigation"), 12, 321 + offset, page, 108)
         kit.place(sidebar, x, y, wide and half or span, 26)
         local rx, ry = wide and right or x, wide and y or y + 35
@@ -1070,10 +1146,13 @@ function M.options(owner, settings, saved)
         kit.place(count, rx + 152, ry, 75, 30)
         kit.place(note, wide and x or rx + 237, wide and y + 38 or ry,
             wide and span or span - 237, 38)
-        x, y, span = kit.group(form, 5, t("data_files"), 12, 438 + offset, page, 65)
-        kit.place(directory, x, y + 4, span - 184, 22)
-        kit.place(open_data, x + span - 176, y - 4, 176, 29)
-        x, y, span = kit.group(form, 6, t("app_access"), 12, 513 + offset, page, 96)
+        local stack = wide and 0 or 30
+        x, y, span = kit.group(form, 5, t("data_files"), 12, 438 + offset, page, 65 + stack)
+        kit.place(directory, x, y + 3, wide and span - 410 or span, 22)
+        local bx = wide and x + span - 400 or x
+        kit.place(open_config, bx, y + stack - 4, 208, 30)
+        kit.place(open_data, bx + 216, y + stack - 4, 184, 30)
+        x, y, span = kit.group(form, 6, t("app_access"), 12, 513 + offset + stack, page, 96)
         kit.radio_row(access, x, y, span, 142)
         kit.place(access_hint, x, y + 30, span, 37)
     end)
@@ -1086,18 +1165,19 @@ function M.options(owner, settings, saved)
         local ok, err = config.change(settings, { recent_limit = n, language = LANGUAGES[kit.radio_index(languages)],
             control_mode = app_modes[kit.radio_index(access)],
             date_style = native.ui_index(date), clock12 = kit.radio_index(clock) == 2,
-            tray = native.ui_checked(tray), automatic = native.ui_checked(startup), sidebar = native.ui_checked(sidebar) })
+            tray = kit.radio_index(tray) == 2, confirm_exit = native.ui_checked(warning),
+            automatic = native.ui_checked(startup), sidebar = native.ui_checked(sidebar) })
         native.ui_text(sample, appearance.stamp(settings, os.time()))
         owner.invalid = not ok or not n
         native.ui_text(note, ok and t(n and "recent_hint" or "bad_count") or tostring(err))
         if ok then saved() end
     end
-    for _, choices in ipairs({ languages, clock, access }) do
+    for _, choices in ipairs({ languages, clock, access, tray }) do
         for _, button in ipairs(choices) do kit.on(button, "click", apply) end
     end
     native.ui_text(sample, appearance.stamp(settings, os.time()))
     kit.on(date, "select", apply)
-    kit.on(tray, "click", apply)
+    kit.on(warning, "click", apply)
     kit.on(startup, "click", apply)
     kit.on(sidebar, "click", apply)
     -- Validate the entire number after typing settles.
@@ -1208,7 +1288,7 @@ function M.modes(owner, settings, saved)
     for _, axis in ipairs(permission.axes) do
         labels[axis] = kit.create("label", form, { text = t("axis_" .. axis) })
         fields[axis] = kit.create("combo", form)
-        kit.items(fields[axis], { t("permitted"), t("prompt_each"), t("blocked"), t("auto_review") },
+        kit.items(fields[axis], { t("permitted"), t("auto_review"), t("prompt_each"), t("blocked") },
             index_of(permission.choices, settings.user_rules[axis]))
     end
     local style_label = kit.create("label", form, { text = t("prompt_style") })
@@ -1481,7 +1561,8 @@ function M.about(owner, version, directory, navigate, animate)
     local caption = kit.create("label", form, { text = t("about_data"), muted = true, small = true, center = true })
     local folder = kit.create("label", form, { text = directory, ellipsis = true, center = true })
     local actions = { { "project", "github_link", "github" }, { "issues", "issues_link", "chat" },
-        { "data", "open_data", "folder" }, { "updates", "updates", "update" }, { "credits", "credits", "info" } }
+        { "data", "open_data", "folder" }, { "config", "open_config", "file" },
+        { "updates", "updates", "update" }, { "credits", "credits", "info" } }
     local buttons = {}
     for i, action in ipairs(actions) do
         local id = kit.create("button", form, { text = t(action[2]), symbol = action[3], left = true, flat = true })
@@ -1517,7 +1598,7 @@ function M.about(owner, version, directory, navigate, animate)
         local cell = math.min(216, (span - 8) // 2)
         for i, button in ipairs(buttons) do
             kit.place(button, w // 2 - cell - 4 + ((i - 1) % 2) * (cell + 8), y + 42 + gap + ((i - 1) // 2) * 39,
-                i == 5 and 2 * cell + 8 or cell, 34)
+                cell, 34)
         end
     end)
     kit.show_modal(form, owner)

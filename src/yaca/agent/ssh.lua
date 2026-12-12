@@ -69,6 +69,21 @@ function M.aliases(rows)
     return names
 end
 
+-- Let the model read the selected user's instructions before sending any remote command.
+--@param context table Tool context for one turn, with an ephemeral set of acknowledged profiles.
+--@param alias string Explicitly requested alias.
+--@return string|nil Target-specific instructions on first use, nil when ready to authorize a command.
+--@effect Marks only this profile in this turn. Does not open a socket or expose local notes.
+function M.instructions(context, alias)
+    local target = M.target(context.ssh, alias)
+    if not target or not target.prompt or target.prompt == "" then return end
+    context.introduced = context.introduced or {}
+    if context.introduced[target] then return end
+    context.introduced[target] = true
+    return "No command has run. Read these user instructions for SSH target " .. target.alias ..
+        " only. Check the intended command against them and request it again if appropriate.\n" .. target.prompt
+end
+
 -- Check the requested alias and start a single, noninteractive SSH exec channel.
 --@param context table Current task, with SSH settings and a cancellation registrar.
 --@param args table Alias, command and optional time limit validated against the tool schema.

@@ -10,14 +10,15 @@ local util = require("yaca.util")
 local ssh = require("yaca.agent.ssh")
 local M = { limit = 128 }
 local fields = { { "alias", "Alias" }, { "host", "Host" }, { "port", "Port" }, { "user", "User" },
-    { "fingerprint", "HostKey" }, { "key", "PrivateKey" }, { "note", "Note" }, { "kind", "Type" } }
+    { "fingerprint", "HostKey" }, { "key", "PrivateKey" }, { "note", "Note" }, { "kind", "Type" },
+    { "prompt", "Instructions" } }
 
 -- Return an empty editable record without sharing any credentials.
 --@param kind string|nil Either ssh or rdp.
 --@return table Defaults for a new endpoint.
 function M.blank(kind)
     return { kind = kind or "ssh", alias = "", host = "", port = kind == "rdp" and 3389 or 22,
-        user = "", fingerprint = "", key = "", note = "", secret = "" }
+        user = "", fingerprint = "", key = "", note = "", prompt = "", secret = "" }
 end
 
 -- Validate a host for the Windows client without accepting switches, URI syntax or shell expressions.
@@ -37,6 +38,7 @@ end
 --@return string|nil Localizable error key, or nil for a usable profile.
 function M.issue(rows, index, row)
     if not row.alias:match("^[%w_.%-]+$") or #row.alias > 48 then return "alias_bad" end
+    if #(row.prompt or "") > 4096 then return "remote_prompt_long" end
     if not row.port or math.type(row.port) ~= "integer" or row.port < 1 or row.port > 65535 then return "port_bad" end
     if row.kind == "rdp" then
         if not M.host(row.host) then return "rdp_bad" end
@@ -57,6 +59,7 @@ function M.read(document)
         local name = "Remote." .. i
         local row = M.blank(ini.get(document, name, "Type") or "invalid")
         for _, field in ipairs(fields) do row[field[1]] = ini.get(document, name, field[2]) or row[field[1]] end
+        row.prompt = row.prompt:gsub("%%0A", "\n"):gsub("%%25", "%%")
         row.port = math.tointeger(tonumber(row.port) or 0) or 0
         result[#result + 1] = row
     end
@@ -76,6 +79,7 @@ function M.write(doc, rows)
         for _, field in ipairs(fields) do
             local key = field[1]
             local value = rows[i] and rows[i][key] or ""
+            if key == "prompt" then value = util.lf(value):gsub("%%", "%%25"):gsub("\n", "%%0A") end
             if rows[i] and rows[i].kind == "rdp" and (key == "fingerprint" or key == "key" or key == "user") then
                 value = ""
             end

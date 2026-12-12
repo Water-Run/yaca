@@ -866,7 +866,9 @@ function M.dock(app, menu)
     for i, label in ipairs({ "marked", "recent_chats", "tree_title" }) do
         local section = { bit = 1 << (i - 1) }
         section.title = kit.create("button", panel.page, { text = t(label), section = true, flat = true })
-        section.more = kit.create("button", panel.page, { text = t("details"), flat = true, rail = true })
+        local tip = t(({ "all_marked", "history", "folders" })[i])
+        section.more = kit.create("button", panel.page, { tab = 3, text = tip, symbol = "browse" })
+        native.ui_tip(section.more, tip)
         sections[i] = section
         -- Toggle just this group, preserving selection, loaded nodes and the other groups.
         --@param event table Click on a section heading.
@@ -976,10 +978,10 @@ function M.dock(app, menu)
         local y = 0
         for i, section in ipairs(sections) do
             local h = sizes[i]
-            kit.place(section.title, 0, y, w - (i == 3 and 86 or 56), 30)
-            if i == 3 then kit.place(create, w - 86, y, 30, 30) end
+            kit.place(section.title, 0, y, w - (i == 3 and 62 or 32), 30)
+            if i == 3 then kit.place(create, w - 62, y, 30, 30) end
             native.ui_flag(section.title, settings.collapsed & section.bit == 0 and 1 or 2)
-            kit.place(section.more, w - 56, y, 56, 30)
+            kit.place(section.more, w - 32, y, 32, 30)
             y = y + 31
             if i < 3 then
                 local empty = #(i == 1 and app.marked or app.recent) == 0

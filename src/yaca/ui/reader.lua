@@ -30,6 +30,34 @@ function M.show(owner, title, source)
     local view = { transcript = kit.create("rich", dialog) }
     local status = kit.create("label", dialog, { small = true, rail = true, muted = true, end_ellipsis = true })
     local copy = kit.create("button", dialog, { text = t("reader_copy"), symbol = "copy" })
+    local smaller = kit.create("button", dialog, { text = "−" })
+    local restore = kit.create("button", dialog, { text = "100%" })
+    local larger = kit.create("button", dialog, { text = "+" })
+    native.ui_tip(smaller, t("picture_smaller"))
+    native.ui_tip(larger, t("picture_larger"))
+    local zoom = 100
+    -- Apply a reader-only zoom percentage from the toolbar or application tool.
+    --@param value integer Requested percentage.
+    --@return boolean True when the value is within the reader's supported range.
+    --@effect Keeps the zoom label and the two end stops in sync.
+    local function set_zoom(value)
+        if value < 80 or value > 150 then return false end
+        zoom = value
+        native.ui_zoom(view.transcript, zoom)
+        native.ui_text(restore, zoom .. "%")
+        native.ui_enable(smaller, zoom > 80)
+        native.ui_enable(larger, zoom < 150)
+        return true
+    end
+    if type(owner) == "table" then owner.zoom = set_zoom end
+    -- Keep reading magnification local to this tab, including source and preview switches.
+    --@param event table One of the three zoom commands.
+    --@return nil No return value.
+    --@effect Zooms the existing RichEdit in place without reparsing Markdown.
+    local function magnify(event)
+        set_zoom(event.id == restore and 100 or math.min(150, math.max(80, zoom + (event.id == larger and 10 or -10))))
+    end
+    for _, id in ipairs({ smaller, restore, larger }) do kit.on(id, "click", magnify) end
     local runs, fallback, cancel
     -- Keep the text surface between the heading and bottom action row at any supported DPI.
     --@param event table|nil Native resize notification or nil for initial placement.
@@ -43,7 +71,10 @@ function M.show(owner, title, source)
         kit.place(heading, 20, 12, w - 194, 32)
         kit.place(mode, w - 156, 14, 140, 28)
         kit.place(view.transcript, 20, 58, w - 40, h - 132)
-        kit.place(status, 20, h - 42, w - 208, 24)
+        kit.place(status, 20, h - 42, w - 350, 24)
+        kit.place(smaller, w - 323, h - 47, 34, 34)
+        kit.place(restore, w - 286, h - 47, 62, 34)
+        kit.place(larger, w - 221, h - 47, 34, 34)
         kit.place(copy, w - 176, h - 48, 156, 36)
     end
     -- Cancel incomplete painting when the view changes or the reader closes.
@@ -70,14 +101,18 @@ function M.show(owner, title, source)
         --@effect Appends formatted text or posts a continuation until the document is complete.
         local function batch()
             cancel = nil
+            local line = native.ui_reading(view.transcript, true)
+            local began = native.now_ms()
             local last = math.min(index + 119, #segments)
             while index <= last do
                 local run = segments[index]
                 window.append(view, run.text, run.style)
                 index = index + 1
+                if index % 8 == 0 and ((native.now_ms() - began) & 0xffffffff) >= 8 then break end
             end
+            native.ui_reading(view.transcript, false, line)
             if index <= #segments then
-                native.ui_text(status, string.format("%d%%", 100 * last // #segments))
+                native.ui_text(status, string.format("%d%%", 100 * (index - 1) // #segments))
                 cancel = sched.after(16, batch)
             else
                 native.ui_rich_top(view.transcript)

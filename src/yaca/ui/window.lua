@@ -30,6 +30,7 @@ M.MENU = {
     toggle = 1013, more = 1014, check = 1015, admin = 1016,
     marked = 1017, mark = 1018, storage = 1019,
     add_workspace = 1021, shells = 1211, lua = 1212, editor = 1022, git = 1023,
+    config = 1024, move_left = 1025, move_right = 1026,
 }
 
 M.COLORS = {
@@ -127,6 +128,8 @@ function M.shell(handlers)
             { id = M.MENU.focus, text = t("key_editor") .. "\tCtrl+L" },
             { id = M.MENU.previous, text = t("previous_tab") .. "\tCtrl+Shift+Tab" },
             { id = M.MENU.next, text = t("next_tab") .. "\tCtrl+Tab" },
+            { id = M.MENU.move_left, text = t("tab_left") .. "\tCtrl+Shift+PgUp" },
+            { id = M.MENU.move_right, text = t("tab_right") .. "\tCtrl+Shift+PgDn" },
         } },
         { text = t("menu_chat"), items = {
             { id = M.MENU.btw, text = t("menu_btw") .. "\tCtrl+J" },
@@ -157,6 +160,7 @@ function M.shell(handlers)
             { id = M.MENU.priorities, text = t("send_options") },
             { id = M.MENU.storage, text = t("storage") },
             { separator = true },
+            { id = M.MENU.config, text = t("open_config") },
             { id = M.MENU.admin, text = t("admin_request") .. "..." },
         } },
         { text = t("menu_help"), items = {
@@ -184,6 +188,7 @@ function M.shell(handlers)
     kit.on(root, "shortcut", function(event)
         local commands = { [27] = M.MENU.stop, [112] = M.MENU.help, [624] = M.MENU.shortcuts, [66] = M.MENU.toggle,
             [68] = M.MENU.mark, [188] = M.MENU.connections,
+            [289] = M.MENU.move_left, [290] = M.MENU.move_right,
             [84] = M.MENU.new, [87] = M.MENU.close_tab, [76] = M.MENU.focus,
             [9] = M.MENU.next, [265] = M.MENU.previous, [74] = M.MENU.btw, [77] = M.MENU.document, [78] = M.MENU.new, [79] = M.MENU.open, [335] = M.MENU.workspace, [323] = M.MENU.copy }
         if event.number >= 49 and event.number <= 57 then handlers.select(event.number - 48)
@@ -725,6 +730,7 @@ end
 --@return nil No return value.
 --@effect Replaces the transcript.
 function M.welcome(self, setup_needed)
+    if self.welcome and self.needs_setup == setup_needed then return end
     M.truncate(self, 0)
     self.stream = nil
     self.welcome, self.needs_setup = true, setup_needed

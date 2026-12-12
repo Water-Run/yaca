@@ -26,7 +26,7 @@ English | `简体中文 <README-zh.rst>`__
 
 yaca, short for Yet Another Coding Agent, is a general-purpose AI agent
 with a traditional Windows interface. Like Lua, yaca is designed to be
-simple and lightweight. A single file of about 6 MB contains the
+simple and lightweight. A single file of about 9 MB contains the
 program, Lua 5.5.1 and the illustrated guide. Put ``yaca.exe`` on a PC
 or a USB drive and double-click it to run. No installation is required.
 
@@ -45,12 +45,12 @@ which ones yaca can carry out, which require your approval and which
 are blocked. yaca returns the results to the model.
 
 .. image:: docs/images/en/main.png
-   :alt: Checking a backup log in read-only mode on Windows Server 2008
+   :alt: Checking a backup log in read-only mode on Windows 11
    :align: center
 
 To try yaca, connect a model as described in section 3, then follow
 the backup example in section 4. Stop after section 4.2 for a read-only
-test. The screenshots show Windows Server 2008 with a local test service.
+test. The screenshots show Windows 11 with a local test service.
 
 
 2. Requirements and installation
@@ -97,7 +97,8 @@ When you send the first message, this tab becomes the conversation.
 
 Click **+** or press ``Ctrl+T`` to start a new conversation. The arrow
 beside **+** opens **All chats**, **Workspaces**, **Settings** and other
-pages. Each chat keeps its own workspace, draft, mode and model choice.
+pages. Each chat keeps its own workspace, draft, mode, model choice
+and reasoning level.
 
 The left pane shows **Marked chats**, **Recent chats** and the
 **Workspace tree**. Click a heading to fold or expand its section.
@@ -139,9 +140,9 @@ Help      Read Getting started, review shortcuts or check for updates.
 ========  =================================================================
 
 Choose **Settings > General** or click the settings icon at the right
-of the tab strip. Select a category on the left to change its settings
-on the right. Changes take effect immediately. Addresses and times
-apply once they are complete and valid.
+of the tab strip. Choose a category at the top of the page. A narrow
+window offers a drop-down list. Changes take effect immediately.
+Addresses and times apply once they are complete and valid.
 
 .. image:: docs/images/en/general.png
    :alt: General preferences for language, time, date and navigation
@@ -178,21 +179,28 @@ replace ``yaca.exe``.
 3.1 Connection details
 ~~~~~~~~~~~~~~~~~~~~~~
 
-Choose **Settings > Add model**. On first use you can also click
-**Connect model** on the New chat page. If you send a message before
-setting up a connection, yaca asks whether to open settings. The
-draft stays in the editor until you send it again.
+Choose **Settings > Model connections** or press ``Ctrl+,``. The list
+shows your existing connections. Click **Add** beside the plus sign to
+choose a service. On first use, **Connect model** opens the same list.
+If you send a message before setting up a connection, yaca asks whether
+to open the list. Your draft stays in the editor until you send it again.
 
 .. image:: docs/images/en/providers.png
    :alt: Choose a provider by its icon or select Custom
    :align: center
 
+Each card shows a representative model. **Poe** and **Alibaba Cloud
+Bailian** offer models from several providers. **Qwen** lists the
+Qwen family. The two Alibaba Cloud presets use the pay-as-you-go
+endpoint in Beijing. For a different region or a dedicated endpoint,
+choose **Custom**.
+
 1. Click the provider icon. For example, click **DeepSeek**.
 2. Select an available **Model name**. If your model is missing,
    choose **Other model** and enter the name supplied by the provider.
-3. Choose **Key storage**, then enter the API key. A preset supplies
-   the protocol and endpoint. For a local server or a gateway provided
-   by your organization, choose **Custom**.
+3. Set **Default reasoning** and **Key storage**. Enter the API key.
+   A preset supplies the protocol and endpoint. For a local server
+   or a gateway provided by your organization, choose **Custom**.
 4. Click the connection light to test. Green indicates a reply.
    Point to the light to see the round-trip time. To check tool
    support, try reading the sample log in section 4.
@@ -266,6 +274,12 @@ forward your conversation to another service.
 
 3.3 Connection options
 ~~~~~~~~~~~~~~~~~~~~~~
+
+**Default reasoning** applies to new chats. To make a different choice
+for one chat, use the list beside the model name. The level is saved
+with the conversation from the first message onwards. Switching models
+selects a comparable level where possible. If a service manages its
+own reasoning level, only **Default** is available.
 
 ===============  ===========================================================
 Setting          Description
@@ -438,7 +452,7 @@ Windows privileges for the whole program.
 ~~~~~~~~~~~~~~~~~~~~~~~
 
 .. image:: docs/images/en/settings.png
-   :alt: Default mode, PowerShell tools and User rules
+   :alt: Default mode, prompt style and User rules
    :align: center
 
 In **Settings > Permission modes**, set each **User mode** rule
@@ -450,8 +464,13 @@ A rename needs both write and delete permission. Paths through links
 inside the workspace also require outside access. The stricter rule
 applies in each case. The example above therefore blocks renames.
 
-Use **Additional instructions** for preferences such as “Explain each
-change before making it.” These instructions apply only in **User** mode
+**Prompt style** defaults to **Codewhale** for planning and checking
+results. **DSH** emphasizes gathering evidence step by step. **OpenCode**
+emphasizes project conventions and checking changes. Permissions stay
+the same when you switch styles.
+
+Use **Additional instructions for User mode** for preferences such
+as “Explain each change before making it.” They apply only in **User** mode
 and cannot grant tools. Return to the chat and click **U**. Choose
 **Chat > Permissions** to review the active rules.
 
@@ -482,6 +501,29 @@ incomplete settings close.
    Commands and Lua scripts can reach other locations accessible to your
    account. Lua scripts can run system commands. When working as an
    administrator, review and approve actions individually.
+
+
+5.4 Letting the model operate yaca
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Choose **Settings > General** and find **Yaca tool access**. The choice
+applies to all chats. Each chat's own permissions still apply.
+
+* **Off** disables the ``yaca`` tool.
+* **Read only** allows queries about the program version, current model,
+  mode and interface state.
+* **Control** is the default. The model can also open a page, start a
+  new chat, switch themes, show or hide navigation and mark this chat.
+
+Try “Switch yaca to the dark theme.” The write rule applies. A chat
+in **Readonly** mode can only query the program. This tool cannot
+read keys, approve actions or grant permissions. File, command and Lua
+tools have their own rules as described in section 5.2.
+
+On the command line, ``yaca.exe --help`` lists the available pages.
+With read or control access, ``yaca.exe --status`` prints program status.
+With control access, ``yaca.exe --page models`` opens the connection
+list in a new window. You can redirect text output to a file.
 
 
 6. Files and commands
@@ -563,6 +605,9 @@ below the editor. You can set time and instruction limits and click
 .. image:: docs/images/en/lua.png
    :alt: Checking a Lua script that reads the backup log
    :align: center
+
+The example reads the first 64 KB of ``backup.log`` and prints lines
+containing ``ERROR``. A syntax check alone does not run the script.
 
    **Caution**  Manual scripts run with your Windows account rights
    without model approval. Review the code and run only trusted scripts.
@@ -806,7 +851,7 @@ Press ``F1`` to search **Getting started** by chapter or text.
 ``Ctrl+9``           Select the last tab
 ``Ctrl+O``           Find and open a conversation
 ``Ctrl+Shift+O``     Choose a workspace
-``Ctrl+,``           Open model and connection settings
+``Ctrl+,``           Open the model connection list
 ``Ctrl+L``           Focus the task editor
 ``Ctrl+J``           Open a side question
 ``Ctrl+M``           Open a Markdown file

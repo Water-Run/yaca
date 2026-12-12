@@ -13,7 +13,7 @@ local kit = require("yaca.ui.kit")
 local util = require("yaca.util")
 local t = require("yaca.i18n").t
 local M = {}
-local fields = { "alias", "host", "port", "user", "fingerprint", "key", "secret", "note" }
+local fields = { "alias", "host", "port", "user", "fingerprint", "key", "secret", "note", "prompt" }
 
 -- Open one remote profile editor with a shared list and separate protocol-specific fields.
 --@param owner table Settings section.
@@ -22,7 +22,7 @@ local fields = { "alias", "host", "port", "user", "fingerprint", "key", "secret"
 --@return nil No return value.
 --@effect Updates public connection properties and per-connection credentials without opening any network channel.
 function M.show(owner, settings, saved)
-    local form = kit.form(owner, { text = t("ssh_title"), resize = true, min_width = 553, min_height = 528 })
+    local form = kit.form(owner, { text = t("ssh_title"), resize = true, min_width = 606, min_height = 628 })
     local list = kit.create("list", form, { row_height = 30 })
     local add = kit.create("button", form, { text = t("add_connection") })
     local remove = kit.create("button", form, { text = t("delete"), danger = true })
@@ -34,9 +34,10 @@ function M.show(owner, settings, saved)
     local edits, labels, snapshot = {}, {}, {}
     local index, kind, width, height = 0, "ssh"
     for _, field in ipairs(fields) do
-        local key = field == "fingerprint" and "ssh_pin" or field == "note" and "remote_note" or "ssh_" .. field
+        local key = field == "fingerprint" and "ssh_pin" or field == "note" and "remote_note" or
+            field == "prompt" and "remote_prompt" or "ssh_" .. field
         labels[field] = kit.create("label", form, { text = t(key) })
-        edits[field] = kit.create("edit", form, { password = field == "secret" })
+        edits[field] = kit.create(field == "prompt" and "multiline" or "edit", form, { password = field == "secret" })
     end
     kit.items(protocol, { "SSH", "RDP" }, 1)
     -- Keep a compact target list visible beside the detail and authentication groups.
@@ -75,7 +76,10 @@ function M.show(owner, settings, saved)
         native.ui_show(connect, not shell)
         kit.place(connect, x, y + 58, 181, 30)
         kit.place(hint, x, y + (shell and 147 or 0), span, 52)
-        kit.place(status, x, shell and 472 or 378, span, 48)
+        local top = shell and 472 or 376
+        kit.place(labels.prompt, x, top, span, 23)
+        kit.place(edits.prompt, x, top + 25, span, h - top - 84)
+        kit.place(status, x, h - 51, span, 42)
         native.ui_text(hint, t(shell and "ssh_hint" or "rdp_info"))
     end
     kit.reflow(form, layout)
@@ -102,6 +106,7 @@ function M.show(owner, settings, saved)
         native.ui_index(protocol, kind == "rdp" and 2 or 1)
         for _, field in ipairs(fields) do
             snapshot[field] = tostring(row[field] or "")
+            if field == "prompt" then snapshot[field] = util.lf(snapshot[field]):gsub("\n", "\r\n") end
             native.ui_text(edits[field], snapshot[field])
         end
         native.ui_text(status, i == 0 and t("remote_new") or kind == "ssh" and
@@ -126,6 +131,7 @@ function M.show(owner, settings, saved)
     local function apply(event)
         local row = remote.blank(kind)
         for _, field in ipairs(fields) do row[field] = util.trim(native.ui_text(edits[field])) end
+        row.prompt = util.lf(row.prompt)
         if kind == "rdp" then
             row.user, row.fingerprint, row.key, row.secret = "", "", "", ""
         else row.secret = native.ui_text(edits.secret) end
@@ -156,7 +162,7 @@ function M.show(owner, settings, saved)
                 local text = native.ui_text(event.id)
                 if text == snapshot[field] then return end
                 snapshot[field] = text
-                if field ~= "secret" and field ~= "alias" and field ~= "note" then
+                if field ~= "secret" and field ~= "alias" and field ~= "note" and field ~= "prompt" then
                     snapshot.secret = ""
                     native.ui_text(edits.secret, "")
                 end
@@ -219,6 +225,7 @@ function M.show(owner, settings, saved)
         kit.flush(owner)
         local row = settings.remotes[index]
         if not row or owner.invalid or row.kind ~= "rdp" or remote.issue(settings.remotes, index, row) then return end
+        if row.prompt ~= "" and native.ui_message(owner.root, row.alias, row.prompt, "okcancel") ~= "ok" then return end
         local host = row.host
         if host:find(":", 1, true) and host:sub(1, 1) ~= "[" then host = "[" .. host .. "]" end
         if not native.ui_rdp(host, row.port) then native.ui_message(owner.root, t("ssh_title"), t("rdp_missing"), "error") end

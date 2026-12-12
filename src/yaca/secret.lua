@@ -110,6 +110,8 @@ end
 --@return function|nil Cancellation callback or nil on immediate validation failure.
 --@effect Publishes a new envelope only on success. Passwords are never assigned to profile fields.
 function M.password(row, password, key, done)
+    local count = utf8.len(password or "")
+    if not count or count < 3 or count > 36 then return nil end
     local input = key or payload(row)
     local digest = binding(row, "password")
     local entropy = key and native.random_bytes(28) or nil

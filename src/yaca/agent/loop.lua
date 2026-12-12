@@ -110,6 +110,10 @@ local function run_call(agent, call, context)
     if not ok_paths then return "Invalid arguments: " .. tostring(paths), true end
     local description = tool.describe(context, args)
     local decision, reason = permission.decide(agent.settings.permission, kind, paths, context.workspace, agent.settings.user_rules, call.name)
+    if call.name == "ssh" and decision ~= "deny" then
+        local instructions = ssh.instructions(context, args.target)
+        if instructions then return instructions, false end
+    end
     -- Count equivalent calls across steps. Repeated actions require review even in an unattended mode.
     local signature = tool.name .. "\n" .. json.encode(args)
     context.repeats = signature == context.signature and context.repeats + 1 or 1

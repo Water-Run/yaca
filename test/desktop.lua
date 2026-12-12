@@ -194,10 +194,13 @@ test("application tool and conversation permissions", function()
             end
             if mode == "off" then equal(actions, nil)
             elseif mode == "readonly" or profile == "readonly" then
-                equal(table.concat(actions, ","), "status,help")
+                equal(table.concat(actions, ","), "status,help,tabs,settings,models,recent,workspaces")
                 equal(control.capability(s, "new_chat"), nil)
             else
-                equal(#actions, 7)
+                assert(table.concat(actions, ","):find("move_tab", 1, true))
+                equal(control.capability(s, "move_tab", "1:2"), "write")
+                equal(control.capability(s, "set", "control_mode=control"), nil)
+                equal(control.capability(s, "set", "text_scale=151"), nil)
                 equal(control.capability(s, "open", "models"), "write")
             end
         end
@@ -302,6 +305,7 @@ test("independent remote targets", function()
     for i, kind in ipairs({ "ssh", "rdp", "ssh" }) do
         local target = remote.blank(kind)
         target.alias, target.host, target.note = "test-" .. i, "localhost", "local note " .. i
+        target.prompt = "Instructions " .. i .. "\nKeep 50% free."
         if kind == "ssh" then
             target.user, target.fingerprint, target.secret = "demo", "SHA256:" .. string.rep("A", 43), "dummy-secret"
         end
@@ -309,6 +313,11 @@ test("independent remote targets", function()
         rows[i] = target
     end
     equal(ssh.target(rows, "test-3"), rows[3])
+    local context = { ssh = rows }
+    equal(ssh.instructions(context, "test-2"), nil)
+    assert(ssh.instructions(context, "test-1"):find(rows[1].prompt, 1, true))
+    equal(ssh.instructions(context, "TEST-1"), nil)
+    assert(ssh.instructions(context, "test-3"):find(rows[3].prompt, 1, true))
     assert(not ssh.target(rows, "test-2") and not remote.host("name /admin"))
     local list = require("yaca.agent.tools").definitions("standard", {}, {}, rows)
     local description = list[#list].description
@@ -319,6 +328,7 @@ test("independent remote targets", function()
     local loaded = assert(config.load(settings.data_dir))
     equal(#loaded.remotes, 3)
     equal(loaded.remotes[2].note, "local note 2")
+    equal(loaded.remotes[2].prompt, rows[2].prompt)
     assert(not loaded.source:find("dummy-secret", 1, true))
     rows[3].alias = "TEST-1"
     assert(not ssh.target(rows, "test-1"))

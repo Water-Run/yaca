@@ -187,7 +187,8 @@ local function read_settings(data_dir, document, source)
         backup_dir = ini.get(document, "Backup", "Directory") or "C:\\YACABAK",
         prefix = M.prefix(ini.get(document, "Input", "CommandPrefix")),
         confirm_yolo = ini.get(document, "Agent", "ConfirmYolo") ~= "0",
-        tray = ini.get(document, "Interface", "MinimizeToTray") == "1",
+        tray = ini.get(document, "Interface", "CloseToTray") == "1",
+        confirm_exit = ini.get(document, "Interface", "ConfirmExit") == "1",
         sidebar = ini.get(document, "Interface", "Navigation") ~= "0",
         nav_width = integer(document, "Interface", "NavWidth", 224, 174, 580),
         nav_rows = integer(document, "Interface", "RecentHeight", 0, 0, 1000),
@@ -296,7 +297,8 @@ function M.save(settings, fill, preferences_only)
         ini.set(document, "Agent", "DefaultMode", mode == "standard" and "Std" or mode:sub(1, 1):upper() .. mode:sub(2))
         ini.set(document, "Input", "CommandPrefix", M.prefix(settings.prefix))
         ini.set(document, "Agent", "ConfirmYolo", settings.confirm_yolo == false and "0" or "1")
-        ini.set(document, "Interface", "MinimizeToTray", settings.tray and "1" or "0")
+        ini.set(document, "Interface", "CloseToTray", settings.tray and "1" or "0")
+        ini.set(document, "Interface", "ConfirmExit", settings.confirm_exit and "1" or "0")
         ini.set(document, "Interface", "Navigation", settings.sidebar == false and "0" or "1")
         ini.set(document, "Interface", "NavWidth", settings.nav_width or 224)
         ini.set(document, "Interface", "RecentHeight", settings.nav_rows or 0)

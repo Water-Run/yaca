@@ -76,6 +76,7 @@ local function reference(settings)
         { t("navigation"), { "Ctrl+N / Ctrl+T", "new" }, { "Ctrl+D", "key_mark" }, { "Ctrl+O", "history" }, { "Ctrl+Shift+O", "folders" },
             { "Ctrl+B", "navigation" }, { "Ctrl+M", "reader" }, { "Ctrl+,", "connections" },
             { "Ctrl+W", "close_tab" }, { "Ctrl+Tab", "next_tab" }, { "Ctrl+Shift+Tab", "previous_tab" },
+            { "Ctrl+Shift+PgUp", "tab_left" }, { "Ctrl+Shift+PgDn", "tab_right" },
             { "Ctrl+1…8 / 9", "key_tab" }, { "Alt+F4", "key_close" } },
         { t("priorities"), { "Ctrl+L", "key_editor" }, { enter, "key_send", 1 }, { "Ctrl+Enter", "key_send", 2 },
             { "Alt+Enter", "key_send", 3 }, { newline, "key_newline" }, { "Ctrl+J", "btw" },
@@ -99,6 +100,7 @@ function M.show(tab, settings, keys, navigate)
     local link = kit.create("button", form, { text = t(keys and "guide_title" or "shortcuts") })
     local view = { transcript = kit.create("rich", form) }
     local topics, search, label, preview, redraw
+    local previous, following, shrink, counter
     local expanded = false
     -- Position the chapter index beside the text and keep all key rows vertically scrollable.
     --@param event table|nil Resize event, nil during initial positioning.
@@ -116,14 +118,22 @@ function M.show(tab, settings, keys, navigate)
         kit.place(title, x, 14, w - x - 184, 34)
         kit.place(link, w - 174, 14, 158, 31)
         if not keys then
-            for _, id in ipairs({ label, search, topics, title, link, view.transcript }) do native.ui_show(id, not expanded) end
+            for _, id in ipairs({ label, search, topics, title, link, view.transcript, previous, following, counter }) do
+                native.ui_show(id, not expanded)
+            end
             native.ui_show(preview, expanded)
+            native.ui_show(shrink, expanded)
             if expanded then
-                kit.place(preview, 8, 8, w - 16, h - 16)
+                kit.place(shrink, 10, 7, 151, 31)
+                kit.place(preview, 8, 44, w - 16, h - 52)
                 return
             end
+            local unit = math.min(122, (w - x - 42) // 3)
+            kit.place(previous, x, h - 41, unit, 30)
+            kit.place(counter, x + unit + 5, h - 36, w - x - 2 * unit - 26, 24)
+            kit.place(following, w - 16 - unit, h - 41, unit, 30)
         end
-        kit.place(view.transcript, x, 58, w - x - 16, h - 72)
+        kit.place(view.transcript, x, 58, w - x - 16, h - (keys and 72 or 109))
         if redraw then redraw() end
     end
     if keys then
@@ -159,6 +169,11 @@ function M.show(tab, settings, keys, navigate)
         local pictures, offsets = {}, {}
         for i, name in ipairs(illustrations) do pictures["yaca:" .. name] = i + (i18n.language == "zh" and 400 or 500) end
         preview = kit.create("button", form, { flat = true, text = t("picture") })
+        shrink = kit.create("button", form, { text = t("picture_smaller") .. "  (Esc)", symbol = "prev", left = true })
+        native.ui_tip(preview, t("picture_back"))
+        previous = kit.create("button", form, { text = t("prev_topic"), symbol = "prev", left = true })
+        following = kit.create("button", form, { text = t("next_topic"), symbol = "next" })
+        counter = kit.create("label", form, { muted = true, center = true })
         local current, width, runs, cancel_resize
         -- Lay out all paragraphs and their illustrations as one scrollable RichEdit document.
         --@param none Uses the active chapter, viewport and trusted local resource map.
@@ -219,21 +234,30 @@ function M.show(tab, settings, keys, navigate)
             end
         end)
         -- Return to the same chapter and discard the separate full-size bitmap.
-        --@param event table Activated preview control.
-        --@return nil No return value.
+        --@param event table|nil Preview button, zoom-out action or Escape.
+        --@return boolean Whether an expanded picture was dismissed.
         --@effect Restores keyboard focus to the scrollable document.
-        kit.on(preview, "click", function(event)
+        local function collapse(event)
+            if not expanded then return false end
             expanded = false
             layout()
             native.ui_picture(preview, 0)
             native.ui_focus(view.transcript)
-        end)
+            return true
+        end
+        tab.back_step = collapse
+        kit.on(preview, "click", collapse)
+        kit.on(shrink, "click", collapse)
         -- Select a chapter without disturbing its position when the selection has not changed.
         --@param event table|nil Topic selection notification.
         --@return nil No return value.
         --@effect Reuses the same Markdown parser and monochrome style rules as the document viewer.
         local function show(event)
-            local item = matches[native.ui_index(topics)]
+            local at = native.ui_index(topics)
+            local item = matches[at]
+            native.ui_enable(previous, at > 1)
+            native.ui_enable(following, at > 0 and at < #matches)
+            native.ui_text(counter, item and (at .. " / " .. #matches) or "")
             if runs and current == item then return end
             if current then current.line = native.ui_reading(view.transcript, true) end
             current, width, expanded = item, nil, false
@@ -256,6 +280,27 @@ function M.show(tab, settings, keys, navigate)
             end
             kit.items(topics, labels, 1)
             show()
+        end
+        -- Advance within the actual search result, preserving the position on the previous page.
+        --@param event table Previous or next button activation.
+        --@return nil No return value.
+        --@effect Updates the native selection and displays one chapter without wrapping at an end.
+        local function step(event)
+            local at = native.ui_index(topics) + (event.id == previous and -1 or 1)
+            if matches[at] then native.ui_index(topics, at) show() end
+        end
+        kit.on(previous, "click", step)
+        kit.on(following, "click", step)
+        -- Select an item in the current filtered list through the public application tool.
+        --@param at integer One-based row number in the current search.
+        --@return boolean True after an available topic was displayed.
+        --@effect Dismisses an enlarged figure first and reuses the normal selection path.
+        function tab.topic(at)
+            if not matches[at] then return false end
+            collapse()
+            native.ui_index(topics, at)
+            show()
+            return true
         end
         kit.on(search, "change", filter)
         kit.on(topics, "select", show)

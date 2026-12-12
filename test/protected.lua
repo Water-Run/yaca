@@ -46,18 +46,25 @@ f.case("Windows key defaults, password hint, cancel, retry and single delivery",
     op(f.control(page, "Edit", nil, 3), "text", api_key)
     f.wait(550)
     assert(not native.fs_read(data .. "\\config.ini"):find(api_key, 1, true))
-    f.click(page, "Set password")
-    local box = f.control(nil, nil, "Set password")
-    op(f.control(box, "Edit"), "text", password)
-    op(f.control(box, "Edit", nil, 2), "text", password)
+    local first, confirm, reminder = f.control(page, "Edit", nil, 8), f.control(page, "Edit", nil, 9), f.control(page, "Edit", nil, 10)
+    assert(op(first, "masked") ~= 0 and op(confirm, "masked") ~= 0)
+    for _, bad in ipairs({ "", "中文", string.rep("a", 37) }) do
+        op(first, "text", bad)
+        op(confirm, "text", bad)
+        f.click(page, "Encrypt")
+        f.control(page, "Static", "Enter a password of 3 to 36 characters.")
+        assert(not native.fs_read(data .. "\\config.ini"):find("pw1:", 1, true))
+    end
+    op(first, "text", password)
+    op(confirm, "text", password)
     for _, forbidden in ipairs({ password, api_key }) do
-        op(f.control(box, "Edit", nil, 3), "text", "avoid " .. forbidden)
-        f.click(box, "OK")
-        f.control(box, "Static", "Remove the password or key from the hint.")
+        op(reminder, "text", "avoid " .. forbidden)
+        f.click(page, "Encrypt")
+        f.control(page, "Static", "Remove the password or key from the hint.")
         assert(not native.fs_read(data .. "\\config.ini"):find(forbidden, 1, true))
     end
-    op(f.control(box, "Edit", nil, 3), "text", "fixture note")
-    f.click(box, "OK")
+    op(reminder, "text", "fixture note")
+    f.click(page, "Encrypt")
     -- Wait for authenticated encryption and the subsequent INI write to finish.
     --@param none Uses only the synthetic installation.
     --@return boolean True when the encrypted record is present.
@@ -73,7 +80,7 @@ f.case("Windows key defaults, password hint, cancel, retry and single delivery",
     local message = "Private test message"
     op(editor, "text", message)
     f.click(main, "Send")
-    box = f.control(nil, nil, "Unlock key")
+    local box = f.control(nil, nil, "Unlock key")
     f.control(box, "Static", "Hint  fixture note")
     f.click(box, "Cancel")
     assert(not wire.request(200) and op(editor, "text") == message)

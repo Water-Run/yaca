@@ -38,6 +38,15 @@ local function create(tab, app, menu)
     local form = kit.form(tab, { text = t("options"), resize = true })
     local labels, positions = {}, {}
     tab.sections = {}
+    -- Return one level within the current category before closing the whole Settings tab.
+    --@param none Uses the active embedded page.
+    --@return boolean True when a page handled the return action.
+    --@effect Navigates through the same back command as its visible button.
+    function tab.back_step()
+        if not tab.current or not tab.current.back_step then return false end
+        tab.current.back_step()
+        return true
+    end
     for i, category in ipairs(M.categories) do
         labels[i], positions[category[1]] = t(category[2]), i
     end

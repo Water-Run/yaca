@@ -373,20 +373,7 @@ local function agent_ui(app)
                     "theme=" .. host.settings.theme, "navigation=" .. tostring(host.settings.sidebar),
                     "access=" .. settings.control_mode }, "\n"), false
             end
-            if not app.tab.selected or host.minimized then return "This conversation is not in the foreground.", true end
-            if action == "theme" then
-                local ok, err = config.change(host.settings, { theme = value })
-                if not ok then return tostring(err), true end
-                appearance.apply(host)
-            elseif action == "navigation" then
-                if host.settings.sidebar ~= (value == "on") then host.menu(window.MENU.toggle) end
-            elseif action == "mark" then
-                local marked = host.settings.marked[sessions.hash(app.session.id)]
-                if (not not marked) ~= (value == "on") then host.menu(window.MENU.mark) end
-            elseif action == "new_chat" then host.menu(window.MENU.new)
-            elseif action == "open" then host.menu(window.MENU[control.pages[value]])
-            else return "Unsupported action.", true end
-            return "Applied yaca " .. action .. " " .. (value or ""), false
+            return require("yaca.ui.operations").perform(app, action, value)
         end,
         -- Display a user instruction only after its Context generation has been committed.
         --@param text string Saved user content.
@@ -394,6 +381,7 @@ local function agent_ui(app)
         --@return nil No return value.
         --@effect Retires partial stream output and appends the submitted message.
         on_submitted = function(text, delivery)
+            app.controlled = nil
             if view.stream then window.notice(view, t("redirected")) end
             if #app.session.messages == 1 then window.truncate(view, 0) end
             window.user_message(view, text, delivery)
@@ -674,14 +662,26 @@ local function remember_workspace(app, workspace)
     end
 end
 
--- Test whether any conversation still has an active request or operation.
+-- Inspect all tabs before a restart. Running work takes priority over unsaved drafts.
 --@param app table Outer application.
---@return boolean True when an agent has not returned to idle.
-local function running(app)
+--@return string|nil Blocking work, with the affected tabs in strip order.
+--@return string|nil Nonempty drafts or incomplete settings to mention in the restart prompt.
+--@effect Flushes pending field edits without cancelling any task or starting another process.
+function M.preflight(app)
+    local active, pending = {}, {}
     for _, tab in ipairs(app.tabs.items) do
-        if tab.chat and tab.chat.agent.running then return true end
+        local chat = tab.chat
+        local changed = kit.changed(tab)
+        local busy = tab.running or chat and (chat.agent.running or chat.testing or chat.question and chat.question.request)
+        for _, section in pairs(tab.sections or {}) do busy = busy or section.running or section.probing end
+        if busy then active[#active + 1] = tab.title
+        elseif changed or chat and (chat.question or native.ui_text(chat.window.input) ~= "") then
+            pending[#pending + 1] = tab.title
+        end
     end
-    return false
+    if app.backups and (app.backups.active_copy or #app.backups.writes > 0) then active[#active + 1] = t("restart_backup") end
+    if #active > 0 then return t("restart_busy", "\n\n" .. table.concat(active, "\n")) end
+    if #pending > 0 then return nil, t("restart_pending", table.concat(pending, ", ")) end
 end
 
 -- Reopen only the selected workspace and saved XML after a successful Windows elevation request.
@@ -691,8 +691,12 @@ end
 --@effect Confirms loss of temporary UI state, starts this binary and exits only after a successful launch.
 function M.restart(app, chat)
     if (chat and chat.closed) or native.sys_admin() == true then return false end
-    if running(app) then native.ui_message(app.root, t("restart_admin"), t("active_task"), "info") return false end
-    if native.ui_message(app.root, t("restart_admin"), t("restart_confirm"), "yesno") ~= "yes" then return false end
+    local blocked, pending = M.preflight(app)
+    if blocked then native.ui_message(app.root, t("restart_admin"), blocked, "info") return false end
+    local confirm = (pending and pending .. "\n\n" or "") .. t("restart_confirm")
+    if native.ui_message(app.root, t("restart_admin"), confirm, "yesno") ~= "yes" then return false end
+    blocked = M.preflight(app)
+    if blocked then native.ui_message(app.root, t("restart_admin"), blocked, "info") return false end
     local session, name = chat and chat.session or sessions.new(app.workspace), ""
     if #session.messages > 0 then
         local workspace, stem = sessions.location(session.id)
@@ -854,9 +858,10 @@ local function apply_settings(app)
                 sync(chat)
                 if view.welcome then window.welcome(view, config.missing(chat.settings) ~= nil) end
             end
+            local changed = view.reduced ~= reduced
             view.reduced = reduced
             view.effects = not reduced
-            if view.shown then
+            if changed and view.shown then
                 motion.stop(view)
                 motion.set(view, view.welcome and "welcome" or view.busy and "waiting" or "idle")
             end
@@ -886,6 +891,12 @@ local function on_menu(app, id)
     if id == menu.exit then M.quit(app)
     elseif id == menu.close_tab then close_tab(selected)
     elseif id == menu.previous or id == menu.next then tabs.cycle(deck, id == menu.next and 1 or -1)
+    elseif id == menu.move_left or id == menu.move_right then
+        local at = tabs.position(selected)
+        tabs.move(deck, at, at + (id == menu.move_left and -1 or 1))
+    elseif id == menu.config then
+        local ok, err = native.ui_file(owner, app.settings.path, "edit")
+        if not ok then native.ui_message(owner, t("open_config"), tostring(err), "error") end
     elseif id == menu.toggle then
         app.settings.sidebar = not app.settings.sidebar
         app.save_nav()
@@ -938,7 +949,7 @@ local function on_menu(app, id)
         app.document = nil
     elseif id == menu.options then
         local tab = utility(app, "options", t("general"), "settings", true)
-        if tab then dialogs.options(tab, app.settings, saved) end
+        if tab then dialogs.options(tab, app.settings, saved, navigate) end
     elseif id == menu.connections then
         -- Open one model editor per live record. An incomplete new record never replaces an existing model.
         --@param row table|nil Selected profile, nil to start a new one.
@@ -983,7 +994,14 @@ local function on_menu(app, id)
                 saved()
                 return true
             end
-            dialogs.settings(tab, row, apply, navigate)
+            -- An addition goes back to its service choices. Existing rows go directly to the list.
+            --@param target string Destination chosen by the owning editor.
+            --@return nil No return value.
+            --@effect Flushes validated fields before a change of section.
+            local function previous(target)
+                if target == "choose_channel" then edit(nil) else navigate(target) end
+            end
+            dialogs.settings(tab, row, apply, previous)
         end
         local tab = utility(app, "connections", t("connections"), "model", false)
         if tab then
@@ -1084,7 +1102,7 @@ local function on_menu(app, id)
             dialogs.permissions(tab, chat.agent)
         end
     elseif not selected.chat then
-        if id == menu.stop then close_tab(selected) end
+        if id == menu.stop and not (selected.back_step and selected.back_step()) then close_tab(selected) end
     elseif id == menu.stop then
         if chat.agent.running and not chat.agent.cancelled then
             chat.stop_tick = native.now_ms()
@@ -1206,7 +1224,8 @@ function M.quit(app, confirmed)
             pending = true
         end
     end
-    if pending and not confirmed and native.ui_message(app.root, t("app_title"), t("exit_pending"), "yesno") ~= "yes" then return end
+    if not confirmed and (pending or app.settings.confirm_exit) and
+        native.ui_message(app.root, t("app_title"), t(pending and "exit_pending" or "exit_prompt"), "yesno") ~= "yes" then return end
     if app.backups and not confirmed and (app.backups.active_copy or #app.backups.writes > 0)
         and native.ui_message(app.root, t("storage"), t("backup_exit"), "yesno") ~= "yes" then return end
     app.quitting = true
@@ -1268,7 +1287,7 @@ function M.start(argv)
     i18n.choose(settings.language, language)
     log.write(settings, "start")
     native.events_set_handler(on_event)
-    local app = { settings = settings, profiles = config.profiles(settings),
+    local app = { settings = settings, profiles = config.profiles(settings), updated = apply_settings, models = models,
         workspace = initial_workspace(argv[1] == "--page" and {} or argv, settings) }
     appearance.apply(app)
     -- Route menu and keyboard commands through a single active frame.

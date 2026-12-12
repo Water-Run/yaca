@@ -170,6 +170,28 @@ function M.cycle(deck, delta)
     if i then M.select(deck.items[(i - 1 + delta) % #deck.items + 1]) end
 end
 
+-- Move a live document to an absolute one-based position, preserving its page, focus and work.
+--@param deck table Shared tab controller.
+--@param from integer Current position.
+--@param to integer Final position after removal.
+--@return boolean True for a valid request, including an unchanged position.
+--@effect Relays out the strip once. No page activation, destruction or conversation restart occurs.
+function M.move(deck, from, to)
+    if not deck.items[from] or not deck.items[to] then return false end
+    if from ~= to then
+        table.insert(deck.items, to, table.remove(deck.items, from))
+        M.layout(deck)
+    end
+    return true
+end
+
+-- Return the current visual position of a document.
+--@param tab table Attached document.
+--@return integer|nil Position in the live strip, or nil after closure.
+function M.position(tab)
+    return index(tab.deck, tab)
+end
+
 -- Remove a committed or discarded page after its controller has detached any active work.
 --@param tab table Page to release.
 --@return nil No return value.
@@ -222,6 +244,20 @@ function M.add(deck, key, title, symbol, editable)
     --@return nil No return value.
     --@effect Selects this document by reference.
     kit.on(tab.button, "click", function(event) M.select(tab) end)
+    -- Resolve the destination against the current strip after the pointer has been released.
+    --@param event table Negative title id for insertion before the target, positive after it.
+    --@return nil No return value.
+    --@effect Moves only an attached source to a still-attached target.
+    kit.on(tab.button, "tabdrop", function(event)
+        local at = index(deck, tab)
+        if not at then return end
+        for i, other in ipairs(deck.items) do
+            if other.button == math.abs(event.number) and tab ~= other then
+                M.move(deck, at, i + (event.number > 0 and 1 or 0) - (at < i and 1 or 0))
+                return
+            end
+        end
+    end)
     -- Request closing from the cross or middle mouse button.
     --@param event table Click notification.
     --@return nil No return value.

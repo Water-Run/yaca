@@ -12,7 +12,7 @@ local M = {}
 M.order = { "standard", "readonly", "yolo", "user" }
 M.labels = { "Std", "Readonly", "Yolo", "User" }
 M.axes = { "Read", "Write", "Delete", "Shell", "OutsideWorkspace" }
-M.choices = { "allow", "confirm", "deny", "review" }
+M.choices = { "allow", "review", "confirm", "deny" }
 local rank = { allow = 1, review = 2, confirm = 3, deny = 4 }
 local profiles = {
     standard = { Read = "allow", Write = "review", Delete = "confirm", Shell = "review", OutsideWorkspace = "review" },

@@ -117,7 +117,10 @@ typedef struct ui_span {
  * @field composing int Nonzero while the input method is composing text.
  * @field reverse int Use Shift+Enter for primary submission and Enter for a newline.
  * @field reorder int Enables the dedicated priority-list renderer and drag handler.
- * @field drag_from int One-based source index during capture, zero when idle.
+ * @field drag_from int List index, tab phase or active time thumb. Zero when idle.
+ * @field drag_to int Pending one-based row under the insertion gap.
+ * @field drag_grip int Mouse offset within the grabbed row, in device pixels.
+ * @field drag_top int Current top of the floating row, relative to the list client.
  * @field field RECT Bounds of a padded dialog editor in parent coordinates.
  * @field pose yaca_pose Current orbital pose and eye animation.
  * @field spans ui_span* RichEdit color runs owned by this handle.
@@ -161,6 +164,7 @@ typedef struct ui_handle {
   int editing;
   int composing;
   int reverse, reorder, drag_from;
+  int drag_to, drag_grip, drag_top;
   RECT field;
   yaca_pose pose;
   ui_span *spans;
@@ -277,6 +281,8 @@ static int g_text_scale = 100;
 
 static HFONT g_font_heading, g_font_title, g_font_strong, g_font_small;
 static WNDPROC g_button_proc;
+static POINT g_tab_down;
+static HWND g_tab_marker;
 static int g_contrast;
 static int g_system_motion, g_motion;
 
@@ -467,6 +473,11 @@ static void draw_symbol(HDC dc, const char *name, int x, int y, COLORREF color)
     MoveToEx(dc, scale(8), scale(4), NULL); LineTo(dc, scale(8), scale(9));
     if (name[0] == 'a') Rectangle(dc, scale(8), scale(11), scale(9), scale(12));
     else LineTo(dc, scale(11), scale(9));
+  } else if (!strcmp(name, "browse")) {
+    MoveToEx(dc, scale(7), scale(3), NULL); LineTo(dc, scale(2), scale(3));
+    LineTo(dc, scale(2), scale(14)); LineTo(dc, scale(13), scale(14)); LineTo(dc, scale(13), scale(9));
+    MoveToEx(dc, scale(8), scale(2), NULL); LineTo(dc, scale(14), scale(2)); LineTo(dc, scale(14), scale(8));
+    MoveToEx(dc, scale(14), scale(2), NULL); LineTo(dc, scale(7), scale(9));
   } else if (strcmp(name, "arrow") == 0) {
     MoveToEx(dc, scale(1), scale(8), NULL); LineTo(dc, scale(15), scale(8));
     MoveToEx(dc, scale(9), scale(2), NULL); LineTo(dc, scale(15), scale(8)); LineTo(dc, scale(9), scale(14));
@@ -647,8 +658,11 @@ static void paint_tab(const ui_handle *handle, const DRAWITEMSTRUCT *item)
   int hot = handle->hot || (handle->peer && g_handles[handle->peer].hot) || (item->itemState & ODS_SELECTED);
   int edge = scale(1);
   int h = rect.bottom - rect.top;
-  int hover = yaca_fx_value(handle->window, YACA_HOVER, hot ? 256 : 0);
-  if (handle->peer && g_handles[handle->peer].hot) hover = 256;
+  int hover = yaca_fx_value(handle->window, YACA_HOVER, handle->hot ? 256 : 0);
+  if (handle->peer) {
+    const ui_handle *other = &g_handles[handle->peer];
+    hover = max(hover, yaca_fx_value(other->window, YACA_HOVER, other->hot ? 256 : 0));
+  }
   COLORREF face = yaca_fx_color(active ? CANVAS : GRAY10, HOVER, hover);
   COLORREF ink = palette(active ? BLUE : hot ? INK : GRAY70, active ? COLOR_HIGHLIGHTTEXT : COLOR_WINDOWTEXT);
   WCHAR text[512];
@@ -670,6 +684,12 @@ static void paint_tab(const ui_handle *handle, const DRAWITEMSTRUCT *item)
     line.top += scale(8);
     line.bottom -= scale(8);
     fill_area(dc, &line, palette(GRAY30, COLOR_WINDOWTEXT));
+  }
+  if (handle->window == g_tab_marker) {
+    line = rect;
+    if (handle->tab == 2) line.left = line.right - scale(3);
+    else line.right = line.left + scale(3);
+    fill_area(dc, &line, palette(BLUE, active ? COLOR_HIGHLIGHTTEXT : COLOR_HIGHLIGHT));
   }
   int glyph_y = rect.top + (h - scale(16)) / 2;
   if (!strcmp(handle->symbol, "uac")) {
@@ -731,6 +751,65 @@ static void paint_mode(HDC dc, RECT box, const ui_handle *handle, WCHAR *text, i
   DrawTextW(dc, text, -1, &box, DT_VCENTER | DT_SINGLELINE | DT_CENTER | DT_NOPREFIX);
 }
 
+/* Paint a local 24-hour interval with separate sun-up and evening handles.
+ * @param dc HDC Saved button surface.
+ * @param box RECT Client area in device pixels.
+ * @param h const_ui_handle* Minute pair packed in two eleven-bit values.
+ * @param disabled int Nonzero for a fixed theme.
+ * @return void result No return value.
+ * @effect Draws the light portion in one or two segments when the interval crosses midnight.
+ */
+static void paint_day(HDC dc, RECT box, const ui_handle *h, int disabled)
+{
+  int x = scale(10), width = max(1, box.right - 2 * x), mid = box.bottom / 2;
+  int at[2] = { x + MulDiv(h->flag >> 11, width, 1439), x + MulDiv(h->flag & 2047, width, 1439) };
+  COLORREF ink = palette(disabled ? GRAY50 : BLUE, disabled ? COLOR_GRAYTEXT : COLOR_HIGHLIGHT);
+  COLORREF day = palette(disabled ? GRAY30 : HOVER, COLOR_WINDOW);
+  RECT track = { x, mid - scale(3), x + width, mid + scale(3) };
+  fill_area(dc, &box, palette(CANVAS, COLOR_WINDOW));
+  fill_area(dc, &track, palette(disabled ? GRAY30 : GRAY60, disabled ? COLOR_GRAYTEXT : COLOR_WINDOWTEXT));
+  for (int i = 0; i < (at[0] <= at[1] ? 1 : 2); i++) {
+    RECT part = track;
+    part.left = i ? x : at[0];
+    part.right = !i && at[0] > at[1] ? x + width : at[1];
+    fill_area(dc, &part, day);
+  }
+  for (int hour = 0; hour <= 24; hour += 3) {
+    int tick = x + MulDiv(width, hour, 24);
+    RECT mark = {tick, mid + scale(5), tick + max(1,scale(1)), mid + scale(hour % 6 ? 7 : 10)};
+    fill_area(dc, &mark, palette(GRAY50, COLOR_GRAYTEXT));
+  }
+  for (int n = 0; n < 2; n++) {
+    int i = (n == 1) == (h->drag_to == 2);
+    int r = scale(h->drag_from == i + 1 ? 8 : 6);
+    RECT knob = {at[i] - r, mid - scale(10), at[i] + r, mid + scale(10)};
+    fill_area(dc, &knob, i ? ink : palette(CANVAS, COLOR_WINDOW));
+    outline(dc, knob, ink, max(1,scale(2)));
+    if (n == 1 && GetFocus() == h->window && !disabled) {
+      InflateRect(&knob, scale(2), scale(2));
+      DrawFocusRect(dc, &knob);
+    }
+  }
+}
+
+/* Apply a pointer or keyboard change without emitting repeated events at the same minute.
+ * @param h ui_handle* Interval control, with the active endpoint in drag_to.
+ * @param value int Requested minute of day.
+ * @return void result No return value.
+ * @effect Updates the preview immediately and schedules a coalesced Lua settings change.
+ */
+static void day_adjust(ui_handle *h, int value)
+{
+  int a = h->flag >> 11, b = h->flag & 2047;
+  value = max(0, min(1439, value));
+  if (h->drag_to == 2) b = value; else a = value;
+  int pair = a * 2048 + b;
+  if (a == b || h->flag == pair) return;
+  h->flag = pair;
+  InvalidateRect(h->window, NULL, FALSE);
+  yaca_event_push("ui", handle_id(h->window), "interval", pair, NULL, 0);
+}
+
 /* Draw native actions using primary, secondary, ghost and tile treatments.
  * @param handle const_ui_handle* Button role and pointer state.
  * @param item const_DRAWITEMSTRUCT* Control geometry, state and target.
@@ -744,6 +823,7 @@ static void paint_button(const ui_handle *handle, const DRAWITEMSTRUCT *item)
   WCHAR text[512];
   int pressed = (item->itemState & ODS_SELECTED) != 0;
   int disabled = (item->itemState & ODS_DISABLED) != 0;
+  if (!strcmp(handle->symbol, "dayrange")) { paint_day(dc, rect, handle, disabled); return; }
   int solid = handle->primary || handle->secondary;
   int tile = handle->tile && rect.bottom - rect.top >= scale(88);
   int left = handle->align_left || handle->tile;
@@ -758,7 +838,7 @@ static void paint_button(const ui_handle *handle, const DRAWITEMSTRUCT *item)
     return;
   }
   if (handle->segment) { face = GRAY10; ink = GRAY70; }
-  if (!strcmp(handle->symbol, "folder") && handle->flat && !handle->rail) {
+  if (!strcmp(handle->symbol, "folder") && handle->flat && !handle->rail && !handle->align_left) {
     face = CANVAS;
     ink = BLUE;
   }
@@ -1029,6 +1109,58 @@ static void paint_row(const ui_handle *handle, const DRAWITEMSTRUCT *item)
   DrawTextW(dc, text, -1, &rect, DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX);
 }
 
+/* Compose only visible rows in bounded horizontal bands. The floating row is painted last.
+ * @param h ui_handle* Reorderable list, with native selection and scroll state.
+ * @return void result No return value.
+ * @effect Renders a moving insertion gap without changing selection or refilling the list.
+ * @ownership Borrows the frame surface during each band and ends one Win32 paint cycle.
+ */
+static void paint_order(ui_handle *h)
+{
+  HWND window = h->window;
+  PAINTSTRUCT ps;
+  HDC dest = BeginPaint(window, &ps);
+  RECT box;
+  GetClientRect(window, &box);
+  int height = max(1, (int)SendMessageW(window, LB_GETITEMHEIGHT, 0, 0));
+  int first = (int)SendMessageW(window, LB_GETTOPINDEX, 0, 0);
+  int count = (int)SendMessageW(window, LB_GETCOUNT, 0, 0);
+  int selected = (int)SendMessageW(window, LB_GETCURSEL, 0, 0);
+  int from = h->drag_from - 1;
+  int gap = yaca_fx_value(window, YACA_REORDER, (h->drag_to - 1) * height);
+  int settle = yaca_fx_value(window, YACA_SETTLE, 0);
+  int floating = from >= 0 ? from : settle ? selected : -1;
+  for (int top = ps.rcPaint.top; top < ps.rcPaint.bottom; top += 224) {
+    RECT band = { ps.rcPaint.left, top, ps.rcPaint.right, min(ps.rcPaint.bottom, top + 224) };
+    HDC dc = yaca_surface_begin(dest, band);
+    int saved = SaveDC(dc);
+    if (saved) IntersectClipRect(dc, band.left, band.top, band.right, band.bottom);
+    fill_area(dc, &band, palette(CANVAS, COLOR_WINDOW));
+    int end = min(count, first + band.bottom / height + 2);
+    for (int j = max(0, first + top / height - 1); j <= end; j++) {
+      int i = j == end ? floating : j;
+      if (i < 0 || i >= count || (j != end && i == floating)) continue;
+      int y = (i - first) * height;
+      if (i == floating) y = from >= 0 ? h->drag_top : y + settle;
+      else if (from >= 0 && i > from) y -= min(height, max(0, gap - (i - 1) * height));
+      else if (from >= 0) y += min(height, max(0, (i + 1) * height - gap));
+      if (y >= band.bottom || y + height <= band.top) continue;
+      DRAWITEMSTRUCT row = {0};
+      row.hDC = dc;
+      row.hwndItem = window;
+      row.itemID = i;
+      row.itemData = SendMessageW(window, LB_GETITEMDATA, i, 0);
+      row.itemState = i == selected ? ODS_SELECTED : 0;
+      SetRect(&row.rcItem, 0, y, box.right, y + height);
+      paint_row(h, &row);
+      if (i == floating) outline(dc, row.rcItem, palette(BLUE, COLOR_HIGHLIGHTTEXT), max(1, scale(1)));
+    }
+    if (saved) RestoreDC(dc, saved);
+    yaca_surface_end(dest, dc, band);
+  }
+  EndPaint(window, &ps);
+}
+
 /* Track a drag within the order list. Ctrl+Up/Down supplies a keyboard alternative.
  * @param window HWND Native reorderable priority list.
  * @param message UINT Window message.
@@ -1042,26 +1174,63 @@ static LRESULT CALLBACK order_proc(HWND window, UINT message, WPARAM wparam, LPA
   int id = handle_id(window);
   WNDPROC original = (WNDPROC)GetPropW(window, L"YacaOrderProc");
   if (!original) return DefWindowProcW(window, message, wparam, lparam);
+  ui_handle *h = &g_handles[id];
+  if (id && message == WM_ERASEBKGND) return TRUE;
+  if (id && message == WM_PAINT) { paint_order(h); return 0; }
   if (id && (message == WM_LBUTTONDOWN || message == WM_MOUSEMOVE || message == WM_LBUTTONUP)) {
-    LRESULT hit = SendMessageW(window, LB_ITEMFROMPOINT, 0, lparam);
-    int row = HIWORD(hit) ? 0 : (int)LOWORD(hit) + 1;
-    if (message == WM_LBUTTONDOWN && row) {
+    if (message == WM_MOUSEMOVE && !h->drag_from) return CallWindowProcW(original, window, message, wparam, lparam);
+    int first = (int)SendMessageW(window, LB_GETTOPINDEX, 0, 0);
+    int count = (int)SendMessageW(window, LB_GETCOUNT, 0, 0);
+    int height = max(1, (int)SendMessageW(window, LB_GETITEMHEIGHT, 0, 0));
+    POINT pt = { (short)LOWORD(lparam), (short)HIWORD(lparam) };
+    RECT client;
+    GetClientRect(window, &client);
+    if (message == WM_LBUTTONDOWN) {
+      int row = first + pt.y / height + 1;
+      if (row > count || !PtInRect(&client, pt)) return 0;
       SetFocus(window);
       SetCapture(window);
-      g_handles[id].drag_from = row;
+      if (GetCapture() != window) return 0;
+      yaca_fx_cancel(window, YACA_SETTLE);
+      h->drag_from = h->drag_to = row;
+      h->drag_top = (row - first - 1) * height;
+      h->drag_grip = pt.y - h->drag_top;
+      if (SendMessageW(window, LB_GETCURSEL, 0, 0) != row - 1) {
+        SendMessageW(window, LB_SETCURSEL, row - 1, 0);
+        yaca_event_push("ui", id, "select", row, NULL, 0);
+      }
+      return 0;
     }
-    int from = g_handles[id].drag_from;
+    int from = h->drag_from;
     if (from) {
-      SendMessageW(window, LB_SETCURSEL, (WPARAM)((row ? row : from) - 1), 0);
+      int y = max(0, min(pt.y - h->drag_grip, min(client.bottom - height, (count - first - 1) * height)));
+      int row = min(count, first + 1 + (y + height / 2) / height);
+      if (y != h->drag_top || h->drag_to != row) {
+        RECT dirty = { 0, min(y, h->drag_top) - height, client.right, max(y, h->drag_top) + 2 * height };
+        if (h->drag_to != row)
+          yaca_fx_start(window, YACA_REORDER, (h->drag_to - 1) * height, (row - 1) * height, 115, 0, NULL, NULL);
+        h->drag_to = row;
+        h->drag_top = y;
+        InvalidateRect(window, &dirty, FALSE);
+      }
       if (message == WM_LBUTTONUP) {
-        g_handles[id].drag_from = 0;
+        int to = PtInRect(&client, pt) && row > 0 ? row : from;
+        h->drag_from = 0;
+        yaca_fx_cancel(window, YACA_REORDER);
         ReleaseCapture();
-        if (row && row != from) yaca_event_push("ui", id, "reorder", (long long)from * 65536 + row, NULL, 0);
+        if (to != from) yaca_event_push("ui", id, "reorder", (long long)from * 65536 + to, NULL, 0);
+        yaca_fx_start(window, YACA_SETTLE, y - (to - first - 1) * height, 0, 110, 0, NULL, NULL);
+        InvalidateRect(window, NULL, FALSE);
       }
       return 0;
     }
   }
-  if (id && message == WM_CAPTURECHANGED) g_handles[id].drag_from = 0;
+  if (id && h->drag_from && (message == WM_CAPTURECHANGED || message == WM_CANCELMODE || message == WM_DESTROY)) {
+    h->drag_from = 0;
+    yaca_fx_cancel(window, YACA_REORDER);
+    InvalidateRect(window, NULL, FALSE);
+    if (GetCapture() == window) ReleaseCapture();
+  }
   if (id && message == WM_KEYDOWN && GetKeyState(VK_CONTROL) < 0 && (wparam == VK_UP || wparam == VK_DOWN)) {
     int from = (int)SendMessageW(window, LB_GETCURSEL, 0, 0) + 1;
     int to = from + (wparam == VK_UP ? -1 : 1);
@@ -1140,7 +1309,70 @@ static LRESULT paint_item(const DRAWITEMSTRUCT *item)
   return TRUE;
 }
 
-/* Track mouse entry and exit without replacing native button input or keyboard behavior.
+/* Set the insertion line on the title's left edge or its paired close button's right edge.
+ * @param next HWND Visible destination child or NULL to clear.
+ * @return void result No return value.
+ * @effect Invalidates only the two affected controls and does no work within an unchanged half-tab.
+ */
+static void tab_marker(HWND next)
+{
+  HWND old = g_tab_marker;
+  if (old == next) return;
+  g_tab_marker = next;
+  if (old && IsWindow(old)) InvalidateRect(old, NULL, FALSE);
+  if (next) InvalidateRect(next, NULL, FALSE);
+}
+
+/* Hit-test the live strip in parent coordinates, including the close part of the target tab.
+ * @param source HWND Captured title, never a close button.
+ * @param pt POINT Cursor position relative to the captured title.
+ * @return int result Signed destination title id, negative before, positive after, zero outside.
+ * @effect Moves or clears the insertion marker. No pointer motion is queued to Lua.
+ */
+static int tab_destination(HWND source, POINT pt)
+{
+  HWND parent = GetParent(source);
+  MapWindowPoints(source, parent, &pt, 1);
+  HWND hit = ChildWindowFromPointEx(parent, pt, CWP_SKIPINVISIBLE | CWP_SKIPDISABLED);
+  int target = handle_id(hit);
+  if (target && g_handles[target].tab == 2) target = g_handles[target].peer;
+  if (target && g_handles[target].tab == 1 && g_handles[target].window != source && g_handles[target].peer) {
+    HWND title = g_handles[target].window, close = g_handles[g_handles[target].peer].window;
+    RECT first, last;
+    ClientToScreen(parent, &pt);
+    if (GetWindowRect(title, &first) && GetWindowRect(close, &last)) {
+      int after = pt.x >= first.left + (last.right - first.left) / 2;
+      tab_marker(after ? close : title);
+      return after ? target : -target;
+    }
+  }
+  tab_marker(NULL);
+  return 0;
+}
+
+/* Supply a conventional double-click reset while retaining the system trackbar and arrow keys.
+ * @param window HWND Native text-size slider.
+ * @param message UINT Window message.
+ * @param wparam WPARAM Original parameter.
+ * @param lparam LPARAM Original pointer location.
+ * @return LRESULT result Zero on reset or the standard control response.
+ * @effect Restores 100 percent and reports the same selection event as a drag.
+ * @ownership Detaches the stored procedure when Windows retires this instance.
+ */
+static LRESULT CALLBACK scale_proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
+{
+  WNDPROC original = (WNDPROC)GetPropW(window, L"YacaScaleProc");
+  if (!original) return DefWindowProcW(window, message, wparam, lparam);
+  if (message == WM_LBUTTONDBLCLK && IsWindowEnabled(window)) {
+    SendMessageW(window, TBM_SETPOS, TRUE, 100);
+    yaca_event_push("ui", handle_id(window), "select", 100, NULL, 0);
+    return 0;
+  }
+  if (message == WM_NCDESTROY) RemovePropW(window, L"YacaScaleProc");
+  return CallWindowProcW(original, window, message, wparam, lparam);
+}
+
+/* Track paired tab buttons, splitters and hover without changing keyboard activation.
  * @param window HWND Subclassed push button.
  * @param message UINT Window message identifier.
  * @param wparam WPARAM Original message parameter.
@@ -1154,6 +1386,87 @@ static LRESULT CALLBACK button_proc(HWND window, UINT message, WPARAM wparam, LP
   if (id && g_handles[id].standard && !g_dark)
     return CallWindowProcW(g_button_proc, window, message, wparam, lparam);
   if (id && message == WM_ERASEBKGND) return TRUE;
+  if (id && !strcmp(g_handles[id].symbol, "dayrange") && IsWindowEnabled(window)) {
+    ui_handle *bar = &g_handles[id];
+    if (message == WM_LBUTTONDBLCLK) {
+      bar->flag = 435 * 2048 + 1125;
+      InvalidateRect(window, NULL, FALSE);
+      yaca_event_push("ui", id, "interval", bar->flag, NULL, 0);
+      return 0;
+    }
+    if (message == WM_GETDLGCODE) return DLGC_WANTARROWS | DLGC_BUTTON;
+    if (message == WM_LBUTTONDOWN || (bar->drag_from && (message == WM_MOUSEMOVE || message == WM_LBUTTONUP))) {
+      RECT box;
+      GetClientRect(window, &box);
+      int width = max(1, box.right - 2 * scale(10));
+      int x = max(0, min(width, (short)LOWORD(lparam) - scale(10)));
+      int value = MulDiv(x, 1439, width);
+      if (message == WM_LBUTTONDOWN) {
+        SetFocus(window);
+        SetCapture(window);
+        if (GetCapture() != window) return 0;
+        bar->drag_to = abs(value - (bar->flag >> 11)) <= abs(value - (bar->flag & 2047)) ? 1 : 2;
+        bar->drag_from = bar->drag_to;
+      }
+      day_adjust(bar, x == width ? 1439 : ((value + 2) / 5) * 5);
+      if (message == WM_LBUTTONUP) ReleaseCapture();
+      return 0;
+    }
+    if (message == WM_CAPTURECHANGED || message == WM_CANCELMODE) {
+      bar->drag_from = 0;
+      InvalidateRect(window, NULL, FALSE);
+    }
+    if (message == WM_KEYDOWN) {
+      int value = bar->drag_to == 2 ? bar->flag & 2047 : bar->flag >> 11;
+      int step = GetKeyState(VK_SHIFT) < 0 ? 15 : 1;
+      if (wparam == VK_SPACE || wparam == VK_UP || wparam == VK_DOWN) {
+        bar->drag_to = bar->drag_to == 2 ? 1 : 2;
+        InvalidateRect(window, NULL, FALSE);
+        return 0;
+      }
+      if (wparam == VK_LEFT || wparam == VK_RIGHT) {
+        day_adjust(bar, value + (wparam == VK_LEFT ? -step : step));
+        return 0;
+      }
+    }
+  }
+  if (id && g_handles[id].tab == 1) {
+    ui_handle *tab = &g_handles[id];
+    POINT pt = { (short)LOWORD(lparam), (short)HIWORD(lparam) };
+    if (message == WM_LBUTTONDOWN && (wparam & MK_LBUTTON)) {
+      SetCapture(window);
+      if (GetCapture() == window) {
+        g_tab_down = pt;
+        tab->drag_from = 1;
+        return 0;
+      }
+    }
+    if (tab->drag_from && (message == WM_CANCELMODE || message == WM_CAPTURECHANGED || message == WM_DESTROY)) {
+      tab->drag_from = 0;
+      tab_marker(NULL);
+      if (GetCapture() == window) ReleaseCapture();
+    }
+    if (tab->drag_from && (message == WM_MOUSEMOVE || message == WM_LBUTTONUP)) {
+      if (abs(pt.x - g_tab_down.x) >= max(1, GetSystemMetrics(SM_CXDRAG)) ||
+          abs(pt.y - g_tab_down.y) >= max(1, GetSystemMetrics(SM_CYDRAG))) tab->drag_from = 2;
+      int moving = tab->drag_from == 2;
+      int target = moving ? tab_destination(window, pt) : 0;
+      if (message == WM_MOUSEMOVE && moving) {
+        SetCursor(LoadCursorW(NULL, target ? IDC_SIZEWE : IDC_ARROW));
+        return 0;
+      }
+      if (message == WM_LBUTTONUP) {
+        RECT face;
+        GetClientRect(window, &face);
+        tab->drag_from = 0;
+        tab_marker(NULL);
+        ReleaseCapture();
+        if (target) yaca_event_push("ui", id, "tabdrop", target, NULL, 0);
+        else if (!moving && PtInRect(&face, pt)) yaca_event_push("ui", id, "click", 0, NULL, 0);
+        return 0;
+      }
+    }
+  }
   if (id && g_handles[id].picture) {
     if (message == WM_ERASEBKGND) return TRUE;
     if (message == WM_SETCURSOR) { SetCursor(LoadCursorW(NULL, IDC_HAND)); return TRUE; }
@@ -1615,7 +1928,7 @@ static void restore_tray(HWND owner, int action)
   ShowWindow(owner, SW_RESTORE);
   SetForegroundWindow(owner);
   if (action == 2) PostMessageW(owner, WM_COMMAND, 1001, 0);
-  if (action == 3) PostMessageW(owner, WM_CLOSE, 0, 0);
+  if (action == 3) PostMessageW(owner, WM_COMMAND, 1005, 0);
 }
 
 /* Lua: ui_tray(root, enabled, tip, restore, new, exit, notice) updates the current process only.
@@ -2096,7 +2409,6 @@ static LRESULT CALLBACK top_proc(HWND window, UINT message, WPARAM wparam, LPARA
         g_handles[id].iconic = wparam == SIZE_MINIMIZED;
         yaca_event_push("ui", id, "minimized", g_handles[id].iconic, NULL, 0);
       }
-      if (wparam == SIZE_MINIMIZED && tray_enabled && tray_icon(window, 1, NULL)) ShowWindow(window, SW_HIDE);
       if (wparam != SIZE_MINIMIZED && tray_visible) tray_icon(window, 0, NULL);
     }
     if (id && g_handles[id].form) { fit_form(&g_handles[id]); return 0; }
@@ -2115,6 +2427,11 @@ static LRESULT CALLBACK top_proc(HWND window, UINT message, WPARAM wparam, LPARA
     if (LOWORD(wparam) != WA_INACTIVE) g_active_top = window;
     break;
   case WM_CLOSE:
+    if (window == tray_owner && tray_enabled) {
+      ShowWindow(window, SW_MINIMIZE);
+      if (tray_icon(window, 1, NULL)) ShowWindow(window, SW_HIDE);
+      return 0;
+    }
     yaca_event_push("ui", id, "close", 0, NULL, 0);
     return 0;
   case WM_DESTROY:
@@ -2693,6 +3010,8 @@ static int l_ui_create(lua_State *L)
                option_flag(L, "small") ? g_font_small : g_font_ui;
   SendMessageW(window, WM_SETFONT, (WPARAM)(font ? font : g_font_ui), TRUE);
   if (kind == UI_SLIDER) {
+    if (SetPropW(window, L"YacaScaleProc", (HANDLE)GetWindowLongPtrW(window, GWLP_WNDPROC)))
+      SetWindowLongPtrW(window, GWLP_WNDPROC, (LONG_PTR)scale_proc);
     SendMessageW(window, TBM_SETRANGE, FALSE, MAKELPARAM(80, 150));
     SendMessageW(window, TBM_SETTICFREQ, 10, 0);
     SendMessageW(window, TBM_SETPAGESIZE, 0, 5);
@@ -4142,7 +4461,7 @@ static int l_ui_flag(lua_State *L)
     yaca_fx_start(handle->window, YACA_SELECT, handle->flag == 1 ? 256 : 0, flag == 1 ? 256 : 0, 155, 0, NULL, NULL);
   handle->flag = flag;
   handle->density = density;
-  if ((handle->kind == UI_LIST || handle->kind == UI_BUTTON) && handle->flag)
+  if ((handle->kind == UI_LIST || (handle->kind == UI_BUTTON && strcmp(handle->symbol, "dayrange"))) && handle->flag)
     SetWindowPos(handle->window, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
   InvalidateRect(handle->window, NULL, FALSE);
   return 0;
@@ -4358,6 +4677,13 @@ static int l_ui_run(lua_State *L)
   yaca_set_main_state(L);
   yaca_events_dispatch();
   while ((received = GetMessageW(&message, NULL, 0, 0)) > 0) {
+    if (message.message == WM_KEYDOWN && message.wParam == VK_ESCAPE) {
+      int drag = handle_id(GetCapture());
+      if (drag && g_handles[drag].drag_from) {
+        ReleaseCapture();
+        continue;
+      }
+    }
     if (finder && IsDialogMessageW(finder, &message)) continue;
     HWND root = message.hwnd != NULL ? GetAncestor(message.hwnd, GA_ROOT) : NULL;
     int id = root && root == g_active_top ? handle_id(root) : 0;
@@ -4410,7 +4736,7 @@ static int l_ui_run(lua_State *L)
           if (edit_command(root, key == VK_F3 ? 1408 : key == 'F' ? 1407 : 1406, 1)) continue;
         }
         if (key == VK_F1 || key == VK_ESCAPE || (ctrl && GetKeyState(VK_MENU) >= 0 &&
-            (key == 'N' || key == 'D' || key == 'B' || key == 'T' || key == 'W' || key == VK_TAB || (key >= '1' && key <= '9') || key == 'J' || key == 'M' || key == 'O' || key == 'L' || key == VK_OEM_COMMA || (shift && key == 'C')))) {
+            (key == 'N' || key == 'D' || key == 'B' || key == 'T' || key == 'W' || key == VK_TAB || (key >= '1' && key <= '9') || key == 'J' || key == 'M' || key == 'O' || key == 'L' || key == VK_OEM_COMMA || (shift && (key == 'C' || key == VK_PRIOR || key == VK_NEXT))))) {
           if (!(message.lParam & 0x40000000))
             yaca_event_push("ui", id, "shortcut", key + (shift && ctrl ? 256 : 0) + (ctrl && key == VK_F1 ? 512 : 0), NULL, 0);
           continue;

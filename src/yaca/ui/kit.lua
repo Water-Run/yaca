@@ -20,6 +20,13 @@ local companions = {}
 local pages = {}
 local sched = require("yaca.sched")
 
+-- Tell a programmatic action to wait for the user instead of addressing a modal surface.
+--@param none Uses the private dialog stack.
+--@return boolean True while a modal prompt owns input.
+function M.modal()
+    return #modal_stack > 0
+end
+
 -- Create a window or control and remember its top-level owner.
 --@param kind string Control kind accepted by ui_create.
 --@param parent integer|nil Parent handle, or nil for a top-level window.
