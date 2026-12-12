@@ -217,7 +217,7 @@ def example_document(language):
 #@param language str Interface language key.
 #@param server HTTPServer Bound local model fixture.
 #@return None No return value.
-#@effect Starts and closes the private GUI, runs read and side requests, and denies the proposed write.
+#@effect Exercises a second connection in a cancelled draft, runs local requests and denies the proposed write.
 #@error Raises on a missing window, an unexpected tool request or any capture failure.
 def illustrate(exe, workspace, destination, language, server):
     words = EXAMPLES[language]
@@ -234,7 +234,9 @@ def illustrate(exe, workspace, destination, language, server):
             config.write(("[Model]\r\nProtocol=openai\r\nName=local-chat\r\n"
                           "Endpoint=http://127.0.0.1:%d/v1/chat/completions\r\n"
                           "[Updates]\r\nAutomatic=0\r\n[Interface]\r\nLanguage=%s\r\nTheme=light\r\nAnimate=0\r\n"
-                          "[Agent]\r\nPermission=readonly\r\n" % (server.server_port, language)).encode("ascii"))
+                          "[Agent]\r\nDefaultMode=Std\r\n"
+                          "[Permission.User]\r\nRead=allow\r\nWrite=confirm\r\nDelete=deny\r\n"
+                          "Shell=deny\r\nOutsideWorkspace=deny\r\n" % (server.server_port, language)).encode("ascii"))
         sample = os.path.join(home, "backup.md")
         with open(sample, "wb") as output:
             output.write(example_document(language).encode("utf-8"))
@@ -248,6 +250,9 @@ def illustrate(exe, workspace, destination, language, server):
         editor = find(proc, main, u"Edit")
         time.sleep(0.4)
         options = dialog(proc, main, 1206, u"设置" if language == "zh" else u"Settings")
+        # Verify the five visible rules in the order used by the manual's log analysis example.
+        assert [send(find(proc, options, u"ComboBox", index=i), 0x147) for i in range(6)] == [0, 0, 1, 2, 2, 2]
+        text(find(proc, options, u"Edit"), u"修改前说明原因。" if language == "zh" else u"Explain each change before making it.")
         capture(options, os.path.join(destination, "settings.png"))
         caption = u"发送优先级" if language == "zh" else u"Send priority"
         click(proc, options, caption)
@@ -263,6 +268,20 @@ def illustrate(exe, workspace, destination, language, server):
         capture(settings, os.path.join(destination, "connection.png"))
         click(proc, settings, words["cancel"])
         idle(main)
+        # Only the loopback model receives requests. The second row illustrates the selection before Save.
+        connections = dialog(proc, main, 1209, u"模型连接" if language == "zh" else u"Model connections")
+        click(proc, connections, u"新增" if language == "zh" else u"Add")
+        second = find(proc, title=words["connection"])
+        text(find(proc, second, u"Edit"), u"https://lab.example/v1/chat/completions")
+        text(find(proc, second, u"Edit", index=1), u"lab-chat")
+        click(proc, second, words["save"])
+        idle(connections)
+        models = find(proc, connections, u"ListBox")
+        assert send(models, 0x18B) == 2 and send(models, 0x188) == 1
+        capture(connections, os.path.join(destination, "connections.png"))
+        click(proc, connections, words["cancel"])
+        idle(main)
+        click(proc, main, u"Readonly")
         text(editor, words["inspect"])
         click(proc, main, words["send"])
         wait_for_answer(proc, main, data, words, words["reply"])
@@ -311,7 +330,7 @@ def illustrate(exe, workspace, destination, language, server):
         capture(updates, os.path.join(destination, "updates.png"))
         click(proc, updates, words["close"])
         idle(main)
-        print(language, "eleven screenshots captured")
+        print(language, "twelve screenshots captured")
     finally:
         if proc is not None:
             if main:

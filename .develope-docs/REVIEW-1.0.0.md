@@ -17,7 +17,7 @@
 | `native/ui.c`、`native/markdown.c`、`ui/reader.lua`、`ui/ink.lua`、`ui/markdown.lua` | 颜色对及高对比度、切换主题时的选区与字符范围、GDI 资源、拖动捕获、键盘优先级和输入法、标准 Markdown 解析回调、只读查看器的单色排版、文件选择器、分批渲染和关闭后取消 |
 | `app.lua`、`ui/window.lua`、`ui/layout.lua`、`ui/dialogs.lua`、`ui/kit.lua`、`i18n.lua`、`selftest.lua` | 动态按钮顺序、当前/默认模式、对话标注、连接列表、快捷键、窗口销毁、权限状态与重启参数。实机截图复查并修正流式答复标题粘连、图标偏位及英文选项截断 |
 | `tools/build.lua`、`tools/deps.lua`、`tools/package_release.py` 与资源 | 静态库组成、依赖锁和补丁、无解包启动方式、PE 版本字段、唯一程序附件、发布草稿、离线阅读副本及互链 |
-| `test/` | 确认独立数据目录、回环服务、临时 RSA 密钥和合成凭据。GUI 测试只操作本次创建的进程。核对测试结束路径、截图内容和双语手册示例 |
+| `test/` | 确认独立数据目录、回环服务、临时 RSA 密钥和合成凭据。GUI 测试只操作本次创建的进程。核对测试结束路径、截图内容和双语手册示例。`manual_screens.py` 在隔离配置中逐项核对 User 的五项权限，第二个模型只编辑草稿并取消，不发送请求 |
 
 仍需由实际操作者确认接受系统提权后的桌面行为、所用模型服务和实际 SSH 服务器的协商范围。
 以上复核由 Codex 完成，未声称独立人工签署。
