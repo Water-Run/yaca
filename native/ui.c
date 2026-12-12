@@ -424,7 +424,7 @@ static void paint_window(const ui_handle *handle, HDC dc)
         RECT line = group->box;
         if (IsRectEmpty(&line) || !RectVisible(dc, &line)) continue;
         line.top += scale(9);
-        outline(dc, line, palette(GRAY30, COLOR_WINDOWTEXT), 1);
+        outline(dc, line, palette(GRAY30, COLOR_WINDOWTEXT), max(1, scale(1)));
         if (!group->title[0]) continue;
         SIZE size = {0};
         GetTextExtentPoint32W(dc, group->title, lstrlenW(group->title), &size);
@@ -440,8 +440,10 @@ static void paint_window(const ui_handle *handle, HDC dc)
       const ui_handle *child = &g_handles[index];
       if ((child->kind == UI_EDIT || child->kind == UI_MULTILINE || child->kind == UI_INPUT) &&
           child->window && &g_handles[child->parent] == handle && RectVisible(dc, &child->field) &&
-          (GetWindowLongW(child->window, GWL_STYLE) & WS_VISIBLE))
+          (GetWindowLongW(child->window, GWL_STYLE) & WS_VISIBLE)) {
         paint_field(dc, child->field, yaca_fx_value(child->window, YACA_FOCUS, child->editing * 256), CANVAS);
+        if (child->danger) outline(dc, child->field, palette(RED, COLOR_WINDOWTEXT), max(1, scale(1)));
+      }
     }
   }
   RestoreDC(dc, saved);
@@ -5558,7 +5560,9 @@ static int l_ui_flag(lua_State *L)
     yaca_fx_start(handle->window, YACA_SELECT, handle->flag == 1 ? 256 : 0, flag == 1 ? 256 : 0, 155, 0, NULL, NULL);
   handle->flag = flag;
   handle->density = density;
-  if (handle->kind == UI_EDIT) handle->danger = flag != 0;
+  if (handle->kind == UI_EDIT || handle->kind == UI_LABEL) handle->danger = flag != 0;
+  if (handle->kind == UI_EDIT && !IsRectEmpty(&handle->field))
+    InvalidateRect(GetParent(handle->window), &handle->field, FALSE);
   if ((handle->kind == UI_LIST || (handle->kind == UI_BUTTON && strcmp(handle->symbol, "dayrange"))) && handle->flag)
     SetWindowPos(handle->window, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
   InvalidateRect(handle->window, NULL, FALSE);

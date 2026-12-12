@@ -143,6 +143,33 @@ test("Poe and Bailian service identity and request fields", function()
     end
     poe.model = "another-bot"
     equal(catalog.effort(poe), "default")
+    local names, selected = catalog.models(11, "claude-sonnet-5.5")
+    equal(names[selected], "claude-sonnet-5.5")
+    assert(#names > 100)
+    local seen, incomplete = {}, 0
+    for _, id in ipairs(names) do
+        assert(not seen[id], "duplicate model")
+        seen[id] = true
+        local icon, publisher, needs_test = catalog.describe(11, id)
+        assert(icon >= 201 and icon <= 212 and #publisher > 0)
+        local size = catalog.context_size(11, id)
+        assert(size >= 4096 and size <= 10000000)
+        if needs_test then incomplete = incomplete + 1 end
+    end
+    assert(incomplete > 0 and incomplete < #names)
+    equal(catalog.context_size(11, "grok-4.7"), 500000)
+    equal(catalog.filter(11, names, "OPenai 5.4-nano")[1], "gpt-5.4-nano")
+    equal(#catalog.filter(11, names, ".*["), 0)
+    for _, row in ipairs({ { "gpt-5.4", "off", "reasoning_effort", "none" },
+        { "mimo-v2.6-pro-el", "on", "enable_thinking", true },
+        { "mimo-v2.6-pro-el", "off", "enable_thinking", false },
+        { "claude-opus-4.8", "max", "output_effort", "max" },
+        { "gemini-3.5-flash-lite", "minimal", "thinking_level", "minimal" } }) do
+        poe.model, poe.effort = row[1], row[2]
+        local adapted = json.decode(openai.build(config.model(poe), "", {}, {}).body)
+        equal(adapted[row[3]], row[4])
+        equal(adapted.model, row[1])
+    end
     bailian.endpoint = "https://example.invalid/v1/chat/completions"
     equal(catalog.index(bailian), catalog.custom)
 end)

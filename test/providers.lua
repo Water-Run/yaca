@@ -1,0 +1,120 @@
+--[[
+Author: WaterRun
+Date: 2026-12-13
+File: providers.lua
+Description: Open every preset in the real editor without sending credentials. Verify gateway filtering, retention of custom limits and stable selection after save, reopen and cancellation.
+]]
+
+package.path = "src/?.lua;" .. package.path
+local f = require("test.fixture")
+local op = f.op
+local config = require("yaca.config")
+local catalog = require("yaca.providers.catalog")
+local native = require("yaca.native")
+local secret = require("yaca.secret")
+local output = arg[2] and assert(native.fs_full_path(arg[2]))
+if output then assert(require("yaca.fsx").mkdirs(output)) end
+
+-- Capture only the isolated connection editor. No test key has been entered at any capture point.
+--@param main integer Fixture frame.
+--@param name string ASCII filename stem.
+--@return nil No return value.
+--@effect Writes a PNG only when the caller supplied a capture directory.
+local function snapshot(main, name)
+    if not output then return end
+    f.wait(230)
+    local w, h, pixels = f.wire.capture(main)
+    require("tools.png").write(output .. "\\" .. name .. ".png", w, h, pixels)
+end
+
+-- Locate the exact displayed id, allowing the descriptive suffix for unverified endpoints.
+--@param combo integer Test model selector.
+--@param id string Literal public id.
+--@return integer One-based index of the matching model.
+--@error Rejects a model absent from the open menu.
+local function position(combo, id)
+    for i = 1, op(combo, "choices") do
+        local label = op(combo, "option", i)
+        if label == id or label:sub(1, #id + 2) == id .. "  " then return i end
+    end
+    error("missing model " .. id)
+end
+
+-- Check each named channel through its own Add and Back route, then configure an offline example.
+--@param root string Disposable installation path.
+--@param data string Temporary preferences containing a synthetic credential only.
+--@return nil No return value.
+--@effect Opens selectors and commits one profile. The network test and submit actions are never used.
+--@error Rejects an unexpected service name, changed credentials, bad selection, stale limits or a missing focus indicator.
+f.case("Preset catalog and filtered model editor", function(root, data)
+    f.configure(data)
+    f.start(root, root)
+    local main = f.control(nil, nil, "New chat  -  yaca")
+    local home = f.menu(main, 1209, "Model connections")
+    f.click(home, "Add")
+    for index, provider in ipairs(catalog.rows) do
+        local first = f.control(main, nil, "Add model")
+        f.click(first, provider.title)
+        local edit = f.control(main, nil, "Model and connection")
+        local models = f.control(edit, "ComboBox")
+        local names = catalog.models(index)
+        assert(op(models, "choices") == #names + 1)
+        assert(op(models, "option", 1) == provider.model)
+        assert(op(models, "option", #names + 1) == "Other model…")
+        assert(op(f.control(edit, "Edit"), "masked") ~= 0)
+        f.click(edit, "Choose a service")
+    end
+    f.click(f.control(main, nil, "Add model"), "Poe")
+    local edit = f.control(main, nil, "Model and connection")
+    local model = f.control(edit, "ComboBox")
+    local effort = f.control(edit, "ComboBox", nil, 3)
+    local key = f.control(edit, "Edit")
+    local size = f.control(edit, "Edit", nil, 2)
+    local filter = f.control(edit, "Edit", nil, secret.windows_available() and 6 or 9)
+    local total = op(model, "choices")
+    assert(total > 100)
+    f.click(edit, "Save")
+    f.control(edit, "Static", "This service requires an API key.")
+    snapshot(main, "missing")
+    op(filter, "text", "XAI 4.7")
+    f.wait(250)
+    assert(op(model, "choices") == 3 and op(model, "option", 1):find("Current", 1, true))
+    op(model, "choose", position(model, "grok-4.7"))
+    f.wait(300)
+    assert(op(size, "text") == "500000")
+    assert(op(effort, "option", op(effort, "index")) == "High")
+    snapshot(main, "filtered")
+    f.click(edit, "Clear filter")
+    assert(op(model, "choices") == total and op(model, "option", op(model, "index")) == "grok-4.7")
+    op(size, "text", "8192")
+    op(model, "choose", position(model, "gemini-3.8-flash"))
+    f.wait(240)
+    assert(op(size, "text") == "8192")
+    f.click(edit, "Reset Context length to 1048576")
+    assert(op(size, "text") == "1048576")
+    op(filter, "text", "nothing.*[!")
+    f.wait(210)
+    assert(op(model, "choices") == 2, "no-match must keep the chosen model and manual option")
+    f.click(edit, "Clear filter")
+    op(key, "text", "synthetic-provider-test")
+    if not secret.windows_available() then
+        op(f.control(edit, "Edit", nil, 6), "text", "public-fixture")
+        op(f.control(edit, "Edit", nil, 7), "text", "public-fixture")
+    end
+    assert(op(f.control(edit, "Button", "Save"), "point", 1) == 1)
+    home = f.control(main, nil, "Model connections")
+    local saved = config.load(data)
+    assert(saved.model == "gemini-3.8-flash" and saved.context_window == 1048576 and saved.effort == "high")
+    assert(not native.fs_read(data .. "\\config.ini"):find("synthetic-provider-test", 1, true))
+    f.click(home, "Edit")
+    local reopened = f.control(main, nil, "Model and connection")
+    model = f.control(reopened, "ComboBox")
+    assert(op(model, "option", op(model, "index")) == saved.model)
+    op(f.control(reopened, "Edit", nil, 6), "text", "OpenAI")
+    f.wait(190)
+    f.click(reopened, "Model connections")
+    f.control(main, nil, "Model connections")
+    assert(config.load(data).model == saved.model)
+    op(main, "close")
+    f.exit(0)
+end)

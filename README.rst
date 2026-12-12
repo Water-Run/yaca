@@ -219,14 +219,20 @@ Qwen family. The two Alibaba Cloud presets use the pay-as-you-go
 endpoint in Beijing. For a different region or a dedicated endpoint,
 choose **Custom**.
 
+In longer lists, enter a publisher or part of a name in **Filter models**.
+Filtering keeps your selection until you choose another model. The Poe
+preset uses its public model inventory. **Check access** means that Poe
+lists tools but does not specify the compatible endpoint. Verify the
+connection and tool support before starting a task.
+
 1. Click the provider icon. For example, click **DeepSeek**.
 2. Select an available **Model name**. If your model is missing,
    choose **Other model** and enter the name supplied by the provider.
 3. Set **Default reasoning** and **Key storage**. Enter the API key.
    A preset supplies the protocol and endpoint. For a local server
    or a gateway provided by your organization, choose **Custom**.
-4. Click the connection light to test. Green indicates a reply.
-   Point to the light to see the round-trip time. To check tool
+4. Click **Test connection**. Green indicates a reply.
+   Point to the button to see the round-trip time. To check tool
    support, try reading the sample log in section 4.
 
 5. Click **Save**. The back button returns to the list when editing an

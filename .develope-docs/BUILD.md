@@ -118,6 +118,7 @@ build/host/lua.exe test/shells.lua
 | `test/codecs.lua` | 使用构建缓存中 libarchive 的 uu 样本测 RAR、RAR5、CAB 和链接拒绝，另测 TAR、TGZ |
 | `test/catalog.lua` | 在临时目录生成 1000 份真实 XML，检查备份页筛选、多选、清除及恢复 |
 | `test/geometry.lua` | 中英文、两套配色及多组尺寸，逐级检查祖先裁剪及同级遮挡后点击连接页。可传第二参数收集截图 |
+| `test/providers.lua` | 遍历渠道并按厂商、型号及特殊字符筛选。核对手动上下文长度、默认值、保存和重开，不访问模型服务 |
 | `test/scroll.lua`、`test/reader.lua`、`test/replay.lua` | 长回复、许可加载、选区、长文档、滚轮、缩放、换肤以及多轮对话恢复 |
 | `test/startup.lua` | 相同路径下测首次启动、再次启动、已有大量 XML 时的窗口与首项可用时间 |
 | `test/bookmarks.lua` | 侧栏和标记页拖动、筛选、取消、草稿保护和关闭后保序 |

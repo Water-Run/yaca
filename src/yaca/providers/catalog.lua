@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-12
+Date: 2026-12-13
 File: catalog.lua
 Description: Official model service templates, narrowly scoped base URL completion and the identity of an in-memory connection. No credentials are supplied by a template.
 ]]
@@ -43,17 +43,80 @@ M.custom = #M.rows + 1
 local other_models = {
     { "deepseek-v4-pro" },
     { "mimo-v2.6-pro-ultraspeed", "mimo-v2.6-flash" },
-    { "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-luna" },
+    { "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6.1-sol", "gpt-6-astra", "gpt-6-luna" },
     { "claude-fable-5-2", "claude-sonnet-5-5", "claude-haiku-5-5" },
-    { "gemini-3.8-flash", "gemini-3.5-flash-lite" },
-    { "grok-4.6" },
+    { "gemini-4-hydrogen", "gemini-4-argon", "gemini-4-carbon", "gemini-3.8-flash" },
+    { "grok-4.6", "grok-4.5", "grok-4.3" },
     { "MiniMax-M3.1-Flash" },
-    { "glm-5.3-flash" },
-    { "qwen3.7-plus", "qwen3.8-flash" },
+    { "glm-5.3", "glm-5.3-flash", "glm-5.3-flashx" },
+    { "qwen4-35b-a3b", "qwen3.8-max", "qwen3.8-flash", "qwen3.8-2.4t-a95b", "qwen3.8-27b", "qwen3.7-plus" },
     { "kimi-k3.1-pro-highspeed" },
-    { "gemini-3.8-flash", "grok-4.7" },
-    { "deepseek-v4-pro-0813", "qwen4-max", "glm-5.4", "kimi-k3.1-pro", "MiniMax/MiniMax-M4", "mimo-v2.6-pro-ultraspeed" },
+    { "gemini-3.8-flash", "grok-4.7", "gpt-5.4", "claude-opus-4.8" },
+    { "deepseek-v4-pro-0813", "deepseek-v4-flash-0731", "qwen4-max", "qwen4-35b-a3b", "qwen3.8-max",
+      "qwen3.8-flash", "qwen3.8-2.4t-a95b", "qwen3.8-27b", "qwen3.7-plus", "glm-5.4", "glm-5.3",
+      "kimi-k3.1-pro", "kimi-k3", "MiniMax/MiniMax-M4", "mimo-v2.6-pro-ultraspeed" },
 }
+
+local poe, families = {}, {
+    deepseek = 1, mimo = 2, gpt = 3, claude = 4, gemini = 5, grok = 6, minimax = 7, glm = 8,
+    qwen = 9, kimi = 10, ds = 1, gemma = 5,
+}
+local publishers = { OpenAI = 3, Anthropic = 4, Google = 5, DeepSeek = 1, XAI = 6,
+    ["Moonshot AI"] = 10, Xiaomi = 2, Alibaba = 9, MiniMax = 7, ["Z.ai"] = 8 }
+local leading = { [M.rows[11].model] = true }
+for _, model in ipairs(other_models[11]) do leading[model] = true end
+for _, item in ipairs(require("yaca.providers.poe")) do
+    local id, owner, context, confirmed, parameter, choices = table.unpack(item)
+    local levels = { "default" }
+    for option in choices:gmatch("%S+") do levels[#levels + 1] = option end
+    poe[id] = { owner = owner, context = context > 0 and context or nil, confirmed = confirmed,
+        parameter = parameter, levels = levels }
+    if not leading[id] then other_models[11][#other_models[11] + 1] = id end
+end
+
+-- Resolve an upstream icon and searchable publisher without rewriting a gateway's wire identifier.
+--@param index integer Service number selected by the user.
+--@param id string Exact API model name.
+--@return integer Resource identifier for the model family, falling back to the selected service.
+--@return string Public publisher and family names for local filtering.
+--@return boolean True when a Poe model has no declared Chat Completions endpoint.
+function M.describe(index, id)
+    local metadata = index == 11 and poe[id]
+    local family = (index == 11 or index == 12) and families[id:lower():match("^([a-z]+)")]
+    local brand = family or metadata and publishers[metadata.owner] or index
+    local title = M.rows[brand] and M.rows[brand].title or ""
+    return brand + 200, metadata and metadata.owner .. " " .. title or title, metadata and not metadata.confirmed or false
+end
+
+-- Choose a model-specific context default without using a gateway's representative model for every account.
+--@param index integer Provider number.
+--@param id string|nil Current model, absent during manual entry.
+--@return integer Advertised size when available, otherwise the editable service or custom default.
+function M.context_size(index, id)
+    if index == 11 then return poe[id] and poe[id].context or 128000 end
+    if index == 12 and id and id:lower():match("^glm") then return 200000 end
+    return M.rows[index] and M.rows[index].context or 128000
+end
+
+-- Filter a provider list by literal model tokens or publisher, in the same order as the unfiltered menu.
+--@param index integer Preset index.
+--@param names table All known model ids, including a previously saved custom id.
+--@param query string User text from this connection editor only.
+--@return table Matching ids without action labels.
+function M.filter(index, names, query)
+    local result, terms = {}, {}
+    for token in query:lower():gmatch("%S+") do terms[#terms + 1] = token end
+    for _, id in ipairs(names) do
+        local _, publisher = M.describe(index, id)
+        local text = (id .. " " .. publisher):lower()
+        local match = true
+        for _, term in ipairs(terms) do
+            if not text:find(term, 1, true) then match = false break end
+        end
+        if match then result[#result + 1] = id end
+    end
+    return result
+end
 
 -- Build a per-editor choice list. Never replace a previously configured id during catalog updates.
 --@param index integer Provider number.
@@ -151,9 +214,7 @@ function M.efforts(row)
     if index == 10 then return { "default", "low", "high", "max" } end
     if index == 11 then
         local name = row.model or row.name
-        if name == "claude-sonnet-5.5" then return { "default", "low", "medium", "high", "xhigh", "max" } end
-        if name == "grok-4.7" then return { "default", "low", "medium", "high", "xhigh" } end
-        if name == "gemini-3.8-flash" then return { "default", "low", "medium", "high" } end
+        return poe[name] and poe[name].levels or { "default" }
     end
     if index == 2 or index == 8 then return { "default", "off", "on" } end
     if index == 5 then return { "default", "low", "medium", "high" } end
@@ -175,7 +236,8 @@ function M.map_effort(row, choice)
         if valid.xhigh then return "xhigh" end
         if valid.max then return "max" end
     end
-    if choice == "off" then return "default" end
+    if choice == "off" or choice == "instant" then return valid.off and "off" or "default" end
+    if choice == "minimal" then return valid.low and "low" or "default" end
     if choice == "low" or choice == "medium" or choice == "high" or choice == "on"
         or choice == "xhigh" or choice == "max" then
         return valid.high and "high" or valid.on and "on" or "default"
@@ -208,9 +270,10 @@ function M.adapt(body, model)
     end
     if row.title == "Poe" then
         if effort == "default" then return end
-        local key = model.name == "claude-sonnet-5.5" and "effort"
-            or model.name == "gemini-3.8-flash" and "thinking_level" or "reasoning_effort"
-        body[key] = effort
+        local record = poe[model.name or model.model]
+        if not record or record.parameter == "" then return end
+        if record.parameter == "enable_thinking" then body.enable_thinking = effort == "on"
+        else body[record.parameter] = effort == "off" and "none" or effort end
         return
     end
     if row.title == "MiniMax" and (model.name == "MiniMax-M4" or model.name == "MiniMax-M3.1-Flash") then

@@ -149,6 +149,27 @@
 工作目录和空列表提示，非自动备份时的手动操作，模型型号数量及切换时的相关字段，
 许可文档的重排，快捷键显示及随问。物理 DPI、模拟比例、回环和真实模型各自记录。
 
+## 服务目录与连接编辑
+
+来源为 [Poe 公共接口](https://api.poe.com/v1/models) 和
+[字段说明](https://creator.poe.com/api-reference/listModels)。
+原始 JSON 观测于 2026-12-13，SHA-256 为
+`487431901b5246f4222c929ee143fd12b5dc3f62ebb3f0b5d5356a2db0b64c3c`。
+287 条记录中，109 条标明文本输入、文本输出和工具调用。其中 34 条明确列出
+Chat Completions，另 75 条的接口列表为空，应用内标为需测试。只保留型号、
+发布者、上下文、接口状态和支持的推理字段。用
+`build/host/lua.exe tools/poe_catalog.lua <本地响应文件> 2026-12-13`
+生成离线表。不会在用户打开连接页时查询账户或发送密钥。
+
+另核对 [OpenAI](https://developers.openai.com/api/docs/models)、
+[Claude](https://platform.claude.com/docs/en/models/overview)、
+[Gemini](https://ai.google.dev/gemini-api/docs/models)、
+[DeepSeek](https://api-docs.deepseek.com/)、[Grok](https://docs.x.ai/developers/models/grok-4.7)、
+[GLM](https://docs.z.ai/guides/overview/overview)、[Kimi](https://platform.moonshot.cn/docs/introduction)、
+[MiniMax](https://platform.minimax.io/docs/guides/models-intro) 和
+[百炼](https://help.aliyun.com/zh/model-studio/models) 文档。服务为地区、账号、
+协议提供的型号不同。列表能力和请求参数测试不等同于生产接口逐一联网验证。
+
 第四轮两端均通过 80 个单元检查和 24 组应用用例。2008 登录会话还通过
 `visual-night01d.txt` 和 `visual-night01dui.txt` 对应的窗口、密钥、
 重启保护、随机导航、模型页、标记、历史恢复与工作流。新种子 153115 第四轮

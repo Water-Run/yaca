@@ -241,6 +241,7 @@ static int reachable(HWND window, POINT point)
  *   Highlighted returns the selection endpoints. Bounds returns the four screen edges.
  *   Point checks or clicks an unobscured client point and returns success as an integer.
  *   Children returns a table of direct visible window identifiers. Class returns a control class.
+ *   Option reads a bounded fixture combo caption. Focus reports keyboard focus in the target thread.
  * @effect Exercises only the child frame and measures synchronized pointer, CPU and GDI work.
  * @ownership Releases temporary text buffers.
  * @error Raises for stale controls, unrecognized actions or hung windows.
@@ -381,6 +382,21 @@ static int operate(lua_State *L)
   else if (!strcmp(action, "trees")) result = send_control(window, 0x1105, 0, 0);
   else if (!strcmp(action, "selection")) result = send_control(window, LB_GETCURSEL, 0, 0) + 1;
   else if (!strcmp(action, "choices")) result = send_control(window, CB_GETCOUNT, 0, 0);
+  else if (!strcmp(action, "option")) {
+    WCHAR kind[32], caption[1024] = {0};
+    luaL_argcheck(L, GetClassNameW(window, kind, 32) && !lstrcmpiW(kind, L"ComboBox"), 1, "expected a combo");
+    LRESULT length = send_control(window, CB_GETLBTEXTLEN, arg - 1, 0);
+    if (length < 0 || length >= 1024) return luaL_error(L, "invalid fixture option");
+    LRESULT got = send_control(window, CB_GETLBTEXT, arg - 1, (LPARAM)caption);
+    if (got < 0 || got > length) return luaL_error(L, "fixture caption unavailable");
+    yaca_push_wide(L, caption, (int)got);
+    return 1;
+  }
+  else if (!strcmp(action, "focus")) {
+    GUITHREADINFO info = {0};
+    info.cbSize = sizeof(info);
+    result = GetGUIThreadInfo(GetWindowThreadProcessId(window, NULL), &info) && info.hwndFocus == window;
+  }
   else if (!strcmp(action, "index")) result = send_control(window, CB_GETCURSEL, 0, 0) + 1;
   else if (!strcmp(action, "length")) result = send_control(window, WM_GETTEXTLENGTH, 0, 0);
   else if (!strcmp(action, "highlight")) result = send_control(window, EM_SETSEL, arg, luaL_checkinteger(L, 4));

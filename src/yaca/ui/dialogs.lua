@@ -147,15 +147,42 @@ function M.settings(owner, settings, on_saved, navigate)
         inputs[id] = kit.create(kind, form, options)
         return inputs[id]
     end
-    local protocol, endpoint, name, model, ids, selected
-    if service then
-        ids, selected = catalog.models(provider, settings.model)
-        model = property("model", "model_name", "combo")
-        local options, icons = { table.unpack(ids) }, {}
-        for i = 1, #ids do icons[i] = provider + 200 end
+    local protocol, endpoint, name, model, ids, all_ids, selected
+    local filter, filter_label, count_label, clear_filter
+    local chosen, uncertain, custom_name
+    -- Preserve the explicit selection while filtering. The label never becomes the wire id.
+    --@param query string Search text or an empty string.
+    --@return integer Number of actual matches, excluding the retained selection and the manual option.
+    --@effect Replaces the dropdown rows without changing credentials, model choice or save state.
+    local function refill(query)
+        ids = catalog.filter(provider, all_ids, query)
+        local count, current = #ids, 0
+        for i, id in ipairs(ids) do if chosen == id then current = i break end end
+        local keep = chosen and current == 0
+        if keep then table.insert(ids, 1, chosen) current = 1 end
+        local options, icons = {}, {}
+        for i, id in ipairs(ids) do
+            local icon, _, check = catalog.describe(provider, id)
+            icons[i] = icon
+            options[i] = (keep and i == 1 and t("keep_model", id) or id)
+                .. (check and "  ·  " .. t("model_unverified") or "")
+        end
         options[#options + 1] = t("custom_model")
-        kit.items(model, options, selected, icons)
-        name = property("name", "model_name", "edit")
+        kit.items(model, options, custom_name and #options or current, icons)
+        if filter then
+            native.ui_text(count_label, t("model_matches", count, #all_ids))
+            native.ui_enable(clear_filter, query ~= "")
+        end
+        return count
+    end
+    if service then
+        all_ids, selected = catalog.models(provider, settings.model)
+        chosen = all_ids[selected]
+        local _, _, requires_test = catalog.describe(provider, chosen)
+        uncertain = requires_test
+        model = property("model", "model_name", "combo")
+        name = property("name", "custom_model_id", "edit")
+        refill("")
     else
         protocol = property("protocol", "protocol", "combo")
         kit.items(protocol, PROTOCOL_LABELS, index_of(PROTOCOLS, settings.protocol))
@@ -172,6 +199,7 @@ function M.settings(owner, settings, on_saved, navigate)
     local storage = property("storage", "key_storage", "combo")
     kit.items(storage, names, index_of(methods, method))
     local levels = catalog.efforts(settings)
+    local preferred = settings.effort or "default"
     local level_labels = {}
     for i, level in ipairs(levels) do level_labels[i] = t("effort_" .. level) end
     local effort = kit.create("combo", form)
@@ -185,7 +213,7 @@ function M.settings(owner, settings, on_saved, navigate)
     local reveal = kit.create("check", form, { text = t("show_key") })
     local privacy = kit.create("label", form, { muted = true, small = true })
     local fields = { { "context_window", "context_window" }, { "max_tokens", "max_output" }, { "timeout", "timeout" } }
-    local defaults = { context_window = service and service.context or 128000, max_tokens = 0, timeout = 300 }
+    local defaults = { context_window = catalog.context_size(provider, chosen), max_tokens = 0, timeout = 300 }
     for _, f in ipairs(fields) do
         local input = property(f[1], f[2], "edit", { text = tostring(settings[f[1]]) })
         kit.number(form, input, f[1], t(f[2]), defaults[f[1]])
@@ -194,11 +222,19 @@ function M.settings(owner, settings, on_saved, navigate)
     local password = property("password", "key_required", "edit", { password = true, eye = true })
     local repeat_key = property("confirmation", "key_repeat", "edit", { password = true, eye = true })
     local reminder = property("hint", "key_hint", "edit", { text = settings.key_hint or "" })
+    if all_ids and #all_ids > 7 then
+        filter_label = kit.create("label", form, { text = t("filter_models") })
+        filter = kit.create("edit", form, { tip = t("filter_models_tip") })
+        count_label = kit.create("label", form, { small = true, muted = true })
+        clear_filter = kit.create("button", form, { text = t("clear_model_filter"), symbol = "close", tab = 3 })
+        native.ui_text(count_label, t("model_matches", #all_ids, #all_ids))
+        native.ui_enable(clear_filter, false)
+    end
     local seal
     local test = kit.create("button", frame, { symbol = "light", text = t("test") })
     local result = kit.create("label", frame, { small = true, muted = true, rail = true })
     kit.action_bar(frame, viewport, result, cancel_button, save_button, test)
-    local busy, cancel_probe, custom_name, width, height
+    local busy, cancel_probe, width, height
     -- Align credentials above optional connection tuning. Never create hidden credentials for another service.
     --@param w integer Logical width.
     --@param h integer Logical height.
@@ -207,20 +243,28 @@ function M.settings(owner, settings, on_saved, navigate)
     local function layout(w, h)
         width, height = w, h
         local stacked = w < 743
-        local rows = service and (custom_name and 4 or 3) or 5
+        local rows = (service and (custom_name and 4 or 3) or 5) + (filter and 1 or 0)
         local creating = not locked and method == "password"
         if creating then rows = rows + (stacked and 3 or 2) end
-        local height = 105 + rows * 36 + (stacked and 57 or 0)
+        local height = 94 + rows * 36 + (stacked and 61 or 0)
         native.ui_extent(form, height + 198)
         local x, y, body = kit.group(form, 1, t("model_access_group"), 12, 44, w - 24, height)
         local caption = body >= 550 and 146 or 113
         kit.place(list, 17, 8, 193, 30)
         kit.place(heading, 222, 9, w - 239, 30)
+        if filter then
+            local space = math.min(410, body - caption - 158)
+            kit.place(filter_label, x, y + 6, caption - 4, 24)
+            kit.place(filter, x + caption, y, space, 30)
+            kit.place(clear_filter, x + caption + space + 4, y, 30, 30)
+            kit.place(count_label, x + caption + space + 44, y + 6, 112, 22)
+            y = y + 36
+        end
         for _, id in ipairs({ "protocol", "endpoint", "model", "name", "storage", "key" }) do
             if inputs[id] then
                 local show = id ~= "name" or not service or custom_name == true
                 native.ui_show(inputs[id], show)
-                native.ui_show(labels[id], show and not (id == "name" and service))
+                native.ui_show(labels[id], show)
                 if show then
                     kit.place(labels[id], x, y + 6, caption - 4, 24)
                     if id == "storage" then
@@ -230,7 +274,7 @@ function M.settings(owner, settings, on_saved, navigate)
                         kit.place(effort, stacked and x + caption or ex + 148, ey, stacked and body - caption or 131, 220)
                     end
                     kit.place(inputs[id], x + caption, y, body - caption - (id == "storage" and not stacked and 291 or id == "key" and (locked and 240 or 78) or 0),
-                        (id == "protocol" or id == "model" or id == "storage") and 220 or 31)
+                        id == "model" and filter and 330 or (id == "protocol" or id == "model" or id == "storage") and 220 or 31)
                     if id == "key" then
                         native.ui_show(protect, locked)
                         native.ui_show(replace, locked)
@@ -264,7 +308,7 @@ function M.settings(owner, settings, on_saved, navigate)
         native.ui_text(privacy, t(creating and "key_hint_note" or method == "password" and "key_portable" or method == "windows" and "key_local" or "key_warning"))
         local advice_h = stacked and 38 or 23
         kit.place(advice, x, y + 2, body, advice_h)
-        kit.place(privacy, x, y + advice_h + 3, body, 42)
+        kit.place(privacy, x, y + advice_h + 3, body, stacked and 38 or 26)
         x, y, body = kit.group(form, 2, t("network_options"), 12, 53 + height, w - 24, 134)
         local col = (body + 12) // 3
         for i, f in ipairs(fields) do
@@ -288,6 +332,7 @@ function M.settings(owner, settings, on_saved, navigate)
     --@param none Reads this editor only.
     --@return table|nil Connection snapshot.
     --@return string|nil Validation reason.
+    --@return integer|nil Visible field requiring correction.
     --@effect Clears the previous key after a custom server origin change.
     local function collect()
         local selected_protocol = service and (service.protocol or "openai") or PROTOCOLS[native.ui_index(protocol)]
@@ -295,28 +340,28 @@ function M.settings(owner, settings, on_saved, navigate)
         local candidate = { protocol = selected_protocol, endpoint = catalog.resolve(url, selected_protocol),
             variant = service and service.variant or "",
             effort = levels[native.ui_index(effort)] or "default",
-            model = model and ids[native.ui_index(model)] or util.trim(native.ui_text(name)),
+            model = chosen or util.trim(native.ui_text(name)),
             api_key = util.trim(native.ui_text(key)), proxy = util.trim(native.ui_text(proxy)), protected_key = "", key_hint = "" }
         local host = origin(candidate.endpoint)
-        if not host then return nil, t("bad_address") end
+        if not host then return nil, t("bad_address"), endpoint end
         if locked then
-            if authority ~= host then return nil, t("new_key") end
+            if authority ~= host then return nil, t("new_key"), replace end
             candidate.protected_key, candidate.key_hint = settings.protected_key, settings.key_hint
-        elseif replacing and candidate.api_key == "" then return nil, t("missing_key") end
+        elseif replacing and candidate.api_key == "" then return nil, t("missing_key"), key end
         if authority and authority ~= host and candidate.api_key ~= "" and candidate.api_key == secret.peek(settings) then
             authority = host
             native.ui_text(key, "")
-            return nil, t("new_key")
+            return nil, t("new_key"), key
         end
         authority = host
         local issue = config.missing(candidate)
-        if issue then return nil, t(issue) end
+        if issue then return nil, t(issue), issue == "missing_model" and name or locked and replace or key end
         for _, f in ipairs(fields) do
             local n = config.number(f[1], native.ui_text(inputs[f[1]]))
-            if not n then return nil, t("invalid_value", t(f[2]), table.unpack(config.LIMITS[f[1]])) end
+            if not n then return nil, t("invalid_value", t(f[2]), table.unpack(config.LIMITS[f[1]])), inputs[f[1]] end
             candidate[f[1]] = n
         end
-        if candidate.proxy ~= "" and not http.parse_proxy(candidate.proxy) then return nil, t("invalid_proxy") end
+        if candidate.proxy ~= "" and not http.parse_proxy(candidate.proxy) then return nil, t("invalid_proxy"), proxy end
         return candidate
     end
     -- Update the probe without stealing focus from another document.
@@ -337,8 +382,13 @@ function M.settings(owner, settings, on_saved, navigate)
         native.ui_enable(protect, not busy)
         native.ui_enable(replace, not busy)
         native.ui_enable(effort, not busy and #levels > 1)
+        if filter then
+            native.ui_enable(filter, not busy)
+            native.ui_enable(clear_filter, not busy and native.ui_text(filter) ~= "")
+        end
         probe.paint(test, state)
-        local message = error_text or state.detail or t(locked and "key_locked" or "model_access")
+        local message = error_text or state.detail or t(locked and "key_locked" or uncertain and "poe_unknown" or "model_access")
+        native.ui_flag(result, (owner.invalid or state.flag == 3) and 1 or 0)
         native.ui_text(result, message)
         native.ui_tip(result, message)
     end
@@ -351,8 +401,33 @@ function M.settings(owner, settings, on_saved, navigate)
         owner.dirty = true
         owner.invalid = false
         probe.paint(test, { text = t("test"), flag = 0 })
-        native.ui_text(result, t("draft_profile"))
-        native.ui_tip(result, t("draft_profile"))
+        local text = t(uncertain and "poe_unknown" or "draft_profile")
+        native.ui_flag(result, 0)
+        native.ui_text(result, text)
+        native.ui_tip(result, text)
+    end
+    if filter then
+        -- Searching is presentation only, even when no rows match.
+        --@param event table Search edit change.
+        --@return nil No return value.
+        --@effect Keeps the current selection accessible without marking a connection as changed.
+        kit.on(filter, "change", function(event)
+            local query = native.ui_text(filter)
+            local count = refill(query)
+            if owner.invalid or busy then return end
+            local tip = t(count == 0 and "no_model_matches" or query ~= "" and "filtered_model"
+                or uncertain and "poe_unknown" or owner.dirty and "draft_profile" or "model_access")
+            native.ui_text(result, tip)
+            native.ui_tip(result, tip)
+        end)
+        -- Restore every known model without replacing the currently selected id.
+        --@param event table Clear-filter action.
+        --@return nil No return value.
+        --@effect Clears the search and restores input focus.
+        kit.on(clear_filter, "click", function(event)
+            native.ui_text(filter, "")
+            native.ui_focus(filter)
+        end)
     end
     -- Keep the editor open with a visible diagnostic and restore all input controls.
     --@param message string Localized validation or persistence failure.
@@ -382,8 +457,8 @@ function M.settings(owner, settings, on_saved, navigate)
     --@effect Starts at most one password derivation. No asynchronous work survives a discarded editor.
     local function save(event)
         if busy or owner.running then return end
-        local row, reason = collect()
-        if not row then reject(reason) return end
+        local row, reason, field = collect()
+        if not row then reject(reason) if field then native.ui_focus(field) end return end
         if locked or method == "plain" then commit(row) return end
         local pass = native.ui_text(password)
         local confirmation = native.ui_text(repeat_key)
@@ -429,18 +504,36 @@ function M.settings(owner, settings, on_saved, navigate)
     kit.on(save_button, "click", save)
     kit.on(form, "ok", save)
     for _, control in pairs(inputs) do kit.on(control, "change", changed) end
-    kit.on(effort, "select", changed)
+    -- Remember an explicit intensity across temporary model choices with fewer supported levels.
+    --@param event table Reasoning dropdown notification.
+    --@return nil No return value.
+    --@effect Changes the draft only. Switching services does not update an existing conversation.
+    kit.on(effort, "select", function(event)
+        preferred = levels[native.ui_index(effort)] or "default"
+        changed(event)
+    end)
     if service then
         -- Changing a model within one service retains its API key and never substitutes another host.
         --@param event table Model selection notification.
         --@return nil No return value.
         --@effect Shows manual entry only on the explicit Other choice and validates current fields.
         kit.on(model, "select", function(event)
-            local chosen = ids[native.ui_index(model)]
+            chosen = ids[native.ui_index(model)]
             custom_name = not chosen
+            if filter then refill(native.ui_text(filter)) end
+            local _, _, needs_check = catalog.describe(provider, chosen or "")
+            uncertain = needs_check
+            local next_size = catalog.context_size(provider, chosen)
+            local context = inputs.context_window
+            local previous = defaults.context_window
+            defaults.context_window = next_size
+            kit.number_default(context, next_size)
+            if previous ~= next_size and tonumber(native.ui_text(context)) == previous then
+                native.ui_text(context, tostring(next_size))
+            end
             if service.title == "Poe" then
                 local row = { endpoint = settings.endpoint, protocol = settings.protocol, model = chosen }
-                local mapped = catalog.map_effort(row, levels[native.ui_index(effort)] or settings.effort)
+                local mapped = catalog.map_effort(row, preferred)
                 levels, level_labels = catalog.efforts(row), {}
                 for i, level in ipairs(levels) do level_labels[i] = t("effort_" .. level) end
                 kit.items(effort, level_labels, index_of(levels, mapped))
@@ -513,8 +606,8 @@ function M.settings(owner, settings, on_saved, navigate)
     --@effect Performs a single ping only after the selected credential has been unlocked.
     kit.on(test, "click", function(event)
         if busy then return end
-        local row, reason = collect()
-        if not row then reject(reason) return end
+        local row, reason, field = collect()
+        if not row then reject(reason) if field then native.ui_focus(field) end return end
         -- Start the bounded probe with no conversation context.
         --@param none Uses only the checked snapshot.
         --@return nil No return value.
