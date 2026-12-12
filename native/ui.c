@@ -1409,6 +1409,105 @@ static int l_ui_file(lua_State *L)
   return 1;
 }
 
+/* Return the visible RichEdit for the selected document, ignoring all background pages.
+ * @param owner HWND Main application frame.
+ * @return HWND result Visible rich text control, or NULL when the current document has none.
+ */
+static HWND document_text(HWND owner)
+{
+  for (int i = UI_FIRST_ID; i < UI_MAX_HANDLES; ++i) {
+    HWND target = g_handles[i].window;
+    if (target && g_handles[i].kind == UI_RICH && IsChild(owner, target) && IsWindowVisible(target)) return target;
+  }
+  return NULL;
+}
+
+static FINDREPLACEW query;
+static WCHAR needle[256];
+static HWND finder;
+static UINT find_event;
+
+/* Find the next or previous occurrence with one wrap through the visible document.
+ * @param owner HWND Frame hosting the visible document.
+ * @return void result No return value.
+ * @effect Selects and reveals a match or emits the Windows notification sound.
+ */
+static void find_next(HWND owner)
+{
+  HWND target = document_text(owner);
+  if (!target || !needle[0]) return;
+  CHARRANGE selected;
+  FINDTEXTEXW search;
+  SendMessageW(target, EM_EXGETSEL, 0, (LPARAM)&selected);
+  ZeroMemory(&search, sizeof(search));
+  search.lpstrText = needle;
+  DWORD flags = query.Flags & (FR_DOWN | FR_MATCHCASE | FR_WHOLEWORD);
+  int down = (flags & FR_DOWN) != 0;
+  for (int pass = 0; pass < 2; pass++) {
+    search.chrg.cpMin = pass ? (down ? 0 : GetWindowTextLengthW(target)) : (down ? selected.cpMax : selected.cpMin);
+    search.chrg.cpMax = down ? -1 : 0;
+    if (SendMessageW(target, EM_FINDTEXTEXW, flags, (LPARAM)&search) >= 0) {
+      SendMessageW(target, EM_EXSETSEL, 0, (LPARAM)&search.chrgText);
+      SendMessageW(target, EM_SCROLLCARET, 0, 0);
+      if (!finder) SetFocus(target);
+      return;
+    }
+  }
+  MessageBeep(MB_ICONINFORMATION);
+}
+
+/* Evaluate or execute a traditional Edit command against the actual focused control.
+ * @param owner HWND Main window.
+ * @param command int Menu command id 1401 to 1408.
+ * @param perform int Zero for availability checks and nonzero to execute.
+ * @return int result True if usable in the current selection and focus state.
+ * @effect Uses native edit messages only. Masked fields and read-only text cannot be cut.
+ */
+static int edit_command(HWND owner, int command, int perform)
+{
+  HWND target = GetFocus();
+  int id = handle_id(target);
+  int kind = id ? g_handles[id].kind : 0;
+  if (command == 1407 || command == 1408) {
+    if (!document_text(owner)) return 0;
+    if (command == 1408 && !needle[0]) return 0;
+    if (!perform) return 1;
+    if (command == 1408) find_next(owner);
+    else if (finder) SetForegroundWindow(finder);
+    else {
+      if (!find_event) find_event = RegisterWindowMessageW(FINDMSGSTRINGW);
+      ZeroMemory(&query, sizeof(query));
+      query.lStructSize = sizeof(query);
+      query.hwndOwner = owner;
+      query.lpstrFindWhat = needle;
+      query.wFindWhatLen = 256;
+      query.Flags = FR_DOWN;
+      if (find_event) finder = FindTextW(&query);
+    }
+    return 1;
+  }
+  if ((kind != UI_INPUT && kind != UI_EDIT && kind != UI_MULTILINE && kind != UI_RICH) ||
+      !IsChild(owner, target) || !IsWindowVisible(target) || !IsWindowEnabled(target)) return 0;
+  DWORD first = 0, last = 0;
+  SendMessageW(target, EM_GETSEL, (WPARAM)&first, (LPARAM)&last);
+  LONG style = GetWindowLongW(target, GWL_STYLE);
+  int writable = !(style & ES_READONLY) && kind != UI_RICH;
+  int copy = last > first && !(style & ES_PASSWORD);
+  int enabled = 0;
+  UINT action = 0;
+  switch (command) {
+  case 1401: action = WM_UNDO; enabled = writable && SendMessageW(target, EM_CANUNDO, 0, 0); break;
+  case 1402: action = WM_CUT; enabled = writable && copy; break;
+  case 1403: action = WM_COPY; enabled = copy; break;
+  case 1404: action = WM_PASTE; enabled = writable && IsClipboardFormatAvailable(CF_UNICODETEXT); break;
+  case 1405: action = WM_CLEAR; enabled = writable && last > first; break;
+  case 1406: action = EM_SETSEL; enabled = GetWindowTextLengthW(target) > 0; break;
+  default: return 0;
+  }
+  if (enabled && perform) SendMessageW(target, action, 0, action == EM_SETSEL ? -1 : 0);
+  return enabled;
+}
+
 /* Window procedure for top-level windows, embedded pages and dialogs; forwards user actions to the event queue.
  * @param window HWND Top-level window receiving the message.
  * @param message UINT Window message identifier.
@@ -1420,6 +1519,11 @@ static int l_ui_file(lua_State *L)
 static LRESULT CALLBACK top_proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
 {
   int id = handle_id(window);
+  if (find_event && message == find_event && lparam == (LPARAM)&query) {
+    if (query.Flags & FR_DIALOGTERM) finder = NULL;
+    else if (query.Flags & FR_FINDNEXT) find_next(window);
+    return 0;
+  }
   if (window == tray_owner && taskbar_created && message == taskbar_created && tray_visible) {
     tray_visible = 0;
     if (!tray_icon(window, 1, NULL)) restore_tray(window, 1);
@@ -1445,6 +1549,12 @@ static LRESULT CALLBACK top_proc(HWND window, UINT message, WPARAM wparam, LPARA
   switch (message) {
   case WM_ERASEBKGND:
     if (id) { paint_window(&g_handles[id], (HDC)wparam); return TRUE; }
+    break;
+  case WM_INITMENUPOPUP:
+    if (!HIWORD(lparam) && GetMenuItemID((HMENU)wparam, 0) == 1401) {
+      for (int command = 1401; command <= 1408; ++command)
+        EnableMenuItem((HMENU)wparam, command, MF_BYCOMMAND | (edit_command(window, command, 0) ? MF_ENABLED : MF_GRAYED));
+    }
     break;
   case WM_CONTEXTMENU:
     if (context_target(handle_id((HWND)wparam), lparam)) return 0;
@@ -1507,6 +1617,8 @@ static LRESULT CALLBACK top_proc(HWND window, UINT message, WPARAM wparam, LPARA
       } else if (code == BN_CLICKED) yaca_event_push("ui", control, "click", 0, NULL, 0);
       else if (code == CBN_SELCHANGE) yaca_event_push("ui", control, "select", 0, NULL, 0);
       else if (code == EN_CHANGE) yaca_event_push("ui", control, "change", 0, NULL, 0);
+    } else if (control >= 1401 && control <= 1408) {
+      edit_command(window, control, 1);
     } else if (control == IDOK || control == IDCANCEL) {
       yaca_event_push("ui", id, control == IDOK ? "ok" : "cancel", 0, NULL, 0);
     } else {
@@ -3065,6 +3177,7 @@ static int l_ui_run(lua_State *L)
   yaca_set_main_state(L);
   yaca_events_dispatch();
   while ((received = GetMessageW(&message, NULL, 0, 0)) > 0) {
+    if (finder && IsDialogMessageW(finder, &message)) continue;
     HWND root = message.hwnd != NULL ? GetAncestor(message.hwnd, GA_ROOT) : NULL;
     int id = root && root == g_active_top ? handle_id(root) : 0;
     if (id && IsWindowEnabled(root)) {
@@ -3103,6 +3216,9 @@ static int l_ui_run(lua_State *L)
         int key = (int)message.wParam;
         int ctrl = GetKeyState(VK_CONTROL) < 0;
         int shift = GetKeyState(VK_SHIFT) < 0;
+        if ((ctrl && key == 'F') || key == VK_F3 || (ctrl && key == 'A')) {
+          if (edit_command(root, key == VK_F3 ? 1408 : key == 'F' ? 1407 : 1406, 1)) continue;
+        }
         if (key == VK_F1 || key == VK_ESCAPE || (ctrl && GetKeyState(VK_MENU) >= 0 &&
             (key == 'N' || key == 'D' || key == 'B' || key == 'T' || key == 'W' || key == VK_TAB || (key >= '1' && key <= '9') || key == 'J' || key == 'M' || key == 'O' || key == 'L' || key == VK_OEM_COMMA || (shift && key == 'C')))) {
           if (!(message.lParam & 0x40000000))

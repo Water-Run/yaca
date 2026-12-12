@@ -305,6 +305,8 @@ def illustrate(exe, workspace, destination, language, server):
         text(editor, words["inspect"])
         click(proc, main, words["send"])
         wait_for_answer(proc, main, data, words, words["reply"])
+        assert ui.PostMessageW(main, 273, 1018, None)
+        time.sleep(0.2)
         # Keep two real background documents open to show the tabbed shell and preserve a live chat.
         dialog(proc, main, 1206, u"设置" if language == "zh" else u"Settings")
         assert ui.PostMessageW(main, 273, 1001, None)
@@ -316,6 +318,12 @@ def illustrate(exe, workspace, destination, language, server):
         assert words["inspect"] in text(main)
         assert find(proc, main, u"Edit") == editor
         capture(main, os.path.join(destination, "main.png"))
+        storage = dialog(proc, main, 1019, u"备份与日志" if language == "zh" else u"Backup and logs")
+        capture(main, os.path.join(destination, "storage.png"))
+        close_page(main, storage)
+        ssh = dialog(proc, main, 1210, u"SSH 连接" if language == "zh" else u"SSH connection")
+        capture(main, os.path.join(destination, "ssh.png"))
+        close_page(main, ssh)
         reply = dialog(proc, main, 1106, u"Markdown 查看器" if language == "zh" else u"Markdown viewer")
         click(proc, reply, u"显示原文" if language == "zh" else u"Show source")
         assert ui.PostMessageW(main, 273, 1006, None)
@@ -368,7 +376,7 @@ def illustrate(exe, workspace, destination, language, server):
         assert ui.PostMessageW(main, 273, 1006, None)
         time.sleep(0.2)
         idle(main)
-        print(language, "fourteen screenshots captured")
+        print(language, "sixteen screenshots captured")
     finally:
         if proc is not None:
             if main:
