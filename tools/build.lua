@@ -382,6 +382,15 @@ local function generate_mark()
             tonumber(a["stroke-width"]) or 0, tonumber(on), tonumber(off), -(tonumber(a["stroke-dashoffset"]) or 0), ratio, ink)
     end
     write_file(GEN .. "/mark.inc", "static const mark_circle artwork[] = {\n" .. table.concat(rows, "\n") .. "\n};\n")
+    -- The official monochrome GitHub SVG uses one closed sequence of absolute cubic curves.
+    local svg = read_file(ROOT .. "/third_party/brands/github.svg")
+    local curve = assert(svg:match(' d="M([%d%. C]+)V0Z"'), "unexpected GitHub mark")
+    local points = {}
+    for x, y in curve:gmatch("([%d%.]+) ([%d%.]+)") do
+        points[#points + 1] = string.format("%d, %d,", math.floor(x * 100 + 0.5), math.floor(y * 100 + 0.5))
+    end
+    assert(#points > 3 and #points % 3 == 1 and points[1] == points[#points], "invalid GitHub curves")
+    write_file(GEN .. "/github.inc", "static const short github_points[] = {\n" .. table.concat(points, "\n") .. "\n};\n")
 end
 
 -- Write the compiler wrapper luainstaller uses, which adds GUI link inputs to executable links.

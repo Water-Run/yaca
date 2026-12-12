@@ -26,7 +26,6 @@ local permission = require("yaca.agent.permission")
 local commands = require("yaca.commands")
 local probe = require("yaca.probe")
 local catalog = require("yaca.providers.catalog")
-local http = require("yaca.http")
 local navigation = require("yaca.ui.navigation")
 local help = require("yaca.ui.help")
 local storage = require("yaca.ui.storage")
@@ -127,8 +126,7 @@ local function models(chat)
     local rows, labels, images = chat.host.profiles, {}, {}
     local index = 1
     for i, row in ipairs(rows) do
-        local address = http.parse_url(row.endpoint)
-        labels[i] = row.model .. "    " .. (address and address.host or "")
+        labels[i] = row.model
         local brand = catalog.index(row)
         images[i] = brand < catalog.custom and 200 + brand or 0
         if chat.choice == row then index = i end
@@ -141,7 +139,7 @@ local function models(chat)
     chat.connections, chat.choice_index = rows, index
     native.ui_items(view.model, labels, index, images)
     view.test_state = chat.testing == catalog.key(active, true) and chat.test_progress or probe.get(active)
-    probe.paint(view.check, view.test_state, view.compact_probe)
+    probe.paint(view.check, view.test_state)
     return active
 end
 
@@ -219,7 +217,7 @@ local function test_model(chat)
         if catalog.key(active, true) ~= key then return end
         local view = chat.window
         view.test_state = state
-        probe.paint(view.check, state, view.compact_probe)
+        probe.paint(view.check, state)
         native.ui_text(view.status, state.detail)
         if view.shown and not view.busy then motion.set(view, chat.testing and "waiting" or "idle") end
         if state.flag == 3 then motion.react(view, 0, 1) end
@@ -244,6 +242,7 @@ local function sync(chat)
     end
     native.ui_reverse(chat.window.input, chat.settings.reverse)
     chat.window.reduced = not chat.settings.animate
+    chat.window.compact = chat.settings.compact
 end
 
 -- Update tab title and status for a chat, including a background approval or finished answer.
@@ -777,7 +776,8 @@ local function on_menu(app, id)
     elseif id == menu.more then
         local actions = { "new", "marked", "open", "workspace", "document", "options", "help", "shortcuts", "updates", "about" }
         local key = native.ui_popup(deck.more, { t("new"), t("marked"), t("history"), t("folders"), t("reader"),
-            t("options"), t("guide_title"), t("shortcuts"), t("updates"), t("about_short") })
+            t("options"), t("guide_title"), t("shortcuts"), t("updates"), t("about_short") }, false,
+            { "chat", "mark", "search", "folder", "file", "settings", "home", "keyboard", "update", "info" })
         if actions[key] then navigate(actions[key]) end
     elseif id == menu.admin then M.restart(app, chat)
     elseif id == menu.workspace then

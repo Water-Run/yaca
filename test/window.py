@@ -247,7 +247,6 @@ def exercise(proc, data):
     assert text(editor) == draft
     appearance(proc, main, data)
     assert text(editor) == draft
-    find(proc, main, u"Button", u"About")
     click(proc, main, u"Settings")
     options = find(proc, title=u"Settings")
     count = find(proc, options, u"Edit")
@@ -257,7 +256,7 @@ def exercise(proc, data):
     # WM_SETTEXT on a multiline edit does not send the EN_CHANGE raised by keyboard input.
     assert ui.PostMessageW(ui.GetParent(note), 273, ui.GetDlgCtrlID(note) + (0x300 << 16), note)
     time.sleep(0.15)
-    click(proc, main, u"About")
+    assert ui.PostMessageW(main, 273, 1301, None)
     find(proc, title=u"About")
     assert ui.IsWindowEnabled(main)
     click(proc, main, u"Settings")
@@ -314,7 +313,7 @@ def exercise(proc, data):
     assert ui.PostMessageW(ui.GetParent(combo), 273, ui.GetDlgCtrlID(combo) + 65536, combo)
     time.sleep(0.18)
     assert send(combo, 0x147) == 1
-    find(proc, main, u"Button", u"STD")
+    find(proc, main, u"Button", u"Std")
     find(proc, main, u"Button", u"User")
     click(proc, main, u"Yolo")
     prompt = find(proc, kind=u"#32770", title=u"Yolo")
@@ -342,7 +341,7 @@ def exercise(proc, data):
     idle(main)
     assert ui.PostMessageW(main, 273, 1303, None)
     updates = find(proc, title=u"Software updates")
-    auto = u"Check automatically on the first launch each day"
+    auto = u"Check for updates at startup"
     assert send(find(proc, updates, u"Button", auto), 240) == 0
     click(proc, updates, auto)
     click(proc, updates, auto)

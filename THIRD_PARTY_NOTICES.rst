@@ -53,6 +53,8 @@ The connection presets identify DeepSeek, Xiaomi MiMo, OpenAI GPT,
 Anthropic Claude, Google Gemini, Grok, MiniMax, GLM, Qwen and Kimi.
 The service names and icons belong to their respective owners.
 Their use here identifies the service associated with each preset.
+The GitHub mark identifies links to the project on GitHub and belongs
+to GitHub, Inc.
 
 .. _Lua: https://www.lua.org/
 .. _libssh2: https://libssh2.org/

@@ -30,7 +30,7 @@ end
 --@return table Strip geometry, including the selected tab even when the strip overflows.
 function M.measure(width, count, selected, first, pages, elevated)
     local compact = width < 810
-    local actions = (compact and 76 or 170) + (elevated and 34 or 0)
+    local actions = 38 + (elevated and 34 or 0)
     local available = width - actions - 102
     local minimum = 112
     local overflow = count * minimum > available
@@ -116,11 +116,7 @@ function M.layout(deck)
     kit.place(deck.more, g.plus + 36, 0, 24, height)
     local x = g.actions
     if deck.badge then kit.place(deck.badge, x, 0, 34, height) x = x + 34 end
-    for i, button in ipairs(deck.actions) do
-        local size = g.compact and 38 or ({ 88, 82 })[i]
-        kit.place(button, x, 0, size, height)
-        x = x + size
-    end
+    kit.place(deck.settings, x, 0, 38, height)
     local below = math.max(1, h - kit.px(height))
     local offset = deck.dock and deck.dock.layout(width, below * 96 // dpi, height) or 0
     native.ui_move(deck.active.page, kit.px(offset), kit.px(height), w - kit.px(offset), below)
@@ -207,7 +203,7 @@ function M.add(deck, key, title, symbol, editable)
     local tab = { root = deck.root, deck = deck, key = key, back = deck.active, editable = editable }
     tab.page = kit.create("page", deck.root, { text = title })
     tab.button = kit.create("button", deck.root, { tab = 1 })
-    tab.close = kit.create("button", deck.root, { tab = 2 })
+    tab.close = kit.create("button", deck.root, { tab = 2, peer = tab.button })
     deck.items[#deck.items + 1] = tab
     -- Show the associated page.
     --@param event table Native button event.
@@ -265,7 +261,11 @@ function M.create(root, callbacks, menu)
         native.ui_enable(deck.badge, false)
     end
     native.ui_menu_enable(root, menu.admin, deck.badge == nil)
-    deck.actions = { button("options", "settings", menu.options), button("about_short", "info", menu.about) }
+    deck.settings = button("options", "settings", menu.options)
+    native.ui_tip(deck.settings, t("options"))
+    native.ui_tip(deck.more, t("new_page"))
+    native.ui_tip(deck.add, t("new"))
+    native.ui_tip(deck.toggle, t("navigation"))
     -- Fit the active document when the frame changes size.
     --@param event table Resize notification.
     --@return nil No return value.

@@ -203,6 +203,7 @@ end
 --@return nil No return value.
 --@effect Updates only the in-memory list controls.
 function M.fill(app, view)
+    view.recent_count = math.max(#app.rows, #app.paths)
     view.has_chats, view.has_folders = #app.rows > 0, #app.paths > 0
     native.ui_items(view.recent_list, app.rows, 0, app.colors)
     native.ui_items(view.folder_list, app.paths, 0)

@@ -183,8 +183,10 @@ local function read_settings(data_dir, document, source)
         folders = M.folders(document),
         reverse = ini.get(document, "Input", "ReverseEnter") == "1",
         order = M.order(ini.get(document, "Input", "Priority")),
-        last_check = ini.get(document, "Updates", "LastCheck") or "",
-        latest = ini.get(document, "Updates", "Latest") or "",
+        latest = "",
+        text_scale = integer(document, "Interface", "TextScale", 100, 80, 150),
+        high_contrast = ini.get(document, "Interface", "HighContrast") == "1",
+        compact = ini.get(document, "Interface", "Compact") == "1",
         data_dir = data_dir,
         document = document,
         protocol = protocol,
@@ -222,8 +224,6 @@ end
 function M.save(settings, fill, preferences_only)
     local document = settings.document and ini.parse(ini.serialize(settings.document)) or ini.new()
     ini.set(document, "Updates", "Automatic", settings.automatic == false and "0" or "1")
-    ini.set(document, "Updates", "LastCheck", settings.last_check or "")
-    ini.set(document, "Updates", "Latest", settings.latest or "")
     if not preferences_only then
         ini.set(document, "Yaca", "Format", "1")
         ini.set(document, "Log", "Enabled", settings.logging == false and "0" or "1")
@@ -288,6 +288,9 @@ function M.save(settings, fill, preferences_only)
         ini.set(document, "Interface", "LightStart", settings.light_start or appearance.default_start)
         ini.set(document, "Interface", "LightEnd", settings.light_end or appearance.default_end)
         ini.set(document, "Interface", "Animate", settings.animate == false and "0" or "1")
+        ini.set(document, "Interface", "TextScale", settings.text_scale or 100)
+        ini.set(document, "Interface", "HighContrast", settings.high_contrast and "1" or "0")
+        ini.set(document, "Interface", "Compact", settings.compact and "1" or "0")
     end
     local source = settings.source
     local bytes = source and source ~= "" and ini.merge(source, document, fill) or ini.serialize(document, M.HEADER)

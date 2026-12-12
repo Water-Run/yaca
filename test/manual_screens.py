@@ -336,7 +336,7 @@ def illustrate(exe, workspace, destination, language, server):
         capture(side, os.path.join(destination, "question.png"))
         assert ui.PostMessageW(side, 16, 0, None)
         time.sleep(0.15)
-        click(proc, main, u"STD")
+        click(proc, main, u"Std")
         text(editor, words["write"])
         click(proc, main, words["send"])
         approval = find(proc, title=words["approval"])

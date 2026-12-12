@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # Author: WaterRun
-# Date: 2026-12-10
+# Date: 2026-12-12
 # File: check_code_comments.py
 # Description: Inventories owned source declarations and rejects missing or mismatched contract comments.
 
@@ -492,11 +492,17 @@ def audit_source(path, source, parser, language=None, check_header=True):
 # Audit a file without accepting parse errors as an implicit exemption.
 #@param path Path Repository-relative source path.
 #@param parser Parser|None Grammar for source files, or None for header-only resources.
-#@return dict File digest, declaration inventory and violations; resources report header violations only.
+#@return dict File digest, declarations and violations. The upstream GitHub image has a pinned digest in place of an owned header.
 #@effect Reads the source; never rewrites it.
 def audit_file(path, parser):
     source = (ROOT / path).read_bytes()
-    if path.suffix in HEADER_ONLY:
+    if path.as_posix() == "third_party/brands/github.svg":
+        # Do not attribute an unmodified third-party logo to the application author.
+        official = "6a9577cd4f7fa6b75bde1025af85b944e9dd1388373b55ccba6e9f80ac2eae60"
+        matches = hashlib.sha256(source.replace(b"\r\n", b"\n")).hexdigest() == official
+        report = {"path": path.as_posix(), "declarations": [],
+                  "errors": [] if matches else [{"line": 1, "message": "GitHub SVG differs from the verified upstream file"}]}
+    elif path.suffix in HEADER_ONLY:
         report = {"path": path.as_posix(), "declarations": [],
                   "errors": [{"line": 1, "message": message} for message in header_errors(path, source)]}
     else:

@@ -7,17 +7,42 @@ Description: Computes the main window geometry in 96-DPI units. Each document us
 
 local M = {}
 
+-- Fit the centered welcome illustration, example strip and history columns between header and composer.
+--@param width integer Available width in logical pixels.
+--@param room integer Available height.
+--@param setup boolean True when the primary connection action is needed.
+--@param count integer Largest number of visible recent entries.
+--@return table Coordinates relative to the bottom of the document header.
+function M.welcome(width, room, setup, count)
+    local hero = math.max(52, math.min(156, room * 23 // 100))
+    local action = setup and 40 or 0
+    local intro = room >= 255 and 28 or 0
+    local titles = room >= 192 and 32 or 0
+    local examples = room >= 355 and width >= 540 and 48 or 0
+    local gap = math.max(6, math.min(24, room // 35))
+    local base = hero + 35 + intro + action + gap + examples + titles
+    local wanted = count == 0 and 37 or math.min(6, count) * 46
+    local visible = math.max(0, math.min(wanted, room - base - 12))
+    local top = math.max(3, (room - base - visible) // 2)
+    local y = top + hero
+    return { top = top, hero = hero, title = y, intro = y + 35, show_intro = intro > 0,
+        setup = y + 35 + intro, tiles = y + 35 + intro + action + gap, show_tiles = examples > 0,
+        lists = top + base - titles, show_headers = titles > 0 and top + base <= room,
+        list_height = visible }
+end
+
 -- Fit the shell, editor, and example grid to the actual client area below the menu.
 --@param width integer Client width in device-independent pixels.
 --@param height integer Client height in device-independent pixels.
 --@param setup boolean|nil Whether the welcome page needs a connection action.
+--@param compact boolean|nil Reduce header and editor spacing.
 --@return table Layout in 96-DPI units including example tile rectangles and breakpoints.
-function M.measure(width, height, setup)
+function M.measure(width, height, setup, compact)
     local margin = width >= 720 and 20 or 14
     local left, right = margin, width - margin
-    local header = height >= 528 and 64 or 60
+    local header = compact and 54 or height >= 528 and 64 or 60
     local bottom = height - 28
-    local editor = height >= 664 and 112 or height >= 504 and 100 or 96
+    local editor = compact and 96 or height >= 664 and 112 or height >= 504 and 100 or 96
     local top = bottom - editor
     local available = top - header
     local full = right - left >= 608 and available >= (setup and 328 or 288)

@@ -58,8 +58,8 @@ end
 local function navigation(self)
     local root = self.page
     self.hero = kit.create("logo", root)
-    self.greeting = kit.create("label", root, { title = true })
-    self.intro = kit.create("label", root, { muted = true })
+    self.greeting = kit.create("label", root, { title = true, center = true })
+    self.intro = kit.create("label", root, { muted = true, center = true })
     self.setup = action(self, M.MENU.model, { text = t("connect"), primary = true, symbol = "arrow" })
     self.recent_open = action(self, M.MENU.open, { text = t("recent"), symbol = "running", section = true })
     self.folder_open = action(self, M.MENU.workspace, { text = t("folders"), symbol = "folder", section = true })
@@ -118,7 +118,6 @@ function M.shell(handlers)
         } },
         { text = t("menu_view"), items = {
             { id = M.MENU.toggle, text = t("navigation") .. "\tCtrl+B" },
-            { id = M.MENU.appearance, text = t("menu_appearance") },
             { separator = true },
             { id = M.MENU.focus, text = t("key_editor") .. "\tCtrl+L" },
             { id = M.MENU.previous, text = t("previous_tab") .. "\tCtrl+Shift+Tab" },
@@ -141,16 +140,18 @@ function M.shell(handlers)
             { separator = true },
             { id = M.MENU.permissions, text = t("menu_permissions") },
         } },
-        { text = t("menu_tools"), items = {
+        { text = t("menu_settings"), items = {
+            { id = M.MENU.options, text = t("general") },
+            { id = M.MENU.appearance, text = t("menu_appearance") },
             { id = M.MENU.model, text = t("menu_model") .. "\tCtrl+," },
             { id = M.MENU.connections, text = t("connections") },
             { id = M.MENU.ssh, text = t("ssh_title") },
             { separator = true },
             { id = M.MENU.priorities, text = t("priorities") },
+            { id = M.MENU.modes, text = t("mode_order") },
             { id = M.MENU.storage, text = t("storage") },
-            { id = M.MENU.admin, text = t("admin_request") .. "..." },
             { separator = true },
-            { id = M.MENU.options, text = t("options") },
+            { id = M.MENU.admin, text = t("admin_request") .. "..." },
         } },
         { text = t("menu_help"), items = {
             { id = M.MENU.help, text = t("menu_guide") .. "\tF1" },
@@ -200,11 +201,13 @@ function M.create(tab, handlers)
     self.transcript = kit.create("rich", root)
     self.input = kit.create("input", root)
     self.model = kit.create("combo", root)
-    self.check = action(self, M.MENU.check, { text = t("test"), symbol = "light", flat = true })
+    self.check = action(self, M.MENU.check, { text = t("test"), symbol = "light", flat = true, rail = true })
     self.modes, self.mode_order = {}, permission.order
     for i, key in ipairs(permission.order) do
-        self.modes[key] = action(self, M.MENU[key], { text = i == 1 and "STD" or permission.labels[i],
+        self.modes[key] = action(self, M.MENU[key], { text = permission.labels[i],
             flat = true, segment = true })
+        native.ui_flag(self.modes[key], i)
+        native.ui_tip(self.modes[key], permission.labels[i])
     end
     self.stop = action(self, M.MENU.stop, { text = t("stop"), danger = true })
     self.send = kit.create("button", root, { text = t("send"), primary = true })
@@ -221,7 +224,9 @@ function M.create(tab, handlers)
     function self.suggest(hide)
         local draft = native.ui_text(self.input)
         self.matches = hide and {} or commands.match(draft, self.prefix)
-        native.ui_flag(self.input, #self.matches)
+        local token = draft:match("^%S+") or ""
+        local matched = commands.parse(draft, self.prefix) or #self.matches > 0
+        native.ui_flag(self.input, #self.matches, matched and #token or 0)
         native.ui_show(self.completion, #self.matches > 0)
         if #self.matches > 0 then
             local labels = {}
@@ -311,7 +316,7 @@ function M.layout(self)
     if width < 50 or height < 50 then return end
     local dpi = kit.px(96)
     width, height = (width * 96) // dpi, (height * 96) // dpi
-    local g = layout.measure(width, height, self.needs_setup)
+    local g = layout.measure(width, height, self.needs_setup, self.compact)
     local left, right = g.left, g.right
     local px = kit.px
     native.ui_frame(self.page, 0, px(g.header), px(left), px(g.top), px(right), px(g.bottom))
@@ -331,44 +336,40 @@ function M.layout(self)
     place(self.transcript, left, g.header + 8, g.width, g.top - g.header - 16)
     local w = math.min(890, g.width)
     local x = (left + right - w) // 2
-    local room = g.top - g.header
-    local y = g.header + (room > 340 and 20 or 6)
-    local hero = room > 330 and 74 or 54
-    if show then
-        place(self.hero, x, y, hero, hero)
-    else
+    if not show then
         local size = g.header - 16
         place(self.hero, left - 4, 8, size, size)
     end
-    local body = x + hero + 14
-    local text_w = w - hero - 16 - (self.needs_setup and 152 or 0)
-    place(self.greeting, body, y + 1, text_w, 34)
-    place(self.intro, body, y + 36, w - hero - 14, 28)
-    place(self.setup, x + w - 148, y + 2, 146, 32)
-    local tiles = room >= 305
-    local tile_y = y + hero + 12
+    local welcome = layout.welcome(w, g.top - g.header, self.needs_setup, self.recent_count or 0)
+    local y, hero = g.header, welcome.hero
+    if show then place(self.hero, (width - hero) // 2, y + welcome.top, hero, hero) end
+    place(self.greeting, x, y + welcome.title, w, 34)
+    native.ui_show(self.intro, show and welcome.show_intro)
+    place(self.intro, x, y + welcome.intro, w, 23)
+    place(self.setup, (width - 146) // 2, y + welcome.setup, 146, 32)
     for i, id in ipairs(self.starters) do
         local a = (i - 1) * (w + 6) // 3
         local b = i * (w + 6) // 3
-        native.ui_show(id, show and tiles)
-        place(id, x + a, tile_y, b - a - 6, 42)
+        native.ui_show(id, show and welcome.show_tiles)
+        place(id, x + a, y + welcome.tiles, b - a - 6, 38)
     end
-    local list_y = tile_y + (tiles and 55 or 0)
-    local col = (w - 14) // 2
-    local list_h = math.min(276, g.top - list_y - 52)
+    local list_y = y + welcome.lists
+    local col = (w - 12) // 2
+    local list_h = welcome.list_height
     for i, section in ipairs({ { self.recent_open, self.recent_list, self.recent_none, self.has_chats },
         { self.folder_open, self.folder_list, self.folder_none, self.has_folders } }) do
-        local start = x + (i - 1) * (col + 14)
-        native.ui_show(section[1], show and list_y + 34 <= g.top)
-        native.ui_show(section[2], show and list_h >= 46 and section[4] == true)
-        native.ui_show(section[3], show and list_h >= 46 and not section[4])
-        place(section[1], start, list_y, col, 32)
-        place(section[2], start, list_y + 34, col, math.max(1, list_h))
-        place(section[3], start + 12, list_y + 50, col - 22, 28)
+        local start = x + (i - 1) * (col + 12)
+        local headers = show and welcome.show_headers
+        native.ui_show(section[1], headers)
+        native.ui_show(section[2], headers and list_h >= 42 and section[4] == true)
+        native.ui_show(section[3], headers and list_h >= 28 and not section[4])
+        place(section[1], start, list_y, col, 30)
+        place(section[2], start, list_y + 32, col, math.max(1, list_h))
+        place(section[3], start + 12, list_y + 40, col - 22, 22)
     end
     place(self.input, left + 12, g.top + 9, g.width - 24, g.actions - g.top - 13)
     local compact = g.width < 630
-    local unit, active = compact and 25 or 32, compact and 78 or 92
+    local unit, active = compact and 26 or 33, compact and 77 or 88
     local start = left + 6
     for _, key in ipairs(self.mode_order) do
         local size = self.current_mode == key and active or unit
@@ -382,12 +383,9 @@ function M.layout(self)
     native.ui_show(self.stop, self.busy == true)
     place(self.stop, start + 4, g.actions + 3, compact and 56 or 78, 34)
     start = start + gap + 7
-    local probe_w = send_x - start < 258 and 30 or 142
-    local combo_w = math.max(88, math.min(252, send_x - start - probe_w - 10))
-    place(self.model, send_x - combo_w - 5, g.actions + 4, combo_w, 194)
-    place(self.check, send_x - combo_w - probe_w - 10, g.actions + 3, probe_w, 34)
-    self.compact_probe = probe_w < 60
-    if self.test_state then probe.paint(self.check, self.test_state, self.compact_probe) end
+    local combo_w = math.max(84, math.min(220, send_x - start - 38))
+    place(self.model, send_x - combo_w - 6, g.actions + 4, combo_w, 194)
+    place(self.check, send_x - combo_w - 38, g.actions + 5, 30, 30)
     local popup_h = math.min(6, #(self.matches or {})) * 25
     place(self.completion, left + 3, g.top - popup_h - 2, math.min(400, g.width - 6), math.max(1, popup_h))
     local stats = math.min(370, g.width * 3 // 5)

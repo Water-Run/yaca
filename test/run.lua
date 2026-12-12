@@ -938,10 +938,14 @@ test("release checks", function()
     assert(ok and result and not state.busy and state.changes == 2)
     assert(request.url == updates.URL and request.method == "GET" and #request.headers == 1 and not request.body)
     equal(request.headers[1][1], "Accept")
-    equal(assert(config.load(root)).latest, "1.2.0")
+    equal(settings.latest, "1.2.0")
+    local fresh = assert(config.load(root))
+    equal(fresh.latest, "")
+    assert(not fresh.source:find("LastCheck", 1, true) and not fresh.source:find("Latest =", 1, true))
     settings.automatic = true
     updates.schedule(state)
-    assert(not state.cancel)
+    assert(state.cancel)
+    updates.stop(state)
 end)
 
 -- Ensure long, consequential content is fully reviewable before granting permission.

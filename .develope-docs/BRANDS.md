@@ -1,5 +1,9 @@
 # 模型服务图标
 
+关于和更新入口使用 [GitHub 官方 SVG](https://github.githubassets.com/favicons/favicon.svg)。
+原件为 `third_party/brands/github.svg`。构建脚本将单条闭合三次曲线转成紧凑坐标表，
+GDI 按当前 DPI 绘制。PNG 仅用于手册中的完整实机截图。
+
 2026-12-12 核对。图标取自各服务的官网、应用或文档站，只用于辨认连接。
 保留原配色。ICO 包含 16、20、24、32 和 48 像素的 32 位 DIB，供 XP 等系统显示。
 下表按预设顺序列出原图地址和打包后 ICO 的 SHA-256。商标归属见第三方声明。

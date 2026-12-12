@@ -7,7 +7,6 @@ Description: Check published stable yaca releases over the built-in HTTPS transp
 
 local http = require("yaca.http")
 local json = require("yaca.json")
-local config = require("yaca.config")
 local sched = require("yaca.sched")
 local native = require("yaca.native")
 local t = require("yaca.i18n").t
@@ -142,7 +141,7 @@ end
 -- Perform one bounded, anonymous GET through the existing HTTPS and proxy implementation.
 --@param state table Update state shared by automatic and manual checks.
 --@return boolean True when a request was scheduled.
---@effect Starts a worker and remembers the check date and last verified version in the portable INI.
+--@effect Starts a worker and caches the verified version in memory for this run only.
 function M.check(state)
     if state.busy or state.closed then return false end
     state.busy, state.error = true, nil
@@ -156,9 +155,7 @@ function M.check(state)
         state.id, state.busy, state.error = nil, false, reason
         if state.closed then return end
         local settings = state.settings
-        settings.last_check = os.date("%Y-%m-%d")
         if latest or reason == "update_empty" then settings.latest = latest or "" end
-        if not config.save(settings, false, true) then state.error = "update_save_failed" end
         notify(state)
     end
     -- Capture the worker id so exiting can cancel a slow TLS handshake.
@@ -185,20 +182,20 @@ function M.check(state)
     return true
 end
 
--- Defer automatic checks until the main window is responsive, at most once per local calendar day.
+-- Defer the startup check until the main window is responsive.
 --@param state table Active window's update state.
 --@return nil No return value.
---@effect Arms a timer unless the user has disabled checks or already checked today.
+--@effect Arms a single timer for this process unless automatic checks are disabled.
 function M.schedule(state)
     local settings = state.settings
-    if not settings.automatic or settings.last_check == os.date("%Y-%m-%d") then return end
+    if not settings.automatic or state.cancel or state.closed then return end
     -- Recheck the setting in case the user opened the update dialog before the timer fired.
     --@param none Uses the live window settings.
     --@return nil No return value.
     --@effect Starts the check if still due.
     state.cancel = sched.after(1600, function()
         state.cancel = nil
-        if settings.automatic and settings.last_check ~= os.date("%Y-%m-%d") then M.check(state) end
+        if settings.automatic then M.check(state) end
     end)
 end
 

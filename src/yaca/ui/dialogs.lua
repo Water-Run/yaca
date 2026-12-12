@@ -121,7 +121,7 @@ function M.settings(owner, settings, on_saved, navigate)
     place_field(dialog, "label", { text = t("proxy") }, 24, 351, 157, 24)
     local proxy = place_field(dialog, "edit", { text = settings.proxy }, 182, 342, 418, 30)
     local result = place_field(dialog, "label", { muted = true }, 24, 378, 576, 55)
-    local test = place_field(dialog, "button", { text = t("test"), symbol = "light" }, 24, 442, 204, 34)
+    local test = place_field(dialog, "button", { text = t("test"), symbol = "light", flat = true }, 24, 442, 30, 32)
     local list = place_field(dialog, "button", { text = t("connections"), symbol = "next" }, 404, 442, 196, 34)
     local authority, blocked_key
     -- Track the origin separately from its path so correcting a missing API suffix keeps the key.
@@ -580,7 +580,7 @@ function M.connections(owner, app, edit, publish)
     local list = kit.create("list", dialog, { reorder = true, row_height = 35 })
     local note = kit.create("label", dialog, { text = t("connections_hint"), muted = true, small = true })
     local detail = kit.create("label", dialog, { muted = true, end_ellipsis = true })
-    local check = kit.create("button", dialog, { text = t("test"), symbol = "light" })
+    local check = kit.create("button", dialog, { text = t("test"), symbol = "light", flat = true })
     local up = kit.create("button", dialog, { text = t("move_up") })
     local down = kit.create("button", dialog, { text = t("move_down") })
     local add = kit.create("button", dialog, { text = t("add_connection"), primary = true })
@@ -603,8 +603,8 @@ function M.connections(owner, app, edit, publish)
         kit.place(down, w - 106, 46, 90, 30)
         kit.place(list, 12, 86, w - 24, h - 174)
         kit.place(note, 16, h - 80, w - 32, 26)
-        kit.place(check, 16, h - 46, 190, 32)
-        kit.place(detail, 218, h - 41, w - 234, 24)
+        kit.place(check, 14, h - 46, 30, 30)
+        kit.place(detail, 50, h - 41, w - 66, 24)
     end
     -- Keep a pending probe local while allowing a completed test to be reused by any view.
     --@param row table Connection being drawn.

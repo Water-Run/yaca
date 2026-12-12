@@ -21,16 +21,16 @@ function M.get(settings)
     return results[catalog.key(settings, true)] or { flag = 0, text = t("test") }
 end
 
--- Apply a colored indicator and a readable label to the dedicated test action.
+-- Keep the compact lamp clickable with a localized accessible caption and a latency tooltip.
 --@param button integer Native action handle.
 --@param state table Current test state.
---@param compact boolean|nil Use a shortened caption on a narrow toolbar.
 --@return nil No return value.
 --@effect Updates the button without changing focus or model selection.
-function M.paint(button, state, compact)
+function M.paint(button, state)
     native.ui_flag(button, state.flag)
     local label = state.elapsed and state.flag ~= 3 and (t("retest") .. "  " .. state.text) or state.text
-    native.ui_text(button, compact and "" or label)
+    native.ui_text(button, label)
+    native.ui_tip(button, state.flag == 0 and t("test") or t("test") .. "  ·  " .. label)
     native.ui_enable(button, state.flag ~= 4)
 end
 
