@@ -28,6 +28,8 @@ ui.IsWindow.argtypes = [hwnd]
 ui.IsWindowEnabled.argtypes = [hwnd]
 ui.MoveWindow.argtypes = [hwnd, c.c_int, c.c_int, c.c_int, c.c_int, c.c_int]
 ui.GetDlgCtrlID.argtypes = [hwnd]
+ui.GetParent.argtypes = [hwnd]
+ui.GetParent.restype = hwnd
 
 
 # Enumerate visible child windows of the private process without disturbing inactive tab contents.
@@ -128,6 +130,21 @@ def idle(main):
     assert ui.IsWindowEnabled(main), "owner still disabled"
 
 
+# Close a document through the same action as Ctrl+W, waiting for the document host to retire.
+#@param main int Private frame.
+#@param page int Visible tab or form handle.
+#@return None No return value.
+#@effect Waits for the real close dispatch and any pending field validation.
+#@error Raises if the page fails to close.
+def close_page(main, page):
+    assert ui.PostMessageW(main, 273, 1006, None)
+    deadline = time.time() + 6
+    while ui.IsWindow(page) and time.time() < deadline:
+        time.sleep(0.04)
+    assert not ui.IsWindow(page), ("document did not close", text(main))
+    idle(main)
+
+
 # Change the schedule and palette while the main window contains a live draft.
 #@param proc Popen Private program.
 #@param main int Main frame of the fixture.
@@ -147,7 +164,7 @@ def appearance(proc, main, data):
             assert text(start) == "07:15" and text(end) == "18:45"
             text(start, u"22:00")
             text(end, u"22:00")
-            click(proc, dialog, u"Save")
+            time.sleep(0.2)
             assert ui.IsWindowEnabled(main) and u'Appearance' in text(main)
             text(end, u"06:30")
             click(proc, dialog, u"Animate the yaca icon")
@@ -157,13 +174,7 @@ def appearance(proc, main, data):
             assert ui.PostMessageW(dialog, 273, ui.GetDlgCtrlID(combo) + 65536, combo)
             time.sleep(0.15)
             assert not ui.IsWindowEnabled(start) and not ui.IsWindowEnabled(end)
-        click(proc, dialog, u"Save")
-        # A document never disables the main frame. Wait for the saved form to close.
-        deadline = time.time() + 6
-        while ui.IsWindow(dialog) and time.time() < deadline:
-            time.sleep(0.04)
-        assert not ui.IsWindow(dialog), ("appearance did not close", index)
-        idle(main)
+        close_page(main, dialog)
         with open(os.path.join(data, "config.ini"), "rb") as saved:
             config = saved.read().replace(b" ", b"")
         assert (b"Theme=" + name.encode("ascii")) in config and b"Animate=0" in config, (index, config.split(b"[Interface]")[-1][:120])
@@ -180,12 +191,46 @@ def exercise(proc, data):
     editor = find(proc, main, u"Edit")
     time.sleep(0.4)
     assert ui.IsWindowEnabled(main), "first run opened a blocking dialog"
+    click(proc, main, u"Workspaces")
+    workspace = find(proc, title=u"Workspaces")
+    tree = find(proc, workspace, u"SysTreeView32")
+    assert send(tree, 0x1105) >= 1
+    location = find(proc, workspace, u"Edit")
+    root = os.path.dirname(data)
+    for path in (os.path.join(root, "missing"), root):
+        text(location, path)
+        click(proc, workspace, u"Go")
+        assert ui.IsWindowEnabled(main)
+    use = find(proc, workspace, u"Button", u"Use this folder")
+    deadline = time.time() + 5
+    while not ui.IsWindowEnabled(use) and time.time() < deadline:
+        time.sleep(0.04)
+    assert ui.IsWindowEnabled(use) and text(location).lower() == root.lower()
+    close_page(main, workspace)
     click(proc, main, u"Explore this workspace")
     draft = text(editor)
     assert u"Inspect this workspace" in draft
     click(proc, main, u"Send")
+    warning = find(proc, kind=u"#32770", title=u"Model required")
+    assert ui.PostMessageW(warning, 273, 2, None)
+    idle(main)
+    assert text(editor) == draft and u"Start" in text(main)
+    click(proc, main, u"Send")
+    warning = find(proc, kind=u"#32770", title=u"Model required")
+    assert ui.PostMessageW(warning, 273, 1, None)
     dialog = find(proc, title=u"Model and connection")
     fields = [find(proc, dialog, u"Edit", index=i) for i in range(7)]
+    presets = find(proc, dialog, u"ListBox")
+    assert send(presets, 0x18B) == 11 and send(presets, 0x199, 0) == 201
+    for index in [0, 3, 10]:
+        send(presets, 0x186, index)
+        assert ui.PostMessageW(dialog, 273, ui.GetDlgCtrlID(presets) + 65536, presets)
+        time.sleep(0.15)
+        if index == 0:
+            assert text(fields[0]) == u"https://api.deepseek.com/chat/completions"
+            text(fields[2], u"temporary")
+        else:
+            assert send(fields[2], 14) == 0
     text(fields[0], u"http://127.0.0.1:1/v1/chat/completions")
     text(fields[1], u"fixture")
     text(fields[2], u"temporary")
@@ -193,11 +238,11 @@ def exercise(proc, data):
     click(proc, dialog, u"Show")
     assert send(fields[2], 0xD2) == 0
     text(fields[3], u"1024")
-    click(proc, dialog, u"Save")
+    time.sleep(0.38)
     assert ui.IsWindowEnabled(main) and u"Model and connection" in text(main), "invalid model page closed"
     text(fields[3], u"8192")
     text(fields[2], u"")
-    click(proc, dialog, u"Save")
+    close_page(main, dialog)
     idle(main)
     assert text(editor) == draft
     appearance(proc, main, data)
@@ -207,16 +252,18 @@ def exercise(proc, data):
     options = find(proc, title=u"Settings")
     note = find(proc, options, u"Edit")
     text(note, u"Keep these instructions when changing tabs")
+    # WM_SETTEXT on a multiline edit does not send the EN_CHANGE raised by keyboard input.
+    assert ui.PostMessageW(ui.GetParent(note), 273, ui.GetDlgCtrlID(note) + (0x300 << 16), note)
+    time.sleep(0.15)
     click(proc, main, u"About")
     find(proc, title=u"About")
     assert ui.IsWindowEnabled(main)
     click(proc, main, u"Settings")
     assert text(note) == u"Keep these instructions when changing tabs"
-    assert ui.PostMessageW(main, 273, 1006, None)
-    confirm = find(proc, kind=u"#32770", title=u"Settings")
-    assert ui.PostMessageW(confirm, 273, 7, None)
-    time.sleep(0.2)
-    assert text(note) == u"Keep these instructions when changing tabs"
+    with open(os.path.join(data, "config.ini"), "rb") as ini:
+        assert b"Keep these instructions when changing tabs" in ini.read()
+    assert not children(proc, options, u"Button", u"Save")
+    click(proc, options, u"Minimize to the notification area")
     click(proc, options, u"Send priority")
     priority = find(proc, title=u"Send priority")
     rows = find(proc, priority, u"ListBox")
@@ -227,16 +274,18 @@ def exercise(proc, data):
         time.sleep(0.12)
     assert send(rows, 0x188) == 2
     click(proc, priority, u"Swap Enter and Shift+Enter")
-    click(proc, priority, u"Save")
+    close_page(main, priority)
     idle(options)
     click(proc, options, u"Mode order")
-    order = find(proc, title=u"Mode order")
+    order = find(proc, title=u"Send priority")
     click(proc, order, u"Move down")
-    click(proc, order, u"Save")
+    close_page(main, order)
     idle(options)
     default = find(proc, options, u"ComboBox")
     send(default, 0x14E, 1)
-    click(proc, options, u"Save")
+    assert ui.PostMessageW(ui.GetParent(default), 273, ui.GetDlgCtrlID(default) + 65536, default)
+    time.sleep(0.25)
+    close_page(main, options)
     idle(main)
     click(proc, main, u"Start")
     assert ui.PostMessageW(main, 273, 1209, None)
@@ -247,25 +296,46 @@ def exercise(proc, data):
     assert not text(find(proc, second, u"Edit", index=2))
     text(find(proc, second, u"Edit"), u"http://127.0.0.1:2/v1/chat/completions")
     text(find(proc, second, u"Edit", index=1), u"second model")
-    click(proc, second, u"Save")
-    idle(connections)
+    close_page(main, second)
+    rows = find(proc, connections, u"ListBox")
+    assert send(rows, 0x18B) == 2
+    send(rows, 0x186, 1)
+    assert ui.PostMessageW(ui.GetParent(rows), 273, ui.GetDlgCtrlID(rows) + 65536, rows)
+    time.sleep(0.15)
     click(proc, connections, u"Move up")
-    click(proc, connections, u"Save")
+    close_page(main, connections)
     idle(main)
-    find(proc, main, u"Button", u"second model")
+    combo = find(proc, main, u"ComboBox")
+    assert send(combo, 0x146) == 3 and send(combo, 0x147) == 0
+    send(combo, 0x14E, 1)
+    assert ui.PostMessageW(ui.GetParent(combo), 273, ui.GetDlgCtrlID(combo) + 65536, combo)
+    time.sleep(0.18)
+    assert send(combo, 0x147) == 1
     find(proc, main, u"Button", u"STD")
     find(proc, main, u"Button", u"User")
     click(proc, main, u"Yolo")
     prompt = find(proc, kind=u"#32770", title=u"Yolo")
     assert ui.PostMessageW(prompt, 273, 7, None)
     time.sleep(0.2)
+    assert ui.PostMessageW(main, 274, 0xf020, None)
+    time.sleep(0.4)
+    style = ui.GetWindowLongW(main, -16)
+    assert style & 0x20000000
+    if style & 0x10000000:
+        print("Taskbar fallback (no notification host)")
+        assert ui.PostMessageW(main, 274, 0xf120, None)
+    else:
+        print("Notification icon registered")
+        assert ui.PostMessageW(main, 0x8000 + 23, 1, 0x0202)
+    time.sleep(0.4)
+    assert ui.GetWindowLongW(main, -16) & 0x10000000 and text(editor) == draft
     click(proc, main, u"Readonly")
     assert ui.PostMessageW(main, 273, 1204, None)
     scope = find(proc, title=u"Permissions")
     find(proc, scope, u"Static", u"Blocked", index=2)
     find(proc, scope, u"Static", u"Blocked", index=3)
-    find(proc, scope, u"Button", u"Restart as administrator")
-    click(proc, scope, u"Close")
+    assert ui.PostMessageW(main, 273, 1006, None)
+    time.sleep(0.2)
     idle(main)
     assert ui.PostMessageW(main, 273, 1303, None)
     updates = find(proc, title=u"Software updates")
@@ -273,7 +343,8 @@ def exercise(proc, data):
     assert send(find(proc, updates, u"Button", auto), 240) == 0
     click(proc, updates, auto)
     click(proc, updates, auto)
-    click(proc, updates, u"Close")
+    assert ui.PostMessageW(main, 273, 1006, None)
+    time.sleep(0.2)
     idle(main)
     assert ui.PostMessageW(main, 273, 1002, None)
     history = find(proc, title=u"Open conversation")
@@ -293,7 +364,7 @@ def exercise(proc, data):
     blank = find(proc, main, u"Edit")
     assert blank != editor and blank != other and not text(blank)
     assert text(editor) == draft
-    click(proc, main, u"All chats")
+    assert ui.PostMessageW(main, 273, 1002, None)
     history = find(proc, title=u"Open conversation")
     text(find(proc, history, u"Edit"), u"beta")
     time.sleep(0.15)
@@ -301,7 +372,7 @@ def exercise(proc, data):
     idle(main)
     assert find(proc, main, u"Edit") == other and text(other) == u"Beta draft"
     text(other, u"")
-    click(proc, main, u"All chats")
+    assert ui.PostMessageW(main, 273, 1002, None)
     history = find(proc, title=u"Open conversation")
     text(find(proc, history, u"Edit"), u"beta")
     time.sleep(0.15)
@@ -314,17 +385,23 @@ def exercise(proc, data):
     assert label, "confirmation does not identify the selected session"
     assert ui.PostMessageW(confirm, 273, 6, None)
     time.sleep(0.3)
-    click(proc, history, u"Cancel")
+    assert ui.PostMessageW(main, 273, 1006, None)
+    time.sleep(0.2)
     idle(main)
     click(proc, main, u"Start")
     assert ui.MoveWindow(main, 10, 10, 560, 490, 1)
     time.sleep(0.25)
-    find(proc, main, u"Button", u"All chats")
+    find(proc, main, u"Button", u"Navigation")
     find(proc, main, u"Edit")
     text(editor, u"")
     assert ui.PostMessageW(main, 273, 1302, None)
-    guide = find(proc, title=u"Quick guide")
-    click(proc, guide, u"Close")
+    guide = find(proc, title=u"User guide")
+    assert send(find(proc, guide, u"ListBox"), 0x18B) >= 12
+    click(proc, guide, u"Keyboard shortcuts")
+    find(proc, title=u"Keyboard shortcuts")
+    assert ui.PostMessageW(main, 273, 1006, None)
+    time.sleep(0.2)
+    assert ui.PostMessageW(main, 273, 1006, None)
     idle(main)
     assert ui.PostMessageW(main, 16, 0, None)
     deadline = time.time() + 5
@@ -334,6 +411,7 @@ def exercise(proc, data):
     assert [os.path.basename(path) for path in context_files.files(data)] == ["Alpha.xml"]
     with open(os.path.join(data, "config.ini"), "rb") as source:
         settings = source.read()
+    assert b"MinimizeToTray = 1" in settings
     assert b"Priority = insert,queue,guide" in settings and b"ReverseEnter = 1" in settings
     assert b"ModeOrder = readonly,standard,yolo,user" in settings
     assert b"DefaultMode = Readonly" in settings and b"8192" in settings and b"temporary" not in settings
@@ -358,7 +436,7 @@ def main(exe):
             context_files.fixture(data, root, title)
         proc = subprocess.Popen([app, root], cwd=root)
         exercise(proc, data)
-        print("Window: tabbed drafts, unsaved settings, input drag, modes, connection priority, settings, permissions, updates, history and layout PASS")
+        print("Window: tabbed drafts, live settings, input drag, modes, connection priority, settings, permissions, updates, history and layout PASS")
     finally:
         if proc is not None and proc.poll() is None:
             proc.kill()

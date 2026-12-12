@@ -16,6 +16,8 @@ local i18n = require("yaca.i18n")
 local util = require("yaca.util")
 
 local t, place = i18n.t, kit.place
+local probe = require("yaca.probe")
+local commands = require("yaca.commands")
 local M = {}
 
 M.MENU = {
@@ -23,7 +25,8 @@ M.MENU = {
     previous = 1008, next = 1009, focus = 1010, modes = 1011, priorities = 1012,
     stop = 1101, compact = 1102, resume = 1103, copy = 1104, btw = 1105, preview = 1106,
     model = 1201, standard = 1202, readonly = 1203, permissions = 1204, appearance = 1205, options = 1206, yolo = 1207, user = 1208, connections = 1209, ssh = 1210,
-    about = 1301, help = 1302, updates = 1303,
+    about = 1301, help = 1302, updates = 1303, shortcuts = 1304,
+    toggle = 1013, more = 1014, check = 1015, admin = 1016,
 }
 
 M.COLORS = {
@@ -54,10 +57,15 @@ end
 local function navigation(self)
     local root = self.page
     self.hero = kit.create("logo", root)
-    self.example_label = kit.create("label", root, { text = t("examples"), small = true, muted = true })
     self.greeting = kit.create("label", root, { title = true })
     self.intro = kit.create("label", root, { muted = true })
     self.setup = action(self, M.MENU.model, { text = t("connect"), primary = true, symbol = "arrow" })
+    self.recent_open = action(self, M.MENU.open, { text = t("recent"), symbol = "running", section = true })
+    self.folder_open = action(self, M.MENU.workspace, { text = t("folders"), symbol = "folder", section = true })
+    self.recent_list = kit.create("list", root)
+    self.folder_list = kit.create("list", root)
+    self.recent_none = kit.create("label", root, { text = t("no_sessions"), muted = true })
+    self.folder_none = kit.create("label", root, { text = t("no_folders"), muted = true })
     self.starters = {}
     for index, symbol in ipairs({ "folder", "disk", "monitor" }) do
         local id = kit.create("button", root, { text = t("starter_" .. index), tile = true, symbol = symbol })
@@ -102,6 +110,7 @@ function M.shell(handlers)
             { separator = true },
             { id = M.MENU.preview, text = t("menu_preview") },
             { id = M.MENU.copy, text = t("menu_copy") .. "\tCtrl+Shift+C" },
+            { id = M.MENU.toggle, text = t("navigation") .. "\tCtrl+B" },
             { id = M.MENU.previous, text = t("previous_tab") .. "\tCtrl+Shift+Tab" },
             { id = M.MENU.next, text = t("next_tab") .. "\tCtrl+Tab" },
         } },
@@ -121,6 +130,7 @@ function M.shell(handlers)
         } },
         { text = t("menu_help"), items = {
             { id = M.MENU.help, text = t("menu_guide") .. "\tF1" },
+            { id = M.MENU.shortcuts, text = t("shortcuts") .. "\tCtrl+F1" },
             { id = M.MENU.updates, text = t("menu_updates") },
             { id = M.MENU.about, text = t("menu_about") },
         } },
@@ -140,7 +150,7 @@ function M.shell(handlers)
     --@return nil No return value.
     --@effect Focuses the editor or dispatches a menu command.
     kit.on(root, "shortcut", function(event)
-        local commands = { [27] = M.MENU.stop, [112] = M.MENU.help, [188] = M.MENU.model,
+        local commands = { [27] = M.MENU.stop, [112] = M.MENU.help, [624] = M.MENU.shortcuts, [66] = M.MENU.toggle, [188] = M.MENU.model,
             [84] = M.MENU.new, [87] = M.MENU.close_tab, [76] = M.MENU.focus,
             [9] = M.MENU.next, [265] = M.MENU.previous, [74] = M.MENU.btw, [77] = M.MENU.document, [78] = M.MENU.new, [79] = M.MENU.open, [335] = M.MENU.workspace, [323] = M.MENU.copy }
         if event.number >= 49 and event.number <= 57 then handlers.select(event.number - 48)
@@ -160,24 +170,90 @@ function M.create(tab, handlers)
     navigation(self)
     self.title = kit.create("label", root, { heading = true, end_ellipsis = true })
     self.workspace_path = kit.create("label", root, { ellipsis = true, muted = true })
-    local admin = native.sys_admin()
-    self.identity = action(self, M.MENU.permissions, { symbol = "uac", flat = true, left = true,
-        text = t(admin == nil and "badge_unknown" or admin and "badge_admin" or "badge_user") })
     self.change = action(self, M.MENU.workspace, { text = t("change"), symbol = "folder", flat = true, left = true })
     self.resume = action(self, M.MENU.resume, { text = t("resume"), primary = true })
     self.transcript = kit.create("rich", root)
     self.input = kit.create("input", root)
-    self.model = action(self, M.MENU.model, { flat = true, left = true, symbol = "model" })
+    self.model = kit.create("combo", root)
+    self.check = action(self, M.MENU.check, { text = t("test"), symbol = "light", flat = true })
     self.modes, self.mode_order = {}, permission.order
     for i, key in ipairs(permission.order) do
         self.modes[key] = action(self, M.MENU[key], { text = i == 1 and "STD" or permission.labels[i],
             flat = true, segment = true })
     end
-    self.btw = action(self, M.MENU.btw, { text = t("btw"), symbol = "chat", left = true, flat = true })
-    self.stop = action(self, M.MENU.stop, { text = t("stop"), danger = true, symbol = "stop" })
-    self.send = kit.create("button", root, { text = t("send"), primary = true, symbol = "send" })
+    self.stop = action(self, M.MENU.stop, { text = t("stop"), danger = true })
+    self.send = kit.create("button", root, { text = t("send"), primary = true })
     self.status = kit.create("label", root, { muted = true, small = true, end_ellipsis = true })
     self.usage = kit.create("label", root, { muted = true, small = true, right = true })
+    self.completion = kit.create("list", root, { row_height = 25 })
+    native.ui_flag(self.completion, 1)
+    self.matches, self.prefix = {}, "."
+    native.ui_show(self.completion, false)
+    -- Present only matches for a command token, leaving partial prose and paths untouched.
+    --@param hide boolean|nil Explicitly dismiss the list.
+    --@return nil No return value.
+    --@effect Refreshes suggestions without moving the editor caret.
+    function self.suggest(hide)
+        local draft = native.ui_text(self.input)
+        self.matches = hide and {} or commands.match(draft, self.prefix)
+        native.ui_flag(self.input, #self.matches)
+        native.ui_show(self.completion, #self.matches > 0)
+        if #self.matches > 0 then
+            local labels = {}
+            for i, name in ipairs(self.matches) do
+                labels[i] = self.prefix .. name .. "     " .. t("cmd_" .. name)
+            end
+            native.ui_items(self.completion, labels, 1)
+            M.layout(self)
+        end
+    end
+    -- Commit a completion only to the editor. Submission still requires an explicit user action.
+    --@param event table Key or list event.
+    --@return nil No return value.
+    --@effect Navigates, dismisses or replaces the current token.
+    local function complete(event)
+        local count = #self.matches
+        if count == 0 then return end
+        local selected = math.max(1, native.ui_index(self.completion))
+        if event.number == 27 then self.suggest(true) return end
+        if event.number == 38 or event.number == 40 then
+            native.ui_index(self.completion, (selected - 1 + (event.number == 38 and -1 or 1)) % count + 1)
+            return
+        end
+        local name = self.matches[selected]
+        native.ui_text(self.input, self.prefix .. name .. " ")
+        self.suggest(true)
+        native.ui_focus(self.input)
+    end
+    kit.on(self.completion, "activate", complete)
+    kit.on(self.input, "complete", complete)
+    -- Update completion and expression as the user types.
+    --@param event table Native text change.
+    --@return nil No return value.
+    --@effect Refreshes the popup, and turns the mascot toward the input.
+    kit.on(self.input, "change", function(event)
+        self.suggest()
+        motion.react(self, 1.15)
+    end)
+    -- Open a recent XML or directory when the user double-clicks a start page entry.
+    --@param event table List activation.
+    --@return nil No return value.
+    --@effect Delegates to the controller's checked document actions.
+    local function activate(event)
+        handlers.recent(event.id == self.folder_list, native.ui_index(event.id))
+    end
+    kit.on(self.recent_list, "activate", activate)
+    kit.on(self.folder_list, "activate", activate)
+    -- Apply a model choice to the originating chat only.
+    --@param event table Model combo notification.
+    --@return nil No return value.
+    --@effect Requests the corresponding local connection selection.
+    kit.on(self.model, "select", function(event) handlers.model(native.ui_index(self.model)) end)
+    -- Allow a cached start page to refresh its two lists.
+    --@param none No arguments.
+    --@return nil No return value.
+    --@effect Refreshes the document layout.
+    self.reflow = function() M.layout(self) end
     -- Reflow only this page after a size change.
     --@param event table Page resize notification.
     --@return nil No return value.
@@ -189,7 +265,11 @@ function M.create(tab, handlers)
     --@effect Starts or redirects a turn and clears accepted input.
     local function submit(event)
         local text = util.trim(util.lf(native.ui_text(self.input)))
-        if text ~= "" and handlers.submit(text, event.type == "submit" and event.number or 1) then native.ui_text(self.input, "") end
+        if #self.matches > 0 and not commands.parse(text, self.prefix) then complete({ number = 9 }) return end
+        if text ~= "" and handlers.submit(text, event.type == "submit" and event.number or 1) then
+            self.suggest(true)
+            native.ui_text(self.input, "")
+        end
         if text == "" then native.ui_focus(self.input) end
     end
     kit.on(self.input, "submit", submit)
@@ -210,58 +290,82 @@ function M.layout(self)
     local left, right = g.left, g.right
     local px = kit.px
     native.ui_frame(self.page, 0, px(g.header), px(left), px(g.top), px(right), px(g.bottom))
-    local head_y = (g.header - 56) // 2
-    -- Place the two persistent actions in one column, aligned with the title and path.
-    local action_left = right - 116
-    local text_width = action_left - left - (self.resumable and 140 or 12)
-    local inset = self.welcome and 0 or g.header - 16
-    place(self.title, left + inset, head_y, text_width - inset, 31)
-    place(self.workspace_path, left + inset, head_y + 30, text_width - inset, 22)
-    place(self.identity, action_left, head_y - 2, 116, 30)
-    place(self.change, action_left, head_y + 28, 116, 30)
-    place(self.resume, action_left - 128, head_y + 10, 120, 36)
+    local head_y = (g.header - 48) // 2
+    local inset = self.welcome and 0 or g.header - 10
+    local action_left = right - 126
+    local text_width = action_left - left - (self.resumable and 136 or 10)
+    place(self.title, left + inset, head_y, text_width - inset, 25)
+    place(self.workspace_path, left + inset, head_y + 26, text_width - inset, 20)
+    place(self.change, action_left, head_y + 5, 126, 36)
+    place(self.resume, action_left - 130, head_y + 6, 120, 34)
     native.ui_show(self.resume, self.resumable == true)
     local show = self.welcome
     native.ui_show(self.transcript, not show)
     for _, id in ipairs({ self.greeting, self.intro }) do native.ui_show(id, show) end
     native.ui_show(self.setup, show and self.needs_setup)
-    place(self.transcript, left, g.header + 10, g.width, g.top - g.header - 20)
-    local x, y, w = g.block_x, g.block_y, g.block_width
-    local text_x = x + g.hero + 16
+    place(self.transcript, left, g.header + 8, g.width, g.top - g.header - 16)
+    local w = math.min(890, g.width)
+    local x = (left + right - w) // 2
+    local room = g.top - g.header
+    local y = g.header + (room > 340 and 20 or 6)
+    local hero = room > 330 and 74 or 54
     if show then
-        place(self.hero, x, y, g.hero, g.hero)
+        place(self.hero, x, y, hero, hero)
     else
-        local size = g.header - 20
-        place(self.hero, left - 4, 10, size, size)
+        local size = g.header - 16
+        place(self.hero, left - 4, 8, size, size)
     end
-    place(self.greeting, text_x, y, x + w - text_x, 43)
-    place(self.intro, text_x, y + 44, x + w - text_x, 35)
-    place(self.setup, text_x, y + (g.full and 88 or 73), 184, g.full and 40 or 32)
-    native.ui_show(self.example_label, show and g.full)
-    place(self.example_label, x, g.tile_y - 28, w, 20)
-    for index, id in ipairs(self.starters) do
-        local rect = g.tiles[index]
-        native.ui_show(id, show and rect ~= nil)
-        if rect then place(id, table.unpack(rect)) end
+    local body = x + hero + 14
+    local text_w = w - hero - 16 - (self.needs_setup and 152 or 0)
+    place(self.greeting, body, y + 1, text_w, 34)
+    place(self.intro, body, y + 36, w - hero - 14, 28)
+    place(self.setup, x + w - 148, y + 2, 146, 32)
+    local tiles = room >= 305
+    local tile_y = y + hero + 12
+    for i, id in ipairs(self.starters) do
+        local a = (i - 1) * (w + 6) // 3
+        local b = i * (w + 6) // 3
+        native.ui_show(id, show and tiles)
+        place(id, x + a, tile_y, b - a - 6, 42)
     end
-    place(self.input, left + 16, g.top + 12, g.width - 32, g.actions - g.top - 16)
-    local compact = g.width < 572
-    local unit, active = compact and 27 or 34, compact and 80 or 92
-    local available = g.width - (self.busy and 302 or 210) - unit * 3 - active - 24
-    local model_width = available >= 82 and math.min(226, available) or 0
-    native.ui_show(self.model, model_width > 0)
-    if model_width > 0 then place(self.model, left + 4, g.actions, model_width, 40) end
-    local start = left + model_width + 8
+    local list_y = tile_y + (tiles and 55 or 0)
+    local col = (w - 14) // 2
+    local list_h = math.min(276, g.top - list_y - 52)
+    for i, section in ipairs({ { self.recent_open, self.recent_list, self.recent_none, self.has_chats },
+        { self.folder_open, self.folder_list, self.folder_none, self.has_folders } }) do
+        local start = x + (i - 1) * (col + 14)
+        native.ui_show(section[1], show and list_y + 34 <= g.top)
+        native.ui_show(section[2], show and list_h >= 46 and section[4] == true)
+        native.ui_show(section[3], show and list_h >= 46 and not section[4])
+        place(section[1], start, list_y, col, 32)
+        place(section[2], start, list_y + 34, col, math.max(1, list_h))
+        place(section[3], start + 12, list_y + 50, col - 22, 28)
+    end
+    place(self.input, left + 12, g.top + 9, g.width - 24, g.actions - g.top - 13)
+    local compact = g.width < 630
+    local unit, active = compact and 25 or 32, compact and 78 or 92
+    local start = left + 6
     for _, key in ipairs(self.mode_order) do
-        local width = self.current_mode == key and active or unit
-        place(self.modes[key], start, g.actions + 4, width, 32)
-        start = start + width + 2
+        local size = self.current_mode == key and active or unit
+        place(self.modes[key], start, g.actions + 4, size, 32)
+        start = start + size + 1
     end
-    place(self.btw, right - (self.busy and 302 or 210), g.actions, 88, 40)
+    local send_width = compact and 74 or 100
+    local send_x = right - send_width - 5
+    place(self.send, send_x, g.actions + 3, send_width, 34)
+    local gap = self.busy and (compact and 60 or 82) or 0
     native.ui_show(self.stop, self.busy == true)
-    place(self.stop, right - 210, g.actions, 88, 40)
-    place(self.send, right - 118, g.actions, 114, 40)
-    local stats = math.min(320, g.width // 2)
+    place(self.stop, start + 4, g.actions + 3, compact and 56 or 78, 34)
+    start = start + gap + 7
+    local probe_w = send_x - start < 258 and 30 or 142
+    local combo_w = math.max(88, math.min(252, send_x - start - probe_w - 10))
+    place(self.model, send_x - combo_w - 5, g.actions + 4, combo_w, 194)
+    place(self.check, send_x - combo_w - probe_w - 10, g.actions + 3, probe_w, 34)
+    self.compact_probe = probe_w < 60
+    if self.test_state then probe.paint(self.check, self.test_state, self.compact_probe) end
+    local popup_h = math.min(6, #(self.matches or {})) * 25
+    place(self.completion, left + 3, g.top - popup_h - 2, math.min(400, g.width - 6), math.max(1, popup_h))
+    local stats = math.min(370, g.width * 3 // 5)
     place(self.status, left, g.footer, g.width - stats - 8, 20)
     place(self.usage, right - stats, g.footer, stats, 20)
 end
@@ -294,7 +398,7 @@ end
 --@effect Updates the editor controls and status text.
 function M.set_status(self, state, model, usage, mode)
     native.ui_text(self.status, state)
-    native.ui_text(self.model, model)
+    self.current_model = model
     native.ui_text(self.usage, usage)
     if mode and mode ~= self.current_mode then
         self.current_mode = mode
@@ -316,9 +420,7 @@ function M.set_busy(self, busy, steer)
     native.ui_enable(self.send, not busy or steer == true)
     native.ui_text(self.send, t(steer and "steer" or "send"))
     native.ui_enable(self.stop, busy)
-    for _, id in ipairs({ self.model, self.change }) do
-        native.ui_enable(id, not busy)
-    end
+    native.ui_enable(self.change, not busy)
     M.layout(self)
 end
 

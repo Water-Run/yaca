@@ -80,17 +80,16 @@ end
 --@return table Side view, initially idle.
 --@effect Creates the controls, their handlers and an independent focus scope.
 local function create(app)
-    local dialog = kit.create("dialog", app.window.window, { text = t("btw_title"), width = 560, height = 440 })
+    local dialog = kit.create("dialog", app.window.window, { text = t("btw_title", app.settings.prefix), width = 560, height = 440 })
     local view = { dialog = dialog }
     kit.companion(dialog, app.window.window)
-    local heading = kit.create("label", dialog, { text = t("btw_title"), heading = true })
+    local heading = kit.create("label", dialog, { text = t("btw_title", app.settings.prefix), heading = true })
     local note = kit.create("label", dialog, { text = t("btw_desc"), small = true, muted = true })
     local label = kit.create("label", dialog, { text = t("btw_label"), small = true })
     view.input = kit.create("input", dialog)
     view.status = kit.create("label", dialog, { small = true, muted = true })
     view.transcript = kit.create("rich", dialog)
     view.copy = kit.create("button", dialog, { text = t("copy"), symbol = "copy" })
-    view.close = kit.create("button", dialog, { text = t("close") })
     view.send = kit.create("button", dialog, { primary = true })
     kit.place(heading, 16, 12, 528, 32)
     kit.place(note, 16, 48, 528, 32)
@@ -100,9 +99,8 @@ local function create(app)
     kit.place(view.transcript, 16, 200, 528, 176)
     native.ui_frame(dialog, 0, kit.px(380))
     kit.place(view.copy, 16, 392, 152, 36)
-    kit.place(view.close, 304, 392, 112, 36)
     kit.place(view.send, 432, 392, 112, 36)
-    -- Close only the side question on Esc, Close or the title bar close action.
+    -- Close only the side question on Esc or the title bar close action.
     --@param event table Native action notification.
     --@return nil No return value.
     --@effect Detaches the private request and destroys the side view.
@@ -124,7 +122,6 @@ local function create(app)
     kit.on(dialog, "cancel", close)
     kit.on(dialog, "close", close)
     kit.on(dialog, "ok", submit)
-    kit.on(view.close, "click", close)
     kit.on(view.send, "click", submit)
     kit.on(view.input, "submit", submit)
     -- Copy the original side answer, never the main conversation.

@@ -80,6 +80,65 @@ local function notify(state)
     state.changed()
 end
 
+-- Extract only displayable tag, publication date and channel. A preview never becomes an upgrade candidate.
+--@param response table|nil Bounded reply to the anonymous releases query.
+--@return table|nil Ordered release summaries, nil on failure.
+--@return string|nil Translation key describing the failure.
+function M.parse_list(response)
+    if not response or response.status ~= 200 then return nil, "list_failed" end
+    local entries = json.decode(response.body or "")
+    if type(entries) ~= "table" or entries == json.null or json.is_object(entries) then return nil, "list_failed" end
+    local result = {}
+    for _, entry in ipairs(entries) do
+        if json.is_object(entry) and entry.draft == false and type(entry.prerelease) == "boolean"
+            and type(entry.tag_name) == "string" and #entry.tag_name <= 100 and entry.tag_name:match("^[%w%._%+%-]+$") then
+            local date = type(entry.published_at) == "string" and entry.published_at:match("^%d%d%d%d%-%d%d%-%d%d")
+            result[#result + 1] = { tag = entry.tag_name, preview = entry.prerelease, date = date or "" }
+        end
+    end
+    return result
+end
+
+-- Refresh the public version list when the user visits the update page or checks again.
+--@param state table Shared update state with an optional attached display.
+--@return nil No return value.
+--@effect Retrieves anonymous metadata from a fixed URL. Neither an asset nor a returned URL is opened.
+function M.list(state)
+    if state.closed or state.list_busy then return end
+    state.list_busy, state.list_error = true, nil
+    notify(state)
+    -- Publish only validated tag information.
+    --@param versions table|nil Release summaries.
+    --@param reason string|nil Localized failure key.
+    --@return nil No return value.
+    --@effect Retires the list worker and updates the live display.
+    local function done(versions, reason)
+        state.list_busy, state.list_id, state.versions, state.list_error = false, nil, versions, reason
+        notify(state)
+    end
+    -- Preserve the network id for application shutdown.
+    --@param id integer HTTP request id.
+    --@return nil No return value.
+    --@effect Records the cancellable request.
+    local function started(id) state.list_id = id end
+    -- Request up to thirty recently published tags without attaching any model header or message.
+    --@param none Uses the release source built into this program.
+    --@return nil No return value.
+    --@effect Yields until the bounded request completes.
+    local function request()
+        local response = http.request({ url = M.URL:gsub("/latest$", "?per_page=30"), method = "GET",
+            headers = { { "Accept", "application/vnd.github+json" } }, timeout_ms = 12000, max_bytes = 1024 * 1024,
+            proxy = http.parse_proxy(state.settings.proxy), on_start = started })
+        done(M.parse_list(response))
+    end
+    -- Map internal failures to a local diagnostic.
+    --@param message string Internal scheduler diagnostic.
+    --@return nil No return value.
+    --@effect Releases the busy state.
+    local function failed(message) done(nil, "list_failed") end
+    sched.spawn(request, failed)
+end
+
 -- Perform one bounded, anonymous GET through the existing HTTPS and proxy implementation.
 --@param state table Update state shared by automatic and manual checks.
 --@return boolean True when a request was scheduled.
@@ -151,6 +210,7 @@ function M.stop(state)
     state.closed = true
     if state.cancel then state.cancel() end
     if state.id then native.http_cancel(state.id) end
+    if state.list_id then native.http_cancel(state.list_id) end
 end
 
 return M

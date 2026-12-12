@@ -33,6 +33,7 @@ Description: Win32 UI binding, including DPI-scaled drawing for native buttons a
  * @field UI_COMBO int Drop-down list.
  * @field UI_CHECK int Check box.
  * @field UI_LIST int Single-selection history list with title and detail rows.
+ * @field UI_TREE int Lazy workspace tree view.
  * @field UI_LOGO int Static application icon drawn at the view's requested size.
  */
 typedef enum ui_kind {
@@ -49,6 +50,7 @@ typedef enum ui_kind {
   UI_COMBO,
   UI_CHECK,
   UI_LIST,
+  UI_TREE,
   UI_LOGO
 } ui_kind;
 
@@ -68,6 +70,8 @@ typedef struct ui_span {
  * @field kind int One of the ui_kind values.
  * @field min_width int Minimum top-level width or fixed child form width in pixels.
  * @field min_height int Minimum top-level height or fixed child form height in pixels.
+ * @field flag int Test status, split drag state or editor completion flag.
+ * @field density int Logical list row height.
  * @field tab int Button role in the strip: caption, close or command.
  * @field form HWND Optional settings form managed by a page viewport.
  * @field sizing int Guard against recursive scrollbar layout.
@@ -101,6 +105,7 @@ typedef struct ui_handle {
   int kind;
   int min_width;
   int min_height;
+  int flag, density;
   int tab, sizing, strip;
   HWND form;
   int rule;
@@ -324,7 +329,14 @@ static void draw_symbol(HDC dc, const char *name, int x, int y, COLORREF color)
   SelectObject(dc, pen);
   SelectObject(dc, GetStockObject(NULL_BRUSH));
   OffsetViewportOrgEx(dc, x, y, NULL);
-  if (strcmp(name, "down") == 0) {
+  if (strcmp(name, "panel") == 0) {
+    Rectangle(dc, scale(1), scale(2), scale(15), scale(14));
+    MoveToEx(dc, scale(6), scale(3), NULL); LineTo(dc, scale(6), scale(13));
+  } else if (!strcmp(name, "file")) {
+    Rectangle(dc, scale(3), scale(1), scale(14), scale(16));
+    MoveToEx(dc, scale(6), scale(6), NULL); LineTo(dc, scale(11), scale(6));
+    MoveToEx(dc, scale(6), scale(9), NULL); LineTo(dc, scale(11), scale(9));
+  } else if (strcmp(name, "down") == 0) {
     MoveToEx(dc, scale(4), scale(6), NULL); LineTo(dc, scale(8), scale(10)); LineTo(dc, scale(12), scale(6));
   } else if (strcmp(name, "close") == 0) {
     MoveToEx(dc, scale(4), scale(4), NULL); LineTo(dc, scale(13), scale(13));
@@ -383,6 +395,12 @@ static void draw_symbol(HDC dc, const char *name, int x, int y, COLORREF color)
       MoveToEx(dc, scale(1), height, NULL); LineTo(dc, scale(15), height);
       MoveToEx(dc, left, height - scale(2), NULL); LineTo(dc, left, height + scale(2));
     }
+  } else if (!strcmp(name, "keyboard")) {
+    Rectangle(dc, scale(1), scale(3), scale(16), scale(14));
+    for (int i = 4; i <= 12; i += 4) {
+      MoveToEx(dc, scale(i), scale(6), NULL); LineTo(dc, scale(i + 1), scale(6));
+    }
+    MoveToEx(dc, scale(5), scale(10), NULL); LineTo(dc, scale(12), scale(10));
   } else if (strcmp(name, "monitor") == 0) {
     RoundRect(dc, scale(1), scale(2), scale(16), scale(12), scale(3), scale(3));
     MoveToEx(dc, scale(8), scale(11), NULL); LineTo(dc, scale(8), scale(14));
@@ -444,6 +462,53 @@ static HICON load_shield(void)
   return NULL;
 }
 
+/* Resolve latency, failure and activity tones with the current high-contrast override.
+ * @param flag int One for success, two for slow, three for failure, four for active work.
+ * @return COLORREF result Theme-aware status color.
+ */
+static COLORREF signal_color(int flag)
+{
+  COLORREF color = flag == 1 ? (g_dark ? RGB(101,213,154) : RGB(12,108,60))
+                 : flag == 2 ? (g_dark ? RGB(255,185,92) : RGB(158,76,0))
+                 : flag == 3 ? RED : flag == 4 ? BLUE : GRAY60;
+  return palette(color, COLOR_WINDOWTEXT);
+}
+
+/* Draw one provider mark directly from the native resource group, retaining the original colors.
+ * @param dc HDC Destination.
+ * @param id int Resource id associated with a model or preset.
+ * @param rect RECT* Caption bounds adjusted to follow the icon.
+ * @return void result No return value.
+ * @effect Reserves one icon cell when a provider is present.
+ * @ownership Windows owns the shared resource icons until process exit.
+ */
+static void provider_icon(HDC dc, int id, RECT *rect)
+{
+  if (id < 201 || id > 210) return;
+  int size = scale(20);
+  HICON icon = LoadImageW(GetModuleHandleW(NULL), MAKEINTRESOURCEW(id), IMAGE_ICON, size, size, LR_SHARED);
+  if (icon) DrawIconEx(dc, rect->left, (rect->top + rect->bottom - size) / 2, icon, size, size, 0, NULL, DI_NORMAL);
+  rect->left += scale(27);
+}
+
+/* Draw the round test indicator next to its textual status.
+ * @param dc HDC Saved drawing context.
+ * @param box RECT* Text bounds indented after drawing the indicator.
+ * @param state int Test state. Slow but successful tests keep a green lamp.
+ * @return void result No return value.
+ * @effect Updates the line color and the start of the caption.
+ */
+static void connection_light(HDC dc, RECT *box, int state)
+{
+  int r = scale(4), x = box->left + r, y = (box->top + box->bottom) / 2;
+  SelectObject(dc, GetStockObject(DC_BRUSH));
+  SelectObject(dc, GetStockObject(NULL_PEN));
+  SetDCBrushColor(dc, signal_color(state == 2 ? 1 : state));
+  Ellipse(dc, x - r, y - r, x + r + 1, y + r + 1);
+  SetTextColor(dc, signal_color(state));
+  box->left += scale(15);
+}
+
 /* Draw one part of a document tab or a compact command on the same strip.
  * @param handle const_ui_handle* Button with tab role, symbol and selection.
  * @param item const_DRAWITEMSTRUCT* Item bounds and target device.
@@ -477,13 +542,20 @@ static void paint_tab(const ui_handle *handle, const DRAWITEMSTRUCT *item)
     fill_area(dc, &line, palette(GRAY30, COLOR_WINDOWTEXT));
   }
   int glyph_y = rect.top + (h - scale(16)) / 2;
+  if (!strcmp(handle->symbol, "uac")) {
+    int x = rect.right - rect.left < scale(56) ? (rect.right - scale(16)) / 2 : scale(8);
+    if (!g_shield || !DrawIconEx(dc, x, glyph_y, g_shield, scale(16), scale(16), 0, NULL, DI_NORMAL))
+      draw_symbol(dc, "shield", x, glyph_y, ink);
+    if (rect.right - rect.left < scale(56)) return;
+    rect.left += scale(30);
+  }
   if (handle->tab == 2 || (handle->tab == 3 && rect.right - rect.left < scale(56))) {
     draw_symbol(dc, handle->symbol, (rect.right + rect.left - scale(16)) / 2, glyph_y, ink);
     return;
   }
   rect.left += scale(handle->tab == 1 ? 12 : 8);
   rect.right -= scale(4);
-  if (handle->symbol[0]) {
+  if (handle->symbol[0] && strcmp(handle->symbol, "uac")) {
     draw_symbol(dc, handle->symbol, rect.left, glyph_y, handle->danger ? palette(RED, COLOR_WINDOWTEXT) : ink);
     rect.left += scale(23);
   }
@@ -511,12 +583,12 @@ static void paint_button(const ui_handle *handle, const DRAWITEMSTRUCT *item)
   int tile = handle->tile && rect.bottom - rect.top >= scale(88);
   int left = handle->align_left || handle->tile;
   int shield = strcmp(handle->symbol, "uac") == 0;
-  int border = !solid && !handle->flat && !handle->tile;
+  int border = !solid && !handle->flat && !handle->tile && !handle->segment;
   COLORREF face = handle->tile || handle->rail || handle->align_left ? GRAY10 : CANVAS;
   COLORREF ink = handle->danger ? RED : handle->rail || handle->tile || handle->align_left ? INK : BLUE;
-  if (shield) face = CANVAS;
+  if (shield && !handle->flat) face = CANVAS;
   if (handle->segment) { face = GRAY10; ink = GRAY70; }
-  if (!strcmp(handle->symbol, "folder") && handle->flat) {
+  if (!strcmp(handle->symbol, "folder") && handle->flat && !handle->rail) {
     face = CANVAS;
     ink = BLUE;
   }
@@ -540,6 +612,38 @@ static void paint_button(const ui_handle *handle, const DRAWITEMSTRUCT *item)
   SetBkMode(dc, TRANSPARENT);
   SetTextColor(dc, ink);
   GetWindowTextW(item->hwndItem, text, 512);
+  if (handle->segment == 2) {
+    int y = (rect.top + rect.bottom - scale(16)) / 2;
+    draw_symbol(dc, handle->flag ? (handle->flag == 1 ? "down" : "next") : handle->symbol,
+                scale(9), y, palette(BLUE, COLOR_WINDOWTEXT));
+    if (!handle->flag) draw_symbol(dc, "next", rect.right - scale(23), y, ink);
+    SelectObject(dc, g_font_strong);
+    SetTextColor(dc, palette(handle->hot ? BLUE : INK, COLOR_WINDOWTEXT));
+    rect.left += scale(34);
+    rect.right -= scale(handle->flag ? 4 : 27);
+    DrawTextW(dc, text, -1, &rect, DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
+    return;
+  }
+  if (!strcmp(handle->symbol, "divider")) {
+    rect.top += scale(2);
+    rect.bottom = rect.top + scale(1);
+    fill_area(dc, &rect, palette(handle->hot ? BLUE : GRAY20, COLOR_WINDOWTEXT));
+    return;
+  }
+  if (!strcmp(handle->symbol, "split")) {
+    RECT bar = rect;
+    bar.left = (rect.right - scale(1)) / 2;
+    bar.right = bar.left + scale(1);
+    fill_area(dc, &bar, palette(handle->hot ? BLUE : GRAY30, COLOR_WINDOWTEXT));
+    return;
+  }
+  if (!strcmp(handle->symbol, "light")) {
+    rect.left += scale(7);
+    connection_light(dc, &rect, handle->flag);
+    if (!handle->flag) SetTextColor(dc, ink);
+    DrawTextW(dc, text, -1, &rect, DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX);
+    return;
+  }
   if (handle->segment) {
     if (!handle->primary) text[1] = 0;
     SelectObject(dc, handle->primary ? g_font_strong : g_font_ui);
@@ -610,6 +714,19 @@ static void paint_history(const ui_handle *handle, const DRAWITEMSTRUCT *item)
     rect.top += scale(18);
     SelectObject(dc, g_font_small);
     SetTextColor(dc, palette(GRAY70, selected ? COLOR_HIGHLIGHTTEXT : COLOR_WINDOWTEXT));
+    WCHAR *end = wcschr(detail, L'\t');
+    if (end) {
+      *end++ = 0;
+      RECT badge = rect;
+      badge.right = min(badge.right, badge.left + scale(76));
+      SetTextColor(dc, signal_color((int)item->itemData));
+      DrawTextW(dc, detail, -1, &badge, DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
+      SIZE size = {0,0};
+      GetTextExtentPoint32W(dc, detail, lstrlenW(detail), &size);
+      rect.left += min(size.cx, scale(76)) + scale(9);
+      SetTextColor(dc, palette(GRAY70, selected ? COLOR_HIGHLIGHTTEXT : COLOR_WINDOWTEXT));
+      detail = end;
+    }
     DrawTextW(dc, detail, -1, &rect, DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
   }
 }
@@ -645,6 +762,12 @@ static void paint_row(const ui_handle *handle, const DRAWITEMSTRUCT *item)
   }
   rect.left += scale(10);
   rect.right -= scale(10);
+  int data = (int)item->itemData;
+  if (!handle->reorder && (data == 1 || data == 2)) {
+    draw_symbol(dc, data == 1 ? "folder" : "file", rect.left, (rect.top + rect.bottom - scale(16)) / 2,
+                palette(data == 1 ? BLUE : GRAY60, COLOR_WINDOWTEXT));
+    rect.left += scale(24);
+  } else if (!handle->reorder && data > 0) provider_icon(dc, data & 0xffff, &rect);
   if (handle->reorder) {
     WCHAR *shortcut = wcschr(text, L'\t');
     int mid = (rect.top + rect.bottom) / 2;
@@ -656,11 +779,18 @@ static void paint_row(const ui_handle *handle, const DRAWITEMSTRUCT *item)
       fill_area(dc, &dot, ink);
     }
     rect.left += scale(30);
+    provider_icon(dc, data & 0xffff, &rect);
     if (shortcut) {
       *shortcut++ = 0;
+      if (data >> 16) {
+        RECT lamp = rect;
+        lamp.left = rect.right - scale(106);
+        connection_light(dc, &lamp, data >> 16);
+      }
       SelectObject(dc, g_font_mono);
       DrawTextW(dc, shortcut, -1, &rect, DT_SINGLELINE | DT_VCENTER | DT_RIGHT | DT_NOPREFIX);
       SelectObject(dc, g_font_ui);
+      SetTextColor(dc, ink);
       rect.right -= scale(126);
     }
   }
@@ -732,7 +862,7 @@ static LRESULT paint_item(const DRAWITEMSTRUCT *item)
     COLORREF bg = palette(CANVAS, COLOR_WINDOW);
     fill_area(item->hDC, &item->rcItem, bg);
     yaca_draw_mark(item->hDC, size, &handle->pose, bg);
-  } else if (handle->kind == UI_COMBO || handle->reorder) {
+  } else if (handle->kind == UI_COMBO || handle->reorder || handle->density) {
     paint_row(handle, item);
   } else if (handle->kind == UI_LIST) {
     paint_history(handle, item);
@@ -765,6 +895,19 @@ static LRESULT paint_item(const DRAWITEMSTRUCT *item)
 static LRESULT CALLBACK button_proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
 {
   int id = handle_id(window);
+  int vertical = id && !strcmp(g_handles[id].symbol, "divider");
+  if (id && (vertical || !strcmp(g_handles[id].symbol, "split"))) {
+    if (message == WM_SETCURSOR) { SetCursor(LoadCursorW(NULL, vertical ? IDC_SIZENS : IDC_SIZEWE)); return TRUE; }
+    if (message == WM_LBUTTONDOWN) { SetCapture(window); g_handles[id].flag = 1; return 0; }
+    if (message == WM_CAPTURECHANGED) g_handles[id].flag = 0;
+    if (g_handles[id].flag && (message == WM_MOUSEMOVE || message == WM_LBUTTONUP)) {
+      POINT pt = { (short)LOWORD(lparam), (short)HIWORD(lparam) };
+      MapWindowPoints(window, GetParent(window), &pt, 1);
+      yaca_event_push("ui", id, message == WM_MOUSEMOVE ? "drag" : "drop", MulDiv(vertical ? pt.y : pt.x, 96, g_dpi), NULL, 0);
+      if (message == WM_LBUTTONUP) ReleaseCapture();
+      return 0;
+    }
+  }
   if (id && g_handles[id].tab && g_handles[id].tab < 3 && message == WM_MBUTTONUP) {
     yaca_event_push("ui", id, "middle", 0, NULL, 0);
     return 0;
@@ -825,6 +968,8 @@ static void paint_choice(HWND window, HDC dc)
     draw_symbol(dc, "down", rect.right - scale(23), (rect.bottom - scale(16)) / 2, ink);
     rect.left += scale(10);
     rect.right -= scale(29);
+    LRESULT slot = SendMessageW(window, CB_GETCURSEL, 0, 0);
+    if (slot >= 0) provider_icon(dc, (int)SendMessageW(window, CB_GETITEMDATA, slot, 0) & 0xffff, &rect);
   }
   DrawTextW(dc, text, -1, &rect, DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
   RestoreDC(dc, saved);
@@ -1012,7 +1157,10 @@ static void fit_form(ui_handle *page)
                      -GetScrollPos(page->window, axis ? SB_VERT : SB_HORZ);
     }
   }
-  MoveWindow(page->form, offset[0], min(offset[1], scale(28)), page->min_width, page->min_height, TRUE);
+  if (page->flag) {
+    MoveWindow(page->form, min(0, offset[0]), min(0, offset[1]), max(page->min_width, bounds.right),
+               max(page->min_height, bounds.bottom), TRUE);
+  } else MoveWindow(page->form, offset[0], min(offset[1], scale(12)), page->min_width, page->min_height, TRUE);
   page->sizing = 0;
 }
 
@@ -1065,6 +1213,202 @@ static void reveal_field(HWND form, HWND field)
   if (dy) scroll_form(&g_handles[id], SB_VERT, -1, dy);
 }
 
+#define YACA_TRAY_EVENT (WM_APP + 23)
+static UINT taskbar_created;
+static HWND tray_owner;
+static int tray_enabled, tray_visible;
+static WCHAR tray_labels[4][96];
+
+/* Maintain a notification icon only while the user has minimized to the tray.
+ * @param owner HWND Main application frame.
+ * @param add int Nonzero to create the icon, zero to remove it.
+ * @param notice const_WCHAR* Optional balloon text, NULL to change visibility.
+ * @return int result True if the icon is now visible.
+ * @effect Asks the running desktop shell to manage one temporary icon. No autostart changes.
+ */
+static int tray_icon(HWND owner, int add, const WCHAR *notice)
+{
+  NOTIFYICONDATAW item;
+  ZeroMemory(&item, sizeof(item));
+  item.cbSize = NOTIFYICONDATAW_V2_SIZE;
+  item.hWnd = owner;
+  item.uID = 1;
+  item.uCallbackMessage = YACA_TRAY_EVENT;
+  item.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
+  item.hIcon = LoadIconW(GetModuleHandleW(NULL), MAKEINTRESOURCEW(1));
+  lstrcpynW(item.szTip, tray_labels[0], 128);
+  if (notice && tray_visible) {
+    item.uFlags = NIF_INFO;
+    item.dwInfoFlags = NIIF_INFO;
+    lstrcpynW(item.szInfoTitle, L"yaca", 64);
+    lstrcpynW(item.szInfo, notice, 256);
+    Shell_NotifyIconW(NIM_MODIFY, &item);
+  } else if (add) {
+    if (!tray_visible) tray_visible = Shell_NotifyIconW(NIM_ADD, &item);
+  } else {
+    if (tray_visible) Shell_NotifyIconW(NIM_DELETE, &item);
+    tray_visible = 0;
+  }
+  return tray_visible;
+}
+
+/* Restore before delivering a tray action so confirmation prompts cannot be hidden.
+ * @param owner HWND Main frame.
+ * @param action int One for Restore, two for New, three for Exit.
+ * @return void result No return value.
+ * @effect Removes the tray icon, restores the main frame and dispatches a regular command.
+ */
+static void restore_tray(HWND owner, int action)
+{
+  tray_icon(owner, 0, NULL);
+  ShowWindow(owner, SW_RESTORE);
+  SetForegroundWindow(owner);
+  if (action == 2) PostMessageW(owner, WM_COMMAND, 1001, 0);
+  if (action == 3) PostMessageW(owner, WM_CLOSE, 0, 0);
+}
+
+/* Lua: ui_tray(root, enabled, tip, restore, new, exit, notice) updates the current process only.
+ * @param L lua_State* Frame handle, flag, localized captions and optional task notification.
+ * @return int result No values.
+ * @effect Registers the Explorer restart message and may display a status notification.
+ * @error Raises for invalid localized strings or an unknown frame.
+ */
+static int l_ui_tray(lua_State *L)
+{
+  tray_owner = check_handle(L, 1)->window;
+  if (!taskbar_created) taskbar_created = RegisterWindowMessageW(L"TaskbarCreated");
+  tray_enabled = lua_toboolean(L, 2);
+  for (int i = 0; i < 4; ++i) {
+    WCHAR *caption = yaca_check_wide(L, i + 3);
+    lstrcpynW(tray_labels[i], caption, 96);
+    free(caption);
+  }
+  if (!tray_enabled && tray_visible) restore_tray(tray_owner, 1);
+  if (tray_visible && lua_isstring(L, 7)) {
+    WCHAR *notice = yaca_check_wide(L, 7);
+    tray_icon(tray_owner, 1, notice);
+    free(notice);
+  }
+  return 0;
+}
+
+/* Lua: ui_popup(button, captions) opens the native menu attached to the new-tab arrow.
+ * @param L lua_State* Anchor control, localized captions with empty dividers and an optional pointer-position flag.
+ * @return int result One-based selection or zero when dismissed.
+ * @effect Runs the native popup below its anchor. There is no nested Lua dispatch.
+ * @ownership Destroys the native menu and releases converted captions.
+ * @error Raises on invalid handles or strings.
+ */
+static int l_ui_popup(lua_State *L)
+{
+  HWND button = check_handle(L, 1)->window;
+  RECT r;
+  GetWindowRect(button, &r);
+  if (lua_toboolean(L, 3)) {
+    POINT pt;
+    if (GetCursorPos(&pt)) { r.left = pt.x; r.bottom = pt.y; }
+  }
+  HMENU menu = CreatePopupMenu();
+  int count = (int)lua_rawlen(L, 2);
+  for (int i = 1; menu && i <= count; ++i) {
+    lua_rawgeti(L, 2, i);
+    WCHAR *caption = yaca_check_wide(L, -1);
+    AppendMenuW(menu, caption[0] ? MF_STRING : MF_SEPARATOR, i, caption);
+    free(caption);
+    lua_pop(L, 1);
+  }
+  int index = menu ? TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, r.left, r.bottom, 0,
+      GetAncestor(button, GA_ROOT), NULL) : 0;
+  if (menu) DestroyMenu(menu);
+  lua_pushinteger(L, index);
+  return 1;
+}
+
+/* Route a right-click by the hit-tested item, without switching a chat or expanding a directory.
+ * @param child int Registered child id.
+ * @param position LPARAM Screen coordinates or -1 for a keyboard request.
+ * @return int result Nonzero if the control offers a document context menu.
+ * @effect Enqueues the actual item index or the tree node key for the owning Lua controller.
+ */
+static int context_target(int child, LPARAM position)
+{
+  if (!child) return 0;
+  ui_handle *control = &g_handles[child];
+  HWND window = control->window;
+  POINT pt = {(short)LOWORD(position), (short)HIWORD(position)};
+  int keyboard = position == -1;
+  if (!keyboard) ScreenToClient(window, &pt);
+  int key = 0;
+  if (control->kind == UI_LIST && !control->reorder && !control->density) {
+    int index = (int)SendMessageW(window, LB_GETCURSEL, 0, 0);
+    if (!keyboard) {
+      RECT bounds;
+      LRESULT hit = SendMessageW(window, LB_ITEMFROMPOINT, 0, MAKELPARAM(pt.x, pt.y));
+      index = LOWORD(hit);
+      if (HIWORD(hit) || SendMessageW(window, LB_GETITEMRECT, index, (LPARAM)&bounds) == LB_ERR ||
+          !PtInRect(&bounds, pt)) return 0;
+    }
+    if (index < 0) return 0;
+    key = index + 1;
+  } else if (control->kind == UI_TREE) {
+    TVHITTESTINFO hit;
+    TVITEMW entry;
+    ZeroMemory(&hit, sizeof(hit));
+    hit.pt = pt;
+    ZeroMemory(&entry, sizeof(entry));
+    entry.hItem = keyboard ? TreeView_GetSelection(window) : TreeView_HitTest(window, &hit);
+    entry.mask = TVIF_PARAM;
+    if (!entry.hItem || !SendMessageW(window, TVM_GETITEMW, 0, (LPARAM)&entry)) return 0;
+    key = (int)entry.lParam;
+  } else if (control->kind != UI_BUTTON || control->tab != 1) return 0;
+  yaca_event_push("ui", child, "context", key, keyboard ? "key" : NULL, keyboard ? 3 : 0);
+  return 1;
+}
+
+/* Lua: ui_file(owner, path, action) launches the Windows editor or Explorer for a user-selected path.
+ * @param L lua_State* Owner id, absolute validated path and action edit, locate or folder.
+ * @return int result True, or nil and an error from Windows.
+ * @effect Starts the known Windows program directly with a single quoted argument, without a command shell.
+ * @ownership Releases the command buffer, wide path and both new process handles.
+ * @error Raises for invalid argument types.
+ */
+static int l_ui_file(lua_State *L)
+{
+  check_handle(L, 1);
+  const char *action = luaL_checkstring(L, 3);
+  int edit = !strcmp(action, "edit"), locate = !strcmp(action, "locate");
+  luaL_argcheck(L, edit || locate || !strcmp(action, "folder"), 3, "unknown file action");
+  WCHAR *path = yaca_check_wide(L, 2);
+  WCHAR program[MAX_PATH];
+  UINT length = edit ? GetSystemDirectoryW(program, MAX_PATH) : GetWindowsDirectoryW(program, MAX_PATH);
+  if (!length || length >= MAX_PATH - 16 || wcspbrk(path, L"\"\r\n")) {
+    free(path);
+    return yaca_push_win_error(L, "file", ERROR_INVALID_NAME);
+  }
+  lstrcatW(program, edit ? L"\\notepad.exe" : L"\\explorer.exe");
+  size_t n = wcslen(path) + wcslen(program) + 32;
+  WCHAR *command = n < 32767 ? calloc(n, sizeof(WCHAR)) : NULL;
+  if (!command) { free(path); return yaca_push_win_error(L, "file", ERROR_BUFFER_OVERFLOW); }
+  lstrcpyW(command, L"\"");
+  lstrcatW(command, program);
+  lstrcatW(command, locate ? L"\" /select,\"" : L"\" \"");
+  lstrcatW(command, path);
+  lstrcatW(command, L"\"");
+  STARTUPINFOW start;
+  PROCESS_INFORMATION process;
+  ZeroMemory(&start, sizeof(start));
+  start.cb = sizeof(start);
+  BOOL ok = CreateProcessW(program, command, NULL, NULL, FALSE, 0, NULL, NULL, &start, &process);
+  DWORD error = ok ? 0 : GetLastError();
+  free(command);
+  free(path);
+  if (!ok) return yaca_push_win_error(L, "file", error);
+  CloseHandle(process.hThread);
+  CloseHandle(process.hProcess);
+  lua_pushboolean(L, 1);
+  return 1;
+}
+
 /* Window procedure for top-level windows, embedded pages and dialogs; forwards user actions to the event queue.
  * @param window HWND Top-level window receiving the message.
  * @param message UINT Window message identifier.
@@ -1076,10 +1420,48 @@ static void reveal_field(HWND form, HWND field)
 static LRESULT CALLBACK top_proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
 {
   int id = handle_id(window);
+  if (window == tray_owner && taskbar_created && message == taskbar_created && tray_visible) {
+    tray_visible = 0;
+    if (!tray_icon(window, 1, NULL)) restore_tray(window, 1);
+    return 0;
+  }
+  if (message == YACA_TRAY_EVENT && window == tray_owner && tray_visible) {
+    if (lparam == WM_LBUTTONUP || lparam == NIN_BALLOONUSERCLICK) restore_tray(window, 1);
+    else if (lparam == WM_RBUTTONUP || lparam == WM_CONTEXTMENU) {
+      POINT pt;
+      GetCursorPos(&pt);
+      HMENU menu = CreatePopupMenu();
+      if (menu) {
+        for (int n = 1; n <= 3; ++n) AppendMenuW(menu, MF_STRING, n, tray_labels[n]);
+        SetForegroundWindow(window);
+        int command = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, window, NULL);
+        DestroyMenu(menu);
+        PostMessageW(window, WM_NULL, 0, 0);
+        if (command > 0) restore_tray(window, command);
+      }
+    }
+    return 0;
+  }
   switch (message) {
   case WM_ERASEBKGND:
     if (id) { paint_window(&g_handles[id], (HDC)wparam); return TRUE; }
     break;
+  case WM_CONTEXTMENU:
+    if (context_target(handle_id((HWND)wparam), lparam)) return 0;
+    break;
+  case WM_NOTIFY: {
+    NMHDR *note = (NMHDR *)lparam;
+    int child = handle_id(note->hwndFrom);
+    if (!child || g_handles[child].kind != UI_TREE) break;
+    if (note->code == TVN_SELCHANGEDW || note->code == TVN_ITEMEXPANDINGW) {
+      NMTREEVIEWW *event = (NMTREEVIEWW *)note;
+      if (note->code == TVN_SELCHANGEDW || event->action == TVE_EXPAND)
+        yaca_event_push("ui", child, note->code == TVN_SELCHANGEDW ? "select" : "expand",
+                        event->itemNew.lParam, NULL, 0);
+    }
+    if (note->code == NM_DBLCLK || note->code == NM_RETURN) yaca_event_push("ui", child, "activate", 0, NULL, 0);
+    return 0;
+  }
   case WM_DRAWITEM:
     return paint_item((const DRAWITEMSTRUCT *)lparam);
   case WM_MEASUREITEM:
@@ -1146,6 +1528,11 @@ static LRESULT CALLBACK top_proc(HWND window, UINT message, WPARAM wparam, LPARA
     }
     break;
   case WM_SIZE:
+    if (id && window == tray_owner) {
+      yaca_event_push("ui", id, "minimized", wparam == SIZE_MINIMIZED, NULL, 0);
+      if (wparam == SIZE_MINIMIZED && tray_enabled && tray_icon(window, 1, NULL)) ShowWindow(window, SW_HIDE);
+      if (wparam != SIZE_MINIMIZED && tray_visible) tray_icon(window, 0, NULL);
+    }
     if (id && g_handles[id].form) { fit_form(&g_handles[id]); return 0; }
     if (id && wparam != SIZE_MINIMIZED) {
       yaca_event_push("ui", id, "resize", (long long)LOWORD(lparam) * 65536 + HIWORD(lparam), NULL, 0);
@@ -1165,6 +1552,7 @@ static LRESULT CALLBACK top_proc(HWND window, UINT message, WPARAM wparam, LPARA
     yaca_event_push("ui", id, "close", 0, NULL, 0);
     return 0;
   case WM_DESTROY:
+    if (tray_owner == window) { tray_icon(window, 0, NULL); tray_owner = NULL; }
     if (g_active_top == window) g_active_top = NULL;
     break;
   default:
@@ -1190,7 +1578,7 @@ static int l_ui_init(lua_State *L)
     ReleaseDC(NULL, screen);
     if (g_dpi <= 0) g_dpi = 96;
     controls.dwSize = sizeof(controls);
-    controls.dwICC = ICC_BAR_CLASSES | ICC_STANDARD_CLASSES;
+    controls.dwICC = ICC_BAR_CLASSES | ICC_STANDARD_CLASSES | ICC_TREEVIEW_CLASSES;
     if (!InitCommonControlsEx(&controls)) {
       controls.dwICC = ICC_BAR_CLASSES;
       if (!InitCommonControlsEx(&controls)) return luaL_error(L, "cannot initialize common controls");
@@ -1410,6 +1798,10 @@ static int l_ui_theme(lua_State *L)
       if (!handle->window) continue;
       if (handle->kind == UI_WINDOW || handle->kind == UI_DIALOG) caption_theme(handle->window);
       if (handle->kind == UI_RICH) recolor(handle);
+      if (handle->kind == UI_TREE) {
+        TreeView_SetBkColor(handle->window, palette(CANVAS, COLOR_WINDOW));
+        TreeView_SetTextColor(handle->window, palette(INK, COLOR_WINDOWTEXT));
+      }
       InvalidateRect(handle->window, NULL, TRUE);
     }
   }
@@ -1451,6 +1843,7 @@ static int l_ui_create(lua_State *L)
   else if (strcmp(kind_name, "combo") == 0) kind = UI_COMBO;
   else if (strcmp(kind_name, "check") == 0) kind = UI_CHECK;
   else if (strcmp(kind_name, "list") == 0) kind = UI_LIST;
+  else if (strcmp(kind_name, "tree") == 0) kind = UI_TREE;
   else if (strcmp(kind_name, "logo") == 0) kind = UI_LOGO;
   else return luaL_argerror(L, 1, "unknown control kind");
   if (kind != UI_WINDOW && kind != UI_DIALOG && parent == NULL) return luaL_argerror(L, 2, "controls need a parent");
@@ -1517,7 +1910,7 @@ static int l_ui_create(lua_State *L)
   case UI_FORM:
     class_name = L"YacaWindow";
     style = WS_CHILD | WS_CLIPCHILDREN | WS_CLIPSIBLINGS;
-    if (kind == UI_FORM) style |= WS_VISIBLE;
+    /* Forms stay hidden until their children have received final coordinates. */
     extended = WS_EX_CONTROLPARENT;
     break;
   case UI_BUTTON:
@@ -1527,6 +1920,10 @@ static int l_ui_create(lua_State *L)
   case UI_LOGO:
     class_name = L"STATIC";
     style |= SS_OWNERDRAW;
+    break;
+  case UI_TREE:
+    class_name = WC_TREEVIEWW;
+    style |= WS_TABSTOP | TVS_HASBUTTONS | TVS_HASLINES | TVS_LINESATROOT | TVS_SHOWSELALWAYS | TVS_DISABLEDRAGDROP;
     break;
   case UI_LIST:
     class_name = L"LISTBOX";
@@ -1578,7 +1975,7 @@ static int l_ui_create(lua_State *L)
   g_handles[id].danger = option_flag(L, "danger");
   if (kind == UI_BUTTON) {
     g_handles[id].tab = option_int(L, "tab", 0);
-    g_handles[id].segment = option_flag(L, "segment");
+    g_handles[id].segment = option_flag(L, "section") ? 2 : option_flag(L, "segment");
     g_handles[id].secondary = option_flag(L, "secondary");
     g_handles[id].tile = option_flag(L, "tile");
     g_handles[id].primary = option_flag(L, "primary");
@@ -1597,9 +1994,17 @@ static int l_ui_create(lua_State *L)
                option_flag(L, "title") ? g_font_title : option_flag(L, "strong") ? g_font_strong :
                option_flag(L, "small") ? g_font_small : g_font_ui;
   SendMessageW(window, WM_SETFONT, (WPARAM)(font ? font : g_font_ui), TRUE);
+  if (kind == UI_TREE) {
+    SendMessageW(window, CCM_SETUNICODEFORMAT, TRUE, 0);
+    TreeView_SetBkColor(window, palette(CANVAS, COLOR_WINDOW));
+    TreeView_SetTextColor(window, palette(INK, COLOR_WINDOWTEXT));
+    TreeView_SetItemHeight(window, scale(24));
+    TreeView_SetIndent(window, scale(17));
+  }
   if (kind == UI_LIST) {
+    g_handles[id].density = option_int(L, "row_height", 0);
     g_handles[id].reorder = option_flag(L, "reorder");
-    SendMessageW(window, LB_SETITEMHEIGHT, 0, scale(g_handles[id].reorder ? 40 : 46));
+    SendMessageW(window, LB_SETITEMHEIGHT, 0, scale(g_handles[id].density ? g_handles[id].density : g_handles[id].reorder ? 40 : 46));
     if (g_handles[id].reorder) {
       WNDPROC original = (WNDPROC)GetWindowLongPtrW(window, GWLP_WNDPROC);
       if (SetPropW(window, L"YacaOrderProc", (HANDLE)original))
@@ -1635,8 +2040,9 @@ static int l_ui_create(lua_State *L)
   if (kind == UI_FORM) {
     ui_handle *page = &g_handles[parent_id];
     page->form = window;
-    page->min_width = option_flag(L, "resize") ? 0 : scale(option_int(L, "width", 580));
-    page->min_height = option_flag(L, "resize") ? 0 : scale(option_int(L, "height", 480));
+    page->flag = option_flag(L, "resize");
+    page->min_width = page->flag ? scale(option_int(L, "min_width", 0)) : scale(option_int(L, "width", 580));
+    page->min_height = page->flag ? scale(option_int(L, "min_height", 0)) : scale(option_int(L, "height", 480));
     fit_form(page);
   }
   if (kind == UI_WINDOW || kind == UI_DIALOG) ShowWindow(window, SW_HIDE);
@@ -1687,7 +2093,8 @@ static int l_ui_move(lua_State *L)
     width -= scale(32);
     height -= padding * 2;
   }
-  MoveWindow(handle->window, x, y, max(1, width), max(1, height), TRUE);
+  SetWindowPos(handle->window, NULL, x, y, max(1, width), max(1, height),
+               SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOCOPYBITS);
   return 0;
 }
 
@@ -1841,7 +2248,11 @@ static int l_ui_show(lua_State *L)
 {
   ui_handle *handle = check_handle(L, 1);
   int visible = lua_toboolean(L, 2);
+  if (handle->kind != UI_WINDOW && handle->kind != UI_DIALOG &&
+      ((GetWindowLongW(handle->window, GWL_STYLE) & WS_VISIBLE) != 0) == visible) return 0;
   ShowWindow(handle->window, visible ? SW_SHOW : SW_HIDE);
+  if (visible && (handle->kind == UI_FORM || handle->kind == UI_PAGE))
+    RedrawWindow(handle->window, NULL, NULL, RDW_ERASE | RDW_INVALIDATE | RDW_ALLCHILDREN);
   if (visible && (handle->kind == UI_WINDOW || handle->kind == UI_DIALOG)) {
     UpdateWindow(handle->window);
     SetForegroundWindow(handle->window);
@@ -1893,6 +2304,7 @@ static int l_ui_orbit(lua_State *L)
     handle->pose.glance = luaL_optnumber(L, 5, 0);
     handle->pose.mouth = luaL_optnumber(L, 6, 1);
     handle->pose.companion = luaL_optnumber(L, 7, 1);
+    handle->pose.tone = (int)luaL_optinteger(L, 8, 0);
     if (!IsIconic(GetAncestor(handle->window, GA_ROOT))) InvalidateRect(handle->window, NULL, FALSE);
   }
   lua_pushboolean(L, g_motion);
@@ -1964,7 +2376,12 @@ static int l_ui_items(lua_State *L)
     WCHAR *text;
     lua_rawgeti(L, 2, index);
     text = yaca_check_wide(L, -1);
-    SendMessageW(handle->window, list ? LB_ADDSTRING : CB_ADDSTRING, 0, (LPARAM)text);
+    LRESULT position = SendMessageW(handle->window, list ? LB_ADDSTRING : CB_ADDSTRING, 0, (LPARAM)text);
+    if (position >= 0 && lua_istable(L, 4)) {
+      lua_rawgeti(L, 4, index);
+      SendMessageW(handle->window, list ? LB_SETITEMDATA : CB_SETITEMDATA, position, (LPARAM)lua_tointeger(L, -1));
+      lua_pop(L, 1);
+    }
     free(text);
     lua_pop(L, 1);
   }
@@ -2379,50 +2796,76 @@ static int l_ui_message(lua_State *L)
   return 1;
 }
 
-/* Folder picker callback that preselects the initial directory.
- * @param window HWND Browse dialog window.
- * @param message UINT Browse notification code.
- * @param lparam LPARAM Notification value (unused).
- * @param data LPARAM Initial directory as a UTF-16 string pointer, or 0.
- * @return int result Always 0.
+/* Lua: ui_tree(id, operation, item, text, key, expandable) manages native workspace tree nodes.
+ * @param L lua_State* Tree handle, verb, parent or node handle and optional insertion details.
+ * @return int result Native node identity on insertion, otherwise no return value.
+ * @effect Changes only the browser's node hierarchy and selection, without opening a file.
+ * @ownership The tree copies captions and owns its nodes until reset or destruction.
+ * @error Raises for invalid controls or captions.
  */
-static int CALLBACK browse_proc(HWND window, UINT message, LPARAM lparam, LPARAM data)
+static int l_ui_tree(lua_State *L)
 {
-  (void)lparam;
-  if (message == BFFM_INITIALIZED && data != 0) SendMessageW(window, BFFM_SETSELECTIONW, TRUE, data);
+  ui_handle *control = check_handle(L, 1);
+  luaL_argcheck(L, control->kind == UI_TREE, 1, "expected tree");
+  HWND tree = control->window;
+  const char *verb = luaL_checkstring(L, 2);
+  HTREEITEM item = (HTREEITEM)(INT_PTR)luaL_optinteger(L, 3, 0);
+  if (!strcmp(verb, "add")) {
+    TVINSERTSTRUCTW line;
+    ZeroMemory(&line, sizeof(line));
+    line.hParent = item ? item : TVI_ROOT;
+    line.hInsertAfter = TVI_LAST;
+    line.item.mask = TVIF_TEXT | TVIF_PARAM | TVIF_CHILDREN;
+    line.item.lParam = (LPARAM)luaL_checkinteger(L, 5);
+    line.item.cChildren = lua_toboolean(L, 6);
+    line.item.pszText = yaca_check_wide(L, 4);
+    LRESULT created = SendMessageW(tree, TVM_INSERTITEMW, 0, (LPARAM)&line);
+    free(line.item.pszText);
+    lua_pushinteger(L, (lua_Integer)created);
+    return 1;
+  }
+  if (!strcmp(verb, "clear")) TreeView_DeleteAllItems(tree);
+  else if (!strcmp(verb, "select")) TreeView_SelectItem(tree, item);
+  else if (!strcmp(verb, "expand")) TreeView_Expand(tree, item, TVE_EXPAND);
+  else if (!strcmp(verb, "leaf")) {
+    TVITEMW leaf;
+    ZeroMemory(&leaf, sizeof(leaf));
+    leaf.mask = TVIF_CHILDREN;
+    leaf.hItem = item;
+    SendMessageW(tree, TVM_SETITEMW, 0, (LPARAM)&leaf);
+  }
   return 0;
 }
 
-/* Lua: ui_browse_folder(owner_id, title, initial?) asks the user to pick a folder.
- * @param L lua_State* Lua state holding the owner id, prompt text and optional initial folder.
- * @return int result 1 value: chosen folder path, or nil on cancellation or conversion failure.
- * @effect Shows a modal shell dialog.
+/* Lua: ui_manual(zh) obtains the embedded release manual without network or disk access.
+ * @param L lua_State* Boolean choosing the Chinese edition.
+ * @return int result Complete UTF-8 source or an empty string in a test host without resources.
+ * @ownership The executable owns the resource for the process lifetime. Lua receives a copy.
  */
-static int l_ui_browse_folder(lua_State *L)
+static int l_ui_manual(lua_State *L)
 {
-  HWND owner = luaL_optinteger(L, 1, 0) != 0 ? check_handle(L, 1)->window : NULL;
-  WCHAR *initial = NULL;
-  WCHAR *title = lua_isnoneornil(L, 3) ? yaca_check_wide(L, 2) : yaca_check_wide_pair(L, 2, 3, &initial);
-  WCHAR path[MAX_PATH];
-  BROWSEINFOW browse;
-  LPITEMIDLIST item;
-  memset(&browse, 0, sizeof(browse));
-  browse.hwndOwner = owner;
-  browse.lpszTitle = title;
-  browse.ulFlags = BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE;
-  browse.lpfn = browse_proc;
-  browse.lParam = (LPARAM)initial;
-  item = SHBrowseForFolderW(&browse);
-  free(title);
-  free(initial);
-  if (item == NULL) {
-    lua_pushnil(L);
-    return 1;
-  }
-  if (SHGetPathFromIDListW(item, path)) yaca_push_wide(L, path, -1);
-  else lua_pushnil(L);
-  CoTaskMemFree(item);
+  HMODULE module = GetModuleHandleW(NULL);
+  HRSRC found = FindResourceW(module, MAKEINTRESOURCEW(lua_toboolean(L, 1) ? 104 : 103), RT_RCDATA);
+  HGLOBAL loaded = found ? LoadResource(module, found) : NULL;
+  const char *data = loaded ? LockResource(loaded) : NULL;
+  lua_pushlstring(L, data ? data : "", data ? SizeofResource(module, found) : 0);
   return 1;
+}
+
+/* Lua: ui_flag(id, value) changes a connection light or editor completion mode.
+ * @param L lua_State* Control id and display state, zero to clear.
+ * @return int result No values.
+ * @effect Repaints only the changed control.
+ * @error Raises for an invalid state or handle.
+ */
+static int l_ui_flag(lua_State *L)
+{
+  ui_handle *handle = check_handle(L, 1);
+  handle->flag = (int)luaL_checkinteger(L, 2);
+  if (handle->kind == UI_LIST && handle->flag)
+    SetWindowPos(handle->window, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+  InvalidateRect(handle->window, NULL, FALSE);
+  return 0;
 }
 
 /* Writes a 24-bit bottom-up BMP file from a device-independent bitmap.
@@ -2627,6 +3070,24 @@ static int l_ui_run(lua_State *L)
     if (id && IsWindowEnabled(root)) {
       int dialog = g_handles[id].kind == UI_DIALOG;
       int child = handle_id(message.hwnd);
+      if (message.message == WM_MOUSEMOVE && !dialog && g_motion) {
+        static DWORD previous_pointer;
+        DWORD now = GetTickCount();
+        if (now - previous_pointer >= 65) {
+          POINT pt = message.pt;
+          RECT client;
+          ScreenToClient(root, &pt);
+          GetClientRect(root, &client);
+          yaca_event_push("ui", id, "look", MulDiv(pt.x, 1000, max(1, client.right)), NULL, 0);
+          previous_pointer = now;
+        }
+      }
+      if (!dialog && message.message == WM_KEYDOWN && g_handles[child].kind == UI_INPUT &&
+          !g_handles[child].composing && g_handles[child].flag && GetKeyState(VK_CONTROL) >= 0 &&
+          (message.wParam == VK_TAB || message.wParam == VK_DOWN || message.wParam == VK_UP || message.wParam == VK_ESCAPE)) {
+        yaca_event_push("ui", child, "complete", message.wParam, NULL, 0);
+        continue;
+      }
       if (message.message == WM_KEYDOWN && message.wParam == VK_RETURN && g_handles[child].kind == UI_BUTTON) {
         if (!(message.lParam & 0x40000000)) SendMessageW(message.hwnd, BM_CLICK, 0, 0);
         continue;
@@ -2643,9 +3104,9 @@ static int l_ui_run(lua_State *L)
         int ctrl = GetKeyState(VK_CONTROL) < 0;
         int shift = GetKeyState(VK_SHIFT) < 0;
         if (key == VK_F1 || key == VK_ESCAPE || (ctrl && GetKeyState(VK_MENU) >= 0 &&
-            (key == 'N' || key == 'T' || key == 'W' || key == VK_TAB || (key >= '1' && key <= '9') || key == 'J' || key == 'M' || key == 'O' || key == 'L' || key == VK_OEM_COMMA || (shift && key == 'C')))) {
+            (key == 'N' || key == 'D' || key == 'B' || key == 'T' || key == 'W' || key == VK_TAB || (key >= '1' && key <= '9') || key == 'J' || key == 'M' || key == 'O' || key == 'L' || key == VK_OEM_COMMA || (shift && key == 'C')))) {
           if (!(message.lParam & 0x40000000))
-            yaca_event_push("ui", id, "shortcut", key + (shift && ctrl ? 256 : 0), NULL, 0);
+            yaca_event_push("ui", id, "shortcut", key + (shift && ctrl ? 256 : 0) + (ctrl && key == VK_F1 ? 512 : 0), NULL, 0);
           continue;
         }
       }
@@ -2656,6 +3117,7 @@ static int l_ui_run(lua_State *L)
     DispatchMessageW(&message);
   }
   DWORD message_error = received == -1 ? GetLastError() : 0;
+  if (tray_owner) tray_icon(tray_owner, 0, NULL);
   if (g_shield) DestroyIcon(g_shield);
   g_shield = NULL;
   if (received == -1) return luaL_error(L, "GetMessageW failed (Windows error %d)", (int)message_error);
@@ -2710,7 +3172,12 @@ static const luaL_Reg ui_functions[] = {
   {"ui_menu_check", l_ui_menu_check},
   {"ui_menu_enable", l_ui_menu_enable},
   {"ui_message", l_ui_message},
-  {"ui_browse_folder", l_ui_browse_folder},
+  {"ui_tree", l_ui_tree},
+  {"ui_flag", l_ui_flag},
+  {"ui_popup", l_ui_popup},
+  {"ui_file", l_ui_file},
+  {"ui_tray", l_ui_tray},
+  {"ui_manual", l_ui_manual},
   {"ui_capture", l_ui_capture},
   {"ui_run", l_ui_run},
   {"ui_quit", l_ui_quit},

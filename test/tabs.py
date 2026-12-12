@@ -89,7 +89,8 @@ def exercise(proc, server, root):
     assert find(proc, title=u"Permissions") == permissions
     find(proc, permissions, u"Static", u"Readonly")
     find(proc, permissions, u"Static", u"Blocked", index=3)
-    click(proc, permissions, u"Close")
+    assert ui.PostMessageW(main, 273, 1006, None)
+    time.sleep(0.2)
     click(proc, main, u"SECOND")
     assert text(find(proc, main, u"Edit")) == u"unsent second draft"
     assert len(server.history) == 3
@@ -102,8 +103,13 @@ def exercise(proc, server, root):
         assert history[-1]["content"] == history[0]["content"] + "_DONE", history
     text(second, u"")
     assert ui.MoveWindow(main, 0, 0, 560, 480, 1)
-    for _ in range(8):
+    for index in range(8):
         click(proc, main, u"New chat")
+        deadline = time.time() + 4
+        expected = u"Start" if index == 0 else u"Start %d" % (index + 1)
+        while expected not in text(main) and time.time() < deadline:
+            time.sleep(0.05)
+        assert expected in text(main)
     assert u"Start 8" in text(main)
     click(proc, main, u"Next tab")
     assert u"FIRST" in text(main)

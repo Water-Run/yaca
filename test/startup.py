@@ -74,7 +74,7 @@ def main(exe):
                              (4, u"SHA256:" + u"A" * 43), (6, u"TEST-ONLY-SECRET")]:
             text(find(proc, ssh, u"Edit", index=index), value)
             time.sleep(0.05)
-        click(proc, ssh, u"Save")
+        assert ui.PostMessageW(main_window, 273, 1006, None)
         deadline = time.time() + 6
         while ui.IsWindow(ssh) and time.time() < deadline:
             time.sleep(0.04)
@@ -90,8 +90,8 @@ def main(exe):
         main_window = find(proc)
         time.sleep(0.3)
         assert u"Reopen" in text(main_window)
-        assert ui.PostMessageW(main_window, 273, 1204, None)
-        permissions = find(proc, title=u"Permissions")
+        assert ui.PostMessageW(main_window, 273, 1016, None)
+        permissions = find(proc, title=u"Windows privileges")
         button = find(proc, permissions, u"Button", u"Restart as administrator")
         if ui.IsWindowEnabled(button):
             click(proc, permissions, u"Restart as administrator")
@@ -101,7 +101,7 @@ def main(exe):
             assert proc.poll() is None
             print("Elevation cancelled before invoking the shell")
         else:
-            click(proc, permissions, u"Close")
+            assert ui.PostMessageW(main_window, 273, 1006, None)
             print("Elevation disabled for administrator")
         assert ui.PostMessageW(main_window, 16, 0, None)
         closed(proc, 0)

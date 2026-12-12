@@ -70,7 +70,8 @@ end
 --@effect Stops one native timer and forgets the current mode.
 function M.stop(view)
     if view.stop_motion then view.stop_motion() end
-    view.stop_motion, view.motion = nil, nil
+    if view.clear_tone then view.clear_tone() end
+    view.stop_motion, view.motion, view.clear_tone, view.tone = nil, nil, nil, 0
 end
 
 -- Change expression or extend speech while new text arrives.
@@ -79,7 +80,7 @@ end
 --@return nil No return value.
 --@effect Samples the current clock and schedules only the next required logo repaint.
 function M.set(view, mode)
-    if not view.shown then return end
+    if not view.shown or view.minimized then return end
     if view.reduced and view.motion == "static" then return end
     local now = native.now_ms()
     if mode == "speaking" then view.last_word = now end
@@ -105,11 +106,37 @@ function M.set(view, mode)
             return
         end
         local turn, blink, wink, gaze, mouth, companion, delay = M.pose(mode, elapsed, silence)
-        if native.ui_orbit(view.hero, turn, blink, wink, gaze, mouth, companion) then
+        view.pose = { turn, blink, wink, gaze, mouth, companion }
+        if native.ui_orbit(view.hero, turn, blink, wink, gaze + (view.gaze or 0), mouth, companion, view.tone or 0) then
             view.stop_motion = sched.after(delay, frame)
         end
     end
     frame()
+end
+
+-- React to pointer, input or a status change without adding a repeating animation timer.
+--@param view table Visible mark and cached animation pose.
+--@param gaze number|nil Small pupil adjustment in radians.
+--@param tone integer|nil Temporary failure, attention or muted tint.
+--@return nil No return value.
+--@effect Repaints the current pose only and restores the regular palette after a brief indication.
+function M.react(view, gaze, tone)
+    if not view or not view.hero or not view.shown or view.reduced or view.minimized then return end
+    if gaze then view.gaze = math.max(-1.3, math.min(1.3, gaze)) end
+    if tone then
+        view.tone = tone
+        if view.clear_tone then view.clear_tone() end
+        -- Return to the primary blue after the brief status feedback.
+        --@param none Uses this mark only.
+        --@return nil No return value.
+        --@effect Clears the tint unless the view was already retired.
+        view.clear_tone = sched.after(1250, function()
+            view.clear_tone, view.tone = nil, 0
+            M.react(view)
+        end)
+    end
+    local p = view.pose or { 0, 0, 0, 0, 1, 1 }
+    native.ui_orbit(view.hero, p[1], p[2], p[3], p[4] + (view.gaze or 0), p[5], p[6], view.tone or 0)
 end
 
 return M

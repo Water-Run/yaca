@@ -30,7 +30,6 @@ function M.show(owner, title, source)
     local view = { transcript = kit.create("rich", dialog) }
     local status = kit.create("label", dialog, { small = true, rail = true, muted = true, end_ellipsis = true })
     local copy = kit.create("button", dialog, { text = t("reader_copy"), symbol = "copy" })
-    local done = kit.create("button", dialog, { text = t("close"), primary = true })
     local runs, fallback, cancel
     -- Keep the text surface between the heading and bottom action row at any supported DPI.
     --@param event table|nil Native resize notification or nil for initial placement.
@@ -44,9 +43,8 @@ function M.show(owner, title, source)
         kit.place(heading, 20, 12, w - 194, 32)
         kit.place(mode, w - 156, 14, 140, 28)
         kit.place(view.transcript, 20, 58, w - 40, h - 132)
-        kit.place(status, 20, h - 42, w - 326, 24)
-        kit.place(copy, w - 292, h - 48, 156, 36)
-        kit.place(done, w - 128, h - 48, 108, 36)
+        kit.place(status, 20, h - 42, w - 208, 24)
+        kit.place(copy, w - 176, h - 48, 156, 36)
     end
     -- Cancel incomplete painting when the view changes or the reader closes.
     --@param none Uses the pending one-shot timer.
@@ -107,7 +105,6 @@ function M.show(owner, title, source)
     kit.on(dialog, "resize", layout)
     kit.on(dialog, "cancel", close)
     kit.on(dialog, "close", close)
-    kit.on(done, "click", close)
     kit.on(mode, "click", render)
     layout()
     kit.show_modal(dialog, owner)

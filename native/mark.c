@@ -109,6 +109,11 @@ void yaca_draw_mark(HDC dc, int size, const yaca_pose *pose, COLORREF background
   for (i = 0; i < (size_t)size * size; ++i) pixels[i] = base;
   for (i = 0; i < sizeof(artwork) / sizeof(artwork[0]); ++i) {
     mark_circle layer = artwork[i];
+    if (i == 1 || i == 3 || i == 5 || i == 7) {
+      if (pose->tone == 1) layer.ink = 0xb52436;
+      else if (pose->tone == 2) layer.ink = 0xb9580a;
+      else if (pose->tone == 3) layer.ink = 0x5a6474;
+    }
     double open = 1;
     double tx = i >= 5 ? x * c - y * s - x : 0;
     double ty = i >= 5 ? x * s + y * c - y : 0;

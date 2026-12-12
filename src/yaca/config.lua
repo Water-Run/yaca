@@ -6,6 +6,7 @@ Description: Locates the portable data folder next to yaca.exe and loads or save
 ]]
 
 local native = require("yaca.native")
+local catalog = require("yaca.providers.catalog")
 local ini = require("yaca.ini")
 local profiles = require("yaca.agent.permission")
 local http = require("yaca.http")
@@ -100,6 +101,28 @@ local function alternatives(document)
     return list
 end
 
+M.symbols = { ".", "/", "?", ":", "!", "#" }
+
+-- Validate an INI command prefix, accepting only the characters listed by the preferences form.
+--@param value string|nil Configured marker.
+--@return string Supported single character, defaulting to a period.
+function M.prefix(value)
+    for _, symbol in ipairs(M.symbols) do if value == symbol then return symbol end end
+    return "."
+end
+
+-- Read the portable directory MRU without touching the paths on disk.
+--@param document table Parsed INI.
+--@return table Previously chosen absolute workspaces in usage order.
+function M.folders(document)
+    local list = {}
+    for i = 1, 12 do
+        local value = ini.get(document, "Workspaces", tostring(i))
+        if value and util.is_absolute(value) then list[#list + 1] = value end
+    end
+    return list
+end
+
 -- Project a syntactically valid portable INI into typed settings.
 --@param data_dir string Absolute data folder.
 --@param document table Ordered INI document.
@@ -129,6 +152,13 @@ local function read_settings(data_dir, document, source)
             fingerprint = ini.get(document, "SSH", "HostKey") or "",
             key = ini.get(document, "SSH", "PrivateKey") or "" },
         automatic = ini.get(document, "Updates", "Automatic") ~= "0",
+        prefix = M.prefix(ini.get(document, "Input", "CommandPrefix")),
+        confirm_yolo = ini.get(document, "Agent", "ConfirmYolo") ~= "0",
+        tray = ini.get(document, "Interface", "MinimizeToTray") == "1",
+        sidebar = ini.get(document, "Interface", "Navigation") ~= "0",
+        nav_width = integer(document, "Interface", "NavWidth", 224, 174, 580),
+        nav_rows = integer(document, "Interface", "RecentHeight", 0, 0, 1000),
+        folders = M.folders(document),
         reverse = ini.get(document, "Input", "ReverseEnter") == "1",
         order = M.order(ini.get(document, "Input", "Priority")),
         last_check = ini.get(document, "Updates", "LastCheck") or "",
@@ -199,6 +229,18 @@ function M.save(settings, fill, preferences_only)
         ini.set(document, "Agent", "ModeOrder", table.concat(settings.mode_order or profiles.order, ","))
         local mode = settings.default_mode or "standard"
         ini.set(document, "Agent", "DefaultMode", mode == "standard" and "Std" or mode:sub(1, 1):upper() .. mode:sub(2))
+        ini.set(document, "Input", "CommandPrefix", M.prefix(settings.prefix))
+        ini.set(document, "Agent", "ConfirmYolo", settings.confirm_yolo == false and "0" or "1")
+        ini.set(document, "Interface", "MinimizeToTray", settings.tray and "1" or "0")
+        ini.set(document, "Interface", "Navigation", settings.sidebar == false and "0" or "1")
+        ini.set(document, "Interface", "NavWidth", settings.nav_width or 224)
+        ini.set(document, "Interface", "RecentHeight", settings.nav_rows or 0)
+        local folders = settings.folders or {}
+        for i = 1, 12 do
+            if folders[i] or ini.get(document, "Workspaces", tostring(i)) then
+                ini.set(document, "Workspaces", tostring(i), folders[i] or "")
+            end
+        end
         ini.set(document, "Input", "ReverseEnter", settings.reverse and "1" or "0")
         ini.set(document, "Input", "Priority", table.concat(settings.order, ","))
         ini.set(document, "Agent", "PreferPowerShell", settings.prefer_shell == false and "0" or "1")
@@ -234,6 +276,55 @@ function M.save(settings, fill, preferences_only)
     local ok, err = native.fs_locked(settings.path .. ".lock", publish)
     if ok then settings.document, settings.source = ini.parse(bytes), bytes end
     return ok, err
+end
+
+-- Publish one validated set of preferences, keeping the previous values on any write failure.
+--@param settings table Current live preferences and portable revision.
+--@param changes table Replacement values for this operation only.
+--@return boolean|nil True on success.
+--@return string|nil Write or revision error.
+--@effect Atomically replaces the INI before updating the shared in-memory table.
+function M.change(settings, changes)
+    local candidate = {}
+    for key, value in pairs(settings) do candidate[key] = value end
+    for key, value in pairs(changes) do candidate[key] = value end
+    local ok, err = M.save(candidate)
+    if not ok then return nil, err end
+    for key, value in pairs(candidate) do settings[key] = value end
+    return true
+end
+
+-- Create one stable object per connection for tab and combo selection, even for identical model names.
+--@param settings table Loaded preferences.
+--@return table Ordered private copies for the lifetime of the application window.
+function M.profiles(settings)
+    local rows = {}
+    if M.is_configured(settings) then rows[1] = M.connection(settings) end
+    for _, row in ipairs(settings.alternatives) do rows[#rows + 1] = M.connection(row) end
+    return rows
+end
+
+-- Apply a new ordering or a single connection edit without changing other tabs' row identities.
+--@param settings table Current preferences.
+--@param rows table Proposed order of live row objects.
+--@param edited table|nil Original row being edited.
+--@param replacement table|nil Validated fields to apply to that row.
+--@return boolean|nil True when published.
+--@return string|nil Write or revision error.
+--@effect Writes the first connection into Model and Network and clears removed alternatives.
+function M.publish(settings, rows, edited, replacement)
+    local values = {}
+    for i, row in ipairs(rows) do values[i] = M.connection(row == edited and replacement or row) end
+    local patch = values[1] or { protocol = "openai", endpoint = "", model = "", api_key = "",
+        timeout = 300, max_tokens = 0, context_window = 128000, proxy = "" }
+    patch.alternatives = {}
+    for i = 2, #values do patch.alternatives[i - 1] = values[i] end
+    local ok, err = M.change(settings, patch)
+    if not ok then return nil, err end
+    if edited then
+        for field in pairs(M.connection_fields) do edited[field] = replacement[field] end
+    end
+    return true
 end
 
 -- Identify unsupported configuration layouts without exposing any key values.
@@ -320,6 +411,8 @@ function M.load(data_dir)
         return nil, table.concat(conflicts, "\n") .. (why and (" (" .. why .. ")") or ""), conflicts
     end
     local settings = read_settings(data_dir, doc or ini.new(), source)
+    settings.endpoint = catalog.resolve(settings.endpoint, settings.protocol)
+    for _, row in ipairs(settings.alternatives) do row.endpoint = catalog.resolve(row.endpoint, row.protocol) end
     local ok, failure = native.fs_mkdir(util.join(data_dir, "CONTEXT"))
     if not ok then return nil, failure end
     ok, failure = M.save(settings, true)
@@ -354,6 +447,15 @@ function M.archive(data_dir, conflicts)
     return path
 end
 
+-- Describe incomplete model configuration without treating a local keyless server as an error.
+--@param settings table Editable or active connection.
+--@return string|nil Translation key for the missing detail, nil for a usable connection.
+function M.missing(settings)
+    if not M.is_configured(settings) then return "missing_model" end
+    if not http.parse_url(settings.endpoint) then return "bad_address" end
+    if catalog.index(settings) ~= catalog.custom and (settings.api_key or "") == "" then return "missing_key" end
+end
+
 -- Tell whether the model connection is filled in.
 --@param settings table Settings table.
 --@return boolean True when endpoint and model name are set.
@@ -367,7 +469,7 @@ end
 function M.model(settings)
     return {
         protocol = settings.protocol,
-        endpoint = settings.endpoint,
+        endpoint = catalog.resolve(settings.endpoint, settings.protocol),
         name = settings.model,
         api_key = settings.api_key,
         max_tokens = settings.max_tokens,

@@ -79,12 +79,12 @@ def expect(proc, owner, marker):
     sample = ""
     while time.time() < deadline and proc.poll() is None:
         pages = children(proc, owner, u"YacaWindow")
-        frame = pages[0] if pages else owner
-        rich = ui.FindWindowExW(frame, None, u"RICHEDIT50W", None) or ui.FindWindowExW(frame, None, u"RichEdit20W", None)
-        if rich:
-            sample = text(rich)
-            if marker in sample:
-                return sample
+        for frame in pages or [owner]:
+            rich = ui.FindWindowExW(frame, None, u"RICHEDIT50W", None) or ui.FindWindowExW(frame, None, u"RichEdit20W", None)
+            if rich:
+                sample = text(rich)
+                if marker in sample:
+                    return sample
         time.sleep(0.04)
     raise AssertionError((marker, sample))
 
@@ -103,9 +103,9 @@ def interact(proc, server, root):
     text(editor, u"PRIMARY_USER")
     click(proc, main, u"Send")
     expect(proc, main, u"MAIN_PENDING")
-    text(editor, u"/btw SIDE_CANCEL")
+    text(editor, u".ask SIDE_CANCEL")
     click(proc, main, u"Send")
-    side = find(proc, title=u"Side question  /btw")
+    side = find(proc, title=u"Side question  .ask")
     expect(proc, side, u"SIDE_STARTED")
     assert ui.IsWindowEnabled(main)
     click(proc, side, u"Stop")
@@ -125,7 +125,7 @@ def interact(proc, server, root):
         wire = json.dumps(request["messages"])
         assert "PRIMARY_USER" in wire and "MAIN_PENDING" in wire
         assert "SIDE_STARTED" not in wire and "SIDE_ANSWER" not in wire
-    click(proc, side, u"Close")
+    assert ui.PostMessageW(side, 16, 0, None)
     server.main.set()
     expect(proc, main, u"MAIN_FINISHED")
     files = context_files.files(os.path.join(root, "__yaca__"))

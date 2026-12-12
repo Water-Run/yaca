@@ -11,6 +11,18 @@ Description: Windows resources linked into yaca.exe: the application icon (gener
 1 24 "yaca.manifest"
 101 RCDATA "../THIRD_PARTY_NOTICES.rst"
 102 RCDATA "../LICENSE"
+103 RCDATA "../README.rst"
+104 RCDATA "../README-zh.rst"
+201 ICON "../third_party/brands/deepseek.ico"
+202 ICON "../third_party/brands/mimo.ico"
+203 ICON "../third_party/brands/gpt.ico"
+204 ICON "../third_party/brands/claude.ico"
+205 ICON "../third_party/brands/gemini.ico"
+206 ICON "../third_party/brands/grok.ico"
+207 ICON "../third_party/brands/minimax.ico"
+208 ICON "../third_party/brands/glm.ico"
+209 ICON "../third_party/brands/qwen.ico"
+210 ICON "../third_party/brands/kimi.ico"
 
 VS_VERSION_INFO VERSIONINFO
 FILEVERSION     1,0,0,0

@@ -189,7 +189,10 @@ end
 --@effect Refreshes advertised tools and prompt for the next request, including retries.
 local function contract(agent, context)
     local settings = agent.settings
-    if context.mode == settings.permission then return end
+    if context.mode == settings.permission and context.user_rules == settings.user_rules
+        and context.user_prompt == settings.user_prompt and context.prefer_shell == settings.prefer_shell then return end
+    context.user_rules, context.user_prompt = settings.user_rules, settings.user_prompt
+    context.prefer_shell = settings.prefer_shell
     context.mode = settings.permission
     local rules = permission.matrix(context.mode, settings.user_rules)
     context.shells = tools.shells(settings.prefer_shell == true and rules.Shell ~= "deny")

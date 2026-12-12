@@ -548,6 +548,8 @@ int luaopen_yaca_native(lua_State *L)
   yaca_open_markdown(L);
   yaca_open_xml(L);
   yaca_open_fs(L);
+  yaca_open_navigation(L);
+  yaca_open_backup(L);
   yaca_open_proc(L);
   yaca_open_net(L);
   lua_pushliteral(L, "yaca.native 1");

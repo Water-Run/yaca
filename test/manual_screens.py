@@ -18,7 +18,7 @@ import time
 import uuid
 
 from agent_transport import Endpoint, HTTPServer
-from window import click, find, hwnd, idle, send, text, ui
+from window import close_page, click, find, hwnd, idle, send, text, ui
 
 LOG = (b"08:30:00  INFO   Backup started\r\n"
        b"08:30:04  ERROR  Access denied: D:\\Archive\\orders.zip\r\n"
@@ -28,7 +28,7 @@ EXAMPLES = {
         "workspace": u"更改目录", "connection": u"模型与连接", "test": u"测试连接", "cancel": u"取消",
         "send": u"发送", "approval": u"需要你的确认",
         "deny": u"拒绝", "history": u"打开对话", "appearance": u"外观",
-        "save": u"保存", "side": u"随问  /btw", "close": u"关闭",
+        "save": u"保存", "side": u"随问  .ask", "close": u"关闭",
         "inspect": u"请读 backup.log，查明备份失败的原因。",
         "reply": (u"## 备份因访问被拒绝而中止\n"
                   u"第 2 行显示，08:30:04 访问 \u0060D:\\Archive\\orders.zip\u0060 时被拒绝。"
@@ -47,7 +47,7 @@ EXAMPLES = {
         "workspace": u"Workspace", "connection": u"Model and connection", "test": u"Test connection", "cancel": u"Cancel",
         "send": u"Send", "approval": u"Approval needed",
         "deny": u"Deny", "history": u"Open conversation", "appearance": u"Appearance",
-        "save": u"Save", "side": u"Side question  /btw", "close": u"Close",
+        "save": u"Save", "side": u"Side question  .ask", "close": u"Close",
         "inspect": u"Read backup.log. Why did the backup fail?",
         "reply": (u"## The backup stopped after an access error\n"
                   u"Line 2 shows that access to \u0060D:\\Archive\\orders.zip\u0060 was denied at 08:30:04. "
@@ -67,7 +67,7 @@ EXAMPLES = {
 
 # @class ExampleModel Returns a fixed narrative for the screenshot workspace, without using a real service.
 class ExampleModel(Endpoint):
-    # Reply to a settings test, main task or /btw question over the local interface.
+    # Reply to a settings test, main task or .ask question over the local interface.
     #@param self ExampleModel Connection to the isolated yaca process.
     #@return None No return value.
     #@effect Reads the request and writes one complete stream with at most one tool request.
@@ -217,7 +217,7 @@ def example_document(language):
 #@param language str Interface language key.
 #@param server HTTPServer Bound local model fixture.
 #@return None No return value.
-#@effect Exercises a second connection in a cancelled draft, runs local requests and denies the proposed write.
+#@effect Exercises a second connection in a disposable profile, runs local requests and denies the proposed write.
 #@error Raises on a missing window, an unexpected tool request or any capture failure.
 def illustrate(exe, workspace, destination, language, server):
     words = EXAMPLES[language]
@@ -245,42 +245,61 @@ def illustrate(exe, workspace, destination, language, server):
         time.sleep(0.4)
         main = find(proc)
         capture(main, os.path.join(destination, "markdown.png"))
-        click(proc, viewer, words["close"])
+        assert ui.PostMessageW(main, 273, 1006, None)
+        time.sleep(0.2)
         idle(main)
         editor = find(proc, main, u"Edit")
         time.sleep(0.4)
         capture(main, os.path.join(destination, "start.png"))
+        work = dialog(proc, main, 1003, u"工作目录" if language == "zh" else u"Workspaces")
+        choose = find(proc, work, u"Button", u"使用此目录" if language == "zh" else u"Use this folder")
+        deadline = time.time() + 6
+        while not ui.IsWindowEnabled(choose) and time.time() < deadline:
+            time.sleep(0.06)
+        assert ui.IsWindowEnabled(choose)
+        capture(main, os.path.join(destination, "workspace.png"))
+        assert ui.PostMessageW(main, 273, 1006, None)
+        time.sleep(0.2)
         options = dialog(proc, main, 1206, u"设置" if language == "zh" else u"Settings")
         # Verify the five visible rules in the order used by the manual's log analysis example.
-        assert [send(find(proc, options, u"ComboBox", index=i), 0x147) for i in range(6)] == [0, 0, 1, 2, 2, 2]
-        text(find(proc, options, u"Edit"), u"修改前说明原因。" if language == "zh" else u"Explain each change before making it.")
+        assert [send(find(proc, options, u"ComboBox", index=i), 0x147) for i in (0, 1, 3, 4, 5, 6, 7)] == [0, 0, 0, 1, 2, 2, 2]
+        instructions = find(proc, options, u"Edit")
+        text(instructions, u"修改前说明原因。" if language == "zh" else u"Explain each change before making it.")
+        assert ui.PostMessageW(ui.GetParent(instructions), 273, ui.GetDlgCtrlID(instructions) + (0x300 << 16), instructions)
         capture(main, os.path.join(destination, "settings.png"))
         caption = u"发送优先级" if language == "zh" else u"Send priority"
         click(proc, options, caption)
         priority = find(proc, title=caption)
         capture(main, os.path.join(destination, "priorities.png"))
-        click(proc, priority, words["cancel"])
+        close_page(main, priority)
         idle(options)
-        click(proc, options, words["cancel"])
+        close_page(main, options)
         idle(main)
         settings = dialog(proc, main, 1201, words["connection"])
+        probe = find(proc, settings, u"Button", words["test"])
         click(proc, settings, words["test"])
-        find(proc, settings, u"Static", u"连接成功，模型回复：OK" if language == "zh" else u"Connected. The model replied: OK")
+        deadline = time.time() + 10
+        while not text(probe).endswith(" ms") and time.time() < deadline:
+            time.sleep(0.1)
+        assert text(probe).endswith(" ms")
         capture(main, os.path.join(destination, "connection.png"))
-        click(proc, settings, words["cancel"])
+        close_page(main, settings)
         idle(main)
-        # Only the loopback model receives requests. The second row illustrates the selection before Save.
+        # Only the loopback model receives requests. The second row illustrates the selection of a second connection.
         connections = dialog(proc, main, 1209, u"模型连接" if language == "zh" else u"Model connections")
         click(proc, connections, u"新增" if language == "zh" else u"Add")
         second = find(proc, title=words["connection"])
         text(find(proc, second, u"Edit"), u"https://lab.example/v1/chat/completions")
         text(find(proc, second, u"Edit", index=1), u"lab-chat")
-        click(proc, second, words["save"])
+        close_page(main, second)
         idle(connections)
         models = find(proc, connections, u"ListBox")
-        assert send(models, 0x18B) == 2 and send(models, 0x188) == 1
+        assert send(models, 0x18B) == 2
+        send(models, 0x186, 1)
+        assert ui.PostMessageW(ui.GetParent(models), 273, ui.GetDlgCtrlID(models) + 65536, models)
+        time.sleep(0.15)
         capture(main, os.path.join(destination, "connections.png"))
-        click(proc, connections, words["cancel"])
+        close_page(main, connections)
         idle(main)
         click(proc, main, u"Readonly")
         text(editor, words["inspect"])
@@ -291,18 +310,24 @@ def illustrate(exe, workspace, destination, language, server):
         assert ui.PostMessageW(main, 273, 1001, None)
         time.sleep(0.3)
         click(proc, main, words["inspect"])
+        deadline = time.time() + 5
+        while words["inspect"] not in text(main) and time.time() < deadline:
+            time.sleep(0.06)
+        assert words["inspect"] in text(main)
         assert find(proc, main, u"Edit") == editor
         capture(main, os.path.join(destination, "main.png"))
         reply = dialog(proc, main, 1106, u"Markdown 查看器" if language == "zh" else u"Markdown viewer")
         click(proc, reply, u"显示原文" if language == "zh" else u"Show source")
-        click(proc, reply, words["close"])
+        assert ui.PostMessageW(main, 273, 1006, None)
+        time.sleep(0.2)
         idle(main)
-        text(editor, "/btw " + words["question"])
+        text(editor, ".ask " + words["question"])
         click(proc, main, words["send"])
         side = find(proc, title=words["side"])
         find(proc, side, u"Static", u"答复完成" if language == "zh" else u"Answer received")
         capture(side, os.path.join(destination, "question.png"))
-        click(proc, side, words["close"])
+        assert ui.PostMessageW(side, 16, 0, None)
+        time.sleep(0.15)
         click(proc, main, u"STD")
         text(editor, words["write"])
         click(proc, main, words["send"])
@@ -322,7 +347,7 @@ def illustrate(exe, workspace, destination, language, server):
             time.sleep(0.2)
             if index == 0:
                 capture(main, os.path.join(destination, "appearance.png"))
-        click(proc, theme, words["save"])
+        close_page(main, theme)
         idle(main)
         capture(main, os.path.join(destination, "dark.png"))
         history = dialog(proc, main, 1002, words["history"])
@@ -331,13 +356,19 @@ def illustrate(exe, workspace, destination, language, server):
         time.sleep(0.2)
         assert send(rows, 0x18B) == 1
         capture(main, os.path.join(destination, "history.png"))
-        click(proc, history, words["cancel"])
+        assert ui.PostMessageW(main, 273, 1006, None)
+        time.sleep(0.2)
         idle(main)
         updates = dialog(proc, main, 1303, u"软件更新" if language == "zh" else u"Software updates")
+        versions = find(proc, updates, u"ListBox")
+        deadline = time.time() + 10
+        while send(versions, 0x18B) < 2 and time.time() < deadline:
+            time.sleep(0.1)
         capture(main, os.path.join(destination, "updates.png"))
-        click(proc, updates, words["close"])
+        assert ui.PostMessageW(main, 273, 1006, None)
+        time.sleep(0.2)
         idle(main)
-        print(language, "thirteen screenshots captured")
+        print(language, "fourteen screenshots captured")
     finally:
         if proc is not None:
             if main:
@@ -348,7 +379,15 @@ def illustrate(exe, workspace, destination, language, server):
             if proc.poll() is None:
                 proc.kill()
             proc.wait()
-        shutil.rmtree(home)
+        # Older Windows may retain a short-lived directory handle after WaitForSingleObject.
+        for attempt in range(30):
+            try:
+                shutil.rmtree(home)
+                break
+            except OSError as exc:
+                if getattr(exc, "winerror", None) not in (5, 32, 145) or attempt == 29:
+                    raise
+                time.sleep(0.1)
 
 
 # Run in an interactive Windows session, refusing to reuse a workspace or output directory.

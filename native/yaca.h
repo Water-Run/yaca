@@ -153,10 +153,12 @@ void yaca_open_ui(lua_State *L);
  * @field wink double Fraction of the satellite's eye closed.
  * @field glance double Additional gaze rotation in radians.
  * @field mouth double Planet mouth opening, zero when closed and one at rest.
+ * @field tone int Brief warning, failure or disconnected tint, zero for Lua blue.
  * @field companion double Satellite mouth opening, independent of the planet.
  */
 typedef struct yaca_pose {
   double phase, blink, wink, glance, mouth, companion;
+  int tone;
 } yaca_pose;
 
 /* Render one orbital frame in an owner-drawn logo control.
@@ -180,6 +182,18 @@ void yaca_open_markdown(lua_State *L);
  * @return void result Installs the Context parser on that table.
  */
 void yaca_open_xml(lua_State *L);
+
+/* Install nonblocking workspace navigation.
+ * @param L lua_State* Stack ending in the native module table.
+ * @return void result Adds the worker API to the table.
+ */
+void yaca_open_navigation(lua_State *L);
+
+/* Install the bounded background backup operations.
+ * @param L lua_State* Stack ending in the native module table.
+ * @return void result Adds the copy, comparison and cancellation API.
+ */
+void yaca_open_backup(lua_State *L);
 
 /* Registers the UTF-8 file system and system information functions into the module table.
  * @param L lua_State* Lua state whose top value is the module table.

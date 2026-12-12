@@ -16,7 +16,8 @@ local handlers = {}
 local owners = {}
 local modal_stack = {}
 local companions = {}
-local pages, fields = {}, {}
+local pages = {}
+local sched = require("yaca.sched")
 
 -- Create a window or control and remember its top-level owner.
 --@param kind string Control kind accepted by ui_create.
@@ -33,9 +34,6 @@ function M.create(kind, parent, options)
         owners[id] = id
     else
         owners[id] = owners[parent] or parent
-    end
-    if container and (kind == "edit" or kind == "multiline" or kind == "combo" or kind == "check") then
-        fields[id] = kind
     end
     return id
 end
@@ -61,34 +59,43 @@ function M.form(owner, options)
     return owner.body
 end
 
--- Mark ordered rows as modified, since list selection alone cannot identify a reorder.
---@param id integer Embedded form or transient dialog.
+-- Flush an unfinished text edit before the user leaves the tab.
+--@param tab table Owning tab descriptor.
 --@return nil No return value.
---@effect Records a pending edit for explicit tab-close confirmation.
-function M.modified(id)
-    local tab = pages[owners[id]]
-    if tab then tab.modified = true end
+--@effect Cancels the pending timer and runs its validator once.
+function M.flush(tab)
+    if not tab.pending then return end
+    local apply = tab.pending
+    tab.stop_edit()
+    tab.pending, tab.stop_edit = nil, nil
+    apply()
 end
 
--- Read a control for comparison with its initial state without retaining secret text.
---@param id integer Registered edit, check box or combo.
---@param kind string Native control kind.
---@return string|boolean|integer Digest, checked state or selected index.
-local function value(id, kind)
-    if kind == "combo" then return native.ui_index(id) end
-    if kind == "check" then return native.ui_checked(id) end
-    return native.sha256(native.ui_text(id))
+-- Combine the native notifications from a paste or a brief typing burst into one atomic write.
+--@param tab table Owning tab descriptor.
+--@param apply function Validator and live preference update.
+--@return nil No return value.
+--@effect Schedules a single write after typing pauses. Tab changes and exit flush it immediately.
+function M.edited(tab, apply)
+    if tab.stop_edit then tab.stop_edit() end
+    tab.pending = apply
+    -- Commit the latest complete form and forget the one-shot timer.
+    --@param none Captures the owning tab.
+    --@return nil No return value.
+    --@effect Clears the pending edit before invoking the form validator.
+    tab.stop_edit = sched.after(260, function()
+        tab.pending, tab.stop_edit = nil, nil
+        apply()
+    end)
 end
 
--- Check whether closing an embedded preferences tab would discard edits.
---@param tab table Open page descriptor.
---@return boolean True when the form has unsaved changes.
+-- Check whether an incomplete or failed edit would be lost on close.
+--@param tab table Open document.
+--@return boolean True only when an edit could not be applied.
+--@effect Flushes pending text before checking validation state.
 function M.changed(tab)
-    if tab.modified then return true end
-    for id, before in pairs(tab.initial or {}) do
-        if value(id, fields[id]) ~= before then return true end
-    end
-    return false
+    M.flush(tab)
+    return tab.invalid == true
 end
 
 -- Test a saved focus target after the user has switched pages.
@@ -132,7 +139,7 @@ function M.destroy(id)
     companions[id], pages[id] = nil, nil
     for handle, owner in pairs(owners) do
         if owner == id or handle == id then
-            handlers[handle], fields[handle] = nil, nil
+            handlers[handle] = nil
             owners[handle] = nil
         end
     end
@@ -152,15 +159,10 @@ end
 --@param dialog integer Dialog handle.
 --@param owner integer|table Native owner for a dialog or tab descriptor for an embedded page.
 --@return nil No return value.
---@effect Records initial form state or disables the owner and shows a modal dialog.
+--@effect Shows a document or disables the owner and shows a modal dialog.
 function M.show_modal(dialog, owner)
     if type(owner) == "table" then
-        if owner.editable then
-            owner.initial = {}
-            for id, kind in pairs(fields) do
-                if owners[id] == owner.page then owner.initial[id] = value(id, kind) end
-            end
-        end
+        native.ui_show(dialog, true)
         return
     end
     owner = M.root(owner)

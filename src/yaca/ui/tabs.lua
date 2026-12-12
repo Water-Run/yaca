@@ -29,8 +29,8 @@ end
 --@return table Strip geometry, including the selected tab even when the strip overflows.
 function M.measure(width, count, selected, first, pages)
     local compact = width < 810
-    local actions = compact and 114 or 282
-    local available = width - actions - 40
+    local actions = compact and 114 or 296
+    local available = width - actions - 102
     local minimum = 112
     local overflow = count * minimum > available
     if overflow then available = available - 60 end
@@ -45,7 +45,7 @@ function M.measure(width, count, selected, first, pages)
     end
     local extra = math.min(spare, widths[selected])
     spare = spare - extra
-    local x = overflow and 30 or 0
+    local x = overflow and 68 or 38
     local slots = {}
     for i = first, last do
         local amount = i == selected and extra or math.min(widths[i], widths[i] * spare // math.max(1, demand))
@@ -108,16 +108,20 @@ function M.layout(deck)
     end
     native.ui_show(deck.prev, g.overflow)
     native.ui_show(deck.next, g.overflow)
-    kit.place(deck.prev, 0, 0, 30, height)
+    kit.place(deck.toggle, 0, 0, 38, height)
+    kit.place(deck.prev, 38, 0, 30, height)
     kit.place(deck.next, g.arrow, 0, 30, height)
-    kit.place(deck.add, g.plus, 0, 38, height)
+    kit.place(deck.add, g.plus, 0, 36, height)
+    kit.place(deck.more, g.plus + 36, 0, 24, height)
     local x = g.actions
     for i, button in ipairs(deck.actions) do
-        local size = g.compact and 38 or ({ 112, 88, 82 })[i]
+        local size = g.compact and 38 or ({ 126, 88, 82 })[i]
         kit.place(button, x, 0, size, height)
         x = x + size
     end
-    native.ui_move(deck.active.page, 0, kit.px(height), w, math.max(1, h - kit.px(height)))
+    local below = math.max(1, h - kit.px(height))
+    local offset = deck.dock and deck.dock.layout(width, below * 96 // dpi, height) or 0
+    native.ui_move(deck.active.page, kit.px(offset), kit.px(height), w - kit.px(offset), below)
 end
 
 -- Switch documents without sending a message, saving settings or stealing another tab's task.
@@ -249,10 +253,14 @@ function M.create(root, callbacks, menu)
         kit.on(id, "click", function(event) callbacks.menu(command) end)
         return id
     end
+    deck.toggle = button("navigation", "panel", menu.toggle)
     deck.add = button("new", "plus", menu.new)
+    deck.more = button("new_page", "down", menu.more)
     deck.prev = button("previous_tab", "prev", menu.previous)
     deck.next = button("next_tab", "next", menu.next)
-    deck.actions = { button("history", "search", menu.open), button("options", "settings", menu.options),
+    local admin = native.sys_admin()
+    local badge = admin == nil and "badge_unknown" or admin and "badge_admin" or "badge_user"
+    deck.actions = { button(badge, "uac", menu.admin), button("options", "settings", menu.options),
         button("about_short", "info", menu.about) }
     -- Fit the active document when the frame changes size.
     --@param event table Resize notification.
