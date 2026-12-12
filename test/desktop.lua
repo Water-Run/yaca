@@ -82,6 +82,47 @@ test("provider defaults and dialects", function()
     equal(wire.messages[2].tool_calls[1].extra_content, nil)
 end)
 
+-- Verify the new connection field and the exact request wire form without contacting any service.
+--@param none Uses a disposable portable directory.
+--@return nil No return value.
+--@effect Writes and reopens two synthetic connection records.
+--@error Raises if levels leak across connections or an unsupported value enters the request.
+test("reasoning effort and portable profiles", function()
+    local settings = assert(config.load(temp("efforts")))
+    local ds, gpt = catalog.defaults(1), catalog.defaults(3)
+    ds.timeout, gpt.timeout, ds.proxy, gpt.proxy = 60, 60, "", ""
+    ds.effort, gpt.effort = "max", "low"
+    assert(config.publish(settings, { ds, gpt }))
+    local saved = assert(config.load(settings.data_dir))
+    local body = json.decode(openai.build(config.model(saved), "", {}, {}).body)
+    equal(body.reasoning_effort, "max")
+    equal(body.thinking.type, "enabled")
+    local other = json.decode(openai.build(config.model(saved.alternatives[1]), "", {}, {}).body)
+    equal(other.reasoning_effort, "low")
+    equal(other.thinking, nil)
+    ds.effort = "off"
+    equal(json.decode(openai.build(config.model(ds), "", {}, {}).body).thinking.type, "disabled")
+    ds.effort = "unknown"
+    equal(catalog.effort(ds), "default")
+end)
+
+-- Check hierarchy derivation and Markdown illustration placement without consulting physical drives.
+--@param none No arguments.
+--@return nil No return value.
+--@error Raises on a wrong volume root or misplaced or externally resolved image.
+test("workspace ancestry and trusted guide images", function()
+    local nodes = navigation.ancestry("C:\\Users\\Demo\\Desktop")
+    equal(#nodes, 4)
+    equal(nodes[1].label, "C:\\")
+    equal(nodes[3].path, "C:\\Users\\Demo")
+    equal(navigation.ancestry("\\\\host\\share\\sub")[1].path, "\\\\host\\share")
+    local md = require("yaca.ui.markdown")
+    local runs = md.render("Before\n\n![Example](yaca:main)\n\nAfter", true, { ["yaca:main"] = 401 })
+    equal(runs[2].image, 401)
+    assert(runs[1].text:find("Before") and runs[3].text:find("After"))
+    for _, run in ipairs(md.render("![Local](yaca:main)", true)) do assert(not run.image) end
+end)
+
 -- Reject unpublished entries while allowing previews in the informational list.
 --@param none No arguments.
 --@return nil No return value.

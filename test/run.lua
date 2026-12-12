@@ -429,7 +429,8 @@ test("windows names", function()
     equal(prompt.windows_name({ major = 10, minor = 0, build = 22631, server = false }), "Windows 11")
 end)
 
-local scratch = util.join(native.fs_full_path("build"), "test-scratch")
+-- Keep directory limits independent of old test runs and concurrent instances.
+local scratch = util.join(native.fs_full_path("build"), "test-scratch-" .. util.hex(native.random_bytes(6)))
 
 -- Check that recursive tools skip links and explicit linked paths request their own approval.
 --@param none No arguments.
