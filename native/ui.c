@@ -1,6 +1,6 @@
 /*
 Author: WaterRun
-Date: 2026-12-12
+Date: 2026-12-13
 File: ui.c
 Description: Win32 UI binding, including DPI-scaled drawing for native buttons and history rows, keyboard navigation, Unicode clipboard access and RichEdit rendering.
 */
@@ -1590,7 +1590,10 @@ static int begin_strip(HWND source)
   drag_source = -1;
   for (int i = UI_FIRST_ID; i < UI_MAX_HANDLES && drag_count < UI_MAX_HANDLES / 2; ++i) {
     const ui_handle *h = &g_handles[i];
-    if (h->tab != 1 || !h->peer || !IsWindowVisible(h->window) || GetParent(h->window) != parent) continue;
+    /* A disconnected desktop or a redraw lock can hide the entire frame.
+     * Only a tab's own style says whether it occupies a slot in this strip. */
+    if (h->tab != 1 || !h->peer || GetParent(h->window) != parent ||
+        !(GetWindowLongW(h->window, GWL_STYLE) & WS_VISIBLE)) continue;
     RECT r, c;
     if (!GetWindowRect(h->window, &r) || !GetWindowRect(g_handles[h->peer].window, &c)) continue;
     MapWindowPoints(NULL, parent, (POINT *)&r, 2);
@@ -4163,6 +4166,8 @@ static int fill_items(lua_State *L)
   luaL_checktype(L, 2, LUA_TTABLE);
   SendMessageW(handle->window, list ? LB_RESETCONTENT : CB_RESETCONTENT, 0, 0);
   count = (lua_Integer)lua_rawlen(L, 2);
+  if (list && count >= 64)
+    SendMessageW(handle->window, LB_INITSTORAGE, (WPARAM)count, (LPARAM)(min(count, 16384) * 160));
   for (index = 1; index <= count; index++) {
     WCHAR *text;
     lua_rawgeti(L, 2, index);
@@ -4199,7 +4204,8 @@ static int l_ui_items(lua_State *L)
   lua_insert(L, 1);
   SendMessageW(window, WM_SETREDRAW, FALSE, 0);
   int result = lua_pcall(L, count, 0, 0);
-  if (list && first > 0 && old == (int)SendMessageW(window, LB_GETCURSEL, 0, 0))
+  if (list && first > 0 && ((GetWindowLongW(window, GWL_STYLE) & LBS_EXTENDEDSEL) ||
+      old == (int)SendMessageW(window, LB_GETCURSEL, 0, 0)))
     SendMessageW(window, LB_SETTOPINDEX, first, 0);
   SendMessageW(window, WM_SETREDRAW, TRUE, 0);
   InvalidateRect(window, NULL, TRUE);
@@ -4238,8 +4244,14 @@ static int l_ui_selections(lua_State *L)
     int count = (int)lua_rawlen(L, 2), total = (int)SendMessageW(w, LB_GETCOUNT, 0, 0);
     int visible = IsWindowVisible(w);
     if (visible) SendMessageW(w, WM_SETREDRAW, FALSE, 0);
-    SendMessageW(w, LB_SETSEL, FALSE, -1);
-    for (int i = 1; i <= count; ++i) {
+    int all = total > 0 && count == total;
+    for (int i = 1; all && i <= count; ++i) {
+      lua_rawgeti(L, 2, i);
+      all = lua_tointeger(L, -1) == i;
+      lua_pop(L, 1);
+    }
+    SendMessageW(w, LB_SETSEL, all, -1);
+    for (int i = 1; !all && i <= count; ++i) {
       lua_rawgeti(L, 2, i);
       int item = (int)lua_tointeger(L, -1);
       lua_pop(L, 1);

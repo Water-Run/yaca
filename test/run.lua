@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-12
+Date: 2026-12-13
 File: run.lua
 Description: Unit tests for the pure-Lua parts of yaca and the file-system native functions. Run with the 32-bit interpreter the build produces: build\host\lua.exe test\run.lua
 ]]
@@ -744,6 +744,25 @@ test("Context validation and concurrency", function()
     local data = util.join(scratch, "xml-" .. util.hex(native.random_bytes(4)))
     assert(fsx.mkdirs(data))
     equal(sessions.mirror("C:\\"), "C")
+    equal(sessions.stem('  中文:<文件>?*.Xml. '), "中文 文件")
+    equal(sessions.stem(" . .  "), "")
+    for _, reserved in ipairs({ "NuL", "PRN.log", "CON .bad", "COM1", "LPT²", "CONOUT$", "CLOCK$" }) do
+        equal(sessions.stem(reserved), "_" .. reserved)
+        assert(not sessions.location("C\\work\\" .. reserved))
+    end
+    local long = sessions.stem(("文😀"):rep(64))
+    assert(#long <= 158 and utf8.len(long))
+    local placeholder = sessions.new("C:\\work")
+    placeholder.title = "Untitled Conversation [ABCDEF12]"
+    placeholder.messages[1] = { role = "user", content = "Test" }
+    assert(sessions.save(data, placeholder))
+    local before, stable = placeholder.id, placeholder.hash
+    placeholder.title = "恢复标题"
+    assert(sessions.save(data, placeholder))
+    assert(placeholder.id ~= before and not sessions.path(data, before))
+    equal(sessions.load(data, placeholder.id).hash, stable)
+    equal(placeholder.title, "恢复标题")
+    assert(sessions.delete(data, placeholder.id))
     equal(sessions.hash("C\\work\\a"), "70D2A834D9B741A7")
     equal(sessions.mirror("\\\\server\\share\\日志"), "UNC\\server\\share\\日志")
     equal(sessions.location("UNC\\server\\share\\日志\\a"), "\\\\server\\share\\日志")

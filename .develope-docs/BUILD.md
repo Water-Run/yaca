@@ -31,12 +31,12 @@ lua55 tools/build.lua clean    # 清理构建产物，保留下载缓存和便�
 
 构建脚本依次：
 
-1. 下载并按 `tools/deps.lua` 的 SHA-256 校验 Lua、Mbed TLS、CA 证书、Expat、MD4C 和 libssh2。按标签和提交
+1. 下载并按 `tools/deps.lua` 的 SHA-256 校验 Lua、Mbed TLS、CA 证书、Expat、MD4C、libarchive 和 libssh2。按标签和提交
    克隆 luainstaller。缓存在 `build/cache/`。
 2. 解压并校验 `third_party/patches/` 中的 Mbed TLS 兼容补丁和 libssh2 公钥编码补丁。
    归档或补丁摘要改变时重新解压。依赖对象缓存同时核对编译器路径、版本及编译选项。
 3. 编译 Lua（去掉 `lua.c`、`luac.c`），保留原版初始化代码，生成
-   `build/prefix/lib/liblua.a`。原生模块、Mbed TLS、libssh2、Expat、MD4C 和 CA 证书
+   `build/prefix/lib/liblua.a`。原生模块、Mbed TLS、libssh2、Expat、MD4C、libarchive 读取模块和 CA 证书
    单独归档为 `build/prefix/lib/libyaca.a`。
 4. 用这两个静态库和 `tools/preload.c` 链接 32 位控制台解释器 `build/host/lua.exe`。
 5. 通过 LuaInstaller 的静态模块、GUI、UTF-8 参数、资源和系统库接口打包 `src/main.lua`（`--file-mode no-extract`）。
@@ -115,6 +115,10 @@ build/host/lua.exe test/shells.lua
 | `test/drawing.lua` | 三种页面缩放、CPU 与 GDI 计数、流式阅读位置和恢复跟随 |
 | `test/studio.lua` | Lua 子进程、短脚本、临时文件长脚本、扩展库、停止、编辑器和 Git 历史 |
 | `test/archive.lua` | ZIP 预览、GBK 路径、校验失败、目录约束、取消和拒绝覆盖 |
+| `test/codecs.lua` | 使用构建缓存中 libarchive 的 uu 样本测 RAR、RAR5、CAB 和链接拒绝，另测 TAR、TGZ |
+| `test/catalog.lua` | 在临时目录生成 1000 份真实 XML，检查备份页筛选、多选、清除及恢复 |
+| `test/workflow.lua` | 悬浮标记、分隔条、命令、快捷键、致谢、备份、运行中改名和 RDP 权限 |
+| `test/live.lua` | 仅明确授权实测时设置 `YACA_LIVE_PROFILE` 指向本机使用 Windows 保护的 DeepSeek 配置。使用独立工作目录和临时配置，产生 API 费用，未配置时跳过 |
 | `test/tasks.lua` | 多标签并行、后台审批、XML、历史、溢出和两种协议下随问的取消与隔离 |
 | `test/transport.lua` | HTTP 分块、断流、空正文、代理、连接失败，以及两种模型协议的 503 重试、401 和不完整响应 |
 | `test/large_context.lua` | 记录 XML 大小、目录扫描、读取及保存耗时，不含排版 |

@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-12
+Date: 2026-12-13
 File: sessions.lua
 Description: Private XML contexts in a mirror of the workspace under __yaca__\CONTEXT. A logical path is the address, not a persistent session id. No separate index or credentials are stored.
 ]]
@@ -18,9 +18,10 @@ local catalog = {}
 --@return boolean True for an ordinary directory or file stem.
 local function valid(part)
     if part == "" or part:find('[%c<>:"/\\|?*]') or part:find("[ .]$") then return false end
-    local base = part:match("^[^.]*"):upper()
+    local base = part:match("^[^.]*"):upper():gsub(" +$", "")
     return not (base == "CON" or base == "NUL" or base == "AUX" or base == "PRN" or base:match("^COM%d$")
-        or base:match("^LPT%d$"))
+        or base:match("^LPT%d$") or base == "CONIN$" or base == "CONOUT$" or base == "CLOCK$"
+        or base:match("^COM\194[\185\178\179]$") or base:match("^LPT\194[\185\178\179]$"))
 end
 
 -- Map the selected Windows volume and folder to the historical relative Context tree.
@@ -75,9 +76,7 @@ function M.stem(title)
     value = value:gsub("sk%-%w%w%w%w%w%w%w%w[%w_%-]+", "[key]")
     value = util.truncate(value, 158):gsub("[ .]+$", "")
     if value == "" then return "" end
-    local base = value:match("^[^.]*"):upper():gsub(" +$", "")
-    if not valid(base) or base == "CONIN$" or base == "CONOUT$" or base:match("^COM\194[\185\178\179]$")
-        or base:match("^LPT\194[\185\178\179]$") then value = "_" .. value end
+    if not valid(value) then value = "_" .. value end
     return value
 end
 
@@ -336,7 +335,7 @@ end
 -- Save one complete generation. First writes and explicit renames resolve a safe title under the mirror lock.
 --@param data_dir string Absolute portable data directory.
 --@param session table In-memory session with its last published revision fingerprint.
---@param requested string|nil Explicit rename. Existing conversations otherwise retain their address.
+--@param requested string|nil Explicit rename. Auto-generated placeholder names follow the title on the next save.
 --@return boolean|nil True on successful publication.
 --@return string|nil Diagnostic on failure, leaving the prior file intact.
 --@effect Serializes under a short-lived writer lock, then updates the in-memory generation after commit.
@@ -350,7 +349,8 @@ function M.save(data_dir, session, requested)
     local now = math.max(os.time(), session.updated)
     local base = requested or session.title
     if not requested and (not base or base == "") then base = session.messages[1].content or "" end
-    local name = (generation == 1 or requested) and M.stem(base) or previous
+    local placeholder = previous and previous:match("^Untitled Conversation %[%x+%]$") and base ~= previous
+    local name = (generation == 1 or requested or placeholder) and M.stem(base) or previous
     if name == "" then
         if requested then return nil, "invalid_title" end
         name = os.date("Chat %Y-%m-%d %H-%M-%S", session.created)

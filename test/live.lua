@@ -1,0 +1,157 @@
+--[[
+Author: WaterRun
+Date: 2026-12-13
+File: live.lua
+Description: Opt-in DeepSeek acceptance test using a protected connection and a temporary desktop. Sends synthetic prompts only. Never print source configuration, requests, responses or credentials.
+]]
+
+package.path = "src/?.lua;" .. package.path
+local source = os.getenv("YACA_LIVE_PROFILE")
+if not source or source == "" then print("SKIP live model (no profile supplied)") return end
+local f = require("test.fixture")
+local native = require("yaca.native")
+local util = require("yaca.util")
+local ini = require("yaca.ini")
+local sessions = require("yaca.sessions")
+local json = require("yaca.json")
+local endpoint = "https://api.deepseek.com/chat/completions"
+local op = f.op
+
+-- Copy just the protected credential for this one fixed HTTPS origin into the disposable profile.
+--@param data string Directory owned by the test case.
+--@return nil No return value.
+--@effect Reads the explicitly supplied file and creates a new test configuration with outside access denied.
+--@error Stops before opening a window on invalid input or an unexpected origin.
+local function configure(data)
+    local doc = ini.parse(assert(native.fs_read(source, 1048576)))
+    assert(not doc.invalid and ini.get(doc, "Model", "Endpoint") == endpoint)
+    local protected = ini.get(doc, "Model", "ProtectedKey")
+    assert(protected and protected:match("^win1:%x+$"), "Windows protection required")
+    f.configure(data, nil, "openai", "en", "[Model]\r\nProtocol=openai\r\nName=deepseek-flash\r\nEndpoint=" .. endpoint ..
+        "\r\nProtectedKey=" .. protected .. "\r\nEffort=high\r\nMaxTokens=2048\r\n[Agent]\r\nDefaultMode=User\r\n" ..
+        "MaxSteps=5\r\nApplicationAccess=control\r\n[Permission.User]\r\nRead=allow\r\nWrite=confirm\r\n" ..
+        "Shell=confirm\r\nOutsideWorkspace=deny\r\nDelete=deny\r\n")
+end
+
+-- Send one local command or one bounded task via the normal input and button.
+--@param main integer Fixture-owned root window.
+--@param text string Synthetic input.
+--@return nil No return value.
+--@effect Drives the application's standard keyboard input and submission route.
+local function submit(main, text)
+    op(f.control(main, "Edit"), "text", text)
+    f.click(main, "Send")
+end
+
+-- Verify the only requested action against the exact saved arguments, independently of the model's reply.
+--@param chat table Latest checkpoint including interrupted tool placeholders.
+--@param tool string Tool requested by this test only.
+--@return boolean True only for a single expected action against a fixed fixture.
+local function permitted(chat, tool)
+    for i = #chat.messages, 1, -1 do
+        local m = chat.messages[i]
+        if m.role == "user" then return false end
+        if m.role == "assistant" then
+            local calls = m.tool_calls or {}
+            if #calls ~= 1 or calls[1].name ~= tool then return false end
+            local a = json.decode(calls[1].arguments)
+            if type(a) ~= "table" then return false end
+            if tool == "lua" then return a.code == "print(6 * 7)" or a.code == "print(6*7)" end
+            if tool == "exec" then return a.command == "echo YACA_CMD_OK" and (not a.cwd or a.cwd == ".") end
+            if tool == "write" then return a.path == "result.txt" and a.content == "YACA_OK" end
+            if tool == "yaca" then return a.action == "mark" and a.value == "on" end
+            return false
+        end
+    end
+    return false
+end
+
+-- Poll the running window for approval or an idle checkpoint without echoing a failing service response.
+--@param main integer Test window.
+--@param data string Private profile directory.
+--@param text string Synthetic task.
+--@param tool string Tool whose successful output must be present in this turn.
+--@param token string Literal marker expected in the final answer.
+--@return table Durable conversation with validated task and answer.
+--@effect Sends the test prompt to the fixed endpoint and approves one exact fixture action at most.
+--@error Raises if the model skips the requested tool, leaks sensitive fields or fails to return before the deadline.
+local function turn(main, data, text, tool, token)
+    local start, approved = native.now_ms(), false
+    submit(main, text)
+    repeat
+        assert(not f.wait(120), "application exited")
+        local dialog = f.find(0, "YacaWindow", "Approval needed")
+        local stop = f.find(main, "Button", "Stop")
+        if dialog or not stop or op(stop, "enabled") ~= 1 then
+            local item = sessions.list(data)[1]
+            local chat = item and sessions.load(data, item.id)
+            if dialog then
+                local allowed = chat and not approved and permitted(chat, tool)
+                f.click(dialog, allowed and "Allow" or "Deny")
+                assert(allowed, "unexpected tool arguments denied")
+                approved = true
+            elseif chat then
+                local answer = chat.messages[#chat.messages]
+                local found, count = false, 0
+                for i = #chat.messages, 1, -1 do
+                    local m = chat.messages[i]
+                    if m.role == "user" then break end
+                    if m.role == "tool" then
+                        count = count + 1
+                        if m.name == tool and not m.is_error then found = true end
+                    end
+                end
+                local raw = assert(native.fs_read(assert(sessions.path(data, item.id))))
+                assert(not raw:find("win1:", 1, true) and not raw:find("sk%-%w%w%w%w%w%w%w%w")
+                    and not raw:find("reasoning_content", 1, true), "unexpected sensitive field")
+                print(tool, "calls", count, "input", chat.usage.input, "output", chat.usage.output,
+                    "elapsed_ms", (native.now_ms() - start) & 0xffffffff)
+                io.stdout:flush()
+                if not found or answer.role ~= "assistant" then
+                    local rich = f.find(main, "RICHEDIT50W") or f.find(main, "RichEdit20W")
+                    local view = rich and op(rich, "text") or ""
+                    error("missing successful " .. tool .. " result, status " .. (view:match("HTTP%s*([1-5]%d%d)") or "unknown"))
+                end
+                assert(answer.content:find(token, 1, true), "final answer missing marker")
+                return chat
+            end
+        end
+    until (native.now_ms() - start) & 0xffffffff > 90000
+    error("live task timeout")
+end
+
+-- Drive multiple turns, a local rename and an isolated side question through the actual executable.
+--@param root string Private copy of the program and its data.
+--@param data string Directory for the disposable connection, logs and XML.
+--@return nil No return value.
+--@effect Uses the configured model quota, runs approved deterministic actions and removes the test copy on exit.
+--@error Fails for missing results, wrong bookmark, session identity loss or a side question entering main history.
+f.case("DeepSeek live desktop", function(root, data)
+    configure(data)
+    local work = root .. "\\sample"
+    local marker = "FILE_" .. util.hex(native.random_bytes(5))
+    assert(require("yaca.fsx").mkdirs(work))
+    assert(native.fs_write(work .. "\\input.txt", marker, true))
+    f.start(root, work)
+    local main = f.control(nil, nil, "New chat  -  yaca")
+    submit(main, "/readonly")
+    local first = turn(main, data, "Use only the read tool to read input.txt in this workspace. Reply with its exact content.", "read", marker)
+    submit(main, "/user")
+    submit(main, "/rename Local validation")
+    local second = turn(main, data, "Use lua once, exactly print(6 * 7). Reply with the result and the previous file token from memory.", "lua", marker)
+    assert(second.hash == first.hash and second.title == "Local validation" and second.messages[#second.messages].content:find("42", 1, true))
+    turn(main, data, "Use only exec once with the exact CMD command echo YACA_CMD_OK in the current folder. Reply with its output.", "exec", "YACA_CMD_OK")
+    turn(main, data, "Use only write once. Set path to result.txt and content to YACA_OK without a newline. On success reply WRITTEN.", "write", "WRITTEN")
+    assert(native.fs_read(work .. "\\result.txt") == "YACA_OK")
+    local final = turn(main, data, "Use only the yaca tool with action mark and value on to bookmark this chat. If successful reply BOOKMARKED.", "yaca", "BOOKMARKED")
+    assert(require("yaca.config").load(data).marked[final.hash])
+    submit(main, "/ask Reply exactly SIDE_OK. No tools.")
+    local side = f.control(nil, nil, "Side question  /ask")
+    f.expect(side, "SIDE_OK")
+    op(side, "close")
+    f.wait(300)
+    local saved = assert(sessions.load(data, final.id))
+    assert(saved.revision == final.revision)
+    op(main, "close")
+    f.exit(0)
+end)
