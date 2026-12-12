@@ -132,6 +132,8 @@ static HWND locate(HWND parent, const WCHAR *kind, const WCHAR *title, int *rema
   while ((candidate = FindWindowExW(parent, candidate, kind, title))) {
     if (owned(candidate) && (GetWindowLongW(candidate, GWL_STYLE) & WS_VISIBLE) && !--*remaining) return candidate;
   }
+  /* A newly shown frame may appear between passes. Never return a nested page for a root lookup. */
+  if (!parent && !title && !lstrcmpW(kind, L"YacaWindow")) return NULL;
   candidate = NULL;
   while ((candidate = FindWindowExW(parent, candidate, L"YacaWindow", NULL))) {
     if (!owned(candidate) || !(GetWindowLongW(candidate, GWL_STYLE) & WS_VISIBLE)) continue;
@@ -180,7 +182,7 @@ static LRESULT send_control(HWND window, UINT message, WPARAM w, LPARAM l)
 /* Exercise a fixed set of control operations without system-wide keyboard or pointer input.
  * @param L lua_State* Owned handle, action and optional numeric or text argument.
  * @return int result One string, boolean or number, or no value for an action.
- * @effect Posts test commands to the owned frame and reads Win32 control state.
+ * @effect Posts test commands to the owned frame and reads control state or child CPU and GDI counters.
  * @ownership Releases temporary text buffers.
  * @error Raises for stale controls, unrecognized actions or hung windows.
  */
@@ -208,7 +210,27 @@ static int operate(lua_State *L)
     yaca_push_wide(L, buffer, (int)result);
     return 1;
   }
-  if (!strcmp(action, "click")) result = PostMessageW(window, BM_CLICK, 0, 0);
+  if (!strcmp(action, "cpu")) {
+    FILETIME created, ended, kernel, user;
+    if (!GetProcessTimes(child, &created, &ended, &kernel, &user)) return luaL_error(L, "process timing");
+    ULARGE_INTEGER k, u;
+    k.LowPart = kernel.dwLowDateTime;
+    k.HighPart = kernel.dwHighDateTime;
+    u.LowPart = user.dwLowDateTime;
+    u.HighPart = user.dwHighDateTime;
+    lua_pushinteger(L, (lua_Integer)(k.QuadPart + u.QuadPart));
+    return 1;
+  }
+  if (!strcmp(action, "gdi")) result = GetGuiResources(child, GR_GDIOBJECTS);
+  else if (!strcmp(action, "dpi")) {
+    HDC dc = GetDC(window);
+    if (!dc) return luaL_error(L, "window DC unavailable");
+    result = GetDeviceCaps(dc, LOGPIXELSX);
+    ReleaseDC(window, dc);
+  } else if (!strcmp(action, "sync")) {
+    result = send_control(window, WM_NULL, 0, 0) == 0;
+  } else if (!strcmp(action, "scrollbar")) result = send_control(window, WM_VSCROLL, arg, 0);
+  else if (!strcmp(action, "click")) result = PostMessageW(window, BM_CLICK, 0, 0);
   else if (!strcmp(action, "close")) result = PostMessageW(window, WM_CLOSE, 0, 0);
   else if (!strcmp(action, "menu")) result = PostMessageW(window, WM_COMMAND, arg, 0);
   else if (!strcmp(action, "enabled")) result = IsWindowEnabled(window);

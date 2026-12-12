@@ -310,6 +310,12 @@ The tree shows workspaces and conversations under ``__yaca__\CONTEXT``.
 Click **+** to add a local or shared folder. Select an existing
 workspace and click **Use this folder** to start work there.
 
+If you moved or renamed the folder, right-click the original workspace
+and choose **Relocate**. Select its new location and check the chat count.
+Only the direct chats and marks move. Project files, nested workspaces
+and external backups stay in place. For a disconnected drive, cancel
+and try again when it is available.
+
    **Caution**  Check the path and chat count before confirming
    **Remove workspace**. This deletes the conversation XML files for
    that workspace. Project files, conversations in separately registered
@@ -379,10 +385,11 @@ then send the following request in the main window.
    :alt: The proposed file name, workspace and full text of summary.txt
    :align: center
 
-Check the workspace, file name and proposed contents. Click **Deny** if
-you only want to try the approval process. To keep the report, click
-**Allow** and open ``summary.txt`` in Notepad to verify the result.
-You can then select **Readonly** again.
+You can allow or deny the write during the countdown. It proceeds as
+soon as the model approves. To practise manual confirmation, first set
+writes to **Ask each time** under **User** and switch to that mode.
+If you keep the report, verify it in Notepad. Return to **Readonly**
+when finished.
 
 
 5. Permissions and approval
@@ -398,9 +405,9 @@ a separate message.
 ========  ============  =============  =====================================
 Button    Mode          Command        Tool access
 ========  ============  =============  =====================================
-**S**     **Std**       ``.std``       Read the workspace. Ask before making
-                                       changes, running commands or
-                                       accessing files outside it.
+**S**     **Std**       ``.std``       Read the workspace. Confirm deletion.
+                                       Review writes, commands, Lua and
+                                       outside access using the model.
 **R**     **Readonly**  ``.readonly``  List, read and search only within
                                        the workspace.
 **Y**     **Yolo**      ``.yolo``      Allow all tools, including deletion,
@@ -435,7 +442,7 @@ Windows privileges for the whole program.
    :align: center
 
 In **Settings > Permission modes**, set each **User mode** rule
-to **Allowed**, **Ask each time** or **Blocked**. For log analysis, you
+to **Allowed**, **Model review**, **Ask each time** or **Blocked**. You
 might use the settings shown above. They allow reads, ask before writes
 and block deletion, commands, Lua and access outside the workspace.
 
@@ -447,6 +454,11 @@ Use **Additional instructions** for preferences such as “Explain each
 change before making it.” These instructions apply only in **User** mode
 and cannot grant tools. Return to the chat and click **U**. Choose
 **Chat > Permissions** to review the active rules.
+
+**Model review** sends the task, folder, tool and arguments to the same
+model in a separate request. This may incur a charge. The review cannot
+call tools. Approval runs the action once. A refusal skips it. If the
+answer is unclear or takes over 15 seconds, you decide instead.
 
 In an approval dialog, **Allow** covers only the displayed action.
 **Deny** or closing the dialog skips it. Repeating an action three or

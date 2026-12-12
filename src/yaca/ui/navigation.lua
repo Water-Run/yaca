@@ -234,14 +234,17 @@ end
 function M.folder_context(app, path, event, registered)
     if not path then return end
     local labels = { t("visit_folder"), t("show_folder"), t("copy_folder"), t("new") }
-    if registered then labels[5], labels[6], labels[7] = "", t("workspace_new"), t("workspace_delete") end
+    if registered then
+        labels[5], labels[6], labels[7], labels[8] = "", t("workspace_new"), t("relocate"), t("workspace_delete")
+    end
     local choice = native.ui_popup(event.id, labels, event.data ~= "key")
     if choice == 1 then app.visit(path)
     elseif choice == 2 then external(app, path, "folder")
     elseif choice == 3 then external(app, path, "copy")
     elseif choice == 4 then app.new_folder(path)
     elseif choice == 6 then app.add_workspace()
-    elseif choice == 7 then app.remove_workspace(path) end
+    elseif choice == 7 then app.relocate(path)
+    elseif choice == 8 then app.remove_workspace(path) end
 end
 
 -- Populate the two start-page lists, retaining empty states as ordinary labels.
@@ -426,11 +429,12 @@ end
 --@param tab table Independent workspace document.
 --@param app table Application containing the verified folder selection action.
 --@param initial string Initial workspace.
---@param pick function|nil Optional destination handler for a private directory picker.
+--@param pick function|nil Destination handler. A false result leaves the picker available for another choice.
+--@param title string|nil Override for workspace relocation.
 --@return nil No return value.
 --@effect Starts asynchronous navigation and creates a chat only after the user chooses a directory.
-function M.open(tab, app, initial, pick)
-    local form = kit.form(tab, { text = t(pick and "backup_folder" or "workspace_new"), resize = true })
+function M.open(tab, app, initial, pick, title)
+    local form = kit.form(tab, { text = title or t(pick and "backup_folder" or "workspace_new"), resize = true })
     local address = kit.create("edit", form)
     local go = kit.create("button", form, { text = t("go") })
     local parent = kit.create("button", form, { text = t("up_folder") })
@@ -502,7 +506,11 @@ function M.open(tab, app, initial, pick)
     --@effect Applies the chosen path, preserving all open conversations.
     kit.on(choose, "click", function(event)
         if selected and selected == native.ui_text(address) then
-            if pick then browser.close() pick(selected) kit.close_modal(form) else app.register(selected, tab) end
+            if pick then
+                if pick(selected) == false then return end
+                browser.close()
+                kit.close_modal(form)
+            else app.register(selected, tab) end
         end
     end)
     kit.on(go, "click", visit)
@@ -695,6 +703,7 @@ function M.workspaces(tab, app, initial)
     local title = kit.create("label", form, { text = t("folders"), heading = true })
     local add = kit.create("button", form, { text = t("workspace_new"), symbol = "plus", primary = true })
     local remove = kit.create("button", form, { text = t("workspace_delete"), danger = true })
+    local relocate = kit.create("button", form, { text = t("relocate") })
     local folder = kit.create("label", form, { muted = true, ellipsis = true })
     local chats = kit.create("list", form)
     local empty = kit.create("label", form, { muted = true, center = true })
@@ -721,6 +730,7 @@ function M.workspaces(tab, app, initial)
         native.ui_show(chats, #items > 0)
         native.ui_enable(open, #items > 0)
         native.ui_enable(remove, path ~= nil)
+        native.ui_enable(relocate, path ~= nil)
         native.ui_enable(use, path ~= nil)
     end
     local browser = context_tree(form, app, select)
@@ -769,6 +779,11 @@ function M.workspaces(tab, app, initial)
     --@return nil No return value.
     --@effect Invokes the shared removal guard.
     kit.on(remove, "click", function(event) if path then app.remove_workspace(path) end end)
+    -- Rebind a moved project only after selecting its new folder.
+    --@param event table Button click.
+    --@return nil No return value.
+    --@effect Opens the relocation browser for this exact registered root.
+    kit.on(relocate, "click", function(event) if path then app.relocate(path) end end)
     -- Detach late tree insertions before destruction.
     --@param event table Confirmed tab close.
     --@return nil No return value.
@@ -781,9 +796,11 @@ function M.workspaces(tab, app, initial)
     --@effect Resizes the list while keeping all commands reachable.
     kit.reflow(form, function(w, h)
         local left = math.max(162, math.min(330, w // 3))
-        kit.place(title, 16, 13, w - 344, 32)
-        kit.place(add, w - 326, 12, 156, 31)
-        kit.place(remove, w - 162, 12, 146, 31)
+        local action = math.min(148, (w - 114) // 3)
+        kit.place(title, 16, 13, w - 3 * action - 52, 32)
+        kit.place(add, w - 28 - 3 * action, 12, action, 31)
+        kit.place(relocate, w - 22 - 2 * action, 12, action, 31)
+        kit.place(remove, w - 16 - action, 12, action, 31)
         kit.place(folder, 16, 54, w - 32, 25)
         kit.place(browser.id, 12, 86, left - 14, h - 148)
         kit.place(chats, left + 9, 86, w - left - 23, h - 148)

@@ -150,10 +150,28 @@ f.case("Workspace registration, catalog, cancellation and removal", function(roo
     local item = f.session(data, target, "Synthetic")
     op(main, "close")
     f.exit(0)
+    local new_path = root .. "\\renamed"
+    assert(native.fs_rename(target, new_path))
+    proof = new_path .. "\\original.txt"
     f.start(root, root)
     main = page()
     catalog = menu(main, 1003, "Workspaces")
     assert(op(field(catalog, 1, "SysTreeView32"), "trees") >= 1)
+    click(catalog, "Relocate")
+    picker = page("Relocate")
+    address = field(picker)
+    -- Wait until the folder browser has installed its initial location before replacing it.
+    --@param none Uses the relocation editor.
+    --@return boolean True when its initial address is available.
+    check(function() return op(address, "text") ~= "" end, "relocation address")
+    op(address, "text", new_path)
+    click(picker, "Go")
+    click(picker, "Use this folder")
+    answer("Relocate", 6)
+    active(main, "Workspaces")
+    assert(not sessions.load(data, item.id))
+    item = assert(sessions.list(data)[1])
+    assert(item.workspace:lower() == new_path:lower())
     click(catalog, "Remove workspace")
     f.control(page("Remove workspace", true), "Button")
     answer("Remove workspace", 7)

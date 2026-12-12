@@ -14,18 +14,20 @@ local M = {}
 --@param system string System prompt.
 --@param messages table yaca messages (user, assistant with tool_calls, tool).
 --@param provider table|nil Official dialect selected by the endpoint.
+--@param scope string|nil In-memory fingerprint for this exact tool connection.
 --@return table Wire messages.
-local function wire_messages(system, messages, provider)
+local function wire_messages(system, messages, provider, scope)
     local out = { { role = "system", content = system } }
     for _, message in ipairs(messages) do
         if message.role == "user" then
             out[#out + 1] = { role = "user", content = message.content }
         elseif message.role == "assistant" then
             local item = { role = "assistant", content = message.content ~= "" and message.content or json.null }
+            if scope and scope == message.continuation_key and message.continuation
+                and (provider.title == "DeepSeek" or #(message.tool_calls or {}) > 0) then
+                item.reasoning_content = message.continuation
+            end
             if message.tool_calls and #message.tool_calls > 0 then
-                if provider and (provider.title == "Kimi" or provider.title == "DeepSeek") and message.continuation then
-                    item.reasoning_content = message.continuation
-                end
                 item.tool_calls = json.array()
                 for _, call in ipairs(message.tool_calls) do
                     item.tool_calls[#item.tool_calls + 1] = {
@@ -54,7 +56,8 @@ end
 function M.build(model, system, messages, tools)
     local body = {
         model = model.name,
-        messages = wire_messages(system, messages, catalog.rows[catalog.index(model)]),
+        messages = wire_messages(system, messages, catalog.rows[catalog.index(model)],
+            tools and #tools > 0 and catalog.continuation_key(model) or nil),
         stream = true,
         stream_options = { include_usage = true },
     }
@@ -173,7 +176,8 @@ function M.finish(state)
     end
     if #calls > 0 then reason = "tool_use" end
     return { text = table.concat(state.text), tool_calls = calls, stop_reason = reason or "end", usage = state.usage,
-        continuation = state.keep_continuation and #calls > 0 and table.concat(state.continuation) or nil }
+        continuation_key = state.continuation_key,
+        continuation = state.keep_continuation and #state.continuation > 0 and table.concat(state.continuation) or nil }
 end
 
 -- Extract a readable message from an error response body.

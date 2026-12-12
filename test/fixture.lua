@@ -243,7 +243,9 @@ function M.stream(protocol, text, calls, partial)
         if not openai then emit({ type = "content_block_stop", index = i - 1 }) end
     end
     if not partial then
-        if openai then emit({ choices = { { delta = json.object(), finish_reason = calls and "tool_calls" or "stop" } } })
+        if openai then
+            emit({ choices = { { delta = json.object(), finish_reason = calls and "tool_calls" or "stop" } } })
+            events[#events + 1] = "data: [DONE]\n\n"
         else
             emit({ type = "message_delta", delta = { stop_reason = calls and "tool_use" or "end_turn" } })
             emit({ type = "message_stop" })

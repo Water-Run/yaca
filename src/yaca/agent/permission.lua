@@ -12,15 +12,15 @@ local M = {}
 M.order = { "standard", "readonly", "yolo", "user" }
 M.labels = { "Std", "Readonly", "Yolo", "User" }
 M.axes = { "Read", "Write", "Delete", "Shell", "OutsideWorkspace" }
-M.choices = { "allow", "confirm", "deny" }
-local rank = { allow = 1, confirm = 2, deny = 3 }
+M.choices = { "allow", "confirm", "deny", "review" }
+local rank = { allow = 1, review = 2, confirm = 3, deny = 4 }
 local profiles = {
-    standard = { Read = "allow", Write = "confirm", Delete = "confirm", Shell = "confirm", OutsideWorkspace = "confirm" },
+    standard = { Read = "allow", Write = "review", Delete = "confirm", Shell = "review", OutsideWorkspace = "review" },
     readonly = { Read = "allow", Write = "deny", Delete = "deny", Shell = "deny", OutsideWorkspace = "deny" },
     yolo = { Read = "allow", Write = "allow", Delete = "allow", Shell = "allow", OutsideWorkspace = "allow" },
 }
 local prompts = {
-    standard = "Std: inspect first. Submit changes, commands and outside access for individual confirmation.",
+    standard = "Std: inspect first. Writes, commands, Lua and outside access receive an independent review. Deletion requires explicit user approval. A review is never a request to supply your own authorization.",
     readonly = "Readonly: only inspect files within the workspace. Report findings without changing the machine.",
     yolo = "Yolo: carry out the requested task autonomously within its scope and verify the result.",
     user = "User: follow the configured permission matrix and the user's additional instructions.",
@@ -106,7 +106,7 @@ end
 --@param workspace string Canonical work folder.
 --@param user table|nil User capability values.
 --@param name string|nil Tool name.
---@return string allow, ask or deny.
+--@return string allow, review, ask or deny. A review is always resolved before dispatch.
 --@return string Reason code for a localized single-action approval.
 --@effect Checks the boundary for direct file tools. Shell includes Lua and is not a path sandbox.
 function M.decide(mode, kind, paths, workspace, user, name)
@@ -121,7 +121,7 @@ function M.decide(mode, kind, paths, workspace, user, name)
         end
     end
     if rule == "deny" then return "deny", "denied" end
-    return rule == "confirm" and "ask" or "allow", reason
+    return rule == "confirm" and "ask" or rule, reason
 end
 
 return M

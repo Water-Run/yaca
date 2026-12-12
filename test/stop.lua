@@ -25,6 +25,8 @@ f.case("Stop during nested PowerShell", function(root, data)
     local peer = f.request()
     local command = 'powershell.exe -NoProfile -NonInteractive -Command "Set-Content -Path ready.txt -Value ready; Start-Sleep -Seconds 12"'
     f.answer(peer, f.stream("openai", nil, { { "exec", { command = command, timeout = 600 } } }))
+    local review = f.request()
+    f.answer(review, f.stream("openai", "ASK"))
     f.click(f.control(nil, nil, "Approval needed"), "Allow")
     -- The file belongs to the disposable workspace and can only be written by the child.
     --@param none Captures the private directory.
@@ -42,5 +44,11 @@ f.case("Stop during nested PowerShell", function(root, data)
     local saved = assert(sessions.load(data, sessions.list(data)[1].id))
     local last = saved.messages[#saved.messages]
     assert(last.role == "tool" and last.content:find("[stopped by the user]", 1, true))
+    local lines = {}
+    for _, entry in ipairs(native.fs_list(data .. "\\LOG")) do
+        lines[#lines + 1] = assert(native.fs_read(data .. "\\LOG\\" .. entry.name))
+    end
+    local log = table.concat(lines)
+    assert(log:find("\tstopping\t") and log:match("\tstopped\t%x+\t%d+"))
     assert(elapsed < 10000, "stop waited for the child to finish")
 end)

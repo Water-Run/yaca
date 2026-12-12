@@ -448,9 +448,10 @@ end
 -- Review a proposed tool action, its consequences and the scope of any lasting permission.
 --@param owner integer Main window handle.
 --@param request table Approval kind, reason, description, tool name and workspace.
---@param on_answer function Called exactly once with allow or deny.
+--@param on_answer function Called once with the manual decision or the separate review verdict.
 --@return integer Dialog handle.
 --@return function Idempotent completion callback.
+--@return function Updates the countdown or hands the pending action to the user.
 --@effect Creates a modal dialog with denial focused by default.
 function M.approval(owner, request, on_answer)
     local dialog = kit.create("dialog", owner, { text = t("approval_title"), width = 600, height = 394 })
@@ -472,9 +473,20 @@ function M.approval(owner, request, on_answer)
         muted = true, small = true }, 24, 286, 552, 40)
     local allow = child(dialog, "button", { text = t("allow") }, 358, 345, 104, 34)
     local deny = child(dialog, "button", { text = t("deny"), primary = true }, 472, 345, 104, 34)
+    local status = child(dialog, "label", { muted = true, small = true }, 20, 341, 330, 44)
     local answered = false
+    -- Show the deadline or explain why this action now needs explicit confirmation.
+    --@param phase string Current independent review state.
+    --@param seconds integer|nil Remaining seconds while checking.
+    --@return nil No return value.
+    --@effect Changes only the footer and never changes the default denial action.
+    local function progress(phase, seconds)
+        if answered then return end
+        native.ui_text(status, phase == "checking" and t("review_checking", seconds)
+            or t(phase == "timeout" and "review_timeout" or "review_manual"))
+    end
     -- Close before resuming the agent so that a second approval can open immediately.
-    --@param answer string User choice.
+    --@param answer string User choice or model verdict for this action only.
     --@return nil No return value.
     --@effect Destroys the dialog and forwards the decision at most once.
     local function finish(answer)
@@ -499,7 +511,7 @@ function M.approval(owner, request, on_answer)
     kit.on(dialog, "ok", decline)
     kit.show_modal(dialog, owner)
     native.ui_focus(deny)
-    return dialog, finish
+    return dialog, finish, progress
 end
 
 -- Manage a complete or marked conversation catalog without loading message bodies.
@@ -1169,7 +1181,7 @@ function M.modes(owner, settings, saved)
     for _, axis in ipairs(permission.axes) do
         labels[axis] = kit.create("label", form, { text = t("axis_" .. axis) })
         fields[axis] = kit.create("combo", form)
-        native.ui_items(fields[axis], { t("permitted"), t("prompt_each"), t("blocked") },
+        native.ui_items(fields[axis], { t("permitted"), t("prompt_each"), t("blocked"), t("auto_review") },
             index_of(permission.choices, settings.user_rules[axis]))
     end
     local prompt = kit.create("label", form, { text = t("user_prompt"), strong = true })
@@ -1300,7 +1312,8 @@ function M.permissions(owner, agent)
         native.ui_text(mode_label, permission.labels[index_of(permission.order, mode)])
         native.ui_text(path, active.session.workspace)
         for axis, row in pairs(rows) do
-            local key = matrix[axis] == "allow" and "permitted" or matrix[axis] == "deny" and "blocked" or "prompt_each"
+            local key = matrix[axis] == "allow" and "permitted" or matrix[axis] == "deny" and "blocked"
+                or matrix[axis] == "review" and "auto_review" or "prompt_each"
             native.ui_text(row, t(key))
         end
     end

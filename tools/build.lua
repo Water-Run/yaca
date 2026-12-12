@@ -278,6 +278,28 @@ local function legacy_target(checkout, entry)
     end
     local start = "static int luai_harden_private_handle(HANDLE handle) {"
     stub = replace(stub, start, start .. "\n" .. table.concat(loader, "\n"))
+    -- A user-owned NTFS directory may grant WRITE_DAC without WRITE_OWNER. Still pin
+    -- and verify the owner and apply the same protected user/SYSTEM-only ACL. If the
+    -- owner differs, require the original privileges and owner reassignment to succeed.
+    local open_dir = [[    if (make_private) access |= READ_CONTROL | WRITE_DAC | WRITE_OWNER;
+    handle = luai_open_file(path, access, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                         NULL, OPEN_EXISTING,
+                         FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+                         NULL);]]
+    stub = replace(stub, open_dir, open_dir .. [[
+
+    if (make_private && handle == INVALID_HANDLE_VALUE && GetLastError() == ERROR_ACCESS_DENIED) {
+        handle = luai_open_file(path, access & ~WRITE_OWNER, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                                NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+    }]])
+    stub = replace(stub, [[    status = SetSecurityInfo(handle, SE_FILE_OBJECT,
+                             OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION
+                                 | PROTECTED_DACL_SECURITY_INFORMATION,
+                             token_user->User.Sid, NULL, private_dacl, NULL);]], [[    BOOL keep_owner = EqualSid(owner, token_user->User.Sid);
+    status = SetSecurityInfo(handle, SE_FILE_OBJECT,
+                            (keep_owner ? 0 : OWNER_SECURITY_INFORMATION) | DACL_SECURITY_INFORMATION
+                                | PROTECTED_DACL_SECURITY_INFORMATION,
+                            keep_owner ? NULL : token_user->User.Sid, NULL, private_dacl, NULL);]])
     stub = replace(stub, "if (!SetFilePointerEx(handle, start, NULL, FILE_BEGIN)) return -1;",
         "if (SetFilePointer(handle, start.LowPart, NULL, FILE_BEGIN) != 0) return -1;")
     -- Compress the export-only copies, never the launcher or files used for normal startup.

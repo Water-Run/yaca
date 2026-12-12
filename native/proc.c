@@ -1,6 +1,6 @@
 /*
 Author: WaterRun
-Date: 2026-12-10
+Date: 2026-12-12
 File: proc.c
 Description: Starts child processes without a console window, streams their merged stdout/stderr to Lua as events and terminates whole process trees through job objects.
 */
@@ -47,10 +47,11 @@ static void proc_lock_init(void)
   }
 }
 
-/* Reads child output until end of file, then reports the exit code and frees the slot.
+/* Drain the direct child's output. An inherited writer in another process must not hold Stop open.
  * @param parameter LPVOID Pointer to the proc_slot owned by this thread.
  * @return DWORD result Always 0.
- * @effect Pushes "data" and "exit" events and closes all child handles.
+ * @effect Drains the pipe until process exit plus the bytes buffered at exit. Bounds UI events at 4 MiB.
+ * @ownership Closes the output, process and optional job handles before releasing the slot.
  */
 static DWORD WINAPI proc_reader(LPVOID parameter)
 {
@@ -59,8 +60,29 @@ static DWORD WINAPI proc_reader(LPVOID parameter)
   DWORD got = 0;
   DWORD exit_code = 0;
   int id = slot->id;
-  while (ReadFile(slot->output, buffer, sizeof(buffer), &got, NULL) && got > 0) {
-    yaca_event_push("proc", id, "data", 0, buffer, got);
+  DWORD budget = 4 * 1024 * 1024, tail = 0;
+  int exited = 0;
+  for (;;) {
+    DWORD available = 0;
+    if (!exited && WaitForSingleObject(slot->process, 0) == WAIT_OBJECT_0) {
+      exited = 1;
+      if (!PeekNamedPipe(slot->output, NULL, 0, NULL, &tail, NULL)) break;
+    }
+    if (exited) {
+      if (!tail) break;
+      available = tail;
+    } else if (!PeekNamedPipe(slot->output, NULL, 0, NULL, &available, NULL)) break;
+    if (!available) {
+      WaitForSingleObject(slot->process, 20);
+      continue;
+    }
+    if (!ReadFile(slot->output, buffer, min(available, PROC_CHUNK), &got, NULL) || !got) break;
+    if (exited) tail -= got;
+    if (budget) {
+      DWORD accepted = min(got, budget);
+      yaca_event_push("proc", id, "data", 0, buffer, accepted);
+      budget -= accepted;
+    }
   }
   WaitForSingleObject(slot->process, INFINITE);
   GetExitCodeProcess(slot->process, &exit_code);
@@ -212,6 +234,7 @@ static int l_proc_kill(lua_State *L)
     proc_slot *slot = &g_slots[index];
     if (slot->used && slot->id == id) {
       done = slot->job != NULL ? TerminateJobObject(slot->job, 1) : TerminateProcess(slot->process, 1);
+      if (!done && slot->job) done = TerminateProcess(slot->process, 1);
       if (done) slot->cancelled = 1;
       break;
     }

@@ -43,7 +43,8 @@ end
 function M.append(messages, reply)
     local ok, err = validate(reply.tool_calls)
     if not ok then return nil, err end
-    messages[#messages + 1] = { role = "assistant", content = reply.text, tool_calls = reply.tool_calls, continuation = reply.continuation }
+    messages[#messages + 1] = { role = "assistant", content = reply.text, tool_calls = reply.tool_calls,
+        continuation = reply.continuation, continuation_key = reply.continuation_key }
     local results = {}
     for index, call in ipairs(reply.tool_calls) do
         results[index] = interrupted(call)

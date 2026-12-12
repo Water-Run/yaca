@@ -66,7 +66,7 @@ end
 -- Ask the user to approve a tool call and wait for the answer.
 --@param agent table Agent state.
 --@param request table Approval request with tool, kind, description, reason and workspace.
---@return string "allow" or "deny".
+--@return string Single-action allow or deny, optionally prefixed with review_ for an independent verdict.
 --@effect Shows the approval prompt through the UI and yields until answered.
 local function ask(agent, request)
     agent.question = agent.question + 1
@@ -104,20 +104,30 @@ local function run_call(agent, call, context)
     local signature = tool.name .. "\n" .. json.encode(args)
     context.repeats = signature == context.signature and context.repeats + 1 or 1
     context.signature = signature
-    if context.repeats >= 3 and (decision == "allow" or reason == tool.kind) then
+    if context.repeats >= 3 and decision ~= "deny" then
         decision, reason = "ask", "repeated"
     end
     if decision == "deny" then
         agent.ui.on_tool(call, description, "denied")
         return "Not allowed: " .. permission.REASONS[reason] .. ".", true
     end
-    if decision == "ask" then
+    if decision == "ask" or decision == "review" then
+        local mode, rules = agent.settings.permission, agent.settings.user_rules
         local answer = ask(agent, { tool = tool.name, kind = tool.kind, description = description,
-            reason = reason, workspace = context.workspace })
-        if agent.cancelled then return "Stopped by the user before the action ran.", true end
-        if answer ~= "allow" then
+            reason = reason, workspace = context.workspace, automatic = decision == "review",
+            arguments = call.arguments, paths = paths })
+        if agent.cancelled or agent.steered then return "Stopped by the user before the action ran.", true end
+        if answer ~= "allow" and answer ~= "review_allow" then
             agent.ui.on_tool(call, description, "denied")
+            if answer == "review_deny" then return "Independent review denied this operation. Do not retry or route around the refusal.", true end
             return "The user denied this action. Do not retry it; ask or choose another way.", true
+        end
+        local current, why = permission.decide(agent.settings.permission, tool.kind, paths,
+            context.workspace, agent.settings.user_rules, call.name)
+        if current == "deny" or mode ~= agent.settings.permission or rules ~= agent.settings.user_rules
+            or (answer == "review_allow" and (decision ~= "review" or current ~= decision or reason ~= why)) then
+            agent.ui.on_tool(call, description, "denied")
+            return "Permissions or target changed during review. The action was not run.", true
         end
     end
     agent.ui.on_tool(call, description, "running")
@@ -146,6 +156,8 @@ end
 --@effect Runs tools, updates results, saves each outcome and reports it to the UI.
 local function dispatch(agent, context, calls, results)
     for index, call in ipairs(calls) do
+        -- Let queued Stop and mode changes reach the executor between synchronous file operations.
+        if index > 1 and not agent.cancelled and not agent.steered and agent.ui.yield_batch then sched.tick() end
         local result = results[index]
         if agent.cancelled or agent.steered then
             result.content = "Skipped before execution because the user interrupted the turn."
@@ -420,9 +432,11 @@ function M.steer(agent, text, mode)
     end
     local accepted = append_user(agent, text, "insert")
     agent.steered = accepted
-    if agent.canceller then agent.canceller() end
-    if agent.http_id then native.http_cancel(agent.http_id) end
-    if agent.retry then agent.retry() end
+    if accepted then
+        if agent.canceller then agent.canceller() end
+        if agent.http_id then native.http_cancel(agent.http_id) end
+        if agent.retry then agent.retry() end
+    end
     return accepted
 end
 

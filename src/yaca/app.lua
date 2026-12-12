@@ -23,6 +23,7 @@ local question = require("yaca.ui.question")
 local appearance = require("yaca.ui.appearance")
 local motion = require("yaca.ui.motion")
 local permission = require("yaca.agent.permission")
+local reviewer = require("yaca.agent.review")
 local commands = require("yaca.commands")
 local probe = require("yaca.probe")
 local catalog = require("yaca.providers.catalog")
@@ -311,18 +312,39 @@ local function review(chat)
     local request = chat.deferred
     if not request or not chat.tab.selected or chat.closed or chat.host.minimized then return end
     chat.deferred = nil
+    if chat.agent.pending_question ~= request.key then return end
+    local cancel_review
     -- Resume the issuing coroutine with the user's decision.
     --@param answer string Approval or refusal for this operation.
     --@return nil No return value.
     --@effect Releases the modal review and wakes the associated task.
     local function answer(answer)
+        if cancel_review then cancel_review() end
         chat.pending_approval = nil
         log.write(chat.host.settings, answer, chat.session.id)
         refresh(chat, t("thinking"))
         loop.answer(chat.agent, request.key, answer)
     end
-    local _, finish = dialogs.approval(chat.host.root, request, answer)
+    local _, finish, progress = dialogs.approval(chat.host.root, request, answer)
     chat.pending_approval = finish
+    if request.automatic then
+        -- Manual input always takes precedence. A stale reviewer cannot act on a different tab.
+        --@param verdict string Current review phase or decision.
+        --@param seconds integer|nil Seconds left for this request.
+        --@return nil No return value.
+        --@effect Resolves only the matching approval, or leaves the user in control on uncertainty.
+        local function result(verdict, seconds)
+            if chat.closed or chat.host.quitting or chat.pending_approval ~= finish then return end
+            if verdict == "allow" or verdict == "deny" then
+                finish("review_" .. verdict)
+            else
+                if verdict ~= "checking" then log.write(chat.host.settings, "review_manual", chat.session.id) end
+                progress(verdict, seconds)
+            end
+        end
+        local ok, cancel = pcall(reviewer.start, chat.agent, request, result)
+        if ok then cancel_review = cancel else result("manual") end
+    end
 end
 
 -- Build the agent callbacks that drive the window.
@@ -425,7 +447,10 @@ local function agent_ui(app)
             if not busy and app.tab.selected and not app.question then native.ui_focus(view.input) end
             if not busy then
                 navigation.refresh(app.host)
-                log.write(app.host.settings, app.failed and "failed" or app.agent.cancelled and "stopped" or "completed", app.session.id)
+                local elapsed = app.stop_tick and ((native.now_ms() - app.stop_tick) & 0xffffffff)
+                log.write(app.host.settings, app.failed and "failed" or app.agent.cancelled and "stopped" or "completed",
+                    app.session.id, elapsed)
+                app.stop_tick = nil
                 if app.host.backups then
                     for _, item in ipairs(app.host.catalog) do
                         if item.id == app.session.id then backup.request(app.host, { item }, true) break end
@@ -450,6 +475,7 @@ local function agent_ui(app)
             refresh(app, t("waiting_approval"))
             review(app)
         end,
+        yield_batch = true,
     }
 end
 
@@ -578,11 +604,9 @@ local function open_session(app, id)
         app.check_folder = nil
         if app.quitting or app.tabs.active ~= started or opened(app, id) then return end
         if rows then use_session(app, session) return end
-        local active = current(app)
-        local folder = active and active.session.workspace or app.workspace
-        if native.ui_message(app.root, t("open_title"), t("missing_workspace", session.workspace, folder), "yesno") ~= "yes" then return end
-        session.workspace = folder
-        use_session(app, session)
+        if native.ui_message(app.root, t("open_title"), t("missing_workspace", session.workspace), "yesno") == "yes" then
+            app.relocate(session.workspace, id)
+        end
     end)
 end
 
@@ -998,7 +1022,14 @@ local function on_menu(app, id)
         end
     elseif not selected.chat then
         if id == menu.stop then close_tab(selected) end
-    elseif id == menu.stop then loop.cancel(chat.agent)
+    elseif id == menu.stop then
+        if chat.agent.running and not chat.agent.cancelled then
+            chat.stop_tick = native.now_ms()
+            log.write(app.settings, "stopping", chat.session.id)
+            refresh(chat, t("stopping"))
+            native.ui_enable(chat.window.stop, false)
+            loop.cancel(chat.agent)
+        end
     elseif id == menu.check then test_model(chat)
     elseif id == menu.btw or id == menu.resume or id == menu.compact then
         if not ready(chat) then return end
@@ -1287,51 +1318,92 @@ function M.start(argv)
             app.check_folder = nil
             if app.quitting or app.tabs.active ~= tab or not app.registered[path:lower()] then return end
             if rows then M.change_workspace(app, path, tab)
-            else native.ui_message(app.root, t("folders"), reason, "error") end
+            elseif native.ui_message(app.root, t("folders"), t("missing_workspace", path), "yesno") == "yes" then
+                app.relocate(path)
+            end
         end)
     end
-    -- Remove a confirmed workspace without touching project files, nested workspaces or backup mirrors.
-    --@param path string Registered folder to remove.
-    --@return nil No return value.
-    --@effect Protects running tools and drafts, closes affected idle views and refreshes marks and lists.
-    app.remove_workspace = function(path)
+    -- Retire or relocate one registered root. Operate only on confirmed, direct Context records.
+    --@param path string Existing registered folder.
+    --@param destination string|nil Chosen new workspace or nil to remove the registration.
+    --@return boolean True only after the storage transaction committed.
+    --@effect Protects active tasks, remaps marks and closes affected idle views.
+    app.remove_workspace = function(path, destination)
         local group = app.registered[path:lower()]
-        if not group then return end
+        if not group then return false end
+        local title = t(destination and "relocate" or "workspace_delete")
+        if destination and app.registered[destination:lower()] then
+            native.ui_message(app.root, title, t("workspace_collision"), "error")
+            return false
+        end
         local closing = {}
         for _, tab in ipairs(app.tabs.items) do
             local chat = tab.chat
             if chat and chat.session.workspace:lower() == path:lower() then
                 if chat.agent.running or chat.question or native.ui_text(chat.window.input) ~= "" then
-                    native.ui_message(app.root, t("workspace_delete"), t("workspace_guard"), "info")
-                    return
+                    native.ui_message(app.root, title, t("workspace_guard"), "info")
+                    return false
                 end
                 closing[#closing + 1] = chat
             end
         end
-        if native.ui_message(app.root, t("workspace_delete"),
-            t("workspace_confirm", path, #group.items), "yesno") ~= "yes" then return end
+        local question = destination and t("relocate_confirm", path, destination, #group.items)
+            or t("workspace_confirm", path, #group.items)
+        if native.ui_message(app.root, title, question, "yesno") ~= "yes" then return false end
         if app.check_folder then app.check_folder() app.check_folder = nil end
-        local ok, err = sessions.remove_workspace(settings.data_dir, group.path, group.items)
+        local operation = destination and sessions.relocate or sessions.remove_workspace
+        local ok, err = operation(settings.data_dir, group.path, group.items, destination)
         if not ok then
-            native.ui_message(app.root, t("workspace_delete"), t(tostring(err)), "error")
+            native.ui_message(app.root, title, t(tostring(err)), "error")
             navigation.refresh(app)
-            return
+            return false
         end
         local marks, folders = {}, {}
         for hash in pairs(settings.marked) do marks[hash] = true end
         for _, item in ipairs(group.items) do
+            if destination and marks[item.hash] then
+                marks[sessions.hash(sessions.mirror(destination) .. "\\" .. util.basename(item.id))] = true
+            end
             marks[item.hash] = nil
-            log.write(settings, "deleted", item.id)
+            log.write(settings, destination and "relocated" or "deleted", item.id)
         end
         for _, previous in ipairs(settings.folders) do
-            if previous:lower() ~= path:lower() then folders[#folders + 1] = previous end
+            if previous:lower() == path:lower() then previous = destination end
+            if previous then folders[#folders + 1] = previous end
         end
-        local workspace = settings.workspace:lower() == path:lower() and "" or settings.workspace
+        local workspace = settings.workspace:lower() == path:lower() and (destination or "") or settings.workspace
         ok, err = config.change(settings, { marked = marks, folders = folders, workspace = workspace })
         if not ok then native.ui_message(app.root, t("options"), tostring(err), "error") end
-        if app.workspace:lower() == path:lower() then app.workspace = util.canonical(native.env_get("USERPROFILE") or native.fs_cwd()) end
+        if app.workspace:lower() == path:lower() then
+            app.workspace = destination or util.canonical(native.env_get("USERPROFILE") or native.fs_cwd())
+        end
         for _, chat in ipairs(closing) do discard(chat) end
         navigation.refresh(app)
+        return true
+    end
+    -- Recover an unavailable workspace without silently using another tab's directory.
+    --@param path string Existing Context workspace.
+    --@param reopen string|nil Requested conversation to reopen in the verified destination.
+    --@return nil No return value.
+    --@effect Offers a dedicated picker and moves only this root's records after confirmation.
+    app.relocate = function(path, reopen)
+        local tab = utility(app, "relocate:" .. path:lower(), t("relocate"), "folder", false)
+        if not tab then return end
+        -- Complete the confirmed move and reopen the same XML by its new address.
+        --@param destination string Verified project folder.
+        --@return boolean False keeps the browser open after cancellation or conflict.
+        --@effect Reopens only when the original request specified a conversation.
+        local function pick(destination)
+            if not app.remove_workspace(path, destination) then return false end
+            if reopen then
+                local id = sessions.mirror(destination) .. "\\" .. util.basename(reopen)
+                local session, err = sessions.load(settings.data_dir, id)
+                if session then use_session(app, session)
+                else native.ui_message(app.root, t("open_title"), tostring(err), "error") end
+            end
+            return true
+        end
+        navigation.open(tab, app, util.dirname(path), pick, t("relocate"))
     end
     -- Create a new chat only after the chosen workspace has been read successfully.
     --@param path string Directory selected by its tree context menu.

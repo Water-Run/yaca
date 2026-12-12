@@ -187,14 +187,15 @@ function M.in_folder(list, workspace)
     return result
 end
 
--- Remove only the XMLs that matched the user's confirmation. Stage them first for rollback on a conflict.
+-- Move or remove just the XMLs that matched the confirmation. Nested workspaces remain independent.
 --@param directory string Portable installation data directory.
 --@param workspace string Exact workspace to retire, never passed as a filesystem deletion target.
 --@param expected table Confirmed catalog entries including their file stamps and byte counts.
+--@param destination string|nil A different verified project directory for reassociation, nil for deletion.
 --@return boolean|nil True on completion.
 --@return string|nil Failure key or Windows diagnostic.
---@effect Stages known XML and the verified registration under the same mirror, then prunes empty ancestors.
-function M.remove_workspace(directory, workspace, expected)
+--@effect Moves only verified entries inside Context, with no-overwrite and reverse rollback under the mirror lock.
+local function retire_workspace(directory, workspace, expected, destination)
     local mirror = M.mirror(workspace)
     if not mirror then return nil, "workspace_invalid" end
     local probe, reason = resolve(directory, mirror .. "\\workspace-check", false)
@@ -202,6 +203,8 @@ function M.remove_workspace(directory, workspace, expected)
     local parent = util.dirname(probe)
     local root = util.join(physical(directory), "CONTEXT")
     if not util.is_within(parent, root) or parent == root then return nil, "workspace_invalid" end
+    local target = destination and M.mirror(destination)
+    if destination and (not target or target:lower() == mirror:lower()) then return nil, "workspace_invalid" end
     local confirmed, moved = {}, {}
     for _, item in ipairs(expected) do
         local source = M.location(item.id)
@@ -223,7 +226,7 @@ function M.remove_workspace(directory, workspace, expected)
     end
     -- Hold the shared directory lock while checking and publishing the selected generation.
     --@param none Captures the confirmed directory and set of files.
-    --@return boolean|nil True after the confirmed XML files were removed.
+    --@return boolean|nil True after the confirmed XML files were moved or removed.
     --@return string|nil Detailed conflict or I/O error.
     --@effect Rejects links and never traverses sub-workspaces for deletion.
     local function remove()
@@ -243,8 +246,19 @@ function M.remove_workspace(directory, workspace, expected)
         local marker = util.join(parent, registration)
         local entry = native.fs_stat(marker)
         if entry and registered(marker, entry) then paths[#paths + 1] = marker end
+        local folder
+        if target then
+            local checked, failure = resolve(directory, target .. "\\workspace-check", true)
+            if not checked then return nil, failure end
+            folder = util.dirname(checked)
+            if folder == root or not util.is_within(folder, root) then return nil, "workspace_invalid" end
+            for _, source in ipairs(paths) do
+                if native.fs_stat(util.join(folder, util.basename(source))) then return nil, "workspace_collision" end
+            end
+        end
         for _, path in ipairs(paths) do
-            local staging = path .. ".remove-" .. util.hex(native.random_bytes(8))
+            local staging = folder and util.join(folder, util.basename(path))
+                or path .. ".remove-" .. util.hex(native.random_bytes(8))
             -- Move a single file only under its normal writer lock.
             --@param none Uses the validated mirror filename.
             --@return boolean|nil True on a successful move.
@@ -255,9 +269,14 @@ function M.remove_workspace(directory, workspace, expected)
             if not ok then return rollback(why) end
             moved[#moved + 1] = { path = path, staging = staging }
         end
-        for _, item in ipairs(moved) do
-            local ok, why = native.fs_remove(item.staging)
-            if not ok then return nil, tostring(why) .. "\n" .. item.staging end
+        if not folder then
+            for _, item in ipairs(moved) do
+                local ok, why = native.fs_remove(item.staging)
+                if not ok then return nil, tostring(why) .. "\n" .. item.staging end
+            end
+        elseif #paths == 0 then
+            local ok, why = native.fs_write(util.join(folder, registration), signature, true)
+            if not ok then return nil, why end
         end
         local cursor = parent
         while cursor ~= root and util.is_within(cursor, root) do
@@ -265,7 +284,7 @@ function M.remove_workspace(directory, workspace, expected)
             if not entries or #entries ~= 0 then break end
             local ok, why = native.fs_remove(cursor)
             if not ok then
-                if cursor == parent then return nil, why end
+                if cursor == parent and not folder then return nil, why end
                 break
             end
             cursor = util.dirname(cursor)
@@ -273,6 +292,30 @@ function M.remove_workspace(directory, workspace, expected)
         return true
     end
     return native.fs_locked(util.join(root, ".workspace-lock"), remove)
+end
+
+-- Retire one confirmed workspace, leaving projects and external backups intact.
+--@param directory string Portable data directory.
+--@param workspace string Original workspace.
+--@param expected table Direct conversation summaries from the displayed generation.
+--@return boolean|nil True after a successful removal.
+--@return string|nil Conflict or filesystem diagnostic.
+--@effect Removes the corresponding mirror files only.
+function M.remove_workspace(directory, workspace, expected)
+    return retire_workspace(directory, workspace, expected)
+end
+
+-- Reassociate a renamed or moved workspace while preserving conversation filenames and contents.
+--@param directory string Portable data directory.
+--@param workspace string Original workspace.
+--@param expected table Confirmed direct conversation summaries.
+--@param destination string Path chosen in the asynchronous directory browser.
+--@return boolean|nil True after publication in the new mirror.
+--@return string|nil Conflict or filesystem diagnostic.
+--@effect Moves private mirror entries only. Neither project directory is a file operation target.
+function M.relocate(directory, workspace, expected, destination)
+    if type(destination) ~= "string" or destination == "" then return nil, "workspace_invalid" end
+    return retire_workspace(directory, workspace, expected, destination)
 end
 
 -- Save one complete XML generation. Imported history and explicitly rebound workspaces fork on write.

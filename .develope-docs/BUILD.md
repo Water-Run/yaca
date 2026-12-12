@@ -9,7 +9,7 @@
 | MSYS2 的 `mingw-w64-i686-gcc`、`mingw-w64-i686-binutils` | 32 位 msvcrt 编译器、windres、objdump、strip |
 | Git for Windows | `git`、`patch`、`curl`，以及 Git Bash |
 | 任意 Lua 5.5 解释器（如 `lua55`） | 启动构建脚本 |
-| MSYS2 的 `mingw-w64-i686-zlib` | 开发宿主的静态 PNG 编码器，用于截图和图标 |
+| MSYS2 的 `mingw-w64-i686-zlib` | 开发宿主的 PNG 编码器和程序内的重链接材料压缩 |
 | docutils 命令行工具 | 仅用于校验 RST、生成可选的离线阅读副本 |
 | i686 libssh 开发包 | 仅在编译回环 SSH 测试服务时需要 |
 
@@ -86,6 +86,8 @@ lua55 tools/build.lua audit
 build/host/comments.exe --summary-only --inventory build/coverage.txt
 build/host/lua.exe test/run.lua
 build/host/lua.exe test/protected.lua build/out/yaca.exe
+build/host/lua.exe test/review.lua build/out/yaca.exe
+build/host/lua.exe test/stop.lua build/out/yaca.exe
 build/host/lua.exe test/window.lua build/out/yaca.exe
 build/host/lua.exe test/tasks.lua build/out/yaca.exe
 build/host/lua.exe test/transport.lua build/out/yaca.exe
@@ -103,6 +105,8 @@ build/host/lua.exe test/shells.lua
 
 | 脚本 | 核对范围 |
 |---|---|
+| `test/review.lua` | 模型判断的允许、拒绝、歧义、过期、半截回复、工具调用和删除回退 |
+| `test/stop.lua` | 嵌套 PowerShell 的停止延迟、停止日志和 XML 结果 |
 | `test/protected.lua` | 当前用户保护、拒绝明文、提示泄露检查、重启后取消、错误密码和重试。解锁成功后原消息只发送一次，核对配置及日志 |
 | `test/window.lua` | 归档重建、SSH 设置、提权菜单、工作树登记和移除、服务预设、七类设置、草稿、托盘与重新打开 |
 | `test/tasks.lua` | 多标签并行、后台审批、XML、历史、溢出和两种协议下随问的取消与隔离 |

@@ -11,6 +11,7 @@ local sessions = require("yaca.sessions")
 local M = { modes = { "daily", "hourly", "size" } }
 local names = { start = true, exit = true, submitted = true, completed = true, stopped = true, failed = true,
     permission = true, allow = true, deny = true, marked = true, unmarked = true, deleted = true,
+    review_manual = true, review_allow = true, review_deny = true, stopping = true, relocated = true,
     synced = true, backup_failed = true, stale = true, probe_ok = true, probe_failed = true,
     update_ok = true, update_failed = true, enabled = true, disabled = true }
 

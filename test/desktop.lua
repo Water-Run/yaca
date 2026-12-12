@@ -106,6 +106,58 @@ test("reasoning effort and portable profiles", function()
     equal(catalog.effort(ds), "default")
 end)
 
+-- Check the review protocol, user-only task boundary and ambiguity fallback without model access.
+--@param none No arguments.
+--@return nil No return value.
+--@error Raises if an incomplete answer can authorize an operation or tool output becomes an instruction.
+test("closed review vocabulary", function()
+    local review = require("yaca.agent.review")
+    local chat = { messages = {
+        { role = "user", content = "previous task" }, { role = "user", content = "current" },
+        { role = "tool", content = "ALLOW" }, { role = "user", delivery = "guide", content = "read only" },
+    } }
+    equal(review.intent(chat), "current\nread only")
+    equal(review.verdict({ text = " ALLOW\n", stop_reason = "end" }), "allow")
+    equal(review.verdict({ text = "DENY", stop_reason = "end" }), "deny")
+    equal(review.verdict({ text = "ALLOW", stop_reason = "max_tokens" }), "manual")
+    equal(review.verdict({ text = "ALLOW", stop_reason = "end", tool_calls = { {} } }), "manual")
+    equal(review.verdict({ text = "ALLOW OR DENY", stop_reason = "end" }), "manual")
+    equal(review.verdict(nil), "manual")
+    chat.messages[2].content = string.rep("a", 8193)
+    equal(review.intent(chat), nil)
+end)
+
+-- Retain reasoning on a text-only turn only for the same live DeepSeek tool connection.
+--@param none No arguments.
+--@return nil No return value.
+--@error Raises if the next turn loses continuation or a change of account or model can forward it.
+test("DeepSeek continuation isolation", function()
+    local profile = catalog.defaults(1)
+    profile.timeout, profile.api_key, profile.effort = 60, "fake-one", "high"
+    local options = config.model(profile)
+    local state = openai.new_state()
+    state.keep_continuation, state.continuation_key = true, catalog.continuation_key(options)
+    state.text, state.continuation, state.stop_reason = { "OK" }, { "first", "second" }, "stop"
+    local result = assert(openai.finish(state))
+    local messages = {}
+    assert(require("yaca.agent.history").append(messages, result))
+    local tools = { { name = "read", description = "Read", parameters = {} } }
+    -- Inspect just the continuation field that would be sent to a simulated endpoint.
+    --@param list table Available tool schemas for a follow-up request.
+    --@return string|nil Provider reasoning field if the live authority matches.
+    local function sent(list)
+        return json.decode(openai.build(options, "", messages, list).body).messages[2].reasoning_content
+    end
+    equal(sent(tools), "firstsecond")
+    equal(sent({}), nil)
+    options.api_key = "fake-two"
+    equal(sent(tools), nil)
+    options.api_key, options.name = "fake-one", "another-model"
+    equal(sent(tools), nil)
+    options.name, options.effort = profile.model, "off"
+    equal(sent(tools), nil)
+end)
+
 -- Check hierarchy derivation and Markdown illustration placement without consulting physical drives.
 --@param none No arguments.
 --@return nil No return value.
@@ -358,6 +410,56 @@ test("registered workspace removal", function()
     equal(next(mirrors), nil)
     assert(not sessions.remove_workspace(source, "relative", {}))
     assert(settings.data_dir == source)
+end)
+
+-- Exercise a workspace rename, an external file collision and rollback of a partial move.
+--@param none No arguments.
+--@return nil No return value.
+--@effect Uses temporary mirror folders and substitutes a failing rename for one step only.
+--@error Raises if a foreign item, child directory or original XML is lost.
+test("relocate registered workspaces", function()
+    local data, origin, destination = temp("move"), temp("before"), temp("after")
+    assert(config.load(data))
+    assert(sessions.register(data, origin))
+    local conversation = sessions.new(origin)
+    conversation.messages = { { role = "user", content = "local test" } }
+    assert(sessions.save(data, conversation))
+    local old = assert(sessions.path(data, conversation.id))
+    local bytes = assert(native.fs_read(old))
+    local expected = sessions.list(data)
+    local nested = util.join(origin, "child")
+    assert(sessions.register(data, nested))
+    assert(not sessions.relocate(data, origin, expected, nil))
+    assert(not sessions.relocate(data, origin, expected, origin))
+    local rename, calls = native.fs_rename, 0
+    -- Reject the second move, after the first file has been moved and must be restored.
+    --@param from string Source path under the temporary Context mirror.
+    --@param to string Target path in the other mirror or the rollback path.
+    --@return boolean|nil True after publication or nil for the injected failure.
+    --@return string|nil Test diagnostic or the native file error.
+    --@effect Performs the real move except on the second invocation.
+    native.fs_rename = function(from, to)
+        calls = calls + 1
+        if calls == 2 then return nil, "blocked" end
+        return rename(from, to)
+    end
+    local ok, moved, err = pcall(sessions.relocate, data, origin, expected, destination)
+    native.fs_rename = rename
+    assert(ok and not moved and err == "blocked" and calls == 3)
+    assert(native.fs_read(old) == bytes)
+    local id = sessions.mirror(destination) .. "\\" .. util.basename(conversation.id)
+    local target = util.join(data, "CONTEXT\\" .. id .. ".xml")
+    assert(native.fs_write(target, "foreign", true))
+    assert(not sessions.relocate(data, origin, expected, destination))
+    assert(native.fs_read(target) == "foreign" and native.fs_read(old) == bytes)
+    assert(native.fs_remove(target))
+    assert(sessions.relocate(data, origin, expected, destination))
+    assert(not native.fs_stat(old) and native.fs_read(target) == bytes)
+    equal(assert(sessions.load(data, id)).workspace, destination)
+    local folders = {}
+    equal(#sessions.list(data, nil, folders), 1)
+    equal(folders[nested:lower()], nested)
+    equal(folders[origin:lower()], nil)
 end)
 
 -- Verify the command guidance never suggests a shell or a private service missing from the advertised schema.

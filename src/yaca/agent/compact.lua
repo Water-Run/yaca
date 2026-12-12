@@ -25,7 +25,7 @@ Do not invent anything. Output only the summary.]]
 function M.estimate(messages)
     local bytes = 0
     for _, message in ipairs(messages) do
-        bytes = bytes + #(message.content or "") + 16
+        bytes = bytes + #(message.content or "") + #(message.continuation or "") + 16
         for _, call in ipairs(message.tool_calls or {}) do bytes = bytes + #call.arguments + #call.name + 16 end
     end
     return math.floor(bytes / 3)
@@ -129,6 +129,8 @@ function M.run(session, model_settings, context_window, hooks)
     }
     for _, message in ipairs(tail) do rebuilt[#rebuilt + 1] = message end
     session.facts = session.facts or messages
+    -- Release old, memory-only provider state once the summary has replaced its prefix.
+    for _, old in ipairs(older) do old.continuation, old.continuation_key = nil, nil end
     session.messages = rebuilt
     session.last_input = nil
     return true

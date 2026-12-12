@@ -105,6 +105,19 @@ function M.key(settings, credentials)
         credentials and settings.proxy or "" }, "\0"))
 end
 
+-- Scope in-memory reasoning to the same provider endpoint, model and credential.
+--@param model table A wire model from config.model, never a persisted conversation.
+--@return string|nil Private fingerprint or nil for providers and modes that omit reasoning.
+function M.continuation_key(model)
+    local provider = M.rows[M.index(model)]
+    if not provider then return nil end
+    local effort = M.effort(model)
+    if provider.title ~= "Kimi" and not (provider.title == "DeepSeek" and effort ~= "off" and effort ~= "default") then
+        return nil
+    end
+    return native.sha256(table.concat({ provider.title, model.endpoint, model.name or "", model.api_key or "" }, "\0"))
+end
+
 -- Supply editable defaults for a provider without reusing another service's key.
 --@param index integer Provider index.
 --@return table Fresh form values.

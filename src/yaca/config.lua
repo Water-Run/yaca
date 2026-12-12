@@ -153,7 +153,7 @@ local function read_settings(data_dir, document, source)
     local permission = profiles.mode(ini.get(document, "Agent", "DefaultMode") or ini.get(document, "Agent", "Permission"))
     local rules = {}
     for _, key in ipairs(profiles.axes) do
-        rules[key] = (ini.get(document, "Permission.User", key) or profiles.matrix("standard")[key]):lower()
+        rules[key] = (ini.get(document, "Permission.User", key) or (key == "Read" and "allow" or "confirm")):lower()
     end
     local language = (ini.get(document, "Interface", "Language") or "auto"):lower()
     if language ~= "zh" and language ~= "en" then language = "auto" end

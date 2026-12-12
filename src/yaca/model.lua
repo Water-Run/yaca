@@ -38,7 +38,7 @@ end
 --@param system string System prompt.
 --@param messages table yaca conversation messages.
 --@param tools table Tool definitions.
---@param hooks table on_event(delta) for live output and on_start(request_id) for cancellation.
+--@param hooks table on_event(delta), on_start(request_id), optional max_bytes bound and require_finish for review.
 --@return table|nil Reply with text, tool_calls, stop_reason and usage.
 --@return string|nil Error message, or "cancelled".
 --@return integer|nil Minimum wait in seconds for a safe HTTP retry, otherwise nil.
@@ -49,9 +49,8 @@ function M.complete(model, system, messages, tools, hooks)
     local request = adapter.build(model, system, messages, tools)
     local state = adapter.new_state()
     local catalog = require("yaca.providers.catalog")
-    local provider = catalog.rows[catalog.index(model)]
-    state.keep_continuation = provider ~= nil and (provider.title == "Kimi"
-        or provider.title == "DeepSeek" and model.effort ~= "default" and model.effort ~= "off")
+    state.continuation_key = tools and #tools > 0 and catalog.continuation_key(model) or nil
+    state.keep_continuation = state.continuation_key ~= nil
     local stream_error
     local emit = hooks.on_event or ignore
     -- Forward one parsed SSE event to the adapter and remember the first stream error.
@@ -70,6 +69,7 @@ function M.complete(model, system, messages, tools, hooks)
         body = request.body,
         proxy = model.proxy,
         timeout_ms = model.timeout_ms,
+        max_bytes = hooks.max_bytes,
         on_start = hooks.on_start,
         on_data = feed,
     })
@@ -88,6 +88,7 @@ function M.complete(model, system, messages, tools, hooks)
     end
     feed("\n\n")
     if stream_error then return nil, stream_error end
+    if hooks.require_finish and (not state.stop_reason or not state.done) then return nil, "Incomplete review." end
     return adapter.finish(state)
 end
 

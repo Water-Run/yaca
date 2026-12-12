@@ -123,6 +123,27 @@ HTTP 工作线程分别持有非阻塞套接字。Mbed TLS 和 PSA 仍以临界�
 请求 Windows 提权，已提升的进程禁用此项。完整的判定顺序、路径和代码执行范围见
 [功能与权限清单](CAPABILITIES.md)。
 
+模型判断由 `agent/review.lua` 对每次操作单独发起。对话在可见且有焦点的
+标签中显示审批窗口后才开始计时。请求不含工具和对话历史。截止检查同时在
+计时器与传输完成时执行，晚到的结果无效。授权只属于原操作，实际执行前再次
+核对权限和目录边界。删除和改名在 Std 下须逐次确认。
+
+### 模型回合与中止
+
+对照 [DSH 的调用循环](https://github.com/deepseek-ai/deepseek-harness/blob/741a7ae1a55f760398cf93ae3fd9dbd97cb07e90/packages/core/agent-loop/src/agent.ts)
+和[批处理](https://github.com/deepseek-ai/deepseek-harness/blob/741a7ae1a55f760398cf93ae3fd9dbd97cb07e90/packages/core/tools/src/batch.ts)，
+本机操作保持串行，批次内每个动作前留出处理取消消息的机会。先记录未完成结果，
+再依序覆盖。重试不会重放已经完成的操作。Windows 能力和工作目录先于动态授权规则组装。
+
+按 [DeepSeek 思考模式](https://api-docs.deepseek.com/guides/thinking_mode/)
+处理带工具的思考请求。保留纯答复和工具答复两类返回的续接字段，只在相同服务、
+模型和密钥的工具请求内回传。仅在内存中按原文保留，压缩后清除已替代的前缀，
+不写入 XML、日志、摘要或独立判断请求。重新打开 XML 无法恢复此字段。
+
+停止日志中的 `stopping` 是界面接受请求的时刻，`stopped` 末列为耗时毫秒。
+原生管道按可读字节分段读取，直接子进程退出后只读完当时的积压数据。无法使用作业
+对象时仅能保证请求结束直接子进程，不能认定更深层的进程一定已经退出。
+
 ## Agent 回合
 
 一个会话只有一个活动协程。普通回合和手动压缩共用启动、停止和返回空闲状态的路径。
