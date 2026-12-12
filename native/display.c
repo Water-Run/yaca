@@ -101,12 +101,13 @@ int yaca_place_siblings(const yaca_placement *moves, int count)
     batch = DeferWindowPos(batch, m->child, NULL, m->x, m->y, m->width, m->height,
                            flags | (m->fresh ? SWP_NOCOPYBITS : 0));
   }
-  if (batch && EndDeferWindowPos(batch)) return 1;
+  int committed = batch && EndDeferWindowPos(batch);
   int ok = 1;
   for (int i = 0; i < count; ++i) {
     const yaca_placement *m = moves + i;
-    if (!SetWindowPos(m->child, NULL, m->x, m->y, m->width, m->height,
+    if (!committed && !SetWindowPos(m->child, NULL, m->x, m->y, m->width, m->height,
                       flags | (m->fresh ? SWP_NOCOPYBITS : 0))) ok = 0;
+    if (m->fresh) InvalidateRect(m->child, NULL, TRUE);
   }
   return ok;
 }

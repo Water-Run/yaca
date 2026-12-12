@@ -62,9 +62,11 @@ function M.activity(app, item)
     for _, tab in ipairs(app.tabs.items) do
         local chat = tab.chat
         if chat and not chat.closed and chat.session.id == item.id then
+            if chat.reviewing then return "review", 2 end
             if chat.deferred or chat.pending_approval then return "wait", 2 end
-            if chat.agent and chat.agent.running then return "running", 4 end
             if chat.failed then return "error", 3 end
+            if chat.agent and chat.agent.cancelled then return "stopped", 2 end
+            if chat.agent and chat.agent.running then return "running", 4 end
             if native.ui_text(chat.window.input) ~= "" then return "draft", 4 end
         end
     end
@@ -74,22 +76,32 @@ function M.activity(app, item)
     return "saved", 0
 end
 
--- Format a compact status and exact time, retaining size before any optional path.
+-- Format a conversation once per change of activity, stamp format or backup state.
 --@param app table Application.
 --@param item table Header summary.
 --@param compact boolean True for the dock.
---@return string Two lines of text for the owner-drawn list.
+--@return string Title, status metadata and workspace on three lines.
 --@return integer Status color with bit eight set for a bookmarked row.
+--@effect Caches the detailed label on its catalog snapshot. Short dates are always updated at midnight.
 function M.row(app, item, compact)
     local state, color = M.activity(app, item)
+    local status = backup.status(app, item)
+    local signal = color | (app.settings.marked[item.hash] and 256 or 0)
+    local memo = not compact and item.label_cache
+    if memo and memo.state == state and memo.status == status and memo.clock == app.settings.clock12 and
+        memo.format == app.settings.date_style and memo.title == item.title and memo.path == item.workspace and
+        memo.updated == item.updated and memo.size == item.size then return memo.text, signal end
     local stamp = appearance.stamp(app.settings, item.updated, compact)
     local title = item.title ~= "" and item.title or t("untitled")
     local text = util.truncate(title:gsub("%c", " "), 330) .. "\n" .. t("status_" .. state) .. "\t"
         .. stamp .. "   " .. util.format_size(item.size)
-    local status = backup.status(app, item)
     text = text .. "   " .. t((compact and "backup_short_" or "backup_") .. status)
     text = text .. "\n" .. util.truncate(item.workspace:gsub("%c", " "), 395)
-    return text, color | (app.settings.marked[item.hash] and 256 or 0)
+    if not compact then
+        item.label_cache = { text = text, state = state, status = status, clock = app.settings.clock12,
+            format = app.settings.date_style, title = item.title, path = item.workspace, updated = item.updated, size = item.size }
+    end
+    return text, signal
 end
 
 -- Repaint activity without rereading the file catalog on each streamed token.
@@ -103,13 +115,14 @@ function M.paint(app)
     app.rows, app.colors = rows, colors
     if app.nav then
         local active = app.tabs.active and app.tabs.active.chat
-        local id = active and active.session.id
+        local id = active and #active.session.messages > 0 and active.session.id or nil
         local recent, pin = 0, 0
         for i, item in ipairs(app.recent) do if item.id == id then recent = i break end end
         for i, item in ipairs(app.marked) do if item.id == id then pin = i break end end
         kit.items(app.nav.list, rows, recent, colors)
         kit.items(app.nav.pins, marked_rows, pin, marked_colors)
         app.nav.browser.locate(id, active and active.session.workspace)
+        app.nav.browser.activity()
     end
     for _, tab in ipairs(app.tabs.items) do
         if tab.chat and tab.chat.window.welcome then M.fill(app, tab.chat.window) end
@@ -683,6 +696,7 @@ local function context_tree(parent, app, selected)
     --@effect Invalidates pending expand notifications.
     function browser.close()
         browser.nodes, browser.current, browser.generation = {}, nil, nil
+        browser.pending, browser.workspace, browser.live = nil, nil, {}
     end
     -- Follow the foreground chat without moving keyboard focus away from its input.
     --@param key string|nil Context address or nil outside a chat.
@@ -690,12 +704,46 @@ local function context_tree(parent, app, selected)
     --@return nil No return value.
     --@effect Expands the registered branch. A late batch selects its matching chat on insertion.
     function browser.locate(key, workspace)
-        browser.pending = key
+        if browser.pending == key and browser.workspace == workspace then return end
+        browser.pending, browser.workspace = key, workspace
         local node = workspace and browser.by_path[workspace:lower()]
         if not node then return end
         local leaf = browser.by_id[key]
-        if not leaf then native.ui_tree(id, "expand", node.handle) end
+        if key and not leaf then native.ui_tree(id, "expand", node.handle) end
         native.ui_tree(id, "select", (leaf or node).handle)
+    end
+    -- Decorate each conversation leaf using the same state as its list row.
+    --@param item table Current catalog header.
+    --@return string Concise caption.
+    --@return string Stable activity key for incremental refreshes.
+    local function caption(item)
+        local state = M.activity(app, item)
+        local title = item.title ~= "" and item.title or t("untitled")
+        return t("status_" .. state) .. "  ·  " .. util.truncate(title:gsub("%c", " "), 330), state
+    end
+    -- Touch only the leaves for current or recently closed tabs, leaving the user's tree scroll untouched.
+    --@param none Captures the catalog tree and its owning frame.
+    --@return nil No return value.
+    --@effect Updates native captions without reselecting, expanding or rebuilding the tree.
+    function browser.activity()
+        local live, changed = {}, browser.live or {}
+        for _, tab in ipairs(app.tabs.items) do
+            if tab.chat and not tab.chat.closed then
+                local key = tab.chat.session.id
+                live[key], changed[key] = true, true
+            end
+        end
+        for key in pairs(changed) do
+            local node = browser.by_id[key]
+            if node then
+                local label, state = caption(node.item)
+                if state ~= node.state then
+                    native.ui_tree(id, "label", node.handle, label)
+                    node.state = state
+                end
+            end
+        end
+        browser.live = live
     end
     -- Refresh roots after registration, deletion or a completed conversation.
     --@param path string|nil Optional target for explicit navigation.
@@ -756,7 +804,9 @@ local function context_tree(parent, app, selected)
             for _ = 1, 80 do
                 local item = items[i]
                 if not item then return end
-                local leaf = add(node.handle, node.path, item.title ~= "" and item.title or t("untitled"), item, false)
+                local label, state = caption(item)
+                local leaf = add(node.handle, node.path, label, item, false)
+                leaf.state = state
                 browser.by_id[item.id] = leaf
                 if browser.pending == item.id then native.ui_tree(id, "select", leaf.handle) end
                 i = i + 1

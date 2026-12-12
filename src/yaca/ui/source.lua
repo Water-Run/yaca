@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-12
+Date: 2026-12-13
 File: source.lua
 Description: Small Unicode code editor with lossless text conversion, delayed syntax coloring, conflict checks and native open and save dialogs. The Lua runner shares the same editor.
 ]]
@@ -101,6 +101,11 @@ function M.buffer(owner, form, language)
     --@param none Uses this buffer's editable RichEdit.
     --@return string UTF-8 text with normalized newlines.
     function view.text() return util.lf(native.ui_text(view.edit)) end
+    -- Resolve a close or restart against actual text even before the delayed highlighting pass.
+    --@param none Captures this editor and its last accepted file snapshot.
+    --@return boolean True only for content different from that snapshot.
+    --@effect Reads the live control without modifying the native undo stack or the pending paint timer.
+    function owner.has_edits() return view.text() ~= state.text end
     -- Update the file status and apply the shared lexer while preserving native undo.
     --@param none Uses the current document.
     --@return nil No return value.

@@ -189,7 +189,7 @@ int yaca_insert_runs(lua_State *L, HWND window, yaca_text_run *runs, int count, 
  * @field y int Top edge in client pixels.
  * @field width int Requested width in pixels.
  * @field height int Requested height, including popup space for a combo box.
- * @field fresh int Repaint a moving form field instead of copying pixels from a former sibling.
+ * @field fresh int Repaint when a control moves across siblings or a width-dependent caption changes bounds.
  */
 typedef struct yaca_placement {
   HWND child;

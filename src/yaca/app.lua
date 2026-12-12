@@ -297,12 +297,13 @@ local function refresh(app, state)
     window.set_status(app.window, state, configured and app.settings.model or t("connect"), usage, app.settings.permission)
     local title = session.title ~= "" and session.title or app.start_title
     local symbol = #session.messages > 0 and "chat" or "home"
-    local flag = app.deferred and "tab_wait" or app.agent.running and "tab_running" or app.unread
+    local flag = app.reviewing and "tab_review" or (app.deferred or app.pending_approval) and "tab_wait"
+        or app.agent.running and "tab_running" or app.unread
     if flag then
         symbol = flag == "tab_running" and "running" or flag == "tab_done" and "shield" or "attention"
         if not tab.selected then title = t(flag) .. " · " .. title end
     end
-    tabs.caption(tab, title, symbol, flag == "tab_wait" or flag == "tab_error")
+    tabs.caption(tab, title, symbol, flag == "tab_wait" or flag == "tab_review" or flag == "tab_error")
     if tab.selected then menu_state(app.host) end
     if app.nav_flag ~= flag then app.nav_flag = flag navigation.paint(app.host) end
 end
@@ -323,7 +324,7 @@ local function review(chat)
     --@effect Releases the modal review and wakes the associated task.
     local function answer(answer)
         if cancel_review then cancel_review() end
-        chat.pending_approval = nil
+        chat.pending_approval, chat.reviewing = nil, nil
         log.write(chat.host.settings, answer, chat.session)
         refresh(chat, t("thinking"))
         loop.answer(chat.agent, request.key, answer)
@@ -342,6 +343,11 @@ local function review(chat)
                 finish("review_" .. verdict)
             else
                 if verdict ~= "checking" then log.write(chat.host.settings, "review_manual", chat.session) end
+                local checking = verdict == "checking"
+                if not not chat.reviewing ~= checking then
+                    chat.reviewing = checking
+                    refresh(chat, t(checking and "status_review" or "waiting_approval"))
+                end
                 progress(verdict, seconds)
             end
         end
@@ -461,7 +467,7 @@ local function agent_ui(app)
             if app.closed or app.host.quitting then return end
             if busy then app.failed = nil
             else
-                app.deferred = nil
+                app.deferred, app.reviewing = nil, nil
                 if not app.tab.selected then app.unread = app.failed and "tab_error" or "tab_done" end
                 sync(app)
             end
@@ -622,6 +628,7 @@ local function use_session(app, session)
         window.render_conversation(chat.window, session.facts or session.messages)
     end
     tabs.select(tab)
+    if #session.messages > 0 then native.ui_chat(chat.window.transcript, "tail") end
     return chat
 end
 

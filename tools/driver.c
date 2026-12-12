@@ -212,7 +212,23 @@ static int reachable(HWND window, POINT point)
     HWND parent = GetParent(current);
     if (!parent || !owned(parent)) return 0;
     MapWindowPoints(current, parent, &point, 1);
-    if (ChildWindowFromPointEx(parent, point, CWP_SKIPINVISIBLE | CWP_SKIPTRANSPARENT) != current) return 0;
+    HWND hit = ChildWindowFromPointEx(parent, point, CWP_SKIPINVISIBLE | CWP_SKIPTRANSPARENT);
+    if (hit != current) {
+      POINT screen = point;
+      ClientToScreen(parent, &screen);
+      /* Classic message boxes put a non-interactive panel in front of the command row.
+       * Only skip a sibling if its own hit test explicitly passes the pointer through. */
+      while (hit && hit != parent && hit != current) {
+        if (!owned(hit)) return 0;
+        if ((GetWindowLongW(hit, GWL_STYLE) & WS_VISIBLE) && GetWindowRect(hit, &bounds) && PtInRect(&bounds, screen)) {
+          DWORD_PTR test = 0;
+          if (!SendMessageTimeoutW(hit, WM_NCHITTEST, 0, MAKELPARAM(screen.x, screen.y),
+              SMTO_ABORTIFHUNG, 1000, &test) || (LRESULT)test != HTTRANSPARENT) return 0;
+        }
+        hit = GetWindow(hit, GW_HWNDNEXT);
+      }
+      if (hit != current) return 0;
+    }
     current = parent;
   }
   return 0;

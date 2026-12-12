@@ -122,6 +122,9 @@ build/host/lua.exe test/shells.lua
 | `test/startup.lua` | 相同路径下测首次启动、再次启动、已有大量 XML 时的窗口与首项可用时间 |
 | `test/bookmarks.lua` | 侧栏和标记页拖动、筛选、取消、草稿保护和关闭后保序 |
 | `test/soak.lua` | 设置和阅读文档反复开关。第二参数为循环次数，默认 4，上限 120 |
+| `test/roundtrip.lua` | 按固定种子打乱设置访问顺序和窗口尺寸。第二参数为轮数，第三参数为种子。失败时打印可重放的操作序列 |
+| `test/inputs.lua` | 在滚动区域验证上下步进按钮、关闭下拉框上的滚轮、数字范围及恢复默认值 |
+| `test/guards.lua` | 对 Lua 和代码编辑器分别验证快速关闭、刚输入、刚撤回和普通重启提示。后台忙时只确认提示，不执行重启 |
 | `test/display.lua` | 仅限独立联调宿主和私有桌面。向宿主自身投递 DPI 消息，在九个设置页检查同级控件交叠及 GDI 数量。不得在复用的用户配置中运行 |
 | `test/workflow.lua` | 悬浮标记、分隔条、命令、快捷键、致谢、备份、运行中改名和 RDP 权限 |
 | `test/live.lua` | 仅明确授权实测时设置 `YACA_LIVE_PROFILE` 指向本机使用 Windows 保护的 DeepSeek 配置。第一参数为 exe 路径，第二参数留空验证五轮及随问，传 `review` 验证独立审批和中文多工具任务。使用独立工作目录和临时配置，产生 API 费用，未配置时跳过 |

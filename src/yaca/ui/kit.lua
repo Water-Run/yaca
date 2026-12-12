@@ -210,8 +210,9 @@ end
 function M.changed(tab)
     M.flush(tab)
     for _, section in pairs(tab.sections or {}) do
-        if section.invalid or section.dirty or section.running then return true end
+        if M.changed(section) then return true end
     end
+    if tab.has_edits then tab.dirty = tab.has_edits() end
     return tab.invalid == true or tab.dirty == true or tab.running == true
 end
 
@@ -327,22 +328,31 @@ end
 --@param selected integer|nil Requested one-based selection or zero for none.
 --@param flags table|nil Optional icon or state codes per row.
 --@return nil No return value.
---@effect Refills changed lists once. Discards retained captions when the owner is retired.
+--@effect Patches sparse changes on stable lists. Discards retained captions when the owner is retired.
 function M.items(id, rows, selected, flags)
     local previous = list_state[id]
     local size = #rows
     local same = previous and #previous.rows == size
+    local changes = {}
     if same then
         for i = 1, size do
             if previous.rows[i] ~= rows[i] or previous.flags[i] ~= (flags and flags[i] or 0) then
                 same = false
-                break
+                changes[#changes + 1] = i
+                if #changes > 24 then break end
             end
         end
     end
     selected = selected or 1
     if same then
         if native.ui_index(id) ~= selected then native.ui_index(id, selected) end
+        return
+    end
+    if #changes > 0 and #changes <= 24 and #changes * 3 < size then
+        native.ui_items(id, rows, selected, flags, changes)
+        for _, i in ipairs(changes) do
+            previous.rows[i], previous.flags[i] = rows[i], flags and flags[i] or 0
+        end
         return
     end
     native.ui_items(id, rows, selected, flags)
