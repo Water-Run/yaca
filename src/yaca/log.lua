@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-12
+Date: 2026-12-13
 File: log.lua
 Description: Append-only UTF-8 activity log. Entries are constructed from fixed event names, a conversation reference and optional numeric counts. No prompts, paths, command lines or credentials are accepted.
 ]]
@@ -10,6 +10,7 @@ local util = require("yaca.util")
 local sessions = require("yaca.sessions")
 local M = { modes = { "daily", "hourly", "size" } }
 local names = { start = true, exit = true, submitted = true, completed = true, stopped = true, failed = true,
+    paused = true, truncated = true,
     permission = true, allow = true, deny = true, marked = true, unmarked = true, deleted = true,
     review_manual = true, review_allow = true, review_deny = true, stopping = true, relocated = true, renamed = true,
     synced = true, backup_failed = true, stale = true, probe_ok = true, probe_failed = true,

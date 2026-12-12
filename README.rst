@@ -835,6 +835,10 @@ from the saved history without replaying old commands. Check the mode
 and workspace before resuming. If an action has no recorded result,
 check whether it took effect first.
 
+If a reply reaches its length limit, the chat list shows **Cut short**.
+The partial reply is kept. **Resume task** sends a short request to
+continue that reply. A pending message stays in the editor.
+
 On another computer, yaca asks before using the current folder in
 place of an unavailable workspace. Even when the drive letter and path
 match, check that the folder contains the intended files.
@@ -980,11 +984,18 @@ full reference or ``/commands tab`` to filter it. **Input and sending**
 also accepts a period, question mark, colon, exclamation mark or hash.
 The examples use the default slash.
 
+Type a space after ``/model``, ``/tab``, ``/move``, ``/recent``, ``/theme`` or
+``/effort`` to see the available choices. Type part of a name to filter
+them. An unrecognized command stays in the editor. To send a command
+as ordinary text, start it with two slashes, as in ``//model 2``.
+
 ==========================  ==============================================
 ``/ask``                    Add a space and a question. ``/btw`` also works.
 ``/std``, ``/readonly``     Switch to standard or read-only mode
 ``/yolo``, ``/user``        Switch to Yolo or User mode
 ``/new``, ``/recent``       Start a chat or open the chat list
+``/history log``            Find chats matching ``log``
+``/marked log``             Search bookmarked chats for ``log``
 ``/workspace``              Choose a workspace
 ``/settings``, ``/model``   Open settings or the model connection list
 ``/help``, ``/keys``        Open Getting started or keyboard shortcuts

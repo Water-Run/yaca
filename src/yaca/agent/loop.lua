@@ -417,13 +417,16 @@ local function turn(agent, hooks)
         if not save(agent) then return end
         agent.ui.on_assistant_end(reply)
         if #reply.tool_calls == 0 then
-            if reply.stop_reason == "max_tokens" then agent.ui.on_notice("max_tokens") end
+            if reply.stop_reason == "max_tokens" then
+                agent.session.state, agent.limited = "truncated", true
+                agent.ui.on_notice("max_tokens")
+            end
             return
         end
         dispatch(agent, context, reply.tool_calls, results)
         if hooks.cancelled() then return end
         if step == settings.max_steps then
-            agent.limited = true
+            agent.session.state, agent.limited = "paused", true
             agent.ui.on_notice("max_steps")
         end
     end
@@ -551,19 +554,25 @@ end
 
 -- Check whether the saved conversation is waiting for another model decision.
 --@param agent table Agent controlling the selected session.
---@return boolean True for an idle session ending in user input or tool results.
+--@return boolean True after user input, a tool result or a length-limited text reply in an idle chat.
 function M.can_resume(agent)
     local messages = agent.session.messages
     local last = messages[#messages]
-    return not agent.running and last ~= nil and (last.role == "user" or last.role == "tool")
+    return not agent.running and last ~= nil and (last.role == "user" or last.role == "tool"
+        or last.role == "assistant" and last.truncated == true and #(last.tool_calls or {}) == 0)
 end
 
 -- Request a fresh decision without replaying saved calls or duplicating the user's message.
 --@param agent table Agent controlling the selected session.
+--@param continuation string|nil Visible continuation instruction when explicitly resuming a truncated answer.
 --@return boolean True if a new request was started.
---@effect Starts a normal turn using the current model, workspace and permission settings.
-function M.resume(agent)
+--@effect Starts a normal turn. Only a truncated answer requires a new user instruction on the wire.
+function M.resume(agent, continuation)
     if not M.can_resume(agent) then return false end
+    if agent.session.messages[#agent.session.messages].truncated then
+        if not continuation or not continuation:find("%S") then return false end
+        return M.submit(agent, continuation)
+    end
     start(agent, turn)
     return true
 end

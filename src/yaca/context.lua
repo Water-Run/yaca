@@ -78,6 +78,7 @@ local outcomes = { allow = true, deny = true, review_allow = true, review_deny =
 --@error Propagates XML conversion errors.
 local function message_xml(message, seq)
     local delivery = message.delivery and (' delivery="' .. message.delivery .. '"') or ""
+    if message.role == "assistant" and message.truncated then delivery = ' truncated="true"' end
     if message.role == "tool" and outcomes[message.decision] then
         delivery = ' decision="' .. message.decision .. '"'
     end
@@ -105,6 +106,7 @@ function M.encode(session, name, generation, updated)
     local facts, view = session.facts or session.messages, session.messages
     local last = facts[#facts]
     local status = last and last.role == "assistant" and "done" or "paused"
+    if status == "done" and last.truncated then status = "truncated" end
     if status == "paused" and (session.state == "error" or session.state == "stopped") then status = session.state end
     local time_format = "!%Y-%m-%dT%H:%M:%SZ"
     local out = { '<?xml version="1.0" encoding="UTF-8"?>',
@@ -118,10 +120,14 @@ function M.encode(session, name, generation, updated)
             session.last_input and (' lastInput="' .. session.last_input .. '"') or ""),
         "  <Facts>" }
     local indices = {}
+    local fact_bytes = 0
     for seq, message in ipairs(facts) do
         assert(message.role == "assistant" or message.role == "tool" or message.role == "user", "invalid role")
         if session.facts then indices[message] = seq end
-        out[#out + 1] = message_xml(message, seq)
+        local record = message_xml(message, seq)
+        fact_bytes = fact_bytes + #record + 2
+        assert(fact_bytes <= xml.LIMIT, "Context exceeds 32 MiB")
+        out[#out + 1] = record
     end
     out[#out + 1] = "  </Facts>"
     if session.facts then
@@ -153,6 +159,7 @@ local function message_from(item, index)
     assert(not delivery or (role == "user" and (delivery == "guide" or delivery == "insert" or delivery == "queue")),
         "invalid delivery mode")
     local message = { role = role, content = child(item, "Content").value, delivery = delivery }
+    if role == "assistant" and item.attrs.truncated == "true" then message.truncated = true end
     if role == "tool" then
         if outcomes[item.attrs.decision] then message.decision = item.attrs.decision end
         message.tool_call_id = child(item, "CallId").value

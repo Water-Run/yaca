@@ -23,7 +23,8 @@ local sections = {
         { "yolo", "yolo", "cmd_yolo" }, { "user", "user", "cmd_user" },
         { "permissions", "permissions", "permissions" }, { "modes", "modes", "permission_modes" } },
     { "navigation",
-        { "recent", "open", "cmd_recent", "index" }, { "marked", "marked", "marked" },
+        { "recent", "open", "cmd_recent", "index" }, { "history", "open", "history", "filter" },
+        { "marked", "marked", "marked", "filter" },
         { "workspace", "workspace", "folders" }, { "addfolder", "add_workspace", "workspace_new" },
         { "sidebar", "toggle", "navigation" }, { "tab", "tab", "key_tab", "index" },
         { "next", "next", "next_tab" }, { "prev", "previous", "previous_tab" },
@@ -61,6 +62,7 @@ end
 --@return string|nil Lowercase command or nil for ordinary text.
 --@return string|nil Optional arguments kept separate from the model prompt.
 function M.parse(text, prefix)
+    if text:sub(1, 1) ~= prefix and text:sub(1, 1) ~= "/" and not text:find("^%s") then return nil end
     local token, body = util.trim(text):match("^(%S+)%s*(.*)$")
     if not token then return nil end
     if token:lower() == "/btw" then return "ask", body end
@@ -68,6 +70,27 @@ function M.parse(text, prefix)
     local name = token:sub(2):lower()
     local item = M.records[name]
     if item and (item[4] or body == "") then return name, body end
+end
+
+-- Keep a failed command local, including common typing errors such as /model-2 and /read_only.
+--@param text string Trimmed draft not recognized by parse.
+--@param prefix string Active command marker.
+--@return boolean True for a command-shaped token, false for paths, quoted literals and ordinary text.
+function M.reserved(text, prefix)
+    if text:sub(1, 1) ~= prefix then return false end
+    local name = text:match("^.([%a][%w_%-]*)%s") or text:match("^.([%a][%w_%-]*)$")
+    return name ~= nil and (prefix == "/" or M.records[name:lower()] ~= nil)
+end
+
+-- Strip one quoting slash from a literal command, preserving UNC paths and non-command prose.
+--@param text string Trimmed user input after local dispatch and credential checks.
+--@param prefix string Active command marker.
+--@return string Exact model message for this submission.
+function M.literal(text, prefix)
+    if text:sub(1, 2) ~= "//" then return text end
+    local quoted = text:sub(2)
+    if M.parse(quoted, prefix) or M.reserved(quoted, prefix) then return quoted end
+    return text
 end
 
 -- Complete a partial token in registry order without touching free text or Windows paths.
@@ -82,6 +105,50 @@ function M.match(text, prefix)
         if command:sub(1, #fragment) == fragment then matches[#matches + 1] = command end
     end
     return matches
+end
+
+-- Suggest local command names and arguments, without reading the file system or any credentials.
+--@param text string Current single-line editor draft, including any trailing space.
+--@param prefix string Active marker.
+--@param chat table|nil Issuing conversation with public model labels and its host's visible lists.
+--@return table Suggested replacements and matching labels in display order.
+function M.suggest(text, prefix, chat)
+    local rows = {}
+    if text:sub(1, 1) ~= prefix then return rows end
+    local command, query = text:match("^.([%a]+)[ \t]+([^%s]*)$")
+    if not command then
+        for _, name in ipairs(M.match(text, prefix)) do
+            rows[#rows + 1] = { value = prefix .. name, label = M.label(name) }
+        end
+        return rows
+    end
+    command, query = command:lower(), query:lower()
+    local base = prefix .. command .. " "
+    -- Keep stable positions in filtered lists. Searching by label never changes the actual number inserted.
+    --@param value string|integer Stored argument or one-based source position.
+    --@param label string Public caption for this item.
+    --@return nil No return value.
+    --@effect Appends one matching label and its canonical editor value.
+    local function offer(value, label)
+        local token = tostring(value)
+        if token:sub(1, #query) == query or not query:match("^%d+$") and label:lower():find(query, 1, true) then
+            rows[#rows + 1] = { value = base .. token, label = label:gsub("%c", " ") }
+        end
+    end
+    if command == "theme" then
+        for _, key in ipairs({ "time", "light", "dark" }) do offer(key, t(key)) end
+    elseif chat then
+        if command == "tab" or command == "move" then
+            for i, tab in ipairs(chat.host.tabs.items) do offer(i, tab.title) end
+        elseif command == "recent" then
+            for i, item in ipairs(chat.host.recent or {}) do offer(i, item.title) end
+        elseif command == "model" then
+            for i, connection in ipairs(chat.connections or {}) do offer(i, connection.model) end
+        elseif command == "effort" and not chat.agent.running and chat.connections[chat.choice_index] then
+            for _, level in ipairs(chat.window.levels) do offer(level, t("effort_" .. level)) end
+        end
+    end
+    return rows
 end
 
 -- Generate the same commands as searchable, plain Markdown.

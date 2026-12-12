@@ -72,6 +72,55 @@ for _, protocol in ipairs({ "openai", "anthropic" }) do
         local saved = assert(sessions.load(data, item.id))
         assert(#saved.messages == 4 and saved.messages[3].tool_call_id == "one")
     end)
+
+    -- A length limit needs a visible partial result and an explicit request before generating more text.
+    --@param root string Private model simulation installation.
+    --@param data string Temporary settings and conversation folder.
+    --@return nil No return value.
+    --@effect Restarts the program after a partial reply and clicks the action on the restored transcript.
+    --@error Rejects an automatic follow-up, a repeated partial call, an orphan continuation or a lost draft.
+    f.case("Output limit and continuation " .. protocol, function(root, data)
+        f.configure(data, f.wire.listen(), protocol)
+        f.start(root, root)
+        local main = f.control(nil, nil, "New chat  -  yaca")
+        local input = f.control(main, "Edit")
+        op(input, "text", "Long answer")
+        f.click(main, "Send")
+        local peer = f.request()
+        op(input, "text", "Next task")
+        f.click(main, "Send")
+        local stream = f.stream(protocol, "PART_ONE", { { "write", { path = "truncated.txt", content = "no" } } })
+        stream = stream:gsub('"finish_reason":"tool_calls"', '"finish_reason":"length"')
+            :gsub('"stop_reason":"tool_use"', '"stop_reason":"max_tokens"')
+        f.answer(peer, stream)
+        f.expect(main, "length limit")
+        assert(not f.wire.request(280), "automatic delivery after truncated output")
+        assert(op(input, "text") == "Next task")
+        assert(not native.fs_stat(root .. "\\truncated.txt"))
+        local item = assert(sessions.list(data)[1])
+        assert(item.state == "truncated")
+        op(input, "text", "")
+        f.wait(100)
+        op(main, "close")
+        f.exit(0)
+        f.start(root, root)
+        main = f.control(nil, nil, "New chat  -  yaca")
+        op(f.control(f.control(main, nil, "Navigation"), "ListBox"), "row", 1)
+        f.expect(main, "length limit")
+        local resume = f.control(main, "Button", "Resume task")
+        assert(op(resume, "point", 1) == 1)
+        local next_peer, req = f.request()
+        local tail = req.messages[#req.messages]
+        assert(tail.role == "user" and not req.messages[#req.messages - 1].tool_calls)
+        f.answer(next_peer, f.stream(protocol, "PART_TWO"))
+        f.expect(main, "PART_TWO")
+        op(main, "close")
+        f.exit(0)
+        local saved = assert(sessions.load(data, item.id))
+        assert(saved.state == "done" and #saved.messages == 4)
+        assert(saved.messages[2].truncated and saved.messages[3].role == "user")
+        assert(not native.fs_stat(root .. "\\truncated.txt"))
+    end)
 end
 
 -- The application must not echo a provider's reflected key or continue consuming queued input after failure.

@@ -767,6 +767,28 @@ test("sessions", function()
     equal(list[1].workspace, "C:\\work", "listed workspace")
 end)
 
+-- Verify the native leaf encoder against every byte and the serialized form used by older releases.
+--@param none Uses a binary alphabet and valid Unicode boundaries.
+--@return nil No return value.
+--@error Rejects any byte change, incorrect XML carrier or changed entity spelling.
+test("Context leaf encoding parity", function()
+    local xml = require("yaca.xml")
+    local entities = { ["&"] = "&amp;", ["<"] = "&lt;", [">"] = "&gt;", ['"'] = "&quot;", ["'"] = "&apos;", ["\r"] = "&#13;" }
+    local values = { "", "中😀文\r\n第一行\t<内容>\"&'", utf8.char(0xFFFE), utf8.char(0xFFFF),
+        utf8.char(0xFFFD, 0x10000, 0x10FFFF), "\237\160\128", string.rep("&'x\r\n", 65536) }
+    for i = 0, 255 do values[#values + 1] = "a" .. string.char(i) .. "z" end
+    for _, value in ipairs(values) do
+        local leaf = xml.leaf("Content", value)
+        if utf8.len(value) and not value:find("[%z\1-\8\11\12\14-\31]") and not value:find("\239\191[\190\191]") then
+            assert(leaf == "<Content>" .. value:gsub("[&<>\"'\r]", entities) .. "</Content>")
+        else
+            assert(leaf:find('representation="base64"', 1, true))
+        end
+        local document = xml.parse("<YacaContext>" .. leaf .. "</YacaContext>")
+        assert(xml.child(document, "Content").value == value)
+    end
+end)
+
 -- Reject untrusted markup, bad addresses, stale writes, invalid references and damaged binary leaves.
 --@param none No arguments.
 --@return nil No return value.

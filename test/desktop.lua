@@ -46,6 +46,32 @@ test("local editor command prefixes", function()
     equal(commands.parse(".ask x", "/"), nil)
 end)
 
+-- Keep literal file paths distinct from mistyped commands, even with multiple similar choices.
+--@param none Uses two in-memory tabs and connection names without consulting a live catalog.
+--@return nil No return value.
+--@error Rejects a shifted source number, a captured path or a missing localized choice.
+test("command arguments and literal messages", function()
+    local chat = { host = { tabs = { items = { { title = "A" }, { title = "B" } } } },
+        connections = { { model = "first" }, { model = "中文模型" } },
+        agent = {}, choice_index = 1, window = { levels = { "default", "high" } } }
+    equal(commands.suggest("/tab b", "/", chat)[1].value, "/tab 2")
+    equal(commands.suggest("/model 中文", "/", chat)[1].value, "/model 2")
+    equal(commands.suggest("/effort h", "/", chat)[1].value, "/effort high")
+    chat.agent.running = true
+    equal(#commands.suggest("/effort ", "/", chat), 0)
+    equal(commands.suggest("?theme d", "?", chat)[1].value, "?theme dark")
+    for _, value in ipairs({ "/model2", "/re_name", "/open-tab 3" }) do
+        assert(commands.reserved(value, "/"))
+        equal(commands.literal("/" .. value, "/"), value)
+    end
+    for _, path in ipairs({ "//server/share", "/tmp/log.txt", "/usr/bin", "C:\\work", "// comment" }) do
+        assert(not commands.reserved(path, "/"))
+        equal(commands.literal(path, "/"), path)
+    end
+    equal(commands.literal("//ask x", "/"), "/ask x")
+    equal(commands.literal("//ask x", "."), "//ask x")
+end)
+
 -- Keep custom services unchanged and scope dialect fields to recognized origins.
 --@param none No arguments.
 --@return nil No return value.

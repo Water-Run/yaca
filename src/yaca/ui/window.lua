@@ -265,30 +265,33 @@ function M.create(tab, handlers)
     native.ui_tip(self.input, t("tip_input"))
     self.status = kit.create("label", root, { muted = true, small = true, end_ellipsis = true })
     self.usage = kit.create("label", root, { muted = true, small = true, right = true })
-    self.completion = kit.create("list", root, { row_height = 25 })
+    self.completion = kit.create("list", root, { row_height = 32 })
     native.ui_flag(self.completion, 1)
     self.matches, self.prefix = {}, "/"
     native.ui_show(self.completion, false)
-    -- Present only matches for a command token, leaving partial prose and paths untouched.
+    -- Present local names and argument choices, leaving free text and paths untouched.
     --@param hide boolean|nil Explicitly dismiss the list.
     --@return nil No return value.
     --@effect Refreshes suggestions without moving the editor caret.
     function self.suggest(hide)
         local draft = native.ui_text(self.input)
-        self.matches = (hide or self.approval) and {} or commands.match(draft, self.prefix)
-        local token = draft:match("^%S+") or ""
+        self.matches = (hide or self.approval) and {} or commands.suggest(draft, self.prefix, tab.chat)
+        self.picked, self.match_draft = false, #self.matches > 0 and draft or nil
         local matched = commands.parse(draft, self.prefix) or #self.matches > 0
+        local token = matched and draft:match("^%S+") or ""
         if self.approval then native.ui_enable(self.send, not not matched) end
         native.ui_flag(self.input, #self.matches, matched and #token or 0)
-        native.ui_show(self.completion, #self.matches > 0)
         if #self.matches > 0 then
             local labels = {}
-            for i, name in ipairs(self.matches) do
-                labels[i] = self.prefix .. name .. "     " .. commands.label(name)
+            for i, row in ipairs(self.matches) do
+                labels[i] = row.value .. "\t" .. util.truncate(row.label, 420)
             end
-            kit.items(self.completion, labels, 1)
             M.layout(self)
+            kit.items(self.completion, labels, 1)
+            native.ui_index(self.completion, 1)
+            native.ui_flag(self.completion, 1)
         end
+        native.ui_show(self.completion, #self.matches > 0)
     end
     -- Commit a completion only to the editor. Submission still requires an explicit user action.
     --@param event table Key or list event.
@@ -300,12 +303,14 @@ function M.create(tab, handlers)
         local selected = math.max(1, native.ui_index(self.completion))
         if event.number == 27 then self.suggest(true) return end
         if event.number == 38 or event.number == 40 then
+            self.picked = true
             native.ui_index(self.completion, (selected - 1 + (event.number == 38 and -1 or 1)) % count + 1)
             return
         end
-        local name = self.matches[selected]
-        native.ui_text(self.input, self.prefix .. name .. " ")
-        self.suggest(true)
+        if self.match_draft ~= native.ui_text(self.input) or not self.matches[selected] then return end
+        local value = self.matches[selected].value
+        native.ui_text(self.input, value .. " ")
+        self.suggest(value:find(" ", 1, true) ~= nil)
         native.ui_focus(self.input)
     end
     kit.on(self.completion, "activate", complete)
@@ -362,8 +367,16 @@ function M.create(tab, handlers)
     --@return nil No return value.
     --@effect Starts or redirects a turn and clears accepted input.
     local function submit(event)
-        local text = util.trim(util.lf(native.ui_text(self.input)))
-        if #self.matches > 0 and not commands.parse(text, self.prefix) then complete({ number = 9 }) return end
+        local draft = native.ui_text(self.input)
+        local text = util.trim(util.lf(draft))
+        if #self.matches > 0 and self.match_draft == draft then
+            local name, argument = commands.parse(text, self.prefix)
+            local row = self.matches[math.max(1, native.ui_index(self.completion))]
+            if not name or row and row.value ~= text:lower() and (self.picked or argument ~= "") then
+                complete({ number = 9 })
+                return
+            end
+        end
         if text ~= "" and handlers.submit(text, event.type == "submit" and event.number or 1) then
             self.suggest(true)
             native.ui_text(self.input, "")
@@ -499,8 +512,11 @@ local function arrange(self)
     place(self.effort, send_x - effort_w - 6, g.actions + 4, effort_w, 196)
     place(self.model, model_right - combo_w, g.actions + 4, combo_w, 194)
     place(self.check, model_right - combo_w - 32, g.actions + 5, 30, 30)
-    local popup_h = math.min(6, #(self.matches or {})) * 25
-    place(self.completion, left + 3, g.top - popup_h - 2, math.min(400, g.width - 6), math.max(1, popup_h))
+    local room = math.max(1, (g.top - g.header - 12) // 32)
+    local popup_h = math.min(6, room, #(self.matches or {})) * 32
+    local popup_w = g.width < 720 and g.width or math.min(486, g.width)
+    if show and g.width >= 720 then popup_w = math.min(540, x - left + (w - 12) // 2) end
+    place(self.completion, left, g.top - popup_h - 3, popup_w, math.max(1, popup_h))
     local stats = math.min(370, g.width * 3 // 5)
     place(self.status, left, g.footer, g.width - stats - 8, 20)
     place(self.usage, right - stats, g.footer, stats, 20)
@@ -869,6 +885,7 @@ function M.render_conversation(self, messages)
                 M.speaker(self, "assistant")
                 M.append_markdown(self, message.content)
             end
+            if message.truncated then M.notice(self, t("max_tokens")) end
             proposed = {}
             for _, call in ipairs(message.tool_calls or {}) do proposed[call.id] = call end
         elseif message.role == "tool" then

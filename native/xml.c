@@ -1,8 +1,8 @@
 /*
 Author: WaterRun
-Date: 2026-12-12
+Date: 2026-12-13
 File: xml.c
-Description: Streaming Expat reader for the bounded YacaContext profile. Computes SHA-256 while consuming the same file handle and rejects DTDs, processing instructions and mixed content.
+Description: Bounded YacaContext text encoder and streaming Expat reader. Computes SHA-256 while reading and rejects DTDs, processing instructions and mixed content.
 */
 
 #include "yaca.h"
@@ -284,13 +284,59 @@ static int l_xml_parse(lua_State *L)
   return 3;
 }
 
-/* Register the Expat reader in the portable native library.
+/* Escape one already UTF-8-validated leaf without a pattern call for every byte.
+ * @param L lua_State* Valid UTF-8 text at stack index one. The caller checks UTF-8 before entry.
+ * @return int result One string on success or nil if this field needs the binary carrier.
+ * @error Raises on excessive expansion or allocation failure. No partial value leaves this call.
+ * @ownership The unmodified input and any newly allocated result are managed by Lua.
+ */
+static int l_xml_text(lua_State *L)
+{
+  static const char *const entities[128] = {
+    ['&'] = "&amp;", ['<'] = "&lt;", ['>'] = "&gt;", ['"'] = "&quot;", ['\''] = "&apos;", ['\r'] = "&#13;"
+  };
+  const size_t limit = 32u * 1024u * 1024u;
+  size_t length;
+  const unsigned char *source = (const unsigned char *)luaL_checklstring(L, 1, &length);
+  if (length > limit) return luaL_error(L, "Context exceeds 32 MiB");
+  size_t needed = length;
+  for (size_t i = 0; i < length; ++i) {
+    unsigned c = source[i];
+    if ((c < 32 && c != '\r' && c != '\n' && c != '\t') ||
+        (c == 0xef && i + 2 < length && source[i + 1] == 0xbf && source[i + 2] >= 0xbe)) {
+      lua_pushnil(L);
+      return 1;
+    }
+    if (c < 128 && entities[c]) needed += strlen(entities[c]) - 1;
+  }
+  if (needed == length) {
+    lua_pushvalue(L, 1);
+    return 1;
+  }
+  if (needed > limit) return luaL_error(L, "Context exceeds 32 MiB");
+  luaL_Buffer buffer;
+  char *out = luaL_buffinitsize(L, &buffer, needed);
+  for (size_t i = 0; i < length; ++i) {
+    unsigned c = source[i];
+    if (c >= 128 || !entities[c]) *out++ = (char)c;
+    else {
+      const char *s = entities[c];
+      while (*s) *out++ = *s++;
+    }
+  }
+  luaL_pushresultsize(&buffer, needed);
+  return 1;
+}
+
+/* Register the Expat reader and XML text encoder in the portable native library.
  * @param L lua_State* Stack ending in the module table.
  * @return void result No return value.
- * @effect Adds xml_parse to the table.
+ * @effect Adds xml_parse and xml_text to the table.
  */
 void yaca_open_xml(lua_State *L)
 {
   lua_pushcfunction(L, l_xml_parse);
   lua_setfield(L, -2, "xml_parse");
+  lua_pushcfunction(L, l_xml_text);
+  lua_setfield(L, -2, "xml_text");
 }

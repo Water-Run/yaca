@@ -105,10 +105,13 @@ build/host/lua.exe test/shells.lua
 第二参数 `encoding`，读取、改写和复读合成文件，最后按字节比较。传入 `recall`
 时会从临时文件读取两个随机值，压缩上下文，重启程序，检查恢复后能否在无工具
 调用的情况下复述这两个值。
+参数 `repair` 用有意漏算一项的临时 Lua 程序检查修复流程。限定两次
+`test.cmd` 和一次结果可按字节预判的局部编辑，核对非零退出码、成功值及随机标记。
 
 `test/protocol_cases.lua` 由单元入口检查分包、异常终止、凭据回显和非流式响应。
 `build/host/lua.exe test/gateways.lua build/out/yaca.exe` 在隔离目录测试两种
 协议中止后的重开、继续、工具结果配对和出错时尚未发送的草稿。服务仅使用本地回环。
+另用 `test/typing.lua` 验证按键补全、本地命令、未识别输入的保留及原文发送。
 
 `test/run.lua` 覆盖接口报文、XML、路径、INI、URL、SSE、模型请求与流式解析、
 权限、Markdown、文件工具、保护密钥、备份和会话存储。程序在真实原生模块上运行。

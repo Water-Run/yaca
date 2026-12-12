@@ -287,7 +287,8 @@ local function refresh(app, state)
     local configured = not config.missing(app.settings)
     if state then app.state = state end
     if app.agent.running then state = app.state or t("thinking")
-    elseif session.state == "error" or session.state == "stopped" then state = t("status_" .. session.state)
+    elseif session.state == "error" or session.state == "stopped" or session.state == "truncated"
+        or session.state == "paused" then state = t("status_" .. session.state)
     elseif updates.newer(app.host.settings.latest, M.VERSION) then state = t("update_available", app.host.settings.latest)
     else state = t(configured and "ready" or "not_configured") end
     local usage = session.usage.input + session.usage.output > 0
@@ -442,6 +443,8 @@ local function agent_ui(app)
             if #guides + #queue == 0 then return end
             local draft = native.ui_text(view.input)
             for _, item in ipairs(queue) do guides[#guides + 1] = item end
+            if guides[1]:sub(1, 1) == "/" and (commands.parse(guides[1], view.prefix)
+                or commands.reserved(guides[1], view.prefix)) then guides[1] = "/" .. guides[1] end
             if draft ~= "" then guides[#guides + 1] = draft end
             native.ui_text(view.input, table.concat(guides, "\r\n\r\n"))
         end,
@@ -507,7 +510,10 @@ local function agent_ui(app)
             if busy then app.failed = nil
             else
                 retire_approval(app)
-                if not app.tab.selected then app.unread = app.failed and "tab_error" or "tab_done" end
+                if not app.tab.selected then
+                    app.unread = app.failed and "tab_error" or app.agent.cancelled and "status_stopped"
+                        or app.agent.limited and "status_" .. app.session.state or "tab_done"
+                end
                 sync(app)
             end
             window.set_busy(view, busy, loop.can_steer(app.agent))
@@ -522,7 +528,8 @@ local function agent_ui(app)
                 end
                 navigation.refresh(app.host)
                 local elapsed = app.stop_tick and ((native.now_ms() - app.stop_tick) & 0xffffffff)
-                log.write(app.host.settings, app.failed and "failed" or app.agent.cancelled and "stopped" or "completed",
+                log.write(app.host.settings, app.failed and "failed" or app.agent.cancelled and "stopped"
+                    or app.agent.limited and app.session.state or "completed",
                     app.session, elapsed)
                 app.stop_tick = nil
                 if app.host.settings.backup and app.host.backups then
@@ -1323,7 +1330,7 @@ local function on_menu(app, id)
             if chat.closed or not chat.tab.selected then return end
             if id == menu.btw then question.open(chat, "")
             elseif id == menu.compact then loop.compact_now(chat.agent)
-            else remember_workspace(app, chat.session.workspace) loop.resume(chat.agent) end
+            else remember_workspace(app, chat.session.workspace) loop.resume(chat.agent, t("continue_reply")) end
         end
         if keys.ready(owner, chat.settings, run) then run() end
     elseif id == menu.copy or id == menu.preview then
@@ -1389,18 +1396,26 @@ local function on_submit(app, chat, text, priority)
         native.ui_text(chat.window.status, t("bad_command", chat.settings.prefix))
         return false
     end
-    if not command and text:sub(1, 1) == chat.settings.prefix then
-        local token = text:match("^.(%a+)%s") or text:match("^.(%a+)$")
-        if token and (commands.records[token:lower()] or chat.settings.prefix == "/") then return invalid() end
-    end
+    if not command and commands.reserved(text, chat.settings.prefix) then return invalid() end
     if command and command ~= "ask" then
         local index = body:match("^%d+$") and tonumber(body)
         local target = commands.target[command]
+        local unavailable
+        if command == "stop" and not chat.agent.running then unavailable = "cmd_idle"
+        elseif command == "resume" and not loop.can_resume(chat.agent) then unavailable = "cmd_no_resume"
+        elseif command == "compact" and (chat.agent.running or not compact.can_compact(chat.session.messages)) then
+            unavailable = chat.agent.running and "busy" or "cmd_no_compact"
+        elseif (command == "mark" or command == "rename") and #chat.session.messages == 0 then unavailable = "cmd_unsaved"
+        elseif (command == "preview" or command == "copy") and not chat.window.copyable then unavailable = "no_reply"
+        end
+        if unavailable then
+            native.ui_text(chat.window.status, t(unavailable))
+            return false
+        end
         if command == "status" then
             native.ui_text(chat.window.status, t("cmd_state", chat.settings.permission, chat.settings.model,
                 chat.settings.effort, tabs.position(chat.tab), #app.tabs.items))
         elseif command == "rename" then
-            if #chat.session.messages == 0 then return invalid() end
             if body ~= "" then
                 local name = sessions.stem(body)
                 if name == "" then return invalid() end
@@ -1417,6 +1432,12 @@ local function on_submit(app, chat, text, priority)
         elseif command == "recent" and body ~= "" then
             if not app.recent[index] then return invalid() end
             app.open(app.recent[index].id)
+        elseif command == "history" or command == "marked" then
+            on_menu(app, window.MENU[target])
+            local page = app.tabs.active
+            if not page or not page.search_field or page.key ~= command then return false end
+            native.ui_text(page.search_field, body)
+            native.ui_focus(page.search_field)
         elseif command == "effort" then
             if body == "" then native.ui_text(chat.window.status, table.concat(chat.window.levels, " / ")) return true end
             if chat.agent.running or not chat.connections[chat.choice_index] then return invalid() end
@@ -1429,6 +1450,7 @@ local function on_submit(app, chat, text, priority)
             end
             return invalid()
         elseif command == "theme" then
+            body = body:lower()
             if body ~= "" and body ~= "light" and body ~= "dark" and body ~= "time" then return invalid() end
             if body == "" then on_menu(app, window.MENU.appearance)
             else
@@ -1458,6 +1480,7 @@ local function on_submit(app, chat, text, priority)
     end
     if not keys.ready(app.root, chat.settings, resume) then return false end
     if command == "ask" then return question.open(chat, body) end
+    text = commands.literal(text, chat.settings.prefix)
     if chat.agent.running then
         if not loop.can_steer(chat.agent) then return false end
         local accepted = loop.steer(chat.agent, text, chat.settings.order[priority] or chat.settings.order[1])

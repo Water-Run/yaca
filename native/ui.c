@@ -1356,11 +1356,12 @@ static void paint_row(const ui_handle *handle, const DRAWITEMSTRUCT *item)
   HDC dc = item->hDC;
   RECT rect = item->rcItem;
   int combo = handle->kind == UI_COMBO;
+  int completion = handle->kind == UI_LIST && handle->flag && handle->density;
   int selected = (item->itemState & ODS_SELECTED) != 0;
   int closed = combo && (item->itemState & ODS_COMBOBOXEDIT);
   int active = selected && !closed;
   COLORREF ink = palette(active ? BLUE : INK, active ? COLOR_HIGHLIGHTTEXT : COLOR_WINDOWTEXT);
-  fill_area(dc, &rect, palette(active ? HOVER : CANVAS, active ? COLOR_HIGHLIGHT : COLOR_WINDOW));
+  fill_area(dc, &rect, palette(active ? HOVER : completion ? GRAY10 : CANVAS, active ? COLOR_HIGHLIGHT : COLOR_WINDOW));
   if (item->itemID == (UINT)-1) return;
   LONG length = SendMessageW(item->hwndItem, combo ? CB_GETLBTEXTLEN : LB_GETTEXTLEN, item->itemID, 0);
   WCHAR text[512];
@@ -1377,6 +1378,27 @@ static void paint_row(const ui_handle *handle, const DRAWITEMSTRUCT *item)
   rect.left += scale(10);
   rect.right -= scale(10);
   int data = (int)item->itemData;
+  if (completion) {
+    RECT frame;
+    WCHAR *label = wcschr(text, L'\t');
+    const UINT format = DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX;
+    GetClientRect(handle->window, &frame);
+    IntersectClipRect(dc, item->rcItem.left, item->rcItem.top, item->rcItem.right, item->rcItem.bottom);
+    outline(dc, frame, palette(GRAY30, COLOR_WINDOWFRAME), max(1, scale(1)));
+    if (label) {
+      RECT token = rect;
+      *label++ = 0;
+      token.right = min(rect.left + scale(156), rect.left + (rect.right - rect.left) * 2 / 5);
+      SelectObject(dc, g_font_mono);
+      SetTextColor(dc, palette(BLUE, active ? COLOR_HIGHLIGHTTEXT : COLOR_WINDOWTEXT));
+      DrawTextW(dc, text, -1, &token, format);
+      rect.left = token.right + scale(8);
+      SelectObject(dc, g_font_ui);
+      SetTextColor(dc, palette(active ? INK : GRAY70, active ? COLOR_HIGHLIGHTTEXT : COLOR_WINDOWTEXT));
+      DrawTextW(dc, label, -1, &rect, format);
+      return;
+    }
+  }
   if (!handle->reorder && (data == 1 || data == 2)) {
     draw_symbol(dc, data == 1 ? "folder" : "file", rect.left, (rect.top + rect.bottom - scale(16)) / 2,
                 palette(data == 1 ? BLUE : GRAY60, COLOR_WINDOWTEXT));
@@ -3069,7 +3091,8 @@ static LRESULT CALLBACK top_proc(HWND window, UINT message, WPARAM wparam, LPARA
                         code == EN_SETFOCUS ? 256 : 0, 130, 0, window, &g_handles[id].composer);
           InvalidateRect(window, &g_handles[id].composer, TRUE);
         }
-      } else if (g_handles[control].kind == UI_LIST && code == LBN_DBLCLK) {
+      } else if (g_handles[control].kind == UI_LIST && (code == LBN_DBLCLK ||
+                 (g_handles[control].flag && code == LBN_SELCHANGE))) {
         yaca_event_push("ui", control, "activate", 0, NULL, 0);
       } else if (code == BN_CLICKED) yaca_event_push("ui", control, "click", 0, NULL, 0);
       else if (code == CBN_SELCHANGE) yaca_event_push("ui", control, "select", 0, NULL, 0);
@@ -3976,6 +3999,9 @@ static int l_ui_create(lua_State *L)
     break;
   }
   if (class_name != NULL) {
+    /* The welcome lists and shortcut tiles sit below the command list. Their own
+       WM_PAINT must respect its bounds even when an animated page invalidates them. */
+    if (parent && g_handles[parent_id].kind == UI_PAGE) style |= WS_CLIPSIBLINGS;
     window = CreateWindowExW(extended, class_name, text, style, 0, 0,
                              kind == UI_COMBO ? 100 : 10, kind == UI_COMBO ? scale(200) : 10,
                              parent, (HMENU)(INT_PTR)id, GetModuleHandleW(NULL), NULL);

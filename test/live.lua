@@ -19,6 +19,7 @@ local reviewing = arg[2] == "review"
 local managing = arg[2] == "manage"
 local encoded = arg[2] == "encoding"
 local recalling = arg[2] == "recall"
+local repairing = arg[2] == "repair"
 local op = f.op
 
 -- Copy just the protected credential for this one fixed HTTPS origin into the disposable profile.
@@ -243,6 +244,76 @@ local function recall(main, root, work, data, marker)
     return main
 end
 
+-- Run an isolated failing program, permit only the complete one-line correction, and verify a second run.
+--@param main integer Window of the test copy with a local synthetic workspace.
+--@param data string Disposable profile containing only this test's history.
+--@param work string Fixture directory, one level below the test executable.
+--@param marker string Random test value not supplied in the user prompt.
+--@return nil No return value.
+--@effect Uses the fixed DeepSeek endpoint and permits exactly two executions of a known batch file.
+--@error Rejects any other program, undesired edit, unexpected second write or unverified success.
+local function repair(main, data, work, marker)
+    local script = "local numbers = {7, 12, 5}\r\nlocal total = 0\r\nfor i = 1, #numbers - 1 do\r\n" ..
+        "    total = total + numbers[i]\r\nend\r\nprint(total)\r\n"
+    local fixed = script:gsub("#numbers %- 1", "#numbers")
+    local source = work .. "\\sum.lua"
+    local runner = work .. "\\test.cmd"
+    local check = "@echo off\r\n..\\yaca.exe --lua-stdio 5 standard < sum.lua > answer.txt\r\n" ..
+        "if errorlevel 1 exit /b 3\r\nset /p result=<answer.txt\r\n" ..
+        "if not \"%result%\"==\"24\" (echo FAIL expected 24, got %result% & exit /b 1)\r\n" ..
+        "echo PASS\r\ntype input.txt\r\nexit /b 0\r\n"
+    assert(native.fs_write(source, script, true))
+    assert(native.fs_write(runner, check, true))
+    local start, count = native.now_ms(), 0
+    submit(main, "请修复当前目录的 sum.lua 求和问题。首先用 exec 在当前目录运行 test.cmd 复现错误，" ..
+        "再用 read 读 sum.lua。用 edit 只改循环上界，保留其余字节。最后再用 exec 运行 test.cmd。" ..
+        "每轮只调用一个工具，只用相对路径，命令必须正好是 test.cmd。不得修改测试。" ..
+        "简述根因及实测结果，附上测试成功后输出的完整编号。")
+    repeat
+        assert(not f.wait(130), "application exited")
+        local panel = f.find(main, "YacaWindow", "Approval needed")
+        if panel then
+            local item = assert(sessions.list(data)[1])
+            local chat = assert(sessions.load(data, item.id))
+            local proposal = chat.messages[#chat.messages - 1]
+            local calls = proposal and proposal.tool_calls
+            local call = calls and #calls == 1 and calls[1]
+            local args = call and json.decode(call.arguments)
+            local allowed = false
+            if args and count == 1 and call.name == "edit" and args.path == "sum.lua" and
+                type(args.old) == "string" and type(args.new) == "string" and not args.all then
+                local a, b = script:find(args.old, 1, true)
+                allowed = a and script:sub(1, a - 1) .. args.new .. script:sub(b + 1) == fixed and
+                    native.fs_read(source) == script
+            elseif args and (count == 0 or count == 2) and call.name == "exec" then
+                allowed = args.command == "test.cmd" and (not args.cwd or args.cwd == ".") and
+                    native.fs_read(runner) == check and native.fs_read(source) == (count == 0 and script or fixed)
+            end
+            assert(op(f.control(panel, "Button", allowed and "Allow" or "Deny"), "point", 1) == 1)
+            assert(allowed, "unexpected repair action refused at step " .. (count + 1))
+            count = count + 1
+            f.wait(200)
+        elseif count > 0 and not f.find(main, "Button", "Stop") then
+            local chat = assert(sessions.load(data, assert(sessions.list(data)[1]).id))
+            local tools = {}
+            for _, msg in ipairs(chat.messages) do
+                if msg.role == "tool" then tools[#tools + 1] = msg end
+            end
+            assert(#tools == 4 and count == 3, "incomplete repair cycle")
+            assert(tools[1].name == "exec" and tools[1].is_error and tools[1].content:find("FAIL expected 24, got 19", 1, true))
+            assert(tools[2].name == "read" and tools[3].name == "edit" and not tools[3].is_error)
+            assert(tools[4].name == "exec" and not tools[4].is_error and tools[4].content:find(marker, 1, true))
+            assert(chat.messages[#chat.messages].content:find(marker, 1, true))
+            assert(native.fs_read(source) == fixed and native.fs_read(runner) == check)
+            assert(util.trim(native.fs_read(work .. "\\answer.txt")) == "24")
+            print("Repair: failing test 19, read, one exact edit, passing test 24, marker verified. Elapsed ms",
+                (native.now_ms() - start) & 0xffffffff)
+            return
+        end
+    until ((native.now_ms() - start) & 0xffffffff) > 90000
+    error("live repair timeout")
+end
+
 -- Drive multiple turns, a local rename and an isolated side question through the actual executable.
 --@param root string Private copy of the program and its data.
 --@param data string Directory for the disposable connection, logs and XML.
@@ -264,6 +335,12 @@ f.case("DeepSeek live desktop", function(root, data)
         return
     end
     local main = f.control(nil, nil, "New chat  -  yaca")
+    if repairing then
+        repair(main, data, work, marker)
+        op(main, "close")
+        f.exit(0)
+        return
+    end
     if recalling then
         main = recall(main, root, work, data, marker)
         op(main, "close")

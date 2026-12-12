@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-12
+Date: 2026-12-13
 File: xml.lua
 Description: Bounded reader for the element-only YacaContext profile, with text or Base64 leaves. DTDs, external entities, processing instructions and mixed content are not supported.
 ]]
@@ -10,15 +10,6 @@ local util = require("yaca.util")
 local M = {}
 
 M.LIMIT = 32 * 1024 * 1024
-local escape = { ["&"] = "&amp;", ["<"] = "&lt;", [">"] = "&gt;", ['"'] = "&quot;", ["'"] = "&apos;", ["\r"] = "&#13;" }
-
--- Check the XML 1.0 character set before emitting literal text or accepting a decoded reference.
---@param text string Input bytes.
---@return boolean True for valid UTF-8 without prohibited XML characters.
-local function legal(text)
-    return utf8.len(text) ~= nil and not text:find("[%z\1-\8\11\12\14-\31]")
-        and not text:find("\239\191[\190\191]")
-end
 
 -- Encode one leaf and retain non-XML control bytes with the historical Base64 carrier.
 --@param name string Trusted internal element name.
@@ -28,9 +19,11 @@ end
 function M.leaf(name, value)
     local text = tostring(value)
     local attr = ""
-    if legal(text) then
-        text = text:gsub("[&<>\"'\r]", escape)
+    local escaped = utf8.len(text) and native.xml_text(text)
+    if escaped then
+        text = escaped
     else
+        assert(#text <= M.LIMIT // 4 * 3, "Context exceeds 32 MiB")
         attr = string.format(' representation="base64" rawBytes="%d" digest="%s"', #text, util.hex(native.sha256(text)))
         text = native.base64(text, false)
     end
