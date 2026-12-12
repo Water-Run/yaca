@@ -80,6 +80,7 @@ build/host/lua.exe test/run.lua
 python test/http_transport.py build/out/yaca.exe
 python test/agent_transport.py build/out/yaca.exe
 python test/window.py build/out/yaca.exe
+python test/tabs.py build/out/yaca.exe
 python test/startup.py build/out/yaca.exe
 python test/btw.py build/out/yaca.exe
 build/host/lua.exe test/large_context.lua
@@ -103,7 +104,8 @@ python tools/check_code_comments.py --summary-only
 核对 503 重试时工具不重放、401 不重试和不完整的流不执行工具。两个脚本均可用
 Server 2008 上的 Python 2.7 运行，最后一个参数也可以指向联调产物。
 
-`test/window.py` 在独立临时目录中运行便携程序，生成英文界面和两条测试会话。
+`test/tabs.py` 使用两条并行回环请求，验证后台审批归属、模式与草稿隔离、权限页重新绑定、
+XML 文件、窄窗口中的十个标签和批量关闭。`test/window.py` 在独立临时目录中运行便携程序，生成英文界面和两条测试会话。
 它通过实际窗口检查首次启动、示例填入、草稿保留、数字输入校验、密钥显隐、定时外观、
 四模式切换、拖动输入优先级、多连接排序、按标题查找、删除当前会话后退出、窄窗口布局和使用指南。只接触测试
 进程及其临时文件，不连接模型。可在 Windows 11 和 Server 2008 的 SSH 会话中运行。
@@ -120,7 +122,7 @@ Server 2008 上的 Python 2.7 运行，最后一个参数也可以指向联调�
 |---|---|
 | `yaca.exe --selftest-core <目录> <报告>` | 在临时目录里检查本地基础工具：中文路径、编辑、搜索、`cmd` 输出、超时终止、Lua |
 | `yaca.exe --selftest-net <URL> <报告> [代理]` | 内置 HTTPS 客户端完成一次 GET |
-| `yaca.exe --selftest-ui <目录>` | 捕获 13 张原生窗口 BMP 并写出报告 |
+| `yaca.exe --selftest-ui <目录>` | 捕获 16 张原生窗口及标签页 BMP 并写出报告 |
 | `yaca.exe --selftest-agent <接口> <openai\|anthropic> <目录> <报告>` | 对一个模型接口跑完整一轮：流式、工具调用、确认、回传结果 |
 
 `--selftest-agent` 会自动批准所有操作，只能指向测试服务。
@@ -158,7 +160,7 @@ schtasks /Delete /TN yacaui /F
 等到 `report.txt` 写出后再删除本次创建的计划任务。检查 `welcome.bmp`、
 `main.bmp`、`settings.bmp`、`approval.bmp`、`history.bmp`、`guide.bmp`、
 `appearance.bmp`、`permissions.bmp`、`btw.bmp`、`options.bmp`、`priorities.bmp`、
-`updates.bmp` 和 `markdown.bmp`。
+`updates.bmp`、`about.bmp`、`connections.bmp`、`ssh.bmp` 和 `markdown.bmp`。
 在中英文界面和不同 DPI 下确认按钮文字完整、输入框可见、长路径省略正确。
 `--selftest-core` 和 `--selftest-net` 在 SSH 会话里直接运行即可。
 

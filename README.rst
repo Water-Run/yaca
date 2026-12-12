@@ -80,12 +80,27 @@ On first use, yaca creates ``__yaca__\config.ini`` beside the program.
 On subsequent launches it reads the file and fills in missing defaults.
 If it reports an incompatible format, see section 9.
 
-The header shows the chat title, workspace and Windows privileges.
-The current model and permission mode appear below the editor. You
-can write a task before connecting a model. Saving connection settings
-leaves your draft in the editor.
+2.3 Working with tabs
+~~~~~~~~~~~~~~~~~~~~~
 
-2.3 Checking for updates
+On the **Start** page, type a task or click an example and edit it.
+When you send the first message, this tab becomes the conversation.
+
+.. image:: docs/images/en/start.png
+   :alt: Start tab with the workspace, examples and task editor
+   :align: center
+
+Click **+** or press ``Ctrl+T`` to open a new Start tab. Each conversation
+keeps its own workspace, draft and permission mode. **All chats**,
+**Settings** and **About** at the right of the tab strip also open as
+tabs. Click a command again to return to the existing page. In narrow
+windows, these commands appear as icons.
+
+Click **×** on a tab or press ``Ctrl+W`` to close the current page.
+Closing a conversation leaves its saved messages intact. Stop a task
+before closing its tab. Closing the last tab opens a new Start page.
+
+2.4 Checking for updates
 ~~~~~~~~~~~~~~~~~~~~~~~~
 
 By default, yaca checks GitHub Releases for a stable version in the
@@ -97,10 +112,11 @@ without internet access.
    :alt: Software updates with automatic checks disabled
    :align: center
 
-When an update is available, click **Open releases** and download
-``yaca.exe``. Check its SHA-256 against the release notes. Close yaca,
-back up ``__yaca__`` and replace the executable. Updates are never
-installed automatically.
+yaca only checks for new versions and notifies you. It never downloads,
+installs or replaces files automatically. To update, click **Open GitHub**
+and download ``yaca.exe`` in your browser. Check its SHA-256 against
+the release notes, close yaca, back up ``__yaca__`` and manually
+replace ``yaca.exe``.
 
 
 3. Connecting a model
@@ -155,8 +171,8 @@ has its own model name, endpoint, key, token limits, timeout and proxy.
    and click **Save** to return to the list.
 2. Drag the connection you want to the top. You can also use **Move up**
    and **Move down**.
-3. Click **Save** in the list window. Check the model name below the
-   editor in the main window.
+3. Click **Save** in the list. Check the model name below the editor
+   in the chat tab.
 
 .. image:: docs/images/en/connections.png
    :alt: The second row is selected while local-chat remains first
@@ -166,9 +182,10 @@ Here ``lab-chat`` is selected. Saving the list in this order keeps
 ``local-chat`` active. If the first connection fails, yaca reports the
 error without forwarding your conversation to another service.
 
-   **Caution**  If you continue the chat after switching services,
-   the new service receives the history needed for your next request.
-   Use **New chat** to start with an empty conversation.
+   **Caution**  A running task keeps its original connection. If you
+   continue a chat after switching services, the new service receives
+   the history needed for your next request. Open a new Start tab for
+   an empty conversation.
 
 3.3 Connection options
 ~~~~~~~~~~~~~~~~~~~~~~
@@ -305,7 +322,7 @@ You can switch modes during a task. The new rules immediately apply to
 actions that have yet to start. The next model request includes the
 updated instructions and tools. An action in progress may still finish.
 
-Click **Settings** at the lower left and use **Mode order** to arrange
+Click **Settings** on the tab strip and use **Mode order** to arrange
 the buttons. **Default for new chats** is a separate setting, initially
 **Std**. It applies both when you start a chat and when you reopen one.
 
@@ -321,7 +338,7 @@ to ``__yaca__``.
    :alt: Default mode, PowerShell tools and User rules
    :align: center
 
-Click **Settings** at the lower left. Under **User mode**, set each rule
+Click **Settings** on the tab strip. Under **User mode**, set each rule
 to **Allowed**, **Ask each time** or **Blocked**. For log analysis, you
 might use the settings shown above. They allow reads, ask before writes
 and block deletion, commands, Lua and access outside the workspace.
@@ -335,8 +352,8 @@ change before making it.” These instructions apply only in **User** mode
 and cannot grant tools. Click **Save**, then click **U** in the main
 window.
 
-   **Note**  The buttons along the top of **Settings** close the current
-   window. Save your changes here before opening another settings window.
+Switching tabs preserves edits on the settings page. Changes take
+effect when you click **Save**.
 
 In an approval dialog, **Allow** covers only the displayed action.
 **Deny** or closing the dialog skips it. Repeating an action three or
@@ -348,11 +365,11 @@ more times in succession requires individual confirmation.
 The shield shows **Not elevated**, **Admin** or **Unknown**. Windows
 checks access to files and services even when you approve a tool.
 
-When elevation is necessary, wait for the task to finish, click the
-shield and choose **Restart as administrator**. Follow the Windows
-prompt. Cancelling leaves the current window open. The new window
-reopens the workspace and saved chat without replaying commands.
-Unsent drafts and side questions are lost.
+If you need elevation, wait for tasks in all tabs to finish. Click
+the shield on the relevant chat and choose **Restart as administrator**.
+Follow the Windows prompt. Cancelling leaves the window open. A restart
+reopens only the selected workspace and saved chat, without replaying
+commands. Other tabs, drafts, side questions and unsaved settings close.
 
    **Warning**  The workspace is the starting point for relative paths.
    Commands and Lua scripts can reach other locations accessible to your
@@ -464,6 +481,11 @@ You do not need a separate ``ssh.exe``.
 7.1 Sending messages during a task
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
+Tasks can run in separate tabs at the same time. Switching tabs lets
+the reply continue. When a background task needs your approval, its
+tab shows **Approval needed**. Select that tab to review the action.
+**Stop** affects only the current chat.
+
 Sending a message while idle starts a task. During a task the send
 action determines when the model receives the message.
 
@@ -481,7 +503,7 @@ While yaca is checking several logs, use **Guide** for “Check only
 today’s entries”, **Insert** for “Stop searching and inspect that error
 first”, or **Queue** for “Write a summary when the checks are done”.
 
-Click **Settings** at the lower left, then **Send priority**. Drag the
+Click **Settings** on the tab strip, then **Send priority**. Drag the
 rows or use ``Ctrl+Up`` and ``Ctrl+Down``. Click **Save**.
 
 .. image:: docs/images/en/priorities.png
@@ -504,14 +526,11 @@ systems, other processes started by a command may still be running.
 7.2 Find and resume a conversation
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-**New chat** starts a conversation in the current workspace. Sent
-messages are saved automatically. The sidebar lists the 12 most recent
-chats, with the time, XML file size and folder below each title. Drafts
-survive a change of conversation until you exit yaca.
-
-Click a title under **Recent chats** or choose **All chats**. You can
-also press ``Ctrl+O``, type part of a title or path, or the complete
-reference number, then select a conversation and click **Open**.
+Click **All chats** or press ``Ctrl+O`` to search by part of a title
+or path, or by a complete reference number. Each row shows the title,
+time, XML file size and workspace. Select the conversation and click
+**Open**. If it is already open, yaca switches to its existing tab,
+preserving your draft and reading position.
 
 .. image:: docs/images/en/history.png
    :alt: Finding the earlier log investigation by searching for backup
@@ -542,7 +561,7 @@ For long conversations, yaca sends a summary of earlier messages to
 the model. Choose **Chat > Compact context** to create one manually.
 The original messages remain in the XML file.
 
-To delete a saved conversation, select its title in **Open conversation**,
+To delete a saved conversation, select its title in **All chats**,
 click **Delete** and confirm. Changes to files and the system remain in
 effect.
 
@@ -550,7 +569,7 @@ effect.
 ~~~~~~~~~~~~~~~~~~~~
 
 Choose **Chat > View last reply** to read the reply in a separate
-window. To open a local document, choose **File > Open Markdown file**
+tab. To open a local document, choose **File > Open Markdown file**
 or press ``Ctrl+M``. You can also drop a ``.md`` file onto ``yaca.exe``
 or supply its path at startup. Use a UTF-8 or local ANSI text file up
 to 2 MiB.
@@ -603,19 +622,23 @@ red. Pending items use a yellow highlight. Text labels remain visible.
 ~~~~~~~~~~~~~~~~~~~~~~
 
 ===================  =======================================================
-``Ctrl+N``           Start a new conversation
+``Ctrl+N``           Open a new Start tab, also available with ``Ctrl+T``
+``Ctrl+W``           Close the current tab
+``Ctrl+Tab``         Next tab
+``Ctrl+Shift+Tab``   Previous tab
+``Ctrl+1`` to ``8``  Select tabs 1 through 8
+``Ctrl+9``           Select the last tab
 ``Ctrl+O``           Find and open a conversation
 ``Ctrl+Shift+O``     Choose a workspace
 ``Ctrl+,``           Open model and connection settings
 ``Ctrl+L``           Focus the task editor
 ``Ctrl+J``           Open a side question
 ``Ctrl+M``           Open a Markdown file
-``Ctrl+B``           Show or hide the sidebar. It closes in narrow windows.
 ``Enter``            First send priority by default, see section 7
 ``Ctrl+Enter``       Second send priority
 ``Alt+Enter``        Third send priority
 ``Shift+Enter``      Line break by default, first action when swapped
-``Esc``              Stop the task or close the current dialog
+``Esc``              Stop the current task or close a utility tab
 ``Ctrl+Shift+C``     Copy the last reply
 ``F1``               Open the quick guide
 ===================  =======================================================
@@ -692,7 +715,7 @@ PowerShell not found          Try both names in section 6. If neither is
                               available, use existing Windows commands
                               or the built-in Lua interpreter.
 Model did not change          Move the connection to the first row and
-                              click **Save** in the list window.
+                              click **Save** in the list.
 SSH tool unavailable          Check the mode, alias and fingerprint. If
                               using a password, enter it after each launch.
 Settings or chats not saved   Check write access, free space and XML size.
