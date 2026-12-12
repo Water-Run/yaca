@@ -680,6 +680,26 @@ static void paint_button(const ui_handle *handle, const DRAWITEMSTRUCT *item)
   SetBkMode(dc, TRANSPARENT);
   SetTextColor(dc, ink);
   GetWindowTextW(item->hwndItem, text, 512);
+  if (handle->rail && handle->align_left && !handle->tab) {
+    int compact = rect.right < scale(60);
+    COLORREF color = palette(handle->primary ? BLUE : INK, handle->primary ? COLOR_HIGHLIGHTTEXT : COLOR_WINDOWTEXT);
+    fill_area(dc, &rect, palette(handle->primary ? HOVER : handle->hot ? GRAY20 : GRAY10,
+                                handle->primary ? COLOR_HIGHLIGHT : COLOR_WINDOW));
+    if (handle->primary) {
+      RECT edge = rect;
+      edge.right = scale(3);
+      fill_area(dc, &edge, color);
+    }
+    draw_symbol(dc, handle->symbol, compact ? (rect.right - scale(16)) / 2 : scale(10),
+                (rect.bottom - scale(16)) / 2, color);
+    if (!compact) {
+      rect.left = scale(34);
+      SetTextColor(dc, color);
+      SelectObject(dc, handle->primary ? g_font_strong : g_font_ui);
+      DrawTextW(dc, text, -1, &rect, DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX);
+    }
+    return;
+  }
   if (handle->segment == 2) {
     int y = (rect.top + rect.bottom - scale(16)) / 2;
     draw_symbol(dc, handle->flag ? (handle->flag == 1 ? "down" : "next") : handle->symbol,

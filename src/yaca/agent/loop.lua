@@ -199,7 +199,7 @@ local function contract(agent, context)
     context.definitions = tools.definitions(context.mode, settings.user_rules, context.shells, context.ssh)
     context.system = prompt.build({ workspace = context.workspace, data_dir = settings.data_dir,
         permission = context.mode, user_rules = settings.user_rules, user_prompt = settings.user_prompt,
-        shells = context.shells })
+        definitions = context.definitions })
     context.overhead = math.floor((#context.system + #json.encode(json.array(context.definitions))) / 3)
 end
 

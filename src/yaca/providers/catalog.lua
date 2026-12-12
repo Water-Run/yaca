@@ -13,7 +13,7 @@ local M = {}
 M.rows = {
     { title = "DeepSeek", model = "deepseek-flash", context = 1000000, base = "https://api.deepseek.com",
         path = "/chat/completions", alternate = "/v1", simple = true },
-    { title = "MiMo", model = "mimo-v2.5-pro", context = 1000000, base = "https://api.xiaomimimo.com",
+    { title = "MiMo", model = "mimo-v2.6-pro", context = 1000000, base = "https://api.xiaomimimo.com",
         path = "/v1/chat/completions", simple = true },
     { title = "GPT", model = "gpt-5.4-mini", context = 400000, base = "https://api.openai.com",
         path = "/v1/chat/completions", completion_limit = true },
@@ -33,6 +33,35 @@ M.rows = {
         path = "/v1/chat/completions" },
 }
 M.custom = #M.rows + 1
+
+-- Only advertised chat models are listed. Legacy, account-specific and future model ids remain selectable.
+local other_models = {
+    { "deepseek-v4-pro", "deepseek-v4-flash" },
+    { "mimo-v2.6-flash", "mimo-v2.6-pro-ultraspeed" },
+    { "gpt-5.4", "gpt-5.4-nano", "gpt-5.2" },
+    { "claude-opus-5-5", "claude-haiku-5-5", "claude-opus-4-8" },
+    { "gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-flash-latest" },
+    { "grok-4.6", "grok-4.7" },
+    { "MiniMax-M2.7", "MiniMax-M2.7-highspeed" },
+    { "glm-5.1", "glm-4.7", "glm-4.7-flash" },
+    { "qwen-flash", "qwen-max" },
+    { "kimi-k3.1-pro-highspeed", "kimi-k3" },
+}
+
+-- Build a per-editor choice list. Never replace a previously configured id during catalog updates.
+--@param index integer Provider number.
+--@param current string|nil Model id already saved in this profile.
+--@return table Ordered model names or an empty list for a custom server.
+--@return integer Selected position, zero for a custom server.
+function M.models(index, current)
+    local provider = M.rows[index]
+    if not provider then return {}, 0 end
+    local names = { provider.model, table.unpack(other_models[index]) }
+    if not current or current == "" then return names, 1 end
+    for i, name in ipairs(names) do if current == name then return names, i end end
+    names[#names + 1] = current
+    return names, #names
+end
 
 -- Complete only recognized, exact HTTPS origins and published API prefixes for the selected protocol.
 --@param url string Original endpoint, possibly an official base URL.

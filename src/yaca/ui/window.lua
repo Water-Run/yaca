@@ -28,6 +28,7 @@ M.MENU = {
     about = 1301, help = 1302, updates = 1303, shortcuts = 1304,
     toggle = 1013, more = 1014, check = 1015, admin = 1016,
     marked = 1017, mark = 1018, storage = 1019,
+    add_model = 1020, add_workspace = 1021,
 }
 
 M.COLORS = {
@@ -143,12 +144,13 @@ function M.shell(handlers)
         { text = t("menu_settings"), items = {
             { id = M.MENU.options, text = t("general") },
             { id = M.MENU.appearance, text = t("menu_appearance") },
+            { id = M.MENU.add_model, text = t("add_model") .. "..." },
             { id = M.MENU.model, text = t("menu_model") .. "\tCtrl+," },
             { id = M.MENU.connections, text = t("connections") },
             { id = M.MENU.ssh, text = t("ssh_title") },
             { separator = true },
-            { id = M.MENU.priorities, text = t("priorities") },
-            { id = M.MENU.modes, text = t("mode_order") },
+            { id = M.MENU.modes, text = t("permission_modes") },
+            { id = M.MENU.priorities, text = t("send_options") },
             { id = M.MENU.storage, text = t("storage") },
             { separator = true },
             { id = M.MENU.admin, text = t("admin_request") .. "..." },

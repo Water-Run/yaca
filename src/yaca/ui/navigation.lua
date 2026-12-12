@@ -13,6 +13,7 @@ local util = require("yaca.util")
 local config = require("yaca.config")
 local backup = require("yaca.backup")
 local log = require("yaca.log")
+local appearance = require("yaca.ui.appearance")
 local t = require("yaca.i18n").t
 local M = {}
 
@@ -66,8 +67,7 @@ end
 --@return integer Native signal color for the status label.
 function M.row(app, item, compact)
     local state, color = M.activity(app, item)
-    local today = os.date("%Y-%m-%d", item.updated) == os.date("%Y-%m-%d")
-    local stamp = os.date(compact and (today and "%H:%M" or "%m-%d %H:%M") or "%Y-%m-%d %H:%M:%S", item.updated)
+    local stamp = appearance.stamp(app.settings, item.updated, compact)
     local title = item.title ~= "" and item.title or t("untitled")
     local text = util.truncate(title:gsub("%c", " "), 330) .. "\n" .. t("status_" .. state) .. "\t"
         .. stamp .. "   " .. util.format_size(item.size)

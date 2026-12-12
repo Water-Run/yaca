@@ -185,6 +185,8 @@ local function read_settings(data_dir, document, source)
         order = M.order(ini.get(document, "Input", "Priority")),
         latest = "",
         text_scale = integer(document, "Interface", "TextScale", 100, 80, 150),
+        clock12 = ini.get(document, "Interface", "Clock") == "12",
+        date_style = integer(document, "Interface", "DateStyle", 1, 1, 4),
         high_contrast = ini.get(document, "Interface", "HighContrast") == "1",
         compact = ini.get(document, "Interface", "Compact") == "1",
         data_dir = data_dir,
@@ -289,6 +291,8 @@ function M.save(settings, fill, preferences_only)
         ini.set(document, "Interface", "LightEnd", settings.light_end or appearance.default_end)
         ini.set(document, "Interface", "Animate", settings.animate == false and "0" or "1")
         ini.set(document, "Interface", "TextScale", settings.text_scale or 100)
+        ini.set(document, "Interface", "Clock", settings.clock12 and 12 or 24)
+        ini.set(document, "Interface", "DateStyle", settings.date_style or 1)
         ini.set(document, "Interface", "HighContrast", settings.high_contrast and "1" or "0")
         ini.set(document, "Interface", "Compact", settings.compact and "1" or "0")
     end

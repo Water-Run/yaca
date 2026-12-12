@@ -64,6 +64,7 @@ end
 --@return nil No return value.
 --@effect Cancels the pending timer and runs its validator once.
 function M.flush(tab)
+    if tab.current then M.flush(tab.current) end
     if not tab.pending then return end
     local apply = tab.pending
     tab.stop_edit()
@@ -95,6 +96,9 @@ end
 --@effect Flushes pending text before checking validation state.
 function M.changed(tab)
     M.flush(tab)
+    for _, section in pairs(tab.sections or {}) do
+        if section.invalid then return true end
+    end
     return tab.invalid == true
 end
 
@@ -163,6 +167,7 @@ end
 function M.show_modal(dialog, owner)
     if type(owner) == "table" then
         native.ui_show(dialog, true)
+        if owner.parent then owner.parent.mark = owner.mark end
         return
     end
     owner = M.root(owner)
@@ -195,6 +200,41 @@ function M.close_modal(dialog)
         end
     end
     M.destroy(dialog)
+end
+
+-- Center a short group of preferences inside a growing property page.
+--@param w integer Available logical width.
+--@param h integer Available logical height.
+--@param limit integer Maximum convenient reading width.
+--@param content integer Height of the complete group.
+--@return integer Left margin.
+--@return integer Top margin.
+--@return integer Usable width inside the margins.
+function M.block(w, h, limit, content)
+    local width = math.max(1, math.min(limit, w - 32))
+    return (w - width) // 2, math.max(8, (h - content) // 2), width
+end
+
+-- Bind a document's adaptive layout to its native client rectangle.
+--@param form integer Resizable document body.
+--@param draw function Receives logical width and height, respecting the form's minimum dimensions.
+--@return nil No return value.
+--@effect Places controls immediately and on actual size changes only.
+function M.reflow(form, draw)
+    local previous_w, previous_h
+    -- Convert the viewport once rather than rounding each control independently.
+    --@param event table|nil Native resize notification or initial layout.
+    --@return nil No return value.
+    --@effect Recomputes the document only after a dimension change.
+    local function update(event)
+        local w, h = native.ui_size(form)
+        if w == previous_w and h == previous_h then return end
+        previous_w, previous_h = w, h
+        local dpi = native.ui_scale(96)
+        draw(w * 96 // dpi, h * 96 // dpi)
+    end
+    M.on(form, "resize", update)
+    update()
 end
 
 -- Scale a 96-DPI length to the screen.

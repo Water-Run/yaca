@@ -29,6 +29,7 @@ local catalog = require("yaca.providers.catalog")
 local navigation = require("yaca.ui.navigation")
 local help = require("yaca.ui.help")
 local storage = require("yaca.ui.storage")
+local preferences = require("yaca.ui.preferences")
 local backup = require("yaca.backup")
 local log = require("yaca.log")
 
@@ -158,13 +159,14 @@ end
 --@effect Opens model settings on confirmation, preserving the draft and never retrying automatically.
 local function ready(chat)
     local target = chat.connections[chat.choice_index] or chat.host.new_profile
-    local editor = target and tabs.find(chat.host.tabs, target)
+    local editor = target and preferences.find(chat.host, target)
     local failure = editor and kit.changed(editor) and "incomplete_connection" or config.missing(chat.settings)
     if not failure then return true end
     motion.react(chat.window, 0, 3)
     local app = chat.host
-    if native.ui_message(app.root, t("connection_required"), t(failure) .. "\n\n" .. t("offer_model"), "okcancel") == "ok" then
-        if editor then tabs.select(editor) else app.menu(window.MENU.model) end
+    if native.ui_message(app.root, t("connection_required"), t(failure) .. "\n\n" .. t(not editor and #app.profiles == 0 and "new_model_prompt" or "offer_model"), "okcancel") == "ok" then
+        if editor then tabs.select(editor.parent) editor.parent.show_section(editor)
+        else app.menu(window.MENU.model) end
     end
     return false
 end
@@ -702,6 +704,17 @@ end
 --@return table|nil New tab to populate or nil after activating a live one.
 --@effect Focuses an existing page or creates and displays a blank child host.
 local function utility(app, key, title, symbol, editable)
+    local category = key == "add_model" or type(key) == "table"
+    for _, item in ipairs(preferences.categories) do if key == item[1] then category = true break end end
+    if category then
+        local host = tabs.find(app.tabs, "options")
+        if not host then
+            if native.ui_available() < 76 then native.ui_message(app.root, "yaca", t("tab_limit"), "info") return nil end
+            host = tabs.add(app.tabs, "options", t("options"), "settings", true)
+        end
+        tabs.select(host)
+        return preferences.section(app, host, key, title, window.MENU)
+    end
     local found = tabs.find(app.tabs, key)
     if found then tabs.select(found) return nil end
     if native.ui_available() < 68 then native.ui_message(app.root, "yaca", t("tab_limit"), "info") return nil end
@@ -808,20 +821,29 @@ local function on_menu(app, id)
         reader.open(owner, app.document, show_document)
         app.document = nil
     elseif id == menu.options then
-        local tab = utility(app, "options", t("options"), "settings", true)
-        if tab then dialogs.options(tab, app.settings, navigate, saved) end
-    elseif id == menu.model or id == menu.connections then
+        local tab = utility(app, "options", t("general"), "settings", true)
+        if tab then dialogs.options(tab, app.settings, saved) end
+    elseif id == menu.model or id == menu.connections or id == menu.add_model then
         -- Open one model editor per live record. An incomplete new record never replaces an existing model.
         --@param row table|nil Selected profile, nil to start a new one.
         --@return nil No return value.
         --@effect Reuses an unfinished editor and publishes valid changes through the common profile list.
         local function edit(row)
             if not row then
-                if not app.new_profile then
-                    app.new_profile = catalog.defaults(catalog.custom)
-                    app.new_profile.proxy, app.new_profile.timeout = "", 300
+                local picker = utility(app, "add_model", t("add_model"), "model", false)
+                if picker then
+                    -- Allocate the selected service only after a direct click on its logo.
+                    --@param index integer Catalog entry, including the custom server.
+                    --@return nil No return value.
+                    --@effect Closes the chooser and opens a new identity without inheriting any secrets.
+                    dialogs.providers(picker, function(index)
+                        local fresh = catalog.defaults(index)
+                        fresh.preset, fresh.proxy, fresh.timeout, fresh.new = index, "", 300, true
+                        if #app.profiles == 0 then app.new_profile = fresh end
+                        edit(fresh)
+                    end)
                 end
-                row = app.new_profile
+                return
             end
             local tab = utility(app, row, t("settings_title"), "model", true)
             if not tab then return end
@@ -832,12 +854,13 @@ local function on_menu(app, id)
             --@effect Commits the record at its current position, including after a reorder.
             local function apply(candidate)
                 local rows = { table.unpack(app.profiles) }
-                if row == app.new_profile then
+                if row.new then
                     if #rows >= 128 then return nil, t("model_limit") end
                     rows[#rows + 1] = row
                 end
                 local ok, err = config.publish(app.settings, rows, row, candidate)
                 if not ok then return nil, err end
+                row.new = nil
                 if row == app.new_profile then app.new_profile = nil end
                 app.profiles = rows
                 saved()
@@ -845,7 +868,8 @@ local function on_menu(app, id)
             end
             dialogs.settings(tab, row, apply, navigate)
         end
-        if id == menu.model then edit(app.profiles[1])
+        if id == menu.add_model then edit(nil)
+        elseif id == menu.model then edit(app.profiles[1])
         else
             local tab = utility(app, "connections", t("connections"), "model", false)
             if tab then
@@ -856,7 +880,7 @@ local function on_menu(app, id)
                 --@return string|nil Error diagnostic.
                 --@effect Preserves other tabs, updates the shared order and removes stale credential fields.
                 local function order(rows, removed)
-                    local page = removed and tabs.find(deck, removed)
+                    local page = removed and preferences.find(app, removed)
                     local ok, err = config.publish(app.settings, rows)
                     if not ok then return nil, err end
                     app.profiles = rows
@@ -870,10 +894,12 @@ local function on_menu(app, id)
     elseif id == menu.ssh then
         local tab = utility(app, "ssh", t("ssh_title"), "monitor", true)
         if tab then dialogs.ssh(tab, app.settings, saved) end
-    elseif id == menu.modes or id == menu.priorities then
-        local tab = utility(app, "priorities", t("priorities"), "settings", false)
-        if tab then dialogs.priorities(tab, app.settings, saved, id == menu.modes)
-        else deck.active.order_focus(id == menu.modes) end
+    elseif id == menu.modes then
+        local tab = utility(app, "modes", t("permission_modes"), "shield", true)
+        if tab then dialogs.modes(tab, app.settings, saved) end
+    elseif id == menu.priorities then
+        local tab = utility(app, "priorities", t("send_options"), "settings", true)
+        if tab then dialogs.priorities(tab, app.settings, saved) end
     elseif id == menu.storage then
         local tab = utility(app, "storage", t("storage"), "disk", true)
         if tab then
@@ -889,8 +915,8 @@ local function on_menu(app, id)
                     --@return nil No return value.
                     --@effect Updates the destination in the active storage document.
                     local function chosen(path)
-                        local target = tabs.find(deck, "storage")
-                        if target then target.destination(path) tabs.select(target) end
+                        local target = preferences.find(app, "storage")
+                        if target then target.destination(path) tabs.select(target.parent) target.parent.show_section(target) end
                     end
                     navigation.open(chooser, app, app.workspace, chosen)
                 end

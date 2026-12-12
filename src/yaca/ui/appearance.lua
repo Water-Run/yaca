@@ -14,9 +14,41 @@ local M = { modes = { "time", "light", "dark" }, default_start = "07:15", defaul
 --@param value string Time typed in the settings dialog or read from the portable INI.
 --@return integer|nil Minutes since midnight, or nil on malformed or out-of-range input.
 function M.minutes(value)
-    local hour, minute = value:match("^%s*(%d%d?):(%d%d)%s*$")
-    if not hour or tonumber(hour) >= 24 or tonumber(minute) >= 60 then return nil end
-    return tonumber(hour) * 60 + tonumber(minute)
+    local h, m, suffix = value:upper():match("^%s*(%d%d?):(%d%d)%s*(%a*)%s*$")
+    if not h then return nil end
+    h, m = tonumber(h), tonumber(m)
+    if suffix ~= "" then
+        if h < 1 or h > 12 or (suffix ~= "AM" and suffix ~= "PM") then return nil end
+        h = h % 12 + (suffix == "PM" and 12 or 0)
+    end
+    if h >= 24 or m >= 60 then return nil end
+    return h * 60 + m
+end
+
+-- Format a local clock value using explicit AM and PM instead of locale-dependent byte strings.
+--@param minutes integer Minute of the day.
+--@param twelve boolean Use a 12-hour display.
+--@param seconds integer|nil Seconds to include.
+--@return string Human-readable clock with optional seconds.
+function M.clock(minutes, twelve, seconds)
+    local h, m = minutes // 60, minutes % 60
+    local text = ("%02d:%02d"):format(twelve and ((h + 11) % 12 + 1) or h, m)
+    if seconds then text = text .. (":%02d"):format(seconds) end
+    return text .. (twelve and (h < 12 and " AM" or " PM") or "")
+end
+
+-- Present a stored timestamp without changing its underlying XML value.
+--@param settings table Display preferences.
+--@param time integer Unix time.
+--@param compact boolean|nil Omit seconds and today's date in the navigation pane.
+--@return string Formatted local date and time.
+function M.stamp(settings, time, compact)
+    local dates = compact and { "%m-%d", "%m/%d", "%d/%m", "%m/%d" }
+        or { "%Y-%m-%d", "%Y/%m/%d", "%d/%m/%Y", "%m/%d/%Y" }
+    local parts = os.date("*t", time)
+    local today = os.date("%Y-%m-%d", time) == os.date("%Y-%m-%d")
+    local date = compact and today and "" or os.date(dates[settings.date_style or 1], time) .. " "
+    return date .. M.clock(parts.hour * 60 + parts.min, settings.clock12, not compact and parts.sec)
 end
 
 -- Normalize both lighting boundaries together so a broken schedule cannot persist.
