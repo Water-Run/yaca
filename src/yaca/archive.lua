@@ -1,0 +1,172 @@
+--[[
+Author: WaterRun
+Date: 2026-12-12
+File: archive.lua
+Description: Bounded ZIP directory reader and extraction into a new sibling staging directory. Checks member names, local headers, attributes and checksums before publication.
+]]
+
+local native = require("yaca.native")
+local util = require("yaca.util")
+local text = require("yaca.text")
+local M = { input = 64 * 1024 * 1024, member = 32 * 1024 * 1024, total = 256 * 1024 * 1024, count = 4096 }
+
+-- Validate a single Windows component before it can be appended to the destination.
+--@param part string UTF-8 file or directory name without separators.
+--@return boolean False for device paths, traversal, alternate streams and names altered by Windows.
+local function normal(part)
+    if part == "" or #part > 255 or part:find('[%c<>:"/\\|?*]') or part:find("[. ]$") then return false end
+    local stem = part:match("^[^.]*"):upper():gsub(" +$", "")
+    return not (stem == "NUL" or stem == "AUX" or stem == "PRN" or stem == "CON" or stem == "CONIN$"
+        or stem == "CONOUT$" or stem:match("^COM%d$") or stem:match("^LPT%d$") or
+        stem:match("^COM\194[\185\178\179]$") or stem:match("^LPT\194[\185\178\179]$"))
+end
+
+-- Resolve a stored UTF-8 or legacy name without guessing through lossy conversions.
+--@param raw string Central-directory name bytes.
+--@param flags integer General-purpose ZIP flags.
+--@param legacy string|nil Optional GBK, Big5 or ANSI override for unmarked entries.
+--@return string|nil Safe normalized relative path.
+--@return boolean|nil True for a directory entry.
+function M.name(raw, flags, legacy)
+    local path
+    if flags & 0x800 ~= 0 then
+        if utf8.len(raw) then path = raw end
+    elseif legacy then path = text.decode(raw, legacy)
+    elseif utf8.len(raw) then path = raw
+    else path = text.decode(raw, "GBK") or text.decode(raw, "ANSI") end
+    if not path then return nil end
+    path = path:gsub("\\", "/")
+    local dir = path:sub(-1) == "/"
+    if dir then path = path:sub(1, -2) end
+    local depth = 0
+    for part in (path .. "/"):gmatch("(.-)/") do
+        depth = depth + 1
+        if depth > 32 or not normal(part) then return nil end
+    end
+    return (path:gsub("/", "\\")), dir
+end
+
+-- Parse an ordinary single-volume central directory and match every entry with its local header.
+--@param bytes string Complete archive snapshot.
+--@param legacy string|nil Encoding override for unmarked names.
+--@return table|nil Snapshot, ordered entries and total uncompressed byte count.
+--@return string|nil Short localized error key without the untrusted entry name.
+function M.inspect(bytes, legacy)
+    if #bytes > M.input then return nil, "zip_limit" end
+    local at = math.max(1, #bytes - 65557 + 1)
+    while true do
+        at = bytes:find("PK\5\6", at, true)
+        if not at or at + 21 > #bytes then return nil, "zip_bad" end
+        if at + 21 + string.unpack("<I2", bytes, at + 20) == #bytes then break end
+        at = at + 1
+    end
+    local disk, start, local_count, count, length, offset = string.unpack("<I2I2I2I2I4I4", bytes, at + 4)
+    if disk ~= 0 or start ~= 0 or local_count ~= count or count == 65535 then return nil, "zip_unsupported" end
+    if count > M.count then return nil, "zip_limit" end
+    if offset + length + 1 ~= at then return nil, "zip_bad" end
+    local rows, names, sum, cursor = {}, {}, 0, offset + 1
+    for i = 1, count do
+        if cursor + 46 > at or bytes:sub(cursor, cursor + 3) ~= "PK\1\2" then return nil, "zip_bad" end
+        local flags, method = string.unpack("<I2I2", bytes, cursor + 8)
+        local crc, compressed, plain, n, extra, comment, volume = string.unpack("<I4I4I4I2I2I2I2", bytes, cursor + 16)
+        local attr, pos = string.unpack("<I4I4", bytes, cursor + 38)
+        local kind = attr >> 28
+        if volume ~= 0 or flags & ~0x80e ~= 0 or (method ~= 0 and method ~= 8) then return nil, "zip_unsupported" end
+        if attr & 0x400 ~= 0 or kind ~= 0 and kind ~= 4 and kind ~= 8 then return nil, "zip_path" end
+        if plain > M.member or plain + sum > M.total or n > 1024 then return nil, "zip_limit" end
+        local raw = bytes:sub(cursor + 46, cursor + 45 + n)
+        cursor = cursor + 46 + n + extra + comment
+        if cursor > at or pos + 30 > offset or bytes:sub(pos + 1, pos + 4) ~= "PK\3\4" then return nil, "zip_bad" end
+        local local_flags, local_method = string.unpack("<I2I2", bytes, pos + 7)
+        local name_size, padding = string.unpack("<I2I2", bytes, pos + 27)
+        local data = pos + 31 + name_size + padding
+        if name_size ~= n or local_flags ~= flags or local_method ~= method or data - 1 + compressed > offset or
+            bytes:sub(pos + 31, pos + 30 + n) ~= raw then return nil, "zip_bad" end
+        local path, directory = M.name(raw, flags, legacy)
+        if not path or names[path:lower()] or directory and plain ~= 0 then return nil, "zip_path" end
+        names[path:lower()] = true
+        rows[i] = { path = path, directory = directory, size = plain, offset = data,
+            stored = compressed, method = method, crc = crc }
+        sum = sum + plain
+    end
+    if cursor ~= at then return nil, "zip_bad" end
+    return { bytes = bytes, entries = rows, total = sum }
+end
+
+-- Extract a verified snapshot to a new local folder without updating any existing target.
+--@param archive table Immutable result from inspect.
+--@param destination string Requested full path below an existing local parent.
+--@param progress function|nil Callback with completed count, returning false to cancel between entries.
+--@return boolean|nil True only after the whole staging tree has been renamed.
+--@return string|nil Diagnostic key on failure.
+--@effect Creates one new tree. Failure cleanup touches only entries created in this invocation.
+function M.extract(archive, destination, progress)
+    local parent = util.dirname(destination)
+    if not destination:match("^%a:\\") or not normal(util.basename(destination)) or
+        util.canonical(destination) ~= destination or parent == destination then return nil, "zip_folder" end
+    if native.fs_stat(destination) then return nil, "zip_exists" end
+    local ancestor = parent
+    while true do
+        local info = native.fs_stat(ancestor)
+        if not info or info.reparse or not info.dir then return nil, "zip_folder" end
+        local above = util.dirname(ancestor)
+        if above == ancestor then break end
+        ancestor = above
+    end
+    local root = util.join(parent, "yaca-unzip-" .. util.hex(native.random_bytes(8)))
+    if not native.fs_mkdir(root, true) then return nil, "zip_folder" end
+    local created, dirs = { root }, { [root] = true }
+    -- Create a missing level once and reject links even when a directory appeared between steps.
+    --@param path string Path inside the new private extraction root.
+    --@return boolean True for an ordinary directory created by this transaction.
+    --@effect Registers each successful creation for reverse-order cleanup.
+    local function ensure(path)
+        if not dirs[path] then
+            if not native.fs_mkdir(path, true) then return false end
+            created[#created + 1], dirs[path] = path, true
+        end
+        local entry = native.fs_stat(path)
+        return entry and entry.dir and not entry.reparse
+    end
+    -- Verify bytes before writing and publish only when every entry was accounted for.
+    --@param none Captures the accepted archive and private root.
+    --@return boolean|nil True after the final move.
+    --@return string|nil Error key if publication failed.
+    --@effect Inflates one member at a time and never follows a stored link.
+    local function unpack_all()
+        for i, item in ipairs(archive.entries) do
+            if progress and not progress(i - 1) then return nil, "zip_cancel" end
+            local bytes = archive.bytes:sub(item.offset, item.offset + item.stored - 1)
+            local raw = native.zip_member(bytes, item.size, item.crc, item.method)
+            if not raw then return nil, "zip_bad" end
+            local path = root
+            if not ensure(path) then return nil, "zip_path" end
+            for part in item.path:gmatch("([^\\]+)\\") do
+                path = util.join(path, part)
+                if not ensure(path) then return nil, "zip_path" end
+            end
+            path = util.join(root, item.path)
+            if item.directory then
+                if not ensure(path) then return nil, "zip_path" end
+            elseif native.fs_write(path, raw, true) then created[#created + 1] = path
+            else return nil, "zip_folder" end
+        end
+        if not native.fs_rename(root, destination) then return nil, "zip_folder" end
+        return true
+    end
+    local safe, ok, issue = pcall(unpack_all)
+    if safe and ok then return true end
+    for i = #created, 1, -1 do
+        local path, intact = created[i], true
+        local directory = util.dirname(path)
+        while directory ~= parent do
+            local entry = dirs[directory] and native.fs_stat(directory)
+            if not entry or entry.reparse or not entry.dir then intact = false break end
+            directory = util.dirname(directory)
+        end
+        if intact then native.fs_remove(path) end
+    end
+    return nil, issue or "zip_folder"
+end
+
+return M

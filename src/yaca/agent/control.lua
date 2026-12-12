@@ -10,7 +10,7 @@ local M = { modes = { "off", "readonly", "control" } }
 M.pages = { general = "options", appearance = "appearance", models = "connections", permissions = "modes",
     input = "priorities", remote = "ssh", storage = "storage", shells = "shells", lua = "lua", editor = "editor",
     git = "git", help = "help", shortcuts = "shortcuts", credits = "credits", about = "about", history = "open",
-    workspaces = "workspace", marked = "marked", updates = "updates", scope = "permissions" }
+    workspaces = "workspace", marked = "marked", updates = "updates", scope = "permissions", zip = "zip" }
 local read = { "status", "help", "tabs", "settings", "models", "recent", "workspaces" }
 local write = { "open", "theme", "navigation", "mark", "new_chat", "select_tab", "move_tab", "close_tab",
     "previous", "next", "back", "set", "reorder", "fold", "select_model", "reasoning", "open_chat", "follow",
@@ -97,7 +97,7 @@ end
 function M.help(settings)
     local info = "Yaca is a portable 32-bit Windows application. Each chat has a workspace, independent mode, draft and reasoning setting. Settings are immediate except language. Context is XML. Built-in Lua, code editing, Git history and named remote profiles are available. Use the yaca tool, not shell or file edits, to operate the application."
     if M.capability(settings, "new_chat") then
-        info = info .. " Use action and optional string value. Read tabs, models, settings or recent before changing them. Positions start at 1. select_tab/close_tab/select_model/open_chat/topic use a position. move_tab uses from:to. reorder uses models|modes|input|shells followed by :from:to. open accepts general, appearance, models, permissions, input, remote, storage, shells, lua, editor, git, help, shortcuts, credits, about, history, workspaces, marked, scope, updates. theme(time/light/dark), navigation(on/off), mark(on/off), fold(marked|recent|tree followed by :on or :off), reasoning(level), zoom(80 to 150). set uses key=value from settings; booleans use on/off. No action grants permissions, returns keys or approves tools."
+        info = info .. " Use action and optional string value. Read tabs, models, settings or recent before changing them. Positions start at 1. select_tab/close_tab/select_model/open_chat/topic use a position. move_tab uses from:to. reorder uses models|modes|input|shells followed by :from:to. open accepts general, appearance, models, permissions, input, remote, storage, shells, lua, editor, git, zip, help, shortcuts, credits, about, history, workspaces, marked, scope, updates. theme(time/light/dark), navigation(on/off), mark(on/off), fold(marked|recent|tree followed by :on or :off), reasoning(level), zoom(80 to 150). set uses key=value from settings; booleans use on/off. No action grants permissions, returns keys or approves tools."
     end
     return info
 end

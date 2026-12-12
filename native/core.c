@@ -594,6 +594,40 @@ static int l_deflate(lua_State *L)
   return 1;
 }
 
+/* Inflate one bounded ZIP member and verify its size, input consumption and CRC before any file write.
+ * @param L lua_State* Member bytes, declared plain size, expected CRC and ZIP method (0 or 8).
+ * @return int result Uncompressed bytes or nil for any stream, length or checksum failure.
+ * @ownership Lua owns the output buffer. The inflater is closed before any Lua allocation.
+ * @error Rejects sizes outside the limits of the portable archive reader.
+ */
+static int l_zip_member(lua_State *L)
+{
+  size_t length;
+  const Bytef *input = (const Bytef *)luaL_checklstring(L, 1, &length);
+  lua_Integer expected = luaL_checkinteger(L, 2);
+  uLong checksum = (uLong)luaL_checkinteger(L, 3);
+  int method = (int)luaL_checkinteger(L, 4);
+  luaL_argcheck(L, length <= 67108864 && expected >= 0 && expected <= 33554432, 2, "invalid ZIP size");
+  const Bytef *plain = input;
+  int valid = method == 0 && length == (size_t)expected;
+  if (method == 8) {
+    z_stream stream = {0};
+    Bytef *output = lua_newuserdatauv(L, (size_t)expected + 1, 0);
+    stream.next_in = (Bytef *)input;
+    stream.avail_in = (uInt)length;
+    stream.next_out = output;
+    stream.avail_out = (uInt)expected + 1;
+    if (inflateInit2(&stream, -MAX_WBITS) == Z_OK) {
+      valid = inflate(&stream, Z_FINISH) == Z_STREAM_END && stream.total_out == (uLong)expected && !stream.avail_in;
+      inflateEnd(&stream);
+    }
+    plain = output;
+  }
+  if (valid && crc32(0, plain, (uInt)expected) == checksum) lua_pushlstring(L, (const char *)plain, (size_t)expected);
+  else lua_pushnil(L);
+  return 1;
+}
+
 /* Lua: now_ms() returns the low 32 bits of the system uptime in milliseconds.
  * @param L lua_State* Lua state receiving the value.
  * @return int result 1 value: milliseconds since system start (wraps after 49.7 days).
@@ -638,6 +672,7 @@ static const luaL_Reg core_functions[] = {
   {"text_utf16", l_text_utf16},
   {"inflate", l_inflate},
   {"deflate", l_deflate},
+  {"zip_member", l_zip_member},
   {"now_ms", l_now_ms},
   {"random_bytes", l_random_bytes},
   {NULL, NULL}

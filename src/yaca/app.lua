@@ -742,6 +742,10 @@ end
 --@return nil No return value.
 --@effect Prompts for unsaved work and lets the document cancel its own pending operations.
 local function close_tab(tab)
+    if tab.key == "zip" and tab.running then
+        native.ui_message(tab.root, tab.title, t("zip_busy"), "info")
+        return
+    end
     if tab.chat then
         local chat = tab.chat
         if chat.agent.running then
@@ -957,6 +961,10 @@ local function on_menu(app, id)
     elseif id == menu.editor then
         local tab = utility(app, "editor", t("editor_title"), "file", true)
         if tab then require("yaca.ui.source").show(tab) end
+    elseif id == menu.zip then
+        local tab = utility(app, "zip", t("zip"), "folder", false)
+        if tab then require("yaca.ui.extract").show(tab, app.archive_path) end
+        app.archive_path = nil
     elseif id == menu.git then
         local path = chat and chat.session.workspace or app.workspace
         local tab = utility(app, "git:" .. path:lower(), t("git_title"), "folder", false)
@@ -1243,6 +1251,12 @@ end
 --@return nil No return value.
 --@effect Cancels outstanding work, releases timers and terminates the native event loop.
 function M.quit(app, confirmed)
+    local extracting = tabs.find(app.tabs, "zip")
+    if extracting and extracting.running then
+        tabs.select(extracting)
+        native.ui_message(app.root, t("zip"), t("zip_busy"), "info")
+        return
+    end
     local pending = false
     for _, tab in ipairs(app.tabs.items) do
         local chat = tab.chat
@@ -1636,7 +1650,10 @@ function M.start(argv)
     end
     if argv[1] ~= "--selftest" then updates.schedule(app.updates) end
     local extension = (argv[1] or ""):lower():match("%.([%a]+)$")
-    if extension == "md" or extension == "markdown" or extension == "mdown" then
+    if extension == "zip" then
+        app.archive_path = native.fs_full_path(argv[1])
+        on_menu(app, window.MENU.zip)
+    elseif extension == "md" or extension == "markdown" or extension == "mdown" then
         local file = native.fs_full_path(argv[1])
         local info = file and native.fs_stat(file)
         if info and not info.dir then

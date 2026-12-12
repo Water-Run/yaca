@@ -431,8 +431,8 @@ static int l_fs_stat(lua_State *L)
   return 1;
 }
 
-/* Lua: fs_mkdir(path) creates one directory level; an existing directory counts as success.
- * @param L lua_State* Lua state holding the path.
+/* Lua: fs_mkdir(path, exclusive?) creates one directory level.
+ * @param L lua_State* Directory path and optional flag to reject an existing directory.
  * @return int result 1 on success (true), 2 on failure (nil, message).
  * @effect Creates a directory.
  */
@@ -441,7 +441,7 @@ static int l_fs_mkdir(lua_State *L)
   WCHAR *path = yaca_check_wide(L, 1);
   BOOL ok = CreateDirectoryW(path, NULL);
   DWORD code = GetLastError();
-  if (!ok && code == ERROR_ALREADY_EXISTS) {
+  if (!ok && code == ERROR_ALREADY_EXISTS && !lua_toboolean(L, 2)) {
     DWORD attributes = GetFileAttributesW(path);
     ok = attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_DIRECTORY);
   }

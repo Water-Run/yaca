@@ -5,7 +5,7 @@
 GDI 按当前 DPI 绘制。PNG 仅用于手册中的完整实机截图。
 
 2026-12-12 核对。图标取自各服务的官网、应用或文档站，只用于辨认连接。
-保留原配色。ICO 包含 16、20、24、32 和 48 像素的 32 位 DIB，供 XP 等系统显示。
+保留原配色。ICO 包含 16、24、32 和 48 像素的 32 位 DIB，前十项另含 20 像素。
 下表按预设顺序列出原图地址和打包后 ICO 的 SHA-256。商标归属见第三方声明。
 
 | 资源 | 来源 | ICO 校验值 |
@@ -20,3 +20,25 @@ GDI 按当前 DPI 绘制。PNG 仅用于手册中的完整实机截图。
 | 208 | [glm](https://bigmodel.cn/static/images/favicon.png) | `1a858be78145ed92d8af23f0b7f64a6ece8351403104d833501d3ffcf5db8221` |
 | 209 | [qwen](https://qwen.ai/favicon.ico) | `17d928793ae7fa1be30497e0c1327c0acd18cd274a4ba4830823598b9b72e6ec` |
 | 210 | [kimi](https://www.kimi.com/favicon-light.ico) | `05a32734f8c1d77df4dfce03345b8528d340de85b33b0abf4b0fa2454c53981d` |
+| 211 | [Poe](https://psc2.cf2.poecdn.net/assets/favicon.svg) | `a93401185d3a9f055f0ae5de8a32b5ad40d0888fe9c9c39cb445032de1a6276c` |
+| 212 | [阿里云百炼](https://img.alicdn.com/imgextra/i1/O1CN01Es0c28049TL083Vo_!!6000000002263-2-tps-64-64.png) | `fef431b532255d48f5af8d730ce3bfbe32612a062dfabe672af2c93f6bb03d3e` |
+
+## 模型预设核对
+
+新增渠道卡片使用小写代表型号。发往服务端的标识取自相应连接。
+以下是 2026-12-12 核对时的参考页。列表供手工选取，账号及地域可用性以服务商为准。
+
+| 渠道 | 默认请求标识与参考页 |
+|---|---|
+| DeepSeek | [deepseek-flash](https://api-docs.deepseek.com/)，代表型号显示为 deepseek-v4.1-flash |
+| MiMo | [mimo-v2.6-pro](https://mimo.mi.com/docs/quick-start/model) |
+| GPT | [gpt-6.3-astra](https://developers.openai.com/api/docs/models/gpt-6.3-astra) |
+| Claude | [claude-opus-5-5](https://platform.claude.com/docs/en/models/overview) |
+| Gemini | [gemini-4-neon](https://docs.cloud.google.com/gemini/platform/models/gemini/4-neon) |
+| Grok | [grok-4.7](https://docs.x.ai/developers/models/grok-4.7) |
+| MiniMax | [MiniMax-M4](https://www.minimax.io/blog/m4) |
+| GLM | [glm-5.4](https://docs.bigmodel.cn/cn/guide/start/model-overview) |
+| Qwen | [qwen4-max](https://help.aliyun.com/zh/model-studio/models) |
+| Kimi | [kimi-k3.1-pro](https://huggingface.co/moonshotai/Kimi-K3.1-Pro) |
+| Poe | [claude-sonnet-5.5](https://api.poe.com/v1/models)，核对每个机器人的工具支持、[接口和参数](https://creator.poe.com/docs/external-applications/openai-compatible-api) |
+| 阿里云百炼 | [deepseek-v4.1-flash-1017](https://help.aliyun.com/zh/model-studio/models)，使用[北京地域接口](https://help.aliyun.com/zh/model-studio/base-url) |

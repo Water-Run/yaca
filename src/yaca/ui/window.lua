@@ -31,6 +31,7 @@ M.MENU = {
     marked = 1017, mark = 1018, storage = 1019,
     add_workspace = 1021, shells = 1211, lua = 1212, editor = 1022, git = 1023,
     config = 1024, move_left = 1025, move_right = 1026,
+    zip = 1027,
 }
 
 M.COLORS = {
@@ -102,6 +103,7 @@ function M.shell(handlers)
             { separator = true },
             { id = M.MENU.document, text = t("menu_document") .. "\tCtrl+M" },
             { id = M.MENU.editor, text = t("editor_title") },
+            { id = M.MENU.zip, text = t("zip") },
             { id = M.MENU.git, text = t("git_title") },
             { id = M.MENU.workspace, text = t("menu_workspace") .. "\tCtrl+Shift+O" },
             { id = M.MENU.add_workspace, text = t("workspace_new") .. "..." },

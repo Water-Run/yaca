@@ -108,7 +108,13 @@ build/host/lua.exe test/shells.lua
 | `test/review.lua` | 模型判断的允许、拒绝、歧义、过期、半截回复、工具调用和删除回退 |
 | `test/stop.lua` | 嵌套 PowerShell 的停止延迟、停止日志和 XML 结果 |
 | `test/protected.lua` | 当前用户保护、拒绝明文、提示泄露检查、重启后取消、错误密码和重试。解锁成功后原消息只发送一次，核对配置及日志 |
-| `test/window.lua` | 归档重建、SSH 设置、提权菜单、工作树登记和移除、服务预设、七类设置、草稿、托盘与重新打开 |
+| `test/window.lua` | 归档重建、远程设置、提权、工作树、服务预设、九类设置、数值越界、时间轴、草稿和托盘 |
+| `test/control.lua` | 应用工具的关闭、只读和控制三档，启动参数及跨页动作，拒绝越权设置 |
+| `test/tabs.lua` | 标签拖动、位置保持、插图缩小、导引前后翻页、配置文件和代码草稿隔离 |
+| `test/interaction.lua` | 192 次拖动和 32 次页面切换，输出中位数、95 分位和 GDI 对象数 |
+| `test/drawing.lua` | 三种页面缩放、CPU 与 GDI 计数、流式阅读位置和恢复跟随 |
+| `test/studio.lua` | Lua 子进程、短脚本、临时文件长脚本、扩展库、停止、编辑器和 Git 历史 |
+| `test/archive.lua` | ZIP 预览、GBK 路径、校验失败、目录约束、取消和拒绝覆盖 |
 | `test/tasks.lua` | 多标签并行、后台审批、XML、历史、溢出和两种协议下随问的取消与隔离 |
 | `test/transport.lua` | HTTP 分块、断流、空正文、代理、连接失败，以及两种模型协议的 503 重试、401 和不完整响应 |
 | `test/large_context.lua` | 记录 XML 大小、目录扫描、读取及保存耗时，不含排版 |
@@ -130,7 +136,7 @@ build/host/ssh_fixture.exe
 |---|---|
 | `yaca.exe --selftest-core <目录> <报告>` | 在临时目录里检查本地基础工具：中文路径、编辑、搜索、`cmd` 输出、超时终止、Lua |
 | `yaca.exe --selftest-net <URL> <报告> [代理]` | 内置 HTTPS 客户端完成一次 GET |
-| `yaca.exe --selftest-ui <目录>` | 捕获 22 张窗口及标签页 BMP，解码 36 幅导引配图并写出报告 |
+| `yaca.exe --selftest-ui <目录>` | 捕获 22 张窗口及标签页 BMP，解码 40 幅导引配图并写出报告 |
 | `yaca.exe --selftest-agent <接口> <openai\|anthropic> <目录> <报告>` | 对一个模型接口跑完整一轮：流式、工具调用、确认、回传结果 |
 
 `--selftest-agent` 会自动批准所有操作，只能指向测试服务。
@@ -167,7 +173,7 @@ schtasks /Delete /TN yacaui /F
 ```
 
 等到 `report.txt` 写出后再删除本次创建的计划任务。检查 `welcome.bmp`、
-`main.bmp`、`settings.bmp`、`approval.bmp`、`history.bmp`、`guide.bmp`、
+`main.bmp`、`shells.bmp`、`approval.bmp`、`history.bmp`、`guide.bmp`、
 `appearance.bmp`、`permissions.bmp`、`btw.bmp`、`options.bmp`、`priorities.bmp`、
 `updates.bmp`、`about.bmp`、`connections.bmp`、`ssh.bmp`、`markdown.bmp`、
 `modes.bmp`、`shortcuts.bmp`、`storage.bmp`、`marked.bmp`、`workspace.bmp` 和

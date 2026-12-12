@@ -16,7 +16,7 @@ if argv[1] == "--version" or argv[1] == "--help" or argv[1] == "--status" then
     local version = require("yaca.app").VERSION
     if argv[1] == "--help" then
         io.write("yaca.exe [WORKSPACE] | --version | --status | --page NAME\n",
-            "general appearance models permissions input remote storage shells lua editor git help shortcuts credits about history workspaces\n")
+            "general appearance models permissions input remote storage shells lua editor git zip help shortcuts credits about history workspaces marked updates scope\n")
     elseif argv[1] == "--version" then io.write("yaca ", version, " x86\n")
     else
         local config = require("yaca.config")

@@ -4158,6 +4158,7 @@ static int l_ui_markdown_file(lua_State *L)
   const char *kind = luaL_optstring(L, 3, "markdown");
   int save = !strcmp(kind, "save");
   if (!strcmp(kind, "lua")) open.lpstrFilter = L"Lua (*.lua)\0*.lua\0*.*\0*.*\0";
+  if (!strcmp(kind, "zip")) open.lpstrFilter = L"ZIP (*.zip)\0*.zip\0";
   if (!strcmp(kind, "source") || save) open.lpstrFilter = L"*.*\0*.*\0Lua (*.lua)\0*.lua\0";
   if (save) open.Flags = (open.Flags & ~OFN_FILEMUSTEXIST) | OFN_OVERWRITEPROMPT | OFN_NOREADONLYRETURN;
   BOOL ok = save ? GetSaveFileNameW(&open) : GetOpenFileNameW(&open);

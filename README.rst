@@ -703,6 +703,18 @@ You can read the branch, commit IDs and up to 100 first-parent commits
 in a local SHA-1 repository without installing Git. This read-only view
 does not commit, push or synchronize with remote services.
 
+6.7 Extracting a ZIP
+~~~~~~~~~~~~~~~~~~~~
+
+Choose **File > Extract ZIP** and click **Open ZIP**. Check the names
+in the list. For an older Chinese archive, select **GBK** or **Big5**
+if needed. Specify a new folder under an existing local directory and
+click **Extract**. An existing destination will not be overwritten.
+
+The program reads single-volume ZIPs with stored or Deflate entries.
+Limits are 64 MB per archive, 4096 entries, 32 MB per extracted file
+and 256 MB in total. Encryption, ZIP64 and links are unsupported.
+
 
 7. Conversations and tasks
 --------------------------
