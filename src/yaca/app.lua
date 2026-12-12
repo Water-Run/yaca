@@ -267,6 +267,7 @@ local function refresh(app, state)
         and t("tokens", tokens(session.usage.input), tokens(session.usage.output)) or t("input_hint",
             app.settings.reverse and "Shift+Enter" or "Enter", t("input_" .. app.settings.order[1]),
             app.settings.reverse and "Enter" or "Shift+Enter")
+    if #session.messages == 0 then usage = app.settings.prefix .. "ask    " .. usage end
     window.set_context(app.window, session, loop.can_resume(app.agent), last_reply(session.facts or session.messages) ~= nil)
     if #app.agent.guides + #app.agent.queue > 0 then state = t("waiting_input", #app.agent.guides, #app.agent.queue) end
     window.set_status(app.window, state, configured and app.settings.model or t("connect"), usage, app.settings.permission)

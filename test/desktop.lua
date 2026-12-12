@@ -227,6 +227,34 @@ test("XML synchronization and isolation", function()
     backup.request(app, app.catalog, true)
     expect("synced")
     equal(native.fs_read(path), native.fs_read(assert(sessions.path(settings.data_dir, session.id))))
+    local latest = native.fs_read(path)
+    assert(sessions.delete(settings.data_dir, session.id))
+    backup.request(app, app.catalog, true)
+    expect("failed")
+    equal(native.fs_read(path), latest, "previous backup after source deletion")
     backup.stop(app)
     equal(backup.status(app, app.catalog[1]), "off")
+end)
+
+-- Distinct records with identical display names must keep their keys when reordered or edited.
+--@param none No arguments.
+--@return nil No return value.
+--@effect Creates and reloads a disposable connection catalog.
+--@error Raises if an editor follows a stale row index or a removed key survives a write.
+test("stable live connection identities", function()
+    local settings = assert(config.load(temp("profiles")))
+    local first, second = catalog.defaults(1), catalog.defaults(1)
+    first.api_key, second.api_key = "test-first", "test-second"
+    first.timeout, second.timeout, first.proxy, second.proxy = 30, 30, "", ""
+    assert(config.publish(settings, { first, second }))
+    assert(config.publish(settings, { second, first }))
+    local replacement = config.connection(first)
+    replacement.model = "edited"
+    assert(config.publish(settings, { second, first }, first, replacement))
+    local rows = config.profiles(assert(config.load(settings.data_dir)))
+    equal(rows[1].api_key, second.api_key)
+    equal(rows[2].api_key, first.api_key)
+    equal(rows[2].model, "edited")
+    assert(config.publish(settings, { second }))
+    assert(not settings.source:find("test-first", 1, true))
 end)

@@ -125,7 +125,18 @@ function M.ui(app_module, directory)
             assert(not app.tabs.active.chat and app.tabs.active.body, "expected an embedded document")
             if command == menu.help then
                 assert(app.tabs.active.illustrated, "missing guide picture")
-                report[#report + 1] = "guide image decoded"
+                local check = kit.create("button", app.tabs.active.body)
+                native.ui_show(check, false)
+                for _, base in ipairs({ 400, 500 }) do
+                    local chapters = require("yaca.ui.help").chapters(native.ui_manual(base == 400))
+                    local count = 0
+                    for _, chapter in ipairs(chapters) do count = count + #chapter.figures end
+                    assert(#chapters == 12 and count == 16, "incomplete embedded manual")
+                    for i = 1, count do
+                        assert(native.ui_picture(check, base + i), "missing illustration " .. (base + i))
+                    end
+                end
+                report[#report + 1] = "both guides: 12 chapters each, all 32 pictures decoded"
             end
             capture(app.root, filename)
             app.menu(menu.close_tab)
