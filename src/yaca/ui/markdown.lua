@@ -1,105 +1,220 @@
 --[[
 Author: WaterRun
-Date: 2026-12-10
+Date: 2026-12-12
 File: markdown.lua
-Description: Converts the Markdown subset models usually write (headings, lists, quotes, fenced code, inline code, bold, italic, links) into styled text segments for the RichEdit transcript.
+Description: Render the embedded MD4C event stream to native RichEdit runs. The chat, side answers and document reader share nested styles, tables, lists, diagnostics and fenced code.
 ]]
 
+local native = require("yaca.native")
+local ink = require("yaca.ui.ink")
+local util = require("yaca.util")
 local M = {}
 
-M.THEME = {
-    code_back = 0xF2F3F5,
-    inline_back = 0xEDEEF0,
-    quote = 0x57606A,
-    heading = 0x1F2328,
-    link = 0x0969DA,
+local styles = {
+    em = { italic = true }, strong = { bold = true }, del = { strike = true, color = ink.muted },
+    ins = { underline = true, color = ink.green }, mark = { bold = true, color = ink.yellow, back = ink.highlight },
+    code = { mono = true, back = ink.path, color = ink.sky, scale = 96 },
+    a = { color = ink.sky, underline = true }, image = { color = ink.purple, italic = true },
+    quote = { italic = true, color = ink.muted }, th = { mono = true, bold = true, color = ink.indigo, back = ink.code },
+    td = { mono = true }, footnote = { color = ink.muted, scale = 92 },
 }
+local alert_colors = { note = ink.sky, tip = ink.green, important = ink.purple, warning = ink.orange, caution = ink.red }
 
--- Split one line into inline-styled segments.
---@param line string Line text without its terminator.
---@param base table Style inherited by every segment (copied, not changed).
---@param out table Segment list receiving {text, style} entries.
---@return nil No return value.
---@effect Appends newly styled segments to out.
-local function inline(line, base, out)
-    local position = 1
-    -- Append text with a style derived from the base style.
-    --@param text string Segment text.
-    --@param extra table|nil Style fields to add.
-    --@return nil No return value.
-    --@effect Appends a segment with a copied style to the enclosing output list.
-    local function emit(text, extra)
-        if text == "" then return end
-        local style = {}
-        for key, value in pairs(base) do style[key] = value end
-        for key, value in pairs(extra or {}) do style[key] = value end
-        out[#out + 1] = { text = text, style = style }
+-- Compose a style without mutating shared palette entries.
+--@param parent table Current formatting attributes.
+--@param changes table Fields introduced by this nested span.
+--@return table Merged style.
+local function combine(parent, changes)
+    local style = {}
+    for k, v in pairs(parent) do style[k] = v end
+    for k, v in pairs(changes) do style[k] = v end
+    return style
+end
+
+-- Count approximate monospace cells, retaining full-width CJK alignment.
+--@param text string UTF-8 cell content.
+--@return integer Display columns, excluding common combining marks.
+local function columns(text)
+    local width = 0
+    for _, c in utf8.codes(text) do
+        if c >= 0x1100 and (c <= 0x115f or c >= 0x2e80 and c <= 0xa4cf
+            or c >= 0xac00 and c <= 0xd7a3 or c >= 0xf900 and c <= 0xfaff
+            or c >= 0xff01 and c <= 0xff60 or c >= 0x1f300) then width = width + 2
+        elseif c < 0x300 or c > 0x36f then width = width + 1 end
     end
-    while position <= #line do
-        local code_start, code_end, code = line:find("^`([^`]+)`", position)
-        local bold_start, bold_end, bold = line:find("^%*%*(.-%S)%*%*", position)
-        local italic_start, italic_end, italic = line:find("^%*([^%*%s][^%*]-)%*", position)
-        local link_start, link_end, label, url = line:find("^%[([^%]]+)%]%(([^%)%s]+)%)", position)
-        if code_start then
-            emit(code, { mono = true, back = M.THEME.inline_back })
-            position = code_end + 1
-        elseif bold_start then
-            emit(bold, { bold = true })
-            position = bold_end + 1
-        elseif italic_start then
-            emit(italic, { italic = true })
-            position = italic_end + 1
-        elseif link_start then
-            emit(label, { color = M.THEME.link })
-            if url ~= label then emit(" (" .. url .. ")", { color = M.THEME.quote }) end
-            position = link_end + 1
-        else
-            local next_special = line:find("[`%*%[]", position + 1) or (#line + 1)
-            emit(line:sub(position, next_special - 1))
-            position = next_special
+    return width
+end
+
+-- Align all cells after measuring a table. Keep each cell's styled runs intact.
+--@param rows table Parsed rows containing cells and their segment lists.
+--@param out table Parent document runs.
+--@return nil No return value.
+--@effect Appends aligned heading and body rows to out.
+local function table_rows(rows, out)
+    local widths = {}
+    for _, row in ipairs(rows) do
+        for i, cell in ipairs(row) do
+            cell.width = 0
+            for _, part in ipairs(cell) do cell.width = cell.width + columns(part.text) end
+            widths[i] = math.min(56, math.max(widths[i] or 0, cell.width))
         end
+    end
+    for _, row in ipairs(rows) do
+        for i, cell in ipairs(row) do
+            local gap = math.max(0, widths[i] - cell.width)
+            local left = cell.align == 3 and gap or cell.align == 2 and gap // 2 or 0
+            if left > 0 then out[#out + 1] = { text = string.rep(" ", left), style = cell.style } end
+            for _, part in ipairs(cell) do out[#out + 1] = part end
+            if i < #row then
+                out[#out + 1] = { text = string.rep(" ", gap - left + 3), style = cell.style }
+            end
+        end
+        out[#out + 1] = { text = "\n", style = {} }
     end
 end
 
--- Render Markdown text into styled segments.
---@param text string Markdown with LF line ends.
---@return table Array of {text, style}; style fields: bold, italic, mono, color, back, scale, indent.
-function M.render(text)
-    local out = {}
-    local in_code = false
-    local lines = {}
-    for line in (text .. "\n"):gmatch("(.-)\n") do lines[#lines + 1] = line end
-    while #lines > 0 and lines[#lines]:match("^%s*$") do lines[#lines] = nil end
-    for _, line in ipairs(lines) do
-        if line:match("^%s*```") then
-            in_code = not in_code
-        elseif in_code then
-            out[#out + 1] = { text = line .. "\n", style = { mono = true, back = M.THEME.code_back, indent = 12 } }
+-- Decode a numeric entity that was not in the named entity table.
+--@param text string Entity including the ampersand and terminator.
+--@return string Unicode character, replacement character for an invalid scalar or the original name.
+local function entity(text)
+    local code = tonumber(text:match("^&#(%d+);$") or "") or tonumber(text:match("^&#[Xx](%x+);$") or "", 16)
+    if not code then return text end
+    if code <= 0 or code > 0x10ffff or code >= 0xd800 and code <= 0xdfff then return "�" end
+    return utf8.char(code)
+end
+
+-- Translate balanced parser events using explicit stacks for nested emphasis and lists.
+--@param text string Markdown source, using LF line endings.
+--@param plain boolean|nil Use the uncolored standard Markdown viewer with no extra emphasis syntax.
+--@return table Text segments containing text and style tables. Oversized input falls back to literal source.
+--@return string|nil Explanation of any parser fallback.
+function M.render(text, plain)
+    local events, reason = native.markdown(text, plain)
+    if not events then return { { text = text, style = { mono = true } } }, reason end
+    local out, parents, lists, style = {}, {}, {}, {}
+    local rows, cell, code, language, destination, label
+    local at_start, item_start = true, false
+    -- Add text to the current document or table cell, coalescing same-style fragments.
+    --@param value string Literal display text.
+    --@param extra table|nil Additional formatting for this fragment.
+    --@return nil No return value.
+    --@effect Appends a run and records line state for subsequent paragraph breaks.
+    local function emit(value, extra)
+        if value == "" then return end
+        if label then label[#label + 1] = value end
+        local target = cell or out
+        local format = extra and combine(style, extra) or style
+        local last = target[#target]
+        if last and last.style == format and #last.text < 4096 then
+            last.text = last.text .. value
         else
-            local level, heading = line:match("^(#+)%s+(.*)$")
-            local bullet_indent, bullet_text = line:match("^(%s*)[%-%*%+]%s+(.*)$")
-            local number_indent, number, number_text = line:match("^(%s*)(%d+[%.%)])%s+(.*)$")
-            local quote = line:match("^>%s?(.*)$")
-            if level then
-                inline(heading, { bold = true, color = M.THEME.heading, scale = #level == 1 and 130 or (#level == 2 and 117 or 105) }, out)
-            elseif bullet_text then
-                local indent = 8 + math.min(#bullet_indent, 8) * 6
-                out[#out + 1] = { text = "\226\128\162 ", style = { indent = indent } }
-                inline(bullet_text, { indent = indent }, out)
-            elseif number_text then
-                local indent = 8 + math.min(#number_indent, 8) * 6
-                out[#out + 1] = { text = number .. " ", style = { indent = indent } }
-                inline(number_text, { indent = indent }, out)
-            elseif quote then
-                inline(quote, { color = M.THEME.quote, indent = 12 }, out)
-            elseif line:match("^%s*|") then
-                out[#out + 1] = { text = line, style = { mono = true } }
-            elseif line:match("^%s*[-*_][-*_%s]*$") and #line:gsub("%s", "") >= 3 then
-                out[#out + 1] = { text = string.rep("-", 40), style = { color = M.THEME.quote } }
-            else
-                inline(line, {}, out)
+            target[#target + 1] = { text = value, style = format }
+        end
+        at_start, item_start = value:sub(-1) == "\n", false
+    end
+    -- Finish an open paragraph without doubling nested list and quote separators.
+    --@param none Uses the current line state.
+    --@return nil No return value.
+    --@effect Appends a single line break only when needed.
+    local function newline()
+        if not at_start then emit("\n") end
+    end
+    for _, event in ipairs(events) do
+        local key, value = event[1], event[2]
+        if key == "text" or key == "raw" or key == "entity" then
+            if code then code[#code + 1] = value
+            elseif key == "entity" then emit(entity(value))
+            elseif key == "raw" and value:lower():match("^<br%s*/?>$") then newline()
+            elseif key == "raw" then emit(value, { color = ink.muted, mono = true })
+            else emit(value) end
+        elseif key == "soft" then emit(" ")
+        elseif key == "br" then emit("\n")
+        elseif key:sub(1, 1) ~= "/" then
+            parents[#parents + 1] = style
+            if styles[key] then style = combine(style, styles[key]) end
+            if key == "p" or key == "h" then
+                if not item_start then newline() end
+                if key == "h" then
+                    local scales = { 134, 120, 110, 105, 100, 96 }
+                    style = combine(style, { bold = true, scale = scales[value], color = ink.body })
+                end
+            elseif key == "quote" or key == "alert" then
+                newline()
+                style = combine(style, { indent = (style.indent or 0) + 14 })
+                if key == "alert" then
+                    emit(value:upper(), { color = alert_colors[value:lower()] or ink.indigo, bold = true })
+                    newline()
+                else
+                    emit("│ ", { color = ink.sky, bold = true })
+                    item_start = true
+                end
+            elseif key == "ol" or key == "ul" then
+                newline()
+                lists[#lists + 1] = { number = value }
+            elseif key == "li" then
+                newline()
+                local list = lists[#lists]
+                local marker = list.number and (list.number .. ". ") or "• "
+                if list.number then list.number = list.number + 1 end
+                style = combine(style, { indent = math.min(136, (style.indent or 0) + 14) })
+                if value ~= nil then marker = value and "[x] " or "[ ] " end
+                emit(marker, { color = value == nil and ink.indigo or value and ink.green or ink.gold, bold = true })
+                item_start = true
+            elseif key == "hr" then
+                newline()
+                emit(string.rep("─", 28) .. "\n", { color = ink.muted })
+            elseif key == "pre" then
+                newline()
+                code, language = {}, value:lower()
+            elseif key == "a" or key == "image" then
+                if key == "image" then emit("▧ ") end
+                destination, label = value, {}
+            elseif key == "ref" or key == "footnote" then
+                if key == "footnote" then newline() end
+                emit("[" .. value .. "]", { color = ink.sky, bold = true, scale = 88 })
+                if key == "footnote" then emit(" ") item_start = true end
+            elseif key == "table" then newline() rows = {}
+            elseif key == "tr" then rows[#rows + 1] = {}
+            elseif key == "td" or key == "th" then
+                cell = { style = style, align = value }
+                local row = rows[#rows]
+                row[#row + 1] = cell
             end
-            out[#out + 1] = { text = "\n", style = {} }
+        else
+            if key == "/pre" then
+                for _, line in ipairs(util.lines(table.concat(code))) do
+                    if plain then emit(line .. "\n", { mono = true, indent = 12 })
+                    else
+                        for _, part in ipairs(ink.line(line, false, true, language)) do emit(part.text, part.style) end
+                    end
+                end
+                code = nil
+            elseif key == "/ul" or key == "/ol" then
+                lists[#lists] = nil
+                newline()
+            elseif key == "/li" or key == "/p" or key == "/quote" or key == "/alert"
+                or key == "/h" or key == "/footnote" then newline()
+            elseif key == "/th" or key == "/td" then cell = nil
+            elseif key == "/table" then
+                table_rows(rows, out)
+                rows, at_start = nil, true
+            end
+            style = table.remove(parents)
+            if key == "/a" or key == "/image" then
+                local shown = table.concat(label or {})
+                label = nil
+                if destination and destination ~= "" and shown ~= destination and #destination <= 2048 then
+                    emit(" (" .. destination .. ")", { color = ink.muted, italic = true, scale = 92 })
+                end
+                destination = nil
+            end
+        end
+    end
+    if plain then
+        for _, part in ipairs(out) do
+            local copy = combine(part.style, {})
+            copy.color, copy.back = nil, nil
+            part.style = copy
         end
     end
     return out

@@ -5,7 +5,7 @@
 # Description: Exercises both packaged agent protocols on loopback, including retries, interrupted streams and persisted tool results. Compatible with Python 2.7 on Server 2008.
 
 from __future__ import print_function
-import glob
+import context_files
 import json
 import os
 import shutil
@@ -109,10 +109,9 @@ def verify(server, directory):
     assert ids == ["call_write", "call_read"] and "YACA_OK" in results[1]["content"], results
     with open(os.path.join(directory, "proof.txt"), "rb") as source:
         assert source.read() == b"YACA_OK"
-    files = glob.glob(os.path.join(directory, "data", "sessions", "*.json"))
+    files = context_files.files(os.path.join(directory, "data"))
     assert len(files) == 1
-    with open(files[0], "rb") as source:
-        saved = json.loads(source.read().decode("utf-8"))["messages"]
+    saved = context_files.messages(files[0])
     assert len(saved) == 5 and saved[-1]["content"] == "verified", saved
     assert [record["tool_call_id"] for record in saved[2:4]] == ids
 

@@ -2,7 +2,111 @@
 
 更新日期：2026-12-12。版本 `1.0.0`（未发布）。
 
-## Agent 回合与单文件打包（2026-12-12）
+## 当前单文件候选版（2026-12-12）
+
+程序仍未发布。唯一候选附件为 `build/release/v1.0.0/yaca.exe`，实际大小
+5,897,216 字节。构建输出、候选目录和 Server 2008 交互桌面的程序已分别校验。
+SHA-256 为 `966a358c6c4a5ac15aa2d657d6d8f0514d712e2cb6e9a3a51e547d3291d150e3`。
+发行正文草稿在 `build/release/v1.0.0.md`，规范见 [RELEASE.md](RELEASE.md)。
+本节以下的历史摘要只对应当时的程序，旧版 ZIP 不再作为交付物。
+
+| 项目 | 本次实测 |
+|---|---|
+| 构建 | 普通构建及 dist 通过。Lua 5.5.1、luainstaller 1.8.5、Mbed TLS 3.6.7、Expat 2.11.0、MD4C 0.6.0、libssh2 1.11.1。PE32 i686，GUI 5.1，10 个系统 DLL，350 个具名导入。版本、清单、6 个图标、许可证和第三方声明与源文件一致 |
+| Windows 11 x64 和 Server 2008 SP2 x64 | 各通过 54 项单测、核心自检、6 项 HTTP、6 项 OpenAI / Anthropic 回环用例、两种协议的并行随问、窗口和启动恢复测试。界面自检分别使用 192 和 96 DPI，各捕获 13 个窗口或状态 |
+| 文件与恢复 | 校验旧版最小 XML、驱动器盘符大小写、UNC、长目录、并发写入、旧文件归档和取消、配置注释与默认值、损坏的 XML 和字节载体。未对现有用户数据做迁移 |
+| 权限与任务 | 覆盖四模式、五项能力、实时切换后阻止未开始的写入、下一轮收紧工具与提示词、单次批准、插入、引导、排队及其 XML 标识。验证模式排序、拖动输入优先级、反转设置、模型列表新增与上移 |
+| 账号 | Windows 11 验证取消提升后保留窗口，2008 验证已有管理员权限时按钮禁用。重新打开工作目录与 XML 已测。未实际接受 UAC 切换身份 |
+| 命令和 SSH | Windows 11 实际运行 PowerShell 5.1 和 pwsh 7.7，2008 实际运行 Windows PowerShell 1.0，未发现 pwsh。两端验证密码未写入 INI。Windows 11 以 32 位测试宿主连接临时回环 SSH 服务，核对错误指纹先于认证拒绝、密码和 RSA PEM 两种方式、命令、输出及退出码。未对真实业务主机执行 SSH 任务 |
+| HTTPS 与更新 | Server 2008 使用内置证书访问 Lua 官网返回 200。GitHub 最新正式版接口返回 404，未查到公开正式版。升级、无效附件、预发行、每日检查及无模型密钥的请求使用模拟返回验证 |
+| 大会话 | 400 条消息，12,188,742 字节。2008 保存 1685 ms，读取并校验 234 ms。Windows 11 保存 484 ms，读取 125 ms。两端重复列目录低于计时分辨率。单次本地测量不包括排版，单个 XML 上限 32 MiB |
+| 手册 | 双语各 12 章、34 个编号标题、11 张插图。截图来自隔离交互桌面的实机窗口，答复由回环服务产生。截图归档校验值为 `29fd3bd8d5dae31d82dd3f6d89086a3009335ad8683ee295d29fd43c4f26e579`。三份 RST 的 docutils 警告及超宽行均为 0，离线 HTML、图片、互链和 CRLF 文本均经检查 |
+| 注释 | 70 份自有文件、920 个声明、0 项遗漏。清单在 `build/manual/coverage-final.txt`。本次变更的语义复核见 [REVIEW-1.0.0.md](REVIEW-1.0.0.md) |
+
+XP SP3 和 Windows 7 SP1 只做逻辑验证。相对上一版共有 19 个新增导入，
+核对了 XP 的 [COMDLG32](https://xpdll.nirsoft.net/comdlg32_dll.html)、
+[GDI32](https://xpdll.nirsoft.net/gdi32_dll.html)、
+[KERNEL32](https://xpdll.nirsoft.net/kernel32_dll.html)、
+[msvcrt](https://xpdll.nirsoft.net/msvcrt_dll.html)、
+[SHELL32](https://xpdll.nirsoft.net/shell32_dll.html)、
+[USER32](https://xpdll.nirsoft.net/user32_dll.html) 和
+[WS2_32](https://xpdll.nirsoft.net/ws2_32_dll.html) 导出表。系统盾牌按需加载。
+菜单、外边框和滚动条仍可能保留 Windows 颜色。当前版本没有进行真实付费模型验证。
+
+打包过程中 luainstaller 1.8.5 有一次完成 ABI 探针后清理失败。已向
+LuaInstaller 对话同步该错误，保持依赖锁不变，重试后通过。未创建标签或在线发行版。
+
+## 早期窗口与现场功能验收（2026-12-12）
+
+功能、权限矩阵与尚未提供的能力见[功能与权限清单](CAPABILITIES.md)。
+以下为本轮窗口外观、双圆动效、随问、权限分离和网络并发改动后的最终产物。
+常规打包器仍为锁定的 luainstaller 1.8.5。
+
+| 文件 | SHA-256 |
+|---|---|
+| `build/out/yaca-1.0.0-win32.zip` | `bdbb970298f825bc575657428320e299ff4c0fc4b8ff97d91cf7175e581d2910` |
+| 包内及 `build/out/yaca.exe` | `51c40e91cbbbf4d5264b61f9dd7604d75dcb3176685ff2ac00c4eb18bbd039af` |
+
+| 项目 | 结果 |
+|---|---|
+| 构建和打包 | 普通构建和 dist 均通过 PE 审计。ZIP 五个文件的 CRC、CRLF、互链和内容一致。应用版本、清单、六个 BMP 图标与输入一致 |
+| Windows 11 x64 与 Windows Server 2008 SP2 x64 | 两端 ZIP 和 exe 摘要相同。各通过 45 项单测、12 项核心工具、6 项 HTTP、6 项双协议回环和窗口操作测试。旧系统 HTTPS 访问返回 200 |
+| 随问 | 两端均以 OpenAI 和 Anthropic 回环服务保持主回复未结束，独立发起并取消随问、拒绝随问工具调用、完成后续随问。主回复正常结束，会话仍只有原问题与主回复 |
+| 权限 | 两端真实窗口均通过。仅给予命令会话授权后，Lua 仍弹出独立确认。权限窗口显示一项会话授权和两项逐次确认，撤销后再次请求相同命令，重新弹出确认框。旧机与本机的管理员组状态分别为启用和未启用 |
+| 窗口和动效 | Windows 11（192 DPI）核对中英文及浅深色；Server 2008（96 DPI）在交互桌面生成两套各九张窗口截图。两端通过窄窗口、设置保存及跨午夜时段校验。Windows 11 实际启动采样 20 帧中有 19 帧不同，流式回复采样 27 帧均不同 |
+| 定时换色 | Windows 11 专用配置在 09:56 从浅色切换为深色。进程未重启，切换前后的 RichEdit 对话文字一致。单测对默认时段和跨午夜时段各检查全天 1440 个分钟值 |
+| 文档与注释 | 三份 rst 经 docutils HTML4 渲染，0 警告，行宽检查通过。两份手册均为 11 章、10 个二级小节、9 个简单表格。注释覆盖 53 个文件、711 个声明，0 缺项。[语义复核范围](REVIEW-1.0.0.md) |
+
+XP SP3 和 Windows 7 SP1 只做逻辑验证。最终程序为 PE32、GUI 5.1、msvcrt 和
+9 个系统 DLL，共 331 个具名导入。与下方 324 项的窗口包相比，删除 5 项、新增
+12 项。逐项复核了 XP 的 [ADVAPI32](https://xpdll.nirsoft.net/advapi32_dll.html)、
+[GDI32](https://xpdll.nirsoft.net/gdi32_dll.html)、
+[KERNEL32](https://xpdll.nirsoft.net/kernel32_dll.html) 和
+[USER32](https://xpdll.nirsoft.net/user32_dll.html) 导出表，同时核对既有的
+`CheckTokenMembership`。标题栏深色属性按运行时能力请求，缺少 DWM 时保留系统外框。
+未安装字体或额外运行库。原生菜单、滚动条及部分标题栏仍由 Windows 决定颜色。
+
+证据在 `build/carbon/`，包括 `final-local.txt`、`final-remote.txt`、
+`motion-and-clock.txt`、`grants.txt`、`grants-server.txt`、`inventory.json`
+及 `resources-and-package.txt`。实机目录为测试账号下的
+`yaca-qa-20261212-51c4`，两次交互桌面任务均已删除。本轮验证使用回环模型服务，
+未重新连接真实模型。并发流程使用 HTTP 回环，另以独立 HTTPS 请求核对 TLS。
+
+## 上一轮窗口验收（2026-12-12）
+
+以 `fb64755` 为基准，重构主窗口、模型设置、操作确认、对话检索与内置使用指南。
+中英文手册按同一顺序说明安装、首次连接、任务、权限和恢复对话。
+常规构建使用锁定的 luainstaller 1.8.5。以下结果只适用于表中产物。
+
+| 文件 | SHA-256 |
+|---|---|
+| `build/out/yaca-1.0.0-win32.zip` | `a95874dcd103d713156b6bd129fa805bacd8d278d68563a6a399787df2ff4407` |
+| 包内及 `build/out/yaca.exe` | `c157d87fc5a0947a696edb75a7b6e5b2deea5a8ab1d61625bd53045426900437` |
+
+| 项目 | 结果 |
+|---|---|
+| 构建、打包 | 普通构建与 `dist` 均通过。ZIP 根目录五个文件、CRC、三份文档互链和 CRLF 核对通过。清单、版本、六个图标与源文件一致 |
+| Windows 11 x64 与 Server 2008 SP2 x64 | ZIP 和 exe 两端摘要相同。分别通过 40 项单测、12 项核心工具检查、6 项 HTTP 传输和 6 项双协议回环测试。Server 2008 内置 HTTPS 返回 200 |
+| 正常窗口 | 两端验证首次启动、任务示例、草稿切换、配置校验及密钥显隐、只读开关、历史筛选、删除当前对话后退出、窄窗口和使用指南。回环服务驱动中途补充、菜单继续和重复拒绝，均为 5 次请求、12 条会话消息 |
+| 显示 | 核对 Windows 11 的中英文窗口及 Server 2008 交互桌面的中文窗口，分别为 192 和 96 DPI。欢迎页、对话、设置、审批、历史、指南六张 BMP 均生成。修正了高 DPI 分隔线位置与旧字体的审批标题分隔符 |
+| 侧栏与复制 | 在 Server 2008 的独立 SSH 会话中选择侧栏历史，核对剪贴板中的 Markdown 原文、中文和 CRLF。测试只使用空的 Session 0 剪贴板 |
+| 文档与注释 | 三份 rst 在 docutils 0.23.1 的 HTML4 模式下零警告，行宽不超过 78 列。两份 README 各 11 章，含 8 个二级小节和 8 个简单表格。注释检查覆盖 47 个文件、636 个声明，0 缺项。[语义复核记录](REVIEW-1.0.0.md)列出改动文件及核对范围 |
+
+XP SP3 和 Windows 7 SP1 只做逻辑验证。PE32、GUI 5.1、i686、msvcrt 和 9 个系统
+DLL 保持不变。与上轮常规包相比，保留 287 个导入，新增 37 个，共 324 个。
+已逐名核对 XP 的 [GDI32](https://xpdll.nirsoft.net/gdi32_dll.html)（15）、
+[USER32](https://xpdll.nirsoft.net/user32_dll.html)（16）、
+[KERNEL32](https://xpdll.nirsoft.net/kernel32_dll.html)（5）和
+[msvcrt](https://xpdll.nirsoft.net/msvcrt_dll.html)（1）导出表。未增加运行库或
+运行时解包步骤。系统版本、字体、RichEdit 和作业对象的旧系统回退仍保留。
+
+本地证据目录为 `build/ui-20261212/`。最终报告见 `final-local.txt`、
+`final-remote.txt`、`final-resources.txt`、`xp-new-imports.json` 和
+`verified.json`。截图在 `final-ui/`、`en/ui/` 和 `final-server/ui-stable/`。
+实机目录为测试账号主目录下的 `yaca-ui-20261212-c157`。交互桌面自检任务已删除。
+本次使用模拟模型服务，未以真实模型、XP 或 Windows 7 实机重新验收。
+
+## Agent 回合与单文件打包（2026-12-12，窗口重构前）
 
 本次常规构建锁定 luainstaller 1.8.5。1.9 联调构建使用独立目录中解出的
 [`cb1d6898709eb22d0ede8710dc9dbfd79575a084`](https://github.com/Water-Run/luainstaller/commit/cb1d6898709eb22d0ede8710dc9dbfd79575a084)，
@@ -106,8 +210,8 @@ XP 和 Win7 SP1 按约定做逻辑验证。XP 的逐 DLL 匹配、版本号及�
 - Agent：OpenAI Chat Completions 与 Anthropic Messages 流式协议；九个工具；
   标准 / 只读权限与确认框；自动与手动上下文压缩；`AGENTS.md` / `CLAUDE.md` / `YACA.md`；
   会话保存与打开、补充指示、继续任务、工具批次恢复及重复操作确认。
-- 界面：主窗口（工作目录栏、RichEdit 对话、输入框、状态栏、菜单）、模型设置（含连接测试）、
-  操作确认、打开对话；中英文界面；按 DPI 缩放；Common Controls 6 视觉样式。
+- 界面：工作目录、最近对话侧栏、可检索的对话列表、RichEdit、任务编辑与补充、
+  模型设置及连接测试、操作审批、快捷键指南。中英文界面，按 DPI 缩放。
 - Logo：根目录 `logo.svg`，由 Lua Logo 去掉文字、两个圆改成对视微笑的智能体（眼睛与月牙形的嘴都由圆构成），只用圆；
   已生成图标并嵌入 exe。
 - 用户文档使用 reStructuredText：`README.rst`、`README-zh.rst`、`THIRD_PARTY_NOTICES.rst`，
@@ -225,9 +329,10 @@ Qwen 模型均跑通两种协议，真实回合各有 8 条持久化消息。以
 
 ## 已知限制与后续选项
 
-- 已知限制：网络请求串行执行；支持 HTTP 代理，HTTPS 走 CONNECT；不支持 gzip 响应；
+- 已知限制：主任务和随问可以并发请求，服务端可能串行处理。支持 HTTP 代理，
+  HTTPS 走 CONNECT，不支持 gzip 响应；
   `read` 可按行读取大文件，每行预览上限 2000 字节，深处的页从文件开头扫描；
   API Key 明文存放。
-- 可考虑：多模型配置切换、导出对话为 Markdown、附带工具包（7-Zip、curl 等）。
+- 可供取舍的范围见[功能与权限清单](CAPABILITIES.md)。
 - luainstaller 1.9 的公开选项已通过联调。正式切换依赖时应锁定发布标签及提交，
   移除 1.8 专用的编译器包装、依赖扫描垫片及参数回退。保留 32 位测试解释器。

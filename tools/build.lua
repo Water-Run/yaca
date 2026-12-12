@@ -7,7 +7,7 @@ Description: Builds the single-file yaca.exe: verifies pinned sources, builds st
 
 -- Usage (from Git Bash in the repository root):
 --   lua55 tools/build.lua            build build/out/yaca.exe
---   lua55 tools/build.lua dist       build, audit and create the portable ZIP
+--   lua55 tools/build.lua dist       build, audit and stage the single release asset
 --   lua55 tools/build.lua preview <checkout>  test LuaInstaller 1.9 under build/preview
 --   lua55 tools/build.lua clean      remove build outputs, keep the download cache
 -- Environment:
@@ -46,7 +46,7 @@ local CFLAGS = {
 }
 
 -- The console test host and the 1.8 launcher use a preload hook; 1.9 handles registration itself.
-local SYSTEM_LIBRARIES = { "ws2_32", "ole32", "uuid", "gdi32", "comctl32" }
+local SYSTEM_LIBRARIES = { "ws2_32", "ole32", "uuid", "gdi32", "comctl32", "comdlg32" }
 local LINK_EXTRA = {
     "-DluaL_openselectedlibs=yaca_openlibs", OBJ .. "/native/preload.o",
     PREFIX .. "/lib/libyaca.a", PREFIX .. "/lib/liblua.a",
@@ -70,7 +70,7 @@ local BANNED_IMPORTS = {
 local ALLOWED_DLLS = {
     ["kernel32.dll"] = true, ["user32.dll"] = true, ["advapi32.dll"] = true,
     ["shell32.dll"] = true, ["ole32.dll"] = true, ["ws2_32.dll"] = true,
-    ["msvcrt.dll"] = true, ["gdi32.dll"] = true, ["comctl32.dll"] = true,
+    ["msvcrt.dll"] = true, ["gdi32.dll"] = true, ["comctl32.dll"] = true, ["comdlg32.dll"] = true,
 }
 
 -- Print a progress line.
@@ -256,7 +256,7 @@ end
 --@param entry table Dependency entry with directory name.
 --@param archive string Verified archive path.
 --@return string Extracted source directory.
---@effect Runs tar and, for Mbed TLS, applies the pinned XP patch.
+--@effect Runs tar and applies verified Mbed TLS and libssh2 integration patches.
 --@error Stops if archive extraction or the pinned patch check or application fails.
 local function extract(entry, archive)
     local directory = SRC .. "/" .. entry.directory
@@ -357,6 +357,33 @@ local function generate_ca(pem_path)
     return path
 end
 
+-- Turn the circular source artwork into the native renderer's ordered geometry table.
+--@param none Reads the checked-in SVG, whose orbit and faces use named circles.
+--@return nil No return value.
+--@effect Writes build/gen/mark.inc for the current build.
+--@error Stops on an unexpected layer order, missing coordinate or invalid color.
+local function generate_mark()
+    local names = { "orbit", "planet", "eye", "pupil", "smile", "satellite", "moonEye", "moonPupil", "moonSmile" }
+    local layers, rows = {}, {}
+    for tag in read_file(ROOT .. "/logo.svg"):gmatch("<circle%s+([^>]+)/>") do
+        local a = {}
+        for key, value in tag:gmatch('([%w%-]+)="([^"]+)"') do a[key] = value end
+        if a.id then layers[a.id] = a end
+    end
+    for _, name in ipairs(names) do
+        local a = layers[name]
+        if not a then die("missing logo layer: " .. name) end
+        local ink = (a.stroke or a.fill or ""):match("^#(%x%x%x%x%x%x)$")
+        local on, off = (a["stroke-dasharray"] or "0 0"):match("^([%d.]+) ([%d.]+)$")
+        if not ink or not on then die("invalid logo stroke: " .. a.id) end
+        local ratio = a.transform and assert(tonumber(a.transform:match("scale%(1 ([%d.]+)%)"))) or 1
+        rows[#rows + 1] = string.format("  {%.8f, %.8f, %.8f, %.8f, %.8f, %.8f, %.8f, %.8f, 0x%s},",
+            assert(tonumber(a.cx)), assert(tonumber(a.cy)), assert(tonumber(a.r)),
+            tonumber(a["stroke-width"]) or 0, tonumber(on), tonumber(off), -(tonumber(a["stroke-dashoffset"]) or 0), ratio, ink)
+    end
+    write_file(GEN .. "/mark.inc", "static const mark_circle artwork[] = {\n" .. table.concat(rows, "\n") .. "\n};\n")
+end
+
 -- Write the compiler wrapper luainstaller uses, which adds GUI link inputs to executable links.
 --@param resource string Compiled resource object path.
 --@return string Wrapper path; its name contains "gcc" so luainstaller selects GCC flags.
@@ -412,9 +439,12 @@ end
 --@param lua_dir string Extracted Lua source directory.
 --@param tls_dir string Extracted and patched Mbed TLS directory.
 --@param pem string Verified CA bundle path.
+--@param markdown string Extracted MD4C source tree.
+--@param expat string Extracted Expat source tree.
+--@param ssh string Extracted libssh2 source tree.
 --@return nil No return value.
 --@effect Compiles sources and writes build/prefix/{include,lib}.
-local function build_library(lua_dir, tls_dir, pem)
+local function build_library(lua_dir, tls_dir, pem, markdown, expat, ssh)
     mkdir(OBJ)
     local stamp = OBJ .. "/dependency-inputs.txt"
     local identity = table.concat({ deps.lua.sha256, deps.mbedtls.sha256, deps.mbedtls.patch_sha256,
@@ -439,6 +469,12 @@ local function build_library(lua_dir, tls_dir, pem)
         native_sources[#native_sources + 1] = ROOT .. "/native/" .. name
     end
     native_sources[#native_sources + 1] = generate_ca(pem)
+    native_sources[#native_sources + 1] = markdown .. "/src/md4c.c"
+    native_sources[#native_sources + 1] = markdown .. "/src/entity.c"
+    for _, name in ipairs({ "xmlparse", "xmlrole", "xmltok", "xcs" }) do
+        native_sources[#native_sources + 1] = expat .. "/lib/" .. name .. ".c"
+    end
+    generate_mark()
     mkdir(PREFIX .. "/include")
     mkdir(PREFIX .. "/lib")
     for _, header in ipairs({ "lua.h", "luaconf.h", "lualib.h", "lauxlib.h", "lua.hpp" }) do
@@ -447,10 +483,25 @@ local function build_library(lua_dir, tls_dir, pem)
     archive("liblua.a", compile(lua_sources, OBJ .. "/lua", { lua_dir .. "/src" }, {}))
     -- Rebuild small first-party objects on every invocation, including the host preload hook.
     rmtree(OBJ .. "/native")
-    local includes = { lua_dir .. "/src", tls_dir .. "/include", ROOT .. "/native" }
-    local flags = { "-Wall", "-Wextra", "-Wno-unused-parameter" }
+    local includes = { lua_dir .. "/src", tls_dir .. "/include", markdown .. "/src", expat .. "/lib", ssh .. "/include", ROOT .. "/native", GEN }
+    local flags = { "-Wall", "-Wextra", "-Wno-unused-parameter", "-DXML_STATIC" }
     local objects = compile(native_sources, OBJ .. "/native", includes, flags)
     for _, object in ipairs(compile(tls_sources, OBJ .. "/mbedtls", { tls_dir .. "/include", tls_dir .. "/library" }, {})) do
+        objects[#objects + 1] = object
+    end
+    local ssh_sources = {}
+    local ssh_dir = OBJ .. "/libssh2"
+    local ssh_stamp = table.concat({ identity, deps.libssh2.sha256, deps.libssh2.patch_sha256 }, "\n")
+    if not exists(ssh_dir .. "/inputs.txt") or read_file(ssh_dir .. "/inputs.txt") ~= ssh_stamp then
+        rmtree(ssh_dir)
+        mkdir(ssh_dir)
+        write_file(ssh_dir .. "/inputs.txt", ssh_stamp)
+    end
+    local files = read_file(ssh .. "/src/Makefile.inc"):match("CSOURCES%s*=(.-)HHEADERS")
+    for file in files:gmatch("([%w_%-]+%.c)") do ssh_sources[#ssh_sources + 1] = ssh .. "/src/" .. file end
+    for _, object in ipairs(compile(ssh_sources, ssh_dir,
+        { ssh .. "/include", ssh .. "/src", tls_dir .. "/include" },
+        { "-DLIBSSH2_MBEDTLS", "-DLIBSSH2_STATIC", "-DLIBSSH2_NO_DSA" })) do
         objects[#objects + 1] = object
     end
     archive("libyaca.a", objects)
@@ -558,7 +609,7 @@ end
 -- Run the complete build.
 --@param none Uses the global arg table.
 --@return nil No return value.
---@effect Cleans build outputs, or builds and audits yaca.exe and optionally packages the ZIP.
+--@effect Cleans build outputs, or builds and audits yaca.exe and optionally stages the release asset.
 --@error Exits the build on failure.
 local function main()
     if arg[1] == "clean" then
@@ -569,7 +620,10 @@ local function main()
         remove_product(BUILD .. "/preview/imports.txt")
         remove_product(OUT .. "/yaca.exe")
         remove_product(OUT .. "/imports.txt")
-        if version then remove_product(OUT .. "/yaca-" .. version .. "-win32.zip") end
+        if version then
+            remove_product(BUILD .. "/release/v" .. version .. "/yaca.exe")
+            remove_product(BUILD .. "/release/v" .. version .. ".md")
+        end
         say("clean done (cache and portable user data kept)")
         return
     end
@@ -580,6 +634,9 @@ local function main()
     local lua_dir = extract(deps.lua, fetch(deps.lua))
     local tls_dir = extract(deps.mbedtls, fetch(deps.mbedtls))
     local pem = fetch(deps.cacert)
+    local markdown = extract(deps.md4c, fetch(deps.md4c))
+    local expat = extract(deps.expat, fetch(deps.expat))
+    local ssh = extract(deps.libssh2, fetch(deps.libssh2))
     local luainstaller
     if PREVIEW then
         if not arg[2] or not exists(arg[2] .. "/bin/luai.lua") then die("preview needs a LuaInstaller checkout") end
@@ -587,7 +644,7 @@ local function main()
     else
         luainstaller = fetch_luainstaller()
     end
-    build_library(lua_dir, tls_dir, pem)
+    build_library(lua_dir, tls_dir, pem, markdown, expat, ssh)
     local host_lua = build_host_lua(lua_dir)
     local exe = package(luainstaller, host_lua)
     run({ STRIP, "--strip-all", exe }, "strip")
@@ -599,7 +656,7 @@ local function main()
     local size = #read_file(OUT .. "/yaca.exe")
     say("done", OUT .. "/yaca.exe", string.format("%.1f KiB", size / 1024), "sha256=" .. sha256(OUT .. "/yaca.exe"))
     if arg[1] == "dist" then
-        run({ "python", "tools/package_release.py" }, "create distribution ZIP")
+        run({ "python", "tools/package_release.py" }, "stage x86 program and release notes")
     end
 end
 

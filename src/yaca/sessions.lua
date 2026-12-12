@@ -2,163 +2,254 @@
 Author: WaterRun
 Date: 2026-12-12
 File: sessions.lua
-Description: Stores conversations as JSON files in __yaca__/sessions so they travel with the executable, and lists them for the Open Conversation dialog.
+Description: Private XML contexts in a mirror of the workspace under __yaca__\CONTEXT. A logical path is the address, not a persistent session id. No separate index or credentials are stored.
 ]]
 
 local native = require("yaca.native")
-local json = require("yaca.json")
 local util = require("yaca.util")
-local history = require("yaca.agent.history")
+local context = require("yaca.context")
+local xml = require("yaca.xml")
 
 local M = {}
+local catalog = {}
 
--- Create a new empty conversation record.
---@param workspace string Absolute workspace folder.
---@return table Session with id, title, workspace, created, updated and messages.
---@effect Reads random bytes for the id.
-function M.new(workspace)
-    local random = native.random_bytes(4) or tostring(os.time())
-    local now = os.time()
-    return {
-        id = os.date("%Y%m%d-%H%M%S", now) .. "-" .. util.hex(random),
-        title = "",
-        workspace = workspace,
-        created = now,
-        updated = now,
-        messages = {},
-        usage = { input = 0, output = 0 },
-    }
+-- Reject traversal, aliases and non-file Win32 names before reading a stored or supplied address.
+--@param part string One component in the mirror.
+--@return boolean True for an ordinary directory or file stem.
+local function valid(part)
+    if part == "" or part:find('[%c<>:"/\\|?*]') or part:find("[ .]$") then return false end
+    local base = part:match("^[^.]*"):upper()
+    return not (base == "CON" or base == "NUL" or base == "AUX" or base == "PRN" or base:match("^COM%d$")
+        or base:match("^LPT%d$"))
 end
 
--- Return the file path of a session.
---@param data_dir string Absolute data folder.
---@param id string Session id.
---@return string Absolute JSON path.
-local function path_of(data_dir, id)
-    return util.join(data_dir, "sessions\\" .. id .. ".json")
-end
-
--- Write a session to disk.
---@param data_dir string Absolute data folder.
---@param session table Session record.
---@return boolean|nil True on success, nil on failure.
---@return string|nil Error message on failure.
---@effect Updates session.updated and attempts an atomic replacement of the session file.
---@error JSON encoding raises if the caller supplies values that cannot be serialized.
-function M.save(data_dir, session)
-    session.updated = os.time()
-    -- Metadata goes first, in a fixed order, so list() can read titles from the file head.
-    local fields = {
-        '{"version":1',
-        '"id":' .. json.encode(session.id),
-        '"title":' .. json.encode(session.title or ""),
-        '"workspace":' .. json.encode(session.workspace or ""),
-        '"created":' .. json.encode(session.created),
-        '"updated":' .. json.encode(session.updated),
-        '"usage":' .. json.encode(json.object(session.usage)),
-        '"last_input":' .. json.encode(session.last_input or json.null),
-        '"messages":' .. json.encode(json.array(session.messages)) .. "}",
-    }
-    return native.fs_write(path_of(data_dir, session.id), table.concat(fields, ","))
-end
-
--- Accept JSON arrays and the empty tables written for empty lists by older builds.
---@param value any Value returned by the JSON decoder.
---@return boolean True for a list, excluding the shared JSON null sentinel.
-local function is_list(value)
-    return type(value) == "table" and value ~= json.null and (value[1] ~= nil or next(value) == nil)
-end
-
--- Validate a stored message and normalize optional Chat Completions fields.
---@param message any Decoded message from the private, newly read session record.
---@return boolean True when the basic fields are ready for history.restore to check tool pairings.
---@effect Maps absent or null content to empty text and null tool calls to nil on success.
-local function prepare_message(message)
-    if type(message) ~= "table" then return false end
-    if message.role ~= "user" and message.role ~= "assistant" and message.role ~= "tool" then return false end
-    local content = json.value(message.content)
-    if content ~= nil and type(content) ~= "string" then return false end
-    if message.role == "tool" then
-        if type(message.tool_call_id) ~= "string" then return false end
-        if message.is_error ~= nil and type(message.is_error) ~= "boolean" then return false end
+-- Map the selected Windows volume and folder to the historical relative Context tree.
+--@param workspace string Absolute drive or UNC directory.
+--@return string|nil Relative directory with a canonical drive letter, or nil for unsupported names.
+function M.mirror(workspace)
+    local path = util.normalize(workspace)
+    if path:sub(1, 8):upper() == "\\\\?\\UNC\\" then path = "\\\\" .. path:sub(9)
+    elseif path:sub(1, 4) == "\\\\?\\" then path = path:sub(5) end
+    if not util.is_absolute(path) then return nil end
+    path = util.canonical(path)
+    local drive, tail = path:match("^(%a):\\(.*)$")
+    local segments = { drive and drive:upper() or "UNC" }
+    for part in (tail or path):gmatch("[^\\]+") do
+        if not valid(part) then return nil end
+        segments[#segments + 1] = part
     end
-    local calls = json.value(message.tool_calls)
-    if calls ~= nil and (message.role ~= "assistant" or not is_list(calls)) then return false end
-    message.content = content or ""
-    message.tool_calls = calls
+    if not drive and #segments < 3 then return nil end
+    return table.concat(segments, "\\")
+end
+
+-- Decode an exact mirror address. The parent directory is the authority for the workspace.
+--@param id string Relative path beneath CONTEXT without the .xml extension.
+--@return string|nil Canonical workspace, or nil for a malformed address.
+--@return string|nil File stem when valid.
+function M.location(id)
+    local parent, stem = id:match("^(.+)\\([^\\]+)$")
+    if not parent or not valid(stem) then return nil end
+    local drive, tail = parent:match("^([A-Z])\\(.*)$")
+    local path
+    if parent:match("^[A-Z]$") then path = parent .. ":\\"
+    elseif drive then path = drive .. ":\\" .. tail
+    elseif parent:sub(1, 4) == "UNC\\" then path = "\\\\" .. parent:sub(5)
+    else return nil end
+    if M.mirror(path) ~= parent then return nil end
+    return util.canonical(path), stem
+end
+
+-- Derive the legacy 16-hex address from the exact slash-rooted UTF-8 path.
+--@param id string Relative Context path without extension.
+--@return string Short SHA-256 lookup value, recalculated after a move or rename.
+function M.hash(id)
+    return util.hex(native.sha256("/" .. id:gsub("\\", "/") .. ".xml")):sub(1, 16):upper()
+end
+
+-- Allocate an in-memory name without reserving a disk file until the first message.
+--@param workspace string Absolute Windows workspace.
+--@return string Relative future address, or a draft-only name on an unsupported root.
+--@effect Obtains a short random label from Windows.
+local function address(workspace)
+    local suffix = util.hex(native.random_bytes(4) or tostring(os.time())):upper()
+    return (M.mirror(workspace) or "") .. "\\Untitled Conversation [" .. suffix .. "]"
+end
+
+-- Create a draft. No empty context is written on startup.
+--@param workspace string Absolute workspace folder.
+--@return table New in-memory conversation with no persistent grants.
+--@effect Reads random bytes for its temporary name.
+function M.new(workspace)
+    local now = os.time()
+    return { id = address(workspace), title = "", workspace = workspace, created = now, updated = now,
+        messages = {}, usage = { input = 0, output = 0 } }
+end
+
+-- A deep workspace can exceed MAX_PATH when mirrored beside the executable.
+--@param directory string Absolute portable data root, without relative segments.
+--@return string Explicit Win32 filesystem path for the internal mirror only.
+local function physical(directory)
+    directory = util.normalize(directory)
+    if directory:sub(1, 4) == "\\\\?\\" then return directory end
+    if directory:match("^%a:\\") then return "\\\\?\\" .. directory end
+    if directory:sub(1, 2) == "\\\\" then return "\\\\?\\UNC\\" .. directory:sub(3) end
+    return directory
+end
+
+-- Resolve a validated path without crossing a directory link in the portable data tree.
+--@param directory string Portable data folder.
+--@param id string Context mirror address.
+--@param create boolean Whether to create missing mirror directories.
+--@return string|nil Full XML file path on success.
+--@return string|nil Failure reason.
+--@effect May create directories one at a time, verifying each component.
+local function resolve(directory, id, create)
+    local workspace, name = M.location(id)
+    if not workspace then return nil, "invalid Context address" end
+    local parent = physical(directory)
+    local root = native.fs_stat(parent)
+    if not root or not root.dir or root.reparse then return nil, "invalid data directory" end
+    for part in ("CONTEXT\\" .. M.mirror(workspace)):gmatch("[^\\]+") do
+        parent = util.join(parent, part)
+        local info = native.fs_stat(parent)
+        if not info and create then
+            local made, why = native.fs_mkdir(parent)
+            if not made then return nil, why end
+            info = native.fs_stat(parent)
+        end
+        if not info or not info.dir or info.reparse then return nil, "unavailable Context directory: " .. parent end
+    end
+    local path = util.join(parent, name .. ".xml")
+    local info = native.fs_stat(path)
+    if info and (info.dir or info.reparse) then return nil, "invalid Context file: " .. path end
+    return path
+end
+
+-- Save one complete XML generation. Imported history and explicitly rebound workspaces fork on write.
+--@param data_dir string Absolute portable data directory.
+--@param session table In-memory session with its last published revision fingerprint.
+--@return boolean|nil True on successful publication.
+--@return string|nil Diagnostic on failure, leaving the prior file intact.
+--@effect Serializes under a short-lived writer lock, then updates the in-memory generation after commit.
+function M.save(data_dir, session)
+    if #session.messages == 0 then return true end
+    local id = session.id
+    local parent = M.location(id)
+    local fork = session.imported or not parent or M.mirror(parent) ~= M.mirror(session.workspace)
+    if fork then id = address(session.workspace) end
+    local path, err = resolve(data_dir, id, true)
+    if not path then return nil, err end
+    local _, name = M.location(id)
+    local generation = fork and 1 or (session.generation or 0) + 1
+    local now = math.max(os.time(), session.updated)
+    local ok, bytes = pcall(context.encode, session, name, generation, now)
+    if not ok then return nil, tostring(bytes) end
+    local revision = native.sha256(bytes)
+    -- Refuse to overwrite another window's newer generation or an unrelated file.
+    --@param none Uses the validated target and expected revision.
+    --@return boolean|nil True on atomic commit, nil on a conflict or I/O failure.
+    --@return string|nil Diagnostic on failure.
+    --@effect Checks the previous generation under the lock and publishes the complete replacement.
+    local function publish()
+        if generation > 1 then
+            local success, _, previous = pcall(xml.read, path, true)
+            if not success or previous ~= session.revision then
+                return nil, "Context changed or was removed. Reopen it before continuing."
+            end
+        end
+        return native.fs_write(path, bytes, generation == 1)
+    end
+    local saved, reason = native.fs_locked(path .. ".yaca-lock", publish)
+    if not saved then return nil, reason end
+    session.id, session.updated, session.imported = id, now, nil
+    session.generation, session.revision = generation, revision
+    catalog[path] = nil
     return true
 end
 
--- Load a session by filename and repair missing tool outcomes without executing any action.
---@param data_dir string Absolute data folder.
---@param id string Session id.
---@return table|nil Session record, or nil when missing or corrupt.
---@return string|nil Error message on failure.
+-- Open XML by its mirror address. Unknown formats never enter the agent loop.
+--@param data_dir string Absolute portable data directory.
+--@param id string Relative context address.
+--@return table|nil Verified conversation with a directory-derived workspace.
+--@return string|nil Error for a missing, malformed or unsupported document.
+--@effect Reads one bounded XML file without executing recorded operations.
 function M.load(data_dir, id)
-    local bytes, err = native.fs_read(path_of(data_dir, id))
-    if not bytes then return nil, err end
-    local record, decode_err = json.decode(bytes)
-    if type(record) ~= "table" or not is_list(record.messages) then return nil, decode_err or "not a yaca session" end
-    for index, message in ipairs(record.messages) do
-        if not prepare_message(message) then return nil, "invalid session message " .. index end
-    end
-    local messages, history_error = history.restore(record.messages)
-    if not messages then return nil, history_error end
-    record.messages = messages
-    record.id = id
-    record.title = type(record.title) == "string" and record.title or ""
-    record.workspace = type(record.workspace) == "string" and record.workspace or ""
-    local usage = type(record.usage) == "table" and record.usage or {}
-    record.usage = { input = math.tointeger(usage.input) or 0, output = math.tointeger(usage.output) or 0 }
-    record.last_input = math.tointeger(record.last_input)
+    local path, err = resolve(data_dir, id, false)
+    if not path then return nil, err end
+    local parsed, root, digest = pcall(xml.read, path)
+    if not parsed then return nil, tostring(root) end
+    local ok, record = pcall(context.decode, root)
+    if not ok then return nil, "Invalid Context XML: " .. tostring(record) end
+    local workspace, name = M.location(id)
+    if record.name ~= name then return nil, "Context name does not match its filename" end
+    record.id, record.workspace, record.revision = id, workspace, digest
     return record
 end
 
--- Read a string field from the start of a session file without decoding the whole file.
---@param head string First bytes of a session file.
---@param key string Field name written by save().
---@return string Decoded field value, or an empty string when absent.
-function M.head_string(head, key)
-    local marker = '"' .. key .. '":"'
-    local start = head:find(marker, 1, true)
-    if not start then return "" end
-    local position = start + #marker
-    while position <= #head do
-        local character = head:sub(position, position)
-        if character == "\\" then
-            position = position + 2
-        elseif character == '"' then
-            return json.decode(head:sub(start + #marker - 1, position)) or ""
-        else
-            position = position + 1
+-- Build the disposable catalog from the mirror. Ignore locks, archive directories and links.
+--@param data_dir string Portable data folder.
+--@param limit integer|nil Maximum displayed rows.
+--@return table Ordered summaries with the exact relative address of each XML.
+--@effect Reads up to 8192 bytes of each candidate. Malformed headers remain visible by filename.
+function M.list(data_dir, limit)
+    local root = util.join(physical(data_dir), "CONTEXT")
+    local info = native.fs_stat(root)
+    if not info or info.reparse or not info.dir then return {} end
+    local result, stack, fresh = {}, { "" }, {}
+    while #stack > 0 do
+        local relative = table.remove(stack)
+        local parent = util.join(root, relative)
+        for _, entry in ipairs(native.fs_list(parent) or {}) do
+            if not entry.reparse then
+                if entry.dir and valid(entry.name) then
+                    stack[#stack + 1] = relative .. entry.name .. "\\"
+                elseif not entry.dir and entry.name:sub(-4):lower() == ".xml" then
+                    local id = relative .. entry.name:sub(1, -5)
+                    local workspace, name = M.location(id)
+                    if workspace then
+                        local path = util.join(parent, entry.name)
+                        local cached = catalog[path]
+                        if not cached or cached.stamp ~= entry.stamp or cached.size ~= entry.size then
+                            local head = native.fs_read(path, 8192)
+                            local ok, meta = pcall(context.header, head or "")
+                            cached = { id = id, workspace = workspace, hash = M.hash(id), size = entry.size,
+                                stamp = entry.stamp, title = ok and meta.title or name, updated = ok and meta.updated or entry.mtime }
+                        end
+                        fresh[path] = cached
+                        result[#result + 1] = cached
+                    end
+                end
+            end
         end
     end
-    return ""
+    catalog = fresh
+    table.sort(result, M.newer)
+    if limit then for i = #result, limit + 1, -1 do result[i] = nil end end
+    return result
 end
 
--- List saved sessions, newest first.
---@param data_dir string Absolute data folder.
---@return table Array of {id, title, updated, workspace} summaries.
-function M.list(data_dir)
+-- Filter conversation titles, path hashes and paths with literal, ASCII case-insensitive matching.
+--@param list table Session summaries in display order.
+--@param query string Text typed in the history search field.
+--@return table Matching summaries in their original order.
+function M.filter(list, query)
+    local needle = util.trim(query):lower()
     local result = {}
-    for _, entry in ipairs(native.fs_list(util.join(data_dir, "sessions")) or {}) do
-        local id = entry.name:match("^(.+)%.json$")
-        if id and not entry.dir then
-            local head = native.fs_read(path_of(data_dir, id), 4096) or ""
-            local title = M.head_string(head, "title")
-            local workspace = M.head_string(head, "workspace")
-            result[#result + 1] = { id = id, title = title, updated = entry.mtime, workspace = workspace }
+    for _, item in ipairs(list) do
+        if item.title:lower():find(needle, 1, true) or item.workspace:lower():find(needle, 1, true)
+            or (item.hash and item.hash:lower() == needle) then
+            result[#result + 1] = item
         end
     end
-    table.sort(result, M.newer)
     return result
 end
 
 -- Order session summaries newest first.
 --@param left table First summary.
 --@param right table Second summary.
---@return boolean True when left was updated later.
+--@return boolean True when left is newer, using the id as a stable tie-breaker.
 function M.newer(left, right)
+    if left.updated == right.updated then return left.id > right.id end
     return left.updated > right.updated
 end
 
@@ -169,7 +260,19 @@ end
 --@return string|nil Error message on failure.
 --@effect Removes the session file.
 function M.delete(data_dir, id)
-    return native.fs_remove(path_of(data_dir, id))
+    local path, err = resolve(data_dir, id, false)
+    if not path then return nil, err end
+    -- Check the file type again while holding the same lock as the publisher.
+    --@param none Uses the selected XML path.
+    --@return boolean|nil True after deletion or nil on failure.
+    --@return string|nil Diagnostic on failure.
+    --@effect Removes an ordinary XML file only.
+    local function remove()
+        local info = native.fs_stat(path)
+        if not info or info.dir or info.reparse then return nil, "unavailable Context file" end
+        return native.fs_remove(path)
+    end
+    return native.fs_locked(path .. ".yaca-lock", remove)
 end
 
 return M

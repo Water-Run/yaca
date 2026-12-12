@@ -1,6 +1,6 @@
 /*
 Author: WaterRun
-Date: 2026-12-10
+Date: 2026-12-12
 File: yaca.h
 Description: Shared declarations for the yaca native layer: UTF-8/UTF-16 helpers, the cross-thread event queue and per-subsystem Lua registration.
 */
@@ -146,6 +146,40 @@ void yaca_open_events(lua_State *L);
  * @return void result Adds functions to the table in place.
  */
 void yaca_open_ui(lua_State *L);
+
+/* @struct yaca_pose Animation state for the two agents in the application mark.
+ * @field phase double Clockwise orbital travel in turns.
+ * @field blink double Fraction of the planet's eye closed.
+ * @field wink double Fraction of the satellite's eye closed.
+ * @field glance double Additional gaze rotation in radians.
+ * @field mouth double Planet mouth opening, zero when closed and one at rest.
+ * @field companion double Satellite mouth opening, independent of the planet.
+ */
+typedef struct yaca_pose {
+  double phase, blink, wink, glance, mouth, companion;
+} yaca_pose;
+
+/* Render one orbital frame in an owner-drawn logo control.
+ * @param dc HDC Destination device context.
+ * @param size int Edge length in physical pixels.
+ * @param pose const_yaca_pose* Position, eyelid and gaze values.
+ * @param background COLORREF Solid background color.
+ * @return void result No return value.
+ * @effect Paints directly into the supplied context.
+ */
+void yaca_draw_mark(HDC dc, int size, const yaca_pose *pose, COLORREF background);
+
+/* Register the embedded Markdown parser with the Lua module table.
+ * @param L lua_State* Stack ending with the native module table.
+ * @return void result Installs the parser on that table.
+ */
+void yaca_open_markdown(lua_State *L);
+
+/* Register the bounded XML reader with the Lua module table.
+ * @param L lua_State* Stack ending with the native module table.
+ * @return void result Installs the Context parser on that table.
+ */
+void yaca_open_xml(lua_State *L);
 
 /* Registers the UTF-8 file system and system information functions into the module table.
  * @param L lua_State* Lua state whose top value is the module table.

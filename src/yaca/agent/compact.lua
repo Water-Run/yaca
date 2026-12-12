@@ -97,7 +97,7 @@ end
 --@return boolean|nil True when the history was compacted, nil on failure or cancellation.
 --@return string|nil Error message on failure.
 --@effect Sends history to the model without streaming its response to the transcript.
--- Replaces the old history and resets the previous input estimate after success.
+-- Retains the original transcript, replaces the model view and resets the previous input estimate after success.
 function M.run(session, model_settings, context_window, hooks)
     local messages = session.messages
     if not M.can_compact(messages) then return nil, "nothing to compact" end
@@ -128,6 +128,7 @@ function M.run(session, model_settings, context_window, hooks)
         { role = "assistant", content = "Understood. I will continue from this summary." },
     }
     for _, message in ipairs(tail) do rebuilt[#rebuilt + 1] = message end
+    session.facts = session.facts or messages
     session.messages = rebuilt
     session.last_input = nil
     return true

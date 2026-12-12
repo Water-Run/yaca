@@ -1,6 +1,6 @@
 /*
 Author: WaterRun
-Date: 2026-12-10
+Date: 2026-12-12
 File: core.c
 Description: Implements text conversion helpers, the thread-safe event queue that feeds Lua on the UI thread, and the yaca.native module entry point.
 */
@@ -545,6 +545,8 @@ int luaopen_yaca_native(lua_State *L)
   lua_newtable(L);
   yaca_open_events(L);
   yaca_open_ui(L);
+  yaca_open_markdown(L);
+  yaca_open_xml(L);
   yaca_open_fs(L);
   yaca_open_proc(L);
   yaca_open_net(L);

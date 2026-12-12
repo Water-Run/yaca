@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-10
+Date: 2026-12-12
 File: ini.lua
 Description: Reads and writes the INI dialect of __yaca__/config.ini: [Section] headers, Key = Value lines and ; or # comments. Section and key order is kept so hand edits survive a save.
 ]]
@@ -35,18 +35,25 @@ end
 function M.parse(text)
     local document = M.new()
     local current = section(document, "")
+    local number = 0
     text = text:gsub("^\239\187\191", ""):gsub("\r\n", "\n")
     for line in (text .. "\n"):gmatch("(.-)\n") do
+        number = number + 1
         local stripped = line:match("^%s*(.-)%s*$")
         if stripped ~= "" and not stripped:match("^[;#]") then
             local name = stripped:match("^%[(.-)%]$")
             if name then
-                current = section(document, name:match("^%s*(.-)%s*$"))
+                name = name:match("^%s*(.-)%s*$")
+                if document.sections[name] then document.invalid = number end
+                current = section(document, name)
             else
                 local key, value = stripped:match("^([^=]-)%s*=%s*(.*)$")
                 if key and key ~= "" then
+                    if current.values[key] or current == document.sections[""] then document.invalid = number end
                     if not current.values[key] then current.order[#current.order + 1] = key end
                     current.values[key] = value
+                else
+                    document.invalid = number
                 end
             end
         end
@@ -106,6 +113,61 @@ function M.serialize(document, header)
         end
     end
     return table.concat(out, "\r\n")
+end
+
+-- Merge known values into a validated document, keeping comments, unknown keys and original spellings.
+--@param source string Original INI text.
+--@param target table Document including all defaults.
+--@param fill boolean Whether to restrict changes to adding missing settings.
+--@return string Patched text, byte-identical when there are no changes.
+function M.merge(source, target, fill)
+    local bom = source:match("^\239\187\191") or ""
+    local out, visited, present, name, changed = {}, {}, {}, "", false
+    -- Insert the missing values before leaving a section.
+    --@param none Uses the current section and seen keys.
+    --@return nil No return value.
+    --@effect Appends default assignments to the output.
+    local function finish()
+        local group = target.sections[name]
+        if not group then return end
+        for _, key in ipairs(group.order) do
+            if not present[key] then
+                out[#out + 1] = key .. " = " .. group.values[key]
+                changed = true
+            end
+        end
+    end
+    local body = source:sub(#bom + 1):gsub("\r\n", "\n"):gsub("\n$", "")
+    for original in (body .. "\n"):gmatch("(.-)\n") do
+        local line = original
+        local section_name = line:match("^%s*%[%s*(.-)%s*%]%s*$")
+        if section_name then
+            finish()
+            name, present = section_name, {}
+            visited[name] = true
+        elseif not line:match("^%s*[;#]") then
+            local key, value = line:match("^%s*([^=]-)%s*=%s*(.-)%s*$")
+            if key then
+                present[key] = true
+                local expected = M.get(target, name, key)
+                if not fill and expected and expected ~= value then
+                    line, changed = key .. " = " .. expected, true
+                end
+            end
+        end
+        out[#out + 1] = line
+    end
+    finish()
+    for _, group in ipairs(target.order) do
+        if group ~= "" and not visited[group] then
+            out[#out + 1] = ""
+            out[#out + 1] = "[" .. group .. "]"
+            name, present, changed = group, {}, true
+            finish()
+        end
+    end
+    if not changed then return source end
+    return bom .. table.concat(out, "\r\n") .. "\r\n"
 end
 
 return M

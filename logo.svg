@@ -1,24 +1,19 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!--
 Author: WaterRun
-Date: 2026-12-09
+Date: 2026-12-12
 File: logo.svg
-Description: yaca logo, after the Lua logo without its lettering. The planet and its moon become two agents looking at each other: each has one eye whose pupil points at the other, and a smile formed by a white circle partly covered by a circle of the body color. Circles only.
+Description: Two Lua-blue agents looking at each other. Their small white mouths are flattened circles inset from the outer edges.
 -->
 <svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
   <title>yaca</title>
-  <!-- orbit -->
-  <circle cx="128" cy="128" r="120" fill="none" stroke="#808080" stroke-width="3" stroke-dasharray="9 7"/>
-  <!-- the larger agent: body, eye, pupil looking up-right, smile -->
-  <circle cx="128" cy="128" r="88" fill="#000080"/>
-  <circle cx="164.8" cy="91.2" r="28" fill="#ffffff"/>
-  <circle cx="174.0" cy="82.0" r="12" fill="#000080"/>
-  <circle cx="171.0" cy="152.0" r="15" fill="#ffffff"/>
-  <circle cx="171.0" cy="145.5" r="16" fill="#000080"/>
-  <!-- the smaller agent on the orbit: body, eye, pupil looking down-left, smile -->
-  <circle cx="212.9" cy="43.1" r="28" fill="#000080"/>
-  <circle cx="205.0" cy="40.5" r="10" fill="#ffffff"/>
-  <circle cx="201.5" cy="44.0" r="4.6" fill="#000080"/>
-  <circle cx="210.0" cy="58.5" r="6" fill="#ffffff"/>
-  <circle cx="210.0" cy="55.9" r="6.4" fill="#000080"/>
+  <circle id="orbit" cx="128" cy="128" r="120" fill="none" stroke="#808080" stroke-width="3" stroke-dasharray="9 7.042345"/>
+  <circle id="planet" cx="128" cy="128" r="88" fill="#000080"/>
+  <circle id="eye" cx="164.8" cy="91.2" r="28" fill="#ffffff"/>
+  <circle id="pupil" cx="174.0" cy="82.0" r="12" fill="#000080"/>
+  <circle id="smile" cx="172" cy="155" r="12" fill="#ffffff" transform="translate(0 62) scale(1 0.6)"/>
+  <circle id="satellite" cx="212.85" cy="43.15" r="28" fill="#000080"/>
+  <circle id="moonEye" cx="205.0" cy="40.5" r="10" fill="#ffffff"/>
+  <circle id="moonPupil" cx="201.5" cy="44.0" r="4.6" fill="#000080"/>
+  <circle id="moonSmile" cx="209" cy="58" r="5.2" fill="#ffffff" transform="translate(0 23.2) scale(1 0.6)"/>
 </svg>

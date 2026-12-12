@@ -17,7 +17,7 @@ local fsx = require("yaca.fsx")
 local sched = require("yaca.sched")
 local root = util.join(scratch, "agent")
 local data = util.join(root, "data")
-assert(fsx.mkdirs(util.join(data, "sessions")))
+assert(fsx.mkdirs(util.join(data, "CONTEXT")))
 
 -- Accept an unused UI event without recording it.
 --@param ... any Ignored arguments of the UI callback.
@@ -112,7 +112,7 @@ local decisions, requests
 --@error Raises when a scenario requests an unexpected decision.
 model.complete = function(settings, system, messages, definitions, hooks)
     local last = messages[#messages]
-    requests[#requests + 1] = { count = #messages, content = last.content, role = last.role, system = system }
+    requests[#requests + 1] = { count = #messages, content = last.content, role = last.role, system = system, tools = #definitions }
     local decision = assert(table.remove(decisions, 1), "unexpected model request")
     if decision == "retry" then return nil, "HTTP 503", 10 end
     if decision.wait then sched.wait(decision.wait) end
@@ -193,21 +193,22 @@ test("agent duplicate call ids", function()
     assert(agent.ui.errors[1]:find("duplicate"))
 end)
 
--- Equivalent sorted arguments count across assistant steps even after a session grant.
+-- Equivalent arguments count across separate assistant steps.
 --@param none No arguments.
 --@return nil No return value.
 --@effect Replaces a scratch file twice, then denies the third write.
---@error Raises if repeat detection is bypassed or a repeat changes the session grant.
+--@error Raises if repeat detection is bypassed or a denial runs the command.
 test("agent repeated action", function()
     local agent = fixture()
     local args = '{"path":"repeat.txt","content":"a"}'
     decisions, requests = { reply(call("1", "write", args)), reply(call("2", "write", args)),
         reply(call("3", "write", '{"content":"a", "path":"repeat.txt"}')), reply() }, {}
     assert(loop.submit(agent, "repeat"))
-    loop.answer(agent, agent.pending_question, "always")
-    equal(agent.ui.approvals[2].reason, "repeated")
+    loop.answer(agent, agent.pending_question, "allow")
+    loop.answer(agent, agent.pending_question, "allow")
+    equal(agent.ui.approvals[3].reason, "repeated")
     loop.answer(agent, agent.pending_question, "deny")
-    assert(agent.grants.write and agent.session.messages[7].is_error)
+    assert(agent.session.messages[7].is_error)
     equal(#agent.ui.errors, 0)
     equal(#requests, 4)
 end)
@@ -224,7 +225,7 @@ test("agent steering during model call", function()
     decisions, requests = { stale, reply() }, {}
     assert(loop.submit(agent, "first"))
     assert(not loop.submit(agent, "concurrent"))
-    assert(loop.steer(agent, "instead"))
+    assert(loop.steer(agent, "instead", "insert"))
     equal(assert(sessions.load(data, agent.session.id)).messages[2].content, "instead")
     assert(sched.wake(stale.wait))
     equal(#requests, 2)
@@ -256,12 +257,13 @@ test("agent steering at tool boundary", function()
     decisions, requests = { reply(call("a", "list", "{}"), call("b", "exec", '{"command":"ver"}')), reply() }, {}
     local started = loop.submit(agent, "list then run")
     tools.list.run = saved
-    assert(started and loop.steer(agent, "skip the command"))
+    assert(started and loop.steer(agent, "skip the command", "insert"))
     assert(sched.wake("test-list"))
     local messages = assert(sessions.load(data, agent.session.id)).messages
     equal(messages[3].content, "listed")
     assert(messages[4].is_error and messages[4].content:find("Skipped"))
     equal(messages[5].content, "skip the command")
+    equal(messages[5].delivery, "insert")
     equal(#agent.ui.approvals, 0)
     equal(#agent.ui.errors, 0)
 end)
@@ -300,7 +302,7 @@ test("agent cancellable retry", function()
     assert(not agent.running and not agent.retry)
     equal(#requests, 1)
     assert(loop.resume(agent) and agent.retry)
-    assert(loop.steer(agent, "new direction"))
+    assert(loop.steer(agent, "new direction", "insert"))
     equal(#requests, 3)
     equal(requests[3].content, "new direction")
     assert(not agent.running and not agent.retry)
@@ -335,6 +337,54 @@ test("agent long single turn compaction", function()
     equal(session.messages[5], before[5])
     assert(not requests[2].content:find("newest"))
     assert(not compact.needed(session, 4096, 5000))
+end)
+
+-- A live mode change blocks outstanding tool calls and changes the very next request.
+--@param none No arguments.
+--@return nil No return value.
+--@effect Switches profiles inside a suspended mock model, then inspects the resulting saved reply.
+--@error Raises on an out-of-mode approval, stale tool list or stale system prompt.
+test("live profile boundary", function()
+    local agent = fixture()
+    local first = reply(call("denied", "write", '{"path":"forbidden.txt","content":"unexpected"}'))
+    first.wait = "test-live-profile"
+    decisions, requests = { first, reply() }, {}
+    assert(loop.submit(agent, "inspect"))
+    agent.settings.permission = "readonly"
+    assert(sched.wake(first.wait))
+    equal(#agent.ui.approvals, 0)
+    assert(agent.session.messages[3].is_error)
+    equal(requests[1].tools, 9)
+    equal(requests[2].tools, 3)
+    assert(requests[1].system:find("Std:", 1, true) and requests[2].system:find("Readonly:", 1, true))
+    assert(not native.fs_stat(util.join(root, "forbidden.txt")))
+end)
+
+-- Guidance joins the next model decision while a queued task waits until the current answer ends.
+--@param none No arguments.
+--@return nil No return value.
+--@effect Suspends a simulated model, requests a file listing, submits both delivery types and reloads the resulting XML.
+--@error Raises if guidance cancels the model or a queued instruction reaches the wrong request.
+test("guide and queue", function()
+    local agent = fixture()
+    local active = reply(call("a", "list", "{}"))
+    active.wait = "test-guide"
+    decisions, requests = { active, reply(), reply() }, {}
+    assert(loop.submit(agent, "first"))
+    assert(loop.steer(agent, "third", "queue"))
+    assert(loop.steer(agent, "second"))
+    assert(not agent.steered and #requests == 1)
+    assert(sched.wake(active.wait))
+    equal(#requests, 3)
+    equal(requests[2].content, "second")
+    equal(requests[3].content, "third")
+    local saved = assert(sessions.load(data, agent.session.id))
+    equal(saved.messages[3].role, "tool")
+    equal(saved.messages[4].content, "second")
+    equal(saved.messages[4].delivery, "guide")
+    equal(saved.messages[6].content, "third")
+    equal(saved.messages[6].delivery, "queue")
+    assert(not agent.running and #agent.ui.errors == 0)
 end)
 
 model.complete = original

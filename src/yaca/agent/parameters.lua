@@ -1,0 +1,89 @@
+--[[
+Author: WaterRun
+Date: 2026-12-12
+File: parameters.lua
+Description: Translate protocol arguments to typed XML fields and reconstruct their wire representation only at the model boundary.
+]]
+
+local wire = require("yaca.json")
+local xml = require("yaca.xml")
+local M = {}
+
+-- Write typed, deterministic argument values without embedding a protocol envelope.
+--@param value any Decoded tool input.
+--@param depth integer Nesting level in the tool's input.
+--@return string XML fragment for a named field or array entry.
+--@error Rejects excessive nesting before creating an unreadable conversation.
+local function encode(value, depth)
+    assert(depth <= 4, "tool arguments too deeply nested")
+    if value == wire.null then return "<Null/>" end
+    if type(value) == "string" then return xml.leaf("Text", value) end
+    if type(value) == "number" then return xml.leaf("Number", wire.encode(value)) end
+    if type(value) == "boolean" then return xml.leaf("Boolean", tostring(value)) end
+    local fields = {}
+    if wire.is_object(value) then
+        local names = {}
+        for name in pairs(value) do names[#names + 1] = name end
+        table.sort(names)
+        for _, name in ipairs(names) do
+            fields[#fields + 1] = "<Field>" .. xml.leaf("Key", name) .. encode(value[name], depth + 1) .. "</Field>"
+        end
+        return "<Object>" .. table.concat(fields) .. "</Object>"
+    end
+    for index, item in ipairs(value) do fields[index] = encode(item, depth + 1) end
+    return "<Array>" .. table.concat(fields) .. "</Array>"
+end
+
+-- Convert a model call at the persistence boundary. Invalid calls remain non-executable.
+--@param arguments string Tool arguments from the provider.
+--@return string Arguments element with a single value or an invalid marker.
+--@error Raises when an input exceeds the supported depth or the XML carrier cannot encode it.
+function M.write(arguments)
+    local value = wire.decode(arguments)
+    if value == nil then return "<Arguments><Invalid/></Arguments>" end
+    return "<Arguments>" .. encode(value, 0) .. "</Arguments>"
+end
+
+-- Restore a scalar or ordered collection from the bounded XML tree.
+--@param node table Typed value element.
+--@return any Protocol input value.
+--@error Rejects unknown value types and malformed or duplicate fields.
+local function decode(node)
+    local kind = node.name
+    if kind == "Object" then
+        local object = wire.object()
+        for _, pair in ipairs(node.children) do
+            assert(pair.name == "Field" and #pair.children == 2 and pair.children[1].name == "Key", "bad field")
+            local key = pair.children[1].value
+            assert(object[key] == nil, "duplicate tool parameter")
+            object[key] = decode(pair.children[2])
+        end
+        return object
+    elseif kind == "Array" then
+        local list = wire.array()
+        for index, item in ipairs(node.children) do list[index] = decode(item) end
+        return list
+    end
+    assert(#node.children == 0, "unexpected nested parameter")
+    if kind == "Text" then return node.value end
+    if kind == "Null" and node.value == "" then return wire.null end
+    if kind == "Number" then
+        local number = wire.decode(node.value)
+        assert(type(number) == "number", "invalid numeric parameter")
+        return number
+    end
+    assert(kind == "Boolean" and (node.value == "true" or node.value == "false"), "invalid tool parameter")
+    return node.value == "true"
+end
+
+-- Reconstruct the argument string expected by the protocol adapters.
+--@param node table Arguments element from a saved call.
+--@return string Canonical protocol string or the empty invalid input marker.
+--@error Raises on malformed argument nodes.
+function M.read(node)
+    assert(#node.children == 1, "missing tool input")
+    if node.children[1].name == "Invalid" then return "" end
+    return wire.encode(decode(node.children[1]))
+end
+
+return M

@@ -1,58 +1,127 @@
 --[[
 Author: WaterRun
-Date: 2026-12-10
+Date: 2026-12-12
 File: permission.lua
-Description: Decides whether a tool call runs, asks the user or is refused, from the permission profile, the action kind, the paths involved and approvals the user granted for this session.
+Description: Apply the original five-capability matrix to direct file operations and full Windows command execution. A confirmation authorizes one action.
 ]]
 
 local util = require("yaca.util")
 local fsx = require("yaca.fsx")
 
 local M = {}
-
--- English reasons reported to the model; the window shows translated versions.
-M.REASONS = {
-    read_inside = "read inside the workspace",
-    read_outside = "reads outside the workspace",
-    readonly = "the read-only profile does not allow this",
-    outside = "changes something outside the workspace",
-    linked = "uses a reparse point that may lead outside the workspace",
-    granted = "allowed for this session",
-    write = "changes files",
-    exec = "runs code on this computer",
+M.order = { "standard", "readonly", "yolo", "user" }
+M.labels = { "Std", "Readonly", "Yolo", "User" }
+M.axes = { "Read", "Write", "Delete", "Shell", "OutsideWorkspace" }
+M.choices = { "allow", "confirm", "deny" }
+local rank = { allow = 1, confirm = 2, deny = 3 }
+local profiles = {
+    standard = { Read = "allow", Write = "confirm", Delete = "confirm", Shell = "confirm", OutsideWorkspace = "confirm" },
+    readonly = { Read = "allow", Write = "deny", Delete = "deny", Shell = "deny", OutsideWorkspace = "deny" },
+    yolo = { Read = "allow", Write = "allow", Delete = "allow", Shell = "allow", OutsideWorkspace = "allow" },
 }
+local prompts = {
+    standard = "Std: inspect first. Submit changes, commands and outside access for individual confirmation.",
+    readonly = "Readonly: only inspect files within the workspace. Report findings without changing the machine.",
+    yolo = "Yolo: carry out the requested task autonomously within its scope and verify the result.",
+    user = "User: follow the configured permission matrix and the user's additional instructions.",
+}
+M.REASONS = { unknown = "unknown capability", readonly = "read-only mode", denied = "blocked by the permission profile",
+    read_outside = "read outside the workspace", outside = "outside the workspace", linked = "linked path",
+    read = "read files", write = "change files", exec = "run a command", lua = "run a Lua script" }
 
--- Decide how to handle one tool call.
---@param profile string "standard" or "readonly".
---@param kind string Tool kind: "read", "write" or "exec".
---@param paths table Canonical absolute paths the call touches (may be empty).
---@param workspace string Canonical absolute workspace folder.
---@param grants table Session approvals keyed by kind ("write", "exec") set after "allow for this session".
---@return string "allow", "ask" or "deny".
---@return string Reason key: read_inside, read_outside, readonly, outside, linked, granted, write or exec.
-function M.decide(profile, kind, paths, workspace, grants)
-    if profile == "readonly" and kind ~= "read" then return "deny", "readonly" end
+-- Map preset names and the previous GUI spelling to the internal mode key.
+--@param name string|nil Configured mode name.
+--@return string Known mode, defaulting to Std for a missing value.
+function M.mode(name)
+    local key = (name or "Std"):lower()
+    if key == "std" then return "standard" end
+    if key == "user" or profiles[key] then return key end
+    return "readonly"
+end
+
+-- Resolve a profile to the actual five capability settings.
+--@param mode string Current profile key.
+--@param user table|nil User-defined capability settings.
+--@return table Read-only view of the matrix, with invalid values denied.
+function M.matrix(mode, user)
+    if mode ~= "user" then return profiles[mode] or profiles.readonly end
+    local result = {}
+    for _, axis in ipairs(M.axes) do
+        local value = user and user[axis]
+        result[axis] = rank[value] and value or "deny"
+    end
+    return result
+end
+
+-- Describe the exact active capability matrix to the model. Prompt text cannot grant tools.
+--@param settings table Current mode, custom axes and optional User prompt.
+--@return string Mode-specific system instructions.
+function M.prompt(settings)
+    local mode = settings.permission
+    local matrix = M.matrix(mode, settings.user_rules)
+    local parts = { prompts[mode] or prompts.readonly }
+    for _, axis in ipairs(M.axes) do parts[#parts + 1] = axis .. "=" .. matrix[axis] end
+    if mode == "user" and settings.user_prompt ~= "" then parts[#parts + 1] = settings.user_prompt end
+    return table.concat(parts, "\n")
+end
+
+-- Determine the strictest direct capability before resolving paths.
+--@param matrix table Effective profile.
+--@param kind string Tool category.
+--@param name string|nil Registry name, distinguishing deletion and both sides of a rename.
+--@return string Required rule or deny for an unknown tool category.
+function M.rule(matrix, kind, name)
+    if kind == "read" then return matrix.Read end
+    if kind == "lua" or kind == "exec" then return matrix.Shell end
+    if kind ~= "write" then return "deny" end
+    if name == "delete" then return matrix.Delete end
+    if name == "rename" and rank[matrix.Delete] > rank[matrix.Write] then return matrix.Delete end
+    return matrix.Write
+end
+
+-- Check direct targets against the selected workspace and its reparse points.
+--@param paths table Canonical direct file targets.
+--@param workspace string Selected absolute workspace.
+--@return string|nil Outside or linked reason, nil for ordinary in-workspace paths.
+--@effect Examines filesystem metadata only.
+local function boundary(paths, workspace)
     local root = util.normalize(workspace):lower()
     for _, path in ipairs(paths) do
-        if not util.is_within(path, workspace) then
-            return "ask", kind == "read" and "read_outside" or "outside"
-        end
-        -- The selected workspace is trusted; a link below it needs a separate approval.
+        if not util.is_within(path, workspace) then return "outside" end
         local current = path
         while util.normalize(current):lower() ~= root do
             local entry = fsx.stat(current)
-            if entry and entry.reparse then return "ask", "linked" end
+            if entry and entry.reparse then return "linked" end
             local parent = util.dirname(current)
-            if current == parent then return "ask", "linked" end
+            if current == parent then return "linked" end
             current = parent
         end
     end
-    if kind == "read" then
-        return "allow", "read_inside"
+end
+
+-- Enforce the same policy used for tool advertisement, including unadvertised calls.
+--@param mode string Selected profile.
+--@param kind string Tool category.
+--@param paths table Resolved paths of the proposed operation.
+--@param workspace string Canonical work folder.
+--@param user table|nil User capability values.
+--@param name string|nil Tool name.
+--@return string allow, ask or deny.
+--@return string Reason code for a localized single-action approval.
+--@effect Checks the boundary for direct file tools. Shell includes Lua and is not a path sandbox.
+function M.decide(mode, kind, paths, workspace, user, name)
+    local matrix = M.matrix(mode, user)
+    local rule, reason = M.rule(matrix, kind, name), kind
+    if rule == "deny" then return "deny", mode == "readonly" and "readonly" or "denied" end
+    if kind == "read" or kind == "write" then
+        local limit = boundary(paths, workspace)
+        if limit and rank[matrix.OutsideWorkspace] >= rank[rule] then
+            rule = matrix.OutsideWorkspace
+            reason = limit == "outside" and kind == "read" and "read_outside" or limit
+        end
     end
-    if grants[kind] then return "allow", "granted" end
-    if kind == "write" then return "ask", "write" end
-    return "ask", "exec"
+    if rule == "deny" then return "deny", "denied" end
+    return rule == "confirm" and "ask" or "allow", reason
 end
 
 return M

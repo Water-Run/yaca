@@ -1,8 +1,8 @@
 --[[
 Author: WaterRun
-Date: 2026-12-10
+Date: 2026-12-12
 File: json.lua
-Description: Small JSON encoder and decoder for model API traffic and saved sessions. Arrays and objects created empty can be marked explicitly so they keep their JSON type.
+Description: Small JSON encoder and decoder for model protocols and public release responses. Arrays and objects created empty can be marked explicitly so they keep their JSON type.
 ]]
 
 local M = {}

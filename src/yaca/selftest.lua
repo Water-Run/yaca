@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-10
+Date: 2026-12-12
 File: selftest.lua
 Description: Built-in checks used to verify a build on a target machine without a person at the screen: renders the windows into BMP files, performs an HTTPS request, and exercises the tools against a scratch folder. Each writes a plain-text report.
 ]]
@@ -12,27 +12,23 @@ local http = require("yaca.http")
 local kit = require("yaca.ui.kit")
 local window = require("yaca.ui.window")
 local dialogs = require("yaca.ui.dialogs")
+local t = require("yaca.i18n").t
 local tools = require("yaca.agent.tools")
 local prompt = require("yaca.agent.prompt")
 
 local M = {}
 
-local SAMPLE = [[## Disk check
+local SAMPLE = [[## 磁盘使用情况
+当前目录里有两个文件夹占用空间较多：
+- `build`　6.2 GB，主要是编译生成的文件。
+- `logs`　3.1 GB，包含按日期保存的运行日志。
 
-Drive **C:** is almost full. The largest folders are:
-
-- `C:\Windows\SoftwareDistribution\Download` - 6.2 GB of old update files
-- `C:\Users\Admin\AppData\Local\Temp` - 3.1 GB
-
-Run this to clear the update cache:
+可以先按大小查看日志，再决定要保留哪些文件。
 
 ```bat
-net stop wuauserv
-rd /s /q C:\Windows\SoftwareDistribution\Download
-net start wuauserv
+dir logs /o-s
 ```
-
-> 中文显示测试：磁盘空间不足，建议清理临时文件。]]
+> No files were changed.]]
 
 -- Finish a self-test after attempting to save its report.
 --@param path string Report path.
@@ -69,13 +65,14 @@ end
 -- Render the main window and dialogs into BMP files.
 --@param app_module table yaca.app module.
 --@param directory string Output folder for images and report.txt.
---@return integer Zero when three captures and a nonempty transcript were recorded, otherwise one.
+--@return integer Zero when all captures and a nonempty transcript were recorded, otherwise one.
 --@effect Creates windows, writes files and runs the message loop.
 function M.ui(app_module, directory)
     directory = util.canonical(native.fs_full_path(directory))
     require("yaca.fsx").mkdirs(directory)
     local report = { "yaca " .. app_module.VERSION .. " ui self-test" }
     local app = app_module.start({ "--selftest" })
+    if not app then return 1 end
     local view = app.window
     local info = native.ui_init()
     report[#report + 1] = string.format("dpi=%d ui_font=%s mono_font=%s rich=%s font_px=%d",
@@ -95,31 +92,78 @@ function M.ui(app_module, directory)
     -- Fill the transcript, capture each window, then quit.
     --@param none No arguments.
     --@return nil No return value.
-    --@effect Writes three BMP files and the UI report.
+    --@effect Writes captures of the main view, dialogs and side question with one report.
     --@error Raises if capture fails or the transcript has no characters.
     local function script()
+        pause(1400)
+        capture(view.window, "welcome.bmp")
         window.truncate(view, 0)
-        window.user_message(view, "帮我看看 C 盘为什么满了 / Why is drive C full?")
-        window.tool_line(view, "exec", "dir C:\\ /a", "running")
-        window.tool_result(view, " Volume in drive C has no label.\n Directory of C:\\\n\n2026-12-09  10:00    <DIR>  Windows", false)
-        window.tool_line(view, "delete", "delete C:\\Windows\\Temp\\x.log", "denied")
+        window.set_context(view, { title = "检查磁盘空间", workspace = app.session.workspace }, false, true)
+        window.set_history(view, {
+            { id = "demo", title = "检查磁盘空间", workspace = app.session.workspace, updated = os.time() },
+            { id = "example", title = "检查系统日志", workspace = "C:\\Windows", updated = os.time() - 3600 },
+        }, "demo")
+        window.user_message(view, "请检查当前目录，看看哪些文件夹占用的空间最多。")
+        window.tool_line(view, "list", "工作目录", "running")
+        window.tool_result(view, "build\\    6.2 GB\nlogs\\     3.1 GB", false)
         window.begin_reply(view)
         window.stream_delta(view, "text", SAMPLE)
         window.end_reply(view, SAMPLE)
-        window.set_status(view, "Ready", "gpt-test  |  standard", "in 1.2k / out 300 tokens")
+        window.set_status(view, t("ready"), "gpt-test", t("tokens", "1.2k", "300"), false)
         pause(1200)
         capture(view.window, "main.bmp")
+        local options = dialogs.options(view.window, app.settings, ignore, ignore)
+        pause(250)
+        capture(options, "options.bmp")
+        local priority = dialogs.priorities(options, app.settings, ignore)
+        pause(250)
+        capture(priority, "priorities.bmp")
+        kit.close_modal(priority)
+        kit.close_modal(options)
         local settings_dialog = dialogs.settings(view.window, app.settings, ignore)
         pause(900)
         capture(settings_dialog, "settings.bmp")
         kit.close_modal(settings_dialog)
         local approval, finish = dialogs.approval(view.window, {
-            kind = "exec", reason = "exec",
-            description = "net stop wuauserv\n\n(in C:\\Users\\Admin)",
+            kind = "exec", reason = "exec", tool = "exec", workspace = "C:\\Users\\Admin",
+            description = "dir logs /o-s\n\n(in C:\\Users\\Admin)",
         }, ignore)
         pause(900)
         capture(approval, "approval.bmp")
         finish("deny")
+        local history = dialogs.open_session(view.window, app.settings.data_dir, ignore)
+        pause(350)
+        capture(history, "history.bmp")
+        kit.close_modal(history)
+        local guide = dialogs.guide(view.window)
+        pause(350)
+        capture(guide, "guide.bmp")
+        kit.close_modal(guide)
+        local theme = dialogs.appearance(view.window, app.settings, ignore)
+        pause(300)
+        capture(theme, "appearance.bmp")
+        kit.close_modal(theme)
+        local update = dialogs.updates(view.window, app.updates)
+        pause(300)
+        capture(update, "updates.bmp")
+        app.updates.display = nil
+        kit.close_modal(update)
+        local permissions = dialogs.permissions(view.window, app.agent, ignore)
+        pause(300)
+        capture(permissions, "permissions.bmp")
+        kit.close_modal(permissions)
+        local sample = SAMPLE .. "\n\n**Bold** · *italic* · ~~done~~ · ==review==\n\n"
+            .. "| Tool | Result |\n|:---|---:|\n| read | OK |\n\n"
+            .. "```log\n08:30:00 INFO Connected\n08:30:01 WARN Slow\n08:30:03 ERROR Failed\n08:30:04 PASS Retried\n```"
+        local reader, close = require("yaca.ui.reader").show(view.window, "diagnostics.md", sample)
+        pause(450)
+        capture(reader, "markdown.bmp")
+        close()
+        local question = require("yaca.ui.question")
+        question.open(app, "")
+        pause(300)
+        capture(app.question.dialog, "btw.bmp")
+        question.close(app)
         local length = native.ui_rich_length(view.transcript)
         report[#report + 1] = "transcript_chars=" .. length
         assert(length > 0, "empty transcript")
@@ -198,7 +242,7 @@ function M.agent(endpoint, protocol, directory, report_path)
         sched.dispatch(event)
     end)
     directory = util.canonical(native.fs_full_path(directory))
-    require("yaca.fsx").mkdirs(util.join(directory, "data\\sessions"))
+    require("yaca.fsx").mkdirs(util.join(directory, "data\\CONTEXT"))
     local settings = {
         protocol = protocol, endpoint = endpoint, model = "mock", api_key = "test", max_tokens = 0,
         context_window = 128000, permission = "standard", max_steps = 8, proxy = "", timeout = 30,

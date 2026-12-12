@@ -7,6 +7,9 @@ Description: UTF-8 file system and system information functions built on wide-ch
 
 #include "yaca.h"
 
+#include "mbedtls/base64.h"
+#include "mbedtls/sha256.h"
+
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -193,8 +196,8 @@ static HANDLE create_sibling_temp(const WCHAR *path, WCHAR *temporary)
   return INVALID_HANDLE_VALUE;
 }
 
-/* Lua: fs_write(path, bytes) replaces a file through a sibling temporary file.
- * @param L lua_State* Lua state holding the path and content bytes.
+/* Lua: fs_write(path, bytes, exclusive) commits a file through a sibling temporary file.
+ * @param L lua_State* Lua path and bytes, with an optional true flag to forbid replacement.
  * @return int result 1 on success (true), 2 on failure (nil, message).
  * @effect Creates, flushes and renames a temporary file; leaves the old file intact on failure.
  * @error Raises on invalid arguments or insufficient memory for the temporary name.
@@ -227,7 +230,9 @@ static int l_fs_write(lua_State *L)
     return yaca_push_win_error(L, "write", code);
   }
   CloseHandle(file);
-  if (!MoveFileExW(temporary, path, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+  DWORD flags = MOVEFILE_WRITE_THROUGH;
+  if (!lua_isboolean(L, 3) || !lua_toboolean(L, 3)) flags |= MOVEFILE_REPLACE_EXISTING;
+  if (!MoveFileExW(temporary, path, flags)) {
     DWORD code = GetLastError();
     DeleteFileW(temporary);
     free(path);
@@ -237,6 +242,69 @@ static int l_fs_write(lua_State *L)
   free(path);
   free(temporary);
   lua_pushboolean(L, 1);
+  return 1;
+}
+
+/* Run a non-yielding storage transaction while holding an exclusive temporary file.
+ * @param L lua_State* UTF-8 lock path and callback taking no arguments.
+ * @return int result All callback results, or nil and a Windows diagnostic on lock conflict.
+ * @effect Creates a delete-on-close lock file; no existing file is opened or removed.
+ * @ownership Closes the native handle before returning or rethrowing a Lua exception.
+ * @error Raises for invalid arguments and propagates callback errors after unlocking.
+ */
+static int l_fs_locked(lua_State *L)
+{
+  WCHAR *path;
+  HANDLE lock;
+  int status;
+  luaL_checktype(L, 2, LUA_TFUNCTION);
+  lua_settop(L, 2);
+  path = yaca_check_wide(L, 1);
+  lock = CreateFileW(path, GENERIC_WRITE | DELETE, 0, NULL, CREATE_NEW,
+                     FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE, NULL);
+  DWORD error = GetLastError();
+  free(path);
+  if (lock == INVALID_HANDLE_VALUE) return yaca_push_win_error(L, "context lock", error);
+  status = lua_pcall(L, 0, LUA_MULTRET, 0);
+  CloseHandle(lock);
+  if (status != LUA_OK) return lua_error(L);
+  return lua_gettop(L) - 1;
+}
+
+/* Compute a revision fingerprint without retaining another copy of the document.
+ * @param L lua_State* Byte string to hash.
+ * @return int result A single 32-byte SHA-256 digest.
+ * @error Raises on invalid input or a failed SHA-256 computation.
+ */
+static int l_sha256(lua_State *L)
+{
+  size_t size;
+  const char *data = luaL_checklstring(L, 1, &size);
+  unsigned char digest[32];
+  if (mbedtls_sha256((const unsigned char *)data, size, digest, 0))
+    return luaL_error(L, "SHA-256 failed");
+  lua_pushlstring(L, (const char *)digest, sizeof(digest));
+  return 1;
+}
+
+/* Preserve XML-incompatible text and read binary fields from earlier Context files.
+ * @param L lua_State* Source string and a boolean set when decoding Base64.
+ * @return int result One converted string.
+ * @error Raises on malformed input, excessive length or allocation failure.
+ */
+static int l_base64(lua_State *L)
+{
+  size_t size, capacity, written;
+  const unsigned char *data = (const unsigned char *)luaL_checklstring(L, 1, &size);
+  int decode = lua_toboolean(L, 2);
+  luaL_Buffer buffer;
+  if (size > 0x1fffffff) return luaL_error(L, "Base64 input too large");
+  capacity = decode ? size + 1 : ((size + 2) / 3) * 4 + 1;
+  unsigned char *dest = (unsigned char *)luaL_buffinitsize(L, &buffer, capacity);
+  int status = decode ? mbedtls_base64_decode(dest, capacity, &written, data, size)
+                      : mbedtls_base64_encode(dest, capacity, &written, data, size);
+  if (status) return luaL_error(L, "invalid Base64 field");
+  luaL_pushresultsize(&buffer, written);
   return 1;
 }
 
@@ -267,14 +335,16 @@ static int l_fs_append(lua_State *L)
 /* Pushes a table describing one file from its find data.
  * @param L lua_State* Lua state receiving the table.
  * @param data const_WIN32_FIND_DATAW* Directory entry information.
- * @return void result Pushes one table with name, dir, reparse, size and mtime fields.
+ * @return void result Pushes one table with name, dir, reparse, size, mtime and full-resolution stamp fields.
  */
 static void push_entry(lua_State *L, const WIN32_FIND_DATAW *data)
 {
   ULARGE_INTEGER size;
   size.LowPart = data->nFileSizeLow;
   size.HighPart = data->nFileSizeHigh;
-  lua_createtable(L, 0, 5);
+  lua_createtable(L, 0, 6);
+  lua_pushlstring(L, (const char *)&data->ftLastWriteTime, sizeof(FILETIME));
+  lua_setfield(L, -2, "stamp");
   yaca_push_wide(L, data->cFileName, -1);
   lua_setfield(L, -2, "name");
   lua_pushboolean(L, (data->dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0);
@@ -506,6 +576,26 @@ static int l_env_get(lua_State *L)
   return 1;
 }
 
+/* Check whether the effective Windows token has the local Administrators group enabled.
+ * @param L lua_State* State receiving a boolean, or nil when Windows cannot answer.
+ * @return int result One value. No operation requests elevation.
+ * @ownership The allocated group SID is freed before returning to Lua.
+ */
+static int l_sys_admin(lua_State *L)
+{
+  SID_IDENTIFIER_AUTHORITY authority = SECURITY_NT_AUTHORITY;
+  PSID group = NULL;
+  BOOL enabled = FALSE, checked = FALSE;
+  if (AllocateAndInitializeSid(&authority, 2, SECURITY_BUILTIN_DOMAIN_RID, DOMAIN_ALIAS_RID_ADMINS,
+                               0, 0, 0, 0, 0, 0, &group)) {
+    checked = CheckTokenMembership(NULL, group, &enabled);
+    FreeSid(group);
+  }
+  if (checked) lua_pushboolean(L, enabled);
+  else lua_pushnil(L);
+  return 1;
+}
+
 /* Lua: sys_info() reports the real Windows version and machine facts.
  * @param L lua_State* Lua state receiving the table.
  * @return int result 1 value: table with major, minor, build, service_pack, server, wow64, computer, user and ui_language.
@@ -557,6 +647,9 @@ static const luaL_Reg fs_functions[] = {
   {"fs_read", l_fs_read},
   {"fs_open_read", l_fs_open_read},
   {"fs_write", l_fs_write},
+  {"fs_locked", l_fs_locked},
+  {"sha256", l_sha256},
+  {"base64", l_base64},
   {"fs_append", l_fs_append},
   {"fs_list", l_fs_list},
   {"fs_stat", l_fs_stat},
@@ -569,6 +662,7 @@ static const luaL_Reg fs_functions[] = {
   {"fs_drives", l_fs_drives},
   {"env_get", l_env_get},
   {"sys_info", l_sys_info},
+  {"sys_admin", l_sys_admin},
   {NULL, NULL}
 };
 

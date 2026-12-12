@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-10
+Date: 2026-12-12
 File: http.lua
 Description: HTTP requests from scheduled coroutines over the native worker-thread client, plus URL/proxy parsing and an incremental Server-Sent Events parser for streamed model replies.
 ]]
@@ -94,7 +94,7 @@ local function parse_headers(head)
 end
 
 -- Perform a request from inside a scheduled coroutine.
---@param options table url, method, headers, body, timeout_ms, proxy, on_start(id), on_head(status, headers) and on_data(chunk).
+--@param options table url, method, headers, body, timeout_ms, optional max_bytes, proxy, on_start(id), on_head(status, headers) and on_data(chunk).
 --@return table|nil Response with status, headers and body; successful streamed bodies stay empty.
 --@return string|nil Error description on failure, "cancelled" after a cancel.
 --@return table|nil Partial response on worker failure, including any buffered error body.
@@ -115,7 +115,7 @@ function M.request(options)
     if not id then return nil, start_err end
     if options.on_start then options.on_start(id) end
     local response = { status = 0, headers = {} }
-    local chunks = {}
+    local chunks, received, overflow = {}, 0, false
     local key = "http:" .. id
     -- Collect head and body events for this request and wake the caller when it ends.
     --@param event table Native http event.
@@ -126,7 +126,12 @@ function M.request(options)
             response.headers = parse_headers(event.data or "")
             if options.on_head then options.on_head(response.status, response.headers) end
         elseif event.type == "data" then
-            if options.on_data and response.status >= 200 and response.status < 300 then
+            if overflow then return end
+            received = received + #event.data
+            if options.max_bytes and received > options.max_bytes then
+                overflow = true
+                native.http_cancel(id)
+            elseif options.on_data and response.status >= 200 and response.status < 300 then
                 options.on_data(event.data)
             else
                 chunks[#chunks + 1] = event.data
@@ -140,6 +145,7 @@ function M.request(options)
         end
     end)
     local ok, failure = sched.wait(key)
+    if overflow then return nil, "response exceeds size limit" end
     response.body = table.concat(chunks)
     if not ok then return nil, failure, response end
     return response

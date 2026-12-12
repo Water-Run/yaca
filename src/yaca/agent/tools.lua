@@ -10,6 +10,8 @@ local json = require("yaca.json")
 local util = require("yaca.util")
 local fsx = require("yaca.fsx")
 local sched = require("yaca.sched")
+local permission = require("yaca.agent.permission")
+local ssh = require("yaca.agent.ssh")
 
 local M = {}
 
@@ -373,12 +375,12 @@ M.write = {
     -- Summarize a write call for people.
     --@param context table Tool context.
     --@param args table Call arguments.
-    --@return string Description including a content preview.
+    --@return string Description including the full proposed file contents.
     describe = function(context, args)
         local content = tostring(args.content or "")
         local path = resolve(context, args.path)
         local verb = fsx.stat(path) and "overwrite " or "create "
-        return verb .. display(context, path) .. " (" .. util.format_size(#content) .. ")\n\n" .. util.truncate(content, 1500)
+        return verb .. display(context, path) .. " (" .. util.format_size(#content) .. ")\n\n" .. content
     end,
     -- Write the file, keeping CRLF line ends when the existing file uses them.
     --@param context table Tool context.
@@ -416,14 +418,14 @@ M.edit = {
     paths = function(context, args)
         return { resolve(context, args.path) }
     end,
-    -- Summarize an edit call as a small before/after view.
+    -- Show the exact before and after text and indicate whether all matches will be replaced.
     --@param context table Tool context.
     --@param args table Call arguments.
     --@return string Description.
     describe = function(context, args)
-        local before = util.truncate(tostring(args.old or ""), 1200)
-        local after = util.truncate(tostring(args.new or ""), 1200)
-        return "edit " .. display(context, resolve(context, args.path)) .. "\n\n--- before\n" .. before .. "\n+++ after\n" .. after
+        local verb = args.all and "edit (replace all) " or "edit "
+        return verb .. display(context, resolve(context, args.path))
+            .. "\n\n--- before\n" .. tostring(args.old or "") .. "\n+++ after\n" .. tostring(args.new or "")
     end,
     -- Apply the replacement, matching LF text against CRLF files too.
     --@param context table Tool context.
@@ -546,12 +548,49 @@ M.delete = {
     end,
 }
 
+-- Resolve only absolute PATH entries. Do not search the workspace for a missing shell.
+--@param name string PowerShell executable basename without extension.
+--@return string|nil Absolute executable path when installed.
+--@effect Queries environment and ordinary file metadata, without launching a probe.
+local function locate(name)
+    local paths = native.env_get("PATH") or ""
+    if name == "powershell" then
+        local system = native.env_get("SystemRoot") or "C:\\Windows"
+        paths = system .. "\\System32\\WindowsPowerShell\\v1.0;" .. paths
+    end
+    for entry in paths:gmatch("[^;]+") do
+        local path = util.trim(entry):gsub('^"(.*)"$', "%1")
+        if path:match("^%a:[\\/]") and not path:find('"', 1, true) then
+            local full = util.join(path, name .. ".exe")
+            local info = native.fs_stat(full)
+            if info and not info.dir then return full end
+        end
+    end
+end
+
+-- Discover PowerShell providers in preference order once per turn.
+--@param enabled boolean|nil False to keep only the regular command tool.
+--@return table Absolute executable paths keyed by available tool names.
+--@effect Reads PATH and the standard Windows PowerShell directory.
+function M.shells(enabled)
+    if enabled == false then return {} end
+    return { pwsh = locate("pwsh"), powershell = locate("powershell") }
+end
+
+-- Quote one UTF-16 Windows command argument without exposing it to a second command interpreter.
+--@param text string Source command.
+--@return string Quoted argument retaining embedded quotes and trailing backslashes.
+local function quote_script(text)
+    text = text:gsub('(\\*)"', '%1%1\\"'):gsub('(\\+)$', '%1%1')
+    return '"' .. text .. '"'
+end
+
 M.exec = {
     name = "exec",
     kind = "exec",
     description = "Run a command with cmd.exe and return its output and exit code. No console window and no input; do not start interactive programs. Default time limit 120 seconds (max 1800).",
     parameters = schema({
-        command = { type = "string", description = "Command line, as typed at a cmd.exe prompt." },
+        command = { type = "string", description = "Command line, as typed at a cmd.exe prompt. Use powershell.exe or pwsh.exe explicitly only when installed." },
         cwd = { type = "string", description = "Working directory. Default: the workspace." },
         timeout = { type = "integer", description = "Time limit in seconds." },
     }, { "command" }),
@@ -582,7 +621,11 @@ M.exec = {
         local cwd = resolve(context, args.cwd)
         local timeout = math.max(1, math.min(1800, math.tointeger(args.timeout) or 120))
         local shell = native.env_get("ComSpec") or "cmd.exe"
-        local output, code, reason = run_process(context, '"' .. shell .. '" /d /s /c "' .. command .. '"', cwd, timeout)
+        local line = '"' .. shell .. '" /d /s /c "' .. command .. '"'
+        if context.shell then
+            line = '"' .. context.shell .. '" -NoProfile -NonInteractive -Command ' .. quote_script(command)
+        end
+        local output, code, reason = run_process(context, line, cwd, timeout)
         if not code then return "Cannot start the command: " .. tostring(reason), true end
         output = util.clip_middle(output, M.RESULT_LIMIT)
         local status
@@ -593,6 +636,34 @@ M.exec = {
         return output .. "\n" .. status, code ~= 0 or reason ~= nil
     end,
 }
+
+-- Build the PowerShell variants of exec, sharing its timeout, output and cancellation rules.
+--@param name string Discovered shell name.
+--@return table Tool requiring the Shell capability.
+local function shell_tool(name)
+    return {
+        name = name, kind = "exec", paths = M.exec.paths, describe = M.exec.describe,
+        description = "Run noninteractive " .. name .. ".exe with no profile. Use syntax supported by the installed version.",
+        parameters = schema({ command = { type = "string", description = "PowerShell source code." },
+            cwd = M.exec.parameters.properties.cwd, timeout = M.exec.parameters.properties.timeout }, { "command" }),
+        -- Execute the approved script using the exact path advertised for this turn.
+        --@param context table Current workspace and discovered shell paths.
+        --@param args table Validated command, working directory and optional timeout.
+        --@return string Output and status or an availability error.
+        --@return boolean True for a failed command.
+        --@effect Starts one bounded, noninteractive process.
+        run = function(context, args)
+            local shell = context.shells and context.shells[name]
+            if not shell then return name .. " is unavailable", true end
+            local run = {}
+            for key, value in pairs(context) do run[key] = value end
+            run.shell = shell
+            return M.exec.run(run, args)
+        end,
+    }
+end
+
+M.pwsh, M.powershell = shell_tool("pwsh"), shell_tool("powershell")
 
 -- Bind a native file operation to the workspace of an approved Lua call.
 --@param context table Tool context with the selected workspace.
@@ -614,7 +685,7 @@ end
 
 M.lua = {
     name = "lua",
-    kind = "exec",
+    kind = "lua",
     description = "Run Lua 5.5 code for calculations, text processing or file work. print() output is returned. fs.read, fs.write, fs.list and fs.stat accept UTF-8 paths relative to the workspace or absolute paths. For standard io and os calls, use the absolute workspace path in the workspace variable.",
     parameters = schema({
         code = { type = "string", description = "Lua source code." },
@@ -631,7 +702,7 @@ M.lua = {
     --@param args table Call arguments.
     --@return string Description.
     describe = function(context, args)
-        return util.truncate(tostring(args.code or ""), 3000)
+        return tostring(args.code or "")
     end,
     -- Run the code in a fresh environment with an instruction budget.
     --@param context table Tool context.
@@ -685,17 +756,47 @@ M.lua = {
     end,
 }
 
-M.ORDER = { "list", "read", "search", "write", "edit", "rename", "delete", "exec", "lua" }
+M.ssh = {
+    name = "ssh", kind = "exec",
+    description = "Execute one command on the user's configured SSH target without a terminal. Never request a credential.",
+    parameters = schema({ target = { type = "string", description = "Configured SSH alias." },
+        command = { type = "string", description = "Single noninteractive remote command." },
+        timeout = { type = "integer", description = "Time limit in seconds." } }, { "target", "command" }),
+    -- SSH has no local direct file targets. The Shell capability covers its remote effects.
+    --@param context table Active task.
+    --@param args table Requested alias and command.
+    --@return table Empty direct file target list.
+    paths = function(context, args) return {} end,
+    -- Show the actual user, host, port and command without including a secret or key.
+    --@param context table Task with the configured target.
+    --@param args table Validated SSH command.
+    --@return string Approval text.
+    describe = function(context, args)
+        local remote = context.ssh
+        return remote.user .. "@" .. remote.host .. ":" .. remote.port .. "\n\n" .. args.command
+    end,
+    run = ssh.run,
+}
+
+M.ORDER = { "list", "read", "search", "write", "edit", "rename", "delete", "pwsh", "powershell", "exec", "lua", "ssh" }
 
 -- Return the tool definitions sent to the model.
---@param readonly boolean True to offer only reading tools.
+--@param mode string|boolean Permission key or compatibility flag for the read-only profile.
+--@param user table|nil User-defined rules.
+--@param shells table|nil Executables discovered for this turn.
+--@param remote table|nil Pinned SSH destination, never copied into a model request.
 --@return table Array of {name, description, parameters}.
-function M.definitions(readonly)
+function M.definitions(mode, user, shells, remote)
+    local matrix = permission.matrix(type(mode) == "string" and mode or mode and "readonly" or "standard", user)
     local result = {}
     for _, name in ipairs(M.ORDER) do
         local tool = M[name]
-        if not readonly or tool.kind == "read" then
-            result[#result + 1] = { name = tool.name, description = tool.description, parameters = tool.parameters }
+        local available = (name ~= "pwsh" and name ~= "powershell") or (shells and shells[name])
+        if name == "ssh" then available = ssh.ready(remote) end
+        if available and permission.rule(matrix, tool.kind, name) ~= "deny" then
+            local description = tool.description
+            if name == "ssh" then description = description .. " Target alias: " .. remote.alias end
+            result[#result + 1] = { name = tool.name, description = description, parameters = tool.parameters }
         end
     end
     return result

@@ -15,6 +15,7 @@ local sessions = require("yaca.sessions")
 local history = require("yaca.agent.history")
 local prompt = require("yaca.agent.prompt")
 local tools = require("yaca.agent.tools")
+local ssh = require("yaca.agent.ssh")
 local permission = require("yaca.agent.permission")
 local compact = require("yaca.agent.compact")
 
@@ -23,14 +24,14 @@ local M = {}
 -- Create an agent bound to settings, a session and user interface callbacks.
 --@param settings table Loaded settings.
 --@param session table Conversation record.
---@param ui table Callbacks: on_text(delta), on_reasoning(delta), on_assistant_end(reply), on_tool(call, description), on_tool_result(call, text, failed), on_notice(text, ...), on_error(text), on_busy(busy), on_usage(session), ask(request).
+--@param ui table Callbacks: optional on_submitted(text, delivery), on_text(delta), on_reasoning(delta), on_assistant_end(reply), on_tool(call, description), on_tool_result(call, text, failed), on_notice(text, ...), on_error(text), on_busy(busy), on_usage(session), ask(request).
 --@return table Agent state.
 function M.new(settings, session, ui)
     return {
         settings = settings,
         session = session,
         ui = ui,
-        grants = {},
+        guides = {}, queue = {},
         running = false,
         cancelled = false,
         http_id = nil,
@@ -45,11 +46,12 @@ end
 local function tool_context(agent)
     return {
         workspace = util.canonical(agent.session.workspace),
+        ssh = agent.settings.ssh,
         -- Tell a long-running tool that the user pressed Stop.
         --@param none No arguments.
         --@return boolean True after cancel.
         cancelled = function()
-            return agent.cancelled
+            return agent.cancelled or agent.steered
         end,
         -- Register how to stop the tool's current child process.
         --@param fn function|nil Stop function, or nil when the process ended.
@@ -63,8 +65,8 @@ end
 
 -- Ask the user to approve a tool call and wait for the answer.
 --@param agent table Agent state.
---@param request table Approval request: tool, kind, description, reason.
---@return string "allow", "always" or "deny".
+--@param request table Approval request with tool, kind, description, reason and workspace.
+--@return string "allow" or "deny".
 --@effect Shows the approval prompt through the UI and yields until answered.
 local function ask(agent, request)
     agent.question = agent.question + 1
@@ -86,13 +88,19 @@ end
 local function run_call(agent, call, context)
     local tool = tools.get(call.name)
     if not tool then return "Unknown tool: " .. tostring(call.name), true end
+    if (call.name == "pwsh" or call.name == "powershell") and not context.shells[call.name] then
+        return "Shell unavailable or disabled.", true
+    end
     local args, err = tools.arguments(tool, call.arguments)
     if not args then return "Invalid arguments: " .. err, true end
+    if call.name == "ssh" and (not ssh.ready(context.ssh) or args.target ~= context.ssh.alias) then
+        return "SSH target unavailable.", true
+    end
     local ok_paths, paths = pcall(tool.paths, context, args)
     if not ok_paths then return "Invalid arguments: " .. tostring(paths), true end
     local description = tool.describe(context, args)
-    local decision, reason = permission.decide(agent.settings.permission, tool.kind, paths, context.workspace, agent.grants)
-    -- Count equivalent calls across steps. A session grant never bypasses a loop warning.
+    local decision, reason = permission.decide(agent.settings.permission, tool.kind, paths, context.workspace, agent.settings.user_rules, call.name)
+    -- Count equivalent calls across steps. Repeated actions require review even in an unattended mode.
     local signature = tool.name .. "\n" .. json.encode(args)
     context.repeats = signature == context.signature and context.repeats + 1 or 1
     context.signature = signature
@@ -104,25 +112,29 @@ local function run_call(agent, call, context)
         return "Not allowed: " .. permission.REASONS[reason] .. ".", true
     end
     if decision == "ask" then
-        local answer = ask(agent, { tool = tool.name, kind = tool.kind, description = description, reason = reason })
+        local answer = ask(agent, { tool = tool.name, kind = tool.kind, description = description,
+            reason = reason, workspace = context.workspace })
         if agent.cancelled then return "Stopped by the user before the action ran.", true end
-        if answer ~= "allow" and answer ~= "always" then
+        if answer ~= "allow" then
             agent.ui.on_tool(call, description, "denied")
             return "The user denied this action. Do not retry it; ask or choose another way.", true
         end
-        if answer == "always" and reason == tool.kind then agent.grants[tool.kind] = true end
     end
     agent.ui.on_tool(call, description, "running")
     return tool.run(context, args)
 end
 
--- Persist the session, reporting failures without stopping the turn.
+-- Publish a complete generation before the next action.
 --@param agent table Agent state.
---@return nil No return value.
---@effect Writes the session file.
+--@return boolean True when it is safe to proceed.
+--@effect Reports any failure and stops an active turn before the next tool.
 local function save(agent)
     local ok, err = sessions.save(agent.settings.data_dir, agent.session)
-    if not ok then agent.ui.on_notice("Could not save the conversation: " .. tostring(err)) end
+    if not ok then
+        if agent.running then agent.cancelled = true end
+        agent.ui.on_error("Could not save the conversation: " .. tostring(err))
+    end
+    return not not ok
 end
 
 -- Execute a validated batch in order, updating its on-disk outcomes before the next action.
@@ -142,7 +154,7 @@ local function dispatch(agent, context, calls, results)
             if not ok then text, failed = "Tool error: " .. tostring(text), true end
             result.content = util.clip_middle(util.valid_utf8(text), tools.RESULT_LIMIT)
             result.is_error = failed or nil
-            save(agent)
+            if not save(agent) then return end
             agent.ui.on_tool_result(call, result.content, failed)
         end
     end
@@ -170,19 +182,37 @@ local function backoff(agent, seconds)
     stop_timer()
 end
 
+-- Rebuild the model contract when the user changed modes during a previous request or tool.
+--@param agent table Agent with live permission settings.
+--@param context table Workspace, discovered shells and current request snapshot.
+--@return nil No return value.
+--@effect Refreshes advertised tools and prompt for the next request, including retries.
+local function contract(agent, context)
+    local settings = agent.settings
+    if context.mode == settings.permission then return end
+    context.mode = settings.permission
+    local rules = permission.matrix(context.mode, settings.user_rules)
+    context.shells = tools.shells(settings.prefer_shell == true and rules.Shell ~= "deny")
+    context.definitions = tools.definitions(context.mode, settings.user_rules, context.shells, context.ssh)
+    context.system = prompt.build({ workspace = context.workspace, data_dir = settings.data_dir,
+        permission = context.mode, user_rules = settings.user_rules, user_prompt = settings.user_prompt,
+        shells = context.shells })
+    context.overhead = math.floor((#context.system + #json.encode(json.array(context.definitions))) / 3)
+end
+
 -- Request the next reply, retrying only explicitly retryable HTTP responses, at most twice.
 --@param agent table Agent with the current session and UI callbacks.
 --@param settings table Protocol settings for this turn.
---@param system string System prompt.
---@param definitions table Tools offered under the active permission profile.
+--@param context table Request contract and live tool context.
 --@param hooks table Model callbacks for streaming and cancellation.
 --@return table|nil Completed reply or nil on failure or cancellation.
 --@return string|nil Failure reason if no reply was obtained.
 --@effect Sends model requests and may suspend the coroutine for a cancellable delay.
-local function complete(agent, settings, system, definitions, hooks)
+local function complete(agent, settings, context, hooks)
     for attempt = 1, 3 do
         if hooks.cancelled() then return nil, "cancelled" end
-        local reply, err, delay = model.complete(settings, system, agent.session.messages, definitions, hooks)
+        contract(agent, context)
+        local reply, err, delay = model.complete(settings, context.system, agent.session.messages, context.definitions, hooks)
         agent.http_id = nil
         if hooks.cancelled() then return nil, "cancelled" end
         if reply or not delay or attempt == 3 then return reply, err end
@@ -190,6 +220,40 @@ local function complete(agent, settings, system, definitions, hooks)
         agent.ui.on_notice("retrying", seconds, attempt)
         backoff(agent, seconds)
     end
+end
+
+-- Attach the same message to the full history and the active model view.
+--@param agent table Current agent.
+--@param text string User instruction or follow-up.
+--@param delivery string|nil Mode selected for instructions entered during a running turn.
+--@return boolean True if the instruction was committed.
+--@effect Rolls the in-memory append back when another writer has changed the file.
+local function append_user(agent, text, delivery)
+    local session = agent.session
+    local previous = session.title
+    local item = { role = "user", content = text, delivery = delivery }
+    session.messages[#session.messages + 1] = item
+    if session.facts then session.facts[#session.facts + 1] = item end
+    if session.title == "" then session.title = util.truncate(util.trim(text:gsub("%s+", " ")), 60) end
+    if save(agent) then
+        if agent.ui.on_submitted then agent.ui.on_submitted(text, delivery) end
+        return true
+    end
+    session.title, session.messages[#session.messages] = previous, nil
+    if session.facts then session.facts[#session.facts] = nil end
+    return false
+end
+
+-- Consume outstanding guidance in arrival order before asking the model for another decision.
+--@param agent table Running agent.
+--@return boolean True if all guidance was durably appended.
+--@effect Removes pending instructions only after a successful save.
+local function guide(agent)
+    while #agent.guides > 0 do
+        if not append_user(agent, agent.guides[1], "guide") then return false end
+        table.remove(agent.guides, 1)
+    end
+    return true
 end
 
 -- Run one turn, advancing the step budget only for completed model decisions.
@@ -201,33 +265,36 @@ local function turn(agent, hooks)
     local session, settings = agent.session, agent.settings
     local context = tool_context(agent)
     local model_settings = config.model(settings)
-    local definitions = tools.definitions(settings.permission == "readonly")
-    local system = prompt.build({ workspace = context.workspace, data_dir = settings.data_dir, permission = settings.permission })
-    local system_tokens = math.floor((#system + #json.encode(json.array(definitions))) / 3)
     local compact_failed = false
     for step = 1, settings.max_steps do
         if hooks.cancelled() then return end
-        if not compact_failed and compact.needed(session, settings.context_window, system_tokens) then
+        contract(agent, context)
+        if not compact_failed and compact.needed(session, settings.context_window, context.overhead) then
             agent.ui.on_notice("compacting")
             local ok, err = compact.run(session, model_settings, settings.context_window, hooks)
             agent.http_id = nil
             if hooks.cancelled() then return end
             if ok then
-                save(agent)
+                if not save(agent) then return end
             else
                 compact_failed = true
                 agent.ui.on_notice("Compaction failed: " .. tostring(err))
             end
         end
-        local reply, err = complete(agent, model_settings, system, definitions, hooks)
+        if not guide(agent) then return end
+        local reply, err = complete(agent, model_settings, context, hooks)
         if not reply then
             if not hooks.cancelled() then agent.ui.on_error(err) end
             return
         end
+        local first = #session.messages + 1
         local results, invalid = history.append(session.messages, reply)
         if not results then
             agent.ui.on_error(invalid)
             return
+        end
+        if session.facts then
+            for i = first, #session.messages do session.facts[#session.facts + 1] = session.messages[i] end
         end
         if reply.usage then
             session.last_input = reply.usage.input or session.last_input
@@ -235,7 +302,7 @@ local function turn(agent, hooks)
             session.usage.output = session.usage.output + (reply.usage.output or 0)
             agent.ui.on_usage(session)
         end
-        save(agent)
+        if not save(agent) then return end
         agent.ui.on_assistant_end(reply)
         if #reply.tool_calls == 0 then
             if reply.stop_reason == "max_tokens" then agent.ui.on_notice("max_tokens") end
@@ -257,8 +324,7 @@ local function compact_now(agent, hooks)
     local ok, err = compact.run(agent.session, config.model(agent.settings), agent.settings.context_window, hooks)
     if agent.cancelled then return end
     if ok then
-        save(agent)
-        agent.ui.on_notice("compacted")
+        if save(agent) then agent.ui.on_notice("compacted") end
     else
         agent.ui.on_error("Compaction failed: " .. tostring(err))
     end
@@ -299,6 +365,8 @@ local function start(agent, operation)
     --@effect Releases pending operation references and reports the final status to the UI.
     local function finish(message)
         agent.running, agent.accepts_input = false, false
+        if agent.ui.on_return then agent.ui.on_return(agent.guides, agent.queue) end
+        agent.guides, agent.queue = {}, {}
         agent.http_id, agent.canceller, agent.pending_question, agent.retry = nil, nil, nil, nil
         if message then agent.ui.on_error("Internal error: " .. message)
         elseif agent.cancelled then agent.ui.on_notice("stopped") end
@@ -313,6 +381,14 @@ local function start(agent, operation)
         repeat
             agent.steered = false
             operation(agent, hooks)
+            if not agent.cancelled and not agent.steered and operation == turn then
+                if #agent.guides > 0 then
+                    agent.steered = guide(agent)
+                elseif #agent.queue > 0 then
+                    agent.steered = append_user(agent, agent.queue[1], "queue")
+                    if agent.steered then table.remove(agent.queue, 1) end
+                end
+            end
         until not agent.steered or agent.cancelled
         finish()
     end
@@ -326,20 +402,25 @@ function M.can_steer(agent)
     return agent.accepts_input == true and not agent.cancelled and not agent.pending_question
 end
 
--- Persist additional instructions immediately, keeping tool results adjacent to their calls.
+-- Route input during a task. Guidance waits for the next safe request, queued tasks wait for the turn to end.
 --@param agent table Agent running a normal turn.
 --@param text string New user message.
+--@param mode string|nil guide (default), insert or queue.
 --@return boolean True if the message was accepted.
---@effect Interrupts stale requests and backoff. An active tool finishes before the new request.
-function M.steer(agent, text)
+--@effect Queues the instruction, or immediately saves it and cancels interruptible work for insert.
+function M.steer(agent, text, mode)
     if not M.can_steer(agent) then return false end
-    agent.steered = true
-    local messages = agent.session.messages
-    messages[#messages + 1] = { role = "user", content = text }
-    save(agent)
+    if mode ~= "insert" then
+        local pending = mode == "queue" and agent.queue or agent.guides
+        pending[#pending + 1] = text
+        return true
+    end
+    local accepted = append_user(agent, text, "insert")
+    agent.steered = accepted
+    if agent.canceller then agent.canceller() end
     if agent.http_id then native.http_cancel(agent.http_id) end
     if agent.retry then agent.retry() end
-    return true
+    return accepted
 end
 
 -- Check whether the saved conversation is waiting for another model decision.
@@ -368,10 +449,7 @@ end
 --@effect Saves the user's message before contacting the model and starts the turn coroutine.
 function M.submit(agent, text)
     if agent.running then return false end
-    local session = agent.session
-    session.messages[#session.messages + 1] = { role = "user", content = text }
-    if session.title == "" then session.title = util.truncate(util.trim(text:gsub("%s+", " ")), 60) end
-    save(agent)
+    if not append_user(agent, text) then return false end
     start(agent, turn)
     return true
 end
@@ -402,7 +480,7 @@ end
 -- Deliver the user's answer to a pending approval request.
 --@param agent table Agent state.
 --@param key string Request key from ask().
---@param answer string "allow", "always" or "deny".
+--@param answer string "allow" or "deny".
 --@return nil No return value.
 --@effect Resumes the waiting turn.
 function M.answer(agent, key, answer)

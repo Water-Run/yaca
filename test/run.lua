@@ -306,7 +306,7 @@ test("permission", function()
     equal(permission.decide("standard", "read", { "C:\\work\\a" }, ws, {}), "allow")
     equal(permission.decide("standard", "read", { "C:\\other" }, ws, {}), "ask")
     equal(permission.decide("standard", "write", { "C:\\work\\a" }, ws, {}), "ask")
-    equal(permission.decide("standard", "write", { "C:\\work\\a" }, ws, { write = true }), "allow")
+    equal(permission.decide("standard", "write", { "C:\\work\\a" }, ws, { write = true }), "ask")
     equal(permission.decide("standard", "write", { "C:\\other" }, ws, { write = true }), "ask")
     equal(permission.decide("readonly", "exec", { "C:\\work" }, ws, { exec = true }), "deny")
     for _, key in ipairs({ "read_outside", "outside", "write", "exec" }) do assert(permission.REASONS[key], key) end
@@ -325,6 +325,47 @@ test("markdown", function()
     assert(joined:find("\226\128\162 bold and code\n", 1, true), "bullet with inline styles")
     assert(joined:find("x = 1\n", 1, true), "code line")
     equal(segments[1].style.bold, true, "heading is bold")
+end)
+
+-- Verify nested Markdown and two different policies for color, using the same parser.
+--@param none No arguments.
+--@return nil No return value.
+--@error Raises if formatting, task markers or neutral viewer colors are lost.
+test("Markdown viewer and transcript", function()
+    local sample = "***both*** ~~deleted~~ &copy; &#x4e2d;\n\n- [x] done\n- [ ] pending\n\n"
+        .. "| Name | Value |\n|---|---:|\n| file | 10 |\n\n> quoted\n\n```log\n08:30:04 ERROR denied\n```"
+    for _, plain in ipairs({ true, false }) do
+        local parts = markdown.render(sample, plain)
+        local nested, strike, error_mark, text = false, false, false, {}
+        for _, part in ipairs(parts) do
+            local style = part.style
+            if plain then assert(not style.color and not style.back) end
+            if part.text == "both" then nested = style.bold and style.italic end
+            if part.text == "deleted" then strike = style.strike end
+            if part.text == "ERROR" then error_mark = style.bold and style.color and style.back end
+            text[#text + 1] = part.text
+        end
+        local joined = table.concat(text)
+        assert(nested and strike and (plain or error_mark))
+        assert(joined:find("© 中") and joined:find("[x] done", 1, true) and joined:find("file"))
+    end
+end)
+
+-- Check labels and Windows byte-size units at each power-of-two boundary.
+--@param none No arguments.
+--@return nil No return value.
+--@error Raises for a missing size or duplicate priority.
+test("conversation metadata and delivery order", function()
+    local kit = require("yaca.ui.kit")
+    for i, unit in ipairs({ "B", "KB", "MB", "GB", "TB" }) do
+        local row = kit.session_row({ title = "chat", workspace = "C:\\long folder", updated = 1800000000,
+            size = 1024 ^ (i - 1) }, true)
+        assert(row:find(" " .. unit, 1, true), row)
+    end
+    equal(table.concat(config.order("insert,queue,guide"), ","), "insert,queue,guide")
+    for _, value in ipairs({ "queue,queue,insert", "foo", ",", "insert,guide,queue,guide" }) do
+        equal(table.concat(config.order(value), ","), "guide,insert,queue")
+    end
 end)
 
 -- Compaction triggers by estimated size.
@@ -366,6 +407,13 @@ test("compact active exchange", function()
     client.complete = original
     assert(ok and compacted, tostring(compacted))
     equal(#session.messages, 5)
+    equal(session.facts, prior)
+    session.usage, session.created = { input = 5, output = 8 }, os.time()
+    local xml = require("yaca.context")
+    local record = xml.decode(xml.encode(session, "Task", 2, session.created))
+    equal(record.facts[1].content, "older question")
+    assert(record.messages[1].summary and record.messages[1].content:find("earlier summary"))
+    equal(record.facts[5], record.messages[5])
     equal(session.last_input, nil)
     for index = 3, 5 do equal(session.messages[index], prior[index]) end
 end)
@@ -422,7 +470,7 @@ test("linked workspace entries", function()
         equal(decision, "ask")
         equal(reason, "linked")
         equal(permission.decide("readonly", "write", { path }, root, {}), "deny")
-        equal(permission.decide("readonly", "read", { path }, root, {}), "ask")
+        equal(permission.decide("readonly", "read", { path }, root, {}), "deny")
     end
     local ok, err = pcall(inspect)
     native.fs_list, native.fs_stat = list, stat
@@ -658,14 +706,14 @@ test("lua workspace file helpers", function()
     equal(native.fs_read(util.join(directory, "副本.txt")), "pay")
 end)
 
--- Sessions round-trip through their JSON file, and list() reads titles from the head.
+-- Sessions round-trip through the XML mirror, and list() reads titles from the head.
 --@param none No arguments.
 --@return nil No return value.
---@effect Creates the session directory and writes a conversation JSON file.
+--@effect Creates the session directory and writes a conversation XML file.
 --@error Raises on a failed save, load or mismatch between stored and listed metadata.
 test("sessions", function()
     local data = util.join(scratch, "data")
-    fsx.mkdirs(util.join(data, "sessions"))
+    fsx.mkdirs(util.join(data, "CONTEXT"))
     local session = sessions.new("C:\\work")
     session.title = "检查 \"磁盘\""
     session.messages = { { role = "user", content = "hi" }, { role = "assistant", content = "", tool_calls = { { id = "1", name = "list", arguments = "{}" } } } }
@@ -680,30 +728,430 @@ test("sessions", function()
     equal(list[1].workspace, "C:\\work", "listed workspace")
 end)
 
--- Reject malformed history and use the selected filename for imported sessions.
+-- Reject untrusted markup, bad addresses, stale writes, invalid references and damaged binary leaves.
 --@param none No arguments.
 --@return nil No return value.
---@effect Creates temporary session fixtures inside the test workspace.
---@error Raises if corrupt history is accepted or an imported session is saved under another id.
-test("session recovery", function()
-    local data = util.join(scratch, "session-recovery")
-    local folder = util.join(data, "sessions")
-    assert(fsx.mkdirs(folder))
-    local file = util.join(folder, "renamed.json")
-    for _, invalid in ipairs({ 'null', '{"messages":null}', '{"messages":[false]}',
-        '{"messages":[{"role":"assistant","tool_calls":[{}]}]}',
-        '{"messages":[{"role":"tool","tool_call_id":"orphan"}]}' }) do
-        assert(native.fs_write(file, invalid))
-        local session, err = sessions.load(data, "renamed")
-        assert(not session and err, "corrupt session must return an error")
+--@effect Creates private Context generations and opens them from two independent windows.
+--@error Raises on data loss, a stale publication, invalid address or accepted invalid XML.
+test("Context validation and concurrency", function()
+    local data = util.join(scratch, "xml-" .. util.hex(native.random_bytes(4)))
+    assert(fsx.mkdirs(data))
+    equal(sessions.mirror("C:\\"), "C")
+    equal(sessions.hash("C\\work\\a"), "70D2A834D9B741A7")
+    equal(sessions.mirror("\\\\server\\share\\日志"), "UNC\\server\\share\\日志")
+    equal(sessions.location("UNC\\server\\share\\日志\\a"), "\\\\server\\share\\日志")
+    for _, id in ipairs({ "..\\a", "C\\..\\a", "C\\NUL", "C\\a:b", "C\\a.", "C\\a/b", "UNC\\host\\task" }) do
+        assert(not sessions.location(id), id)
     end
-    assert(native.fs_write(file, '{"id":"former","messages":[{"role":"assistant","content":null,"tool_calls":{}}]}'))
-    local session = assert(sessions.load(data, "renamed"))
-    equal(session.id, "renamed")
-    equal(session.messages[1].content, "")
-    equal(session.usage.output, 0)
+    local session = sessions.new("c:\\work")
+    local address = session.id
+    local data_text = "full <message> & '汉字'\0\r\n"
+    session.messages = { { role = "user", content = data_text }, { role = "assistant", content = "a & <b>\r\n",
+        tool_calls = { { id = "1", name = "read", arguments = '{"items":[1,true,false,null,{}],"path":"x"}' } } },
+        { role = "tool", tool_call_id = "1", content = "ok", name = "read" } }
     assert(sessions.save(data, session))
-    equal(native.fs_stat(util.join(folder, "former.json")), nil)
+    assert(sessions.save(data, session))
+    equal(session.id, address)
+    equal(#sessions.list(data), 1)
+    equal(session.generation, 2)
+    local file = util.join(data, "CONTEXT\\" .. session.id .. ".xml")
+    local bytes = native.fs_read(file)
+    assert(bytes:find("<Key>path</Key><Text>x</Text>", 1, true) and not bytes:find('{"items"', 1, true))
+    local a = assert(sessions.load(data, session.id))
+    local b = assert(sessions.load(data, session.id))
+    equal(a.messages[1].content, data_text)
+    equal(a.messages[2].content, session.messages[2].content)
+    equal(a.messages[2].tool_calls[1].arguments, session.messages[2].tool_calls[1].arguments)
+    a.title = "saved"
+    assert(sessions.save(data, a))
+    assert(not sessions.save(data, b))
+    equal(sessions.load(data, a.id).title, "saved")
+    for _, invalid in ipairs({ "", "<!DOCTYPE x>", "<x>&unknown;</x>", "<x> &</x>",
+        bytes:gsub('schemaVersion="1.0.0"', 'schemaVersion="2.0.0"'), bytes:gsub('digest="', 'digest="0'),
+        bytes:gsub('seq="2"', 'seq="4"'), (bytes:gsub("<CallId>1", "<CallId>other")) }) do
+        assert(native.fs_write(file, invalid))
+        local result, reason = sessions.load(data, session.id)
+        assert(not result and reason)
+    end
+    assert(sessions.delete(data, session.id))
+    assert(not sessions.save(data, a))
+    equal(#sessions.list(data), 0)
+end)
+
+-- Keep deep local and UNC workspaces usable when the mirrored data path exceeds MAX_PATH.
+--@param none No arguments.
+--@return nil No return value.
+--@effect Writes an XML file below a long mirror in a disposable data folder.
+--@error Raises when the long path or a Unicode name cannot be saved, found and reopened.
+test("deep Context mirror", function()
+    local data = util.join(scratch, "deep-" .. util.hex(native.random_bytes(4)))
+    assert(fsx.mkdirs(data))
+    local workspace = "\\\\server\\share\\" .. string.rep("2026-project\\", 16) .. "项目"
+    local session = sessions.new(workspace)
+    session.messages[1] = { role = "user", content = "deep" }
+    assert(sessions.save(data, session))
+    equal(sessions.list(data)[1].workspace, workspace)
+    equal(assert(sessions.load(data, session.id)).messages[1].content, "deep")
+    assert(sessions.delete(data, session.id))
+end)
+
+-- Read the exact minimal fixture from legacy-tui and continue without rewriting the source.
+--@param none No arguments.
+--@return nil No return value.
+--@effect Writes two XML files to an isolated mirror under the scratch folder.
+--@error Raises if the original is replaced or the old prompt, permission or model is inherited.
+test("terminal Context import", function()
+    local data = util.join(scratch, "legacy-" .. util.hex(native.random_bytes(4)))
+    local id = "C\\Logs\\Untitled Conversation [0A1B]"
+    local file = util.join(data, "CONTEXT\\" .. id .. ".xml")
+    assert(fsx.mkdirs(util.dirname(file)))
+    local bytes = [=[<?xml version="1.0" encoding="UTF-8"?>
+<YacaContext schemaVersion="0.1.0" generation="1">
+  <Header>
+    <Name>Untitled Conversation [0A1B]</Name>
+    <CreatedAt>2026-08-29T00:00:00Z</CreatedAt>
+    <UpdatedAt>2026-08-29T00:00:01Z</UpdatedAt>
+    <AutoRenameDisabled>false</AutoRenameDisabled>
+    <NamingWaterline>0</NamingWaterline>
+    <AutoNameBaseline>0</AutoNameBaseline>
+  </Header>
+  <Session>
+    <CurrentModel name="Local" snapshotDigest="sha256:model-snapshot"/>
+    <CurrentPermission name="Std" snapshotDigest="sha256:permission-snapshot"/>
+    <DoubleCheckOverride>inherit</DoubleCheckOverride>
+    <DoubleCheckGoalOverride mode="inherit"/>
+    <ContextPrompt></ContextPrompt>
+  </Session>
+  <Facts>
+    <Event seq="1" type="turn_started" at="2026-08-29T00:00:00Z" turnId="turn-1">
+      <Field name="kind">main</Field>
+      <Field name="configGeneration">sha256:config-generation</Field>
+      <Field name="modelSnapshot">sha256:model-snapshot</Field>
+      <Field name="permissionSnapshot">sha256:permission-snapshot</Field>
+      <Field name="promptSnapshot">sha256:prompt-snapshot</Field>
+      <Field name="toolRegistrySnapshot">sha256:tool-registry</Field>
+    </Event>
+    <Event seq="2" type="user_message" at="2026-08-29T00:00:01Z" turnId="turn-1">
+      <Field name="messageId">message-1</Field>
+      <Field name="text">hello</Field>
+      <Field name="source">main</Field>
+    </Event>
+  </Facts>
+  <ModelView>
+    <ActiveManifest digest="sha256:view-manifest" firstEventSeq="1" lastEventSeq="2"/>
+  </ModelView>
+</YacaContext>
+]=]
+    assert(native.fs_write(file, bytes))
+    local session = assert(sessions.load(data, id))
+    assert(session.imported and not session.permission and not session.model)
+    equal(session.messages[1].content, "hello")
+    equal(session.workspace, "C:\\Logs")
+    session.messages[2] = { role = "user", content = "continue" }
+    assert(sessions.save(data, session))
+    assert(not session.imported and session.id ~= id)
+    equal(native.fs_read(file), bytes)
+    equal(#sessions.list(data), 2)
+end)
+
+-- Exercise first launch, missing options and explicit archival without losing a valid sibling.
+--@param none No arguments.
+--@return nil No return value.
+--@effect Creates a private data directory and archives test-only incompatible files.
+--@error Raises if startup overwrites unfamiliar files, defaults are missing or a stale window wins.
+test("portable directory recovery", function()
+    local root = util.join(scratch, "startup-" .. util.hex(native.random_bytes(4)))
+    assert(fsx.mkdirs(root))
+    local other = util.join(root, "foreign.txt")
+    assert(native.fs_write(other, "foreign"))
+    local empty, error_text, names = config.load(root)
+    assert(not empty and error_text and #names == 1)
+    equal(#native.fs_list(root), 1)
+    local archive = assert(config.archive(root, names))
+    equal(native.fs_read(util.join(archive, "foreign.txt")), "foreign")
+    local first = assert(config.load(root))
+    assert(first.automatic and native.fs_stat(util.join(root, "CONTEXT")).dir)
+    equal(ini.get(first.document, "Yaca", "Format"), "1")
+    equal(ini.get(first.document, "Interface", "LightStart"), "07:15")
+    local text = "; user comment\r\n[Model]\r\nName=chosen\r\nPrivate=kept\r\n"
+    assert(native.fs_write(first.path, text))
+    local second = assert(config.load(root))
+    equal(second.model, "chosen")
+    assert(second.source:find("; user comment", 1, true) and second.source:find("Private=kept", 1, true))
+    equal(assert(config.load(root)).source, second.source)
+    first.model = "stale"
+    assert(not config.save(first))
+    local old = "[Permission.Default]\r\nMode=old\r\n"
+    assert(native.fs_write(first.path, old))
+    local missing, reason, incompatible = config.load(root)
+    assert(not missing and reason and #incompatible == 1)
+    equal(native.fs_read(first.path), old)
+    local backup = assert(config.archive(root, incompatible))
+    equal(native.fs_read(util.join(backup, "config.ini")), old)
+    assert(config.load(root))
+    for _, invalid in ipairs({ "[Yaca]\r\nFormat=2", "[Model]\nName=a\nName=b", "bad", "\255" }) do
+        assert(native.fs_write(first.path, invalid))
+        assert(not config.load(root))
+        equal(native.fs_read(first.path), invalid)
+    end
+end)
+
+-- Verify the public release contract and check that update requests are anonymous.
+--@param none No arguments.
+--@return nil No return value.
+--@effect Replaces the HTTP client for one scheduler tick and writes a scratch INI.
+--@error Raises for a pre-release, incomplete asset, key disclosure, repeat timer or lexical comparison.
+test("release checks", function()
+    local updates = require("yaca.updates")
+    assert(updates.newer("v1.10.0", "1.9.99"))
+    for _, tag in ipairs({ "v1.0.0", "0.9.8", "v1.0.1-beta", "v1.00.1", "1.0.1+data", "2.0.0/dir" }) do
+        assert(not updates.newer(tag, "1.0.0"))
+    end
+    local response = { status = 200, body = '{"tag_name":"v1.2.0","prerelease":false,"draft":false,'
+        .. '"assets":[{"name":"yaca.exe","state":"uploaded","size":42}]}' }
+    equal(updates.parse(response), "1.2.0")
+    for _, body in ipairs({ "invalid", "null", response.body:gsub("false", "true"),
+        (response.body:gsub("yaca.exe", "other.exe")) }) do
+        assert(not updates.parse({ status = 200, body = body }))
+    end
+    local _, missing = updates.parse({ status = 404 })
+    equal(missing, "update_empty")
+    local root = util.join(scratch, "update-" .. util.hex(native.random_bytes(4)))
+    local settings = assert(config.load(root))
+    settings.api_key, settings.automatic = "never-send-this", false
+    local state = { current = "1.0.0", settings = settings }
+    -- Record each status notification without creating a native window.
+    --@param none No arguments.
+    --@return nil No return value.
+    --@effect Counts transitions from and to idle.
+    state.changed = function() state.changes = (state.changes or 0) + 1 end
+    updates.schedule(state)
+    assert(not state.cancel)
+    local old, request = http.request
+    -- Capture a single request and supply a public release response.
+    --@param options table HTTP options passed to the transport.
+    --@return table Simulated public release.
+    --@effect Records the request for verification.
+    http.request = function(options) request = options return response end
+    local ok, result = pcall(updates.check, state)
+    http.request = old
+    assert(ok and result and not state.busy and state.changes == 2)
+    assert(request.url == updates.URL and request.method == "GET" and #request.headers == 1 and not request.body)
+    equal(request.headers[1][1], "Accept")
+    equal(assert(config.load(root)).latest, "1.2.0")
+    settings.automatic = true
+    updates.schedule(state)
+    assert(not state.cancel)
+end)
+
+-- Ensure long, consequential content is fully reviewable before granting permission.
+--@param none No arguments.
+--@return nil No return value.
+--@error Raises if an approval loses its tail or fails to identify a global replacement.
+test("full approval details", function()
+    local context = { workspace = scratch }
+    local text = string.rep("long line\n", 600) .. "last line"
+    local write = tools.write.describe(context, { path = "a.txt", content = text })
+    equal(write:sub(-#text), text)
+    equal(tools.lua.describe(context, { code = text }), text)
+    local edit = tools.edit.describe(context, { path = "a.txt", old = text, new = text .. "!", all = true })
+    assert(edit:find("replace all", 1, true) and edit:find(text .. "\n+++ after\n" .. text .. "!", 1, true))
+end)
+
+-- Keep navigation, welcome actions, text input and footer disjoint at supported sizes.
+--@param none No arguments.
+--@return nil No return value.
+--@error Raises when a compact layout loses input or a visible example overlaps the editor.
+test("adaptive conversation geometry", function()
+    local layout = require("yaca.ui.layout")
+    for _, width in ipairs({ 520, 689, 799, 800, 900, 960, 1060, 1920 }) do
+        for _, height in ipairs({ 380, 410, 510, 528, 620, 720, 1080 }) do
+            for _, setup in ipairs({ true, false }) do
+                local g = layout.measure(width, height, false, setup)
+                equal(g.rail > 0, width >= 800)
+                equal(layout.measure(width, height, true, setup).rail, 0)
+                assert(g.left > g.rail and g.right < width and g.width >= 488)
+                assert(g.top > g.header and g.actions - g.top >= 50 and g.footer + 20 < height)
+                assert(g.block_x >= g.left and g.block_x + g.block_width <= g.right)
+                for _, rect in ipairs(g.tiles) do
+                    local x, y, w, h = table.unpack(rect)
+                    assert(x >= g.left and x + w <= g.right and y + h <= g.top)
+                end
+            end
+        end
+    end
+end)
+
+-- Reject values the INI loader would replace and accept explicit boundary values.
+--@param none No arguments.
+--@return nil No return value.
+--@error Raises if invalid input would silently become a different saved value.
+test("connection form numbers", function()
+    for key, range in pairs(config.LIMITS) do
+        equal(config.number(key, " " .. range[1] .. " "), range[1])
+        equal(config.number(key, tostring(range[2])), range[2])
+        for _, invalid in ipairs({ "", "-1", "0x10000", "1e4", "42.5", "abc", tostring(range[2] + 1) }) do
+            equal(config.number(key, invalid), nil)
+        end
+    end
+    equal(config.number("timeout", "9"), nil)
+    equal(config.number("context_window", "4095"), nil)
+end)
+
+-- Match saved conversation titles and paths literally, retaining ids across filters.
+--@param none No arguments.
+--@return nil No return value.
+--@error Raises if a query is treated as a pattern or a result loses its source identity.
+test("history search", function()
+    local list = {
+        { id = "b", title = "磁盘 [1]", workspace = "D:\\Work\\Logs", updated = 1 },
+        { id = "a", title = "Report", workspace = "C:\\项目", updated = 1 },
+    }
+    equal(sessions.filter(list, " [1] ")[1], list[1])
+    equal(sessions.filter(list, "WORK\\logs")[1], list[1])
+    equal(sessions.filter(list, "项目")[1], list[2])
+    equal(#sessions.filter(list, "  "), 2)
+    equal(#sessions.filter(list, ".*"), 0)
+    assert(sessions.newer(list[1], list[2]))
+    local row = require("yaca.ui.kit").session_row(list[1], false)
+    assert(row:find("磁盘 [1]", 1, true) and row:find(list[1].workspace, 1, true))
+end)
+
+-- Verify local clock boundaries, invalid input and schedules crossing midnight.
+--@param none No arguments.
+--@return nil No return value.
+--@error Raises if the default daylight interval or a forced palette changes at the wrong minute.
+test("local appearance schedule", function()
+    local colors = require("yaca.ui.appearance")
+    local s = { theme = "time", light_start = colors.default_start, light_end = colors.default_end }
+    for minute = 0, 1439 do equal(colors.dark(s, minute), minute < 435 or minute >= 1125) end
+    s.light_start, s.light_end = colors.schedule(" 21:05 ", "6:15")
+    equal(s.light_end, "06:15")
+    for minute = 0, 1439 do equal(colors.dark(s, minute), minute >= 375 and minute < 1265) end
+    for _, invalid in ipairs({ "", "07:6", "24:00", "23:60", "-1:00", "07:15x" }) do
+        assert(not colors.minutes(invalid))
+    end
+    assert(not colors.schedule("07:15", "7:15"))
+    s.theme = "light"
+    assert(not colors.dark(s, 540))
+    s.theme = "dark"
+    assert(colors.dark(s, 1320))
+end)
+
+-- Check that settings remain available without a model and invalid schedules fall back together.
+--@param none No arguments.
+--@return nil No return value.
+--@effect Writes a scratch INI and reads it back.
+--@error Raises if appearance or animation options fail to round-trip.
+test("portable appearance", function()
+    local root = util.join(scratch, "clock")
+    assert(fsx.mkdirs(root))
+    assert(native.fs_write(util.join(root, "config.ini"), "[Interface]\r\nTheme=bad\r\nLightStart=oops\r\nLightEnd=05:00\r\n"))
+    local settings = config.load(root)
+    equal(settings.theme, "time")
+    equal(settings.light_start, "07:15")
+    equal(settings.light_end, "18:45")
+    assert(settings.animate)
+    settings.theme, settings.light_start, settings.light_end, settings.animate = "dark", "23:15", "04:30", false
+    assert(config.save(settings))
+    settings = config.load(root)
+    assert(not settings.animate and settings.theme == "dark" and settings.light_end == "04:30")
+end)
+
+-- Check that expressions actually change and that inactive animations sleep between poses.
+--@param none No arguments.
+--@return nil No return value.
+--@error Raises for a static pose, simultaneous blinks, or continuous idle frame requests.
+test("orbital expressions", function()
+    local motion = require("yaca.ui.motion")
+    equal(motion.pose("welcome", 640, 0), 0.5)
+    local _, blink, wink, gaze = motion.pose("idle", 360, 0)
+    assert(blink == 1 and wink == 0 and gaze ~= 0)
+    local _, _, moon = motion.pose("idle", 680, 0)
+    equal(moon, 1)
+    local _, _, _, _, closed = motion.pose("speaking", 0, 0)
+    local _, _, _, _, opened = motion.pose("speaking", 140, 0)
+    assert(closed == 0 and opened > 1)
+    local _, _, _, _, _, _, delay = motion.pose("idle", 2000, 0)
+    assert(delay > 5000)
+end)
+
+-- Check side-question command boundaries, quoting limits and isolation of tool parameters.
+--@param none No arguments.
+--@return nil No return value.
+--@error Raises for a misclassified command, oversized context, or hidden argument disclosure.
+test("btw scope", function()
+    local btw = require("yaca.agent.btw")
+    equal(btw.parse("  /BtW  Foo\nbar "), "Foo\nbar")
+    equal(btw.parse("/btw"), "")
+    equal(btw.parse("/btween"), nil)
+    equal(btw.parse("ask /btw"), nil)
+    local excerpt = btw.excerpt({
+        { role = "user", content = string.rep("说明", 900) },
+        { role = "assistant", content = "", tool_calls = { { arguments = "hidden" } } },
+        { role = "tool", content = "pending", is_error = true },
+        { role = "tool", content = "log" },
+    }, "stream", 100)
+    assert(#excerpt <= 100 and utf8.len(excerpt))
+    assert(excerpt:find("log") and excerpt:find("stream") and not excerpt:find("hidden") and not excerpt:find("pending"))
+end)
+
+-- Verify that the active and lower-priority connection retain independent settings.
+--@param none No arguments.
+--@return nil No return value.
+--@effect Creates a scratch portable INI, reorders two models and removes the old secondary key.
+--@error Raises if ordering changes the default mode or if credentials follow the wrong model.
+test("connection priority and deleted credentials", function()
+    local root = util.join(scratch, "models-" .. util.hex(native.random_bytes(4)))
+    local settings = assert(config.load(root))
+    settings.mode_order = { "user", "readonly", "yolo", "standard" }
+    settings.model, settings.api_key = "first", "key-one"
+    settings.alternatives = { config.connection(settings) }
+    settings.model, settings.api_key = "second", "key-two"
+    assert(config.save(settings))
+    local loaded = assert(config.load(root))
+    equal(loaded.mode_order[1], "user")
+    equal(loaded.default_mode, "standard")
+    equal(loaded.model, "second")
+    equal(loaded.alternatives[1].api_key, "key-one")
+    loaded.alternatives = {}
+    assert(config.save(loaded))
+    local final = assert(config.load(root))
+    assert(not final.source:find("key-one", 1, true))
+    equal(#final.alternatives, 0)
+    equal(final.api_key, "key-two")
+end)
+
+-- Check all five independent capability axes and filtered tool schemas.
+--@param none No arguments.
+--@return nil No return value.
+--@effect Reads Windows token membership and saves a custom profile to scratch.
+--@error Raises if a denied operation is advertised, or one side of a rename bypasses the other.
+test("four permission modes", function()
+    local admin = native.sys_admin()
+    assert(admin == nil or type(admin) == "boolean")
+    local rules = { Read = "allow", Write = "allow", Delete = "deny", Shell = "confirm", OutsideWorkspace = "deny" }
+    local paths = { scratch }
+    equal(permission.decide("user", "write", paths, scratch, rules, "rename"), "deny")
+    equal(permission.decide("user", "write", paths, scratch, rules, "write"), "allow")
+    equal(permission.decide("user", "write", paths, scratch, rules, "delete"), "deny")
+    equal(permission.decide("user", "lua", paths, scratch, rules), "ask")
+    equal(permission.decide("readonly", "read", { "C:\\outside" }, scratch), "deny")
+    equal(permission.decide("yolo", "write", { "C:\\outside" }, scratch, nil, "delete"), "allow")
+    equal(#tools.definitions("readonly", nil, tools.shells(true)), 3)
+    equal(#tools.definitions("standard", nil, tools.shells(false)), 9)
+    equal(#tools.definitions("standard", nil, { pwsh = "pwsh", powershell = "powershell" }), 11)
+    local data = util.join(scratch, "modes-" .. util.hex(native.random_bytes(4)))
+    local settings = assert(config.load(data))
+    settings.user_rules, settings.user_prompt, settings.default_mode = rules, "a%0A\nb", "user"
+    settings.prefer_shell = false
+    assert(config.save(settings))
+    local loaded = assert(config.load(data))
+    equal(loaded.user_prompt, settings.user_prompt)
+    equal(loaded.permission, "user")
+    assert(not loaded.prefer_shell)
+    equal(loaded.user_rules.Shell, "confirm")
+    equal(loaded.user_rules.Delete, "deny")
 end)
 
 assert(loadfile("test/agent_loop.lua"))(test, equal, scratch)

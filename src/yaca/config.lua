@@ -1,19 +1,51 @@
 --[[
 Author: WaterRun
-Date: 2026-12-10
+Date: 2026-12-12
 File: config.lua
 Description: Locates the portable data folder next to yaca.exe and loads or saves __yaca__/config.ini as a typed settings table.
 ]]
 
 local native = require("yaca.native")
 local ini = require("yaca.ini")
+local profiles = require("yaca.agent.permission")
 local http = require("yaca.http")
 local util = require("yaca.util")
 local fsx = require("yaca.fsx")
+local appearance = require("yaca.ui.appearance")
 
 local M = {}
 
+M.LIMITS = { context_window = { 4096, 10000000 }, max_tokens = { 0, 1000000 }, timeout = { 10, 3600 } }
+
+-- Parse an explicit decimal value using the bounds shared by settings and the INI reader.
+--@param key string Numeric model or network setting.
+--@param text string User-entered field contents.
+--@return integer|nil Parsed value within bounds, or nil for invalid input.
+function M.number(key, text)
+    local range = M.LIMITS[key]
+    local value = math.tointeger(tonumber(util.trim(text):match("^%d+$") or ""))
+    if range and value and value >= range[1] and value <= range[2] then return value end
+    return nil
+end
+
 M.HEADER = "yaca settings. Edit here or through the Settings dialog. Keep this file private: it holds your API key."
+
+-- Parse a permutation of all allowed choices, ignoring a malformed order as a unit.
+--@param value string|nil Comma-separated keys from the INI file.
+--@param defaults table|nil Required set in fallback order, defaulting to the three send actions.
+--@return table Valid permutation or a fresh copy of the defaults.
+function M.order(value, defaults)
+    defaults = defaults or { "guide", "insert", "queue" }
+    local seen, modes, allowed = {}, {}, {}
+    for _, key in ipairs(defaults) do allowed[key] = true end
+    for key in ((value or "") .. ","):gmatch("([^,]*),") do
+        local name = util.trim(key):lower()
+        if seen[name] or not allowed[name] then break end
+        modes[#modes + 1], seen[name] = name, true
+    end
+    if #modes == #defaults and select(2, value:gsub(",", "")) == #defaults - 1 then return modes end
+    return { table.unpack(defaults) }
+end
 
 -- Find the data folder beside the executable.
 --@param none No arguments.
@@ -38,63 +70,288 @@ local function integer(document, section, key, default, minimum, maximum)
     return value
 end
 
--- Load settings, creating the data folder when needed.
---@param data_dir string Absolute data folder path.
---@return table Settings table; missing or invalid values get defaults.
---@effect Attempts to create the data and sessions folders; unreadable settings use defaults.
-function M.load(data_dir)
-    fsx.mkdirs(data_dir)
-    fsx.mkdirs(util.join(data_dir, "sessions"))
+M.connection_fields = { protocol = "Protocol", endpoint = "Endpoint", model = "Name", api_key = "ApiKey",
+    max_tokens = "MaxTokens", context_window = "ContextWindow", timeout = "TimeoutSeconds", proxy = "ProxyUrl" }
+
+-- Copy only fields belonging to one connection. No other private preference enters a model row.
+--@param source table Connection or complete settings record.
+--@return table Independent connection values.
+function M.connection(source)
+    local row = {}
+    for key in pairs(M.connection_fields) do row[key] = source[key] end
+    return row
+end
+
+-- Read ordered alternatives, retaining the first model in the original Model and Network sections.
+--@param document table Portable INI document.
+--@return table Valid additional connection records.
+local function alternatives(document)
+    local list = {}
+    for index = 2, integer(document, "Model", "Count", 1, 1, 128) do
+        local name = "Connection." .. index
+        local row = {}
+        for key, field in pairs(M.connection_fields) do row[key] = ini.get(document, name, field) or "" end
+        row.context_window = M.number("context_window", row.context_window) or 128000
+        row.max_tokens = M.number("max_tokens", row.max_tokens) or 0
+        row.timeout = M.number("timeout", row.timeout) or 300
+        if row.protocol ~= "anthropic" then row.protocol = "openai" end
+        list[#list + 1] = row
+    end
+    return list
+end
+
+-- Project a syntactically valid portable INI into typed settings.
+--@param data_dir string Absolute data folder.
+--@param document table Ordered INI document.
+--@param source string|nil Original bytes or nil for a new data folder.
+--@return table Effective settings, keeping unknown keys and the previous on-disk revision.
+local function read_settings(data_dir, document, source)
     local path = util.join(data_dir, "config.ini")
-    local text = fsx.stat(path) and fsx.read_text(path) or ""
-    local document = ini.parse(text or "")
     local protocol = (ini.get(document, "Model", "Protocol") or "openai"):lower()
     if protocol ~= "anthropic" then protocol = "openai" end
-    local permission = (ini.get(document, "Agent", "Permission") or "standard"):lower()
-    if permission ~= "readonly" then permission = "standard" end
+    local permission = profiles.mode(ini.get(document, "Agent", "DefaultMode") or ini.get(document, "Agent", "Permission"))
+    local rules = {}
+    for _, key in ipairs(profiles.axes) do
+        rules[key] = (ini.get(document, "Permission.User", key) or profiles.matrix("standard")[key]):lower()
+    end
     local language = (ini.get(document, "Interface", "Language") or "auto"):lower()
     if language ~= "zh" and language ~= "en" then language = "auto" end
+    local theme = (ini.get(document, "Interface", "Theme") or "time"):lower()
+    if theme ~= "light" and theme ~= "dark" then theme = "time" end
+    local light_start, light_end = appearance.schedule(ini.get(document, "Interface", "LightStart") or appearance.default_start,
+        ini.get(document, "Interface", "LightEnd") or appearance.default_end)
     return {
         path = path,
+        source = source,
+        ssh = { alias = ini.get(document, "SSH", "Alias") or "server",
+            host = ini.get(document, "SSH", "Host") or "", user = ini.get(document, "SSH", "User") or "",
+            port = integer(document, "SSH", "Port", 22, 1, 65535),
+            fingerprint = ini.get(document, "SSH", "HostKey") or "",
+            key = ini.get(document, "SSH", "PrivateKey") or "" },
+        automatic = ini.get(document, "Updates", "Automatic") ~= "0",
+        reverse = ini.get(document, "Input", "ReverseEnter") == "1",
+        order = M.order(ini.get(document, "Input", "Priority")),
+        last_check = ini.get(document, "Updates", "LastCheck") or "",
+        latest = ini.get(document, "Updates", "Latest") or "",
         data_dir = data_dir,
         document = document,
         protocol = protocol,
         endpoint = util.trim(ini.get(document, "Model", "Endpoint") or ""),
         model = util.trim(ini.get(document, "Model", "Name") or ""),
         api_key = util.trim(ini.get(document, "Model", "ApiKey") or ""),
-        max_tokens = integer(document, "Model", "MaxTokens", 0, 0, 1000000),
-        context_window = integer(document, "Model", "ContextWindow", 128000, 4096, 10000000),
+        max_tokens = integer(document, "Model", "MaxTokens", 0, table.unpack(M.LIMITS.max_tokens)),
+        context_window = integer(document, "Model", "ContextWindow", 128000, table.unpack(M.LIMITS.context_window)),
         permission = permission,
+        default_mode = permission,
+        mode_order = M.order(ini.get(document, "Agent", "ModeOrder"), profiles.order),
+        alternatives = alternatives(document),
+        prefer_shell = ini.get(document, "Agent", "PreferPowerShell") ~= "0",
+        user_rules = profiles.matrix("user", rules),
+        user_prompt = (ini.get(document, "Permission.User", "SystemPrompt") or ""):gsub("%%0A", "\n"):gsub("%%25", "%%"),
         max_steps = integer(document, "Agent", "MaxSteps", 80, 1, 1000),
         workspace = util.trim(ini.get(document, "Agent", "Workspace") or ""),
         proxy = util.trim(ini.get(document, "Network", "ProxyUrl") or ""),
-        timeout = integer(document, "Network", "TimeoutSeconds", 300, 10, 3600),
+        timeout = integer(document, "Network", "TimeoutSeconds", 300, table.unpack(M.LIMITS.timeout)),
         language = language,
+        theme = theme,
+        light_start = light_start or appearance.default_start,
+        light_end = light_end or appearance.default_end,
+        animate = ini.get(document, "Interface", "Animate") ~= "0",
     }
 end
 
 -- Save settings in the existing key order, including unknown keys.
 --@param settings table Settings table from load.
+--@param fill boolean|nil Only supplement missing defaults during startup.
+--@param preferences_only boolean|nil Restrict background writes to the update keys.
 --@return boolean|nil True on success, nil on failure.
 --@return string|nil Error message on failure.
 --@effect Replaces config.ini and installs the new INI document in settings on success.
-function M.save(settings)
+function M.save(settings, fill, preferences_only)
     local document = settings.document and ini.parse(ini.serialize(settings.document)) or ini.new()
-    ini.set(document, "Model", "Protocol", settings.protocol)
-    ini.set(document, "Model", "Endpoint", settings.endpoint)
-    ini.set(document, "Model", "Name", settings.model)
-    ini.set(document, "Model", "ApiKey", settings.api_key)
-    ini.set(document, "Model", "MaxTokens", settings.max_tokens)
-    ini.set(document, "Model", "ContextWindow", settings.context_window)
-    ini.set(document, "Agent", "Permission", settings.permission)
-    ini.set(document, "Agent", "MaxSteps", settings.max_steps)
-    ini.set(document, "Agent", "Workspace", settings.workspace)
-    ini.set(document, "Network", "ProxyUrl", settings.proxy)
-    ini.set(document, "Network", "TimeoutSeconds", settings.timeout)
-    ini.set(document, "Interface", "Language", settings.language)
-    local ok, err = native.fs_write(settings.path, ini.serialize(document, M.HEADER))
-    if ok then settings.document = document end
+    ini.set(document, "Updates", "Automatic", settings.automatic == false and "0" or "1")
+    ini.set(document, "Updates", "LastCheck", settings.last_check or "")
+    ini.set(document, "Updates", "Latest", settings.latest or "")
+    if not preferences_only then
+        ini.set(document, "Yaca", "Format", "1")
+        local ssh = settings.ssh
+        ini.set(document, "SSH", "Alias", ssh.alias)
+        ini.set(document, "SSH", "Host", ssh.host)
+        ini.set(document, "SSH", "Port", ssh.port)
+        ini.set(document, "SSH", "User", ssh.user)
+        ini.set(document, "SSH", "HostKey", ssh.fingerprint)
+        ini.set(document, "SSH", "PrivateKey", ssh.key)
+        ini.set(document, "Model", "Protocol", settings.protocol)
+        ini.set(document, "Model", "Endpoint", settings.endpoint)
+        ini.set(document, "Model", "Name", settings.model)
+        ini.set(document, "Model", "ApiKey", settings.api_key)
+        ini.set(document, "Model", "MaxTokens", settings.max_tokens)
+        ini.set(document, "Model", "ContextWindow", settings.context_window)
+        local others = settings.alternatives or {}
+        local previous_count = integer(document, "Model", "Count", 1, 1, 128)
+        ini.set(document, "Model", "Count", 1 + #others)
+        for index = 2, math.max(1 + #others, previous_count) do
+            local row = others[index - 1] or {}
+            for key, field in pairs(M.connection_fields) do
+                ini.set(document, "Connection." .. index, field, row[key] or "")
+            end
+        end
+        ini.set(document, "Agent", "ModeOrder", table.concat(settings.mode_order or profiles.order, ","))
+        local mode = settings.default_mode or "standard"
+        ini.set(document, "Agent", "DefaultMode", mode == "standard" and "Std" or mode:sub(1, 1):upper() .. mode:sub(2))
+        ini.set(document, "Input", "ReverseEnter", settings.reverse and "1" or "0")
+        ini.set(document, "Input", "Priority", table.concat(settings.order, ","))
+        ini.set(document, "Agent", "PreferPowerShell", settings.prefer_shell == false and "0" or "1")
+        for _, key in ipairs(profiles.axes) do ini.set(document, "Permission.User", key, settings.user_rules[key]) end
+        ini.set(document, "Permission.User", "SystemPrompt", (util.lf(settings.user_prompt):gsub("%%", "%%25"):gsub("\n", "%%0A")))
+        ini.set(document, "Agent", "MaxSteps", settings.max_steps)
+        ini.set(document, "Agent", "Workspace", settings.workspace)
+        ini.set(document, "Network", "ProxyUrl", settings.proxy)
+        ini.set(document, "Network", "TimeoutSeconds", settings.timeout)
+        ini.set(document, "Interface", "Language", settings.language)
+        ini.set(document, "Interface", "Theme", settings.theme or "time")
+        ini.set(document, "Interface", "LightStart", settings.light_start or appearance.default_start)
+        ini.set(document, "Interface", "LightEnd", settings.light_end or appearance.default_end)
+        ini.set(document, "Interface", "Animate", settings.animate == false and "0" or "1")
+    end
+    local source = settings.source
+    local bytes = source and source ~= "" and ini.merge(source, document, fill) or ini.serialize(document, M.HEADER)
+    if bytes == source then return true end
+    -- Compare with the snapshot opened by this window before updating any preference.
+    --@param none Uses the previous revision and newly rendered bytes.
+    --@return boolean|nil True on publication.
+    --@return string|nil Diagnostic on failure.
+    --@effect Atomically writes the INI only when the previous revision is unchanged.
+    local function publish()
+        if source then
+            local stat = native.fs_stat(settings.path)
+            if not stat or stat.dir or stat.reparse or native.fs_read(settings.path, #source + 1) ~= source then
+                return nil, "config.ini changed. Reopen yaca before saving settings."
+            end
+        end
+        return native.fs_write(settings.path, bytes, not source)
+    end
+    local ok, err = native.fs_locked(settings.path .. ".lock", publish)
+    if ok then settings.document, settings.source = ini.parse(bytes), bytes end
     return ok, err
+end
+
+-- Identify unsupported configuration layouts without exposing any key values.
+--@param bytes string Raw file contents.
+--@return table|nil Validated document or nil for foreign, ambiguous or incompatible input.
+--@return string|nil Diagnostic containing no configuration values.
+local function validate(bytes)
+    if not utf8.len(bytes) or bytes:find("[%z\1-\8\11\12\14-\31]") then return nil, "invalid UTF-8" end
+    local document = ini.parse(bytes)
+    if document.invalid then return nil, "line " .. document.invalid end
+    local format = ini.get(document, "Yaca", "Format")
+    if format and format ~= "1" then return nil, "unsupported format" end
+    local known = { Model = true, Agent = true, Interface = true, Input = true, SSH = true, Updates = true, Network = true }
+    local recognized = format or #document.order == 1
+    for _, name in ipairs(document.order) do
+        if name:match("^Model%.") or (name:match("^Permission%.") and name ~= "Permission.User") then return nil, "legacy profiles" end
+        if known[name] or name == "Permission.User" then recognized = true end
+    end
+    if not recognized then return nil, "unrecognized sections" end
+    return document
+end
+
+-- Examine a portable directory before creating any configuration or Context files.
+--@param data_dir string Absolute folder beside the executable.
+--@return table|nil Initialized settings on success.
+--@return string|nil Failure description or list of conflicting entries.
+--@return table|nil Exact names eligible for a user-confirmed archive, never valid sibling data.
+--@effect Creates missing directories and fills missing INI keys only in a recognized layout.
+function M.load(data_dir)
+    local root = native.fs_stat(data_dir)
+    if root and (root.reparse or not root.dir) then return nil, "Not a regular directory: " .. data_dir end
+    local made, reason = fsx.mkdirs(data_dir)
+    if not made then return nil, reason end
+    local entries, err = native.fs_list(data_dir)
+    if not entries then return nil, err end
+    local conflicts, extra, known, source, doc, why = {}, {}, false
+    for _, item in ipairs(entries) do
+        local name = item.name:lower()
+        if name == "config.ini" or name == "context" or name == "archive" or name == "sessions" then
+            if item.reparse then return nil, "Unexpected link: " .. item.name end
+            if name == "config.ini" then
+                known = true
+                if not item.dir then
+                    local truncated
+                    source, truncated = native.fs_read(util.join(data_dir, item.name), 1024 * 1024)
+                    if not source then return nil, truncated end
+                    if truncated then why = "over 1 MiB" else doc, why = validate(source) end
+                end
+                if not doc then conflicts[#conflicts + 1] = item.name end
+            elseif name == "sessions" then
+                known = true
+                local files, failure
+                if item.dir then
+                    files, failure = native.fs_list(util.join(data_dir, item.name))
+                    if not files then return nil, failure end
+                end
+                if not files or #files > 0 then conflicts[#conflicts + 1] = item.name end
+            elseif name == "archive" then
+                if not item.dir then return nil, "Archive must be a directory" end
+            else
+                known = true
+                if not item.dir then
+                    conflicts[#conflicts + 1] = item.name
+                else
+                    local folders, failure = native.fs_list(util.join(data_dir, item.name))
+                    if not folders then return nil, failure end
+                    local recognized = #folders == 0
+                    for _, volume in ipairs(folders) do
+                        if volume.dir and (volume.name:match("^[A-Z]$") or volume.name == "UNC") then
+                            if volume.reparse then return nil, "Unexpected link: CONTEXT\\" .. volume.name end
+                            recognized = true
+                        end
+                    end
+                    if not recognized then conflicts[#conflicts + 1] = item.name end
+                end
+            end
+        elseif name ~= "agents.md" and name ~= "config.ini.lock" then
+            extra[#extra + 1] = item.name
+        end
+    end
+    if not known then conflicts = extra end
+    if #conflicts > 0 then
+        table.sort(conflicts)
+        return nil, table.concat(conflicts, "\n") .. (why and (" (" .. why .. ")") or ""), conflicts
+    end
+    local settings = read_settings(data_dir, doc or ini.new(), source)
+    local ok, failure = native.fs_mkdir(util.join(data_dir, "CONTEXT"))
+    if not ok then return nil, failure end
+    ok, failure = M.save(settings, true)
+    if not ok then return nil, failure end
+    return settings
+end
+
+-- Move only the incompatible entries explicitly approved in the recovery prompt.
+--@param data_dir string Portable folder checked by load.
+--@param conflicts table Child names shown in the prompt.
+--@return string|nil Full path of the new archive or nil on failure.
+--@return string|nil Diagnostic including the recovery path after a partial move.
+--@effect Creates a unique archive and moves entries without replacement. Never deletes any contents.
+function M.archive(data_dir, conflicts)
+    local root = util.join(data_dir, "Archive")
+    local ok, reason = native.fs_mkdir(root)
+    if not ok then return nil, reason end
+    local info = native.fs_stat(root)
+    if not info or info.reparse or not info.dir then return nil, "Invalid Archive directory" end
+    local path = util.join(root, os.date("%Y%m%d-%H%M%S-") .. util.hex(native.random_bytes(4)))
+    if native.fs_stat(path) then return nil, "Archive already exists" end
+    ok, reason = native.fs_mkdir(path)
+    if not ok then return nil, reason end
+    for _, name in ipairs(conflicts) do
+        local from = util.join(data_dir, name)
+        info = native.fs_stat(from)
+        if name:find("[\\/:]") or name == "." or name == ".." or name:lower() == "archive"
+            or not info or info.reparse then return nil, "Cannot archive " .. name .. "\n" .. path end
+        ok, reason = native.fs_rename(from, util.join(path, name))
+        if not ok then return nil, reason .. "\n" .. path end
+    end
+    return path
 end
 
 -- Tell whether the model connection is filled in.

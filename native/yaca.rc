@@ -1,14 +1,16 @@
 /*
 Author: WaterRun
-Date: 2026-12-09
+Date: 2026-12-12
 File: yaca.rc
-Description: Windows resources linked into yaca.exe: the application icon (generated from logo.svg by tools/make_icon.py), the manifest and version information.
+Description: Windows resources linked into yaca.exe: the application icon (generated from logo.svg by tools/make_icon.py), the manifest, version information and bundled license notices.
 */
 
 #include <winver.h>
 
 1 ICON "yaca.ico"
 1 24 "yaca.manifest"
+101 RCDATA "../THIRD_PARTY_NOTICES.rst"
+102 RCDATA "../LICENSE"
 
 VS_VERSION_INFO VERSIONINFO
 FILEVERSION     1,0,0,0

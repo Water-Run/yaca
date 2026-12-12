@@ -29,12 +29,12 @@ lua55 tools/build.lua clean    # 清理构建产物，保留下载缓存和便�
 
 构建脚本依次：
 
-1. 下载并按 `tools/deps.lua` 的 SHA-256 校验 Lua、Mbed TLS、CA 证书；按标签和提交
+1. 下载并按 `tools/deps.lua` 的 SHA-256 校验 Lua、Mbed TLS、CA 证书、Expat、MD4C 和 libssh2。按标签和提交
    克隆 luainstaller。缓存在 `build/cache/`。
-2. 解压，对 Mbed TLS 应用 `third_party/patches/mbedtls-3.6.7-winxp.patch`（校验摘要）。
+2. 解压并校验 `third_party/patches/` 中的 Mbed TLS 兼容补丁和 libssh2 公钥编码补丁。
    归档或补丁摘要改变时重新解压。依赖对象缓存同时核对编译器路径、版本及编译选项。
 3. 编译 Lua（去掉 `lua.c`、`luac.c`），保留原版初始化代码，生成
-   `build/prefix/lib/liblua.a`。原生模块、Mbed TLS 和生成的 CA 证书源文件
+   `build/prefix/lib/liblua.a`。原生模块、Mbed TLS、libssh2、Expat、MD4C 和 CA 证书
    单独归档为 `build/prefix/lib/libyaca.a`。
 4. 用这两个静态库和 `tools/preload.c` 链接 32 位控制台解释器 `build/host/lua.exe`。
 5. 编译资源，生成编译器包装，用 luainstaller 打包 `src/main.lua`（`--file-mode no-extract`）。
@@ -63,13 +63,15 @@ lua55 tools/build.lua preview D:/Coding/luainstaller
 lua55 tools/build.lua dist
 ```
 
-该命令先构建并审计本次的可执行文件，再用 Python 3 标准库生成
-`build/out/yaca-1.0.0-win32.zip`。ZIP 根目录包含 `yaca.exe`、`README.txt`、
-`README-zh.txt`、`LICENSE` 和 `THIRD_PARTY_NOTICES.txt`。三份 `.txt` 由仓库中
-同名的 `.rst` 改名而来，文档之间的互链改写为包内文件名；这三份文档和 `LICENSE`
-统一转为 CRLF，旧版记事本才能正常分行。`yaca.exe` 原样放入。包名取自两份 README
-首行 `yaca x.y.z` 中的版本，两者不一致时不打包。普通构建和打包都保留输出目录里的 `__yaca__`。
-`clean` 在输出目录中只移除 `yaca.exe`、`imports.txt` 和当前版本的发行 ZIP。
+命令先构建并审计，再由 Python 标准库核对版本、架构和 GUI 子系统。
+`build/release/v1.0.0/yaca.exe` 是唯一上传附件。目录外的
+`build/release/v1.0.0.md` 是包含字节数和 SHA-256 的发布说明草稿。
+发布前的核对流程见 [发行约定](RELEASE.md)。`clean` 只清理对应版本的指定产物，
+不递归清理发行目录和便携数据。
+
+离线阅读副本由 `python tools/package_release.py --manual` 生成，依赖 docutils 和 Pillow。
+`build/manual/Manual/` 包含相互链接的 HTML、本地配图、CRLF 文本和许可证。
+这份阅读副本与程序分开，单独复制 exe 即可运行。
 
 ## 测试
 
@@ -77,10 +79,21 @@ lua55 tools/build.lua dist
 build/host/lua.exe test/run.lua
 python test/http_transport.py build/out/yaca.exe
 python test/agent_transport.py build/out/yaca.exe
+python test/window.py build/out/yaca.exe
+python test/startup.py build/out/yaca.exe
+python test/btw.py build/out/yaca.exe
+build/host/lua.exe test/large_context.lua
+build/host/lua.exe test/shells.lua
+python test/ssh_loopback.py  # 仅开发机的模拟服务器需要 Paramiko
 python tools/check_code_comments.py --summary-only
 ```
 
-`test/run.lua` 覆盖 JSON、路径、INI、URL、SSE、两种协议的流式解析和请求构造、
+`test/startup.py` 使用临时目录验证取消、归档重建、上下文重新打开及管理员重启入口。
+`test/large_context.lua` 记录磁盘字节数和目录、读取、保存的耗时，不把它当作窗口渲染时间。
+`test/shells.lua` 实际运行本机安装的 PowerShell 版本。`test/ssh_loopback.py` 只测试
+回环地址上的临时服务器，校验主机指纹、密码和本轮生成的 RSA PEM 密钥。
+
+`test/run.lua` 覆盖接口报文、XML、路径、INI、URL、SSE、两种协议的流式解析和请求构造、
 权限、Markdown、压缩触发、文件工具和会话存储。它在 `build/host/lua.exe` 下运行，
 文件相关测试用的是真实原生函数，临时文件在 `build/test-scratch/`。其中
 `test/agent_loop.lua` 用预设的模型回复驱动真实的调度、工具执行和会话读写，
@@ -90,15 +103,24 @@ python tools/check_code_comments.py --summary-only
 核对 503 重试时工具不重放、401 不重试和不完整的流不执行工具。两个脚本均可用
 Server 2008 上的 Python 2.7 运行，最后一个参数也可以指向联调产物。
 
+`test/window.py` 在独立临时目录中运行便携程序，生成英文界面和两条测试会话。
+它通过实际窗口检查首次启动、示例填入、草稿保留、数字输入校验、密钥显隐、定时外观、
+四模式切换、拖动输入优先级、多连接排序、按标题查找、删除当前会话后退出、窄窗口布局和使用指南。只接触测试
+进程及其临时文件，不连接模型。可在 Windows 11 和 Server 2008 的 SSH 会话中运行。
+
+`test/btw.py` 分别在两个协议下保持主回复未完成，在同一进程里发起随问。
+核对独立停止、工具请求拒绝、查看部分主回复、保留主任务和会话文件隔离。
+测试只使用回环服务和临时工作目录。
+
 ## 自检模式
 
 `yaca.exe` 内置几个自检，用于在目标机上无人值守验证。都写纯文本报告，成功返回 0。
 
 | 命令 | 检查 |
 |---|---|
-| `yaca.exe --selftest-core <目录> <报告>` | 在临时目录里运行全部工具：中文路径、编辑、搜索、`cmd` 输出、超时终止、Lua |
+| `yaca.exe --selftest-core <目录> <报告>` | 在临时目录里检查本地基础工具：中文路径、编辑、搜索、`cmd` 输出、超时终止、Lua |
 | `yaca.exe --selftest-net <URL> <报告> [代理]` | 内置 HTTPS 客户端完成一次 GET |
-| `yaca.exe --selftest-ui <目录>` | 渲染主窗口、设置和确认对话框，保存为 BMP |
+| `yaca.exe --selftest-ui <目录>` | 捕获 13 张原生窗口 BMP 并写出报告 |
 | `yaca.exe --selftest-agent <接口> <openai\|anthropic> <目录> <报告>` | 对一个模型接口跑完整一轮：流式、工具调用、确认、回传结果 |
 
 `--selftest-agent` 会自动批准所有操作，只能指向测试服务。
@@ -119,9 +141,10 @@ Server 2008 上的 Python 2.7 运行，最后一个参数也可以指向联调�
 
 ## Windows Server 2008 实机验证
 
-先运行 `ssh jump`，再运行 `ssh win2008`。在独立测试目录解压发行 ZIP，
-核对 ZIP 和 exe 的 SHA-256。核心、HTTPS 以及两个协议的模拟服务测试均使用解压出的 exe。
-界面自检另在交互桌面运行，核对三张 BMP 的可见内容及报告。
+先运行 `ssh jump`，再运行 `ssh win2008`。在独立测试目录放入发行候选程序，
+核对 exe 的 SHA-256。核心、HTTPS 和两个协议的模拟服务测试使用同一份 exe。
+界面自检另在交互桌面运行，核对各窗口的 BMP 的可见内容及报告。使用专用目录，
+避免把已有对话标题、工作目录和连接信息带入测试截图。
 
 通过 SSH 运行时进程在 Session 0，没有可见桌面，截图是全黑的。界面自检要放到已登录
 用户的交互会话里，例如：
@@ -132,17 +155,22 @@ schtasks /Run /TN yacaui
 schtasks /Delete /TN yacaui /F
 ```
 
+等到 `report.txt` 写出后再删除本次创建的计划任务。检查 `welcome.bmp`、
+`main.bmp`、`settings.bmp`、`approval.bmp`、`history.bmp`、`guide.bmp`、
+`appearance.bmp`、`permissions.bmp`、`btw.bmp`、`options.bmp`、`priorities.bmp`、
+`updates.bmp` 和 `markdown.bmp`。
+在中英文界面和不同 DPI 下确认按钮文字完整、输入框可见、长路径省略正确。
 `--selftest-core` 和 `--selftest-net` 在 SSH 会话里直接运行即可。
 
 ## 真实模型回合
 
-将同一份便携包解压到独立目录，在主窗口选择一个空工作目录，设置协议、完整接口地址、
+把同一个 32 位 exe 复制到独立目录，在主窗口选择一个空工作目录，设置协议、完整接口地址、
 模型 ID 和标准权限。两种协议分别创建新对话，执行以下两轮：
 
 1. 要求模型用 `write` 创建 `proof.txt`，内容为 `YACA_OK`。核对确认框里的文件名和
    内容，允许一次。模型答复后，检查文件恰为 7 字节。
 2. 在工作目录的 `input.txt` 写入随机标记。消息中只给文件名，要求模型用 `read`
-   读取并回答标记。核对最终回复，退出后检查 `__yaca__/sessions/` 中的会话，
+   读取并回答标记。核对最终回复，退出后检查 `__yaca__/CONTEXT/` 中的 XML 会话，
    确认两次工具结果的 ID 都与相应调用匹配。
 
 记录客户端系统、exe 摘要、服务端、模型 ID、流式响应和确认次数。最近一次实机结果见
@@ -150,8 +178,10 @@ schtasks /Delete /TN yacaui /F
 
 ## 更新图标
 
-改根目录的 `logo.svg` 后运行 `python tools/make_icon.py [预览.png]`，重新生成
-`native/yaca.ico`。图标只含 BMP 编码的条目（16–128 px），XP 读不了 PNG 压缩的图标。
+改根目录的 `logo.svg` 后运行 `python tools/make_icon.py [预览.png [动效.gif]]`，
+重新生成 `native/yaca.ico`。图标只含 BMP 编码的条目（16–128 px），XP 读不了 PNG
+压缩的图标。两个嘴部图层由圆心不变的纵向缩放得到。图层名与几何参数同时用于图标
+生成器和构建脚本生成的 `build/gen/mark.inc`。运行时直接绘制，无需 GIF 文件。
 
 ## 检查用户文档
 
