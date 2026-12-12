@@ -425,16 +425,16 @@ end
 --@return nil No return value.
 --@effect Places controls immediately and on actual size changes only.
 function M.reflow(form, draw)
-    local previous_w, previous_h
+    local previous_w, previous_h, previous_dpi
     -- Convert the viewport once rather than rounding each control independently.
     --@param event table|nil Native resize notification or initial layout.
     --@return nil No return value.
     --@effect Recomputes the document only after a dimension change.
     local function update(event)
         local w, h = native.ui_size(form)
-        if w == previous_w and h == previous_h then return end
-        previous_w, previous_h = w, h
         local dpi = native.ui_scale(96)
+        if w == previous_w and h == previous_h and dpi == previous_dpi then return end
+        previous_w, previous_h, previous_dpi = w, h, dpi
         native.ui_layout(form, draw, w * 96 // dpi, h * 96 // dpi)
     end
     M.on(form, "resize", update)

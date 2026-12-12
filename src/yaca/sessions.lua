@@ -443,33 +443,34 @@ end
 --@param data_dir string Portable data folder.
 --@param limit integer|nil Maximum displayed rows.
 --@param folders table|nil Optional index of explicit registrations, legacy empty leaves and directories with XML.
+--@param cooperate function|nil Optional yield point for the startup reader. Never called while holding a file lock.
 --@return table Ordered summaries with the exact relative address of each XML.
 --@effect Reads up to 8192 bytes of each candidate. Malformed headers remain visible by filename.
-function M.list(data_dir, limit, folders)
+function M.list(data_dir, limit, folders, cooperate)
     local root = util.join(physical(data_dir), "CONTEXT")
     local info = native.fs_stat(root)
     if not info or info.reparse or not info.dir then return {} end
     local result, stack, fresh = {}, { "" }, {}
     while #stack > 0 do
+        if cooperate then cooperate() end
         local relative = table.remove(stack)
         local parent = util.join(root, relative)
         local entries = native.fs_list(parent)
-        if folders and entries and #entries == 0 and relative ~= "" then
-            local path = M.location(relative .. "workspace-check")
-            if path then folders[path:lower()] = path end
-        end
-        for _, entry in ipairs(entries or {}) do
+        local workspace = M.location(relative .. "workspace-check")
+        local key = workspace and workspace:lower()
+        if key and folders and entries and #entries == 0 then folders[key] = workspace end
+        for i, entry in ipairs(entries or {}) do
+            if cooperate and i % 8 == 0 then cooperate() end
             if not entry.reparse then
                 if entry.dir and valid(entry.name) then
                     stack[#stack + 1] = relative .. entry.name .. "\\"
-                elseif folders and entry.name == registration and registered(util.join(parent, entry.name), entry) then
-                    local path = M.location(relative .. "workspace-check")
-                    if path then folders[path:lower()] = path end
-                elseif not entry.dir and entry.name:sub(-4):lower() == ".xml" then
-                    local id = relative .. entry.name:sub(1, -5)
-                    local workspace, name = M.location(id)
-                    if workspace then
-                        if folders then folders[workspace:lower()] = workspace end
+                elseif key and folders and entry.name == registration and registered(util.join(parent, entry.name), entry) then
+                    folders[key] = workspace
+                elseif key and not entry.dir and entry.name:sub(-4):lower() == ".xml" then
+                    local name = entry.name:sub(1, -5)
+                    if valid(name) then
+                        local id = relative .. name
+                        if folders then folders[key] = workspace end
                         local path = util.join(parent, entry.name)
                         local cached = catalog[path]
                         if not cached or cached.stamp ~= entry.stamp or cached.size ~= entry.size then

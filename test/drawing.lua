@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-12
+Date: 2026-12-13
 File: drawing.lua
 Description: Repeat reversible resize, document switching and streaming scroll interactions in a private GUI. Measure application CPU and GDI handles without a display-speed pass threshold.
 ]]
@@ -19,6 +19,7 @@ local op = f.op
 --@error Raises if the program becomes unresponsive or leaks handles on every pass.
 local function resize(main, name, dpi)
     local times, cpu, handles = {}, {}, {}
+    local edge = f.control(main, "Button", "Settings")
     for pass = 1, 4 do
         f.wait(120)
         local tick, before = native.now_ms(), op(main, "cpu")
@@ -26,6 +27,15 @@ local function resize(main, name, dpi)
             local n = math.abs(i % 24 - 12)
             assert(op(main, "resize", (822 + n * 19) * dpi // 96, (542 + n * 12) * dpi // 96) ~= 0)
         end
+        op(main, "resize_end")
+        -- Ensure queued layout and painting caught up with the true last client size.
+        --@param none Captures the main frame and rightmost action.
+        --@return boolean True when the action reaches the window's right edge.
+        f.until_ready(function()
+            local _, _, client = op(main, "client")
+            local _, _, right = op(edge, "bounds")
+            return math.abs(client - right) <= math.max(2, dpi // 48)
+        end, "final resize geometry")
         assert(op(main, "sync") == 1)
         local elapsed = (native.now_ms() - tick) & 0xffffffff
         f.wait(120)

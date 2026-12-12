@@ -436,7 +436,8 @@ local function arrange(self)
         place(self.greeting, x, y + welcome.title, w, 34)
         native.ui_show(self.intro, show and welcome.show_intro)
         place(self.intro, x, y + welcome.intro, w, 23)
-        place(self.setup, (width - 146) // 2, y + welcome.setup, 146, 32)
+        local setup_width = math.min(w, 184)
+        place(self.setup, (width - setup_width) // 2, y + welcome.setup, setup_width, 34)
         for i, id in ipairs(self.starters) do
             local a = (i - 1) * (w + 6) // 3
             local b = i * (w + 6) // 3
@@ -451,7 +452,7 @@ local function arrange(self)
             local start = x + (i - 1) * (col + 12)
             local headers = show and welcome.show_headers
             native.ui_show(section[1], headers)
-            native.ui_show(section[2], headers and list_h >= 42 and section[4] == true)
+            native.ui_show(section[2], headers and list_h >= (i == 1 and 62 or 42) and section[4] == true)
             native.ui_show(section[3], headers and list_h >= 28 and not section[4])
             place(section[1], start, list_y, col, 30)
             place(section[2], start, list_y + 32, col, math.max(1, list_h))
@@ -589,6 +590,10 @@ end
 --@effect Changes the transcript.
 function M.append(self, text, style)
     if text == "" then return end
+    if self.replaying then
+        self.replaying[#self.replaying + 1] = { text = text, style = style }
+        return
+    end
     -- Older RichEdit builds (seen on Windows Server 2008) drop an insertion that is only
     -- paragraph marks, so lone newlines are held and prepended to the next append.
     if text:match("^\n+$") then
@@ -654,9 +659,13 @@ end
 --@effect Changes the transcript.
 function M.append_markdown(self, text)
     local runs = markdown.render(util.lf(text))
-    if not self.replaying then native.ui_chat(self.transcript, "begin") end
+    if self.replaying then
+        table.move(runs, 1, #runs, #self.replaying + 1, self.replaying)
+        return
+    end
+    native.ui_chat(self.transcript, "begin")
     M.append_runs(self, runs)
-    if not self.replaying then native.ui_chat(self.transcript, "end") end
+    native.ui_chat(self.transcript, "end")
 end
 
 -- Start a new message block with a speaker label.
@@ -666,7 +675,7 @@ end
 --@return nil No return value.
 --@effect Changes the transcript.
 function M.speaker(self, who, delivery)
-    if native.ui_rich_length(self.transcript) > 0 then M.append(self, "\n") end
+    if self.replaying and #self.replaying > 0 or native.ui_rich_length(self.transcript) > 0 then M.append(self, "\n") end
     local name = t(who == "user" and "you" or "assistant")
     M.append(self, name .. (delivery and "" or "\n"), { bold = true, color = M.COLORS[who] })
     if delivery then
@@ -830,7 +839,7 @@ end
 --@effect Replaces the transcript.
 function M.render_conversation(self, messages)
     native.ui_chat(self.transcript, "begin")
-    self.replaying = true
+    self.replaying = {}
     M.truncate(self, 0)
     self.stream = nil
     for _, message in ipairs(messages) do
@@ -847,7 +856,12 @@ function M.render_conversation(self, messages)
         elseif message.role == "tool" then
             M.tool_result(self, message.content, message.is_error)
         end
+        if #self.replaying >= 1024 then
+            M.append_runs(self, self.replaying)
+            self.replaying = {}
+        end
     end
+    M.append_runs(self, self.replaying)
     self.replaying = nil
     native.ui_chat(self.transcript, "end")
 end

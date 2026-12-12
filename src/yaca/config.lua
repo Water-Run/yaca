@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-12
+Date: 2026-12-13
 File: config.lua
 Description: Locates the portable data folder next to yaca.exe and loads or saves __yaca__/config.ini as a typed settings table.
 ]]
@@ -134,13 +134,16 @@ function M.folders(document)
     return list
 end
 
--- Parse only the historical path references used for conversation marks.
---@param text string|nil Comma-separated path hashes.
---@return table Membership map without any conversation or credential content.
+-- Decode bookmark order without retaining private titles or workspace paths.
+--@param text string|nil Comma-separated stable conversation references.
+--@return table One-based display ranks by uppercase reference, ignoring malformed or duplicate entries.
 function M.marks(text)
-    local result = {}
+    local result, next_rank = {}, 1
     for hash in (text or ""):gmatch("[^,]+") do
-        if #hash == 16 and hash:match("^%x+$") then result[hash:upper()] = true end
+        local key = hash:upper()
+        if #key == 16 and key:match("^%x+$") and not result[key] then
+            result[key], next_rank = next_rank, next_rank + 1
+        end
     end
     return result
 end
@@ -309,7 +312,15 @@ function M.save(settings, fill, preferences_only)
         ini.set(document, "Interface", "Collapsed", settings.collapsed or 0)
         local marks = {}
         for hash in pairs(settings.marked or {}) do marks[#marks + 1] = hash end
-        table.sort(marks)
+        -- Write the user-visible order, retaining references whose XML is temporarily unavailable.
+        --@param a string First conversation reference.
+        --@param b string Second conversation reference.
+        --@return boolean True when the first precedes the second.
+        table.sort(marks, function(a, b)
+            local x, y = tonumber(settings.marked[a]) or math.huge, tonumber(settings.marked[b]) or math.huge
+            if x == y then return a < b end
+            return x < y
+        end)
         ini.set(document, "Interface", "Marked", table.concat(marks, ","))
         local folders = settings.folders or {}
         for i = 1, 12 do

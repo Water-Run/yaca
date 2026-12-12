@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-12
+Date: 2026-12-13
 File: desktop.lua
 Description: Offline desktop preference, command, provider, release catalog, append-only log and background XML mirror tests, using only disposable folders and the Lua host.
 ]]
@@ -194,11 +194,13 @@ test("application tool and conversation permissions", function()
             end
             if mode == "off" then equal(actions, nil)
             elseif mode == "readonly" or profile == "readonly" then
-                equal(table.concat(actions, ","), "status,help,tabs,settings,models,recent,workspaces")
+                equal(table.concat(actions, ","), "status,help,tabs,settings,models,recent,marked,workspaces")
+                equal(control.capability(s, "reorder", "marked:2:1"), nil)
                 equal(control.capability(s, "new_chat"), nil)
             else
                 assert(table.concat(actions, ","):find("move_tab", 1, true))
                 equal(control.capability(s, "move_tab", "1:2"), "write")
+                equal(control.capability(s, "reorder", "marked:2:1"), "write")
                 equal(control.capability(s, "set", "control_mode=control"), nil)
                 equal(control.capability(s, "set", "text_scale=151"), nil)
                 equal(control.capability(s, "open", "models"), "write")

@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-12
+Date: 2026-12-13
 File: i18n.lua
 Description: User interface strings in Simplified Chinese and English. The language follows the Windows UI language unless config.ini sets one.
 ]]
@@ -16,6 +16,7 @@ local STRINGS = {
         app_access_note = "允许模型查询状态，或按权限打开页面、切换外观和标记当前对话。",
         category_short = "常规|外观|模型|权限|输入|远程|存储|终端|Lua",
         credits = "项目致谢",
+        back_credits = "返回项目致谢",
         service_step = "1   选择渠道",
         choose_channel = "选择渠道",
         account_step = "2   配置连接",
@@ -336,6 +337,8 @@ local STRINGS = {
         up_folder = "上一级",
         use_folder = "使用此目录",
         loading_folder = "正在读取目录…",
+        loading_chats = "正在读取对话…",
+        tip_pinned = "拖动调整标记顺序，或使用 Ctrl+↑ / ↓。点击打开对话。",
         folder_count = "共 %d 项",
         folder_timeout = "读取超时，请检查磁盘或网络后重试。",
         folder_error = "无法读取此目录。Windows 错误 %d。",
@@ -674,6 +677,7 @@ local STRINGS = {
         app_access_note = "Inspect status, or open pages, change appearance and mark this chat within its current permissions.",
         category_short = "General|Appearance|Models|Permissions|Input|Remote|Storage|Shells|Lua",
         credits = "Credits",
+        back_credits = "Back to credits",
         service_step = "1   Choose a service",
         choose_channel = "Choose a service",
         account_step = "2   Set up the connection",
@@ -994,6 +998,8 @@ local STRINGS = {
         up_folder = "Up",
         use_folder = "Use this folder",
         loading_folder = "Reading folder…",
+        loading_chats = "Loading conversations…",
+        tip_pinned = "Drag to reorder or press Ctrl+Up / Down. Click to open a conversation.",
         folder_count = "%d items",
         folder_timeout = "Timed out. Check the drive or network and try again.",
         folder_error = "Cannot read folder. Windows error %d.",

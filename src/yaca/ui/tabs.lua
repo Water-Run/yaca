@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-12
+Date: 2026-12-13
 File: tabs.lua
 Description: Document strip for the Win32 shell. Each page owns its child windows, focus and callbacks. A narrow window scrolls the strip without destroying hidden documents.
 ]]
@@ -98,6 +98,10 @@ local function arrange(deck)
     local w, h = native.ui_size(deck.root)
     if w <= 0 or h <= 0 or not deck.active then return end
     local dpi = kit.px(96)
+    if deck.measured_dpi ~= dpi then
+        for _, tab in ipairs(deck.items) do tab.measured = native.ui_caption_width(tab.button) end
+        deck.measured_dpi = dpi
+    end
     local width = w * 96 // dpi
     local g = M.measure(width, #deck.items, index(deck, deck.active), deck.first, deck.items, deck.badge ~= nil)
     deck.first = g.first

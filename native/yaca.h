@@ -228,6 +228,25 @@ void yaca_surface_end(HDC dest, HDC paint, RECT area);
  */
 void yaca_surface_reset(void);
 
+/* Drop cached coverage masks and restore the memory DC selection.
+ * @param none Uses the current thread's glyph atlas.
+ * @return void result No return value.
+ * @effect Deletes the atlas' GDI objects and releases pixel buffers.
+ */
+void yaca_symbols_reset(void);
+
+/* Paint a symbol at the requested physical resolution.
+ * @param dc HDC Destination.
+ * @param name const_char* Application symbol identifier.
+ * @param x int Left pixel.
+ * @param y int Top pixel.
+ * @param side int Size in device pixels.
+ * @param ink COLORREF Tint.
+ * @return void result No return value.
+ * @effect May cache the coverage for reuse.
+ */
+void yaca_symbol(HDC dc, const char *name, int x, int y, int side, COLORREF ink);
+
 #define YACA_HOVER 1
 #define YACA_SELECT 2
 #define YACA_FOCUS 3

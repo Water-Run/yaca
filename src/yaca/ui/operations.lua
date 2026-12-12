@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-12
+Date: 2026-12-13
 File: operations.lua
 Description: Execute typed Yaca actions on live documents and settings without simulating user input, bypassing approvals or exporting credentials.
 ]]
@@ -53,8 +53,8 @@ local function listing(chat, action)
         end
     elseif action == "workspaces" then
         for i, entry in ipairs(host.places or {}) do rows[i] = i .. " " .. entry.path end
-    elseif action == "recent" then
-        for i, entry in ipairs(host.recent) do rows[i] = i .. " " .. entry.title end
+    elseif action == "recent" or action == "marked" then
+        for i, entry in ipairs(host[action]) do rows[i] = i .. " " .. entry.title end
     else return nil end
     return #rows == 0 and "(empty)" or table.concat(rows, "\n")
 end
@@ -134,11 +134,14 @@ function M.perform(chat, action, value)
     elseif action == "reorder" then
         local name, a, b = value:match("^(%a+):(%d+):(%d+)$")
         local key = control.orders[name]
-        local rows = { table.unpack(key == "profiles" and host.profiles or host.settings[key]) }
+        local rows = key == "marked" and host.marked or { table.unpack(key == "profiles" and host.profiles or host.settings[key]) }
         a, b = tonumber(a), tonumber(b)
         if not rows[a] or not rows[b] then return "No such row.", true end
-        table.insert(rows, b, table.remove(rows, a))
-        ok, err = change(host, key, rows)
+        if key == "marked" then ok = a == b or navigation.move_mark(host, rows, a, b)
+        else
+            table.insert(rows, b, table.remove(rows, a))
+            ok, err = change(host, key, rows)
+        end
     elseif action == "mark" then
         local hash = chat.session.hash or sessions.hash(chat.session.id)
         if (not not host.settings.marked[hash]) ~= (value == "on") then navigation.mark(host, chat.session) end

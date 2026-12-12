@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-12
+Date: 2026-12-13
 File: navigation.lua
 Description: Docked and full-page workspace browsing. Native workers enumerate one selected level, with generation checks before any delayed result touches the controls.
 ]]
@@ -88,7 +88,7 @@ function M.row(app, item, compact)
         .. stamp .. "   " .. util.format_size(item.size)
     local status = backup.status(app, item)
     text = text .. "   " .. t((compact and "backup_short_" or "backup_") .. status)
-    if not compact then text = text .. "    " .. util.truncate(item.workspace, 395) end
+    text = text .. "\n" .. util.truncate(item.workspace:gsub("%c", " "), 395)
     return text, color | (app.settings.marked[item.hash] and 256 or 0)
 end
 
@@ -117,15 +117,15 @@ function M.paint(app)
     end
 end
 
--- Refresh the catalog after a completed write, a deletion or a setting change.
+-- Publish a complete, sorted snapshot as a unit. No partially scanned list is ever selectable.
 --@param app table Outer application.
---@param cached boolean|nil Reuse the previous header list for a presentation-only change.
+--@param list table Sorted XML headers.
+--@param mirrors table Validated workspace paths by canonical key.
+--@param rebuild boolean Whether workspace items need to be reconciled.
 --@return nil No return value.
 --@effect Updates the two conversation groups, optional detail views and directory shortcuts.
-function M.refresh(app, cached)
+local function publish(app, list, mirrors, rebuild)
     local settings = app.settings
-    local mirrors = cached and app.mirrors or {}
-    local list = cached and app.catalog or sessions.list(settings.data_dir, nil, mirrors)
     local groups, registered, folders, places = {}, {}, {}, {}
     for key, path in pairs(mirrors) do
         local group = { path = path, items = {} }
@@ -155,11 +155,85 @@ function M.refresh(app, cached)
         if i <= settings.recent_limit then app.recent[i] = item end
         if settings.marked[item.hash] then app.marked[#app.marked + 1] = item end
     end
+    -- Keep the manual bookmark order independent of last activity and visible filtering.
+    --@param left table Earlier comparison candidate.
+    --@param right table Later comparison candidate.
+    --@return boolean Whether the first row has a lower rank.
+    table.sort(app.marked, function(left, right)
+        local a, b = tonumber(settings.marked[left.hash]) or math.huge, tonumber(settings.marked[right.hash]) or math.huge
+        if a == b then return left.id < right.id end
+        return a < b
+    end)
     if app.nav then
-        if not cached then app.nav.browser.roots() end
+        if rebuild then app.nav.browser.roots() end
         app.reflow()
     end
     M.paint(app)
+end
+
+-- Load the initial catalog in short intervals so first paint and input can proceed on large profiles.
+--@param app table New application before the first tab has been shown.
+--@return nil No return value.
+--@effect Reads context headers cooperatively. A later explicit refresh supersedes the unfinished snapshot.
+function M.initialize(app)
+    local mirrors, began = {}, native.now_ms()
+    -- Yield only between reads. Keep one small installation synchronous during startup.
+    --@param none Captures this slice's start tick.
+    --@return nil No return value.
+    --@effect Gives the message pump an opportunity to dispatch input before the next group.
+    local function slice()
+        if ((native.now_ms() - began) & 0xffffffff) >= 10 then coroutine.yield() end
+    end
+    -- Produce the initial sorted headers without modifying controls during a partial scan.
+    --@param none Captures the application's data root and a private directory table.
+    --@return table Complete catalog.
+    --@effect Reads XML headers and folder registrations.
+    local function scan()
+        return sessions.list(app.settings.data_dir, nil, mirrors, slice)
+    end
+    local job = coroutine.create(scan)
+    app.indexing = job
+    -- Resume only the current request. A new save or removal may already have refreshed the catalog.
+    --@param none Captures this job, application and folder map.
+    --@return nil No return value.
+    --@effect Publishes the final result once and schedules checks for an already active backup queue.
+    --@error Propagates a catalog parser error to the application's protected event boundary.
+    local function advance()
+        if app.quitting or app.indexing ~= job then return end
+        began = native.now_ms()
+        local ok, result = coroutine.resume(job)
+        if not ok then app.indexing = nil error(result) end
+        if coroutine.status(job) == "dead" then
+            app.indexing = nil
+            publish(app, result, mirrors, true)
+            if app.backups then backup.request(app, result, false) end
+        else
+            if not app.catalog then publish(app, {}, {}, true) end
+            sched.after(1, advance)
+        end
+    end
+    advance()
+end
+
+-- Refresh after a disk mutation or an explicit visit, retaining tree expansion when headers are unchanged.
+--@param app table Outer application.
+--@param cached boolean|nil Reuse the current snapshot for display-only changes.
+--@return nil No return value.
+--@effect Retires older disk scans before writing to the shared navigation state.
+function M.refresh(app, cached)
+    if cached then return publish(app, app.catalog, app.mirrors, false) end
+    app.indexing = nil
+    local mirrors = {}
+    local list = sessions.list(app.settings.data_dir, nil, mirrors)
+    local same = app.catalog and #app.catalog == #list
+    if same then
+        for i, item in ipairs(list) do if app.catalog[i] ~= item then same = false break end end
+    end
+    if same then
+        for key, path in pairs(mirrors) do if app.mirrors[key] ~= path then same = false break end end
+        for key in pairs(app.mirrors) do if not mirrors[key] then same = false break end end
+    end
+    if same then M.paint(app) else publish(app, list, mirrors, true) end
 end
 
 -- Update one mark by stable Context path hash without rewriting the original XML.
@@ -170,15 +244,42 @@ end
 --@effect Commits the mark and updates both groups, preserving the prior state on conflict.
 function M.mark(app, item, remove)
     local hash = item.hash or sessions.hash(item.id)
-    local marks = {}
-    for key in pairs(app.settings.marked) do marks[key] = true end
+    local marks, first = {}, 1
+    for key, rank in pairs(app.settings.marked) do
+        marks[key] = tonumber(rank) or 1
+        first = math.min(first, marks[key])
+    end
     if marks[hash] then marks[hash] = nil
-    elseif not remove then marks[hash] = true
+    elseif not remove then marks[hash] = first - 1
     else return end
     local ok, err = config.change(app.settings, { marked = marks })
     if not ok then native.ui_message(app.root, t("marked"), tostring(err), "error") return end
     log.write(app.settings, marks[hash] and "marked" or "unmarked", item)
     M.refresh(app, not remove)
+end
+
+-- Reorder only visible bookmarks, keeping filtered-out and temporarily unavailable items in their slots.
+--@param app table Current application and editable settings.
+--@param visible table Exact ordered set in the list where the drag originated.
+--@param from integer One-based source position.
+--@param to integer One-based drop position.
+--@return boolean Whether a changed ordering was committed.
+--@effect Saves through the ordinary settings revision check and synchronizes visible bookmark lists.
+function M.move_mark(app, visible, from, to)
+    if from == to or not visible[from] or not visible[to] then return false end
+    local marks, ordered, ranks = {}, {}, {}
+    for key, rank in pairs(app.settings.marked) do marks[key] = rank end
+    for i, item in ipairs(visible) do
+        local rank = marks[item.hash]
+        if not rank or i > 1 and rank <= ranks[i - 1] then return false end
+        ordered[i], ranks[i] = item.hash, rank
+    end
+    table.insert(ordered, to, table.remove(ordered, from))
+    for i, hash in ipairs(ordered) do marks[hash] = ranks[i] end
+    local ok, err = config.change(app.settings, { marked = marks })
+    if not ok then native.ui_message(app.root, t("marked"), tostring(err), "error") return false end
+    M.refresh(app, true)
+    return true
 end
 
 -- Perform an explicit desktop action with a checked target and surface failures.
@@ -258,6 +359,8 @@ function M.fill(app, view)
     local resize = view.recent_count ~= count or view.has_chats ~= (#app.rows > 0) or view.has_folders ~= (#app.paths > 0)
     view.recent_count = count
     view.has_chats, view.has_folders = #app.rows > 0, #app.paths > 0
+    native.ui_text(view.recent_none, t(app.indexing and "loading_chats" or "no_sessions"))
+    native.ui_text(view.folder_none, t(app.indexing and "loading_folder" or "no_folders"))
     kit.items(view.recent_list, app.rows, 0, app.colors)
     kit.items(view.folder_list, app.paths, 0)
     if resize and view.reflow then view.reflow() end
@@ -831,8 +934,8 @@ end
 --@return integer Height reserved for recent rows below their heading.
 function M.recent_height(height, count, preference)
     if count == 0 then return 38 end
-    local natural = math.min(count * 46, math.max(46, (height * 2 // 5) // 46 * 46))
-    return math.min(count * 46, math.max(46, math.min(height - 182, preference > 0 and preference or natural)))
+    local natural = math.min(count * 64, math.max(64, (height * 2 // 5) // 64 * 64))
+    return math.min(count * 64, math.max(64, math.min(height - 182, preference > 0 and preference or natural)))
 end
 
 -- Fit three independently collapsible sections while leaving the directory tree usable.
@@ -844,12 +947,12 @@ end
 function M.stack(settings, height, pinned, recent)
     local room, mask = math.max(0, height - 98), settings.collapsed
     local tree_min = mask & 4 == 0 and math.min(140, room // 3) or 0
-    local first = mask & 1 ~= 0 and 0 or pinned == 0 and 32 or math.min(pinned * 46, math.max(46, room // 4 // 46 * 46))
+    local first = mask & 1 ~= 0 and 0 or pinned == 0 and 32 or math.min(pinned * 64, math.max(64, room // 3 // 64 * 64))
     local second = mask & 2 ~= 0 and 0 or recent == 0 and 32 or M.recent_height(height, recent, settings.nav_rows)
     second = math.min(second, math.max(0, room - first - tree_min))
     if mask & 4 ~= 0 then
-        if recent > 0 and second > 0 then second = math.min(recent * 46, room - first) end
-        if pinned > 0 and first > 0 then first = math.min(pinned * 46, room - second) end
+        if recent > 0 and second > 0 then second = math.min(recent * 64, room - first) end
+        if pinned > 0 and first > 0 then first = math.min(pinned * 64, room - second) end
     end
     return { first, second, mask & 4 == 0 and math.max(0, room - first - second) or 0 }
 end
@@ -910,8 +1013,17 @@ function M.dock(app, menu)
     local divider = kit.create("button", panel.page, { symbol = "divider", flat = true })
     for i, key in ipairs({ "marked", "recent" }) do
         local section = sections[i]
-        section.list = kit.create("list", panel.page, { history = true })
-        section.empty = kit.create("label", panel.page, { text = t(i == 1 and "no_marks" or "no_sessions"), muted = true })
+        section.list = kit.create("list", panel.page, { history = true, pinned = i == 1, tip = i == 1 and t("tip_pinned") or nil })
+        if i == 1 then
+            -- Move a pinned conversation without selecting its document or touching a draft.
+            --@param event table Encoded source and target positions.
+            --@return nil No return value.
+            --@effect Updates the saved order and all other visible copies of this list.
+            kit.on(section.list, "reorder", function(event)
+                M.move_mark(app, app.marked, event.number // 65536, event.number % 65536)
+            end)
+        end
+        section.empty = kit.create("label", panel.page, { text = t(app.indexing and "loading_chats" or i == 1 and "no_marks" or "no_sessions"), muted = true })
         -- Open a listed conversation, reusing an existing tab if present.
         --@param event table List click or activation.
         --@return nil No return value.
@@ -959,7 +1071,7 @@ function M.dock(app, menu)
     local function drag(event)
         local field = event.id == split and "nav_width" or "nav_rows"
         local value = event.id == split and math.min(580, math.max(190, event.number))
-            or math.min(1000, math.max(46, event.number - panel.start))
+            or math.min(1000, math.max(64, event.number - panel.start))
         if settings[field] == value then return end
         settings[field] = value
         app.reflow()
@@ -1000,6 +1112,7 @@ function M.dock(app, menu)
             y = y + 31
             if i < 3 then
                 local empty = #(i == 1 and app.marked or app.recent) == 0
+                if empty then native.ui_text(section.empty, t(app.indexing and "loading_chats" or i == 1 and "no_marks" or "no_sessions")) end
                 native.ui_show(section.list, h > 0 and not empty)
                 native.ui_show(section.empty, h >= 25 and empty)
                 if h > 0 then

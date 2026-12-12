@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-12
+Date: 2026-12-13
 File: layout.lua
 Description: Computes the main window geometry in 96-DPI units. Each document uses the full width underneath the tab strip.
 ]]
@@ -21,7 +21,7 @@ function M.welcome(width, room, setup, count)
     local examples = room >= 355 and width >= 540 and 48 or 0
     local gap = math.max(6, math.min(24, room // 35))
     local base = hero + 35 + intro + action + gap + examples + titles
-    local wanted = count == 0 and 37 or math.min(6, count) * 46
+    local wanted = count == 0 and 37 or math.min(6, count) * 64
     local visible = math.max(0, math.min(wanted, room - base - 12))
     local top = math.max(3, (room - base - visible) // 2)
     local y = top + hero

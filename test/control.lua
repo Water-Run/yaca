@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-12
+Date: 2026-12-13
 File: control.lua
 Description: Exercise the application tool through real local model traffic and verify that startup page selection follows the portable access preference.
 ]]
@@ -39,7 +39,7 @@ for _, mode in ipairs({ "off", "readonly", "control" }) do
         local peer, request = f.request()
         local allowed = actions(request)
         if mode == "off" then assert(allowed == "")
-        elseif mode == "readonly" then assert(allowed == "status,help,tabs,settings,models,recent,workspaces")
+        elseif mode == "readonly" then assert(allowed == "status,help,tabs,settings,models,recent,marked,workspaces")
         else assert(allowed:find("theme", 1, true)) end
         f.answer(peer, f.stream("openai", nil, { { "yaca", { action = "status" }, "inspect" } }))
         local next_peer, status = f.request()
@@ -92,6 +92,8 @@ end
 --@error Rejects incomplete tool replies, stale positions or crossing the control boundary.
 f.case("Live application actions across tabs", function(root, data)
     f.configure(data, f.wire.listen(), "openai", "en", "[Agent]\r\nDefaultMode=Yolo\r\nApplicationAccess=control\r\n")
+    local one, two = f.session(data, root, "First pin"), f.session(data, root, "Other pin")
+    assert(config.change(assert(config.load(data)), { marked = { [one.hash] = 1, [two.hash] = 2 } }))
     f.start(root, root)
     local main = f.control(nil, nil, "New chat  -  yaca")
     f.op(f.control(main, "Edit"), "text", "Exercise local Yaca controls.")
@@ -102,6 +104,7 @@ f.case("Live application actions across tabs", function(root, data)
         { "tabs", nil, "1 * Credits" }, { "select_tab", "2" }, { "close_tab", "1" },
         { "open", "appearance" }, { "theme", "dark" }, { "set", "text_scale=110" },
         { "reorder", "modes:1:3" }, { "fold", "recent:on" }, { "select_tab", "1" },
+        { "marked", nil, "1 First pin" }, { "reorder", "marked:2:1" }, { "marked", nil, "1 Other pin" },
         { "settings", nil, "text_scale=110" }, { "set", "control_mode=off", "denied" } }) do
         local args = { action = row[1], value = row[2] }
         f.answer(peer, f.stream("openai", nil, { { "yaca", args, "step" .. i } }))
@@ -118,4 +121,5 @@ f.case("Live application actions across tabs", function(root, data)
     local saved = assert(config.load(data))
     assert(saved.theme == "dark" and saved.text_scale == 110 and saved.control_mode == "control")
     assert(saved.collapsed & 2 ~= 0 and saved.mode_order[3] == "standard")
+    assert(saved.marked[one.hash] == 2 and saved.marked[two.hash] == 1)
 end)

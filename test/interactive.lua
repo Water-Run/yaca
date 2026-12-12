@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-12
+Date: 2026-12-13
 File: interactive.lua
 Description: Run window checks on a private desktop in a logged-in session. Supply an absolute script path, a fresh run id and optionally verify to skip handbook capture on disconnected displays.
 ]]
@@ -22,8 +22,18 @@ local function run()
     local executable = root .. "\\yaca.exe"
     local directory = "visual-check-" .. id
     driver.start(executable, root, "--selftest-ui " .. directory)
-    local result = driver.wait(60000)
+    local result
+    for i = 1, 5 do
+        result = driver.wait(60000)
+        if result then break end
+        local files = require("yaca.native").fs_list(directory) or {}
+        out:write("Capture progress at ", i * 60, " seconds: ", #files, " files\r\n")
+        out:flush()
+    end
     driver.finish()
+    assert(result, "capture process did not exit within five minutes")
+    out:write("Visual process exit ", result, "\r\n")
+    out:flush()
     local report <close> = assert(io.open(directory .. "\\report.txt", "rb"))
     out:write(report:read("a"))
     out:flush()

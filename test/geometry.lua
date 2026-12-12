@@ -73,6 +73,9 @@ for _, language in ipairs({ "zh", "en" }) do
         local page = f.control(main, nil, t("settings_title"))
         local models = f.control(page, "ComboBox")
         local storage = f.control(page, "ComboBox", nil, 2)
+        op(models, "wheel", -120)
+        f.wait(200)
+        assert(op(models, "index") == 1, "wheel changed a closed model selector")
         local choice = secret.windows_available() and 2 or 1
         op(storage, "choose", choice)
         f.wait(300)

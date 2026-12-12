@@ -102,6 +102,10 @@ and reasoning level.
 
 Point to a conversation to mark or unmark it with the bookmark icon.
 The three dots open its menu without switching conversations.
+Each entry shows the workspace on a separate line. To arrange
+**Marked chats**, drag an entry or press ``Ctrl+Up`` or ``Ctrl+Down``.
+In a filtered list, hidden entries keep their positions. The order
+is saved when you move an entry.
 
 The left pane shows **Marked chats**, **Recent chats** and the
 **Workspace tree**. Click a heading to fold or expand its section.
@@ -109,7 +113,8 @@ Click the arrow in a square to open a full list. Drag a divider to
 adjust the width or recent list height. Press ``Ctrl+B`` to hide or
 show the pane. It folds away on narrow windows.
 
-Drag a tab by its title to the insertion line. Press ``Esc`` to cancel.
+Drag a tab by its title. Release it in the gap between the other tabs.
+Press ``Esc`` to cancel.
 You can also move the current tab with ``Ctrl+Shift+PgUp`` or
 ``Ctrl+Shift+PgDn``. Click **×** or press ``Ctrl+W`` to close a tab.
 Saved conversations remain available. Stop a running task before

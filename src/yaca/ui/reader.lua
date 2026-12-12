@@ -27,10 +27,13 @@ function M.show(owner, title, source, options)
     local dialog = kit.form(owner, { text = options and title or t("reader"), width = 780, height = 600,
         resize = true, min_width = 456, min_height = 300 })
     local heading = kit.create("label", dialog, { text = title, heading = true, end_ellipsis = true })
-    local mode, link
+    local mode, link, back
     if not options then mode = kit.create("check", dialog, { text = t("reader_source") })
+    elseif options.back then
+        back = kit.create("button", dialog, { text = options.back, symbol = "prev", left = true, flat = true })
+        kit.on(back, "click", options.open)
     elseif options.link then
-        link = kit.create("button", dialog, { text = options.link, flat = true })
+        link = kit.create("button", dialog, { text = options.link, flat = true, symbol = "next" })
         kit.on(link, "click", options.open)
     end
     local view = { transcript = kit.create("rich", dialog) }
@@ -50,13 +53,21 @@ function M.show(owner, title, source, options)
     local function set_zoom(value)
         if value < 80 or value > 150 then return false end
         zoom = value
-        native.ui_zoom(view.transcript, zoom)
+        native.ui_zoom(view.transcript, zoom, true)
         native.ui_text(restore, zoom .. "%")
         native.ui_enable(smaller, zoom > 80)
         native.ui_enable(larger, zoom < 150)
         return true
     end
     if type(owner) == "table" then owner.zoom = set_zoom end
+    set_zoom(100)
+    -- Apply complete Ctrl+wheel detents through the same actions as toolbar and agent commands.
+    --@param event table Signed standard wheel steps from the document under the pointer.
+    --@return nil No return value.
+    --@effect Keeps the zoom label in step with the rendered size and clamps it to supported limits.
+    kit.on(view.transcript, "zoom", function(event)
+        set_zoom(math.min(150, math.max(80, zoom + 10 * event.number)))
+    end)
     -- Keep reading magnification local to this tab, including source and preview switches.
     --@param event table One of the three zoom commands.
     --@return nil No return value.
@@ -75,7 +86,10 @@ function M.show(owner, title, source, options)
         local dpi = kit.px(96)
         w, h = (w * 96) // dpi, (h * 96) // dpi
         native.ui_frame(dialog, 0, kit.px(h - 60))
-        kit.place(heading, 20, 12, w - (link and 224 or 194), 32)
+        local title_x = back and 198 or 20
+        local gap = link and 216 or mode and 170 or 20
+        if back then kit.place(back, 16, 12, 166, 32) end
+        kit.place(heading, title_x, 12, w - gap - title_x, 32)
         if mode then kit.place(mode, w - 156, 14, 140, 28) end
         if link then kit.place(link, w - 200, 12, 184, 31) end
         kit.place(view.transcript, 20, 58, w - 40, h - 132)

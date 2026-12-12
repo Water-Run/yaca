@@ -110,14 +110,28 @@ static int wait_child(lua_State *L)
   return 1;
 }
 
-/* Test whether a native window belongs to the child, including on the noninteractive SSH desktop.
+/* Attach the host's own UI to the private validation desktop for simulated DPI changes.
+ * @param L lua_State* Test interpreter without a running external fixture.
+ * @return int result No Lua values.
+ * @effect Restricts subsequent queries to window handles belonging to this test host.
+ * @error Refuses a shared desktop or an active child.
+ */
+static int observe_self(lua_State *L)
+{
+  if (!private_desktop || child) return luaL_error(L, "a private in-process desktop is required");
+  pid = GetCurrentProcessId();
+  return 0;
+}
+
+/* Test whether a native window belongs to the child or an explicitly isolated in-process UI.
  * @param window HWND Possible child window.
  * @return int result Nonzero only for an owned window in a live test process.
  */
 static int owned(HWND window)
 {
   DWORD owner = 0;
-  return child && WaitForSingleObject(child, 0) == WAIT_TIMEOUT && GetWindowThreadProcessId(window, &owner) && owner == pid;
+  int running = child ? WaitForSingleObject(child, 0) == WAIT_TIMEOUT : private_desktop && pid == GetCurrentProcessId();
+  return running && GetWindowThreadProcessId(window, &owner) && owner == pid;
 }
 
 /* Find a visible control, skipping all hidden subtrees and unrelated applications.
@@ -210,6 +224,7 @@ static int reachable(HWND window, POINT point)
  *   Viewport returns the full 32-bit position, last valid offset and visible page size.
  *   Highlighted returns the selection endpoints. Bounds returns the four screen edges.
  *   Point checks or clicks an unobscured client point and returns success as an integer.
+ *   Children returns a table of direct visible window identifiers. Class returns a control class.
  * @effect Exercises only the child frame and measures synchronized pointer, CPU and GDI work.
  * @ownership Releases temporary text buffers.
  * @error Raises for stale controls, unrecognized actions or hung windows.
@@ -222,6 +237,33 @@ static int operate(lua_State *L)
   luaL_argcheck(L, owned(window), 1, "control no longer belongs to the test");
   int arg = (int)lua_tointeger(L, 3);
   LRESULT result = 0;
+  if (!strcmp(action, "class")) {
+    WCHAR name[128] = {0};
+    int length = GetClassNameW(window, name, 128);
+    yaca_push_wide(L, name, length);
+    return 1;
+  }
+  if (!strcmp(action, "children")) {
+    int count = 0;
+    lua_newtable(L);
+    for (HWND next = GetWindow(window, GW_CHILD); next; next = GetWindow(next, GW_HWNDNEXT)) {
+      if (owned(next) && (GetWindowLongW(next, GWL_STYLE) & WS_VISIBLE)) {
+        lua_pushinteger(L, (lua_Integer)(INT_PTR)next);
+        lua_rawseti(L, -2, ++count);
+      }
+    }
+    return 1;
+  }
+  if (!strcmp(action, "scale_test")) {
+    luaL_argcheck(L, !child && private_desktop && pid == GetCurrentProcessId() &&
+                  GetAncestor(window, GA_ROOT) == window, 1, "expected private host frame");
+    int width = (int)luaL_checkinteger(L, 4), height = (int)luaL_checkinteger(L, 5);
+    luaL_argcheck(L, arg >= 96 && arg <= 384 && width >= 400 && width <= 1400 && height >= 320 && height <= 1000,
+                  3, "invalid display scenario");
+    RECT target = {0, 0, MulDiv(width, arg, 96), MulDiv(height, arg, 96)};
+    SendMessageW(window, 0x02e0, MAKEWPARAM(arg, arg), (LPARAM)&target);
+    return 0;
+  }
   if (!strcmp(action, "text")) {
     if (lua_type(L, 3) == LUA_TSTRING) {
       WCHAR *value = yaca_check_wide(L, 3);
@@ -263,7 +305,7 @@ static int operate(lua_State *L)
   }
   if (!strcmp(action, "cpu")) {
     FILETIME created, ended, kernel, user;
-    if (!GetProcessTimes(child, &created, &ended, &kernel, &user)) return luaL_error(L, "process timing");
+    if (!GetProcessTimes(child ? child : GetCurrentProcess(), &created, &ended, &kernel, &user)) return luaL_error(L, "process timing");
     ULARGE_INTEGER k, u;
     k.LowPart = kernel.dwLowDateTime;
     k.HighPart = kernel.dwHighDateTime;
@@ -272,7 +314,7 @@ static int operate(lua_State *L)
     lua_pushinteger(L, (lua_Integer)(k.QuadPart + u.QuadPart));
     return 1;
   }
-  if (!strcmp(action, "gdi")) result = GetGuiResources(child, GR_GDIOBJECTS);
+  if (!strcmp(action, "gdi")) result = GetGuiResources(child ? child : GetCurrentProcess(), GR_GDIOBJECTS);
   else if (!strcmp(action, "dpi")) {
     HDC dc = GetDC(window);
     if (!dc) return luaL_error(L, "window DC unavailable");
@@ -298,6 +340,20 @@ static int operate(lua_State *L)
   else if (!strcmp(action, "restore")) result = PostMessageW(window, WM_SYSCOMMAND, SC_RESTORE, 0);
   else if (!strcmp(action, "tray")) result = PostMessageW(window, WM_APP + 23, 1, WM_LBUTTONUP);
   else if (!strcmp(action, "resize")) result = MoveWindow(window, 10, 10, arg, (int)luaL_checkinteger(L, 4), TRUE);
+  else if (!strcmp(action, "resize_end")) {
+    send_control(window, WM_EXITSIZEMOVE, 0, 0);
+    result = RedrawWindow(window, NULL, NULL, RDW_UPDATENOW | RDW_ALLCHILDREN);
+  }
+  else if (!strcmp(action, "client")) {
+    RECT rect;
+    if (!GetClientRect(window, &rect)) return luaL_error(L, "missing client area");
+    MapWindowPoints(window, NULL, (POINT *)&rect, 2);
+    lua_pushinteger(L, rect.left);
+    lua_pushinteger(L, rect.top);
+    lua_pushinteger(L, rect.right);
+    lua_pushinteger(L, rect.bottom);
+    return 4;
+  }
   else if (!strcmp(action, "checked")) result = send_control(window, BM_GETCHECK, 0, 0);
   else if (!strcmp(action, "masked")) result = send_control(window, EM_GETPASSWORDCHAR, 0, 0);
   else if (!strcmp(action, "count")) result = send_control(window, LB_GETCOUNT, 0, 0);
@@ -630,6 +686,7 @@ int luaopen_yaca_test(lua_State *L)
   if (aware) aware();
   static const luaL_Reg methods[] = {
     {"isolate", isolate},
+    {"observe_self", observe_self},
     {"start", start}, {"wait", wait_child}, {"find", find_control}, {"op", operate}, {"finish", finish},
     {"listen", listen_local}, {"request", request}, {"respond", respond}, {"capture", capture},
     {"deflate", deflate_data}, {NULL, NULL}

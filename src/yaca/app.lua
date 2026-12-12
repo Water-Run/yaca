@@ -1153,7 +1153,21 @@ local function on_menu(app, id)
         end
     elseif id == menu.notices then
         local tab = utility(app, "notices", t("notices"), "file", false)
-        if tab then reader.show(tab, t("notices"), require("yaca.credits").notices(), {}) end
+        if tab then
+            -- Return to the actual open credits document and preserve its reading position.
+            --@param event table|nil Back-button event, or nil for Escape and application navigation.
+            --@return boolean True when the back action has been consumed.
+            --@effect Closes only the license document and activates or reconstructs its parent.
+            local function return_to_credits(event)
+                if app.tabs.active ~= tab then return false end
+                close_tab(tab)
+                if not app.tabs.active or app.tabs.active.key ~= "credits" then navigate("credits") end
+                return true
+            end
+            tab.back_step = return_to_credits
+            reader.show(tab, t("notices"), require("yaca.credits").notices(),
+                { back = t("back_credits"), open = return_to_credits })
+        end
     elseif id == menu.credits then
         local tab = utility(app, "credits", t("credits"), "info", false)
         if tab then
@@ -1730,7 +1744,7 @@ function M.start(argv)
         navigation.mark(app, item, true)
         navigation.refresh(app)
     end
-    navigation.refresh(app)
+    navigation.initialize(app)
     app.nav = navigation.dock(app, window.MENU)
     app.tabs.dock = app.nav
     app.reflow()

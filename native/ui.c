@@ -6,7 +6,6 @@ Description: Win32 UI binding, including DPI-scaled drawing for native buttons a
 */
 
 #include "yaca.h"
-#include "github.inc"
 
 #include <commctrl.h>
 #include <commdlg.h>
@@ -109,8 +108,13 @@ typedef struct ui_span {
  * @field form HWND Optional settings form managed by a page viewport.
  * @field sizing int Guard against recursive scrollbar layout.
  * @field iconic int Last reported minimize state of the main window.
+ * @field resize_tick DWORD Last delivered top-level layout tick.
+ * @field resize_queued int Whether an outstanding frame-size update still needs delivery.
  * @field paused int Chat reader has scrolled away from the live end.
  * @field wheel int Fractional wheel motion accumulated separately for each document.
+ * @field magnification int Optional local reading zoom percentage on top of the global text size.
+ * @field theme_due int Deferred palette change for an inactive read-only view, two if fonts changed too.
+ * @field zoom_wheel int Fractional Ctrl+wheel motion for the local reader.
  * @field saved_line LONG First visible display line for older RichEdit fallback.
  * @field chat int The RichEdit belongs to a conversation with a follow control.
  * @field code int Editable plain-source document with application-managed syntax colors.
@@ -123,6 +127,11 @@ typedef struct ui_span {
  * @field composing int Nonzero while the input method is composing text.
  * @field reverse int Use Shift+Enter for primary submission and Enter for a newline.
  * @field reorder int Enables the dedicated priority-list renderer and drag handler.
+ * @field history int Three-line conversation entry with its own workspace path.
+ * @field pinned int Accept drag and keyboard reorder without opening the item on press.
+ * @field drag_edge int Direction of the short-lived bookmark edge-scroll timer.
+ * @field drag_origin int Vertical position of the initial bookmark press.
+ * @field landing int Target row that finishes the bookmark settlement animation.
  * @field drag_from int List index, tab phase or active time thumb. Zero when idle.
  * @field drag_to int Pending one-based row under the insertion gap.
  * @field drag_grip int Mouse offset within the grabbed row, in device pixels.
@@ -164,7 +173,9 @@ typedef struct ui_handle {
   WCHAR *detail;
   int peer;
   int tab, sizing, strip, iconic;
-  int paused, chat, code, wheel;
+  DWORD resize_tick;
+  int resize_queued;
+  int paused, chat, code, wheel, magnification, zoom_wheel, theme_due;
   LONG saved_line;
   POINT saved_scroll;
   CHARRANGE saved_range;
@@ -174,6 +185,7 @@ typedef struct ui_handle {
   int editing;
   int composing;
   int reverse, reorder, drag_from;
+  int history, pinned, drag_edge, drag_origin, landing;
   int drag_to, drag_grip, drag_top;
   int row_hot, row_action, row_press;
   RECT field;
@@ -221,6 +233,14 @@ static HICON provider_icons[24];
  * @effect Replaces the shared fonts only after all live children have switched to the new set.
  */
 static void refresh_metrics(int dpi);
+
+/* Apply a theme before a read-only view next draws, preserving the current reading anchor.
+ * @param handle ui_handle* Document receiving the new palette.
+ * @param faces int Whether the configured font families have also changed.
+ * @return void result No return value.
+ * @effect Updates the native document's text colors and optionally font faces.
+ */
+static void recolor(ui_handle *handle, int faces);
 static HFONT g_font_ui;
 static HFONT g_font_mono;
 static LOGFONTW g_logfont_ui;
@@ -434,154 +454,11 @@ static void paint_window(const ui_handle *handle, HDC dc)
  * @param y int Top edge of the icon in pixels.
  * @param color COLORREF Line color.
  * @return void result No return value.
- * @effect Paints the icon, restores the selected pen and releases the temporary pen.
+ * @effect Uses the shared device-scale icon cache, with a classic GDI fallback.
  */
 static void draw_symbol(HDC dc, const char *name, int x, int y, COLORREF color)
 {
-  HPEN pen = CreatePen(PS_SOLID, scale(1), color);
-  int saved;
-  if (pen == NULL) return;
-  saved = SaveDC(dc);
-  if (!saved) { DeleteObject(pen); return; }
-  SelectObject(dc, pen);
-  SelectObject(dc, GetStockObject(NULL_BRUSH));
-  OffsetViewportOrgEx(dc, x, y, NULL);
-  if (!strcmp(name, "github")) {
-    POINT points[sizeof(github_points) / (2 * sizeof(short))];
-    for (size_t i = 0; i < sizeof(points) / sizeof(POINT); ++i) {
-      points[i].x = MulDiv(github_points[2 * i], scale(16), 3200);
-      points[i].y = MulDiv(github_points[2 * i + 1], scale(16), 3200);
-    }
-    SelectObject(dc, GetStockObject(DC_BRUSH));
-    SetDCBrushColor(dc, color);
-    if (BeginPath(dc)) {
-      PolyBezier(dc, points, sizeof(points) / sizeof(POINT));
-      EndPath(dc);
-      FillPath(dc);
-    }
-  } else if (strcmp(name, "panel") == 0) {
-    Rectangle(dc, scale(1), scale(2), scale(15), scale(14));
-    MoveToEx(dc, scale(6), scale(3), NULL); LineTo(dc, scale(6), scale(13));
-  } else if (!strcmp(name, "file")) {
-    Rectangle(dc, scale(3), scale(1), scale(14), scale(16));
-    MoveToEx(dc, scale(6), scale(6), NULL); LineTo(dc, scale(11), scale(6));
-    MoveToEx(dc, scale(6), scale(9), NULL); LineTo(dc, scale(11), scale(9));
-  } else if (strcmp(name, "down") == 0) {
-    MoveToEx(dc, scale(4), scale(6), NULL); LineTo(dc, scale(8), scale(10)); LineTo(dc, scale(12), scale(6));
-  } else if (strcmp(name, "close") == 0) {
-    MoveToEx(dc, scale(4), scale(4), NULL); LineTo(dc, scale(13), scale(13));
-    MoveToEx(dc, scale(4), scale(12), NULL); LineTo(dc, scale(13), scale(3));
-  } else if (strcmp(name, "home") == 0) {
-    MoveToEx(dc, scale(1), scale(8), NULL); LineTo(dc, scale(8), scale(1)); LineTo(dc, scale(15), scale(8));
-    MoveToEx(dc, scale(3), scale(6), NULL); LineTo(dc, scale(3), scale(14));
-    LineTo(dc, scale(13), scale(14)); LineTo(dc, scale(13), scale(6));
-  } else if (strcmp(name, "prev") == 0 || strcmp(name, "next") == 0) {
-    int start = name[0] == 'p' ? 10 : 6;
-    MoveToEx(dc, scale(start), scale(3), NULL); LineTo(dc, scale(16 - start), scale(8)); LineTo(dc, scale(start), scale(13));
-  } else if (strcmp(name, "running") == 0 || strcmp(name, "attention") == 0) {
-    Ellipse(dc, scale(1), scale(1), scale(15), scale(15));
-    MoveToEx(dc, scale(8), scale(4), NULL); LineTo(dc, scale(8), scale(9));
-    if (name[0] == 'a') Rectangle(dc, scale(8), scale(11), scale(9), scale(12));
-    else LineTo(dc, scale(11), scale(9));
-  } else if (!strcmp(name, "reset")) {
-    MoveToEx(dc, scale(2), scale(1), NULL); LineTo(dc, scale(2), scale(6)); LineTo(dc, scale(7), scale(6));
-    Arc(dc, scale(2), scale(2), scale(15), scale(15), scale(1), scale(8), scale(2), scale(5));
-  } else if (!strcmp(name, "browse")) {
-    MoveToEx(dc, scale(7), scale(3), NULL); LineTo(dc, scale(2), scale(3));
-    LineTo(dc, scale(2), scale(14)); LineTo(dc, scale(13), scale(14)); LineTo(dc, scale(13), scale(9));
-    MoveToEx(dc, scale(8), scale(2), NULL); LineTo(dc, scale(14), scale(2)); LineTo(dc, scale(14), scale(8));
-    MoveToEx(dc, scale(14), scale(2), NULL); LineTo(dc, scale(7), scale(9));
-  } else if (strcmp(name, "arrow") == 0) {
-    MoveToEx(dc, scale(1), scale(8), NULL); LineTo(dc, scale(15), scale(8));
-    MoveToEx(dc, scale(9), scale(2), NULL); LineTo(dc, scale(15), scale(8)); LineTo(dc, scale(9), scale(14));
-  } else if (strcmp(name, "chat") == 0) {
-    MoveToEx(dc, scale(1), scale(2), NULL); LineTo(dc, scale(15), scale(2)); LineTo(dc, scale(15), scale(12));
-    LineTo(dc, scale(8), scale(12)); LineTo(dc, scale(5), scale(15)); LineTo(dc, scale(5), scale(12));
-    LineTo(dc, scale(1), scale(12)); LineTo(dc, scale(1), scale(2));
-    MoveToEx(dc, scale(4), scale(6), NULL); LineTo(dc, scale(12), scale(6));
-    MoveToEx(dc, scale(4), scale(9), NULL); LineTo(dc, scale(9), scale(9));
-  } else if (!strcmp(name, "eye") || !strcmp(name, "hidden")) {
-    POINT eye[] = {{0,scale(8)}, {scale(4),scale(1)}, {scale(12),scale(1)}, {scale(16),scale(8)},
-                   {scale(12),scale(15)}, {scale(4),scale(15)}, {0,scale(8)}};
-    PolyBezier(dc, eye, 7);
-    Ellipse(dc, scale(6), scale(6), scale(11), scale(11));
-    if (name[0] == 'h') {
-      MoveToEx(dc, scale(2), scale(1), NULL);
-      LineTo(dc, scale(15), scale(15));
-    }
-  } else if (!strcmp(name, "marked")) {
-    POINT points[] = { {scale(3),scale(15)}, {scale(3),scale(2)}, {scale(13),scale(2)},
-                       {scale(13),scale(15)}, {scale(8),scale(11)} };
-    SelectObject(dc, GetStockObject(DC_BRUSH));
-    SetDCBrushColor(dc, color);
-    Polygon(dc, points, 5);
-  } else if (!strcmp(name, "dots")) {
-    for (int n = 2; n <= 12; n += 5) {
-      RECT dot = {scale(n), scale(7), scale(n + 2), scale(9)};
-      fill_area(dc, &dot, color);
-    }
-  } else if (!strcmp(name, "mark")) {
-    MoveToEx(dc, scale(3), scale(15), NULL); LineTo(dc, scale(3), scale(2)); LineTo(dc, scale(13), scale(2));
-    LineTo(dc, scale(13), scale(15)); LineTo(dc, scale(8), scale(11)); LineTo(dc, scale(3), scale(15));
-  } else if (!strcmp(name, "update")) {
-    MoveToEx(dc, scale(8), scale(1), NULL); LineTo(dc, scale(8), scale(11));
-    MoveToEx(dc, scale(3), scale(6), NULL); LineTo(dc, scale(8), scale(11)); LineTo(dc, scale(13), scale(6));
-    MoveToEx(dc, scale(1), scale(12), NULL); LineTo(dc, scale(1), scale(15)); LineTo(dc, scale(15), scale(15)); LineTo(dc, scale(15), scale(12));
-  } else if (strcmp(name, "info") == 0) {
-    Ellipse(dc, scale(1), scale(1), scale(15), scale(15));
-    MoveToEx(dc, scale(8), scale(7), NULL);
-    LineTo(dc, scale(8), scale(12));
-    Rectangle(dc, scale(8), scale(4), scale(9), scale(5));
-  } else if (strcmp(name, "shield") == 0) {
-    MoveToEx(dc, scale(8), scale(1), NULL); LineTo(dc, scale(14), scale(3)); LineTo(dc, scale(14), scale(8));
-    LineTo(dc, scale(12), scale(12)); LineTo(dc, scale(8), scale(15)); LineTo(dc, scale(4), scale(12));
-    LineTo(dc, scale(2), scale(8)); LineTo(dc, scale(2), scale(3)); LineTo(dc, scale(8), scale(1));
-    MoveToEx(dc, scale(5), scale(7), NULL); LineTo(dc, scale(7), scale(9)); LineTo(dc, scale(11), scale(5));
-  } else if (strcmp(name, "plus") == 0) {
-    MoveToEx(dc, scale(2), scale(8), NULL); LineTo(dc, scale(14), scale(8));
-    MoveToEx(dc, scale(8), scale(2), NULL); LineTo(dc, scale(8), scale(14));
-  } else if (strcmp(name, "search") == 0) {
-    Ellipse(dc, scale(1), scale(1), scale(12), scale(12));
-    MoveToEx(dc, scale(10), scale(10), NULL); LineTo(dc, scale(15), scale(15));
-  } else if (strcmp(name, "folder") == 0) {
-    MoveToEx(dc, scale(1), scale(13), NULL); LineTo(dc, scale(1), scale(3));
-    LineTo(dc, scale(6), scale(3)); LineTo(dc, scale(8), scale(5));
-    LineTo(dc, scale(15), scale(5)); LineTo(dc, scale(15), scale(13)); LineTo(dc, scale(1), scale(13));
-  } else if (strcmp(name, "send") == 0) {
-    MoveToEx(dc, scale(2), scale(8), NULL); LineTo(dc, scale(8), scale(2)); LineTo(dc, scale(14), scale(8));
-    MoveToEx(dc, scale(8), scale(2), NULL); LineTo(dc, scale(8), scale(15));
-  } else if (strcmp(name, "stop") == 0) {
-    RECT box = {scale(3), scale(3), scale(13), scale(13)};
-    fill_area(dc, &box, color);
-  } else if (strcmp(name, "settings") == 0) {
-    int row;
-    for (row = 0; row < 3; row++) {
-      int height = scale(3 + row * 5), left = scale(row == 1 ? 10 : 4);
-      MoveToEx(dc, scale(1), height, NULL); LineTo(dc, scale(15), height);
-      MoveToEx(dc, left, height - scale(2), NULL); LineTo(dc, left, height + scale(2));
-    }
-  } else if (!strcmp(name, "keyboard")) {
-    Rectangle(dc, scale(1), scale(3), scale(16), scale(14));
-    for (int i = 4; i <= 12; i += 4) {
-      MoveToEx(dc, scale(i), scale(6), NULL); LineTo(dc, scale(i + 1), scale(6));
-    }
-    MoveToEx(dc, scale(5), scale(10), NULL); LineTo(dc, scale(12), scale(10));
-  } else if (strcmp(name, "monitor") == 0) {
-    RoundRect(dc, scale(1), scale(2), scale(16), scale(12), scale(3), scale(3));
-    MoveToEx(dc, scale(8), scale(11), NULL); LineTo(dc, scale(8), scale(14));
-    MoveToEx(dc, scale(4), scale(14), NULL); LineTo(dc, scale(12), scale(14));
-  } else if (strcmp(name, "disk") == 0) {
-    Ellipse(dc, scale(1), scale(1), scale(15), scale(15));
-    MoveToEx(dc, scale(8), scale(1), NULL); LineTo(dc, scale(8), scale(8)); LineTo(dc, scale(15), scale(8));
-  } else if (strcmp(name, "copy") == 0) {
-    RoundRect(dc, scale(5), scale(5), scale(15), scale(16), scale(3), scale(3));
-    MoveToEx(dc, scale(2), scale(11), NULL); LineTo(dc, scale(2), scale(1)); LineTo(dc, scale(10), scale(1));
-  } else if (strcmp(name, "model") == 0) {
-    Ellipse(dc, scale(1), scale(1), scale(15), scale(15));
-    Ellipse(dc, scale(6), scale(6), scale(10), scale(10));
-  }
-  RestoreDC(dc, saved);
-  DeleteObject(pen);
+  yaca_symbol(dc, name, x, y, scale(16), color);
 }
 
 /* @struct stock_icon_info Layout of SHSTOCKICONINFO, absent from the XP-targeted headers.
@@ -1052,6 +929,17 @@ static void paint_history(const ui_handle *handle, const DRAWITEMSTRUCT *item)
   rect.left += scale(12);
   rect.right -= scale(8);
   rect.top += scale(5);
+  if (handle->pinned) {
+    if (hovered || handle->drag_from) {
+      RECT dot = {item->rcItem.left + scale(6), item->rcItem.top + scale(25),
+                  item->rcItem.left + scale(8), item->rcItem.top + scale(27)};
+      for (int i = 0; i < 3; ++i) {
+        fill_area(dc, &dot, palette(hovered ? BLUE : GRAY50, selected ? COLOR_HIGHLIGHTTEXT : COLOR_WINDOWTEXT));
+        OffsetRect(&dot, 0, scale(5));
+      }
+    }
+    rect.left += scale(3);
+  }
   SetBkMode(dc, TRANSPARENT);
   SetTextColor(dc, palette(INK, selected ? COLOR_HIGHLIGHTTEXT : COLOR_WINDOWTEXT));
   SelectObject(dc, selected ? g_font_strong : g_font_ui);
@@ -1079,6 +967,9 @@ static void paint_history(const ui_handle *handle, const DRAWITEMSTRUCT *item)
   DrawTextW(dc, text, -1, &rect, DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
   rect.right = right;
   if (detail) {
+    WCHAR *path = wcschr(detail, L'\n');
+    if (path) *path++ = 0;
+    int left = rect.left;
     rect.top += scale(18);
     SelectObject(dc, g_font_small);
     SetTextColor(dc, palette(GRAY70, selected ? COLOR_HIGHLIGHTTEXT : COLOR_WINDOWTEXT));
@@ -1087,7 +978,7 @@ static void paint_history(const ui_handle *handle, const DRAWITEMSTRUCT *item)
       *end++ = 0;
       RECT badge = rect;
       badge.right = min(badge.right, badge.left + scale(76));
-      SetTextColor(dc, signal_color((int)item->itemData & 255));
+      SetTextColor(dc, palette(signal_color((int)item->itemData & 255), selected ? COLOR_HIGHLIGHTTEXT : COLOR_WINDOWTEXT));
       DrawTextW(dc, detail, -1, &badge, DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
       SIZE size = {0,0};
       GetTextExtentPoint32W(dc, detail, lstrlenW(detail), &size);
@@ -1096,6 +987,12 @@ static void paint_history(const ui_handle *handle, const DRAWITEMSTRUCT *item)
       detail = end;
     }
     DrawTextW(dc, detail, -1, &rect, DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
+    if (path && *path) {
+      rect.left = left;
+      rect.top += scale(17);
+      SetTextColor(dc, palette(selected ? GRAY70 : GRAY60, selected ? COLOR_HIGHLIGHTTEXT : COLOR_WINDOWTEXT));
+      DrawTextW(dc, path, -1, &rect, DT_SINGLELINE | DT_NOPREFIX | DT_PATH_ELLIPSIS | DT_END_ELLIPSIS);
+    }
   }
 }
 
@@ -1110,6 +1007,69 @@ static void refresh_history_row(HWND window, int row)
   RECT box;
   if (row > 0 && SendMessageW(window, LB_GETITEMRECT, row - 1, (LPARAM)&box) != LB_ERR)
     InvalidateRect(window, &box, FALSE);
+}
+
+/* Paint the floating item and displaced neighbors on the list surface.
+ * @param h ui_handle* List with a captured drag or settlement.
+ * @return void result No return value.
+ * @effect Completes a pending list paint without notifying the selection handler.
+ */
+static void paint_order(ui_handle *h);
+
+#define BOOKMARK_TIMER 0x593e
+
+/* Retire a pinned-row gesture before a data refresh, cancellation or final drop.
+ * @param h ui_handle* Capturing conversation list.
+ * @return void result No return value.
+ * @effect Stops edge scrolling and releases mouse capture before notifying any Lua handlers.
+ */
+static void stop_bookmark_drag(ui_handle *h)
+{
+  h->drag_from = h->drag_to = h->drag_edge = 0;
+  KillTimer(h->window, BOOKMARK_TIMER);
+  yaca_fx_cancel(h->window, YACA_REORDER);
+  if (GetCapture() == h->window) ReleaseCapture();
+  InvalidateRect(h->window, NULL, FALSE);
+}
+
+/* Move only the visual insertion gap. A short edge timer lets one-row docks reach other items.
+ * @param h ui_handle* Pinned list, with mouse capture still held.
+ * @param y int Current pointer height within the list.
+ * @param tick int Nonzero when a held pointer triggered a timer.
+ * @return void result No return value.
+ * @effect Invalidates the changed rows and advances the viewport at most once per edge timer tick.
+ */
+static void move_bookmark(ui_handle *h, int y, int tick)
+{
+  HWND w = h->window;
+  RECT client;
+  GetClientRect(w, &client);
+  int height = max(1, (int)SendMessageW(w, LB_GETITEMHEIGHT, 0, 0));
+  int count = (int)SendMessageW(w, LB_GETCOUNT, 0, 0);
+  int first = (int)SendMessageW(w, LB_GETTOPINDEX, 0, 0);
+  if (count < 1 || first < 0) return;
+  int edge = min(client.bottom / 4, scale(16));
+  int direction = y < edge && first > 0 ? -1 :
+      y >= client.bottom - edge && first + max(1, client.bottom / height) < count ? 1 : 0;
+  if (direction != h->drag_edge) {
+    KillTimer(w, BOOKMARK_TIMER);
+    h->drag_edge = direction;
+    if (direction) SetTimer(w, BOOKMARK_TIMER, 140, NULL);
+  }
+  if (tick && direction) {
+    SendMessageW(w, LB_SETTOPINDEX, first + direction, 0);
+    first = (int)SendMessageW(w, LB_GETTOPINDEX, 0, 0);
+  }
+  int row = min(count, first + 1 + max(0, min(client.bottom - 1, y)) / height);
+  int top = max(0, min(y - h->drag_grip, min(client.bottom - height, (count - first - 1) * height)));
+  if (row != h->drag_to || top != h->drag_top || tick) {
+    int previous = h->drag_to ? h->drag_to : h->drag_from;
+    if (previous != row)
+      yaca_fx_start(w, YACA_REORDER, (previous - 1) * height, (row - 1) * height, 115, 0, NULL, NULL);
+    h->drag_to = row;
+    h->drag_top = top;
+    InvalidateRect(w, NULL, FALSE);
+  }
 }
 
 /* Attach direct bookmark and context commands to history rows without activating the conversation.
@@ -1127,6 +1087,27 @@ static LRESULT CALLBACK history_proc(HWND window, UINT message, WPARAM wparam, L
   if (!original) return DefWindowProcW(window, message, wparam, lparam);
   int id = handle_id(window);
   ui_handle *h = &g_handles[id];
+  if (id && h->pinned) {
+    if (message == WM_PAINT && (h->drag_to || yaca_fx_value(window, YACA_SETTLE, 0))) { paint_order(h); return 0; }
+    if (h->drag_from && (message == WM_CAPTURECHANGED || message == WM_CANCELMODE || message == WM_SHOWWINDOW ||
+        message == LB_RESETCONTENT || message == WM_DESTROY || message == WM_MOUSEWHEEL || message == WM_VSCROLL))
+      stop_bookmark_drag(h);
+    if (message == WM_TIMER && wparam == BOOKMARK_TIMER) {
+      if (h->drag_edge && h->drag_from && GetCapture() == window && (GetKeyState(VK_LBUTTON) & 0x8000)) {
+        RECT client;
+        GetClientRect(window, &client);
+        move_bookmark(h, h->drag_edge < 0 ? 0 : client.bottom - 1, 1);
+      } else KillTimer(window, BOOKMARK_TIMER);
+      return 0;
+    }
+    if (message == WM_KEYDOWN && GetKeyState(VK_CONTROL) < 0 && (wparam == VK_UP || wparam == VK_DOWN)) {
+      int from = (int)SendMessageW(window, LB_GETCURSEL, 0, 0) + 1;
+      int to = from + (wparam == VK_UP ? -1 : 1);
+      if (from && to >= 1 && to <= SendMessageW(window, LB_GETCOUNT, 0, 0))
+        yaca_event_push("ui", id, "reorder", (long long)from * 65536 + to, NULL, 0);
+      return 0;
+    }
+  }
   if (id && (message == WM_MOUSEMOVE || message == WM_LBUTTONDOWN ||
              message == WM_LBUTTONUP || message == WM_LBUTTONDBLCLK)) {
     POINT pt = { (short)LOWORD(lparam), (short)HIWORD(lparam) };
@@ -1161,6 +1142,42 @@ static LRESULT CALLBACK history_proc(HWND window, UINT message, WPARAM wparam, L
         h->row_press = 0;
         ReleaseCapture();
         if (match) yaca_event_push("ui", id, action == 1 ? "bookmark" : "context", row, NULL, 0);
+      }
+      return 0;
+    }
+    if (h->pinned && message == WM_LBUTTONDOWN && row) {
+      SetFocus(window);
+      SetCapture(window);
+      if (GetCapture() != window) return 0;
+      yaca_fx_cancel(window, YACA_SETTLE);
+      h->drag_from = row;
+      h->drag_origin = pt.y;
+      h->drag_top = box.top;
+      h->drag_grip = pt.y - box.top;
+      return 0;
+    }
+    if (h->pinned && h->drag_from && (message == WM_MOUSEMOVE || message == WM_LBUTTONUP)) {
+      int from = h->drag_from;
+      if (h->drag_to || abs(pt.y - h->drag_origin) >= max(1, GetSystemMetrics(SM_CYDRAG))) {
+        move_bookmark(h, pt.y, 0);
+        SetCursor(LoadCursorW(NULL, IDC_SIZENS));
+      }
+      if (message == WM_LBUTTONUP) {
+        RECT client;
+        GetClientRect(window, &client);
+        int inside = PtInRect(&client, pt);
+        int to = h->drag_to;
+        stop_bookmark_drag(h);
+        if (inside && to && from != to) {
+          int height = (int)SendMessageW(window, LB_GETITEMHEIGHT, 0, 0);
+          int first = (int)SendMessageW(window, LB_GETTOPINDEX, 0, 0);
+          h->landing = to;
+          yaca_fx_start(window, YACA_SETTLE, h->drag_top - (to - first - 1) * height, 0, 110, 0, NULL, NULL);
+          yaca_event_push("ui", id, "reorder", (long long)from * 65536 + to, NULL, 0);
+        } else if (inside && !to && from == row && !action) {
+          SendMessageW(window, LB_SETCURSEL, row - 1, 0);
+          yaca_event_push("ui", id, "select", row, NULL, 0);
+        }
       }
       return 0;
     }
@@ -1264,7 +1281,7 @@ static void paint_order(ui_handle *h)
   int from = h->drag_from - 1;
   int gap = yaca_fx_value(window, YACA_REORDER, (h->drag_to - 1) * height);
   int settle = yaca_fx_value(window, YACA_SETTLE, 0);
-  int floating = from >= 0 ? from : settle ? selected : -1;
+  int floating = from >= 0 ? from : settle ? (h->pinned ? h->landing - 1 : selected) : -1;
   for (int top = ps.rcPaint.top; top < ps.rcPaint.bottom; top += 224) {
     RECT band = { ps.rcPaint.left, top, ps.rcPaint.right, min(ps.rcPaint.bottom, top + 224) };
     HDC dc = yaca_surface_begin(dest, band);
@@ -1287,7 +1304,8 @@ static void paint_order(ui_handle *h)
       row.itemData = SendMessageW(window, LB_GETITEMDATA, i, 0);
       row.itemState = i == selected ? ODS_SELECTED : 0;
       SetRect(&row.rcItem, 0, y, box.right, y + height);
-      paint_row(h, &row);
+      if (h->history) paint_history(h, &row);
+      else paint_row(h, &row);
       if (i == floating) outline(dc, row.rcItem, palette(BLUE, COLOR_HIGHLIGHTTEXT), max(1, scale(1)));
     }
     if (saved) RestoreDC(dc, saved);
@@ -1660,13 +1678,13 @@ static int tab_destination(HWND source, POINT pt)
   return result;
 }
 
-/* Match the native up-down arrows to the dark palette without replacing the control's key repeat.
- * @param window HWND Up-down buddy control.
- * @param message UINT Original message.
- * @param wparam WPARAM Native state or print device context.
- * @param lparam LPARAM Original message data.
- * @return LRESULT result Original behavior except for painting in dark mode.
- * @effect Paints only the arrow column. High contrast and light mode retain the system renderer.
+/* Paint separate hover and pressed halves with crisp scalable arrows in either palette.
+ * @param window HWND Native up-down buddy.
+ * @param message UINT Control message.
+ * @param wparam WPARAM State or print device context.
+ * @param lparam LPARAM Client point for mouse input.
+ * @return LRESULT result The system response except for handled paint requests.
+ * @effect Keeps native auto-repeat and buddy keyboard behavior, drawing only the narrow arrow column.
  * @ownership Retires the subclass property on destruction.
  */
 static LRESULT CALLBACK stepper_proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
@@ -1674,26 +1692,48 @@ static LRESULT CALLBACK stepper_proc(HWND window, UINT message, WPARAM wparam, L
   WNDPROC old = (WNDPROC)GetPropW(window, L"YacaStepProc");
   if (!old) return DefWindowProcW(window, message, wparam, lparam);
   if (message == WM_NCDESTROY) RemovePropW(window, L"YacaStepProc");
-  if (g_dark && !g_contrast) {
+  if (message == WM_MOUSEWHEEL) return SendMessageW(GetParent(window), message, wparam, lparam);
+  int id = handle_id(window);
+  if (id && !g_contrast) {
+    ui_handle *handle = g_handles + id;
     if (message == WM_ERASEBKGND) return TRUE;
+    if (message == WM_MOUSEMOVE || message == WM_LBUTTONDOWN || message == WM_LBUTTONUP ||
+        message == WM_MOUSELEAVE || message == WM_CAPTURECHANGED || message == WM_ENABLE) {
+      RECT box;
+      GetClientRect(window, &box);
+      POINT pt = {(short)LOWORD(lparam), (short)HIWORD(lparam)};
+      int hot = 0;
+      if ((message == WM_MOUSEMOVE || message == WM_LBUTTONDOWN || message == WM_LBUTTONUP) && PtInRect(&box, pt)) {
+        hot = pt.y < box.bottom / 2 ? 1 : 2;
+        if (!handle->hot) {
+          TRACKMOUSEEVENT leave = {sizeof(leave), TME_LEAVE, window, 0};
+          TrackMouseEvent(&leave);
+        }
+      }
+      if (hot != handle->hot || message != WM_MOUSEMOVE) {
+        handle->hot = hot;
+        InvalidateRect(window, NULL, FALSE);
+      }
+    }
     if (message == WM_PAINT || message == WM_PRINTCLIENT) {
       PAINTSTRUCT ps;
       HDC dest = message == WM_PAINT ? BeginPaint(window, &ps) : (HDC)wparam;
       RECT box;
       GetClientRect(window, &box);
       HDC dc = yaca_surface_begin(dest, box);
-      COLORREF color = IsWindowEnabled(window) ? INK : GRAY50;
-      fill_area(dc, &box, GetCapture() == window ? HOVER : GRAY10);
-      outline(dc, box, GRAY30, 1);
-      int x = box.right / 2, r = max(2, scale(3));
+      int enabled = IsWindowEnabled(window), mid = box.bottom / 2;
       for (int i = 0; i < 2; ++i) {
-        int y = MulDiv(box.bottom, i * 2 + 1, 4), sign = i ? -1 : 1;
-        for (int j = 0; j <= r; ++j) {
-          int yy = y + sign * (j - r / 2);
-          RECT bar = { x - j, yy, x + j + 1, yy + 1 };
-          fill_area(dc, &bar, color);
-        }
+        RECT part = {0, i ? mid : 0, box.right, i ? box.bottom : mid};
+        int hot = enabled && handle->hot == i + 1;
+        int pressed = hot && GetCapture() == window;
+        fill_area(dc, &part, pressed ? GRAY20 : hot ? HOVER : GRAY10);
+        int x = (box.right - scale(16)) / 2;
+        int y = (part.top + part.bottom - scale(16)) / 2 + (pressed ? 1 : 0);
+        draw_symbol(dc, i ? "down" : "up", x, y, !enabled ? GRAY50 : hot ? BLUE : GRAY70);
       }
+      RECT divider = {0, mid, box.right, mid + max(1, scale(1))};
+      fill_area(dc, &divider, GRAY30);
+      outline(dc, box, GRAY30, max(1, scale(1)));
       yaca_surface_end(dest, dc, box);
       if (message == WM_PAINT) EndPaint(window, &ps);
       return 0;
@@ -1715,6 +1755,7 @@ static LRESULT CALLBACK scale_proc(HWND window, UINT message, WPARAM wparam, LPA
 {
   WNDPROC original = (WNDPROC)GetPropW(window, L"YacaScaleProc");
   if (!original) return DefWindowProcW(window, message, wparam, lparam);
+  if (message == WM_MOUSEWHEEL) return SendMessageW(GetParent(window), message, wparam, lparam);
   if (message == WM_ERASEBKGND && !g_contrast) return TRUE;
   if (!g_contrast && (message == WM_PAINT || message == WM_PRINTCLIENT)) {
     PAINTSTRUCT ps;
@@ -2021,6 +2062,9 @@ static LRESULT CALLBACK choice_proc(HWND window, UINT message, WPARAM wparam, LP
   WNDPROC original = (WNDPROC)GetPropW(window, L"YacaChoiceProc");
   LRESULT result;
   if (!original) return DefWindowProcW(window, message, wparam, lparam);
+  if (id && message == WM_MOUSEWHEEL && g_handles[id].kind == UI_COMBO &&
+      !SendMessageW(window, CB_GETDROPPEDSTATE, 0, 0))
+    return SendMessageW(GetParent(window), message, wparam, lparam);
   if (id && (message == WM_SETFOCUS || message == WM_KILLFOCUS)) {
     int level = message == WM_SETFOCUS ? 256 : 0;
     yaca_fx_start(window, YACA_FOCUS, 256 - level, level, 125, 0, NULL, NULL);
@@ -2286,8 +2330,16 @@ static void scroll_form(ui_handle *page, int bar, int code, int delta)
   case -1: position += delta; break;
   default: return;
   }
+  int last = max(info.nMin, info.nMax - max(0, (int)info.nPage - 1));
+  position = max(info.nMin, min(position, last));
+  if (position == info.nPos) return;
+  RECT form;
+  if (!GetWindowRect(page->form, &form)) return;
+  MapWindowPoints(NULL, page->window, (POINT *)&form, 2);
   SetScrollPos(page->window, bar, position, TRUE);
-  fit_form(page);
+  if (bar == SB_VERT) form.top = -position;
+  else form.left = -position;
+  SetWindowPos(page->form, NULL, form.left, form.top, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
 }
 
 /* Keep keyboard navigation within a scrolled settings page visible.
@@ -2706,6 +2758,7 @@ static LRESULT CALLBACK top_proc(HWND window, UINT message, WPARAM wparam, LPARA
   switch (message) {
   case WM_DISPLAYCHANGE:
     yaca_surface_reset();
+    yaca_symbols_reset();
     break;
   case WM_ERASEBKGND:
     if (id) return TRUE;
@@ -2861,6 +2914,20 @@ static LRESULT CALLBACK top_proc(HWND window, UINT message, WPARAM wparam, LPARA
       return 0;
     }
     break;
+  case WM_EXITSIZEMOVE:
+  case WM_TIMER:
+    if (message == WM_TIMER && wparam != 0x593f) break;
+    if (id && g_handles[id].resize_queued) {
+      ui_handle *frame = &g_handles[id];
+      RECT client;
+      KillTimer(window, 0x593f);
+      frame->resize_queued = 0;
+      frame->resize_tick = GetTickCount();
+      if (!IsIconic(window) && GetClientRect(window, &client))
+        yaca_event_push("ui", id, "resize", (long long)client.right * 65536 + client.bottom, NULL, 0);
+    }
+    if (message == WM_TIMER) return 0;
+    break;
   case WM_SIZE:
     if (id && window == tray_owner) {
       if (g_handles[id].iconic != (wparam == SIZE_MINIMIZED)) {
@@ -2871,6 +2938,25 @@ static LRESULT CALLBACK top_proc(HWND window, UINT message, WPARAM wparam, LPARA
     }
     if (id && g_handles[id].form) { fit_form(&g_handles[id]); return 0; }
     if (id && wparam != SIZE_MINIMIZED) {
+      /* Report the first frame immediately. Collapse subsequent changes within one
+       * display interval and flush the last client size on release even if the
+       * queued timer has not arrived. Child viewports never wait on this timer. */
+      if (g_handles[id].kind == UI_WINDOW) {
+        ui_handle *frame = &g_handles[id];
+        DWORD now = GetTickCount();
+        DWORD interval = GetSystemMetrics(SM_REMOTESESSION) ? 30 : 16;
+        DWORD age = now - frame->resize_tick;
+        if (wparam == SIZE_RESTORED && age < interval && frame->resize_tick) {
+          if (frame->resize_queued) return 0;
+          if (SetTimer(window, 0x593f, interval - age, NULL)) {
+            frame->resize_queued = 1;
+            return 0;
+          }
+        }
+        if (frame->resize_queued) KillTimer(window, 0x593f);
+        frame->resize_queued = 0;
+        frame->resize_tick = now;
+      }
       yaca_event_push("ui", id, "resize", (long long)LOWORD(lparam) * 65536 + HIWORD(lparam), NULL, 0);
     }
     return 0;
@@ -2893,6 +2979,7 @@ static LRESULT CALLBACK top_proc(HWND window, UINT message, WPARAM wparam, LPARA
     yaca_event_push("ui", id, "close", 0, NULL, 0);
     return 0;
   case WM_DESTROY:
+    if (id && g_handles[id].resize_queued) KillTimer(window, 0x593f);
     if (id && g_handles[id].kind == UI_WINDOW) yaca_surface_reset();
     if (tray_owner == window) { tray_icon(window, 0, NULL); tray_owner = NULL; }
     if (g_active_top == window) g_active_top = NULL;
@@ -2991,8 +3078,18 @@ static int document_wheel(ui_handle *view, int delta)
 static LRESULT CALLBACK transcript_proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
 {
   int id = handle_id(window);
+  if (id && (message == WM_PAINT || message == WM_PRINTCLIENT) && !g_handles[id].flag && g_handles[id].theme_due)
+    recolor(g_handles + id, g_handles[id].theme_due == 2);
   if (message == WM_MOUSEWHEEL || message == WM_VSCROLL || message == WM_KEYDOWN || message == WM_LBUTTONDOWN)
     yaca_fx_cancel(window, YACA_SCROLL);
+  if (id && message == WM_MOUSEWHEEL && (LOWORD(wparam) & MK_CONTROL) && g_handles[id].magnification) {
+    ui_handle *view = g_handles + id;
+    view->zoom_wheel += (short)HIWORD(wparam);
+    int change = view->zoom_wheel / WHEEL_DELTA;
+    view->zoom_wheel %= WHEEL_DELTA;
+    if (change) yaca_event_push("ui", id, "zoom", change, NULL, 0);
+    return 0;
+  }
   if (id && message == WM_MOUSEWHEEL && !(LOWORD(wparam) & (MK_CONTROL | MK_SHIFT))) {
     int move = document_wheel(g_handles + id, (short)HIWORD(wparam));
     if (move) track_reader(id, move);
@@ -3249,37 +3346,119 @@ static void remember_colors(ui_handle *handle, const ui_span *run)
   handle->spans[handle->used++] = *run;
 }
 
+/* Ask the actual installed RichEdit for its optional text object model.
+ * @param window HWND Application-owned RichEdit.
+ * @return ITextDocument* result Reference held by the caller, or NULL when unavailable.
+ * @ownership Releases the intermediate OLE object. The caller releases a returned document.
+ */
+static ITextDocument *rich_document(HWND window)
+{
+  IUnknown *ole = NULL;
+  ITextDocument *doc = NULL;
+  static const GUID document = {0x8cc497c0,0xa1df,0x11ce,{0x80,0x98,0,0xaa,0,0x47,0xbe,0x5d}};
+  if (SendMessageW(window, EM_GETOLEINTERFACE, 0, (LPARAM)&ole) && ole) {
+    ole->lpVtbl->QueryInterface(ole, &document, (void **)&doc);
+    ole->lpVtbl->Release(ole);
+  }
+  return doc;
+}
+
+/* Update only colors, using an independent range so the user's caret never traverses the document.
+ * @param handle ui_handle* Document containing stored light and dark formatting.
+ * @return int result One on success. A partial or unsupported operation asks for the ordinary full recolor.
+ * @effect Freezes layout once and applies the default text color and each non-default range.
+ * @ownership Balances every successful freeze and releases all intermediate COM objects.
+ */
+static int color_ranges(ui_handle *handle)
+{
+  ITextDocument *doc = rich_document(handle->window);
+  if (!doc) return 0;
+  LONG depth = 0;
+  int frozen = SUCCEEDED(doc->lpVtbl->Freeze(doc, &depth));
+  ITextRange *range = NULL;
+  int ok = frozen && SUCCEEDED(doc->lpVtbl->Range(doc, 0, 0, &range)) && range;
+  for (size_t i = 0; ok && i <= handle->used; ++i) {
+    const ui_span *span = i ? handle->spans + i - 1 : NULL;
+    if (span && span->color[0] < 0 && span->back[0] < 0) continue;
+    LONG from = span ? span->first : 0;
+    LONG to = span ? span->last : 0x7fffffff;
+    CHARFORMAT2W fmt = {0};
+    rich_colors(&fmt, span);
+    LONG fg = (fmt.dwEffects & CFE_AUTOCOLOR) ? tomAutoColor : (LONG)fmt.crTextColor;
+    LONG bg = (fmt.dwEffects & CFE_AUTOBACKCOLOR) ? tomAutoColor : (LONG)fmt.crBackColor;
+    ITextFont *font = NULL;
+    ok = SUCCEEDED(range->lpVtbl->SetRange(range, from, to)) &&
+         SUCCEEDED(range->lpVtbl->GetFont(range, &font)) && font &&
+         SUCCEEDED(font->lpVtbl->SetForeColor(font, fg)) &&
+         (i && bg == tomAutoColor ? 1 : SUCCEEDED(font->lpVtbl->SetBackColor(font, bg)));
+    if (font) font->lpVtbl->Release(font);
+  }
+  if (range) range->lpVtbl->Release(range);
+  if (frozen) doc->lpVtbl->Unfreeze(doc, &depth);
+  doc->lpVtbl->Release(doc);
+  return ok;
+}
+
 /* Recolor a live transcript without disturbing formatting, viewport or selection.
  * @param handle ui_handle* RichEdit and color runs in UTF-16 coordinates.
+ * @param faces int Whether the configured font families also changed.
  * @return void result No return value.
  * @effect Updates background and foreground colors in place. Hidden controls stay hidden.
  */
-static void recolor(ui_handle *handle)
+static void recolor(ui_handle *handle, int faces)
 {
+  handle->theme_due = 0;
   HWND window = handle->window;
   CHARRANGE selection;
   POINT position = {0, 0};
   int visible = (GetWindowLongW(window, GWL_STYLE) & WS_VISIBLE) != 0;
   size_t i;
   SendMessageW(window, EM_EXGETSEL, 0, (LPARAM)&selection);
-  SendMessageW(window, EM_GETSCROLLPOS, 0, (LPARAM)&position);
+  LONG first = remember_view(window, &position);
   if (visible) SendMessageW(window, WM_SETREDRAW, FALSE, 0);
   SendMessageW(window, EM_SETBKGNDCOLOR, 0, palette(CANVAS, COLOR_WINDOW));
-  for (i = 0; i <= handle->used; ++i) {
+  int applied = !faces && handle->used >= 8 && color_ranges(handle);
+  for (i = 0; !applied && i <= handle->used; ++i) {
     CHARFORMAT2W format;
     const ui_span *span = i ? &handle->spans[i - 1] : NULL;
     CHARRANGE range = {span ? span->first : 0, span ? span->last : -1};
     ZeroMemory(&format, sizeof(format));
     format.cbSize = sizeof(format);
     rich_colors(&format, span);
-    format.dwMask |= CFM_FACE;
-    wcsncpy(format.szFaceName, span && span->mono ? g_mono_face : g_logfont_ui.lfFaceName, LF_FACESIZE - 1);
+    if (faces) {
+      format.dwMask |= CFM_FACE;
+      wcsncpy(format.szFaceName, span && span->mono ? g_mono_face : g_logfont_ui.lfFaceName, LF_FACESIZE - 1);
+    }
     SendMessageW(window, EM_EXSETSEL, 0, (LPARAM)&range);
     SendMessageW(window, EM_SETCHARFORMAT, SCF_SELECTION, (LPARAM)&format);
   }
-  SendMessageW(window, EM_EXSETSEL, 0, (LPARAM)&selection);
-  SendMessageW(window, EM_SETSCROLLPOS, 0, (LPARAM)&position);
+  if (!applied) SendMessageW(window, EM_EXSETSEL, 0, (LPARAM)&selection);
   if (visible) SendMessageW(window, WM_SETREDRAW, TRUE, 0);
+  restore_view(window, &position, first);
+}
+
+/* Keep the first visible character in view across a font-size change.
+ * @param h ui_handle* RichEdit view, including the optional reader-local multiplier.
+ * @param base int Effective application size percentage.
+ * @return void result No return value.
+ * @effect Reflows the view and restores either the user's reading anchor or the live conversation end.
+ */
+static void zoom_view(ui_handle *h, int base)
+{
+  HWND window = h->window;
+  LONG first = (LONG)SendMessageW(window, EM_GETFIRSTVISIBLELINE, 0, 0);
+  LONG at = (LONG)SendMessageW(window, EM_LINEINDEX, first, 0);
+  CHARRANGE range;
+  SendMessageW(window, EM_EXGETSEL, 0, (LPARAM)&range);
+  int zoom = h->magnification ? MulDiv(base, h->magnification, 100) : base;
+  SendMessageW(window, EM_SETZOOM, zoom, 100);
+  if (h->chat && !h->paused && range.cpMin == range.cpMax) {
+    SendMessageW(window, WM_VSCROLL, SB_BOTTOM, 0);
+  } else if (at >= 0) {
+    LONG line = (LONG)SendMessageW(window, EM_EXLINEFROMCHAR, 0, at);
+    LONG now = (LONG)SendMessageW(window, EM_GETFIRSTVISIBLELINE, 0, 0);
+    if (line >= 0 && line != now) SendMessageW(window, EM_LINESCROLL, 0, line - now);
+  }
 }
 
 /* Lua: ui_theme(dark, contrast, scale, animate) applies display preferences to existing and future windows.
@@ -3316,8 +3495,11 @@ static int l_ui_theme(lua_State *L)
       if (handle->standard) SendMessageW(handle->window, BM_SETSTYLE, dark ? BS_OWNERDRAW : BS_PUSHBUTTON, FALSE);
       if (handle->kind == UI_RICH) {
         if (recoloring && handle->code) yaca_event_push("ui", index, "restyle", 0, NULL, 0);
-        else if (recoloring) recolor(handle);
-        if (resizing) SendMessageW(handle->window, EM_SETZOOM, g_text_scale, 100);
+        else if (recoloring) {
+          if (IsWindowVisible(handle->window)) recolor(handle, handle->theme_due == 2);
+          else if (!handle->theme_due) handle->theme_due = 1;
+        }
+        if (resizing) zoom_view(handle, g_text_scale);
       }
       if (handle->kind == UI_TREE) {
         TreeView_SetBkColor(handle->window, palette(CANVAS, COLOR_WINDOW));
@@ -3345,7 +3527,7 @@ static int l_ui_create(lua_State *L)
   HWND window = NULL;
   WCHAR *text;
   int id, kind;
-  DWORD style = WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS, extended = 0;
+  DWORD style = WS_CHILD | WS_VISIBLE, extended = 0;
   const WCHAR *class_name = NULL;
   for (id = UI_FIRST_ID; id < UI_MAX_HANDLES && g_handles[id].window != NULL; id++) {
   }
@@ -3596,19 +3778,22 @@ static int l_ui_create(lua_State *L)
   if (kind == UI_LIST) {
     g_handles[id].density = option_int(L, "row_height", 0);
     g_handles[id].reorder = option_flag(L, "reorder");
-    SendMessageW(window, LB_SETITEMHEIGHT, 0, scale(g_handles[id].density ? g_handles[id].density : g_handles[id].reorder ? 40 : 46));
+    g_handles[id].history = option_flag(L, "history");
+    g_handles[id].pinned = g_handles[id].history && option_flag(L, "pinned");
+    SendMessageW(window, LB_SETITEMHEIGHT, 0, scale(g_handles[id].density ? g_handles[id].density :
+        g_handles[id].reorder ? 40 : g_handles[id].history ? 64 : 46));
     if (g_handles[id].reorder) {
       WNDPROC original = (WNDPROC)GetWindowLongPtrW(window, GWLP_WNDPROC);
       if (SetPropW(window, L"YacaOrderProc", (HANDLE)original))
         SetWindowLongPtrW(window, GWLP_WNDPROC, (LONG_PTR)order_proc);
-    } else if (option_flag(L, "history")) {
+    } else if (g_handles[id].history) {
       WNDPROC original = (WNDPROC)GetWindowLongPtrW(window, GWLP_WNDPROC);
       if (SetPropW(window, L"YacaHistoryProc", (HANDLE)original))
         SetWindowLongPtrW(window, GWLP_WNDPROC, (LONG_PTR)history_proc);
     }
   }
   if (kind == UI_COMBO) SendMessageW(window, CB_SETITEMHEIGHT, (WPARAM)-1, scale(28));
-  if (!g_contrast && (kind == UI_CHECK || kind == UI_COMBO)) {
+  if (kind == UI_COMBO || (!g_contrast && kind == UI_CHECK)) {
     WNDPROC previous = (WNDPROC)GetWindowLongPtrW(window, GWLP_WNDPROC);
     if (SetPropW(window, L"YacaChoiceProc", (HANDLE)previous))
       SetWindowLongPtrW(window, GWLP_WNDPROC, (LONG_PTR)choice_proc);
@@ -3804,7 +3989,8 @@ static void refresh_metrics(int dpi)
         }
       }
     } else if (h->code) yaca_event_push("ui", i, "restyle", 0, NULL, 0);
-    else recolor(h);
+    else if (IsWindowVisible(window)) recolor(h, 1);
+    else h->theme_due = 2;
     if (dpi != old) {
       h->min_width = MulDiv(h->min_width, dpi, old);
       h->min_height = MulDiv(h->min_height, dpi, old);
@@ -3815,7 +4001,7 @@ static void refresh_metrics(int dpi)
         SendMessageW(window, CB_SETITEMHEIGHT, (WPARAM)-1, scale(28));
         SendMessageW(window, CB_SETITEMHEIGHT, 0, scale(30));
       } else if (h->kind == UI_LIST) {
-        SendMessageW(window, LB_SETITEMHEIGHT, 0, scale(h->density ? h->density : h->reorder ? 40 : 46));
+        SendMessageW(window, LB_SETITEMHEIGHT, 0, scale(h->density ? h->density : h->reorder ? 40 : h->history ? 64 : 46));
       } else if (h->kind == UI_BOOK) TabCtrl_SetPadding(window, scale(13), scale(6));
       if (h->placed) {
         RECT box = h->requested;
@@ -4297,10 +4483,10 @@ static int l_ui_items(lua_State *L)
   return 0;
 }
 
-/* Lua: ui_zoom(id, value) previews a new reading size on one sample without full document layout.
- * @param L lua_State* Sample RichEdit and percentage.
+/* Lua: ui_zoom(id, value, relative?) changes one preview or reading document.
+ * @param L lua_State* RichEdit, percentage and optional reader-relative mode.
  * @return int result No values.
- * @effect Updates the sample's zoom ratio only.
+ * @effect Retains a reader's local setting and keeps its Ctrl+wheel action synchronized.
  * @error Rejects unsupported ranges and handles.
  */
 static int l_ui_zoom(lua_State *L)
@@ -4308,7 +4494,8 @@ static int l_ui_zoom(lua_State *L)
   ui_handle *h = check_handle(L, 1);
   int size = (int)luaL_checkinteger(L, 2);
   luaL_argcheck(L, h->kind == UI_RICH && size >= 80 && size <= 150, 2, "invalid size");
-  SendMessageW(h->window, EM_SETZOOM, size, 100);
+  h->magnification = lua_toboolean(L, 3) ? size : 0;
+  zoom_view(h, h->magnification ? g_text_scale : size);
   return 0;
 }
 
@@ -4770,13 +4957,7 @@ static int l_ui_tokens(lua_State *L)
     lua_pop(L, 1);
   }
   HWND window = handle->window;
-  IUnknown *ole = NULL;
-  ITextDocument *doc = NULL;
-  static const GUID document = {0x8cc497c0,0xa1df,0x11ce,{0x80,0x98,0,0xaa,0,0x47,0xbe,0x5d}};
-  if (SendMessageW(window, EM_GETOLEINTERFACE, 0, (LPARAM)&ole) && ole) {
-    ole->lpVtbl->QueryInterface(ole, &document, (void **)&doc);
-    ole->lpVtbl->Release(ole);
-  }
+  ITextDocument *doc = rich_document(window);
   LONG undo = 0;
   if (!doc) return 0;
   if (FAILED(doc->lpVtbl->Undo(doc, tomSuspend, &undo))) { doc->lpVtbl->Release(doc); return 0; }
@@ -4784,7 +4965,7 @@ static int l_ui_tokens(lua_State *L)
   POINT position = {0};
   DWORD mask = (DWORD)SendMessageW(window, EM_SETEVENTMASK, 0, 0);
   SendMessageW(window, EM_EXGETSEL, 0, (LPARAM)&selection);
-  SendMessageW(window, EM_GETSCROLLPOS, 0, (LPARAM)&position);
+  LONG first_line = remember_view(window, &position);
   SendMessageW(window, WM_SETREDRAW, FALSE, 0);
   SendMessageW(window, EM_SETBKGNDCOLOR, 0, palette(CANVAS, COLOR_WINDOW));
   CHARFORMAT2W format = {0};
@@ -4814,11 +4995,11 @@ static int l_ui_tokens(lua_State *L)
     SendMessageW(window, EM_SETCHARFORMAT, SCF_SELECTION, (LPARAM)&format);
   }
   SendMessageW(window, EM_EXSETSEL, 0, (LPARAM)&selection);
-  SendMessageW(window, EM_SETSCROLLPOS, 0, (LPARAM)&position);
   doc->lpVtbl->Undo(doc, tomResume, &undo);
   doc->lpVtbl->Release(doc);
   SendMessageW(window, EM_SETEVENTMASK, 0, mask);
   SendMessageW(window, WM_SETREDRAW, TRUE, 0);
+  restore_view(window, &position, first_line);
   InvalidateRect(window, NULL, FALSE);
   return 0;
 }
@@ -5523,6 +5704,7 @@ static int l_ui_run(lua_State *L)
   }
   DWORD message_error = received == -1 ? GetLastError() : 0;
   if (tray_owner) tray_icon(tray_owner, 0, NULL);
+  yaca_symbols_reset();
   if (g_shield) DestroyIcon(g_shield);
   g_shield = NULL;
   if (received == -1) return luaL_error(L, "GetMessageW failed (Windows error %d)", (int)message_error);

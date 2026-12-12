@@ -654,7 +654,7 @@ function M.open_session(owner, app, marked)
     local dialog = kit.form(owner, { text = t(marked and "marked" or "open_title"), width = 600, height = 442, resize = true })
     local label = child(dialog, "label", { text = t("search_label"), strong = true }, 24, 16, 552, 22)
     local search = child(dialog, "edit", {}, 24, 44, 552, 32)
-    local results = child(dialog, "list", { history = true }, 24, 90, 552, 224)
+    local results = child(dialog, "list", { history = true, pinned = marked, tip = marked and t("tip_pinned") or nil }, 24, 90, 552, 224)
     local empty = child(dialog, "label", { center = true, muted = true }, 24, 192, 552, 32)
     local where = child(dialog, "label", { text = "", ellipsis = true, muted = true }, 24, 337, 552, 22)
     local delete = child(dialog, "button", { text = t("delete"), danger = true }, 24, 392, 112, 36)
@@ -749,6 +749,15 @@ function M.open_session(owner, app, marked)
     end)
     kit.on(search, "change", fill)
     kit.on(results, "select", selection)
+    if marked then
+        -- Keep search exclusions in place and retain the highlighted row by identity after a drop.
+        --@param event table Source and destination packed into a single notification.
+        --@return nil No return value.
+        --@effect Reorders the visible subset without opening or changing a conversation.
+        kit.on(results, "reorder", function(event)
+            navigation.move_mark(app, filtered, event.number // 65536, event.number % 65536)
+        end)
+    end
     fill()
     -- Open the highlighted conversation, ignoring an empty search.
     --@param event table Button click, Enter or double-click.

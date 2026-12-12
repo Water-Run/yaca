@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-12
+Date: 2026-12-13
 File: protected.lua
 Description: Real Win32 model protection tests. A private fixture uses fake credentials with a synthetic server and checks cancellation, wrong passwords and resuming exactly once.
 ]]
@@ -93,6 +93,7 @@ f.case("Windows key defaults, password hint, cancel, retry and single delivery",
     local input = f.control(box, "Edit")
     op(input, "text", "invalid")
     f.click(box, "OK")
+    f.control(box, "Static", "Incorrect password or modified key. Try again.")
     -- The failed request must re-enable input without releasing any network action.
     --@param none Uses the password editor.
     --@return boolean True when another attempt is possible.
@@ -101,7 +102,9 @@ f.case("Windows key defaults, password hint, cancel, retry and single delivery",
     op(input, "text", password)
     f.click(box, "OK")
     local peer, header, bytes = wire.request(20000)
-    assert(peer and header:find("Bearer " .. api_key, 1, true) and bytes:find(message, 1, true))
+    assert(peer, "missing loopback request after valid retry")
+    assert(header:find("Bearer " .. api_key, 1, true), "protected credential was not applied")
+    assert(bytes:find(message, 1, true), "draft was not resumed")
     f.answer(peer, f.stream("openai", "KEY_ACCEPTED"))
     f.expect(main, "KEY_ACCEPTED")
     assert(not wire.request(200))

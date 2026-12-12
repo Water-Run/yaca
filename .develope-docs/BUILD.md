@@ -117,6 +117,12 @@ build/host/lua.exe test/shells.lua
 | `test/archive.lua` | ZIP 预览、GBK 路径、校验失败、目录约束、取消和拒绝覆盖 |
 | `test/codecs.lua` | 使用构建缓存中 libarchive 的 uu 样本测 RAR、RAR5、CAB 和链接拒绝，另测 TAR、TGZ |
 | `test/catalog.lua` | 在临时目录生成 1000 份真实 XML，检查备份页筛选、多选、清除及恢复 |
+| `test/geometry.lua` | 中英文、两套配色及多组尺寸，逐级检查祖先裁剪及同级遮挡后点击连接页。可传第二参数收集截图 |
+| `test/scroll.lua`、`test/reader.lua`、`test/replay.lua` | 长回复、许可加载、选区、长文档、滚轮、缩放、换肤以及多轮对话恢复 |
+| `test/startup.lua` | 相同路径下测首次启动、再次启动、已有大量 XML 时的窗口与首项可用时间 |
+| `test/bookmarks.lua` | 侧栏和标记页拖动、筛选、取消、草稿保护和关闭后保序 |
+| `test/soak.lua` | 设置和阅读文档反复开关。第二参数为循环次数，默认 4，上限 120 |
+| `test/display.lua` | 仅限独立联调宿主和私有桌面。向宿主自身投递 DPI 消息，在九个设置页检查同级控件交叠及 GDI 数量。不得在复用的用户配置中运行 |
 | `test/workflow.lua` | 悬浮标记、分隔条、命令、快捷键、致谢、备份、运行中改名和 RDP 权限 |
 | `test/live.lua` | 仅明确授权实测时设置 `YACA_LIVE_PROFILE` 指向本机使用 Windows 保护的 DeepSeek 配置。第一参数为 exe 路径，第二参数留空验证五轮及随问，传 `review` 验证独立审批和中文多工具任务。使用独立工作目录和临时配置，产生 API 费用，未配置时跳过 |
 | `test/tasks.lua` | 多标签并行、后台审批、XML、历史、溢出和两种协议下随问的取消与隔离 |
