@@ -146,7 +146,7 @@ f.case("Workspace registration, catalog, cancellation and removal", function(roo
     --@return boolean True once this specific scan is ready.
     check(function() return op(use, "enabled") == 1 and op(address, "text") == target end, "folder verification")
     click(picker, "Add and use")
-    active(main, "Start")
+    active(main, "New chat")
     local item = f.session(data, target, "Synthetic")
     op(main, "close")
     f.exit(0)
@@ -267,7 +267,7 @@ f.case("Provider menu, seven live categories, time, drafts and tray", function(r
     op(profiles, "row", 2)
     click(connections, "Move up")
     f.close(main, settings)
-    active(main, "Start")
+    active(main, "New chat")
     assert(op(editor, "text") == draft)
     local combo = field(main, 1, "ComboBox")
     assert(op(combo, "choices") == 3 and op(combo, "index") == 1)

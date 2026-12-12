@@ -149,6 +149,13 @@ function M.settings(owner, settings, on_saved, navigate)
     for i, id in ipairs(methods) do names[i] = t("key_" .. id) end
     local storage = property("storage", "key_storage", "combo")
     native.ui_items(storage, names, index_of(methods, method))
+    local levels = catalog.efforts(settings)
+    local level_labels = {}
+    for i, level in ipairs(levels) do level_labels[i] = t("effort_" .. level) end
+    local effort = kit.create("combo", form)
+    local effort_label = kit.create("label", form, { text = t("effort") })
+    native.ui_items(effort, level_labels, index_of(levels, settings.effort))
+    native.ui_enable(effort, #levels > 1)
     local key = property("key", "api_key", "edit", { text = locked and "" or settings.api_key, password = true })
     local protect = kit.create("button", form, { text = t("key_set") })
     local replace = kit.create("button", form, { text = t("key_replace") })
@@ -182,7 +189,11 @@ function M.settings(owner, settings, on_saved, navigate)
                 native.ui_show(labels[id], show and not (id == "name" and service))
                 if show then
                     kit.place(labels[id], x, y + 6, caption - 4, 24)
-                    kit.place(inputs[id], x + caption, y, body - caption - (id == "key" and (locked and 240 or method == "password" and 196 or 78) or 0),
+                    if id == "storage" then
+                        kit.place(effort_label, x + body - 196, y + 6, 86, 22)
+                        kit.place(effort, x + body - 112, y, 112, 220)
+                    end
+                    kit.place(inputs[id], x + caption, y, body - caption - (id == "storage" and 206 or id == "key" and (locked and 240 or method == "password" and 196 or 78) or 0),
                         (id == "protocol" or id == "model" or id == "storage") and 220 or 31)
                     if id == "key" then
                         native.ui_show(protect, locked or method == "password")
@@ -233,6 +244,7 @@ function M.settings(owner, settings, on_saved, navigate)
         local selected_protocol = service and (service.protocol or "openai") or PROTOCOLS[native.ui_index(protocol)]
         local url = service and settings.endpoint or native.ui_text(endpoint)
         local candidate = { protocol = selected_protocol, endpoint = catalog.resolve(url, selected_protocol),
+            effort = levels[native.ui_index(effort)] or "default",
             model = model and ids[native.ui_index(model)] or util.trim(native.ui_text(name)),
             api_key = util.trim(native.ui_text(key)), proxy = util.trim(native.ui_text(proxy)), protected_key = "", key_hint = "" }
         local host = origin(candidate.endpoint)
@@ -312,6 +324,7 @@ function M.settings(owner, settings, on_saved, navigate)
         kit.edited(owner, apply)
     end
     for _, control in pairs(inputs) do kit.on(control, "change", changed) end
+    kit.on(effort, "select", changed)
     if service then
         -- Changing a model within one service retains its API key and never substitutes another host.
         --@param event table Model selection notification.
@@ -446,8 +459,15 @@ function M.approval(owner, request, on_answer)
     child(dialog, "label", { text = heading, heading = true }, 24, 12, 552, 29)
     child(dialog, "label", { text = t("reason_" .. request.reason), muted = true }, 24, 43, 552, 22)
     child(dialog, "label", { text = request.workspace, ellipsis = true, small = true }, 24, 66, 552, 21)
-    child(dialog, "multiline", { text = util.lf(request.description):gsub("\n", "\r\n"), readonly = true,
-        mono = true }, 24, 91, 552, 184)
+    local preview = child(dialog, "rich", {}, 24, 91, 552, 184)
+    local ink = require("yaca.ui.ink")
+    native.ui_reading(preview, true)
+    for _, line in ipairs(util.lines(util.lf(request.description))) do
+        for _, part in ipairs(ink.line(line, false, true, request.tool)) do
+            native.ui_rich_append(preview, part.text, part.style)
+        end
+    end
+    native.ui_reading(preview, false, 0)
     child(dialog, "label", { text = t((request.kind == "exec" or request.kind == "lua") and "scope_note" or "approve_once"),
         muted = true, small = true }, 24, 286, 552, 40)
     local allow = child(dialog, "button", { text = t("allow") }, 358, 345, 104, 34)
@@ -1298,6 +1318,8 @@ end
 --@effect Saves the startup preference immediately, starts manual checks and can open the fixed GitHub page.
 function M.updates(owner, state)
     local dialog = kit.form(owner, { text = t("updates"), resize = true, min_width = 512, min_height = 408 })
+    local mark = { hero = kit.create("logo", dialog), shown = true, reduced = not state.settings.animate }
+    if type(owner) == "table" then owner.mark = mark end
     native.ui_frame(dialog, 0, kit.px(420))
     local heading = child(dialog, "label", { text = t("update_installed", state.current), heading = true }, 22, 12, 580, 32)
     local source = child(dialog, "label", { text = t("source") .. "    https://github.com/Water-Run/yaca/releases", muted = true },
@@ -1318,9 +1340,10 @@ function M.updates(owner, state)
     kit.reflow(dialog, function(w, h)
         local x, span = 18, w - 36
         native.ui_frame(dialog, 0, kit.px(h - 54))
-        kit.place(heading, x, 13, span, 30)
-        kit.place(source, x, 50, span, 25)
-        kit.place(status, x, 81, span, 30)
+        kit.place(mark.hero, x, 12, 86, 86)
+        kit.place(heading, x + 100, 13, span - 100, 30)
+        kit.place(source, x + 100, 46, span - 100, 29)
+        kit.place(status, x + 100, 76, span - 100, 36)
         kit.place(versions, x, 116, span, 24)
         kit.place(list, x - 7, 143, span + 14, h - 291)
         kit.place(automatic, x, h - 142, span, 27)
@@ -1333,6 +1356,8 @@ function M.updates(owner, state)
     --@return nil No return value.
     --@effect Updates only this page and prevents overlapping checks.
     state.display = function()
+        mark.activity = (state.busy or state.list_busy) and "searching" or "idle"
+        motion.set(mark, mark.activity)
         native.ui_text(status, updates.status(state))
         native.ui_enable(check, not state.busy and not state.list_busy)
         local labels = {}
@@ -1377,6 +1402,8 @@ function M.updates(owner, state)
     --@effect Leaves current network work attached only to the main window.
     local function close(event)
         state.display = nil
+        mark.shown = false
+        motion.stop(mark)
         kit.close_modal(dialog)
     end
     for _, action in ipairs({ "ok", "cancel", "close" }) do kit.on(dialog, action, close) end

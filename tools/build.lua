@@ -45,7 +45,7 @@ local CFLAGS = {
 }
 
 -- Only the console test host uses the preload hook. LuaInstaller registers the static GUI module.
-local SYSTEM_LIBRARIES = { "ws2_32", "ole32", "uuid", "gdi32", "comctl32", "comdlg32" }
+local SYSTEM_LIBRARIES = { "ws2_32", "ole32", "uuid", "gdi32", "comctl32", "comdlg32", "z" }
 local LINK_EXTRA = {
     "-DluaL_openselectedlibs=yaca_openlibs", OBJ .. "/native/preload.o", OBJ .. "/native/driver.o",
     PREFIX .. "/lib/libyaca.a", PREFIX .. "/lib/liblua.a",
@@ -240,7 +240,7 @@ end
 --@param checkout string Unmodified checkout of the latest qualified release.
 --@param entry table Expected release identity.
 --@return string Build-local generator root.
---@effect Exports the pinned sources with Git and changes only the x86 subsystem and optional export APIs.
+--@effect Exports pinned sources, adapts x86 startup and losslessly compresses the optional relink archive.
 --@error Fails when expected source anchors change so a new release cannot silently skip adaptation.
 local function legacy_target(checkout, entry)
     local root = SRC .. "/" .. entry.directory .. "-w2k"
@@ -280,6 +280,42 @@ local function legacy_target(checkout, entry)
     stub = replace(stub, start, start .. "\n" .. table.concat(loader, "\n"))
     stub = replace(stub, "if (!SetFilePointerEx(handle, start, NULL, FILE_BEGIN)) return -1;",
         "if (SetFilePointer(handle, start.LowPart, NULL, FILE_BEGIN) != 0) return -1;")
+    -- Compress the export-only copies, never the launcher or files used for normal startup.
+    -- The original lengths and payload identity still describe the exact material that users recover.
+    stub = replace(stub, "    emitFileArrays(files, write)", [=[
+    local lengths = {}
+    local deflate = require("yaca.test").deflate
+    for i, file in ipairs(files) do
+        local packed = deflate(file.content)
+        if #packed < #file.content then file.content = packed end
+        lengths[i] = tostring(#file.content)
+    end
+    write("#define YACA_PACKED_EXPORT 1\nstatic const unsigned long yaca_packed_sizes[] = {" ..
+        table.concat(lengths, ",") .. "};\n")
+    emitFileArrays(files, write)]=])
+    stub = replace(stub, "        if (luai_write_file(pins, bundle_dir, luai_files[i].path,", [=[
+        const unsigned char *bytes = luai_files[i].data;
+        unsigned char *temporary = NULL;
+#ifdef YACA_PACKED_EXPORT
+        if (yaca_packed_sizes[i] < luai_files[i].size) {
+            unsigned long length = (unsigned long)luai_files[i].size;
+            temporary = (unsigned char *)malloc(length);
+            if (!temporary || uncompress(temporary, &length, bytes, yaca_packed_sizes[i]) != Z_OK ||
+                length != luai_files[i].size) {
+                free(temporary);
+                extract_result = -1;
+                break;
+            }
+            bytes = temporary;
+        }
+#endif
+        int yaca_result = luai_write_file(pins, bundle_dir, luai_files[i].path,]=])
+    stub = replace(stub, [[                            luai_files[i].data, luai_files[i].size,
+                            luai_files[i].executable) != 0) {]], [[                            bytes, luai_files[i].size,
+                            luai_files[i].executable);
+        free(temporary);
+        if (yaca_result != 0) {]])
+    stub = replace(stub, "local EXTRACTOR_TEMPLATE = [=[", "local EXTRACTOR_TEMPLATE = [=[\n#ifdef YACA_PACKED_EXPORT\n#include <zlib.h>\n#endif")
     write_file(onefile, stub)
     return root
 end

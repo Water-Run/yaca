@@ -260,7 +260,7 @@ HWND yaca_events_window(void)
  * @param data const_char* Optional payload bytes copied into the queue.
  * @param size size_t Payload byte count.
  * @return void result Drops the event before initialization or when allocation fails.
- * @effect Thread-safe; may post YACA_WM_WAKE.
+ * @effect Coalesces adjacent geometry events for the same control. May post YACA_WM_WAKE.
  */
 void yaca_event_push(const char *source, int id, const char *type, long long number,
                      const char *data, size_t size)
@@ -268,6 +268,16 @@ void yaca_event_push(const char *source, int id, const char *type, long long num
   yaca_event *event;
   int post = 0;
   if (g_notify_window == NULL) return;
+  if (!size && !strcmp(source, "ui") && (!strcmp(type, "resize") || !strcmp(type, "drag"))) {
+    EnterCriticalSection(&g_queue_lock);
+    if (g_queue_tail && g_queue_tail->id == id && !strcmp(g_queue_tail->source, source) &&
+        !strcmp(g_queue_tail->type, type) && !g_queue_tail->size) {
+      g_queue_tail->number = number;
+      LeaveCriticalSection(&g_queue_lock);
+      return;
+    }
+    LeaveCriticalSection(&g_queue_lock);
+  }
   event = (yaca_event *)calloc(1, sizeof(yaca_event));
   if (event == NULL) return;
   strncpy(event->source, source, sizeof(event->source) - 1);

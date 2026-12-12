@@ -17,7 +17,7 @@ local illustrations = { "main", "start", "updates", "connection", "connections",
     "approval", "settings", "ssh", "priorities", "history", "markdown", "appearance", "dark", "storage",
     "general", "providers" }
 
--- Index the numbered chapters of the bundled reStructuredText, omitting picture directives.
+-- Convert the numbered sections of the bundled manual to Markdown, keeping images in source order.
 --@param text string Release manual source in UTF-8.
 --@return table Ordered chapters with a title and locally formatted text.
 function M.chapters(text)
@@ -37,7 +37,9 @@ function M.chapters(text)
             elseif line:match("^%.%. image::") then
                 local name = line:match("/([%w_]+)%.png$")
                 if name then
-                    page.figures[#page.figures + 1] = { name = name, label = next_line:match(":alt: (.*)") or name }
+                    local caption = next_line:match(":alt: (.*)") or name
+                    page.figures[#page.figures + 1] = { name = name, label = caption }
+                    parts[#parts + 1] = "![" .. caption:gsub("([%[%]])", "\\%1") .. "](yaca:" .. name .. ")"
                 end
             elseif line:match("^   :%w+:") or line:match("^%-%-+$") or line:match("^~~+$") then
                 -- Skip directive attributes and section rules after their meaning has been applied.
@@ -95,8 +97,8 @@ function M.show(tab, settings, keys, navigate)
     local title = kit.create("label", form, { heading = true, end_ellipsis = true })
     local link = kit.create("button", form, { text = t(keys and "guide_title" or "shortcuts") })
     local view = { transcript = kit.create("rich", form) }
-    local topics, search, label, preview, previous, following, description
-    local expanded, visible = false, false
+    local topics, search, label, preview, redraw
+    local expanded = false
     -- Position the chapter index beside the text and keep all key rows vertically scrollable.
     --@param event table|nil Resize event, nil during initial positioning.
     --@return nil No return value.
@@ -114,23 +116,14 @@ function M.show(tab, settings, keys, navigate)
         kit.place(link, w - 174, 14, 158, 31)
         if not keys then
             for _, id in ipairs({ label, search, topics, title, link, view.transcript }) do native.ui_show(id, not expanded) end
-            for _, id in ipairs({ preview, previous, following, description }) do native.ui_show(id, visible) end
-            if visible then
-                local top = expanded and 8 or math.max(140, h * 49 // 100)
-                if expanded then x = 10 end
-                local width = w - x - 12
-                if not expanded then kit.place(view.transcript, x, 55, width, top - 62) end
-                kit.place(preview, x, top, width, h - top - 47)
-                local controls = tab.multiple and 72 or 0
-                kit.place(description, x, h - 33, width - controls, 23)
-                native.ui_show(previous, tab.multiple)
-                native.ui_show(following, tab.multiple)
-                kit.place(previous, w - 74, h - 38, 30, 29)
-                kit.place(following, w - 42, h - 38, 30, 29)
+            native.ui_show(preview, expanded)
+            if expanded then
+                kit.place(preview, 8, 8, w - 16, h - 16)
                 return
             end
         end
         kit.place(view.transcript, x, 58, w - x - 16, h - 72)
+        if redraw then redraw() end
     end
     if keys then
         native.ui_text(title, t("shortcuts"))
@@ -162,67 +155,66 @@ function M.show(tab, settings, keys, navigate)
         label = kit.create("label", form, { text = t("find_help"), strong = true })
         search = kit.create("edit", form)
         topics = kit.create("list", form, { row_height = 30 })
-        local gallery = { index = 1 }
-        for i, name in ipairs(illustrations) do gallery[name] = i + (i18n.language == "zh" and 400 or 500) end
+        local pictures, offsets = {}, {}
+        for i, name in ipairs(illustrations) do pictures["yaca:" .. name] = i + (i18n.language == "zh" and 400 or 500) end
         preview = kit.create("button", form, { flat = true, text = t("picture") })
-        description = kit.create("label", form, { muted = true, small = true, end_ellipsis = true })
-        previous = kit.create("button", form, { text = t("previous_image"), tab = 3, symbol = "prev" })
-        following = kit.create("button", form, { text = t("next_image"), tab = 3, symbol = "next" })
-        -- Decode exactly one illustration from the current chapter, preserving the text when unavailable.
-        --@param index integer One-based image position.
+        local current, width, runs
+        -- Lay out all paragraphs and their illustrations as one scrollable RichEdit document.
+        --@param none Uses the active chapter, viewport and trusted local resource map.
         --@return nil No return value.
-        --@effect Replaces the bitmap and updates its caption, counter and navigation controls.
-        local function image(index)
-            local figures = gallery.figures
-            local figure = figures[index]
-            gallery.index = index
-            local resource = figure and gallery[figure.name]
-            if resource ~= gallery.resource then
-                visible = native.ui_picture(preview, resource or 0)
-                gallery.resource = resource
+        --@effect Preserves the first visible line on resize and never downloads an image.
+        local function render()
+            local w = math.max(64, native.ui_size(view.transcript) - kit.px(36))
+            w = math.min(1104, w // 32 * 32)
+            if width == w then return end
+            local position = native.ui_reading(view.transcript, true)
+            local first = width and position or current and current.line or 0
+            width, offsets, tab.illustrated = w, {}, false
+            window.truncate(view, 0)
+            for _, run in ipairs(runs) do
+                if run.image then
+                    local index = native.ui_inline(view.transcript, run.image, w)
+                    if index then offsets[index], tab.illustrated = run.image, true end
+                    window.append(view, (index and "\n" or "") .. run.text .. "\n\n", run.style)
+                else window.append(view, run.text, run.style) end
             end
-            tab.illustrated, tab.multiple = visible, #figures > 1
-            if visible then
-                native.ui_text(description, t("image_hint", index, #figures, figure.label))
-                native.ui_enable(previous, index > 1)
-                native.ui_enable(following, index < #figures)
-            end
-            if not visible then expanded = false end
+            native.ui_reading(view.transcript, false, first)
         end
-        -- Select a neighboring image, or switch between the reading and enlarged views.
-        --@param event table Gallery command.
+        -- Enlarge only a clicked embedded object, leaving the document and its scroll position intact.
+        --@param event table Character position supplied by the native document.
         --@return nil No return value.
-        --@effect Updates only this chapter and leaves the document's scroll position intact.
-        local function change(event)
-            if event.id == previous or event.id == following then
-                image(math.max(1, math.min(#gallery.figures, gallery.index + (event.id == previous and -1 or 1))))
-            else
-                expanded = not expanded
+        --@effect Shows the enlarged picture after a successful decode.
+        kit.on(view.transcript, "figure", function(event)
+            local id = offsets[event.number] or offsets[event.number - 1]
+            if id and native.ui_picture(preview, id) then
+                expanded = true
                 layout()
                 native.ui_focus(preview)
             end
-        end
-        for _, id in ipairs({ previous, following, preview }) do kit.on(id, "click", change) end
-        -- Render only a changed topic, restoring the last line and illustration when revisited.
-        --@param event table|nil List selection notification.
+        end)
+        -- Return to the same chapter and discard the separate full-size bitmap.
+        --@param event table Activated preview control.
         --@return nil No return value.
-        --@effect Updates the title and read-only document.
+        --@effect Restores keyboard focus to the scrollable document.
+        kit.on(preview, "click", function(event)
+            expanded = false
+            layout()
+            native.ui_picture(preview, 0)
+            native.ui_focus(view.transcript)
+        end)
+        -- Select a chapter without disturbing its position when the selection has not changed.
+        --@param event table|nil Topic selection notification.
+        --@return nil No return value.
+        --@effect Reuses the same Markdown parser and monochrome style rules as the document viewer.
         local function show(event)
             local item = matches[native.ui_index(topics)]
-            if item and gallery.topic == item then return end
-            local old = gallery.topic
-            gallery.figures, expanded = item and item.figures or {}, false
-            if old then old.index = gallery.index end
-            gallery.topic = item
-            image(item and item.index or 1)
-            layout()
+            if runs and current == item then return end
+            if current then current.line = native.ui_reading(view.transcript, true) end
+            current, width, expanded = item, nil, false
+            runs = item and markdown.render(item.body, true, pictures) or { { text = t("no_topics") } }
             native.ui_text(title, item and item.title or t("guide_title"))
-            local runs = item and markdown.render(item.body, true) or { { text = t("no_topics") } }
-            local position = native.ui_reading(view.transcript, true)
-            if old then old.line = position end
-            window.truncate(view, 0)
-            for _, run in ipairs(runs) do window.append(view, run.text, run.style) end
-            native.ui_reading(view.transcript, false, item and item.line or 0)
+            redraw = render
+            layout()
         end
         -- Search complete chapters using literal text, including non-ASCII words.
         --@param event table|nil Search field edit.

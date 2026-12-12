@@ -80,6 +80,11 @@ typedef struct ui_span {
  * @field tab int Button role in the strip: caption, close or command.
  * @field form HWND Optional settings form managed by a page viewport.
  * @field sizing int Guard against recursive scrollbar layout.
+ * @field iconic int Last reported minimize state of the main window.
+ * @field paused int Chat reader has scrolled away from the live end.
+ * @field chat int The RichEdit belongs to a conversation with a follow control.
+ * @field saved_scroll POINT Pixel offset before a batched transcript edit.
+ * @field saved_range CHARRANGE Text selection before a batched transcript edit.
  * @field strip int Height of the document tab strip on the outer frame.
  * @field rule int Vertical position of the heading separator, zero to omit it.
  * @field composer RECT Input frame bounds relative to the main client area.
@@ -115,7 +120,10 @@ typedef struct ui_handle {
   HWND tip;
   WCHAR *hint;
   int peer;
-  int tab, sizing, strip;
+  int tab, sizing, strip, iconic;
+  int paused, chat;
+  POINT saved_scroll;
+  CHARRANGE saved_range;
   HWND form;
   int rule;
   RECT composer;
@@ -140,6 +148,8 @@ typedef struct ui_handle {
 } ui_handle;
 
 static ui_handle g_handles[UI_MAX_HANDLES];
+/* Hints only. A recycled id or hash collision always falls through to the registry. */
+static int g_lookup[256];
 static int g_ui_ready;
 static int g_dpi = 96;
 static HFONT g_font_ui;
@@ -148,6 +158,7 @@ static LOGFONTW g_logfont_ui;
 static WCHAR g_mono_face[LF_FACESIZE];
 static const WCHAR *g_rich_class = L"RichEdit20W";
 static WNDPROC g_edit_proc;
+static WNDPROC g_transcript_proc;
 static HWND g_active_top;
 
 /* Finds the registry id of a window.
@@ -158,8 +169,11 @@ static int handle_id(HWND window)
 {
   int index;
   if (window == NULL) return 0;
+  unsigned slot = ((UINT_PTR)window >> 1) & 255;
+  index = g_lookup[slot];
+  if (g_handles[index].window == window) return index;
   for (index = UI_FIRST_ID; index < UI_MAX_HANDLES; index++) {
-    if (g_handles[index].window == window) return index;
+    if (g_handles[index].window == window) return g_lookup[slot] = index;
   }
   return 0;
 }
@@ -313,7 +327,7 @@ static void paint_window(const ui_handle *handle, HDC dc)
     for (index = UI_FIRST_ID; index < UI_MAX_HANDLES; index++) {
       const ui_handle *child = &g_handles[index];
       if ((child->kind == UI_EDIT || child->kind == UI_MULTILINE || child->kind == UI_INPUT) &&
-          child->window && GetParent(child->window) == handle->window &&
+          child->window && RectVisible(dc, &child->field) && GetParent(child->window) == handle->window &&
           (GetWindowLongW(child->window, GWL_STYLE) & WS_VISIBLE))
         paint_field(dc, child->field, child->editing, CANVAS);
     }
@@ -1481,8 +1495,8 @@ static LRESULT paint_page_action(const DRAWITEMSTRUCT *item)
   return TRUE;
 }
 
-/* Lua: ui_popup(button, captions, pointer, symbols) opens an anchored or contextual menu.
- * @param L lua_State* Anchor, captions, optional pointer flag and optional list of line icons.
+/* Lua: ui_popup(button, captions, pointer, symbols, firstExtra, extraTitle) opens a native menu.
+ * @param L lua_State* Anchor, captions, optional pointer flag, line icons and optional submenu boundary and title.
  * @return int result One-based selection or zero when dismissed.
  * @effect Runs the native popup below its anchor. There is no nested Lua dispatch.
  * @ownership Destroys the native menu and releases converted captions.
@@ -1498,9 +1512,18 @@ static int l_ui_popup(lua_State *L)
     if (GetCursorPos(&pt)) { r.left = pt.x; r.bottom = pt.y; }
   }
   HMENU menu = CreatePopupMenu();
+  HMENU target = menu;
+  int extra = (int)luaL_optinteger(L, 5, 0);
   int count = (int)lua_rawlen(L, 2);
   page_count = lua_istable(L, 4) && count <= 32 ? (UINT)count : 0;
   for (int i = 1; menu && i <= count; ++i) {
+    if (i == extra) {
+      WCHAR *title = yaca_check_wide(L, 6);
+      HMENU cascade = CreatePopupMenu();
+      if (cascade && AppendMenuW(menu, MF_POPUP | MF_STRING, (UINT_PTR)cascade, title)) target = cascade;
+      else if (cascade) DestroyMenu(cascade);
+      free(title);
+    }
     lua_rawgeti(L, 2, i);
     WCHAR *caption = yaca_check_wide(L, -1);
     if (page_count && caption[0]) {
@@ -1509,8 +1532,8 @@ static int l_ui_popup(lua_State *L)
       lua_rawgeti(L, 4, i);
       lstrcpynA(row->symbol, luaL_optstring(L, -1, ""), 16);
       lua_pop(L, 1);
-      AppendMenuW(menu, MF_OWNERDRAW, i, (LPCWSTR)row);
-    } else AppendMenuW(menu, caption[0] ? MF_STRING : MF_SEPARATOR, i, caption);
+      AppendMenuW(target, MF_OWNERDRAW, i, (LPCWSTR)row);
+    } else AppendMenuW(target, caption[0] ? MF_STRING : MF_SEPARATOR, i, caption);
     free(caption);
     lua_pop(L, 1);
   }
@@ -1760,6 +1783,15 @@ static LRESULT CALLBACK top_proc(HWND window, UINT message, WPARAM wparam, LPARA
   case WM_NOTIFY: {
     NMHDR *note = (NMHDR *)lparam;
     int child = handle_id(note->hwndFrom);
+    if (child && g_handles[child].kind == UI_RICH && note->code == EN_MSGFILTER) {
+      MSGFILTER *mouse = (MSGFILTER *)lparam;
+      if (mouse->msg == WM_LBUTTONDOWN) {
+        POINTL hit = {(short)LOWORD(mouse->lParam), (short)HIWORD(mouse->lParam)};
+        LONG pos = (LONG)SendMessageW(note->hwndFrom, EM_CHARFROMPOS, 0, (LPARAM)&hit);
+        yaca_event_push("ui", child, "figure", pos, NULL, 0);
+      }
+      return 0;
+    }
     if (!child || g_handles[child].kind != UI_TREE) break;
     if (note->code == TVN_SELCHANGEDW || note->code == TVN_ITEMEXPANDINGW) {
       NMTREEVIEWW *event = (NMTREEVIEWW *)note;
@@ -1847,7 +1879,10 @@ static LRESULT CALLBACK top_proc(HWND window, UINT message, WPARAM wparam, LPARA
     break;
   case WM_SIZE:
     if (id && window == tray_owner) {
-      yaca_event_push("ui", id, "minimized", wparam == SIZE_MINIMIZED, NULL, 0);
+      if (g_handles[id].iconic != (wparam == SIZE_MINIMIZED)) {
+        g_handles[id].iconic = wparam == SIZE_MINIMIZED;
+        yaca_event_push("ui", id, "minimized", g_handles[id].iconic, NULL, 0);
+      }
       if (wparam == SIZE_MINIMIZED && tray_enabled && tray_icon(window, 1, NULL)) ShowWindow(window, SW_HIDE);
       if (wparam != SIZE_MINIMIZED && tray_visible) tray_icon(window, 0, NULL);
     }
@@ -1877,6 +1912,33 @@ static LRESULT CALLBACK top_proc(HWND window, UINT message, WPARAM wparam, LPARA
     break;
   }
   return DefWindowProcW(window, message, wparam, lparam);
+}
+
+/* Track scrolling after the system processes scrollbar, keyboard and mouse input.
+ * @param window HWND The conversation RichEdit.
+ * @param message UINT Native control message.
+ * @param wparam WPARAM First message parameter.
+ * @param lparam LPARAM Second message parameter.
+ * @return LRESULT result Original RichEdit response.
+ * @effect Reports only transitions between following and reading older output.
+ */
+static LRESULT CALLBACK transcript_proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
+{
+  LRESULT result = CallWindowProcW(g_transcript_proc, window, message, wparam, lparam);
+  if (message == WM_MOUSEWHEEL || message == WM_VSCROLL || message == WM_KEYUP || message == WM_LBUTTONUP) {
+    int id = handle_id(window);
+    SCROLLINFO info = {0};
+    info.cbSize = sizeof(info);
+    info.fMask = SIF_ALL;
+    if (id && !g_handles[id].flag && GetScrollInfo(window, SB_VERT, &info)) {
+      int paused = info.nPos + (int)info.nPage < info.nMax - scale(3);
+      if (g_handles[id].paused != paused) {
+        g_handles[id].paused = paused;
+        yaca_event_push("ui", id, "scroll", paused, NULL, 0);
+      }
+    }
+  }
+  return result;
 }
 
 /* Lua: ui_init() prepares fonts, window classes, common controls and RichEdit.
@@ -2272,7 +2334,7 @@ static int l_ui_create(lua_State *L)
     break;
   case UI_RICH:
     class_name = g_rich_class;
-    style |= WS_TABSTOP | WS_VSCROLL | ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | ES_NOHIDESEL;
+    style |= WS_CLIPSIBLINGS | WS_TABSTOP | WS_VSCROLL | ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | ES_NOHIDESEL;
     break;
   case UI_COMBO:
     class_name = L"COMBOBOX";
@@ -2356,6 +2418,11 @@ static int l_ui_create(lua_State *L)
   }
   if (kind == UI_RICH) {
     CHARFORMAT2W format;
+    if (option_flag(L, "chat")) {
+      g_handles[id].chat = 1;
+      g_transcript_proc = (WNDPROC)GetWindowLongPtrW(window, GWLP_WNDPROC);
+      SetWindowLongPtrW(window, GWLP_WNDPROC, (LONG_PTR)transcript_proc);
+    }
     SendMessageW(window, EM_EXLIMITTEXT, 0, 0x7ffffffe);
     SendMessageW(window, EM_SETBKGNDCOLOR, 0, (LPARAM)palette(CANVAS, COLOR_WINDOW));
     SendMessageW(window, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELONG(scale(3), scale(3)));
@@ -2400,6 +2467,7 @@ static int l_ui_destroy(lua_State *L)
       if (g_handles[index].tip) DestroyWindow(g_handles[index].tip);
       free(g_handles[index].hint);
       if (g_handles[index].picture) DeleteObject(g_handles[index].picture);
+      if (g_handles[index].kind == UI_LOGO) yaca_release_mark();
       free(g_handles[index].spans);
       memset(&g_handles[index], 0, sizeof(ui_handle));
     }
@@ -2564,6 +2632,7 @@ static int l_ui_focus_id(lua_State *L)
 static int l_ui_segment(lua_State *L)
 {
   ui_handle *button = check_handle(L, 1);
+  if (button->primary == lua_toboolean(L, 2)) return 0;
   button->primary = lua_toboolean(L, 2);
   InvalidateRect(button->window, NULL, FALSE);
   return 0;
@@ -2616,17 +2685,30 @@ static int l_ui_focus(lua_State *L)
 /* Lua: ui_frame(id, strip, rule, left, top, right, bottom) supplies decoration bounds.
  * @param L lua_State* Window id, tab strip height, rule y, and optional composer rectangle in pixels.
  * @return int result 0 values.
- * @effect Stores the layout and schedules the background repaint.
+ * @effect Repaints only the frame decorations whose bounds changed.
  * @error Raises for an invalid window or non-integer coordinate.
  */
 static int l_ui_frame(lua_State *L)
 {
   ui_handle *handle = check_handle(L, 1);
-  handle->strip = (int)luaL_checkinteger(L, 2);
-  handle->rule = (int)luaL_checkinteger(L, 3);
-  SetRect(&handle->composer, (int)luaL_optinteger(L, 4, 0), (int)luaL_optinteger(L, 5, 0),
+  int strip = (int)luaL_checkinteger(L, 2);
+  int rule = (int)luaL_checkinteger(L, 3);
+  RECT composer;
+  SetRect(&composer, (int)luaL_optinteger(L, 4, 0), (int)luaL_optinteger(L, 5, 0),
           (int)luaL_optinteger(L, 6, 0), (int)luaL_optinteger(L, 7, 0));
-  InvalidateRect(handle->window, NULL, TRUE);
+  if (strip != handle->strip || rule != handle->rule) {
+    RECT area;
+    GetClientRect(handle->window, &area);
+    if (rule == handle->rule) area.bottom = max(strip, handle->strip);
+    handle->strip = strip;
+    handle->rule = rule;
+    InvalidateRect(handle->window, &area, TRUE);
+  }
+  if (!EqualRect(&handle->composer, &composer)) {
+    InvalidateRect(handle->window, &handle->composer, TRUE);
+    handle->composer = composer;
+    InvalidateRect(handle->window, &composer, TRUE);
+  }
   return 0;
 }
 
@@ -2855,6 +2937,7 @@ static int l_ui_rich_append(lua_State *L)
   scroll.fMask = SIF_ALL;
   GetScrollInfo(handle->window, SB_VERT, &scroll);
   at_bottom = scroll.nMax <= (int)scroll.nPage || scroll.nPos + (int)scroll.nPage >= scroll.nMax - scale(4);
+  if (handle->chat) at_bottom = !handle->paused;
   SendMessageW(handle->window, EM_GETSCROLLPOS, 0, (LPARAM)&position);
   if (!handle->flag) SendMessageW(handle->window, WM_SETREDRAW, FALSE, 0);
   SendMessageW(handle->window, EM_EXGETSEL, 0, (LPARAM)&selection);
@@ -2904,6 +2987,39 @@ static int l_ui_rich_append(lua_State *L)
   SendMessageW(handle->window, WM_SETREDRAW, TRUE, 0);
   InvalidateRect(handle->window, NULL, TRUE);
   if (at_bottom) SendMessageW(handle->window, WM_VSCROLL, SB_BOTTOM, 0);
+  return 0;
+}
+
+/* Lua: ui_chat(id, operation) preserves scroll and selection across one compound edit.
+ * @param L lua_State* Transcript handle and begin, end or follow action.
+ * @return int result No values.
+ * @effect Suspends redraw only for a synchronous batch. A manual follow clears a text selection.
+ * @error Rejects non-text controls and unknown requests.
+ */
+static int l_ui_chat(lua_State *L)
+{
+  ui_handle *handle = check_handle(L, 1);
+  HWND window = handle->window;
+  const char *op = luaL_checkstring(L, 2);
+  luaL_argcheck(L, handle->kind == UI_RICH, 1, "expected RichEdit");
+  if (!strcmp(op, "begin")) {
+    SendMessageW(window, EM_EXGETSEL, 0, (LPARAM)&handle->saved_range);
+    SendMessageW(window, EM_GETSCROLLPOS, 0, (LPARAM)&handle->saved_scroll);
+    handle->flag = 1;
+    SendMessageW(window, WM_SETREDRAW, FALSE, 0);
+  } else if (!strcmp(op, "end")) {
+    int selection = handle->saved_range.cpMin != handle->saved_range.cpMax;
+    if (selection) SendMessageW(window, EM_EXSETSEL, 0, (LPARAM)&handle->saved_range);
+    handle->flag = 0;
+    SendMessageW(window, WM_SETREDRAW, TRUE, 0);
+    if (selection || handle->paused) SendMessageW(window, EM_SETSCROLLPOS, 0, (LPARAM)&handle->saved_scroll);
+    else SendMessageW(window, WM_VSCROLL, SB_BOTTOM, 0);
+    InvalidateRect(window, NULL, FALSE);
+  } else if (!strcmp(op, "follow")) {
+    handle->paused = 0;
+    SendMessageW(window, EM_SETSEL, (WPARAM)-1, -1);
+    SendMessageW(window, WM_VSCROLL, SB_BOTTOM, 0);
+  } else return luaL_argerror(L, 2, "unknown transcript action");
   return 0;
 }
 
@@ -3238,6 +3354,31 @@ static int l_ui_reading(lua_State *L)
   return 1;
 }
 
+/* Lua: ui_inline(control, id, width) inserts a trusted screenshot into the chapter text flow.
+ * @param L lua_State* RichEdit handle, embedded resource id and available physical width.
+ * @return int result One zero-based character position on success, nil when images are unavailable.
+ * @effect Enables mouse notifications for the illustrated document and advances the selection.
+ * @error Rejects non-document controls and unknown resource identifiers.
+ */
+static int l_ui_inline(lua_State *L)
+{
+  ui_handle *handle = check_handle(L, 1);
+  int id = (int)luaL_checkinteger(L, 2);
+  int width = (int)luaL_checkinteger(L, 3);
+  luaL_argcheck(L, handle->kind == UI_RICH, 1, "expected RichEdit");
+  luaL_argcheck(L, (id >= 401 && id <= 418) || (id >= 501 && id <= 518), 2, "unknown illustration");
+  HWND window = handle->window;
+  LONG start = rich_length(window);
+  CHARRANGE tail = {start, start};
+  SendMessageW(window, EM_EXSETSEL, 0, (LPARAM)&tail);
+  if (yaca_inline_picture(window, id, width, g_dpi) && rich_length(window) > start) {
+    DWORD mask = (DWORD)SendMessageW(window, EM_GETEVENTMASK, 0, 0);
+    SendMessageW(window, EM_SETEVENTMASK, 0, mask | ENM_MOUSEEVENTS);
+    lua_pushinteger(L, start);
+  } else lua_pushnil(L);
+  return 1;
+}
+
 /* Lua: ui_picture(control, id) replaces just the current chapter image.
  * @param L lua_State* Button control and embedded resource id, zero to unload.
  * @return int result One boolean indicating whether an illustration was loaded.
@@ -3282,9 +3423,12 @@ static int l_ui_manual(lua_State *L)
 static int l_ui_flag(lua_State *L)
 {
   ui_handle *handle = check_handle(L, 1);
-  handle->flag = (int)luaL_checkinteger(L, 2);
-  if (handle->kind == UI_INPUT) handle->density = (int)luaL_optinteger(L, 3, 0);
-  if (handle->kind == UI_LIST && handle->flag)
+  int flag = (int)luaL_checkinteger(L, 2);
+  int density = handle->kind == UI_INPUT ? (int)luaL_optinteger(L, 3, 0) : handle->density;
+  if (handle->flag == flag && handle->density == density && handle->kind != UI_LIST) return 0;
+  handle->flag = flag;
+  handle->density = density;
+  if ((handle->kind == UI_LIST || handle->kind == UI_BUTTON) && handle->flag)
     SetWindowPos(handle->window, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
   InvalidateRect(handle->window, NULL, FALSE);
   return 0;
@@ -3605,6 +3749,7 @@ static const luaL_Reg ui_functions[] = {
   {"ui_rich_append", l_ui_rich_append},
   {"ui_rich_length", l_ui_rich_length},
   {"ui_rich_top", l_ui_rich_top},
+  {"ui_chat", l_ui_chat},
   {"ui_markdown_file", l_ui_markdown_file},
   {"ui_rich_truncate", l_ui_rich_truncate},
   {"ui_menu", l_ui_menu},
@@ -3619,6 +3764,7 @@ static const luaL_Reg ui_functions[] = {
   {"ui_manual", l_ui_manual},
   {"ui_picture", l_ui_picture},
   {"ui_reading", l_ui_reading},
+  {"ui_inline", l_ui_inline},
   {"ui_tip", l_ui_tip},
   {"ui_capture", l_ui_capture},
   {"ui_run", l_ui_run},

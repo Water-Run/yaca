@@ -172,6 +172,23 @@ typedef struct yaca_pose {
  */
 void yaca_draw_mark(HDC dc, int size, const yaca_pose *pose, COLORREF background);
 
+/* Discard the shared orbital background and animation buffers.
+ * @param none No arguments.
+ * @return void result No return value.
+ * @ownership Frees the optional UI-thread mark cache.
+ */
+void yaca_release_mark(void);
+
+/* Add one trusted bitmap to the current RichEdit selection.
+ * @param window HWND Native read-only document.
+ * @param resource int Embedded PNG identifier.
+ * @param width int Available width in device pixels.
+ * @param dpi int Current display resolution.
+ * @return int result True when the stream was accepted.
+ * @effect Inserts a static picture without using the clipboard or temporary files.
+ */
+int yaca_inline_picture(HWND window, int resource, int width, int dpi);
+
 /* Decode one local guide picture.
  * @param id int Trusted RCDATA identifier.
  * @return HBITMAP result Decoded picture, or NULL when unavailable.

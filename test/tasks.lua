@@ -57,7 +57,7 @@ f.case("Concurrent tabs, deferred approval, XML, history, overflow", function(ro
     local pending, request = f.request()
     verify(request, "FIRST", true)
     click(main, "New chat")
-    active(main, "Start")
+    active(main, "New chat")
     local second = f.control(main, "Edit")
     assert(second ~= first)
     click(main, "Readonly")
@@ -115,12 +115,12 @@ f.case("Concurrent tabs, deferred approval, XML, history, overflow", function(ro
     op(main, "resize", 560, 480)
     for i = 1, 8 do
         click(main, "New chat")
-        active(main, i == 1 and "Start" or "Start " .. i)
+        active(main, i == 1 and "New chat" or "New chat " .. i)
     end
     click(main, "Next tab")
     active(main, "FIRST")
     click(main, "Previous tab")
-    active(main, "Start 8")
+    active(main, "New chat 8")
     for _ = 1, 8 do menu(main, 1006) end
     active(main, "SECOND")
     op(main, "close")

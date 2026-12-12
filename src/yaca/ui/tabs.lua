@@ -81,7 +81,10 @@ function M.caption(tab, title, symbol, attention)
         native.ui_tab(tab.button, selected, symbol, attention)
         native.ui_tab(tab.close, selected, "close")
     end
-    if selected then native.ui_text(tab.root, text .. "  -  yaca") end
+    if selected and tab.deck.caption ~= text then
+        tab.deck.caption = text
+        native.ui_text(tab.root, text .. "  -  yaca")
+    end
     if resized then M.layout(tab.deck) end
 end
 

@@ -141,6 +141,15 @@ local function models(chat)
     images[#images + 1] = 0
     chat.connections, chat.choice_index = rows, index
     native.ui_items(view.model, labels, index, images)
+    view.levels = catalog.efforts(active)
+    local names, selected = {}, 1
+    local chosen = chat.effort_profile == active and chat.effort or active.effort
+    for i, level in ipairs(view.levels) do
+        names[i] = t("effort_" .. level)
+        if level == chosen then selected = i end
+    end
+    native.ui_items(view.effort, names, selected)
+    native.ui_enable(view.effort, #rows > 0 and #names > 1 and not view.busy)
     view.test_state = chat.testing == catalog.key(active, true) and chat.test_progress or probe.get(active)
     probe.paint(view.check, view.test_state)
     return active
@@ -248,6 +257,7 @@ local function sync(chat)
     end
     local chosen = models(chat)
     for key, value in pairs(config.connection(chosen)) do chat.settings[key] = value end
+    if chat.effort_profile == chosen then chat.settings.effort = chat.effort end
     if chat.window.prefix ~= chat.settings.prefix then
         chat.window.prefix = chat.settings.prefix
         chat.window.suggest()
@@ -278,7 +288,6 @@ local function refresh(app, state)
         and t("tokens", tokens(session.usage.input), tokens(session.usage.output)) or t("input_hint",
             app.settings.reverse and "Shift+Enter" or "Enter", t("input_" .. app.settings.order[1]),
             app.settings.reverse and "Enter" or "Shift+Enter")
-    if #session.messages == 0 then usage = app.settings.prefix .. "ask    " .. usage end
     window.set_context(app.window, session, loop.can_resume(app.agent), last_reply(session.facts or session.messages) ~= nil)
     if #app.agent.guides + #app.agent.queue > 0 then state = t("waiting_input", #app.agent.guides, #app.agent.queue) end
     window.set_status(app.window, state, configured and app.settings.model or t("connect"), usage, app.settings.permission)
@@ -487,6 +496,16 @@ local function use_session(app, session)
         --@return nil No return value.
         --@effect Selects a saved endpoint or opens its editor.
         model = function(index) if tab.selected then choose_model(chat, index) end end,
+        -- Override the connection default only for this chat.
+        --@param index integer One-based position within the selected provider's supported choices.
+        --@return nil No return value.
+        --@effect Uses the override for the next request without editing the shared connection.
+        effort = function(index)
+            if not tab.selected or chat.agent.running then return end
+            chat.effort_profile = chat.connections[chat.choice_index]
+            chat.effort = chat.window.levels[index] or "default"
+            chat.settings.effort = chat.effort
+        end,
         -- Visit a recent document or folder in its own page.
         --@param folder boolean True for a folder row.
         --@param index integer One-based selected row.
@@ -690,7 +709,7 @@ end
 local function enter(app, tab)
     local chat = tab.chat
     if not chat then
-        if tab.mark then tab.mark.shown = true motion.set(tab.mark, "idle") end
+        if tab.mark then tab.mark.shown = true motion.set(tab.mark, tab.mark.activity or "idle") end
         if tab.key == "permissions" then tab.subject = current(app) or tab.subject end
         menu_state(app)
         if tab.body then kit.dispatch({ id = tab.body, type = "reload" }) end
@@ -699,6 +718,7 @@ local function enter(app, tab)
     app.last = chat
     local view = chat.window
     view.shown, chat.unread = true, nil
+    navigation.paint(app)
     sync(chat)
     window.layout(view)
     refresh(chat)
@@ -799,10 +819,12 @@ local function on_menu(app, id)
         app.reflow()
         menu_state(app)
     elseif id == menu.more then
-        local actions = { "new", "marked", "open", "workspace", "add_workspace", "document", "options", "help", "shortcuts", "updates", "about" }
-        local key = native.ui_popup(deck.more, { t("new"), t("marked"), t("history"), t("folders"), t("workspace_new"), t("reader"),
-            t("options"), t("guide_title"), t("shortcuts"), t("updates"), t("about_short") }, false,
-            { "chat", "mark", "search", "folder", "plus", "file", "settings", "home", "keyboard", "update", "info" })
+        local actions = { "new", "open", "marked", "workspace", "add_workspace", "options",
+            "document", "help", "shortcuts", "updates", "about" }
+        local key = native.ui_popup(deck.more, { t("new"), t("history"), t("marked"), t("folders"), t("workspace_new"),
+            t("options"), t("reader"), t("guide_title"), t("shortcuts"), t("updates"), t("about_short") }, false,
+            { "chat", "search", "mark", "folder", "plus", "settings", "file", "home", "keyboard", "update", "info" },
+            7, t("more_pages"))
         if actions[key] then navigate(actions[key]) end
     elseif id == menu.admin then M.restart(app, chat)
     elseif id == menu.add_workspace then app.add_workspace(selected.chat)

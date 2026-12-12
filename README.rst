@@ -26,7 +26,7 @@ English | `简体中文 <README-zh.rst>`__
 
 yaca, short for Yet Another Coding Agent, is a general-purpose AI agent
 with a traditional Windows interface. Like Lua, yaca is designed to be
-simple and lightweight. A single file of about 13 MB contains the
+simple and lightweight. A single file of about 6 MB contains the
 program, Lua 5.5.1 and the illustrated guide. Put ``yaca.exe`` on a PC
 or a USB drive and double-click it to run. No installation is required.
 
@@ -88,11 +88,11 @@ If it reports an incompatible format, see section 9.
 2.3 Working with tabs
 ~~~~~~~~~~~~~~~~~~~~~
 
-On the **Start** page, type a task or click an example and edit it.
+On the **New chat** page, type a task or click an example and edit it.
 When you send the first message, this tab becomes the conversation.
 
 .. image:: docs/images/en/start.png
-   :alt: Start tab with the workspace, examples and task editor
+   :alt: New chat tab with the workspace, examples and task editor
    :align: center
 
 Click **+** or press ``Ctrl+T`` to start a new conversation. The arrow
@@ -107,7 +107,7 @@ show the pane. It folds away on narrow windows.
 
 Click **×** on a tab or press ``Ctrl+W`` to close the current page.
 Saved conversations remain available. Stop a running task before
-closing its tab. Closing the last tab opens a new Start page.
+closing its tab. Closing the last tab opens a new chat.
 
 By default, minimizing keeps the program on the taskbar. If you select
 **Minimize to the notification area** in **Settings > General**, click
@@ -120,8 +120,7 @@ or exit. Tasks continue while minimized and wait for any approval.
 Press ``F1`` to open **Getting started**. Choose a chapter on the left
 or search for a term such as “backup”. The instructions and figures
 appear on the right. Click a figure to enlarge it, then click again
-to return to the text. Use the arrows below a figure to browse the
-other illustrations in the chapter.
+to return. The text and illustrations scroll together.
 
 In the main window, check the workspace below the tab strip. Relative
 paths start in this folder. Below the editor, check the mode on the
@@ -180,7 +179,7 @@ replace ``yaca.exe``.
 ~~~~~~~~~~~~~~~~~~~~~~
 
 Choose **Settings > Add model**. On first use you can also click
-**Connect model** on the Start page. If you send a message before
+**Connect model** on the New chat page. If you send a message before
 setting up a connection, yaca asks whether to open settings. The
 draft stays in the editor until you send it again.
 
@@ -249,7 +248,7 @@ has its own model name, endpoint, key, token limits, timeout and proxy.
    and return to **Model connections** to see the updated row.
 2. Drag the preferred connection to the top. You can also use **Move up**
    and **Move down**.
-3. Start a chat and check the model name next to **Send**.
+3. Start a chat. Check the model and reasoning level before sending.
 
 .. image:: docs/images/en/connections.png
    :alt: The second row is selected while local-chat remains first
@@ -262,7 +261,7 @@ forward your conversation to another service.
 
    **Caution**  A running task keeps its original connection. If you
    continue a chat after switching services, the new service receives
-   the history needed for your next request. Open a new Start tab for
+   the history needed for your next request. Open a new chat tab for
    an empty conversation.
 
 3.3 Connection options
@@ -750,7 +749,7 @@ Press ``F1`` to search **Getting started** by chapter or text.
 ``Ctrl+F1`` opens the shortcut list with your current send priorities.
 
 ===================  =======================================================
-``Ctrl+N``           Open a new Start tab, also available with ``Ctrl+T``
+``Ctrl+N``           Open a new chat tab, also available with ``Ctrl+T``
 ``Ctrl+W``           Close the current tab
 ``Ctrl+Tab``         Next tab
 ``Ctrl+Shift+Tab``   Previous tab

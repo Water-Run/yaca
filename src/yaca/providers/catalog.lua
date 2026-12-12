@@ -114,6 +114,27 @@ function M.defaults(index)
         model = row and row.model or "", context_window = row and row.context or 128000, api_key = "", max_tokens = 0 }
 end
 
+-- Enumerate controls for one service. Unknown compatible servers use their selected protocol.
+--@param row table A saved profile or wire model with endpoint and protocol.
+--@return table Stable identifiers in menu order. Default preserves the old wire behavior.
+function M.efforts(row)
+    local index = M.index(row)
+    if index == 1 then return { "default", "off", "low", "high", "max" } end
+    if index == 4 or row.protocol == "anthropic" then return { "default", "low", "medium", "high" } end
+    if index == 3 then return { "default", "low", "medium", "high", "xhigh" } end
+    if index == 2 or index == 8 then return { "default", "off", "on" } end
+    if index == M.custom or index == 5 then return { "default", "low", "medium", "high" } end
+    return { "default" }
+end
+
+-- Treat obsolete or malformed stored values as the protocol default.
+--@param row table Current profile or outgoing model.
+--@return string A choice advertised for the current service.
+function M.effort(row)
+    for _, key in ipairs(M.efforts(row)) do if key == row.effort then return key end end
+    return "default"
+end
+
 -- Adapt differences in the Chat Completions dialect only for the known official service.
 --@param body table Request object before serialization.
 --@param model table Connection with endpoint, model name and optional token limit.
@@ -121,11 +142,18 @@ end
 --@effect Adjusts token limit names and disables optional thinking where tool rounds would require its replay.
 function M.adapt(body, model)
     local row = M.rows[M.index(model)]
-    if not row then return end
+    local effort = M.effort(model)
+    if not row then
+        if effort ~= "default" then body.reasoning_effort = effort end
+        return
+    end
     if row.completion_limit and body.max_tokens then
         body.max_completion_tokens, body.max_tokens = body.max_tokens, nil
     end
-    if row.simple and (row.title ~= "MiniMax" or model.name == "MiniMax-M3") then
+    if effort ~= "default" then
+        if row.simple then body.thinking = { type = effort == "off" and "disabled" or "enabled" } end
+        if effort ~= "off" and effort ~= "on" then body.reasoning_effort = effort end
+    elseif row.simple and (row.title ~= "MiniMax" or model.name == "MiniMax-M3") then
         body.thinking = { type = "disabled" }
     end
 end

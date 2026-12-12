@@ -68,6 +68,8 @@ function M.build(model, system, messages, tools)
         messages = wire_messages(messages),
         stream = true,
     }
+    local effort = require("yaca.providers.catalog").effort(model)
+    if effort ~= "default" then body.output_config = { effort = effort } end
     if tools and #tools > 0 then
         body.tools = json.array()
         for _, tool in ipairs(tools) do

@@ -6,6 +6,7 @@ Description: Outer window commands and independent chat pages with a welcome vie
 ]]
 
 local native = require("yaca.native")
+local sched = require("yaca.sched")
 local kit = require("yaca.ui.kit")
 local motion = require("yaca.ui.motion")
 local layout = require("yaca.ui.layout")
@@ -201,9 +202,34 @@ function M.create(tab, handlers)
     self.workspace_path = kit.create("label", root, { ellipsis = true, muted = true })
     self.change = action(self, M.MENU.workspace, { text = t("change"), symbol = "folder", flat = true, left = true })
     self.resume = action(self, M.MENU.resume, { text = t("resume"), primary = true })
-    self.transcript = kit.create("rich", root)
+    self.transcript = kit.create("rich", root, { chat = true })
+    self.latest = kit.create("button", root, { text = t("follow_latest"), symbol = "down", tab = 3 })
+    native.ui_show(self.latest, false)
+    native.ui_flag(self.latest, 1)
+    native.ui_tip(self.latest, t("follow_latest"))
+    self.progress = kit.create("label", root, { right = true, small = true, muted = true })
+    -- The transcript alone decides whether the reader has scrolled to an earlier message.
+    --@param event table One when detached from the bottom, zero on return.
+    --@return nil No return value.
+    --@effect Shows a compact action without moving the surrounding text.
+    kit.on(self.transcript, "scroll", function(event)
+        self.detached = event.number == 1
+        native.ui_show(self.latest, self.detached and not self.welcome)
+    end)
+    -- Resume automatic scrolling at the last visible paragraph.
+    --@param event table Activation of the arrow by keyboard or pointer.
+    --@return nil No return value.
+    --@effect Restores the draft editor and dismisses the arrow.
+    kit.on(self.latest, "click", function(event)
+        self.detached = false
+        native.ui_chat(self.transcript, "follow")
+        native.ui_show(self.latest, false)
+        native.ui_focus(self.input)
+    end)
     self.input = kit.create("input", root)
     self.model = kit.create("combo", root)
+    self.effort = kit.create("combo", root)
+    native.ui_tip(self.effort, t("effort"))
     self.check = action(self, M.MENU.check, { text = t("test"), symbol = "light", flat = true, rail = true })
     self.modes, self.mode_order = {}, permission.order
     for i, key in ipairs(permission.order) do
@@ -282,6 +308,11 @@ function M.create(tab, handlers)
     --@return nil No return value.
     --@effect Requests the corresponding local connection selection.
     kit.on(self.model, "select", function(event) handlers.model(native.ui_index(self.model)) end)
+    -- Change only the active chat's reasoning level.
+    --@param event table Native level selection.
+    --@return nil No return value.
+    --@effect Reports the current menu index to this chat's controller.
+    kit.on(self.effort, "select", function(event) handlers.effort(native.ui_index(self.effort)) end)
     -- Allow a cached start page to refresh its two lists.
     --@param none No arguments.
     --@return nil No return value.
@@ -326,7 +357,9 @@ function M.layout(self)
     local head_y = (g.header - 48) // 2
     local inset = self.welcome and 0 or g.header - 10
     local action_left = right - 126
-    local text_width = action_left - left - (self.resumable and 136 or 10)
+    local text_width = action_left - left - (self.busy and 102 or self.resumable and 136 or 10)
+    native.ui_show(self.progress, self.busy == true)
+    place(self.progress, action_left - 100, head_y + 13, 94, 23)
     place(self.title, left + inset, head_y, text_width - inset, 25)
     place(self.workspace_path, left + inset, head_y + 26, text_width - inset, 20)
     place(self.change, action_left, head_y + 5, 126, 36)
@@ -337,39 +370,48 @@ function M.layout(self)
     for _, id in ipairs({ self.greeting, self.intro }) do native.ui_show(id, show) end
     native.ui_show(self.setup, show and self.needs_setup)
     place(self.transcript, left, g.header + 8, g.width, g.top - g.header - 16)
+    place(self.latest, (width - 34) // 2, g.top - 45, 34, 31)
+    native.ui_show(self.latest, self.detached == true and not show)
     local w = math.min(890, g.width)
     local x = (left + right - w) // 2
     if not show then
         local size = g.header - 16
         place(self.hero, left - 4, 8, size, size)
     end
-    local welcome = layout.welcome(w, g.top - g.header, self.needs_setup, self.recent_count or 0)
-    local y, hero = g.header, welcome.hero
-    if show then place(self.hero, (width - hero) // 2, y + welcome.top, hero, hero) end
-    place(self.greeting, x, y + welcome.title, w, 34)
-    native.ui_show(self.intro, show and welcome.show_intro)
-    place(self.intro, x, y + welcome.intro, w, 23)
-    place(self.setup, (width - 146) // 2, y + welcome.setup, 146, 32)
-    for i, id in ipairs(self.starters) do
-        local a = (i - 1) * (w + 6) // 3
-        local b = i * (w + 6) // 3
-        native.ui_show(id, show and welcome.show_tiles)
-        place(id, x + a, y + welcome.tiles, b - a - 6, 38)
+    if show then
+        local welcome = layout.welcome(w, g.top - g.header, self.needs_setup, self.recent_count or 0)
+        local y, hero = g.header, welcome.hero
+        place(self.hero, (width - hero) // 2, y + welcome.top, hero, hero)
+        place(self.greeting, x, y + welcome.title, w, 34)
+        native.ui_show(self.intro, show and welcome.show_intro)
+        place(self.intro, x, y + welcome.intro, w, 23)
+        place(self.setup, (width - 146) // 2, y + welcome.setup, 146, 32)
+        for i, id in ipairs(self.starters) do
+            local a = (i - 1) * (w + 6) // 3
+            local b = i * (w + 6) // 3
+            native.ui_show(id, show and welcome.show_tiles)
+            place(id, x + a, y + welcome.tiles, b - a - 6, 38)
+        end
+        local list_y = y + welcome.lists
+        local col = (w - 12) // 2
+        local list_h = welcome.list_height
+        for i, section in ipairs({ { self.recent_open, self.recent_list, self.recent_none, self.has_chats },
+            { self.folder_open, self.folder_list, self.folder_none, self.has_folders } }) do
+            local start = x + (i - 1) * (col + 12)
+            local headers = show and welcome.show_headers
+            native.ui_show(section[1], headers)
+            native.ui_show(section[2], headers and list_h >= 42 and section[4] == true)
+            native.ui_show(section[3], headers and list_h >= 28 and not section[4])
+            place(section[1], start, list_y, col, 30)
+            place(section[2], start, list_y + 32, col, math.max(1, list_h))
+            place(section[3], start + 12, list_y + 40, col - 22, 22)
+        end
+    elseif self.was_welcome ~= false then
+        for _, id in ipairs(self.starters) do native.ui_show(id, false) end
+        for _, id in ipairs({ self.recent_open, self.recent_list, self.recent_none, self.folder_open,
+            self.folder_list, self.folder_none }) do native.ui_show(id, false) end
     end
-    local list_y = y + welcome.lists
-    local col = (w - 12) // 2
-    local list_h = welcome.list_height
-    for i, section in ipairs({ { self.recent_open, self.recent_list, self.recent_none, self.has_chats },
-        { self.folder_open, self.folder_list, self.folder_none, self.has_folders } }) do
-        local start = x + (i - 1) * (col + 12)
-        local headers = show and welcome.show_headers
-        native.ui_show(section[1], headers)
-        native.ui_show(section[2], headers and list_h >= 42 and section[4] == true)
-        native.ui_show(section[3], headers and list_h >= 28 and not section[4])
-        place(section[1], start, list_y, col, 30)
-        place(section[2], start, list_y + 32, col, math.max(1, list_h))
-        place(section[3], start + 12, list_y + 40, col - 22, 22)
-    end
+    self.was_welcome = show == true
     place(self.input, left + 12, g.top + 9, g.width - 24, g.actions - g.top - 13)
     local compact = g.width < 630
     local unit, active = compact and 26 or 33, compact and 77 or 88
@@ -386,9 +428,17 @@ function M.layout(self)
     native.ui_show(self.stop, self.busy == true)
     place(self.stop, start + 4, g.actions + 3, compact and 56 or 78, 34)
     start = start + gap + 7
-    local combo_w = math.max(84, math.min(220, send_x - start - 38))
-    place(self.model, send_x - combo_w - 6, g.actions + 4, combo_w, 194)
-    place(self.check, send_x - combo_w - 38, g.actions + 5, 30, 30)
+    local effort_w = compact and 69 or 92
+    if g.width < 505 and self.busy then
+        native.ui_show(self.check, false)
+        start = start - 31
+        effort_w = 60
+    else native.ui_show(self.check, true) end
+    local model_right = send_x - effort_w - 12
+    local combo_w = math.max(48, math.min(220, model_right - start - 32))
+    place(self.effort, send_x - effort_w - 6, g.actions + 4, effort_w, 196)
+    place(self.model, model_right - combo_w, g.actions + 4, combo_w, 194)
+    place(self.check, model_right - combo_w - 32, g.actions + 5, 30, 30)
     local popup_h = math.min(6, #(self.matches or {})) * 25
     place(self.completion, left + 3, g.top - popup_h - 2, math.min(400, g.width - 6), math.max(1, popup_h))
     local stats = math.min(370, g.width * 3 // 5)
@@ -440,12 +490,33 @@ end
 --@return nil No return value.
 --@effect Changes captions and disables session and configuration changes while busy.
 function M.set_busy(self, busy, steer)
+    if self.cancel_clock then self.cancel_clock() self.cancel_clock = nil end
+    if busy and not self.busy then self.started = native.now_ms() end
     self.busy = busy
+    if busy then
+        local phases = { "◐", "◓", "◑", "◒" }
+        -- Refresh just the elapsed time and activity indicator, skipping inactive pages.
+        --@param none Captures this chat and the current task start time.
+        --@return nil No return value.
+        --@effect Keeps one cancellable clock per running task.
+        local function tick()
+            if not self.busy then return end
+            local elapsed = ((native.now_ms() - self.started) & 0xffffffff)
+            local live = self.shown and not self.minimized
+            if live then
+                local spin = self.reduced and "" or phases[(elapsed // 200) % 4 + 1]
+                native.ui_text(self.progress, string.format("%s  %02d:%02d", spin, elapsed // 60000, elapsed // 1000 % 60))
+            end
+            self.cancel_clock = sched.after(live and not self.reduced and 200 or 1000, tick)
+        end
+        tick()
+    end
     if busy then motion.set(self, "waiting")
     elseif self.motion ~= "speaking" then motion.set(self, self.welcome and "welcome" or "idle") end
     native.ui_enable(self.send, not busy or steer == true)
     native.ui_text(self.send, t(steer and "steer" or "send"))
     native.ui_enable(self.stop, busy)
+    native.ui_enable(self.effort, not busy and self.levels and #self.levels > 1 and not self.needs_setup or false)
     native.ui_enable(self.change, not busy)
     M.layout(self)
 end
@@ -527,7 +598,22 @@ end
 function M.begin_reply(self)
     if self.stream then return end
     M.speaker(self, "assistant")
-    self.stream = { start = native.ui_rich_length(self.transcript), text = {}, mode = nil }
+    self.stream = { start = native.ui_rich_length(self.transcript), text = {}, pending = {} }
+end
+
+-- Group small deltas of like style into one native insertion.
+--@param self table Chat window whose transcript receives the batch.
+--@return nil No return value.
+--@effect Clears the pending timer and transfers buffered text in order.
+local function flush_stream(self)
+    local stream = self.stream
+    if not stream then return end
+    if stream.cancel then stream.cancel() stream.cancel = nil end
+    if #stream.pending > 0 then
+        M.append(self, util.lf(table.concat(stream.pending)), stream.mode == "reasoning"
+            and { italic = true, color = M.COLORS.reasoning } or {})
+        stream.pending = {}
+    end
 end
 
 -- Append one streamed delta.
@@ -540,10 +626,21 @@ function M.stream_delta(self, kind, text)
     if kind == "text" then motion.set(self, "speaking") end
     M.begin_reply(self)
     local stream = self.stream
+    if stream.mode ~= kind then flush_stream(self) end
     if stream.mode == "reasoning" and kind == "text" then M.append(self, "\n") end
     stream.mode = kind
     if kind == "text" then stream.text[#stream.text + 1] = text end
-    M.append(self, util.lf(text), kind == "reasoning" and { italic = true, color = M.COLORS.reasoning } or {})
+    stream.pending[#stream.pending + 1] = text
+    if not stream.cancel then
+        -- Flush the active generation only, ignoring a stopped or replaced stream.
+        --@param none Captures the visible reply.
+        --@return nil No return value.
+        --@effect Appends one burst without adding a timer for every token.
+        stream.cancel = sched.after(40, function()
+            stream.cancel = nil
+            if self.stream == stream then flush_stream(self) end
+        end)
+    end
 end
 
 -- Replace the streamed raw text with the rendered final reply.
@@ -556,8 +653,12 @@ function M.end_reply(self, text)
         if text == "" then return end
         M.begin_reply(self)
     end
+    if self.stream.cancel then self.stream.cancel() end
+    local runs = text ~= "" and markdown.render(util.lf(text)) or {}
+    native.ui_chat(self.transcript, "begin")
     M.truncate(self, self.stream.start)
-    if text ~= "" then M.append_markdown(self, text) end
+    for _, run in ipairs(runs) do M.append(self, run.text, run.style) end
+    native.ui_chat(self.transcript, "end")
     self.stream = nil
 end
 
@@ -628,6 +729,7 @@ end
 --@return nil No return value.
 --@effect Replaces the transcript.
 function M.render_conversation(self, messages)
+    native.ui_chat(self.transcript, "begin")
     M.truncate(self, 0)
     self.stream = nil
     for _, message in ipairs(messages) do
@@ -645,6 +747,7 @@ function M.render_conversation(self, messages)
             M.tool_result(self, message.content, message.is_error)
         end
     end
+    native.ui_chat(self.transcript, "end")
 end
 
 return M

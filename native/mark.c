@@ -8,6 +8,7 @@ Description: Rasterizes the logo's circular layers at the actual control resolut
 #include "yaca.h"
 #include <math.h>
 #include <stdlib.h>
+#include <string.h>
 
 #define TAU 6.28318530717958647692
 
@@ -85,6 +86,24 @@ static void draw_circle(DWORD *pixels, int size, mark_circle circle, double open
   }
 }
 
+/* The active mark owns one reusable pair of planes on the UI thread. A change
+   of size, theme or mood rebuilds the background, orbit and planet only. */
+static DWORD *planes;
+static int cached_edge, cached_tone;
+static COLORREF cached_background;
+
+/* Retire the shared artwork cache on control destruction.
+ * @param none No arguments.
+ * @return void result No return value.
+ * @ownership Releases both planes. Other logo controls rebuild them on their next paint.
+ */
+void yaca_release_mark(void)
+{
+  free(planes);
+  planes = NULL;
+  cached_edge = 0;
+}
+
 /* Draw one frame from the same circles used to create the static icon.
  * @param dc HDC Owner-draw destination.
  * @param size int Edge length in pixels.
@@ -92,7 +111,7 @@ static void draw_circle(DWORD *pixels, int size, mark_circle circle, double open
  * @param background COLORREF Control background.
  * @return void result No return value. An invalid size or failed allocation leaves the background intact.
  * @effect Paints the complete frame in one transfer to avoid partially drawn faces.
- * @ownership The temporary DIB remains local and is freed before returning.
+ * @ownership Reuses the two UI-thread planes until the mark is destroyed or resized.
  */
 void yaca_draw_mark(HDC dc, int size, const yaca_pose *pose, COLORREF background)
 {
@@ -104,16 +123,30 @@ void yaca_draw_mark(HDC dc, int size, const yaca_pose *pose, COLORREF background
   int dark = GetRValue(background) < 128;
   size_t i;
   if (size < 1 || size > 512) return;
-  pixels = (DWORD *)malloc(size * size * sizeof(DWORD));
-  if (!pixels) return;
-  for (i = 0; i < (size_t)size * size; ++i) pixels[i] = base;
-  for (i = 0; i < sizeof(artwork) / sizeof(artwork[0]); ++i) {
+  size_t count = (size_t)size * size;
+  if (size != cached_edge) {
+    DWORD *larger = realloc(planes, 2 * count * sizeof(DWORD));
+    if (!larger) return;
+    planes = larger;
+    cached_edge = size;
+    cached_tone = -1;
+  }
+  DWORD ink = pose->tone == 1 ? 0xb52436 : pose->tone == 2 ? 0xb9580a :
+              pose->tone == 3 ? 0x5a6474 : artwork[1].ink;
+  if (cached_background != background || cached_tone != pose->tone) {
+    mark_circle planet = artwork[1];
+    planet.ink = ink;
+    for (i = 0; i < count; ++i) planes[i] = base;
+    draw_circle(planes, size, artwork[0], 1, 0);
+    draw_circle(planes, size, planet, 1, dark);
+    cached_tone = pose->tone;
+    cached_background = background;
+  }
+  pixels = planes + count;
+  memcpy(pixels, planes, count * sizeof(DWORD));
+  for (i = 2; i < sizeof(artwork) / sizeof(artwork[0]); ++i) {
     mark_circle layer = artwork[i];
-    if (i == 1 || i == 3 || i == 5 || i == 7) {
-      if (pose->tone == 1) layer.ink = 0xb52436;
-      else if (pose->tone == 2) layer.ink = 0xb9580a;
-      else if (pose->tone == 3) layer.ink = 0x5a6474;
-    }
+    if (i == 3 || i == 5 || i == 7) layer.ink = ink;
     double open = 1;
     double tx = i >= 5 ? x * c - y * s - x : 0;
     double ty = i >= 5 ? x * s + y * c - y : 0;
@@ -129,7 +162,7 @@ void yaca_draw_mark(HDC dc, int size, const yaca_pose *pose, COLORREF background
       layer.x += px * cos(a) - py * sin(a) - px;
       layer.y += (px * sin(a) + py * cos(a)) * open - py;
     }
-    draw_circle(pixels, size, layer, max(0, open), dark && (i == 1 || i == 5));
+    draw_circle(pixels, size, layer, max(0, open), dark && i == 5);
   }
   ZeroMemory(&info, sizeof(info));
   info.bmiHeader.biSize = sizeof(info.bmiHeader);
@@ -139,5 +172,4 @@ void yaca_draw_mark(HDC dc, int size, const yaca_pose *pose, COLORREF background
   info.bmiHeader.biBitCount = 32;
   info.bmiHeader.biCompression = BI_RGB;
   SetDIBitsToDevice(dc, 0, 0, size, size, 0, 0, 0, size, pixels, &info, DIB_RGB_COLORS);
-  free(pixels);
 }

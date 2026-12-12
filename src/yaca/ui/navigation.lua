@@ -17,6 +17,21 @@ local appearance = require("yaca.ui.appearance")
 local t = require("yaca.i18n").t
 local M = {}
 
+-- Build the visible ancestors of a drive or share from the portable catalog alone.
+--@param path string Canonical registered workspace path.
+--@return table Ordered names and full paths, without inventing a registration for any ancestor.
+function M.ancestry(path)
+    local root = path:match("^%a:\\") or path:match("^\\\\[^\\]+\\[^\\]+")
+    if not root then return {} end
+    local result = { { path = root, label = root } }
+    local current = root
+    for part in path:sub(#root + 1):gmatch("[^\\]+") do
+        current = util.join(current, part)
+        result[#result + 1] = { path = current, label = part }
+    end
+    return result
+end
+
 -- Return recent workspace names without probing removable disks or network shares.
 --@param settings table Portable configuration.
 --@param list table Cached conversation summaries.
@@ -87,8 +102,14 @@ function M.paint(app)
     for i, item in ipairs(app.marked) do marked_rows[i], marked_colors[i] = M.row(app, item, true) end
     app.rows, app.colors = rows, colors
     if app.nav then
-        native.ui_items(app.nav.list, rows, 0, colors)
-        native.ui_items(app.nav.pins, marked_rows, 0, marked_colors)
+        local active = app.tabs.active and app.tabs.active.chat
+        local id = active and active.session.id
+        local recent, pin = 0, 0
+        for i, item in ipairs(app.recent) do if item.id == id then recent = i break end end
+        for i, item in ipairs(app.marked) do if item.id == id then pin = i break end end
+        native.ui_items(app.nav.list, rows, recent, colors)
+        native.ui_items(app.nav.pins, marked_rows, pin, marked_colors)
+        app.nav.browser.locate(id, active and active.session.workspace)
     end
     for _, tab in ipairs(app.tabs.items) do
         if tab.chat and tab.chat.window.welcome then M.fill(app, tab.chat.window) end
@@ -549,6 +570,19 @@ local function context_tree(parent, app, selected)
     function browser.close()
         browser.nodes, browser.current, browser.generation = {}, nil, nil
     end
+    -- Follow the foreground chat without moving keyboard focus away from its input.
+    --@param key string|nil Context address or nil outside a chat.
+    --@param workspace string|nil Current full working directory.
+    --@return nil No return value.
+    --@effect Expands the registered branch. A late batch selects its matching chat on insertion.
+    function browser.locate(key, workspace)
+        browser.pending = key
+        local node = workspace and browser.by_path[workspace:lower()]
+        if not node then return end
+        local leaf = browser.by_id[key]
+        if not leaf then native.ui_tree(id, "expand", node.handle) end
+        native.ui_tree(id, "select", (leaf or node).handle)
+    end
     -- Refresh roots after registration, deletion or a completed conversation.
     --@param path string|nil Optional target for explicit navigation.
     --@return nil No return value.
@@ -558,13 +592,25 @@ local function context_tree(parent, app, selected)
         if browser.generation ~= app.catalog then
             browser.close()
             native.ui_tree(id, "clear")
-            browser.generation, browser.by_path = app.catalog, {}
+            browser.generation, browser.by_path, browser.by_id = app.catalog, {}, {}
+            local branches = {}
+            for _, group in ipairs(app.groups) do branches[group.path:lower()] = group end
             for _, group in ipairs(app.groups) do
-                local label = util.basename(group.path)
-                local node = add(0, group.path, label .. "  (" .. #group.items .. ")", nil, #group.items > 0)
-                node.group = group
-                browser.by_path[group.path:lower()] = node
-                if browser.expanded and browser.expanded[group.path] then native.ui_tree(id, "expand", node.handle) end
+                local owner, previous = 0, nil
+                for _, part in ipairs(M.ancestry(group.path)) do
+                    local key = part.path:lower()
+                    local node = browser.by_path[key]
+                    if not node then
+                        local registered = branches[key]
+                        local label = part.label .. (registered and "  (" .. #registered.items .. ")" or "")
+                        node = add(owner, part.path, label, nil, not registered or #registered.items > 0)
+                        node.group = registered
+                        browser.by_path[key] = node
+                    end
+                    if previous then native.ui_tree(id, "expand", previous.handle) end
+                    previous, owner = node, node.handle
+                end
+                if previous and browser.expanded and browser.expanded[group.path] then native.ui_tree(id, "expand", previous.handle) end
             end
         end
         local node = wanted and browser.by_path[wanted:lower()]
@@ -596,7 +642,9 @@ local function context_tree(parent, app, selected)
             for _ = 1, 80 do
                 local item = items[i]
                 if not item then return end
-                add(node.handle, node.path, item.title ~= "" and item.title or t("untitled"), item, false)
+                local leaf = add(node.handle, node.path, item.title ~= "" and item.title or t("untitled"), item, false)
+                browser.by_id[item.id] = leaf
+                if browser.pending == item.id then native.ui_tree(id, "select", leaf.handle) end
                 i = i + 1
             end
             if items[i] then sched.after(16, batch) end
@@ -621,7 +669,7 @@ local function context_tree(parent, app, selected)
     kit.on(id, "activate", function(event)
         local node = browser.current
         if not node then return end
-        if node.item then app.open(node.item.id) else app.visit(node.path) end
+        if node.item then app.open(node.item.id) elseif node.group then app.visit(node.path) end
     end)
     -- Apply commands to the exact node under the pointer.
     --@param event table Right-click or keyboard menu request.
@@ -630,7 +678,7 @@ local function context_tree(parent, app, selected)
     kit.on(id, "context", function(event)
         local node = browser.nodes[event.number]
         if node and node.item then M.context(app, node.item, event)
-        elseif node then M.folder_context(app, node.path, event, true) end
+        elseif node then M.folder_context(app, node.path, event, node.group ~= nil) end
     end)
     browser.roots()
     return browser
@@ -661,7 +709,7 @@ function M.workspaces(tab, app, initial)
     local function select(workspace, item)
         local group = workspace and app.registered[workspace:lower()]
         path, items = group and group.path, group and group.items or {}
-        native.ui_text(folder, path or t("workspace_subtitle"))
+        native.ui_text(folder, workspace or t("workspace_subtitle"))
         local labels, signals, index = {}, {}, 1
         for i, row in ipairs(items) do
             labels[i], signals[i] = M.row(app, row, false)
@@ -859,9 +907,13 @@ function M.dock(app, menu)
     --@return nil No return value.
     --@effect Commits the size once at drag end.
     local function drag(event)
-        if event.id == split then settings.nav_width = math.min(580, math.max(190, event.number))
-        else settings.nav_rows = math.min(1000, math.max(46, event.number - panel.start)) end
-        app.reflow()
+        local field = event.id == split and "nav_width" or "nav_rows"
+        local value = event.id == split and math.min(580, math.max(190, event.number))
+            or math.min(1000, math.max(46, event.number - panel.start))
+        if settings[field] ~= value then
+            settings[field] = value
+            app.reflow()
+        end
         if event.type == "drop" then app.save_nav() end
     end
     for _, id in ipairs({ split, divider }) do

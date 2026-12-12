@@ -124,6 +124,7 @@ function M.ui(app_module, directory)
             pause(320)
             assert(not app.tabs.active.chat and app.tabs.active.body, "expected an embedded document")
             if command == menu.help then
+                if not app.tabs.active.illustrated then capture(app.root, "guide-error.bmp") end
                 assert(app.tabs.active.illustrated, "missing guide picture")
                 local check = kit.create("button", app.tabs.active.body)
                 native.ui_show(check, false)

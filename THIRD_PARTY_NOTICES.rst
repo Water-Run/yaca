@@ -36,6 +36,7 @@ Component                    Purpose                 License
 `Expat`_ 2.11.0              XML parser              MIT License (section 4)
 `MD4C`_ 0.6.0                Markdown parser         MIT License (section 3)
 `Mbed TLS`_ 3.6.7            HTTPS connections       Apache License 2.0
+`zlib`_ 1.4                  Relink archive          zlib License
 `Mozilla CA list`_           Trusted certificates    Mozilla Public License
                                                      2.0
 `luainstaller`_ 1.9.0        Application launcher    GNU Lesser General
@@ -49,6 +50,10 @@ The Mbed TLS entropy source is adapted for Windows XP. The certificate
 bundle is the Mozilla root list dated 2026-08-13, distributed by the
 curl project.
 
+The LuaInstaller launcher is adapted for optional Windows entry points
+and compressed relinking materials. zlib is copyright 1995-2026
+Jean-loup Gailly and Mark Adler.
+
 The connection presets identify DeepSeek, Xiaomi MiMo, OpenAI GPT,
 Anthropic Claude, Google Gemini, Grok, MiniMax, GLM, Qwen and Kimi.
 The service names and icons belong to their respective owners.
@@ -57,6 +62,7 @@ The GitHub mark identifies links to the project on GitHub and belongs
 to GitHub, Inc.
 
 .. _Lua: https://www.lua.org/
+.. _zlib: https://zlib.net/zlib_license.html
 .. _libssh2: https://libssh2.org/
 .. _Expat: https://github.com/libexpat/libexpat/tree/R_2_11_0
 .. _MD4C: https://github.com/mity/md4c/tree/v0.6.0

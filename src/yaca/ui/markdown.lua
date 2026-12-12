@@ -86,9 +86,10 @@ end
 -- Translate balanced parser events using explicit stacks for nested emphasis and lists.
 --@param text string Markdown source, using LF line endings.
 --@param plain boolean|nil Use the uncolored standard Markdown viewer with no extra emphasis syntax.
+--@param pictures table|nil Trusted in-memory image destinations supplied only by the built-in guide.
 --@return table Text segments containing text and style tables. Oversized input falls back to literal source.
 --@return string|nil Explanation of any parser fallback.
-function M.render(text, plain)
+function M.render(text, plain, pictures)
     local events, reason = native.markdown(text, plain)
     if not events then return { { text = text, style = { mono = true } } }, reason end
     local out, parents, lists, style = {}, {}, {}, {}
@@ -101,7 +102,10 @@ function M.render(text, plain)
     --@effect Appends a run and records line state for subsequent paragraph breaks.
     local function emit(value, extra)
         if value == "" then return end
-        if label then label[#label + 1] = value end
+        if label then
+            label[#label + 1] = value
+            if pictures and pictures[destination] and not cell then return end
+        end
         local target = cell or out
         local format = extra and combine(style, extra) or style
         local last = target[#target]
@@ -167,7 +171,7 @@ function M.render(text, plain)
                 newline()
                 code, language = {}, value:lower()
             elseif key == "a" or key == "image" then
-                if key == "image" then emit("▧ ") end
+                if key == "image" and not (pictures and pictures[value]) then emit("▧ ") end
                 destination, label = value, {}
             elseif key == "ref" or key == "footnote" then
                 if key == "footnote" then newline() end
@@ -203,7 +207,10 @@ function M.render(text, plain)
             if key == "/a" or key == "/image" then
                 local shown = table.concat(label or {})
                 label = nil
-                if destination and destination ~= "" and shown ~= destination and #destination <= 2048 then
+                if pictures and pictures[destination] and not cell then
+                    out[#out + 1] = { image = pictures[destination], text = shown, style = { italic = true, scale = 90 } }
+                    at_start = true
+                elseif destination and destination ~= "" and shown ~= destination and #destination <= 2048 then
                     emit(" (" .. destination .. ")", { color = ink.muted, italic = true, scale = 92 })
                 end
                 destination = nil

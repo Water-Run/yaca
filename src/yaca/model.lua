@@ -50,7 +50,8 @@ function M.complete(model, system, messages, tools, hooks)
     local state = adapter.new_state()
     local catalog = require("yaca.providers.catalog")
     local provider = catalog.rows[catalog.index(model)]
-    state.keep_continuation = provider ~= nil and provider.title == "Kimi"
+    state.keep_continuation = provider ~= nil and (provider.title == "Kimi"
+        or provider.title == "DeepSeek" and model.effort ~= "default" and model.effort ~= "off")
     local stream_error
     local emit = hooks.on_event or ignore
     -- Forward one parsed SSE event to the adapter and remember the first stream error.

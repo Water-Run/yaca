@@ -73,7 +73,7 @@ local function integer(document, section, key, default, minimum, maximum)
     return value
 end
 
-M.connection_fields = { protocol = "Protocol", endpoint = "Endpoint", model = "Name", api_key = "ApiKey",
+M.connection_fields = { protocol = "Protocol", endpoint = "Endpoint", model = "Name", api_key = "ApiKey", effort = "Effort",
     protected_key = "ProtectedKey", key_hint = "KeyHint",
     max_tokens = "MaxTokens", context_window = "ContextWindow", timeout = "TimeoutSeconds", proxy = "ProxyUrl" }
 
@@ -83,6 +83,7 @@ M.connection_fields = { protocol = "Protocol", endpoint = "Endpoint", model = "N
 function M.connection(source)
     local row = {}
     for key in pairs(M.connection_fields) do row[key] = source[key] end
+    row.effort = row.effort or "default"
     row.protected_key, row.key_hint = row.protected_key or "", row.key_hint or ""
     if row.protected_key ~= "" then row.api_key = "" end
     return row
@@ -197,6 +198,7 @@ local function read_settings(data_dir, document, source)
         data_dir = data_dir,
         document = document,
         protocol = protocol,
+        effort = ini.get(document, "Model", "Effort") or "default",
         endpoint = util.trim(ini.get(document, "Model", "Endpoint") or ""),
         model = util.trim(ini.get(document, "Model", "Name") or ""),
         api_key = (ini.get(document, "Model", "ProtectedKey") or "") == "" and util.trim(ini.get(document, "Model", "ApiKey") or "") or "",
@@ -248,6 +250,9 @@ function M.save(settings, fill, preferences_only)
         ini.set(document, "SSH", "HostKey", ssh.fingerprint)
         ini.set(document, "SSH", "PrivateKey", ssh.key)
         ini.set(document, "Model", "Protocol", settings.protocol)
+        if settings.effort ~= "default" or ini.get(document, "Model", "Effort") then
+            ini.set(document, "Model", "Effort", settings.effort or "default")
+        end
         ini.set(document, "Model", "Endpoint", settings.endpoint)
         ini.set(document, "Model", "Name", settings.model)
         local protected = settings.protected_key or ""
@@ -373,7 +378,7 @@ end
 function M.publish(settings, rows, edited, replacement)
     local values = {}
     for i, row in ipairs(rows) do values[i] = M.connection(row == edited and replacement or row) end
-    local patch = values[1] or { protocol = "openai", endpoint = "", model = "", api_key = "",
+    local patch = values[1] or { protocol = "openai", endpoint = "", model = "", api_key = "", effort = "default",
         timeout = 300, max_tokens = 0, context_window = 128000, proxy = "", protected_key = "", key_hint = "" }
     patch.alternatives = {}
     for i = 2, #values do patch.alternatives[i - 1] = values[i] end
@@ -539,6 +544,7 @@ function M.model(settings)
         name = settings.model,
         api_key = assert(secret.peek(settings), "API key is locked"),
         max_tokens = settings.max_tokens,
+        effort = catalog.effort(settings),
         proxy = http.parse_proxy(settings.proxy),
         timeout_ms = settings.timeout * 1000,
     }

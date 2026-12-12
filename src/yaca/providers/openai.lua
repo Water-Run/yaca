@@ -23,7 +23,7 @@ local function wire_messages(system, messages, provider)
         elseif message.role == "assistant" then
             local item = { role = "assistant", content = message.content ~= "" and message.content or json.null }
             if message.tool_calls and #message.tool_calls > 0 then
-                if provider and provider.title == "Kimi" and message.continuation then
+                if provider and (provider.title == "Kimi" or provider.title == "DeepSeek") and message.continuation then
                     item.reasoning_content = message.continuation
                 end
                 item.tool_calls = json.array()

@@ -41,6 +41,12 @@ function M.pose(mode, elapsed, silence)
         glance = 0.18 * math.sin(elapsed / 490)
         blink = math.max(0, 1 - math.abs(elapsed % 4260 - 2320) / 95)
         wink = math.max(0, 1 - math.abs(elapsed % 5630 - 1280) / 95)
+    elseif mode == "searching" then
+        phase = (elapsed % 3100) / 3100
+        glance = -0.23 * math.sin(elapsed / 310)
+        blink = math.max(0, 1 - math.abs(elapsed % 4200 - 2020) / 100)
+        wink = math.max(0, 1 - math.abs(elapsed % 3700 - 760) / 100)
+        delay = 66
     elseif mode == "waiting" then
         phase = 0.055 * math.sin(elapsed / 840)
         glance = -0.8 * math.sin(elapsed / 730) ^ 2
