@@ -14,7 +14,8 @@ local util = require("yaca.util")
 local t = i18n.t
 local M = {}
 local illustrations = { "main", "start", "updates", "connection", "connections", "workspace", "question",
-    "approval", "settings", "ssh", "priorities", "history", "markdown", "appearance", "dark", "storage" }
+    "approval", "settings", "ssh", "priorities", "history", "markdown", "appearance", "dark", "storage",
+    "general", "providers" }
 
 -- Index the numbered chapters of the bundled reStructuredText, omitting picture directives.
 --@param text string Release manual source in UTF-8.

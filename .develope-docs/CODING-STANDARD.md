@@ -22,14 +22,14 @@ Lua 文件开头统一如下，字段及顺序固定：
 ```lua
 --[[
 Author: WaterRun
-Date: 2026-12-09
+Date: 2026-12-12
 File: example.lua
 Description: 说明文件负责的行为、边界与主要用途。
 ]]
 ```
 
 `Date` 使用实际创建或本次实质更新日期，格式 `YYYY-MM-DD`，不填未来日期。`File` 与文件名一致；
-`Description` 必须有具体内容。C 使用 `/* ... */`，Python/Shell 使用 `#`（shebang 可在前），
+`Description` 必须有具体内容。C 使用 `/* ... */`，
 资源脚本、清单、SVG 使用各自合法的注释语法，字段和顺序不变。
 
 ## 每个函数的注释
@@ -65,9 +65,8 @@ C 的结构体、枚举用 `@struct`、`@enum`，每个字段一个 `@field`。
 ## 执行与验收
 
 ```sh
-python -m venv <venv>
-<venv>/Scripts/python -m pip install -r tools/comment_check_requirements.txt
-<venv>/Scripts/python tools/check_code_comments.py --summary-only
+lua55 tools/build.lua audit
+build/host/comments.exe --summary-only
 ```
 
 检查范围是 Git 维护的全部自有源码（含未暂存的新文件），任何缺项都以非零退出码失败。

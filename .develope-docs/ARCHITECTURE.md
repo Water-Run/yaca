@@ -52,7 +52,7 @@ HTTP 结束、进程退出、用户回答确认框、定时器到期都会 `sche
 工作目录、草稿、权限模式、RichEdit、任务队列、随问和 Agent。切换标签只改变
 可见性和焦点，隐藏时暂停图标动画，后台回复仍写回原标签。
 
-通用设置、连接、历史、关于和帮助等页面按名称复用，Markdown 文件按路径复用。
+七类设置共用同一个设置标签，模型新增和编辑复用其中的连接页。历史、关于和帮助等页面按名称复用，Markdown 文件按路径复用。
 每条模型连接独立成页。选择、勾选和拖动立即生效，文本停顿 260 毫秒后校验，
 离页和退出前处理剩余编辑。无效值留在原页。审批由发出请求的 Agent 持有，
 后台标签先显示等待标记，切回后再弹出
@@ -65,7 +65,7 @@ HTTP 结束、进程退出、用户回答确认框、定时器到期都会 `sche
 | `ui/kit.lua` | 缩放控件边界、分发事件、管理模态窗口和列表行文本。销毁对话框后回收其子控件事件 |
 | `ui/window.lua` | 组织导航、工作目录栏、欢迎页、RichEdit、输入区和状态提示。切换时隐藏不用的控件 |
 | `ui/dialogs.lua` | 模型设置、连接测试、审批和对话检索。有效设置原子写入后更新共享状态 |
-| `ui/navigation.lua`、`native/navigation.c` | 管理标记、最近对话、可折叠工作树和右键菜单。后台按层枚举目录，陈旧结果按节点和任务编号丢弃 |
+| `ui/navigation.lua`、`native/navigation.c` | 管理标记、最近对话、可折叠工作树和右键菜单。工作树按 Context 登记项分组。新建工作目录时由后台枚举文件系统，丢弃迟到结果 |
 | `ui/help.lua`、`native/picture.c` | 按手册章节建立索引，按需从内存资源解码一幅截图。GDI+ 动态探测，不可用时保留文字 |
 | `backup.lua`、`native/backup.c` | 自选 XML 镜像。按电脑名和数据源目录区分实例，后台核对字节、加锁、校验、替换。配置、工作文件和日志不进入副本 |
 | `log.lua`、`ui/storage.lua` | 只追加固定事件名、时间、编号和数值。按天、小时或容量轮转，写锁竞争时采用独立文件 |
@@ -117,7 +117,7 @@ HTTP 工作线程分别持有非阻塞套接字。Mbed TLS 和 PSA 仍以临界�
 权限依据五项能力矩阵判定。Std、Readonly、Yolo 是预设，User 的规则与提示词来自
 主 INI。切换模式后，执行器对每个新操作检查当前规则，下一次请求重建提示词和
 工具清单。命令、两种 PowerShell、Lua 和 SSH 共用 Shell 权限。管理员组状态
-取自有效令牌。仅管理员窗口显示无文字的盾牌。工具菜单经确认后用 `runas`
+取自有效令牌。仅管理员窗口显示无文字的盾牌。设置菜单经确认后用 `runas`
 请求 Windows 提权，已提升的进程禁用此项。完整的判定顺序、路径和代码执行范围见
 [功能与权限清单](CAPABILITIES.md)。
 
@@ -176,12 +176,23 @@ yaca 的调度由 Win32 事件和 Lua 协程完成。
 `Facts` 保存原始消息和工具结果，`ModelView` 保存摘要和指向保留消息的引用。
 历史版本 0.1.0 仅提取主对话文字和工具证据，继续时另存，旧授权和连接不生效。
 
+## 模型密钥
+
+`secret.lua` 根据连接选择明文、`win1` 或 `pw1`。旧的明文项只在用户明确修改时
+转换。加密记录没有明文副本。使用当前用户的 DPAPI 之前，在本次登录会话中以测试
+数据试做加密和解密。不可用时，新建连接预选密码保护。已有 Windows 密文仍保持锁定。
+
+密码保护在独立线程中完成。PBKDF2-HMAC-SHA256 使用 600000 轮，AES-256-GCM 为
+每次写入生成新的盐和随机数。保护记录绑定协议、主机和端口。密码提示以明文显示并
+参与认证。进程按来源和密文缓存已解锁的值，退出后失效。需要使用密钥的请求先解锁。
+取消或解锁失败不发请求。保护对象限于模型连接的 API Key。
+
 ## 原生阅读和网络
 
 MD4C 解析 Markdown。主对话及随问使用成对的深浅语义色，独立阅读器使用单色。
 Expat 的随机源使用 XP CryptoAPI。libssh2 复用 Mbed TLS，在握手后验证主机公钥
 SHA-256，再做口令或 RSA PEM 认证。远程命令绑定已配置别名，命令参数中没有密钥。
-更新检查只请求固定 GitHub 端点，独立于模型请求，后台结果只写主 INI。用户手动打开
+更新检查只请求固定 GitHub 端点，独立于模型请求，启用时每次启动检查，主 INI 只保留开关，结果留在内存。用户手动打开
 GitHub 后自行下载。程序不下载或覆盖自身，不写入安装目录之外的更新文件。
 
 ## 单文件打包
@@ -190,12 +201,13 @@ GitHub 后自行下载。程序不下载或覆盖自身，不写入安装目录�
   `libyaca.a`。两者静态链接到单个 exe，不需要随附 DLL。GDI 和公共控件直接链接。
 - `build/host/lua.exe` 是运行打包工具和单元测试的 32 位解释器。
   `tools/preload.c` 调用原版库初始化函数后，向 `package.preload` 注册 `yaca.native`。
-- 常规构建锁定 luainstaller 1.8.5。编译器包装脚本为启动器加入预载入口、资源对象、
-  GUI 子系统和所需静态库。依赖扫描使用 `src/yaca/native.lua`，运行时由预载项提供模块。
-- 联调构建使用 luainstaller 1.9 的 `--static-module`、`--windows-subsystem`、
-  `--windows-resource`、`--windows-utf8-args` 和有序的 `--link-library`。
-  启动器自行注册模块，不使用上述包装脚本、预载入口和 Lua 垫片。
-  两种方式都强制 `--file-mode no-extract`，最终产物独立执行相同的 PE 审计。
+- 常规构建和联调都使用 LuaInstaller 1.9 的公开接口，包括 `--static-module`、
+  `--windows-subsystem`、`--windows-resource`、`--windows-utf8-args` 和
+  `--link-library`。常规构建核对最新正式标签和锁定提交，在专用副本中将 x86
+  子系统与 OS 版本设为 5.0。显式导出功能按需查找 SID 和 ACL 接口，缺失时终止
+  该操作。两种构建均使用 `--file-mode no-extract` 并执行相同的 PE 审计。
+- 只在开发宿主中注册 `yaca.test`。窗口驱动、PNG 编码器、测试 SSH 服务器和
+  Tree-sitter 语法库不进入桌面程序。
 
 清单启用 Common Controls 6、系统 DPI 感知和 `asInvoker`。界面按 DPI 缩放；
 XP 不认识的清单元素会被忽略。
@@ -205,11 +217,10 @@ XP 不认识的清单元素会被忽略。
 - 只用 XP SP3 已有的 API；构建时 `_WIN32_WINNT=0x0501`，编译选项 `-march=i686`
   （不要求 SSE2）。版本查询和 WOW64 检测通过 `GetProcAddress` 取得
   `RtlGetVersion` 和 `IsWow64Process`。获取版本失败时退回 `GetVersionExW`。
-- C 运行库是 msvcrt，不用 UCRT。构建最后审计 PE：32 位、GUI 子系统 5.1、
+- C 运行库是 msvcrt，不用 UCRT。构建最后审计 PE：32 位、GUI 子系统 5.0、
   导入 DLL 白名单、禁用的 Vista+ 符号。
 - 系统 TLS 不可用（XP 只有 TLS 1.0），HTTPS 全部走 Mbed TLS；熵源补丁改用 CryptoAPI。
-- 路径使用宽字符 API。1.9 启动器提供标准 UTF-8 参数，1.8 的预载入口另提供
-  `native.sys_args()` 从宽命令行取参数。命令输出不是 UTF-8 时按 OEM 代码页转换。
+- 路径使用宽字符 API。1.9 启动器提供标准 UTF-8 参数。命令输出不是 UTF-8 时按 OEM 代码页转换。
 - `read` 通过 `_wfopen` 打开 Unicode 路径，在 Lua 中用 64 KiB 块扫描至指定行。
   只保留单行预览和一页结果，跨块合并 CRLF 和多字节字符。使用 Lua 的文件关闭机制，
   失败、取消和提前返回都会关闭文件。
@@ -222,7 +233,7 @@ XP 不认识的清单元素会被忽略。
 |---|---|
 | `src/` | Lua 应用，入口 `main.lua` |
 | `native/` | 原生层、资源脚本、清单、图标 |
-| `logo.svg` | 矢量 Logo（只用圆），`tools/make_icon.py` 由它生成 `native/yaca.ico` |
+| `logo.svg` | 矢量 Logo（只用圆），`tools/make_icon.lua` 由它生成 `native/yaca.ico` |
 | `tools/` | 构建、依赖锁、注释检查、图标生成 |
 | `third_party/patches/` | 第三方源码补丁 |
 | `test/run.lua` | 单元测试 |

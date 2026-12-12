@@ -67,7 +67,7 @@ local function stage()
     local home = "https://github.com/Water-Run/yaca/blob/v" .. version .. "/"
     local notes = string.format([[# yaca %s
 
-Windows XP SP3 – Windows 11 · x86 (32-bit) · Portable
+Windows 2000 – Windows 11 design target · x86 (32-bit) · Portable
 
 下载 **yaca.exe**。升级前退出程序，备份并保留同目录下的 `__yaca__` 文件夹。
 

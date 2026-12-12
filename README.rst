@@ -10,7 +10,7 @@ yaca 1.0.0
 
 :Status:    Development version, not yet released.
             Target qualification pending.
-:Platforms: Windows XP SP3 to Windows 11, 32-bit and 64-bit
+:Platforms: Windows 2000 through Windows 11 (design target), x86 and x64
 :License:   GNU General Public License v3.0
 :Copyright: © 2026 WaterRun
 
@@ -25,9 +25,14 @@ English | `简体中文 <README-zh.rst>`__
 --------
 
 yaca, short for Yet Another Coding Agent, is a general-purpose AI agent
-with a traditional Windows interface. It runs from a single file,
-``yaca.exe``, on Windows XP SP3 through Windows 11. No installation is
-required.
+with a traditional Windows interface. Like Lua, yaca is designed to be
+simple and lightweight. A single file of about 13 MB contains the
+program, Lua 5.5.1 and the illustrated guide. Put ``yaca.exe`` on a PC
+or a USB drive and double-click it to run. No installation is required.
+
+The design spans Windows 2000 through Windows 11. On an older computer,
+the built-in file tools and Lua let you examine logs without installing
+a separate scripting environment.
 
 You can use yaca for extended software development, but its most common
 use is on-site troubleshooting and repair. Carry it on a USB drive to
@@ -55,8 +60,8 @@ test. The screenshots show Windows Server 2008 with a local test service.
 ~~~~~~~~~~~~~~~~~
 
 =============  =============================================================
-Windows        XP SP3 through Windows 11, or Windows Server 2003 or later.
-               The same file runs on 32-bit and 64-bit systems.
+Windows        One program for 32-bit and 64-bit Windows. Windows 2000 is
+               a design target and has not been tested on a device.
 Storage        A writable program folder with room for settings and
                conversations.
 Model          An OpenAI-compatible service or an Anthropic Messages
@@ -96,7 +101,7 @@ pages. Each chat keeps its own workspace, draft, mode and model choice.
 
 The left pane shows **Marked chats**, **Recent chats** and the
 **Workspace tree**. Click a heading to fold or expand its section.
-Click **All** or **Browse** for a separate page. Drag a divider to
+Click **All** for a separate page. Drag a divider to
 adjust the width or recent list height. Press ``Ctrl+B`` to hide or
 show the pane. It folds away on narrow windows.
 
@@ -105,7 +110,7 @@ Saved conversations remain available. Stop a running task before
 closing its tab. Closing the last tab opens a new Start page.
 
 By default, minimizing keeps the program on the taskbar. If you select
-**Minimize to the notification area** in **Settings**, click
+**Minimize to the notification area** in **Settings > General**, click
 the tray icon to restore the window. Right-click it to start a chat
 or exit. Tasks continue while minimized and wait for any approval.
 
@@ -127,26 +132,34 @@ while the task runs.
 ========  =================================================================
 File      Start or open a chat, open Markdown, choose a folder or exit.
 Edit      Undo, cut, copy, paste, delete, select all or find text.
-View      Show the navigation pane, set colors, focus the editor or move
-          between tabs.
+View      Show the navigation pane, focus the editor or switch tabs.
 Chat      Ask a side question, mark a chat, stop or resume a task, inspect
           permissions or copy a reply.
-Tools     Configure models, SSH, input priorities, backups and logs.
+Settings  Configure models, appearance, permissions, input, SSH and backups.
 Help      Read Getting started, review shortcuts or check for updates.
 ========  =================================================================
 
-Choose **Tools > Settings**. Options take effect as you change them.
-Addresses and times apply once they are complete and valid. The asterisk
-beside **Language** indicates that changing it requires a restart. You
-can follow Windows or choose Chinese or English.
+Choose **Settings > General** or click the settings icon at the right
+of the tab strip. Select a category on the left to change its settings
+on the right. Changes take effect immediately. Addresses and times
+apply once they are complete and valid.
+
+.. image:: docs/images/en/general.png
+   :alt: General preferences for language, time, date and navigation
+   :align: center
+
+For **Language**, choose **Windows language**, **简体中文** or
+**English**. An asterisk indicates that a restart is required.
+Choose a 24-hour clock or a 12-hour clock with AM and PM. Check
+the sample date and time. Display changes leave stored times intact.
 
 2.5 Checking for updates
 ~~~~~~~~~~~~~~~~~~~~~~~~
 
-By default, yaca checks for a stable release on the first launch each
-day. **Help > Software updates** shows the installed version and source.
+By default, yaca checks for a stable release at startup.
+**Help > Software updates** shows the installed version and source.
 Opening this page retrieves recent releases from GitHub. Previews have
-a separate label. You can turn off the daily check or use **Check now**
+a separate label. You can turn off the startup check or use **Check now**
 to refresh the list. Local models still work when GitHub is unavailable.
 
 .. image:: docs/images/en/updates.png
@@ -166,23 +179,53 @@ replace ``yaca.exe``.
 3.1 Connection details
 ~~~~~~~~~~~~~~~~~~~~~~
 
-Click **Connect model** or press ``Ctrl+,``. If you try to send a
-message before configuring a model, yaca asks whether to open settings.
-Your draft remains in the editor. Send it after configuring the model.
+Choose **Settings > Add model**. On first use you can also click
+**Connect model** on the Start page. If you send a message before
+setting up a connection, yaca asks whether to open settings. The
+draft stays in the editor until you send it again.
 
-1. Choose a preset for DeepSeek, MiMo, GPT, Claude, Gemini, Grok,
-   MiniMax, GLM, Qwen or Kimi. For a local model or another compatible
-   service, choose **Custom**.
-2. Check the protocol, endpoint and model. You can change the example
-   model to one available to your account. Enter the full API path
-   for a custom service.
-3. Enter your API key if required. Switching presets keeps keys separate.
-4. Click **Test connection**. Check the green light and time, then
-   return to the chat and send your message.
+.. image:: docs/images/en/providers.png
+   :alt: Choose a provider by its icon or select Custom
+   :align: center
 
-For DeepSeek, use ``https://api.deepseek.com/chat/completions``.
-If you enter only its official host, yaca fills in the API path.
-For a custom gateway, use the endpoint supplied by its operator.
+1. Click the provider icon. For example, click **DeepSeek**.
+2. Select an available **Model name**. If your model is missing,
+   choose **Other model** and enter the name supplied by the provider.
+3. Choose **Key storage**, then enter the API key. A preset supplies
+   the protocol and endpoint. For a local server or a gateway provided
+   by your organization, choose **Custom**.
+4. Click the connection light to test. Green indicates a reply.
+   Point to the light to see the round-trip time. To check tool
+   support, try reading the sample log in section 4.
+
+.. image:: docs/images/en/connection.png
+   :alt: Choose a DeepSeek model with Windows protection selected
+   :align: center
+
+**For one computer**, use **Windows protection**. This is the default
+when available to your Windows account. On another computer or under
+a different account, you may need to enter the API key again.
+
+**For a USB drive**, use **Password encryption**. Enter the key, click
+**Set password**, and enter the password twice. A hint is optional.
+After restarting yaca, enter the password the first time you use this
+connection. You can retry or cancel without sending a model request.
+This is the default when Windows protection is unavailable.
+
+   **Caution**  Hints are stored in plain text. Omit passwords and API
+   keys. The password is not saved. If you forget it, obtain a usable
+   key from the provider and choose **Replace key**.
+
+**Plain text (not recommended)** allows you to carry or edit a key
+directly in ``__yaca__\config.ini``. Anyone who can read that file
+can use the key. Existing plain-text connections remain unchanged.
+Choose **Edit** in **Model connections** to change protection. Check
+older backups and archives for unprotected copies as well.
+
+Custom services require the complete endpoint. Leave the key blank
+for local services that do not require one. ``127.0.0.1`` refers to
+the computer running yaca. To use a server on another computer, enter
+its host name or IP address and check its port and API path.
 
 =========================  =================================================
 Protocol                   Example endpoint
@@ -190,21 +233,6 @@ Protocol                   Example endpoint
 OpenAI Chat Completions    ``https://api.openai.com/v1/chat/completions``
 Anthropic Messages         ``https://api.anthropic.com/v1/messages``
 =========================  =================================================
-
-.. image:: docs/images/en/connection.png
-   :alt: A successful connection test using the example local service
-   :align: center
-
-The address ``127.0.0.1`` in the example refers to the computer running
-yaca. If your model runs elsewhere, enter the other computer's host name
-or IP address and check its port and API path. ``local-chat`` is an
-example model name.
-
-A test sends one short message. A green light indicates a reply.
-The number is the round-trip time in milliseconds. Slower replies
-appear in orange. A failed test shows an error. You can also test
-from the connection list or beside the model name in a chat. To check
-tool support, try reading the sample log in section 4.
 
    **Caution**  The model service receives conversation text, system
    information, project instructions and tool results. Check the endpoint
@@ -214,11 +242,11 @@ tool support, try reading the sample log in section 4.
 3.2 Switching between connections
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-Choose **Tools > Model connections** from the menu. Each connection
+Choose **Settings > Model connections**. Each connection
 has its own model name, endpoint, key, token limits, timeout and proxy.
 
 1. Click **Add**, or select a row and click **Edit**. Enter the details
-   in its tab. Return to **Model connections** to see the updated row.
+   and return to **Model connections** to see the updated row.
 2. Drag the preferred connection to the top. You can also use **Move up**
    and **Move down**.
 3. Start a chat and check the model name next to **Send**.
@@ -270,14 +298,23 @@ You need not create the archive or its folder.
    08:30:04  ERROR  Access denied: D:\Archive\orders.zip
    08:30:05  INFO   Backup stopped
 
-Click **Workspace**. Expand the folders in the tree, or enter the
-full path and click **Go**. Check the list on the right, then click
-**Use this folder**. While a folder loads, you can switch tabs or
-choose another path. This example uses ``C:\YacaSample``.
+Click **Workspace**. If the folder is not listed, choose **Add
+workspace**. Browse to the folder containing the log and click **Add
+and use**. You can also enter a full path and click **Go** to check
+the folder. This example uses ``C:\YacaSample``.
 
 .. image:: docs/images/en/workspace.png
-   :alt: Workspace tree and the sample log
+   :alt: A registered workspace and the list of its conversations
    :align: center
+
+The tree shows workspaces and conversations under ``__yaca__\CONTEXT``.
+Click **+** to add a local or shared folder. Select an existing
+workspace and click **Use this folder** to start work there.
+
+   **Caution**  Check the path and chat count before confirming
+   **Remove workspace**. This deletes the conversation XML files for
+   that workspace. Project files, conversations in separately registered
+   subfolders and external backups remain intact.
 
 You can also drop a folder onto ``yaca.exe`` or supply its path
 on the command line.
@@ -334,7 +371,7 @@ click **Copy reply** before closing the window or asking again.
 4.4 Review a file change
 ~~~~~~~~~~~~~~~~~~~~~~~~
 
-Wait for the current task to finish. Click **S** to switch to **STD**,
+Wait for the current task to finish. Click **S** to switch to **Std**,
 then send the following request in the main window.
 
    Save the diagnosis as summary.txt in this folder.
@@ -378,11 +415,11 @@ You can switch modes during a task. The new rules immediately apply to
 actions that have yet to start. The next model request includes the
 updated instructions and tools. An action in progress may still finish.
 
-Click **Settings** on the tab strip and use **Mode order** to arrange
-the buttons. **Default for new chats** is a separate setting, initially
+Use **Settings > Permission modes > Mode order** to arrange the buttons.
+**Default for new chats** is a separate setting, initially
 **Std**. It applies both when you start a chat and when you reopen one.
 
-**Confirm before switching to Yolo** is on by default in **Settings**.
+**Confirm before switching to Yolo** is on by default.
 Turning it off allows all tools as soon as you switch to Yolo. Choose
 the Windows account carefully.
 
@@ -398,7 +435,7 @@ Windows privileges for the whole program.
    :alt: Default mode, PowerShell tools and User rules
    :align: center
 
-Click **Settings** on the tab strip. Under **User mode**, set each rule
+In **Settings > Permission modes**, set each **User mode** rule
 to **Allowed**, **Ask each time** or **Blocked**. For log analysis, you
 might use the settings shown above. They allow reads, ask before writes
 and block deletion, commands, Lua and access outside the workspace.
@@ -423,7 +460,7 @@ A shield appears on the right of the tab strip only when yaca is
 running as administrator. Windows checks file and service access even
 when you approve a tool.
 
-To elevate, wait for all tasks to finish. Choose **Tools > Request
+To elevate, wait for all tasks to finish. Choose **Settings > Request
 administrator privileges** and follow the Windows prompt. The command
 is disabled if yaca is already elevated. Cancelling leaves the original
 window open. A restart reopens the selected workspace and saved chat.
@@ -469,7 +506,8 @@ you may need to undo.
 Windows version. Commands run in the background without interactive
 input. Avoid programs that wait for a password or a response to a prompt.
 
-In **Settings**, **Offer and prefer PowerShell or pwsh when available**
+In **Permission modes**, **Offer and prefer PowerShell or pwsh when
+available**
 is on by default. yaca offers the installed tools, preferring
 ``pwsh.exe``, then ``powershell.exe``. The regular ``cmd.exe`` tool is
 still available. Turning the option off hides the dedicated tools.
@@ -499,7 +537,7 @@ Older releases may support a different set of commands and parameters.
 6.3 Built-in Lua
 ~~~~~~~~~~~~~~~~
 
-The ``lua`` tool uses the built-in Lua 5.5 interpreter for calculations,
+The ``lua`` tool uses the built-in Lua 5.5.1 interpreter for calculations,
 text processing and file operations. Lua shares the Shell permission
 with commands. In **Std** mode, review the full script in the approval
 dialog before it runs.
@@ -507,8 +545,8 @@ dialog before it runs.
 6.4 Built-in SSH
 ~~~~~~~~~~~~~~~~
 
-Choose **Tools > SSH connection** from the menu. Enter the address, port and
-user name for one host. Give the host a short alias such as
+Choose **Settings > SSH connection**. Enter the address, port and user
+name for one host. Give the host a short alias such as
 ``backup-01``. Use letters, digits, periods, hyphens or underscores.
 
 Verify the host key fingerprint with the server administrator and enter
@@ -566,7 +604,7 @@ While yaca is checking several logs, use **Guide** for “Check only
 today’s entries”, **Insert** for “Stop searching and inspect that error
 first”, or **Queue** for “Write a summary when the checks are done”.
 
-Click **Settings** on the tab strip, then **Send priority**. Drag the
+Choose **Settings > Input and sending**. Drag the
 rows or use ``Ctrl+Up`` and ``Ctrl+Down``.
 
 .. image:: docs/images/en/priorities.png
@@ -618,7 +656,7 @@ match, check that the folder contains the intended files.
 
 Open a chat you need to follow up and press ``Ctrl+D``. Its title
 appears under **Marked chats**. Press the keys again to remove the
-mark. Marking does not duplicate the XML. In **Tools > Settings**,
+mark. Marking does not duplicate the XML. In **Settings > General**,
 set **Recent chats** to a number between 1 and 100. The default is 12.
 This limit affects only the list. Older chats remain available.
 
@@ -676,15 +714,19 @@ fetching external content.
 8.1 Colors and animation
 ~~~~~~~~~~~~~~~~~~~~~~~~
 
-Choose **View > Appearance**. By default, yaca switches to light
+Choose **Settings > Appearance**. By default, yaca switches to light
 colors at ``07:15`` and dark colors at ``18:45``, using the local clock.
 You can change both times. The light interval can span midnight.
 Choose **Light** or **Dark** for a fixed appearance. The change takes
 effect immediately.
 
 .. image:: docs/images/en/appearance.png
-   :alt: Color mode, switching times and icon animation
+   :alt: Light and dark settings, time interval and animation
    :align: center
+
+**High contrast** increases contrast for text and borders. **Text size**
+adjusts reading and conversation text. **Compact layout** gives more
+room to the conversation by reducing header and editor spacing.
 
 The satellite orbits once at startup. The icon responds to typing
 and incoming replies. Its usual blue briefly changes to orange for
@@ -739,7 +781,8 @@ Press ``F1`` to search **Getting started** by chapter or text.
 
 Type ``.`` at the start of the editor. Keep typing to narrow the list.
 Select a command with the arrow keys, press ``Tab`` to complete it or
-``Esc`` to dismiss the list. In **Settings**, **Command prefix** also
+``Esc`` to dismiss the list. Under **Input and sending**,
+**Command prefix** also
 accepts ``/``, ``?``, ``:``, ``!`` and ``#``. The examples use the
 default period.
 
@@ -813,7 +856,7 @@ Back up any data you need before removing the data folder.
 Before moving the program to another computer, you can make a separate
 copy of the conversations. Backups are off by default.
 
-1. Choose **Tools > Backup and logs**. Enter a full **Backup folder**
+1. Choose **Settings > Backup and logs**. Enter a full **Backup folder**
    path or click **Browse** to select a folder. The default destination
    is ``C:\YACABAK``.
 2. Select **Back up conversation XML when a task ends**. yaca first
@@ -859,7 +902,7 @@ and check the conversation.
 ~~~~~~~~~~~~~~~~~
 
 Logging is on by default. yaca appends records to text files in
-``__yaca__\LOG``. Choose **Tools > Backup and logs**, click
+``__yaca__\LOG``. Choose **Settings > Backup and logs**, click
 **Open log folder** and open the relevant ``.txt`` file in Notepad.
 
 Each line gives the local time, event name and conversation reference.

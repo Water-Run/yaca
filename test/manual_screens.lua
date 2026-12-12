@@ -178,7 +178,7 @@ local function illustrate(root, data)
     local updates = show(1303, "updates")
     local releases = f.control(updates, "ListBox")
     local start = native.now_ms()
-    while f.op(releases, "count") < 2 and (native.now_ms() - start) & 0xffffffff < 9000 do f.wait(100) end
+    while f.op(releases, "count") < 2 and (native.now_ms() - start) & 0xffffffff < 15000 do f.wait(100) end
     shot("updates")
     f.op(main, "close")
     f.exit(0)

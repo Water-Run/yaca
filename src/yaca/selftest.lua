@@ -131,12 +131,12 @@ function M.ui(app_module, directory)
                     local chapters = require("yaca.ui.help").chapters(native.ui_manual(base == 400))
                     local count = 0
                     for _, chapter in ipairs(chapters) do count = count + #chapter.figures end
-                    assert(#chapters == 12 and count == 16, "incomplete embedded manual")
+                    assert(#chapters == 12 and count == 18, "incomplete embedded manual")
                     for i = 1, count do
                         assert(native.ui_picture(check, base + i), "missing illustration " .. (base + i))
                     end
                 end
-                report[#report + 1] = "both guides: 12 chapters each, all 32 pictures decoded"
+                report[#report + 1] = "both guides: 12 chapters each, all 36 pictures decoded"
             end
             capture(app.root, filename)
             app.menu(menu.close_tab)

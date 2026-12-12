@@ -395,6 +395,7 @@ test("protected connection records", function()
     tampered.protected_key = tampered.protected_key:sub(1, -2) .. (last == "0" and "1" or "0")
     assert(not derive(tampered, password, nil))
     if secret.windows_available() then
+        print("Windows protection: authenticated round trip available")
         local windows = config.connection(row)
         assert(secret.windows(windows, fixture))
         assert(config.publish(loaded, { row, windows }))
@@ -407,5 +408,7 @@ test("protected connection records", function()
         equal(config.model(second).api_key, fixture)
         assert(config.publish(again, { second, row }))
         assert(not native.fs_read(again.path):find(fixture, 1, true))
+    else
+        print("Windows protection: unavailable for this logon, password mode required")
     end
 end)

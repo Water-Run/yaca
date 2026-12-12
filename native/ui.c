@@ -3249,7 +3249,7 @@ static int l_ui_picture(lua_State *L)
 {
   ui_handle *handle = check_handle(L, 1);
   int id = (int)luaL_checkinteger(L, 2);
-  luaL_argcheck(L, !id || (id >= 401 && id <= 516), 2, "unknown illustration");
+  luaL_argcheck(L, !id || (id >= 401 && id <= 418) || (id >= 501 && id <= 518), 2, "unknown illustration");
   HBITMAP next = id ? yaca_picture(id) : NULL;
   if (handle->picture) DeleteObject(handle->picture);
   handle->picture = next;

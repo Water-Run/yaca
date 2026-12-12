@@ -9,10 +9,12 @@
 | MSYS2 的 `mingw-w64-i686-gcc`、`mingw-w64-i686-binutils` | 32 位 msvcrt 编译器、windres、objdump、strip |
 | Git for Windows | `git`、`patch`、`curl`，以及 Git Bash |
 | 任意 Lua 5.5 解释器（如 `lua55`） | 启动构建脚本 |
-| Python 3（辅助工具） | 用于独立窗口及网络回归、docutils、Pillow 和注释检查。构建与生成发行程序使用 Lua |
+| MSYS2 的 `mingw-w64-i686-zlib` | 开发宿主的静态 PNG 编码器，用于截图和图标 |
+| docutils 命令行工具 | 仅用于校验 RST、生成可选的离线阅读副本 |
+| i686 libssh 开发包 | 仅在编译回环 SSH 测试服务时需要 |
 
 ```sh
-pacman -S --needed mingw-w64-i686-gcc mingw-w64-i686-binutils
+pacman -S --needed mingw-w64-i686-gcc mingw-w64-i686-binutils mingw-w64-i686-zlib
 ```
 
 编译器默认位置是 `C:/SoftWare/msys2/mingw32/bin`，其他位置用环境变量
@@ -70,50 +72,51 @@ lua55 tools/build.lua dist
 发布前的核对流程见 [发行约定](RELEASE.md)。`clean` 只清理对应版本的指定产物，
 不递归清理发行目录和便携数据。
 
-离线阅读副本由 `python tools/package_release.py --manual` 生成，依赖 docutils 和 Pillow。
+离线阅读副本由 `build/host/lua.exe tools/package_release.lua --manual` 生成。
+`DOCUTILS` 可指定 docutils 命令行程序的位置。
 `build/manual/Manual/` 包含相互链接的 HTML、本地配图、CRLF 文本和许可证。
 这份阅读副本与程序分开，单独复制 exe 即可运行。
 
 ## 测试
 
+先构建程序，再依次运行下列命令。前两行生成独立的注释检查程序并导出声明清单。
+
 ```sh
+lua55 tools/build.lua audit
+build/host/comments.exe --summary-only --inventory build/coverage.txt
 build/host/lua.exe test/run.lua
-python test/http_transport.py build/out/yaca.exe
-python test/agent_transport.py build/out/yaca.exe
-python test/window.py build/out/yaca.exe
-python test/tabs.py build/out/yaca.exe
-python test/startup.py build/out/yaca.exe
-python test/btw.py build/out/yaca.exe
+build/host/lua.exe test/protected.lua build/out/yaca.exe
+build/host/lua.exe test/window.lua build/out/yaca.exe
+build/host/lua.exe test/tasks.lua build/out/yaca.exe
+build/host/lua.exe test/transport.lua build/out/yaca.exe
 build/host/lua.exe test/large_context.lua
 build/host/lua.exe test/shells.lua
-python test/ssh_loopback.py  # 仅开发机的模拟服务器需要 Paramiko
-python tools/check_code_comments.py --summary-only
 ```
 
-`test/startup.py` 使用临时目录验证取消、归档重建、上下文重新打开及管理员重启入口。
-`test/large_context.lua` 记录磁盘字节数和目录、读取、保存的耗时，不把它当作窗口渲染时间。
-`test/shells.lua` 实际运行本机安装的 PowerShell 版本。`test/ssh_loopback.py` 只测试
-回环地址上的临时服务器，校验主机指纹、密码和本轮生成的 RSA PEM 密钥。
+`test/run.lua` 覆盖接口报文、XML、路径、INI、URL、SSE、模型请求与流式解析、
+权限、Markdown、文件工具、保护密钥、备份和会话存储。程序在真实原生模块上运行。
+`test/agent_loop.lua` 用预设回复检查审批、停止、补充指示、继续任务、重复调用、
+重试和单轮长任务压缩。
 
-`test/run.lua` 覆盖接口报文、XML、路径、INI、URL、SSE、两种协议的流式解析和请求构造、
-权限、Markdown、压缩触发、文件工具和会话存储。它在 `build/host/lua.exe` 下运行，
-文件相关测试用的是真实原生函数，临时文件在 `build/test-scratch/`。其中
-`test/agent_loop.lua` 用预设的模型回复驱动真实的调度、工具执行和会话读写，
-覆盖审批、停止、补充指示、继续任务、重复调用、重试和单轮长任务压缩。
-`test/http_transport.py` 在回环地址上用发行程序核对分块响应、传输中断、无正文状态、
-普通 HTTP 代理和连接失败。`test/agent_transport.py` 在本机回环接口模拟两种协议，
-核对 503 重试时工具不重放、401 不重试和不完整的流不执行工具。两个脚本均可用
-Server 2008 上的 Python 2.7 运行，最后一个参数也可以指向联调产物。
+独立进程测试通过开发宿主中的 `yaca.test` 操作专用目录和测试窗口。测试使用虚构
+凭据和回环接口。开发宿主的窗口驱动、网络测试服务和图像编码器均不链接进发行程序。
 
-`test/tabs.py` 使用两条并行回环请求，验证后台审批归属、模式与草稿隔离、权限页重新绑定、
-XML 文件、窄窗口中的十个标签和批量关闭。`test/window.py` 在独立临时目录中运行便携程序，生成英文界面和两条测试会话。
-它通过实际窗口检查首次启动、示例填入、草稿保留、数字输入校验、密钥显隐、定时外观、
-四模式切换、拖动输入优先级、多连接排序、按标题查找、删除当前会话后退出、窄窗口布局和上手导引。只接触测试
-进程及其临时文件，不连接模型。可在 Windows 11 和 Server 2008 的 SSH 会话中运行。
+| 脚本 | 核对范围 |
+|---|---|
+| `test/protected.lua` | 当前登录会话可用的保护方式、密码提示、重启后取消、错误密码和重试。解锁成功后原消息只发送一次，核对配置及日志 |
+| `test/window.lua` | 归档重建、SSH 设置、提权菜单、工作树登记和移除、服务预设、七类设置、草稿、托盘与重新打开 |
+| `test/tasks.lua` | 多标签并行、后台审批、XML、历史、溢出和两种协议下随问的取消与隔离 |
+| `test/transport.lua` | HTTP 分块、断流、空正文、代理、连接失败，以及两种模型协议的 503 重试、401 和不完整响应 |
+| `test/large_context.lua` | 记录 XML 大小、目录扫描、读取及保存耗时，不含排版 |
+| `test/shells.lua` | 运行本机可用的 Windows PowerShell 和 pwsh |
 
-`test/btw.py` 分别在两个协议下保持主回复未完成，在同一进程里发起随问。
-核对独立停止、工具请求拒绝、查看部分主回复、保留主任务和会话文件隔离。
-测试只使用回环服务和临时工作目录。
+可选的 SSH 集成测试单独编译。在 i686 环境准备好 libssh 和所需运行库后执行以下命令。
+测试服务只监听回环地址，验证主机指纹、口令、临时 RSA 密钥、固定应答与退出码。
+
+```sh
+gcc -O2 -Wno-deprecated-declarations test/ssh_fixture.c -lssh -lws2_32 -o build/host/ssh_fixture.exe
+build/host/ssh_fixture.exe
+```
 
 ## 自检模式
 
@@ -123,14 +126,15 @@ XML 文件、窄窗口中的十个标签和批量关闭。`test/window.py` 在�
 |---|---|
 | `yaca.exe --selftest-core <目录> <报告>` | 在临时目录里检查本地基础工具：中文路径、编辑、搜索、`cmd` 输出、超时终止、Lua |
 | `yaca.exe --selftest-net <URL> <报告> [代理]` | 内置 HTTPS 客户端完成一次 GET |
-| `yaca.exe --selftest-ui <目录>` | 捕获 16 张原生窗口及标签页 BMP 并写出报告 |
+| `yaca.exe --selftest-ui <目录>` | 捕获 22 张窗口及标签页 BMP，解码 36 幅导引配图并写出报告 |
 | `yaca.exe --selftest-agent <接口> <openai\|anthropic> <目录> <报告>` | 对一个模型接口跑完整一轮：流式、工具调用、确认、回传结果 |
 
 `--selftest-agent` 会自动批准所有操作，只能指向测试服务。
 
-## XP SP3 和 Windows 7 SP1 逻辑验证
+## Windows 2000 兼容设计与 XP SP3、Windows 7 SP1 逻辑验证
 
-对要交付的同一份 `yaca.exe` 核对以下项目，并把结果与包摘要记入 [STATUS.md](STATUS.md)。
+Windows 2000 是设计目标。GUI 和操作系统版本均设为 5.0，新增入口需运行时探测。
+PE 检查不能替代系统实测。对要交付的同一份 `yaca.exe` 核对以下项目，并把结果与包摘要记入 [STATUS.md](STATUS.md)。
 
 - 审计最终 PE 的架构、GUI 子系统版本、导入 DLL 及符号；复核本次新增的静态和动态 API。
   构建使用 i686、msvcrt、`WINVER=0x0501` 和 `_WIN32_WINNT=0x0501`。
@@ -161,14 +165,16 @@ schtasks /Delete /TN yacaui /F
 等到 `report.txt` 写出后再删除本次创建的计划任务。检查 `welcome.bmp`、
 `main.bmp`、`settings.bmp`、`approval.bmp`、`history.bmp`、`guide.bmp`、
 `appearance.bmp`、`permissions.bmp`、`btw.bmp`、`options.bmp`、`priorities.bmp`、
-`updates.bmp`、`about.bmp`、`connections.bmp`、`ssh.bmp` 和 `markdown.bmp`。
+`updates.bmp`、`about.bmp`、`connections.bmp`、`ssh.bmp`、`markdown.bmp`、
+`modes.bmp`、`shortcuts.bmp`、`storage.bmp`、`marked.bmp`、`workspace.bmp` 和
+`add-workspace.bmp`。
 在中英文界面和不同 DPI 下确认按钮文字完整、输入框可见、长路径省略正确。
 `--selftest-core` 和 `--selftest-net` 在 SSH 会话里直接运行即可。
 
 ## 真实模型回合
 
-把同一个 32 位 exe 复制到独立目录，在主窗口选择一个空工作目录，设置协议、完整接口地址、
-模型 ID 和标准权限。两种协议分别创建新对话，执行以下两轮：
+把同一个 32 位 exe 复制到独立目录，在主窗口选择一个空工作目录，从服务预设中选择模型，或在自定义连接中填写协议、
+接口地址和模型 ID。设置 Std 权限。两种协议分别创建新对话，执行以下两轮：
 
 1. 要求模型用 `write` 创建 `proof.txt`，内容为 `YACA_OK`。核对确认框里的文件名和
    内容，允许一次。模型答复后，检查文件恰为 7 字节。
@@ -181,7 +187,8 @@ schtasks /Delete /TN yacaui /F
 
 ## 更新图标
 
-改根目录的 `logo.svg` 后运行 `python tools/make_icon.py [预览.png [动效.gif]]`，
+改根目录的 `logo.svg` 后运行
+`build/host/lua.exe tools/make_icon.lua [图标.ico [预览.png [动效.gif]]]`，
 重新生成 `native/yaca.ico`。图标只含 BMP 编码的条目（16–128 px），XP 读不了 PNG
 压缩的图标。两个嘴部图层由圆心不变的纵向缩放得到。图层名与几何参数同时用于图标
 生成器和构建脚本生成的 `build/gen/mark.inc`。运行时直接绘制，无需 GIF 文件。
@@ -189,13 +196,12 @@ schtasks /Delete /TN yacaui /F
 ## 检查用户文档
 
 用户文档是 reStructuredText。改完后用 docutils 渲染一遍，不得有警告。下列选项
-接近 GitHub 的处理方式：html4 输出，不处理 `include` 和 `raw`。docutils 装在
-仓库外的虚拟环境即可：
+接近 GitHub 的处理方式：html4 输出，不处理 `include` 和 `raw`。将 docutils 命令加入
+开发机的 PATH 后运行：
 
 ```sh
-<venv>/Scripts/python -m pip install docutils
 for f in README README-zh THIRD_PARTY_NOTICES; do
-    <venv>/Scripts/python -m docutils --writer=html4 --halt=warning \
+    docutils --writer=html4 --halt=warning \
         --no-file-insertion --no-raw --syntax-highlight=none \
         $f.rst <临时目录>/$f.html
 done

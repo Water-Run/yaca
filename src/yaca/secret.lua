@@ -11,6 +11,7 @@ local http = require("yaca.http")
 local sched = require("yaca.sched")
 local M = {}
 local active = {}
+local windows_usable
 
 -- Return the storage mode of a connection without attempting decryption.
 --@param row table Saved profile.
@@ -71,10 +72,19 @@ function M.forget(row)
     if row.protected_key and row.protected_key ~= "" then active[identity(row)] = nil end
 end
 
--- Probe the optional user-scoped system API.
+-- Check the current logon session with a nonsecret round trip, since a service token may lack a usable profile.
 --@param none No arguments.
---@return boolean True if both crypt32 functions are present.
-function M.windows_available() return native.secret_windows() end
+--@return boolean True only when the current user can both seal and open a test value.
+--@effect Performs at most one trial per process. No real key is used.
+function M.windows_available()
+    if windows_usable == nil then
+        local test = "yaca local key storage"
+        local digest = native.sha256(test)
+        local encrypted = native.secret_windows() and native.secret_windows(test, digest, false)
+        windows_usable = not not (encrypted and native.secret_windows(encrypted, digest, true) == test)
+    end
+    return windows_usable
+end
 
 -- Protect an API key with the current Windows account or unlock its verified value.
 --@param row table Candidate or loaded record.
