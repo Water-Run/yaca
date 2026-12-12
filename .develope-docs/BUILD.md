@@ -33,12 +33,27 @@ lua55 tools/build.lua clean    # 清理构建产物，保留下载缓存和便�
    克隆 luainstaller。缓存在 `build/cache/`。
 2. 解压，对 Mbed TLS 应用 `third_party/patches/mbedtls-3.6.7-winxp.patch`（校验摘要）。
    归档或补丁摘要改变时重新解压。依赖对象缓存同时核对编译器路径、版本及编译选项。
-3. 编译 Lua（去掉 `lua.c`、`luac.c`、`linit.c`）、Mbed TLS、`native/*.c` 和生成的
-   CA 证书源文件，归档为 `build/prefix/lib/liblua.a`。
-4. 用同一个库链接 32 位控制台解释器 `build/host/lua.exe`。
+3. 编译 Lua（去掉 `lua.c`、`luac.c`），保留原版初始化代码，生成
+   `build/prefix/lib/liblua.a`。原生模块、Mbed TLS 和生成的 CA 证书源文件
+   单独归档为 `build/prefix/lib/libyaca.a`。
+4. 用这两个静态库和 `tools/preload.c` 链接 32 位控制台解释器 `build/host/lua.exe`。
 5. 编译资源，生成编译器包装，用 luainstaller 打包 `src/main.lua`（`--file-mode no-extract`）。
 6. 在 `build/obj/package/` 内 strip 并审计 PE。审计通过后安装到 `build/out/`，
    写入 `imports.txt`。打包或审计失败时可以继续使用之前的 exe。
+
+## luainstaller 1.9 联调
+
+常规构建和 `dist` 只使用锁定的 1.8.5。要验证本地的 1.9 源码，单独运行：
+
+```sh
+lua55 tools/build.lua preview D:/Coding/luainstaller
+```
+
+`preview` 使用显式指定的源码目录，直接调用 GCC，通过公开选项注册静态模块，
+编译 `native/yaca.rc`，选择 GUI、UTF-8 参数和有序链接库。产物写入
+`build/preview/yaca.exe` 和 `build/preview/imports.txt`，不生成发行包，
+也不改动 `build/out/`。它与常规构建共用中间目录，须先后运行。
+`clean` 同时移除这两个联调产物。更换打包工具时应记录实际提交及 exe 摘要。
 
 ## 发行打包
 
@@ -61,14 +76,19 @@ lua55 tools/build.lua dist
 ```sh
 build/host/lua.exe test/run.lua
 python test/http_transport.py build/out/yaca.exe
+python test/agent_transport.py build/out/yaca.exe
 python tools/check_code_comments.py --summary-only
 ```
 
 `test/run.lua` 覆盖 JSON、路径、INI、URL、SSE、两种协议的流式解析和请求构造、
 权限、Markdown、压缩触发、文件工具和会话存储。它在 `build/host/lua.exe` 下运行，
-文件相关测试用的是真实原生函数，临时文件在 `build/test-scratch/`。
+文件相关测试用的是真实原生函数，临时文件在 `build/test-scratch/`。其中
+`test/agent_loop.lua` 用预设的模型回复驱动真实的调度、工具执行和会话读写，
+覆盖审批、停止、补充指示、继续任务、重复调用、重试和单轮长任务压缩。
 `test/http_transport.py` 在回环地址上用发行程序核对分块响应、传输中断、无正文状态、
-普通 HTTP 代理和连接失败。Windows Server 2008 上也可用 Python 2.7 运行这个测试。
+普通 HTTP 代理和连接失败。`test/agent_transport.py` 在本机回环接口模拟两种协议，
+核对 503 重试时工具不重放、401 不重试和不完整的流不执行工具。两个脚本均可用
+Server 2008 上的 Python 2.7 运行，最后一个参数也可以指向联调产物。
 
 ## 自检模式
 

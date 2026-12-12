@@ -1,6 +1,6 @@
 /*
 Author: WaterRun
-Date: 2026-12-10
+Date: 2026-12-12
 File: ui.c
 Description: Thin Win32 user interface binding for Lua: top-level windows, dialogs, standard controls, a RichEdit transcript, menus, message boxes, a folder picker and window capture. Layout and behaviour live in Lua; this file only creates, moves and reports.
 */
@@ -58,147 +58,6 @@ typedef struct ui_handle {
   int min_width;
   int min_height;
 } ui_handle;
-
-/* GDI and common-control entry points are resolved at run time. luainstaller's
- * static-runtime check accepts only a small set of system DLL imports, and
- * gdi32/comctl32 exist on every Windows version, so nothing is lost. */
-
-/* GetDeviceCaps from gdi32.
- * @param dc HDC Device context.
- * @param index int Capability index.
- * @return int result Capability value.
- */
-typedef int (WINAPI *get_device_caps_fn)(HDC dc, int index);
-/* CreateFontIndirectW from gdi32.
- * @param font const_LOGFONTW* Logical font description.
- * @return HFONT result New font, or NULL.
- */
-typedef HFONT (WINAPI *create_font_fn)(const LOGFONTW *font);
-/* EnumFontFamiliesExW from gdi32.
- * @param dc HDC Device context.
- * @param font LPLOGFONTW Enumeration filter.
- * @param proc FONTENUMPROCW Callback.
- * @param parameter LPARAM Callback data.
- * @param flags DWORD Reserved, zero.
- * @return int result Last callback result.
- */
-typedef int (WINAPI *enum_fonts_fn)(HDC dc, LPLOGFONTW font, FONTENUMPROCW proc, LPARAM parameter, DWORD flags);
-/* CreateCompatibleDC from gdi32.
- * @param dc HDC Reference device context.
- * @return HDC result Memory device context, or NULL.
- */
-typedef HDC (WINAPI *create_dc_fn)(HDC dc);
-/* CreateDIBSection from gdi32.
- * @param dc HDC Reference device context.
- * @param info const_BITMAPINFO* Bitmap format.
- * @param usage UINT Color table usage.
- * @param bits void** Receives the pixel pointer.
- * @param section HANDLE File mapping, or NULL.
- * @param offset DWORD Offset into the mapping.
- * @return HBITMAP result New bitmap, or NULL.
- */
-typedef HBITMAP (WINAPI *create_dib_fn)(HDC dc, const BITMAPINFO *info, UINT usage, void **bits, HANDLE section, DWORD offset);
-/* SelectObject from gdi32.
- * @param dc HDC Device context.
- * @param object HGDIOBJ Object to select.
- * @return HGDIOBJ result Previously selected object.
- */
-typedef HGDIOBJ (WINAPI *select_object_fn)(HDC dc, HGDIOBJ object);
-/* BitBlt from gdi32.
- * @param target HDC Destination context.
- * @param x int Destination left.
- * @param y int Destination top.
- * @param width int Width in pixels.
- * @param height int Height in pixels.
- * @param source HDC Source context.
- * @param source_x int Source left.
- * @param source_y int Source top.
- * @param rop DWORD Raster operation.
- * @return BOOL result Non-zero on success.
- */
-typedef BOOL (WINAPI *bit_blt_fn)(HDC target, int x, int y, int width, int height, HDC source, int source_x, int source_y, DWORD rop);
-/* GdiFlush from gdi32.
- * @param none No arguments.
- * @return BOOL result Non-zero when the batch was flushed.
- */
-typedef BOOL (WINAPI *gdi_flush_fn)(void);
-/* DeleteObject from gdi32.
- * @param object HGDIOBJ Object to delete.
- * @return BOOL result Non-zero on success.
- */
-typedef BOOL (WINAPI *delete_object_fn)(HGDIOBJ object);
-/* DeleteDC from gdi32.
- * @param dc HDC Memory device context.
- * @return BOOL result Non-zero on success.
- */
-typedef BOOL (WINAPI *delete_dc_fn)(HDC dc);
-/* InitCommonControlsEx from comctl32.
- * @param controls const_INITCOMMONCONTROLSEX* Control classes to register.
- * @return BOOL result Non-zero on success.
- */
-typedef BOOL (WINAPI *init_controls_fn)(const INITCOMMONCONTROLSEX *controls);
-
-/* @struct gdi_api Run-time resolved GDI and common-control functions.
- * @field get_device_caps get_device_caps_fn GetDeviceCaps.
- * @field create_font create_font_fn CreateFontIndirectW.
- * @field enum_fonts enum_fonts_fn EnumFontFamiliesExW.
- * @field create_dc create_dc_fn CreateCompatibleDC.
- * @field create_dib create_dib_fn CreateDIBSection.
- * @field select_object select_object_fn SelectObject.
- * @field bit_blt bit_blt_fn BitBlt.
- * @field gdi_flush gdi_flush_fn GdiFlush.
- * @field delete_object delete_object_fn DeleteObject.
- * @field delete_dc delete_dc_fn DeleteDC.
- * @field init_controls init_controls_fn InitCommonControlsEx.
- */
-typedef struct gdi_api {
-  get_device_caps_fn get_device_caps;
-  create_font_fn create_font;
-  enum_fonts_fn enum_fonts;
-  create_dc_fn create_dc;
-  create_dib_fn create_dib;
-  select_object_fn select_object;
-  bit_blt_fn bit_blt;
-  gdi_flush_fn gdi_flush;
-  delete_object_fn delete_object;
-  delete_dc_fn delete_dc;
-  init_controls_fn init_controls;
-} gdi_api;
-
-static gdi_api g_gdi;
-
-/* Resolves the GDI and common-control functions once.
- * @param none No arguments.
- * @return int result 1 when every function was found, 0 otherwise.
- * @effect Loads gdi32.dll and comctl32.dll into the process.
- */
-static int load_gdi(void)
-{
-  HMODULE gdi, controls;
-  if (g_gdi.init_controls != NULL) return 1;
-  gdi = LoadLibraryW(L"gdi32.dll");
-  controls = LoadLibraryW(L"comctl32.dll");
-  if (gdi == NULL || controls == NULL) goto failed;
-  g_gdi.get_device_caps = (get_device_caps_fn)(void *)GetProcAddress(gdi, "GetDeviceCaps");
-  g_gdi.create_font = (create_font_fn)(void *)GetProcAddress(gdi, "CreateFontIndirectW");
-  g_gdi.enum_fonts = (enum_fonts_fn)(void *)GetProcAddress(gdi, "EnumFontFamiliesExW");
-  g_gdi.create_dc = (create_dc_fn)(void *)GetProcAddress(gdi, "CreateCompatibleDC");
-  g_gdi.create_dib = (create_dib_fn)(void *)GetProcAddress(gdi, "CreateDIBSection");
-  g_gdi.select_object = (select_object_fn)(void *)GetProcAddress(gdi, "SelectObject");
-  g_gdi.bit_blt = (bit_blt_fn)(void *)GetProcAddress(gdi, "BitBlt");
-  g_gdi.gdi_flush = (gdi_flush_fn)(void *)GetProcAddress(gdi, "GdiFlush");
-  g_gdi.delete_object = (delete_object_fn)(void *)GetProcAddress(gdi, "DeleteObject");
-  g_gdi.delete_dc = (delete_dc_fn)(void *)GetProcAddress(gdi, "DeleteDC");
-  g_gdi.init_controls = (init_controls_fn)(void *)GetProcAddress(controls, "InitCommonControlsEx");
-  if (g_gdi.get_device_caps && g_gdi.create_font && g_gdi.enum_fonts && g_gdi.create_dc
-         && g_gdi.create_dib && g_gdi.select_object && g_gdi.bit_blt && g_gdi.gdi_flush
-         && g_gdi.delete_object && g_gdi.delete_dc && g_gdi.init_controls) return 1;
-failed:
-  memset(&g_gdi, 0, sizeof(g_gdi));
-  if (controls != NULL) FreeLibrary(controls);
-  if (gdi != NULL) FreeLibrary(gdi);
-  return 0;
-}
 
 static ui_handle g_handles[UI_MAX_HANDLES];
 static int g_ui_ready;
@@ -277,7 +136,7 @@ static int font_exists(const WCHAR *face)
   memset(&query, 0, sizeof(query));
   query.lfCharSet = DEFAULT_CHARSET;
   wcsncpy(query.lfFaceName, face, LF_FACESIZE - 1);
-  g_gdi.enum_fonts(screen, &query, (FONTENUMPROCW)font_exists_proc, (LPARAM)&found, 0);
+  EnumFontFamiliesExW(screen, &query, (FONTENUMPROCW)font_exists_proc, (LPARAM)&found, 0);
   ReleaseDC(NULL, screen);
   return found;
 }
@@ -301,7 +160,7 @@ static void create_fonts(void)
   }
   g_logfont_ui = metrics.lfMessageFont;
   if (g_logfont_ui.lfHeight == 0) g_logfont_ui.lfHeight = -MulDiv(9, g_dpi, 72);
-  g_font_ui = g_gdi.create_font(&g_logfont_ui);
+  g_font_ui = CreateFontIndirectW(&g_logfont_ui);
   wcscpy(g_mono_face, L"Courier New");
   for (index = 0; index < sizeof(mono_faces) / sizeof(mono_faces[0]); index++) {
     if (font_exists(mono_faces[index])) {
@@ -312,7 +171,7 @@ static void create_fonts(void)
   mono = g_logfont_ui;
   mono.lfPitchAndFamily = FIXED_PITCH | FF_MODERN;
   wcscpy(mono.lfFaceName, g_mono_face);
-  g_font_mono = g_gdi.create_font(&mono);
+  g_font_mono = CreateFontIndirectW(&mono);
 }
 
 /* Subclass procedure for the chat input: Enter submits, Shift+Enter inserts a line, Ctrl+A selects all.
@@ -399,7 +258,7 @@ static LRESULT CALLBACK top_proc(HWND window, UINT message, WPARAM wparam, LPARA
  * @param L lua_State* Lua state receiving the result.
  * @return int result 1 value: table with dpi, ui_font, mono_font, rich_class and line height in pixels.
  * @effect Loads msftedit.dll or riched20.dll and initializes OLE for shell dialogs.
- * @error Raises if required entry points or RichEdit are unavailable or the window class cannot be registered.
+ * @error Raises if common control initialization, window class registration or RichEdit loading fails.
  */
 static int l_ui_init(lua_State *L)
 {
@@ -407,16 +266,15 @@ static int l_ui_init(lua_State *L)
     INITCOMMONCONTROLSEX controls;
     WNDCLASSEXW window_class;
     HDC screen;
-    if (!load_gdi()) return luaL_error(L, "cannot load gdi32.dll or comctl32.dll");
     screen = GetDC(NULL);
-    g_dpi = g_gdi.get_device_caps(screen, LOGPIXELSY);
+    g_dpi = GetDeviceCaps(screen, LOGPIXELSY);
     ReleaseDC(NULL, screen);
     if (g_dpi <= 0) g_dpi = 96;
     controls.dwSize = sizeof(controls);
     controls.dwICC = ICC_BAR_CLASSES | ICC_STANDARD_CLASSES;
-    if (!g_gdi.init_controls(&controls)) {
+    if (!InitCommonControlsEx(&controls)) {
       controls.dwICC = ICC_BAR_CLASSES;
-      g_gdi.init_controls(&controls);
+      if (!InitCommonControlsEx(&controls)) return luaL_error(L, "cannot initialize common controls");
     }
     memset(&window_class, 0, sizeof(window_class));
     window_class.cbSize = sizeof(window_class);
@@ -1257,7 +1115,7 @@ static int l_ui_capture(lua_State *L)
   height = rect.bottom - rect.top;
   screen = GetDC(NULL);
   if (screen == NULL) goto failed;
-  memory = g_gdi.create_dc(screen);
+  memory = CreateCompatibleDC(screen);
   if (memory == NULL) goto failed;
   memset(&info, 0, sizeof(info));
   info.bmiHeader.biSize = sizeof(info.bmiHeader);
@@ -1266,20 +1124,20 @@ static int l_ui_capture(lua_State *L)
   info.bmiHeader.biPlanes = 1;
   info.bmiHeader.biBitCount = 24;
   info.bmiHeader.biCompression = BI_RGB;
-  bitmap = g_gdi.create_dib(screen, &info, DIB_RGB_COLORS, (void **)&pixels, NULL, 0);
+  bitmap = CreateDIBSection(screen, &info, DIB_RGB_COLORS, (void **)&pixels, NULL, 0);
   if (bitmap == NULL || pixels == NULL) goto failed;
-  previous = g_gdi.select_object(memory, bitmap);
+  previous = SelectObject(memory, bitmap);
   if (previous == NULL || previous == HGDI_ERROR) goto failed;
   rendered = PrintWindow(handle->window, memory, 0);
   if (!rendered) {
     HDC window_dc = GetWindowDC(handle->window);
     if (window_dc == NULL) goto failed;
-    rendered = g_gdi.bit_blt(memory, 0, 0, width, height, window_dc, 0, 0, SRCCOPY);
+    rendered = BitBlt(memory, 0, 0, width, height, window_dc, 0, 0, SRCCOPY);
     code = GetLastError();
     ReleaseDC(handle->window, window_dc);
     if (!rendered) goto cleanup;
   }
-  if (!g_gdi.gdi_flush()) goto failed;
+  if (!GdiFlush()) goto failed;
   operation = "write capture";
   if (!write_bmp(path, pixels, width, height)) goto failed;
   operation = NULL;
@@ -1288,9 +1146,9 @@ static int l_ui_capture(lua_State *L)
 failed:
   code = GetLastError();
 cleanup:
-  if (previous != NULL && previous != HGDI_ERROR) g_gdi.select_object(memory, previous);
-  if (bitmap != NULL) g_gdi.delete_object(bitmap);
-  if (memory != NULL) g_gdi.delete_dc(memory);
+  if (previous != NULL && previous != HGDI_ERROR) SelectObject(memory, previous);
+  if (bitmap != NULL) DeleteObject(bitmap);
+  if (memory != NULL) DeleteDC(memory);
   if (screen != NULL) ReleaseDC(NULL, screen);
   free(path);
   if (operation != NULL) return yaca_push_win_error(L, operation, code ? code : ERROR_GEN_FAILURE);

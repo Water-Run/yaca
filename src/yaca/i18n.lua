@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-10
+Date: 2026-12-12
 File: i18n.lua
 Description: User interface strings in Simplified Chinese and English. The language follows the Windows UI language unless config.ini sets one.
 ]]
@@ -18,6 +18,7 @@ local STRINGS = {
         menu_exit = "退出(&X)",
         menu_chat = "对话(&C)",
         menu_stop = "停止(&S)",
+        menu_resume = "继续任务(&R)",
         menu_compact = "压缩上下文(&K)",
         menu_settings = "设置(&S)",
         menu_model = "模型与连接(&M)...",
@@ -28,6 +29,8 @@ local STRINGS = {
         workspace = "工作目录：",
         change = "更改...",
         send = "发送",
+        steer = "补充指示",
+        redirected = "已中断本次回复，按补充指示继续。",
         stop = "停止",
         you = "你",
         assistant = "yaca",
@@ -36,6 +39,7 @@ local STRINGS = {
         running_tool = "正在运行：%s",
         waiting_approval = "等待你的确认",
         stopped = "已停止。",
+        retrying = "模型服务暂时不可用，%d 秒后重试（第 %d 次，共 2 次）。",
         compacting = "正在压缩上下文...",
         compacted = "上下文已压缩。",
         max_tokens = "回复因长度上限被截断。",
@@ -74,6 +78,7 @@ local STRINGS = {
         reason_read_outside = "读取工作目录以外的内容",
         reason_outside = "会改动工作目录以外的内容",
         reason_linked = "路径中的链接可能指向工作目录以外",
+        reason_repeated = "已连续请求同一操作，请确认是否再执行一次",
         reason_write = "会改动文件",
         reason_exec = "会在这台电脑上运行代码",
         allow = "允许",
@@ -100,6 +105,7 @@ local STRINGS = {
         menu_exit = "E&xit",
         menu_chat = "&Chat",
         menu_stop = "&Stop",
+        menu_resume = "&Resume task",
         menu_compact = "Compact &context",
         menu_settings = "&Settings",
         menu_model = "&Model and connection...",
@@ -110,6 +116,8 @@ local STRINGS = {
         workspace = "Workspace:",
         change = "Change...",
         send = "Send",
+        steer = "Steer",
+        redirected = "Reply interrupted. Continuing with your new instructions.",
         stop = "Stop",
         you = "You",
         assistant = "yaca",
@@ -118,6 +126,7 @@ local STRINGS = {
         running_tool = "Running: %s",
         waiting_approval = "Waiting for your approval",
         stopped = "Stopped.",
+        retrying = "Model service temporarily unavailable. Retrying in %d s (attempt %d of 2).",
         compacting = "Compacting the context...",
         compacted = "Context compacted.",
         max_tokens = "The reply hit the length limit and was cut off.",
@@ -156,6 +165,7 @@ local STRINGS = {
         reason_read_outside = "reads outside the workspace",
         reason_outside = "changes something outside the workspace",
         reason_linked = "a link in the path may lead outside the workspace",
+        reason_repeated = "the same action was requested repeatedly",
         reason_write = "changes files",
         reason_exec = "runs code on this computer",
         allow = "Allow",

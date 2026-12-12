@@ -1,0 +1,340 @@
+--[[
+Author: WaterRun
+Date: 2026-12-12
+File: agent_loop.lua
+Description: Drives the actual agent scheduler, permission checks and on-disk sessions against deterministic model decisions, including interrupted and redirected turns.
+]]
+
+local test, equal, scratch = ...
+local native = require("yaca.native")
+local loop = require("yaca.agent.loop")
+local compact = require("yaca.agent.compact")
+local tools = require("yaca.agent.tools")
+local model = require("yaca.model")
+local sessions = require("yaca.sessions")
+local util = require("yaca.util")
+local fsx = require("yaca.fsx")
+local sched = require("yaca.sched")
+local root = util.join(scratch, "agent")
+local data = util.join(root, "data")
+assert(fsx.mkdirs(util.join(data, "sessions")))
+
+-- Accept an unused UI event without recording it.
+--@param ... any Ignored arguments of the UI callback.
+--@return nil No return value.
+local function ignore(...)
+end
+
+-- Make an agent with real storage and visible approval, error, notice and busy events.
+--@param session table|nil Existing session to resume; a new conversation when omitted.
+--@return table Agent with recorded events on its ui field.
+local function fixture(session)
+    local ui = {
+        approvals = {}, notices = {}, errors = {}, busy = {},
+        on_text = ignore, on_reasoning = ignore, on_usage = ignore,
+        on_assistant_end = ignore, on_tool = ignore, on_tool_result = ignore,
+    }
+    -- Save a pending approval without answering it synchronously.
+    --@param request table Permission request and its key.
+    --@return nil No return value.
+    --@effect Records the request for a subsequent test action.
+    ui.ask = function(request) table.insert(ui.approvals, request) end
+    -- Record a notice key or message.
+    --@param text string Notice supplied by the agent.
+    --@return nil No return value.
+    --@effect Extends the notice list.
+    ui.on_notice = function(text) table.insert(ui.notices, text) end
+    -- Record a fatal error.
+    --@param text string Failure description.
+    --@return nil No return value.
+    --@effect Extends the error list.
+    ui.on_error = function(text) table.insert(ui.errors, text) end
+    -- Record a transition into or out of the running state.
+    --@param busy boolean New running state.
+    --@return nil No return value.
+    --@effect Extends the transition list.
+    ui.on_busy = function(busy) table.insert(ui.busy, busy) end
+    return loop.new({ data_dir = data, permission = "standard", context_window = 128000,
+        max_steps = 8, timeout = 10, proxy = "", protocol = "openai" }, session or sessions.new(root), ui)
+end
+
+-- Construct one assistant decision for the scripted model.
+--@param ... table Ordered calls in this batch; none for a final answer.
+--@return table Model reply with usage and tool calls.
+local function reply(...)
+    local calls = { ... }
+    return { text = #calls > 0 and "" or "done", tool_calls = calls, usage = { input = 21, output = 3 } }
+end
+
+-- Create a call whose outcome can be linked to the originating batch.
+--@param id string Call identifier.
+--@param name string Tool name.
+--@param arguments string JSON argument bytes.
+--@return table Internal tool call.
+local function call(id, name, arguments)
+    return { id = id, name = name, arguments = arguments }
+end
+
+-- Check the same schemas used by the live dispatcher before showing an approval.
+--@param none No arguments.
+--@return nil No return value.
+--@error Raises when malformed arguments pass validation or legitimate falsy values are rejected.
+test("tool schema validation", function()
+    for _, case in ipairs({
+        { tools.write, '{"path":"a"}' }, { tools.write, '{"path":"a","content":null}' },
+        { tools.rename, '{"from":"","to":"outside"}' },
+        { tools.edit, '{"path":"a","old":"b","new":"","all":"false"}' },
+        { tools.exec, '{"command":"ver","timeout":2.5}' }, { tools.read, '{"path":"x","offset":"1"}' },
+        { tools.search, '{"query":"a","mode":"wrong"}' }, { tools.list, '{"unknown":true}' },
+        { tools.list, '[]' }, { tools.list, '{"path":"a\\u0000b"}' },
+    }) do
+        local args, err = tools.arguments(case[1], case[2])
+        assert(not args and err, case[2])
+    end
+    equal(assert(tools.arguments(tools.write, '{"path":"a","content":""}')).content, "")
+    equal(assert(tools.arguments(tools.edit, '{"path":"a","old":"b","new":"","all":false}')).all, false)
+    equal(assert(tools.arguments(tools.list, '{"path":null}')).path, nil)
+end)
+
+local original = model.complete
+local decisions, requests
+
+-- Supply a stream outcome, optionally waiting for a deliberate scheduling race.
+--@param settings table Selected model settings.
+--@param system string System prompt.
+--@param messages table Messages as seen on this request.
+--@param definitions table Available tool definitions.
+--@param hooks table Stream and cancellation callbacks.
+--@return table|nil Synthetic model reply on success.
+--@return string|nil HTTP error on a retryable request.
+--@return integer|nil Minimum retry wait in seconds.
+--@effect Consumes one scripted decision and records a copy of the request text.
+--@error Raises when a scenario requests an unexpected decision.
+model.complete = function(settings, system, messages, definitions, hooks)
+    local last = messages[#messages]
+    requests[#requests + 1] = { count = #messages, content = last.content, role = last.role, system = system }
+    local decision = assert(table.remove(decisions, 1), "unexpected model request")
+    if decision == "retry" then return nil, "HTTP 503", 10 end
+    if decision.wait then sched.wait(decision.wait) end
+    return decision
+end
+
+-- Save the first result before a second approval, cancel, then resume from disk without re-executing.
+--@param none No arguments.
+--@return nil No return value.
+--@effect Uses real files in the scratch workspace and answers the first approval.
+--@error Raises on a lost, mismatched, repeated or unapproved action.
+test("agent checkpoint cancel and resume", function()
+    local agent = fixture()
+    local path = util.join(root, "proof.txt")
+    decisions, requests = { reply(call("a", "write", '{"path":"proof.txt","content":"one"}'),
+        call("b", "write", '{"path":"proof.txt","content":"two"}'),
+        call("c", "read", '{"path":"proof.txt"}')), reply() }, {}
+    assert(loop.submit(agent, "write once"))
+    assert(agent.running and not loop.can_steer(agent))
+    local first = agent.ui.approvals[1].key
+    loop.answer(agent, first, "allow")
+    loop.answer(agent, first, "allow")
+    equal(#agent.ui.approvals, 2)
+    local snapshot = assert(sessions.load(data, agent.session.id))
+    equal(snapshot.last_input, 21)
+    equal(#snapshot.messages, 5)
+    assert(not snapshot.messages[3].is_error and snapshot.messages[4].is_error)
+    assert(snapshot.messages[4].content:find("Interrupted"))
+    loop.cancel(agent)
+    assert(not agent.running and not agent.pending_question and loop.can_resume(agent))
+    equal(agent.ui.notices[1], "stopped")
+    equal(native.fs_read(path), "one")
+    local reopened = fixture(assert(sessions.load(data, agent.session.id)))
+    assert(reopened.session.messages[5].content:find("Skipped"))
+    assert(loop.resume(reopened))
+    equal(requests[2].count, 5)
+    equal(requests[2].role, "tool")
+    equal(#reopened.ui.approvals, 0)
+    equal(#reopened.ui.errors, 0)
+    equal(#reopened.session.messages, 6)
+    assert(not loop.resume(reopened))
+    equal(native.fs_read(path), "one")
+end)
+
+-- A malformed write, unknown tool or readonly refusal returns an error to the model without a prompt.
+--@param none No arguments.
+--@return nil No return value.
+--@effect Saves a synthetic conversation and a protected file.
+--@error Raises if the agent corrupts the file or omits any outcome.
+test("agent refuses invalid tools", function()
+    local agent = fixture()
+    agent.settings.permission = "readonly"
+    local path = util.join(root, "keep.txt")
+    assert(native.fs_write(path, "keep"))
+    decisions, requests = { reply(call("a", "write", '{"path":"keep.txt"}'), call("b", "unknown", "{}"),
+        call("c", "write", '{"path":"keep.txt","content":"changed"}')), reply() }, {}
+    assert(loop.submit(agent, "inspect"))
+    equal(#agent.ui.approvals, 0)
+    equal(#agent.ui.errors, 0)
+    equal(#requests, 2)
+    for index = 3, 5 do assert(agent.session.messages[index].is_error) end
+    assert(agent.session.messages[3].content:find("content"))
+    assert(agent.session.messages[5].content:find("read%-only"))
+    equal(native.fs_read(path), "keep")
+end)
+
+-- Reject an ambiguous batch before any of its operations can run.
+--@param none No arguments.
+--@return nil No return value.
+--@effect Saves a user request and simulates an invalid model reply.
+--@error Raises if duplicate ids yield an approval or appear in session history.
+test("agent duplicate call ids", function()
+    local agent = fixture()
+    decisions, requests = { reply(call("d", "exec", '{"command":"ver"}'), call("d", "list", "{}")) }, {}
+    assert(loop.submit(agent, "ambiguous"))
+    equal(#agent.ui.approvals, 0)
+    equal(#agent.session.messages, 1)
+    assert(agent.ui.errors[1]:find("duplicate"))
+end)
+
+-- Equivalent sorted arguments count across assistant steps even after a session grant.
+--@param none No arguments.
+--@return nil No return value.
+--@effect Replaces a scratch file twice, then denies the third write.
+--@error Raises if repeat detection is bypassed or a repeat changes the session grant.
+test("agent repeated action", function()
+    local agent = fixture()
+    local args = '{"path":"repeat.txt","content":"a"}'
+    decisions, requests = { reply(call("1", "write", args)), reply(call("2", "write", args)),
+        reply(call("3", "write", '{"content":"a", "path":"repeat.txt"}')), reply() }, {}
+    assert(loop.submit(agent, "repeat"))
+    loop.answer(agent, agent.pending_question, "always")
+    equal(agent.ui.approvals[2].reason, "repeated")
+    loop.answer(agent, agent.pending_question, "deny")
+    assert(agent.grants.write and agent.session.messages[7].is_error)
+    equal(#agent.ui.errors, 0)
+    equal(#requests, 4)
+end)
+
+-- A late tool-bearing reply must not run after the user redirected the request.
+--@param none No arguments.
+--@return nil No return value.
+--@effect Suspends and wakes the model coroutine and saves the replacement instruction.
+--@error Raises if stale calls execute or a second concurrent turn starts.
+test("agent steering during model call", function()
+    local agent = fixture()
+    local stale = reply(call("old", "exec", '{"command":"ver"}'))
+    stale.wait = "test-stale"
+    decisions, requests = { stale, reply() }, {}
+    assert(loop.submit(agent, "first"))
+    assert(not loop.submit(agent, "concurrent"))
+    assert(loop.steer(agent, "instead"))
+    equal(assert(sessions.load(data, agent.session.id)).messages[2].content, "instead")
+    assert(sched.wake(stale.wait))
+    equal(#requests, 2)
+    equal(requests[2].content, "instead")
+    equal(#agent.ui.approvals, 0)
+    equal(#agent.ui.busy, 2)
+    equal(#agent.ui.errors, 0)
+    equal(#agent.session.messages, 3)
+end)
+
+-- Steering during a running tool finishes that action and suppresses the rest of the batch.
+--@param none No arguments.
+--@return nil No return value.
+--@effect Temporarily suspends the list implementation and checkpoints the redirected session.
+--@error Raises if a later action runs or the model sees interleaved user and tool records.
+test("agent steering at tool boundary", function()
+    local agent = fixture()
+    local saved = tools.list.run
+    -- Emulate a long listing that has already begun.
+    --@param context table Active tool context.
+    --@param args table Validated list arguments.
+    --@return string Completed listing.
+    --@return boolean False for a successful listing.
+    --@effect Suspends the coroutine until the test supplies a new direction.
+    tools.list.run = function(context, args)
+        sched.wait("test-list")
+        return "listed", false
+    end
+    decisions, requests = { reply(call("a", "list", "{}"), call("b", "exec", '{"command":"ver"}')), reply() }, {}
+    local started = loop.submit(agent, "list then run")
+    tools.list.run = saved
+    assert(started and loop.steer(agent, "skip the command"))
+    assert(sched.wake("test-list"))
+    local messages = assert(sessions.load(data, agent.session.id)).messages
+    equal(messages[3].content, "listed")
+    assert(messages[4].is_error and messages[4].content:find("Skipped"))
+    equal(messages[5].content, "skip the command")
+    equal(#agent.ui.approvals, 0)
+    equal(#agent.ui.errors, 0)
+end)
+
+-- Bound the number of HTTP retries independently of the tool-step limit.
+--@param none No arguments.
+--@return nil No return value.
+--@effect Simulates two timer expirations without sleeping, then records a final service error.
+--@error Raises for extra requests, a duplicate user message or a missing final error.
+test("agent retry budget", function()
+    local agent = fixture()
+    agent.settings.max_steps = 1
+    decisions, requests = { "retry", "retry", "retry", reply() }, {}
+    assert(loop.submit(agent, "network"))
+    assert(agent.retry)
+    agent.retry()
+    assert(agent.retry)
+    agent.retry()
+    equal(#requests, 3)
+    equal(#agent.session.messages, 1)
+    equal(agent.ui.errors[1], "HTTP 503")
+    assert(loop.can_resume(agent) and not agent.retry)
+end)
+
+-- The backoff timer must be interruptible and a cancelled retry must not send a request.
+--@param none No arguments.
+--@return nil No return value.
+--@effect Arms and cancels native timers in two independent turns.
+--@error Raises if Stop or a new instruction leaves a timer or duplicate request behind.
+test("agent cancellable retry", function()
+    local agent = fixture()
+    decisions, requests = { "retry", "retry", reply() }, {}
+    assert(loop.submit(agent, "retry"))
+    assert(agent.retry and agent.ui.notices[1] == "retrying")
+    loop.cancel(agent)
+    assert(not agent.running and not agent.retry)
+    equal(#requests, 1)
+    assert(loop.resume(agent) and agent.retry)
+    assert(loop.steer(agent, "new direction"))
+    equal(#requests, 3)
+    equal(requests[3].content, "new direction")
+    assert(not agent.running and not agent.retry)
+    equal(#agent.ui.errors, 0)
+end)
+
+-- Summarize complete older tool batches of one long request without splitting the newest pair.
+--@param none No arguments.
+--@return nil No return value.
+--@effect Runs a scripted summary operation and mutates the in-memory test history.
+--@error Raises if the active request or newest tool group is lost or re-summarized.
+test("agent long single turn compaction", function()
+    local session = { messages = {
+        { role = "user", content = "keep this request" },
+        { role = "assistant", content = "", tool_calls = { call("old", "list", "{}") } },
+        { role = "tool", tool_call_id = "old", content = string.rep("old", 5000) },
+        { role = "assistant", content = "", tool_calls = { call("new", "list", "{}") } },
+        { role = "tool", tool_call_id = "new", content = "newest" },
+    } }
+    local before = session.messages
+    decisions, requests = { reply(), reply() }, {}
+    assert(compact.needed(session, 4096, 0))
+    -- Simulate a stop just as the first summary finishes.
+    --@param none No arguments.
+    --@return boolean Always true to discard the first result.
+    local function cancelled() return true end
+    assert(not compact.run(session, {}, 4096, { cancelled = cancelled }))
+    equal(session.messages, before)
+    assert(compact.run(session, {}, 4096, {}))
+    equal(session.messages[3], before[1])
+    equal(session.messages[4], before[4])
+    equal(session.messages[5], before[5])
+    assert(not requests[2].content:find("newest"))
+    assert(not compact.needed(session, 4096, 5000))
+end)
+
+model.complete = original

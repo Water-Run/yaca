@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-10
+Date: 2026-12-12
 File: tools.lua
 Description: The agent's tools (list, read, search, write, edit, rename, delete, exec, lua): JSON schemas sent to the model, the paths each call touches for permission checks, a human description for approval prompts, and the implementations.
 ]]
@@ -14,7 +14,6 @@ local sched = require("yaca.sched")
 local M = {}
 
 M.RESULT_LIMIT = 30000
-M.READ_BYTES = 512 * 1024
 M.READ_LINES = 400
 
 -- Build a JSON schema object for tool parameters.
@@ -22,7 +21,45 @@ M.READ_LINES = 400
 --@param required table Names of required properties.
 --@return table JSON schema with explicit object and array markers.
 local function schema(properties, required)
-    return { type = "object", properties = json.object(properties), required = json.array(required) }
+    return { type = "object", properties = json.object(properties), required = json.array(required),
+        additionalProperties = false }
+end
+
+-- Check arguments against the same flat schemas used to advertise the tools to the model.
+--@param tool table Registered tool with a parameters schema.
+--@param encoded string JSON arguments assembled from the complete stream.
+--@return table|nil Decoded arguments with optional nulls removed, or nil for an invalid request.
+--@return string|nil Actionable validation error for the model.
+function M.arguments(tool, encoded)
+    local args = json.decode(encoded ~= "" and encoded or "{}")
+    if not json.is_object(args) then return nil, "Tool arguments must be a JSON object." end
+    local parameters = tool.parameters
+    for _, name in ipairs(parameters.required) do
+        if json.value(args[name]) == nil then return nil, "Missing required argument: " .. name end
+        if (name == "path" or name == "from" or name == "to") and args[name] == "" then
+            return nil, name .. " must not be empty."
+        end
+    end
+    for name, value in pairs(args) do
+        local field = parameters.properties[name]
+        if not field then return nil, "Unknown argument: " .. name end
+        if value == json.null then
+            args[name] = nil
+        elseif field.type == "integer" then
+            if type(value) ~= "number" or not math.tointeger(value) then return nil, name .. " must be an integer." end
+        elseif type(value) ~= field.type then
+            return nil, name .. " must be a " .. field.type .. "."
+        elseif field.enum then
+            local found = false
+            for _, allowed in ipairs(field.enum) do
+                if value == allowed then found = true end
+            end
+            if not found then return nil, name .. " must be one of: " .. table.concat(field.enum, ", ") end
+        elseif field.type == "string" and value:find("\0", 1, true) then
+            return nil, name .. " cannot contain NUL."
+        end
+    end
+    return args
 end
 
 -- Resolve a tool path argument against the workspace.
@@ -169,7 +206,7 @@ M.list = {
 M.read = {
     name = "read",
     kind = "read",
-    description = "Read numbered lines from the first 512 KB of a text file. Use offset and limit to select lines within this prefix.",
+    description = "Read numbered lines of a text file. Follow the suggested offset to continue. Long lines show the first 2000 bytes.",
     parameters = schema({
         path = { type = "string", description = "File, relative to the workspace or absolute." },
         offset = { type = "integer", description = "First line to return, 1-based. Default 1." },
@@ -190,6 +227,7 @@ M.read = {
         return "read " .. display(context, resolve(context, args.path))
     end,
     -- Read a slice of numbered lines from a text file.
+    --@effect Reads the file in blocks and yields during long scans.
     --@param context table Tool context.
     --@param args table Call arguments.
     --@return string Numbered lines or an error.
@@ -199,27 +237,38 @@ M.read = {
         local stat = fsx.stat(path)
         if not stat then return "File not found: " .. path, true end
         if stat.dir then return path .. " is a directory; use list.", true end
-        local text, truncated, binary = fsx.read_text(path, M.READ_BYTES)
-        if not text then return "Cannot read " .. path .. ": " .. tostring(truncated), true end
-        if binary then return path .. " looks like a binary file (" .. util.format_size(stat.size) .. ").", true end
-        local lines = util.lines(text)
         local offset = math.max(1, math.tointeger(args.offset) or 1)
         local limit = math.max(1, math.min(2000, math.tointeger(args.limit) or M.READ_LINES))
-        local out = {}
-        for number = offset, math.min(#lines, offset + limit - 1) do
-            out[#out + 1] = string.format("%6d  %s", number, util.truncate(lines[number], 2000))
+        local out, used = {}, 0
+        -- Keep whole previews and reserve enough room for the continuation footer.
+        --@param number integer Source line number.
+        --@param text string UTF-8 line preview.
+        --@return boolean False if the next line belongs on a subsequent page.
+        --@effect Adds an accepted preview to the output and charges its byte count.
+        local function collect(number, text)
+            local row = string.format("%6d  %s", number, text)
+            if #out >= limit or used + #row + 1 > M.RESULT_LIMIT - 96 then return false end
+            out[#out + 1] = row
+            used = used + #row + 1
+            return true
         end
-        local last = offset + #out - 1
-        local footer
-        if #out == 0 and truncated then return "Offset is beyond the first 512 KB of " .. path .. ".", true end
-        if last < #lines then
-            footer = string.format("\n[lines %d-%d; continue with offset %d]", offset, last, last + 1)
-        elseif truncated then
-            footer = "\n[end of the first 512 KB; file continues]"
-        else
-            footer = string.format("\n[end of file, %d lines]", #lines)
+        local last_tick = native.now_ms()
+        -- Yield periodically when scanning far into a log.
+        --@param none Uses the current tool context and last yield time.
+        --@return boolean False when the user has stopped the operation.
+        --@effect May suspend the scheduled tool until the next message loop iteration.
+        local function checkpoint()
+            if coroutine.isyieldable() and ((native.now_ms() - last_tick) & 0xffffffff) >= 30 then
+                sched.tick()
+                last_tick = native.now_ms()
+            end
+            return not context.cancelled()
         end
-        if #out == 0 then return string.format("%s has %d lines; offset %d is past the end.", path, #lines, offset), true end
+        local last, more = fsx.read_lines(path, stat.size, offset, collect, checkpoint)
+        if not last then return "Cannot read " .. path .. ": " .. util.valid_utf8(more), true end
+        if #out == 0 then return string.format("%s has %d lines; offset %d is past the end.", path, last, offset), true end
+        local footer = more and string.format("\n[lines %d-%d; continue with offset %d]", offset, last, last + 1)
+            or string.format("\n[end of file, %d lines]", last)
         return table.concat(out, "\n") .. footer, false
     end,
 }

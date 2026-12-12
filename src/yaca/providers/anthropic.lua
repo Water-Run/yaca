@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-10
+Date: 2026-12-12
 File: anthropic.lua
 Description: Anthropic Messages protocol adapter: maps yaca messages and tools to content blocks (merging consecutive same-role turns as the API requires) and folds streamed events into text, thinking and tool calls.
 ]]
@@ -107,14 +107,16 @@ function M.feed(state, event_name, data, emit)
     elseif kind == "message_start" then
         local usage = type(event.message) == "table" and event.message.usage or nil
         if type(usage) == "table" then
-            state.usage.input = (json.value(usage.input_tokens) or 0)
-                + (json.value(usage.cache_read_input_tokens) or 0)
-                + (json.value(usage.cache_creation_input_tokens) or 0)
+            state.usage.input = (math.tointeger(usage.input_tokens) or 0)
+                + (math.tointeger(usage.cache_read_input_tokens) or 0)
+                + (math.tointeger(usage.cache_creation_input_tokens) or 0)
         end
     elseif kind == "content_block_start" then
         local block = type(event.content_block) == "table" and event.content_block or {}
-        local index = (math.tointeger(json.value(event.index)) or 0) + 1
-        state.blocks[index] = { type = block.type, id = block.id, name = block.name, json = {} }
+        local index = math.tointeger(json.value(event.index) or 0)
+        if index ~= #state.blocks then return "Unexpected Messages content block index." end
+        state.blocks[index + 1] = { type = block.type, id = block.id, name = block.name,
+            input = block.input, json = {} }
         if block.type == "tool_use" then emit({ type = "tool", name = block.name }) end
     elseif kind == "content_block_delta" then
         local index = (math.tointeger(json.value(event.index)) or 0) + 1
@@ -125,13 +127,16 @@ function M.feed(state, event_name, data, emit)
             emit({ type = "text", text = delta.text })
         elseif delta.type == "thinking_delta" and type(delta.thinking) == "string" then
             emit({ type = "reasoning", text = delta.thinking })
-        elseif delta.type == "input_json_delta" and block and type(delta.partial_json) == "string" then
+        elseif delta.type == "input_json_delta" then
+            if not block or block.type ~= "tool_use" or type(delta.partial_json) ~= "string" then
+                return "Unexpected Messages tool arguments."
+            end
             block.json[#block.json + 1] = delta.partial_json
         end
     elseif kind == "message_delta" then
         local delta = type(event.delta) == "table" and event.delta or {}
         if type(delta.stop_reason) == "string" then state.stop_reason = delta.stop_reason end
-        if type(event.usage) == "table" then state.usage.output = json.value(event.usage.output_tokens) end
+        if type(event.usage) == "table" then state.usage.output = math.tointeger(event.usage.output_tokens) end
     elseif kind == "message_stop" then
         state.done = true
     end
@@ -141,23 +146,26 @@ end
 -- Produce the final reply from the stream state.
 --@param state table Stream state after the last event.
 --@return table|nil Reply with text, completed tool calls, stop reason and usage, or nil on truncation.
---@return string|nil Error when the connection ended before a terminal event or stop reason.
+--@return string|nil Error for an interrupted or refused reply or an incomplete tool batch.
 function M.finish(state)
     if not state.done and not state.stop_reason then
         return nil, "Model stream ended before the reply was complete."
     end
-    if state.stop_reason == "max_tokens" then
+    if state.stop_reason == "max_tokens" or state.stop_reason == "model_context_window_exceeded" then
         return { text = table.concat(state.text), tool_calls = {}, stop_reason = "max_tokens", usage = state.usage }
     end
+    if state.stop_reason == "refusal" then return nil, "Model refused the request." end
     local calls = {}
     for index = 1, #state.blocks do
         local block = state.blocks[index]
         if block and block.type == "tool_use" then
             local arguments = table.concat(block.json)
+            if arguments == "" and block.input ~= nil then arguments = json.encode(block.input) end
             calls[#calls + 1] = { id = block.id or ("toolu_" .. index), name = block.name or "", arguments = arguments ~= "" and arguments or "{}" }
         end
     end
     local reason = state.stop_reason
+    if reason == "tool_use" and #calls == 0 then return nil, "Missing Messages tool calls." end
     if reason == "end_turn" or reason == "stop_sequence" then reason = "end" end
     if #calls > 0 then reason = "tool_use" end
     return { text = table.concat(state.text), tool_calls = calls, stop_reason = reason or "end", usage = state.usage }

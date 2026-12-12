@@ -120,6 +120,11 @@ Type a task into the box at the bottom of the window.
 ``Esc``          Stop the current task
 ===============  ======================================================
 
+To give further instructions during a task, type a message and click
+**Steer** or press ``Enter``. The current tool finishes first. The remaining
+actions in that batch are skipped. To interrupt a running command,
+press ``Esc`` first.
+
 Replies appear as they arrive. Grey lines that begin with ``»`` show
 each tool yaca uses and what it returned. The agent has these tools:
 
@@ -138,6 +143,11 @@ Conversations are saved automatically. **File > Open conversation**
 continues an earlier one, and **File > New conversation** starts afresh.
 When a conversation grows long, its older part is replaced by a summary;
 **Chat > Compact context** does the same on request.
+
+After an interruption, choose **Chat > Resume task** if the last item is
+your message or a tool result. The model continues from the saved
+conversation. If an action's result was not saved before exit, check the
+actual state of the files or system first.
 
 5.4 Project instructions
 ~~~~~~~~~~~~~~~~~~~~~~~~
@@ -159,8 +169,11 @@ Standard   Reads inside the workspace freely. Asks before writing,
 Read-only  Only reads. Writing, deleting and commands are refused.
 =========  ============================================================
 
-Each request for approval offers **Allow**, **Allow for this session**
-and **Deny**.
+Choose **Allow** or **Deny** for a single action. **Allow for this
+session** covers actions of the same kind. Operations outside the
+workspace or through links require individual approval. If the model
+requests the same action in succession, yaca asks for approval from the
+third request onwards.
 
    **Caution:** Commands and Lua code run with your own user rights,
    like any program you start yourself. yaca asks first but does not

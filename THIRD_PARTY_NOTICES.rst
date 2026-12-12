@@ -35,7 +35,7 @@ Component                         Purpose               License
                                   Windows XP
 `Mozilla CA list`_ 2026-08-13     Trusted root          Mozilla Public
                                   certificates          License 2.0
-`luainstaller`_ 1.8.3             Packaging tool and    GNU Lesser General
+`luainstaller`_ 1.8.5             Packaging tool and    GNU Lesser General
                                   launcher              Public License v3.0
 `MinGW-w64`_ and libgcc, GCC 16   Windows startup code  ZPL 2.1 and the GCC
                                   and GCC runtime       Runtime Library

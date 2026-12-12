@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-10
+Date: 2026-12-12
 File: run.lua
 Description: Unit tests for the pure-Lua parts of yaca and the file-system native functions. Run with the 32-bit interpreter the build produces: build\host\lua.exe test\run.lua
 ]]
@@ -263,6 +263,38 @@ test("interrupted model tool calls", function()
         equal(reply.text, "partial")
         equal(#reply.tool_calls, 0, "incomplete tools discarded")
     end
+end)
+
+-- Reject ambiguous stream fragments and late provider refusals before dispatching any action.
+--@param none No arguments.
+--@return nil No return value.
+--@error Raises if an incomplete call survives or a complete unfragmented input disappears.
+test("streamed batch integrity", function()
+    -- Ignore the tool announcement while checking the final decision.
+    --@param delta table Streamed announcement.
+    --@return nil No return value.
+    local function ignore(delta) end
+    local open = openai.new_state()
+    local partial = '{"choices":[{"delta":{"tool_calls":[{"index":1,"id":"a","function":{"name":"list"}}]}}]}'
+    assert(not openai.feed(open, "message", partial, ignore))
+    open.stop_reason = "tool_calls"
+    assert(not openai.finish(open), "missing index zero")
+    local conflict = partial:gsub('"id":"a"', '"id":"b"')
+    assert(openai.feed(open, "message", conflict, ignore), "id changed midway")
+    open = openai.new_state()
+    assert(not openai.feed(open, "message", partial:gsub('"index":1', '"index":0'), ignore))
+    open.stop_reason = "content_filter"
+    assert(not openai.finish(open), "filtered action")
+    local anth = anthropic.new_state()
+    local block = '{"index":0,"content_block":{"type":"tool_use","name":"read","id":"r","input":{"path":"file"}}}'
+    assert(not anthropic.feed(anth, "content_block_start", block, ignore))
+    anth.stop_reason = "tool_use"
+    equal(assert(anthropic.finish(anth)).tool_calls[1].arguments, '{"path":"file"}')
+    anth.stop_reason = "refusal"
+    assert(not anthropic.finish(anth), "refused action")
+    assert(anthropic.feed(anth, "content_block_start", block, ignore), "duplicate block")
+    assert(anthropic.feed(anthropic.new_state(), "content_block_delta",
+        '{"index":0,"delta":{"type":"input_json_delta","partial_json":"{}"}}', ignore))
 end)
 
 -- Permission decisions for each profile and location.
@@ -555,6 +587,46 @@ test("file tools", function()
     assert(text:find("a.txt", 1, true), text)
 end)
 
+-- Read beyond the old prefix and across CRLF and multi-byte boundaries in a real Unicode file.
+--@param none No arguments.
+--@return nil No return value.
+--@effect Writes a large log to the scratch folder and reads several pages from it.
+--@error Raises for missing, duplicated or broken lines, a stale handle or an incorrect next offset.
+test("paged log reader", function()
+    local name = "大日志.txt"
+    local path = util.join(scratch, name)
+    local context = { workspace = scratch }
+    -- Allow the log scan to proceed.
+    --@param none No arguments.
+    --@return boolean Always false.
+    context.cancelled = function() return false end
+    local prefix = "\239\187\191" .. string.rep("x", 65532) .. "\r"
+    local split = "\n" .. string.rep("a", 65530) .. "\nxy中\r"
+    local page = string.rep("long log line\r\n", 45000)
+    assert(native.fs_write(path, prefix .. split .. page .. "目标\n\nlast"))
+    local rows, failed = tools.read.run(context, { path = name, offset = 3, limit = 1 })
+    assert(not failed and rows:find("     3  xy中\n[lines 3-3; continue with offset 4]", 1, true), rows)
+    rows, failed = tools.read.run(context, { path = name, offset = 45004 })
+    assert(not failed, rows)
+    equal(rows, " 45004  目标\n 45005  \n 45006  last\n[end of file, 45006 lines]")
+    rows, failed = tools.read.run(context, { path = name, offset = 45007 })
+    assert(failed and rows:find("past the end"))
+    -- Cancel before reading the second block.
+    --@param none No arguments.
+    --@return boolean Always true.
+    context.cancelled = function() return true end
+    rows, failed = tools.read.run(context, { path = name, offset = 45004 })
+    assert(failed and rows:find("cancelled"))
+    assert(native.fs_write(path, string.rep(string.rep("中", 900) .. "\n", 20)))
+    rows, failed = tools.read.run(context, { path = name })
+    assert(not failed and utf8.len(rows) and #rows <= tools.RESULT_LIMIT)
+    assert(rows:find("[...]", 1, true) and rows:find("continue with offset 15", 1, true))
+    assert(native.fs_write(path, "x\0binary"))
+    rows, failed = tools.read.run(context, { path = name })
+    assert(failed and rows:find("binary"))
+    assert(native.fs_remove(path))
+end)
+
 -- Embedded Lua file helpers use the selected workspace while preserving native return values.
 --@param none No arguments.
 --@return nil No return value.
@@ -601,6 +673,8 @@ test("sessions", function()
     local loaded = sessions.load(data, session.id)
     equal(loaded.title, session.title, "title")
     equal(loaded.messages[2].tool_calls[1].name, "list", "tool calls")
+    equal(loaded.messages[3].tool_call_id, "1")
+    assert(loaded.messages[3].is_error and loaded.messages[3].content:find("Interrupted"))
     local list = sessions.list(data)
     equal(list[1].title, session.title, "listed title")
     equal(list[1].workspace, "C:\\work", "listed workspace")
@@ -617,7 +691,8 @@ test("session recovery", function()
     assert(fsx.mkdirs(folder))
     local file = util.join(folder, "renamed.json")
     for _, invalid in ipairs({ 'null', '{"messages":null}', '{"messages":[false]}',
-        '{"messages":[{"role":"assistant","tool_calls":[{}]}]}' }) do
+        '{"messages":[{"role":"assistant","tool_calls":[{}]}]}',
+        '{"messages":[{"role":"tool","tool_call_id":"orphan"}]}' }) do
         assert(native.fs_write(file, invalid))
         local session, err = sessions.load(data, "renamed")
         assert(not session and err, "corrupt session must return an error")
@@ -630,6 +705,8 @@ test("session recovery", function()
     assert(sessions.save(data, session))
     equal(native.fs_stat(util.join(folder, "former.json")), nil)
 end)
+
+assert(loadfile("test/agent_loop.lua"))(test, equal, scratch)
 
 print(string.format("tests: %d passed, %d failed", passed, failed))
 for _, line in ipairs(failures) do print("  FAIL " .. line) end

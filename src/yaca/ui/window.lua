@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-09
+Date: 2026-12-12
 File: window.lua
 Description: The main window: workspace bar, RichEdit transcript, chat input with Send and Stop, status bar and menu. Renders conversation messages, streamed replies and tool activity into the transcript.
 ]]
@@ -16,7 +16,7 @@ local M = {}
 
 M.MENU = {
     new = 1001, open = 1002, workspace = 1003, data = 1004, exit = 1005,
-    stop = 1101, compact = 1102,
+    stop = 1101, compact = 1102, resume = 1103,
     model = 1201, standard = 1202, readonly = 1203,
     about = 1301,
 }
@@ -58,6 +58,7 @@ function M.create(handlers)
         } },
         { text = t("menu_chat"), items = {
             { id = M.MENU.stop, text = t("menu_stop") },
+            { id = M.MENU.resume, text = t("menu_resume") },
             { id = M.MENU.compact, text = t("menu_compact") },
         } },
         { text = t("menu_settings"), items = {
@@ -179,10 +180,12 @@ end
 -- Switch the input controls between idle and busy.
 --@param self table Window object.
 --@param busy boolean True while a turn runs.
+--@param steer boolean|nil Allow additional messages during a normal turn.
 --@return nil No return value.
---@effect Enables or disables buttons and menu items.
-function M.set_busy(self, busy)
-    native.ui_enable(self.send, not busy)
+--@effect Sets the send button caption and enables or disables buttons and menu items.
+function M.set_busy(self, busy, steer)
+    native.ui_enable(self.send, not busy or steer == true)
+    native.ui_text(self.send, t(steer and "steer" or "send"))
     native.ui_enable(self.stop, busy)
     native.ui_enable(self.change, not busy)
     native.ui_menu_enable(self.window, M.MENU.stop, busy)

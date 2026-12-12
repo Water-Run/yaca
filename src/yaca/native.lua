@@ -1,8 +1,8 @@
 --[[
 Author: WaterRun
-Date: 2026-12-09
+Date: 2026-12-12
 File: native.lua
-Description: Returns the yaca.native C module that the yaca static Lua library preloads. Tests running on a stock interpreter install a stand-in through package.loaded before requiring application modules.
+Description: Allows LuaInstaller 1.8 to resolve the statically preloaded module during dependency scanning. The 1.9 static module declaration bypasses this file.
 ]]
 
 local loaded = package.loaded["yaca.native"]

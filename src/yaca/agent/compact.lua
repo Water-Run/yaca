@@ -1,8 +1,8 @@
 --[[
 Author: WaterRun
-Date: 2026-12-10
+Date: 2026-12-12
 File: compact.lua
-Description: Keeps long conversations inside the model's context window: estimates the size of the next request and, when it gets too large, replaces older history with a model-written summary while keeping the latest exchange.
+Description: Keeps long conversations inside the model's context window: estimates the size of the next request and, when it gets too large, replaces older history with a model-written summary while keeping the latest request and its most recent tool exchange.
 ]]
 
 local model = require("yaca.model")
@@ -31,6 +31,31 @@ function M.estimate(messages)
     return math.floor(bytes / 3)
 end
 
+-- Locate the last user request and the newest complete assistant/tool group.
+--@param messages table Paired session history.
+--@return integer Index of the last real user request, or zero.
+--@return integer Index of the latest tool batch in that request, or zero.
+local function boundaries(messages)
+    local newest = 0
+    for index = #messages, 1, -1 do
+        local message = messages[index]
+        if message.role == "user" and not message.summary then return index, newest end
+        if newest == 0 and message.role == "assistant" and #(message.tool_calls or {}) > 0 then
+            newest = index
+        end
+    end
+    return 0, 0
+end
+
+-- Avoid re-summarizing a summary when the only remaining material is the protected tail.
+--@param messages table Paired session history.
+--@return boolean True if an older turn or at least one earlier tool batch can be summarized.
+function M.can_compact(messages)
+    local user, newest = boundaries(messages)
+    local first = messages[1] and messages[1].summary and 3 or 1
+    return user > first or (user > 0 and newest > user + 1)
+end
+
 -- Tell whether the conversation should be compacted before the next request.
 --@param session table Session with messages and the last reported input token count.
 --@param context_window integer Model context window in tokens.
@@ -39,7 +64,7 @@ end
 function M.needed(session, context_window, system_tokens)
     local estimate = M.estimate(session.messages) + system_tokens
     if session.last_input and session.last_input > estimate then estimate = session.last_input end
-    return estimate > context_window * M.TRIGGER and #session.messages > 2
+    return estimate > context_window * M.TRIGGER and M.can_compact(session.messages)
 end
 
 -- Render messages as a plain transcript for the summarizer.
@@ -64,40 +89,45 @@ local function transcript(messages, limit)
     return util.clip_middle(table.concat(parts, "\n\n"), limit)
 end
 
--- Find where the latest user request starts, so it is kept verbatim.
---@param messages table yaca messages.
---@return integer Index of the last plain user message, or #messages + 1 when there is none.
-local function tail_start(messages)
-    for index = #messages, 1, -1 do
-        if messages[index].role == "user" then return index end
-    end
-    return #messages + 1
-end
-
--- Summarize older history and rebuild the message list (call from a scheduled coroutine).
---@param session table Session whose messages are replaced on success.
+-- Summarize older turns and, if necessary, older complete batches in a single long turn.
+--@param session table Session whose messages are replaced only after a successful summary.
 --@param model_settings table Model call settings.
 --@param context_window integer Model context window in tokens.
---@param hooks table on_start(request_id) for cancellation.
---@return boolean|nil True when the history was compacted, nil on failure.
+--@param hooks table Optional on_start(request_id) and cancelled() callbacks.
+--@return boolean|nil True when the history was compacted, nil on failure or cancellation.
 --@return string|nil Error message on failure.
---@effect Sends older messages to the model, replaces them with a summary on success,
--- and clears the previous input-token estimate. The current exchange stays intact.
+--@effect Sends history to the model without streaming its response to the transcript.
+-- Replaces the old history and resets the previous input estimate after success.
 function M.run(session, model_settings, context_window, hooks)
     local messages = session.messages
-    local start = tail_start(messages)
-    local older = {}
-    for index = 1, start - 1 do older[#older + 1] = messages[index] end
-    if #older == 0 then return nil, "nothing to compact" end
+    if not M.can_compact(messages) then return nil, "nothing to compact" end
+    local user, newest = boundaries(messages)
+    local older, tail = {}, {}
+    for index = 1, user - 1 do older[#older + 1] = messages[index] end
+    for index = user, #messages do tail[#tail + 1] = messages[index] end
+    -- Preserve the entire current exchange whenever summarizing previous turns is enough.
+    local only_summary = #older == 2 and older[1].summary
+    if newest > user + 1 and (#older == 0 or only_summary
+        or M.estimate(tail) > context_window * M.TRIGGER) then
+        for index = user, newest - 1 do older[#older + 1] = messages[index] end
+        tail = { messages[user] }
+        for index = newest, #messages do tail[#tail + 1] = messages[index] end
+    end
     local budget = math.floor(context_window * 1.5)
     local request = { { role = "user", content = "Summarize this conversation:\n\n" .. transcript(older, budget) } }
-    local reply, err = model.complete(model_settings, M.SUMMARY_PROMPT, request, {}, hooks)
+    local reply, err = model.complete(model_settings, M.SUMMARY_PROMPT, request, {}, { on_start = hooks.on_start })
+    if hooks.cancelled and hooks.cancelled() then return nil, "cancelled" end
     if not reply then return nil, err end
+    if reply.stop_reason == "max_tokens" or #(reply.tool_calls or {}) > 0 then
+        return nil, "the model did not finish the summary"
+    end
     local summary = util.trim(reply.text)
     if summary == "" then return nil, "the model returned an empty summary" end
-    local rebuilt = { { role = "user", content = "[Summary of the earlier conversation]\n\n" .. summary } }
-    rebuilt[#rebuilt + 1] = { role = "assistant", content = "Understood. I will continue from this summary." }
-    for index = start, #messages do rebuilt[#rebuilt + 1] = messages[index] end
+    local rebuilt = {
+        { role = "user", summary = true, content = "[Summary of the earlier conversation]\n\n" .. summary },
+        { role = "assistant", content = "Understood. I will continue from this summary." },
+    }
+    for _, message in ipairs(tail) do rebuilt[#rebuilt + 1] = message end
     session.messages = rebuilt
     session.last_input = nil
     return true

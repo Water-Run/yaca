@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-10
+Date: 2026-12-12
 File: sessions.lua
 Description: Stores conversations as JSON files in __yaca__/sessions so they travel with the executable, and lists them for the Open Conversation dialog.
 ]]
@@ -8,6 +8,7 @@ Description: Stores conversations as JSON files in __yaca__/sessions so they tra
 local native = require("yaca.native")
 local json = require("yaca.json")
 local util = require("yaca.util")
+local history = require("yaca.agent.history")
 
 local M = {}
 
@@ -55,6 +56,7 @@ function M.save(data_dir, session)
         '"created":' .. json.encode(session.created),
         '"updated":' .. json.encode(session.updated),
         '"usage":' .. json.encode(json.object(session.usage)),
+        '"last_input":' .. json.encode(session.last_input or json.null),
         '"messages":' .. json.encode(json.array(session.messages)) .. "}",
     }
     return native.fs_write(path_of(data_dir, session.id), table.concat(fields, ","))
@@ -69,28 +71,25 @@ end
 
 -- Validate a stored message and normalize optional Chat Completions fields.
 --@param message any Decoded message from the private, newly read session record.
---@return boolean True when the conversation renderer and protocol adapters can use this message.
+--@return boolean True when the basic fields are ready for history.restore to check tool pairings.
 --@effect Maps absent or null content to empty text and null tool calls to nil on success.
 local function prepare_message(message)
     if type(message) ~= "table" then return false end
     if message.role ~= "user" and message.role ~= "assistant" and message.role ~= "tool" then return false end
     local content = json.value(message.content)
     if content ~= nil and type(content) ~= "string" then return false end
-    if message.role == "tool" and type(message.tool_call_id) ~= "string" then return false end
-    local calls = json.value(message.tool_calls)
-    if calls ~= nil then
-        if not is_list(calls) then return false end
-        for _, call in ipairs(calls) do
-            if type(call) ~= "table" or type(call.id) ~= "string" or type(call.name) ~= "string"
-                or type(call.arguments) ~= "string" then return false end
-        end
+    if message.role == "tool" then
+        if type(message.tool_call_id) ~= "string" then return false end
+        if message.is_error ~= nil and type(message.is_error) ~= "boolean" then return false end
     end
+    local calls = json.value(message.tool_calls)
+    if calls ~= nil and (message.role ~= "assistant" or not is_list(calls)) then return false end
     message.content = content or ""
     message.tool_calls = calls
     return true
 end
 
--- Load a session from disk, using its selected filename as the id on future saves.
+-- Load a session by filename and repair missing tool outcomes without executing any action.
 --@param data_dir string Absolute data folder.
 --@param id string Session id.
 --@return table|nil Session record, or nil when missing or corrupt.
@@ -103,6 +102,9 @@ function M.load(data_dir, id)
     for index, message in ipairs(record.messages) do
         if not prepare_message(message) then return nil, "invalid session message " .. index end
     end
+    local messages, history_error = history.restore(record.messages)
+    if not messages then return nil, history_error end
+    record.messages = messages
     record.id = id
     record.title = type(record.title) == "string" and record.title or ""
     record.workspace = type(record.workspace) == "string" and record.workspace or ""

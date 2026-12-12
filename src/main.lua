@@ -1,14 +1,14 @@
 --[[
 Author: WaterRun
-Date: 2026-12-09
+Date: 2026-12-12
 File: main.lua
 Description: Entry point of yaca.exe. Starts the window application, or one of the built-in self-tests, and turns any startup failure into a message box because the program has no console.
 ]]
 
 local native = require("yaca.native")
 
--- Arguments come from the wide command line: the launcher's ANSI argv loses non-ANSI characters.
-local argv = native.sys_args()
+-- Only the legacy preload hook needs a wide command-line fallback.
+local argv = native.sys_args and native.sys_args() or arg
 
 -- Dispatch to the application or a self-test according to the command line.
 --@param none Uses the enclosing argv table.

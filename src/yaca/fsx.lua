@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-10
+Date: 2026-12-12
 File: fsx.lua
 Description: File system conveniences over yaca.native: recursive directory creation, text reads with encoding repair and cooperative recursive walks for search.
 ]]
@@ -51,17 +51,11 @@ function M.stat(path)
     return (native.fs_stat(path))
 end
 
--- Read a file as UTF-8 text, converting legacy ANSI text when it is not valid UTF-8.
---@param path string Absolute file path.
---@param limit integer|nil Maximum number of bytes to read.
---@return string|nil Text with LF line ends, or nil on failure.
---@return boolean|string Truncated flag on success, error message on failure.
---@return boolean|nil True when the file looks binary.
-function M.read_text(path, limit)
-    local bytes, truncated = native.fs_read(path, limit)
-    if not bytes then return nil, truncated end
-    if bytes:find("\0", 1, true) then return "", truncated, true end
-    bytes = bytes:gsub("^\239\187\191", "")
+-- Decode a byte string without mistaking a cut UTF-8 suffix for a legacy code page.
+--@param bytes string Raw bytes without an initial BOM.
+--@param truncated boolean True when a read limit may have split the last character.
+--@return string UTF-8 text, using the Windows ANSI code page for legacy files.
+local function decode(bytes, truncated)
     local valid, invalid = utf8.len(bytes)
     if not valid and truncated and #bytes - invalid < 3 then
         -- Preserve a valid prefix if the read stopped partway through its next character.
@@ -79,7 +73,80 @@ function M.read_text(path, limit)
         local decoded = native.text_decode(bytes, "ansi")
         bytes = utf8.len(decoded) and decoded or util.valid_utf8(bytes)
     end
-    return util.lf(bytes), truncated, false
+    return bytes
+end
+
+-- Read a file as UTF-8 text, converting legacy ANSI text when it is not valid UTF-8.
+--@param path string Absolute file path.
+--@param limit integer|nil Maximum number of bytes to read.
+--@return string|nil Text with LF line ends, or nil on failure.
+--@return boolean|string Truncated flag on success, error message on failure.
+--@return boolean|nil True when the file looks binary.
+function M.read_text(path, limit)
+    local bytes, truncated = native.fs_read(path, limit)
+    if not bytes then return nil, truncated end
+    if bytes:find("\0", 1, true) then return "", truncated, true end
+    bytes = bytes:gsub("^\239\187\191", "")
+    return util.lf(decode(bytes, truncated)), truncated, false
+end
+
+-- Visit a page of lines without retaining skipped text or a long unterminated line.
+--@param path string Absolute UTF-8 path.
+--@param size integer Byte length at the start of the operation; ignore subsequent appends.
+--@param offset integer First requested line, starting at one.
+--@param visit function Receives the line number and a UTF-8 preview, returning false when full.
+--@param checkpoint function Returns false on cancellation and may yield between blocks.
+--@return integer|nil Last accepted or skipped line number; nil on failure.
+--@return boolean|string True when more lines remain, false at EOF or an error message on failure.
+--@effect Reads a single file handle in bounded blocks and closes it on every exit.
+--@error Propagates callback failures after closing the reader.
+function M.read_lines(path, size, offset, visit, checkpoint)
+    local file <close>, err = native.fs_open_read(path)
+    if not file then return nil, err end
+    local remaining, number, prefix = size, 0, ""
+    local after_cr, pending = false, false
+    -- Complete one logical line, keeping its preview in the result only if space remains.
+    --@param none Uses the current prefix and line counter.
+    --@return boolean True when scanning should continue.
+    --@effect Delivers the line, increments the counter and discards its buffered bytes.
+    local function finish()
+        local next_line = number + 1
+        if next_line >= offset then
+            local text, clipped = util.truncate(decode(prefix, #prefix > 2000), 2000)
+            if not visit(next_line, text .. (clipped and " [...]" or "")) then return false end
+        end
+        number, prefix, pending = next_line, "", false
+        return true
+    end
+    while remaining > 0 do
+        if remaining < size and not checkpoint() then return nil, "cancelled" end
+        local block, reason = file:read(math.min(65536, remaining))
+        if reason then return nil, util.valid_utf8(reason) end
+        if not block then break end
+        local first = remaining == size
+        remaining = remaining - #block
+        if block:find("\0", 1, true) then return nil, "looks like a binary file" end
+        if first then block = block:gsub("^\239\187\191", "") end
+        local pos = 1
+        while pos <= #block do
+            if after_cr and block:byte(pos) == 10 then pos = pos + 1 end
+            after_cr = false
+            if pos > #block then break end
+            local stop = block:find("[\r\n]", pos)
+            pending = true
+            if number + 1 >= offset and #prefix < 2004 then
+                local last = stop and stop - 1 or #block
+                prefix = prefix .. block:sub(pos, math.min(last, pos + 2003 - #prefix))
+            end
+            if not stop then break end
+            if not finish() then return number, true end
+            after_cr, pos = block:byte(stop) == 13, stop + 1
+        end
+    end
+    if pending or number == 0 then
+        if not finish() then return number, true end
+    end
+    return number, false
 end
 
 -- Walk readable directories depth-first, skipping configured directory names and reparse points.

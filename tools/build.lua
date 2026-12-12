@@ -1,13 +1,14 @@
 --[[
 Author: WaterRun
-Date: 2026-12-10
+Date: 2026-12-12
 File: build.lua
-Description: Builds the single-file yaca.exe: verifies pinned sources, compiles Lua 5.5, Mbed TLS and the native layer into one static Lua library, packages src/ with luainstaller (no-extract single file) and audits the result for Windows XP compatibility.
+Description: Builds the single-file yaca.exe: verifies pinned sources, builds stock Lua 5.5 and a static yaca.native module including Mbed TLS, packages src/ with luainstaller (no-extract single file) and audits the result for Windows XP compatibility.
 ]]
 
 -- Usage (from Git Bash in the repository root):
 --   lua55 tools/build.lua            build build/out/yaca.exe
 --   lua55 tools/build.lua dist       build, audit and create the portable ZIP
+--   lua55 tools/build.lua preview <checkout>  test LuaInstaller 1.9 under build/preview
 --   lua55 tools/build.lua clean      remove build outputs, keep the download cache
 -- Environment:
 --   YACA_MINGW32  directory holding an i686 msvcrt gcc (default C:/SoftWare/msys2/mingw32/bin)
@@ -26,7 +27,8 @@ local SRC = BUILD .. "/src"
 local OBJ = BUILD .. "/obj"
 local PREFIX = BUILD .. "/prefix"
 local GEN = BUILD .. "/gen"
-local OUT = BUILD .. "/out"
+local PREVIEW = arg[1] == "preview"
+local OUT = BUILD .. (PREVIEW and "/preview" or "/out")
 
 -- Every child command runs with the toolchain first on PATH so gcc finds cc1 and its DLLs.
 local PATH_PREFIX = 'set "PATH=' .. MINGW:gsub("/", "\\") .. ';%PATH%" && '
@@ -43,11 +45,14 @@ local CFLAGS = {
     "-ffunction-sections", "-fdata-sections",
 }
 
--- Libraries and objects appended by the compiler wrapper when luainstaller links an executable.
+-- The console test host and the 1.8 launcher use a preload hook; 1.9 handles registration itself.
+local SYSTEM_LIBRARIES = { "ws2_32", "ole32", "uuid", "gdi32", "comctl32" }
 local LINK_EXTRA = {
+    "-DluaL_openselectedlibs=yaca_openlibs", OBJ .. "/native/preload.o",
+    PREFIX .. "/lib/libyaca.a", PREFIX .. "/lib/liblua.a",
     "-mwindows", "-static", "-static-libgcc", "-Wl,--gc-sections",
-    "-lws2_32", "-lole32", "-luuid",
 }
+for _, name in ipairs(SYSTEM_LIBRARIES) do LINK_EXTRA[#LINK_EXTRA + 1] = "-l" .. name end
 
 -- Imports that do not exist on Windows XP SP3 or pull a CRT that XP lacks.
 local BANNED_IMPORTS = {
@@ -61,11 +66,11 @@ local BANNED_IMPORTS = {
     "SetProcessDpiAwarenessContext", "GetDpiForWindow", "libwinpthread", "libgcc_s",
 }
 
--- gdi32 and comctl32 are loaded at run time; see native/ui.c.
+-- Keep the application import policy independent of the packager system DLL list.
 local ALLOWED_DLLS = {
     ["kernel32.dll"] = true, ["user32.dll"] = true, ["advapi32.dll"] = true,
     ["shell32.dll"] = true, ["ole32.dll"] = true, ["ws2_32.dll"] = true,
-    ["msvcrt.dll"] = true,
+    ["msvcrt.dll"] = true, ["gdi32.dll"] = true, ["comctl32.dll"] = true,
 }
 
 -- Print a progress line.
@@ -359,7 +364,7 @@ end
 local function write_wrapper(resource)
     mkdir(BUILD .. "/tools")
     local extra = { quote(resource) }
-    for _, flag in ipairs(LINK_EXTRA) do extra[#extra + 1] = flag end
+    for _, flag in ipairs(LINK_EXTRA) do extra[#extra + 1] = quote(flag) end
     local path = BUILD .. "/tools/yaca-gcc.cmd"
     write_file(path, table.concat({
         "@echo off",
@@ -386,7 +391,24 @@ local function write_wrapper(resource)
     return path
 end
 
--- Build the static Lua library that also contains Mbed TLS and the yaca native layer.
+-- Archive objects through a response file so long paths stay within the cmd.exe limit.
+--@param name string Library file name relative to the prefix lib directory.
+--@param objects table Ordered object paths.
+--@return nil No return value.
+--@effect Replaces the named static archive and writes its response file.
+--@error Stops the build if writing the response or creating the archive fails.
+local function archive(name, objects)
+    local library = PREFIX .. "/lib/" .. name
+    local response = OBJ .. "/" .. name .. ".rsp"
+    local quoted = {}
+    for index, object in ipairs(objects) do quoted[index] = quote(object) end
+    write_file(response, table.concat(quoted, "\n") .. "\n")
+    remove_product(library)
+    run({ AR, "rcs", library, "@" .. response }, "archive " .. name)
+    say("static library", library, tostring(#objects) .. " objects")
+end
+
+-- Build stock Lua and the static yaca.native module with its TLS implementation and CA bundle.
 --@param lua_dir string Extracted Lua source directory.
 --@param tls_dir string Extracted and patched Mbed TLS directory.
 --@param pem string Verified CA bundle path.
@@ -404,7 +426,7 @@ local function build_library(lua_dir, tls_dir, pem)
     end
     local lua_sources = {}
     for _, name in ipairs(c_files(lua_dir .. "/src")) do
-        if name ~= "lua.c" and name ~= "luac.c" and name ~= "linit.c" then
+        if name ~= "lua.c" and name ~= "luac.c" then
             lua_sources[#lua_sources + 1] = lua_dir .. "/src/" .. name
         end
     end
@@ -417,33 +439,22 @@ local function build_library(lua_dir, tls_dir, pem)
         native_sources[#native_sources + 1] = ROOT .. "/native/" .. name
     end
     native_sources[#native_sources + 1] = generate_ca(pem)
-    local objects = {}
-    for _, object in ipairs(compile(lua_sources, OBJ .. "/lua", { lua_dir .. "/src" }, {})) do
-        objects[#objects + 1] = object
-    end
-    for _, object in ipairs(compile(tls_sources, OBJ .. "/mbedtls", { tls_dir .. "/include", tls_dir .. "/library" }, {})) do
-        objects[#objects + 1] = object
-    end
-    -- Native objects always rebuild: they are small and track the working tree.
-    rmtree(OBJ .. "/native")
-    for _, object in ipairs(compile(native_sources, OBJ .. "/native",
-        { lua_dir .. "/src", tls_dir .. "/include", ROOT .. "/native" }, { "-Wall", "-Wextra", "-Wno-unused-parameter" })) do
-        objects[#objects + 1] = object
-    end
     mkdir(PREFIX .. "/include")
     mkdir(PREFIX .. "/lib")
     for _, header in ipairs({ "lua.h", "luaconf.h", "lualib.h", "lauxlib.h", "lua.hpp" }) do
         write_file(PREFIX .. "/include/" .. header, read_file(lua_dir .. "/src/" .. header))
     end
-    local library = PREFIX .. "/lib/liblua.a"
-    remove_product(library)
-    -- Feed the object list through a response file: the command line would exceed cmd.exe limits.
-    local response = OBJ .. "/objects.rsp"
-    local quoted = {}
-    for index, object in ipairs(objects) do quoted[index] = quote(object) end
-    write_file(response, table.concat(quoted, "\n") .. "\n")
-    run({ AR, "rcs", library, "@" .. response }, "archive liblua.a")
-    say("static library", library, tostring(#objects) .. " objects")
+    archive("liblua.a", compile(lua_sources, OBJ .. "/lua", { lua_dir .. "/src" }, {}))
+    -- Rebuild small first-party objects on every invocation, including the host preload hook.
+    rmtree(OBJ .. "/native")
+    local includes = { lua_dir .. "/src", tls_dir .. "/include", ROOT .. "/native" }
+    local flags = { "-Wall", "-Wextra", "-Wno-unused-parameter" }
+    local objects = compile(native_sources, OBJ .. "/native", includes, flags)
+    for _, object in ipairs(compile(tls_sources, OBJ .. "/mbedtls", { tls_dir .. "/include", tls_dir .. "/library" }, {})) do
+        objects[#objects + 1] = object
+    end
+    archive("libyaca.a", objects)
+    compile({ ROOT .. "/tools/preload.c" }, OBJ .. "/native", includes, flags)
 end
 
 -- Link a 32-bit console interpreter from the same static library, used to run luainstaller and tests.
@@ -457,7 +468,6 @@ local function build_host_lua(lua_dir)
     for _, flag in ipairs(CFLAGS) do arguments[#arguments + 1] = flag end
     arguments[#arguments + 1] = "-I" .. lua_dir .. "/src"
     arguments[#arguments + 1] = lua_dir .. "/src/lua.c"
-    arguments[#arguments + 1] = PREFIX .. "/lib/liblua.a"
     for _, flag in ipairs(LINK_EXTRA) do
         if flag ~= "-mwindows" then arguments[#arguments + 1] = flag end
     end
@@ -483,26 +493,37 @@ end
 
 -- Package src/ into the single-file executable with luainstaller.
 --@param luainstaller string luainstaller checkout path.
---@param wrapper string Compiler wrapper path.
 --@param lua string 32-bit interpreter built from the same Lua sources.
 --@return string Path of the produced executable.
 --@effect Clears a build-owned staging directory and creates the executable there.
 --@error Stops if luainstaller fails or omits the executable.
-local function package(luainstaller, wrapper, lua)
+local function package(luainstaller, lua)
     local staging = OBJ .. "/package"
     rmtree(staging)
     mkdir(staging)
+    local compiler, options = GCC, {}
+    if PREVIEW then
+        options = {
+            "--static-module " .. quote("yaca.native=" .. PREFIX .. "/lib/libyaca.a"),
+            "--windows-subsystem gui --windows-utf8-args",
+            "--windows-resource " .. quote(ROOT .. "/native/yaca.rc"),
+        }
+        for _, name in ipairs(SYSTEM_LIBRARIES) do options[#options + 1] = "--link-library " .. name end
+    else
+        compiler = write_wrapper(build_resources())
+    end
     local command = table.concat({
-        'set "LUAI_CC=' .. wrapper:gsub("/", "\\") .. '"',
+        PATH_PREFIX .. 'set "LUAI_CC=' .. compiler:gsub("/", "\\") .. '"',
         '&& set "LUA_PATH=" && set "LUA_CPATH="',
         '&& ' .. quote(lua) .. " " .. quote(luainstaller .. "/bin/luai.lua"),
         "-b --file --file-mode no-extract",
         "--lua-prefix " .. quote(PREFIX),
         "--max-deps 200",
+        table.concat(options, " "),
         "-o " .. quote(staging .. "/yaca"),
         quote(ROOT .. "/src/main.lua"),
     }, " ")
-    say("luainstaller", deps.luainstaller.version)
+    say("luainstaller", PREVIEW and ("preview from " .. luainstaller) or deps.luainstaller.version)
     if not os.execute('cd /d "' .. ROOT:gsub("/", "\\") .. '" && ' .. command) then die("luainstaller failed") end
     for _, candidate in ipairs({ staging .. "/yaca.exe", staging .. "/yaca/yaca.exe" }) do
         if exists(candidate) then return candidate end
@@ -544,6 +565,8 @@ local function main()
         local version = read_file(ROOT .. "/README.rst"):match("^yaca (%d+%.%d+%.%d+)[\r\n]")
         for _, path in ipairs({ SRC, OBJ, PREFIX, GEN, BUILD .. "/tools" }) do rmtree(path) end
         remove_product(BUILD .. "/host/lua.exe")
+        remove_product(BUILD .. "/preview/yaca.exe")
+        remove_product(BUILD .. "/preview/imports.txt")
         remove_product(OUT .. "/yaca.exe")
         remove_product(OUT .. "/imports.txt")
         if version then remove_product(OUT .. "/yaca-" .. version .. "-win32.zip") end
@@ -557,11 +580,16 @@ local function main()
     local lua_dir = extract(deps.lua, fetch(deps.lua))
     local tls_dir = extract(deps.mbedtls, fetch(deps.mbedtls))
     local pem = fetch(deps.cacert)
-    local luainstaller = fetch_luainstaller()
+    local luainstaller
+    if PREVIEW then
+        if not arg[2] or not exists(arg[2] .. "/bin/luai.lua") then die("preview needs a LuaInstaller checkout") end
+        luainstaller = arg[2]:gsub("\\", "/")
+    else
+        luainstaller = fetch_luainstaller()
+    end
     build_library(lua_dir, tls_dir, pem)
     local host_lua = build_host_lua(lua_dir)
-    local wrapper = write_wrapper(build_resources())
-    local exe = package(luainstaller, wrapper, host_lua)
+    local exe = package(luainstaller, host_lua)
     run({ STRIP, "--strip-all", exe }, "strip")
     local imports = audit(exe)
     mkdir(OUT)

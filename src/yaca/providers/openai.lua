@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-10
+Date: 2026-12-12
 File: openai.lua
 Description: OpenAI Chat Completions protocol adapter: maps yaca messages and tools to the wire format and folds streamed chunks into text, reasoning and tool calls. Works with most OpenAI-compatible services and local servers.
 ]]
@@ -89,8 +89,8 @@ function M.feed(state, event_name, data, emit)
     if not json.is_object(chunk) then return err or "Invalid Chat Completions event." end
     if type(chunk.error) == "table" then return tostring(chunk.error.message or data) end
     if type(chunk.usage) == "table" then
-        state.usage.input = json.value(chunk.usage.prompt_tokens) or state.usage.input
-        state.usage.output = json.value(chunk.usage.completion_tokens) or state.usage.output
+        state.usage.input = math.tointeger(chunk.usage.prompt_tokens) or state.usage.input
+        state.usage.output = math.tointeger(chunk.usage.completion_tokens) or state.usage.output
     end
     local choice = type(chunk.choices) == "table" and chunk.choices[1] or nil
     if type(choice) ~= "table" then return nil end
@@ -105,13 +105,19 @@ function M.feed(state, event_name, data, emit)
     if type(delta.tool_calls) == "table" then
         for _, part in ipairs(delta.tool_calls) do
             if not json.is_object(part) then return "Invalid streamed tool call." end
-            local index = (math.tointeger(json.value(part.index)) or 0) + 1
+            local position = math.tointeger(json.value(part.index) or 0)
+            if not position or position < 0 then return "Invalid streamed tool index." end
+            local index = position + 1
             local call = state.calls[index]
             if not call then
                 call = { id = "", name = "", arguments = {} }
                 state.calls[index] = call
+                state.call_count = (state.call_count or 0) + 1
             end
-            if type(json.value(part.id)) == "string" and part.id ~= "" then call.id = part.id end
+            if type(part.id) == "string" and part.id ~= "" then
+                if call.id ~= "" and call.id ~= part.id then return "Conflicting streamed tool ids." end
+                call.id = part.id
+            end
             local fn = type(part["function"]) == "table" and part["function"] or {}
             if type(json.value(fn.name)) == "string" and fn.name ~= "" then
                 call.name = call.name .. fn.name
@@ -128,7 +134,7 @@ end
 -- Produce the final reply from the stream state.
 --@param state table Stream state after the last event.
 --@return table|nil Reply with text, completed tool calls, stop reason and usage, or nil on truncation.
---@return string|nil Error when the connection ended before a terminal event or stop reason.
+--@return string|nil Error for an interrupted or filtered reply or an incomplete tool batch.
 function M.finish(state)
     if not state.done and not state.stop_reason then
         return nil, "Model stream ended before the reply was complete."
@@ -136,17 +142,18 @@ function M.finish(state)
     if state.stop_reason == "length" then
         return { text = table.concat(state.text), tool_calls = {}, stop_reason = "max_tokens", usage = state.usage }
     end
+    if state.stop_reason == "content_filter" then return nil, "Model response was filtered." end
     local calls = {}
-    for index = 1, #state.calls do
+    for index = 1, state.call_count or #state.calls do
         local call = state.calls[index]
-        if call and call.name ~= "" then
-            calls[#calls + 1] = {
-                id = call.id ~= "" and call.id or ("call_" .. index),
-                name = call.name,
-                arguments = table.concat(call.arguments),
-            }
-        end
+        if not call or call.name == "" then return nil, "Incomplete streamed tool call." end
+        calls[#calls + 1] = {
+            id = call.id ~= "" and call.id or ("call_" .. index),
+            name = call.name,
+            arguments = table.concat(call.arguments),
+        }
     end
+    if state.stop_reason == "tool_calls" and #calls == 0 then return nil, "Missing streamed tool calls." end
     local reason = state.stop_reason
     if reason == "stop" then reason = "end"
     elseif reason == "tool_calls" or reason == "function_call" then reason = "tool_use"

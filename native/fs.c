@@ -1,12 +1,14 @@
 /*
 Author: WaterRun
-Date: 2026-12-10
+Date: 2026-12-12
 File: fs.c
 Description: UTF-8 file system and system information functions built on wide-character Win32 APIs, so non-ASCII paths work on every supported Windows version.
 */
 
 #include "yaca.h"
 
+#include <errno.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -90,6 +92,51 @@ static int l_fs_read(lua_State *L)
   free(buffer);
   lua_pushboolean(L, truncated);
   return 2;
+}
+
+/* Close a read stream through Lua's standard file finalizer.
+ * @param L lua_State* State with the file userdata at index 1.
+ * @return int result One true value, or nil, the error message and errno.
+ * @ownership The io library clears closef before invoking us; fclose releases the stream.
+ */
+static int close_reader(lua_State *L)
+{
+  luaL_Stream *reader = (luaL_Stream *)luaL_checkudata(L, 1, LUA_FILEHANDLE);
+  errno = 0;
+  return luaL_fileresult(L, fclose(reader->f) == 0, NULL);
+}
+
+/* Lua: fs_open_read(path) opens a Unicode path for bounded sequential binary reads.
+ * @param L lua_State* State holding the UTF-8 file name.
+ * @return int result One Lua file handle, or nil, an error message and errno.
+ * @effect Opens the file read-only without translating CRLF or treating Ctrl-Z as EOF.
+ * @ownership The returned file closes explicitly, at Lua scope exit or during collection.
+ * @error Raises for an invalid path or userdata allocation failure.
+ */
+static int l_fs_open_read(lua_State *L)
+{
+  luaL_Stream *reader = (luaL_Stream *)lua_newuserdatauv(L, sizeof(*reader), 0);
+  WCHAR *path;
+  int code;
+  reader->f = NULL;
+  reader->closef = NULL;
+  /* @metatable LUA_FILEHANDLE Standard Lua I/O operations for this read-only stream.
+   * @field __index table File methods, including read and close.
+   * @field __close function Releases the stream at the end of a to-be-closed scope.
+   * @field __gc function Releases a still-open stream when collected.
+   * @field __tostring function Reports the file's identity or closed state.
+   */
+  luaL_setmetatable(L, LUA_FILEHANDLE);
+  path = yaca_check_wide(L, 1);
+  reader->f = _wfopen(path, L"rb");
+  code = errno;
+  free(path);
+  if (reader->f == NULL) {
+    errno = code;
+    return luaL_fileresult(L, 0, NULL);
+  }
+  reader->closef = close_reader;
+  return 1;
 }
 
 /* Writes all bytes to an open handle.
@@ -506,28 +553,9 @@ static int l_sys_info(lua_State *L)
   return 1;
 }
 
-/* Lua: sys_args() returns the command line arguments as UTF-8, without the program name.
- * The luainstaller launcher passes ANSI argv, which loses characters outside the code page.
- * @param L lua_State* Lua state receiving the list.
- * @return int result 1 value: array of argument strings (empty when parsing fails).
- */
-static int l_sys_args(lua_State *L)
-{
-  int count = 0, index;
-  LPWSTR *list = CommandLineToArgvW(GetCommandLineW(), &count);
-  lua_newtable(L);
-  if (list == NULL) return 1;
-  for (index = 1; index < count; index++) {
-    yaca_push_wide(L, list[index], -1);
-    lua_rawseti(L, -2, index);
-  }
-  LocalFree(list);
-  return 1;
-}
-
 static const luaL_Reg fs_functions[] = {
-  {"sys_args", l_sys_args},
   {"fs_read", l_fs_read},
+  {"fs_open_read", l_fs_open_read},
   {"fs_write", l_fs_write},
   {"fs_append", l_fs_append},
   {"fs_list", l_fs_list},

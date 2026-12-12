@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-09
+Date: 2026-12-12
 File: app.lua
 Description: Application controller: loads settings, chooses the workspace, owns the current conversation and agent, and connects agent callbacks, menus and dialogs to the main window.
 ]]
@@ -13,6 +13,7 @@ local sched = require("yaca.sched")
 local config = require("yaca.config")
 local sessions = require("yaca.sessions")
 local loop = require("yaca.agent.loop")
+local compact = require("yaca.agent.compact")
 local window = require("yaca.ui.window")
 local dialogs = require("yaca.ui.dialogs")
 
@@ -71,6 +72,9 @@ local function refresh(app, state)
         t("tokens", tokens(session.usage.input), tokens(session.usage.output)))
     native.ui_menu_check(app.window.window, window.MENU.standard, app.settings.permission ~= "readonly")
     native.ui_menu_check(app.window.window, window.MENU.readonly, app.settings.permission == "readonly")
+    native.ui_menu_enable(app.window.window, window.MENU.resume, loop.can_resume(app.agent))
+    native.ui_menu_enable(app.window.window, window.MENU.compact,
+        not app.agent.running and compact.can_compact(session.messages))
 end
 
 -- Build the agent callbacks that drive the window.
@@ -117,10 +121,11 @@ local function agent_ui(app)
         end,
         -- Show a notice; known keys are translated.
         --@param text string Notice key or text.
+        --@param ... any Values to interpolate in the localized notice.
         --@return nil No return value.
-        on_notice = function(text)
-            local known = { stopped = true, compacting = true, compacted = true, max_tokens = true, max_steps = true }
-            window.notice(view, known[text] and t(text) or text)
+        --@effect Appends a notice to the active transcript.
+        on_notice = function(text, ...)
+            window.notice(view, t(text, ...))
         end,
         -- Show an error.
         --@param text string Error message.
@@ -132,7 +137,7 @@ local function agent_ui(app)
         --@param busy boolean True while a turn runs.
         --@return nil No return value.
         on_busy = function(busy)
-            window.set_busy(view, busy)
+            window.set_busy(view, busy, loop.can_steer(app.agent))
             refresh(app, busy and t("thinking") or t("ready"))
             if not busy then native.ui_focus(view.input) end
         end,
@@ -203,6 +208,13 @@ local function on_menu(app, id)
         loop.cancel(app.agent)
     elseif app.agent.running then
         native.ui_message(owner, t("app_title"), t("busy"), "info")
+    elseif id == menu.resume then
+        if config.is_configured(app.settings) then
+            remember_workspace(app, app.session.workspace)
+            loop.resume(app.agent)
+        else
+            on_menu(app, menu.model)
+        end
     elseif id == menu.new then
         use_session(app, sessions.new(app.session.workspace))
     elseif id == menu.open then
@@ -268,13 +280,18 @@ end
 --@param app table Application state.
 --@param text string Message text.
 --@return boolean True when the message was accepted.
---@effect Starts an agent turn or opens the settings dialog when no model is configured.
+--@effect Starts or redirects a turn, or opens settings when no model is configured.
 local function on_submit(app, text)
     if not config.is_configured(app.settings) then
         on_menu(app, window.MENU.model)
         return false
     end
-    if app.agent.running then return false end
+    if app.agent.running then
+        if not loop.can_steer(app.agent) then return false end
+        if app.window.stream then window.notice(app.window, t("redirected")) end
+        window.user_message(app.window, text)
+        return loop.steer(app.agent, text)
+    end
     if #app.session.messages == 0 then window.truncate(app.window, 0) end
     window.user_message(app.window, text)
     remember_workspace(app, app.session.workspace)
