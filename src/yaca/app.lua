@@ -141,7 +141,7 @@ local function models(chat)
     labels[#labels + 1] = t(#rows > 0 and "manage_models" or "connect")
     images[#images + 1] = 0
     chat.connections, chat.choice_index = rows, index
-    native.ui_items(view.model, labels, index, images)
+    kit.items(view.model, labels, index, images)
     view.levels = catalog.efforts(active)
     local names, selected = {}, 1
     local chosen = chat.effort_profile == active and chat.effort or active.effort
@@ -149,7 +149,7 @@ local function models(chat)
         names[i] = t("effort_" .. level)
         if level == chosen then selected = i end
     end
-    native.ui_items(view.effort, names, selected)
+    kit.items(view.effort, names, selected)
     native.ui_enable(view.effort, #rows > 0 and #names > 1 and not view.busy)
     view.test_state = chat.testing == catalog.key(active, true) and chat.test_progress or probe.get(active)
     probe.paint(view.check, view.test_state)
@@ -264,7 +264,8 @@ local function sync(chat)
         chat.window.suggest()
     end
     native.ui_reverse(chat.window.input, chat.settings.reverse)
-    chat.window.reduced = not chat.settings.animate
+    chat.window.reduced = not chat.settings.animate or not chat.settings.animations or chat.settings.high_contrast
+    chat.window.effects = chat.settings.animations and not chat.settings.high_contrast
     chat.window.compact = chat.settings.compact
 end
 
@@ -789,10 +790,11 @@ local function apply_settings(app)
     tabs.layout(app.tabs)
     for _, item in ipairs(app.tabs.items) do
         local chat = item.chat
-        if item.mark and item.mark.reduced == app.settings.animate then
-            item.mark.reduced = not app.settings.animate
+        local reduced = not app.settings.animate or not app.settings.animations or app.settings.high_contrast
+        if item.mark and item.mark.reduced ~= reduced then
+            item.mark.reduced = reduced
             motion.stop(item.mark)
-            motion.set(item.mark, "idle")
+            motion.set(item.mark, item.mark.activity or "idle")
         end
         if chat then
             local view = chat.window
@@ -806,7 +808,8 @@ local function apply_settings(app)
                 sync(chat)
                 if view.welcome then window.welcome(view, config.missing(chat.settings) ~= nil) end
             end
-            view.reduced = not app.settings.animate
+            view.reduced = reduced
+            view.effects = app.settings.animations and not app.settings.high_contrast
             if view.shown then
                 motion.stop(view)
                 motion.set(view, view.welcome and "welcome" or view.busy and "waiting" or "idle")
@@ -897,6 +900,7 @@ local function on_menu(app, id)
                     --@return nil No return value.
                     --@effect Closes the chooser and opens a new identity without inheriting any secrets.
                     dialogs.providers(picker, function(index)
+                        if not index then navigate("connections") return end
                         local fresh = catalog.defaults(index)
                         fresh.preset, fresh.proxy, fresh.timeout, fresh.new = index, "", 300, true
                         if #app.profiles == 0 then app.new_profile = fresh end

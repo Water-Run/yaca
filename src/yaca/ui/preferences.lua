@@ -2,7 +2,7 @@
 Author: WaterRun
 Date: 2026-12-12
 File: preferences.lua
-Description: One Settings tab with a persistent category navigator. Each property page owns its controls, validation state, focus and pending edits for exactly one settings window.
+Description: Native multiline category tabs inside a single Settings document. Each property page owns its controls, validation state, focus and pending edits.
 ]]
 
 local kit = require("yaca.ui.kit")
@@ -28,7 +28,7 @@ function M.find(app, key)
     return tab and tab.sections and tab.sections[key]
 end
 
--- Install the fixed category area and a resizable viewport for each property page.
+-- Install the native property selector and a resizable viewport for each category.
 --@param tab table Settings tab.
 --@param app table Application controller.
 --@param menu table Common menu command ids.
@@ -36,26 +36,29 @@ end
 --@effect Registers navigation, reload and cleanup with the outer document.
 local function create(tab, app, menu)
     local form = kit.form(tab, { text = t("options"), resize = true })
-    local labels, buttons = {}, {}
+    local labels, positions = {}, {}
     tab.sections = {}
     for i, category in ipairs(M.categories) do
-        local key = category[1]
-        local button = kit.create("button", form, { text = t(category[2]), flat = true, left = true,
-            symbol = category[3], rail = true })
-        buttons[i], labels[key] = button, button
-        native.ui_tip(button, t(category[2]))
-        -- Select the corresponding property page in this same tab.
-        --@param event table Category click.
-        --@return nil No return value.
-        --@effect Routes to the common settings controller.
-        kit.on(button, "click", function(event) app.menu(menu[key]) end)
+        labels[i], positions[category[1]] = t(category[2]), i
     end
+    local book = kit.create("book", form)
+    -- Dispatch native mouse and keyboard selection through the existing shared settings routes.
+    --@param event table One-based category index.
+    --@return nil No return value.
+    --@effect Switches the current property page without creating a document tab.
+    kit.on(book, "select", function(event)
+        local category = M.categories[event.number]
+        if category then app.menu(menu[category[1]]) end
+    end)
     -- Size the property area without recreating or resetting its controls.
     --@param none Uses the selected section and last frame size.
     --@return nil No return value.
     --@effect Moves only the active section.
     function tab.place_section()
-        if tab.current then kit.place(tab.current.page, tab.rail, 0, tab.w - tab.rail, tab.h) end
+        local selected = tab.current and (positions[tab.current.key] or positions.connections)
+        local top = native.ui_book(book, tab.w, labels, selected)
+        labels = nil
+        if tab.current then kit.place(tab.current.page, 8, top, tab.w - 16, math.max(1, tab.h - top - 6)) end
     end
     -- Fit categories and the active page to the available size.
     --@param w integer Logical client width.
@@ -63,9 +66,7 @@ local function create(tab, app, menu)
     --@return nil No return value.
     --@effect Preserves the display area of the settings controls on smaller monitors.
     kit.reflow(form, function(w, h)
-        tab.w, tab.h, tab.rail = w, h, w < 645 and 42 or math.min(184, math.max(145, w // 5))
-        local step = math.min(40, math.max(29, (h - 12) // #buttons))
-        for i, button in ipairs(buttons) do kit.place(button, 0, 6 + (i - 1) * step, tab.rail, step - 1) end
+        tab.w, tab.h = w, h
         tab.place_section()
     end)
     -- Activate a section while preserving any partially entered values on other pages.
@@ -82,12 +83,11 @@ local function create(tab, app, menu)
             native.ui_show(previous.page, false)
         end
         tab.current, tab.mark = page, page.mark
-        local current = labels[page.key] or labels.connections
-        for _, button in ipairs(buttons) do native.ui_segment(button, button == current) end
         tab.place_section()
         native.ui_show(page.page, true)
         if page.mark then
-            page.mark.reduced, page.mark.shown = not app.settings.animate, true
+            page.mark.reduced = not app.settings.animate or not app.settings.animations or app.settings.high_contrast
+            page.mark.shown = true
             motion.set(page.mark, "idle")
         end
         if page.body then kit.dispatch({ id = page.body, type = "reload" }) end

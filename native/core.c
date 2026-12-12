@@ -268,7 +268,7 @@ void yaca_event_push(const char *source, int id, const char *type, long long num
   yaca_event *event;
   int post = 0;
   if (g_notify_window == NULL) return;
-  if (!size && !strcmp(source, "ui") && (!strcmp(type, "resize") || !strcmp(type, "drag"))) {
+  if (!size && !strcmp(source, "ui") && (!strcmp(type, "resize") || !strcmp(type, "drag") || !strcmp(type, "fold"))) {
     EnterCriticalSection(&g_queue_lock);
     if (g_queue_tail && g_queue_tail->id == id && !strcmp(g_queue_tail->source, source) &&
         !strcmp(g_queue_tail->type, type) && !g_queue_tail->size) {

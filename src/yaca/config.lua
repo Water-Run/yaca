@@ -222,6 +222,7 @@ local function read_settings(data_dir, document, source)
         light_start = light_start or appearance.default_start,
         light_end = light_end or appearance.default_end,
         animate = ini.get(document, "Interface", "Animate") ~= "0",
+        animations = (ini.get(document, "Interface", "Animations") or ini.get(document, "Interface", "Animate")) ~= "0",
     }
 end
 
@@ -313,6 +314,7 @@ function M.save(settings, fill, preferences_only)
         ini.set(document, "Interface", "LightStart", settings.light_start or appearance.default_start)
         ini.set(document, "Interface", "LightEnd", settings.light_end or appearance.default_end)
         ini.set(document, "Interface", "Animate", settings.animate == false and "0" or "1")
+        ini.set(document, "Interface", "Animations", settings.animations == false and "0" or "1")
         ini.set(document, "Interface", "TextScale", settings.text_scale or 100)
         ini.set(document, "Interface", "Clock", settings.clock12 and 12 or 24)
         ini.set(document, "Interface", "DateStyle", settings.date_style or 1)

@@ -14,6 +14,7 @@ local M = {}
 
 local handlers = {}
 local owners = {}
+local list_state = {}
 local modal_stack = {}
 local companions = {}
 local pages = {}
@@ -143,7 +144,7 @@ function M.destroy(id)
     companions[id], pages[id] = nil, nil
     for handle, owner in pairs(owners) do
         if owner == id or handle == id then
-            handlers[handle] = nil
+            handlers[handle], list_state[handle] = nil, nil
             owners[handle] = nil
         end
     end
@@ -202,7 +203,56 @@ function M.close_modal(dialog)
     M.destroy(dialog)
 end
 
--- Center a short group of preferences inside a growing property page.
+-- Avoid destroying native list content on a selection or focus change.
+--@param id integer List or combo handle.
+--@param rows table Visible row captions.
+--@param selected integer|nil Requested one-based selection or zero for none.
+--@param flags table|nil Optional icon or state codes per row.
+--@return nil No return value.
+--@effect Refills changed lists once. Discards retained captions when the owner is retired.
+function M.items(id, rows, selected, flags)
+    local previous = list_state[id]
+    local size = #rows
+    local same = previous and #previous.rows == size
+    if same then
+        for i = 1, size do
+            if previous.rows[i] ~= rows[i] or previous.flags[i] ~= (flags and flags[i] or 0) then
+                same = false
+                break
+            end
+        end
+    end
+    selected = selected or 1
+    if same then
+        if native.ui_index(id) ~= selected then native.ui_index(id, selected) end
+        return
+    end
+    native.ui_items(id, rows, selected, flags)
+    local state = { rows = {}, flags = {} }
+    for i = 1, size do
+        state.rows[i], state.flags[i] = rows[i], flags and flags[i] or 0
+    end
+    list_state[id] = state
+end
+
+-- Define a labelled property frame and return its content origin and width.
+--@param form integer Native property page.
+--@param slot integer Stable group index within this page.
+--@param title string Localized title.
+--@param x integer Left edge in logical pixels.
+--@param y integer Top of the label in logical pixels.
+--@param width integer Outer width.
+--@param height integer Outer height.
+--@return integer Content left edge.
+--@return integer Content top edge.
+--@return integer Usable row width.
+--@effect Updates the parent's passive frame without adding a child window.
+function M.group(form, slot, title, x, y, width, height)
+    native.ui_group(form, slot, title, x, y, width, height)
+    return x + 14, y + 27, width - 28
+end
+
+-- Center a short informational document inside a growing page.
 --@param w integer Available logical width.
 --@param h integer Available logical height.
 --@param limit integer Maximum convenient reading width.
@@ -231,7 +281,7 @@ function M.reflow(form, draw)
         if w == previous_w and h == previous_h then return end
         previous_w, previous_h = w, h
         local dpi = native.ui_scale(96)
-        draw(w * 96 // dpi, h * 96 // dpi)
+        native.ui_layout(form, draw, w * 96 // dpi, h * 96 // dpi)
     end
     M.on(form, "resize", update)
     update()
@@ -253,8 +303,7 @@ end
 --@return nil No return value.
 --@effect Moves and repaints the native child.
 function M.place(id, x, y, width, height)
-    local left, top = M.px(x), M.px(y)
-    native.ui_move(id, left, top, M.px(x + width) - left, M.px(y + height) - top)
+    native.ui_move(id, x, y, width, height, true)
 end
 
 -- Format a native list item with one title line and one time, XML size and workspace line.

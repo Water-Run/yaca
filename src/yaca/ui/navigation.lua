@@ -107,8 +107,8 @@ function M.paint(app)
         local recent, pin = 0, 0
         for i, item in ipairs(app.recent) do if item.id == id then recent = i break end end
         for i, item in ipairs(app.marked) do if item.id == id then pin = i break end end
-        native.ui_items(app.nav.list, rows, recent, colors)
-        native.ui_items(app.nav.pins, marked_rows, pin, marked_colors)
+        kit.items(app.nav.list, rows, recent, colors)
+        kit.items(app.nav.pins, marked_rows, pin, marked_colors)
         app.nav.browser.locate(id, active and active.session.workspace)
     end
     for _, tab in ipairs(app.tabs.items) do
@@ -253,11 +253,13 @@ end
 --@return nil No return value.
 --@effect Updates only the in-memory list controls.
 function M.fill(app, view)
-    view.recent_count = math.max(#app.rows, #app.paths)
+    local count = math.max(#app.rows, #app.paths)
+    local resize = view.recent_count ~= count or view.has_chats ~= (#app.rows > 0) or view.has_folders ~= (#app.paths > 0)
+    view.recent_count = count
     view.has_chats, view.has_folders = #app.rows > 0, #app.paths > 0
-    native.ui_items(view.recent_list, app.rows, 0, app.colors)
-    native.ui_items(view.folder_list, app.paths, 0)
-    if view.reflow then view.reflow() end
+    kit.items(view.recent_list, app.rows, 0, app.colors)
+    kit.items(view.folder_list, app.paths, 0)
+    if resize and view.reflow then view.reflow() end
 end
 
 -- Start one asynchronous folder query, detaching listeners before reporting a timeout.
@@ -456,7 +458,7 @@ function M.open(tab, app, initial, pick, title)
         if began then native.ui_text(address, path) end
         local names, symbols = {}, {}
         for i, row in ipairs(rows or {}) do names[i], symbols[i] = row.name, row.dir and 1 or 2 end
-        native.ui_items(contents, names, 0, symbols)
+        kit.items(contents, names, 0, symbols)
         native.ui_enable(choose, rows ~= nil and native.ui_text(address) == path)
         native.ui_text(status, note or t("folder_count", #names))
     end
@@ -724,7 +726,7 @@ function M.workspaces(tab, app, initial)
             labels[i], signals[i] = M.row(app, row, false)
             if item and row.id == item.id then index = i end
         end
-        native.ui_items(chats, labels, index, signals)
+        kit.items(chats, labels, index, signals)
         native.ui_text(empty, t(path and "workspace_none" or "workspace_empty"))
         native.ui_show(empty, #items == 0)
         native.ui_show(chats, #items > 0)
@@ -851,6 +853,16 @@ end
 function M.dock(app, menu)
     local panel = { page = kit.create("page", app.root, { text = t("navigation") }) }
     local settings, sections = app.settings, {}
+    -- Sample a fold on the shared native clock without rewriting preferences on every frame.
+    --@param event table Current fraction from zero to 256.
+    --@return nil No return value.
+    --@effect Repositions only the navigation panel's children and settles at the exact requested sizes.
+    kit.on(panel.page, "fold", function(event)
+        if app.quitting or not panel.before then return end
+        panel.fraction = event.number
+        if event.number >= 256 then panel.before = nil end
+        native.ui_layout(panel.page, panel.layout, panel.width, panel.height, panel.top, panel.hidden)
+    end)
     for i, label in ipairs({ "marked", "recent_chats", "tree_title" }) do
         local section = { bit = 1 << (i - 1) }
         section.title = kit.create("button", panel.page, { text = t(label), section = true, flat = true })
@@ -861,7 +873,9 @@ function M.dock(app, menu)
         --@return nil No return value.
         --@effect Records the visibility mask and reflows the shared pane.
         kit.on(section.title, "click", function(event)
+            panel.before, panel.fraction = panel.sizes, 0
             settings.collapsed = settings.collapsed ~ section.bit
+            if not native.ui_fold(panel.page) then panel.before = nil end
             app.reflow()
             app.save_nav()
         end)
@@ -941,15 +955,23 @@ function M.dock(app, menu)
     --@param width integer Logical frame width.
     --@param height integer Available logical height.
     --@param top integer Tab strip height.
+    --@param settings_page boolean Hide conversation navigation for the duration of a Settings visit.
     --@return integer Reserved width including the splitter.
     --@effect Resizes existing controls without recreating tree nodes or initiating I/O.
-    function panel.layout(width, height, top)
-        local visible = settings.sidebar and width >= 740
+    function panel.layout(width, height, top, settings_page)
+        panel.width, panel.height, panel.top, panel.hidden = width, height, top, settings_page
+        local visible = not settings_page and settings.sidebar and width >= 740
         native.ui_show(panel.page, visible)
         native.ui_show(split, visible)
         if not visible then return 0 end
         local w = math.min(settings.nav_width, width - 520)
         local sizes = M.stack(settings, height, #app.marked, #app.recent)
+        if panel.before then
+            for i = 1, 3 do
+                sizes[i] = (panel.before[i] * (256 - panel.fraction) + sizes[i] * panel.fraction + 128) // 256
+            end
+        end
+        panel.sizes = sizes
         kit.place(panel.page, 0, top, w, height)
         local y = 0
         for i, section in ipairs(sections) do
@@ -962,7 +984,7 @@ function M.dock(app, menu)
             if i < 3 then
                 local empty = #(i == 1 and app.marked or app.recent) == 0
                 native.ui_show(section.list, h > 0 and not empty)
-                native.ui_show(section.empty, h > 0 and empty)
+                native.ui_show(section.empty, h >= 25 and empty)
                 if h > 0 then
                     kit.place(section.list, 0, y, w, h)
                     kit.place(section.empty, 13, y + 6, w - 18, 23)

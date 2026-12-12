@@ -148,6 +148,109 @@ void yaca_open_events(lua_State *L);
  */
 void yaca_open_ui(lua_State *L);
 
+/* @struct yaca_placement Final requested size and position of one child window.
+ * @field child HWND Window owned by the current layout's parent.
+ * @field x int Left edge in client pixels.
+ * @field y int Top edge in client pixels.
+ * @field width int Requested width in pixels.
+ * @field height int Requested height, including popup space for a combo box.
+ */
+typedef struct yaca_placement {
+  HWND child;
+  int x, y, width, height;
+} yaca_placement;
+
+/* Commit the positions of siblings with no activation or z-order changes.
+ * @param moves const_yaca_placement* Borrowed list of children with the same parent.
+ * @param count int Number of positions.
+ * @return int result Nonzero when all positions were committed.
+ * @effect Defers the moves when possible.
+ */
+int yaca_place_siblings(const yaca_placement *moves, int count);
+
+/* Begin one clipped offscreen control paint.
+ * @param dest HDC Destination for the completed control.
+ * @param area RECT Rectangle in logical coordinates.
+ * @return HDC result The temporary DC or dest for direct drawing.
+ * @ownership Borrowed until yaca_surface_end.
+ */
+HDC yaca_surface_begin(HDC dest, RECT area);
+
+/* Finish a control paint.
+ * @param dest HDC Original destination.
+ * @param paint HDC Borrowed drawing context.
+ * @param area RECT Rectangle passed to the matching begin call.
+ * @return void result No return value.
+ * @effect Publishes any deferred pixels.
+ */
+void yaca_surface_end(HDC dest, HDC paint, RECT area);
+
+/* Retire the UI thread's drawing resources.
+ * @param none No arguments.
+ * @return void result No return value.
+ * @ownership Releases the reusable surface outside a paint callback.
+ */
+void yaca_surface_reset(void);
+
+#define YACA_HOVER 1
+#define YACA_SELECT 2
+#define YACA_FOCUS 3
+#define YACA_FOLD 4
+#define YACA_SCROLL 5
+#define YACA_REVEAL 6
+
+/* Attach the application clock or detach it when the top-level window is being destroyed.
+ * @param window HWND Frame window or NULL at shutdown.
+ * @return void result No return value.
+ * @effect Retires the old timer and invalidates old channel identities.
+ */
+void yaca_fx_owner(HWND window);
+
+/* Apply the effective preference and finish all active transitions immediately when disabled.
+ * @param value int True only when system, accessibility and user settings permit animation.
+ * @return void result No return value.
+ * @effect Finishes deferred layout and scroll work, then stops the timer.
+ */
+void yaca_fx_enable(int value);
+
+/* Start or retarget a reversible transition using the current sampled value.
+ * @param window HWND Control to animate.
+ * @param effect int Motion channel.
+ * @param from int Initial value before the state change.
+ * @param to int Final value.
+ * @param duration DWORD Duration in milliseconds.
+ * @param sink int Optional UI event id.
+ * @param paint HWND Parent for a frame decoration, or NULL for the control itself.
+ * @param area const_RECT* Optional affected decoration rectangle.
+ * @return int result True if a timer is active. False tells the caller to present the final state immediately.
+ * @effect Runs one hardware-independent UI timer only while visible effects are in flight.
+ */
+int yaca_fx_start(HWND window, int effect, int from, int to, DWORD duration, int sink, HWND paint, const RECT *area);
+
+/* Obtain a state for painting without querying the timer or allocating a new track.
+ * @param window HWND Control being painted.
+ * @param effect int Motion channel.
+ * @param fallback int Resting value for the logical state if idle.
+ * @return int result Last sampled value, or fallback.
+ */
+int yaca_fx_value(HWND window, int effect, int fallback);
+
+/* Drop a control's pending frames before destruction or a user's new input.
+ * @param window HWND Control being retired.
+ * @param effect int Specific channel, or zero for every channel.
+ * @return void result No return value.
+ * @effect Cancels without applying stale scroll or layout work.
+ */
+void yaca_fx_cancel(HWND window, int effect);
+
+/* Interpolate the three GDI channels without allocating brushes.
+ * @param start COLORREF Initial color.
+ * @param end COLORREF Destination color.
+ * @param weight int Position on a 0 to 256 scale.
+ * @return COLORREF result Exact endpoints or a blended color.
+ */
+COLORREF yaca_fx_color(COLORREF start, COLORREF end, int weight);
+
 /* @struct yaca_pose Animation state for the two agents in the application mark.
  * @field phase double Clockwise orbital travel in turns.
  * @field blink double Fraction of the planet's eye closed.

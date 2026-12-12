@@ -22,7 +22,7 @@ local M = {}
 --@effect Installs live settings, read-only status reporting and explicit backup actions.
 function M.show(tab, app, pick)
     local settings = app.settings
-    local form = kit.form(tab, { text = t("storage"), resize = true, min_width = 654, min_height = 538 })
+    local form = kit.form(tab, { text = t("storage"), resize = true, min_width = 466, min_height = 554 })
     -- Create one control using a localized caption.
     --@param kind string Native control type.
     --@param label string|nil Caption key.
@@ -34,7 +34,6 @@ function M.show(tab, app, pick)
         if label then options.text = t(label) end
         return kit.create(kind, form, options)
     end
-    local title = field("label", "backup_title", { heading = true })
     local enabled = field("check", "enable_backup")
     local folder = field("label", "backup_folder")
     local path = field("edit", nil, { text = settings.backup_dir })
@@ -47,7 +46,6 @@ function M.show(tab, app, pick)
     local all = field("button", "backup_all", { primary = true })
     local explore = field("button", "backup_open")
     local report = field("label", nil, { small = true, muted = true, end_ellipsis = true })
-    local journal = field("label", "log_title", { heading = true })
     local logging = field("check", "log_enabled")
     local rotation = field("label", "log_mode")
     local mode = field("combo")
@@ -59,36 +57,44 @@ function M.show(tab, app, pick)
     native.ui_checked(enabled, settings.backup)
     native.ui_checked(logging, settings.logging)
     local index = settings.log_mode == "daily" and 1 or settings.log_mode == "hourly" and 2 or 3
-    native.ui_items(mode, { t("log_daily"), t("log_hourly"), t("log_bytes") }, index)
+    kit.items(mode, { t("log_daily"), t("log_hourly"), t("log_bytes") }, index)
     -- Keep both option groups visible and devote the remaining height to the conversation list.
-    --@param event table|nil Resize notification or initial layout.
+    --@param w integer Logical form width.
+    --@param h integer Logical form height.
     --@return nil No return value.
-    --@effect Repositions input and action fields together.
-    local function layout(event)
-        local w, h = native.ui_size(form)
-        w, h = w * 96 // kit.px(96), h * 96 // kit.px(96)
-        kit.place(title, 16, 12, 226, 28)
-        kit.place(enabled, 250, 12, w - 266, 27)
-        kit.place(folder, 16, 55, 115, 23)
-        kit.place(path, 135, 48, w - 278, 31)
-        kit.place(browse, w - 134, 48, 118, 31)
-        kit.place(destination, 16, 85, w - 32, 22)
-        kit.place(hint, 16, 109, w - 32, 38)
-        kit.place(list, 8, 148, w - 16, h - 388)
-        kit.place(report, 16, h - 237, w - 32, 23)
-        kit.place(check, 16, h - 209, 132, 32)
-        kit.place(explore, 156, h - 209, 170, 32)
-        kit.place(one, w - 306, h - 209, 151, 32)
-        kit.place(all, w - 147, h - 209, 131, 32)
-        kit.place(journal, 16, h - 151, 194, 28)
-        kit.place(logging, 250, h - 151, w - 460, 27)
-        kit.place(open, w - 186, h - 154, 170, 32)
-        kit.place(rotation, 16, h - 103, 116, 24)
-        kit.place(mode, 135, h - 110, w - 440, 160)
-        kit.place(limit, w - 282, h - 103, 128, 24)
-        kit.place(size, w - 142, h - 110, 126, 32)
-        kit.place(info, 16, h - 65, w - 32, 55)
+    --@effect Keeps the backup list flexible and wraps the action buttons on older small displays.
+    local function arrange(w, h)
+        local narrow = w < 707
+        tab.view_width, tab.view_height, tab.row_count = w, h, #app.catalog
+        h = math.min(h, (narrow and 503 or 426) + math.min(10, #app.catalog) * 46)
+        local base = h - (narrow and 202 or 162)
+        local x, y, span = kit.group(form, 1, t("backup_title"), 12, 6, w - 24, base - 16)
+        kit.place(enabled, x, y, span, 25)
+        kit.place(folder, x, y + 38, 105, 23)
+        kit.place(path, x + 109, y + 32, span - 225, 30)
+        kit.place(browse, x + span - 110, y + 32, 110, 30)
+        kit.place(destination, x, y + 69, span, 22)
+        kit.place(hint, x, y + 94, span, 42)
+        local row = base - (narrow and 91 or 54)
+        native.ui_show(list, #app.catalog > 0)
+        kit.place(list, x, y + 136, span, math.max(1, row - y - 167))
+        kit.place(report, x, row - 25, span, 23)
+        local unit = math.min(163, (span - (narrow and 6 or 18)) // (narrow and 2 or 4))
+        kit.place(check, x, row, unit, 30)
+        kit.place(explore, x + unit + 6, row, unit, 30)
+        kit.place(one, x + span - 2 * unit - 6, base - 54, unit, 30)
+        kit.place(all, x + span - unit, base - 54, unit, 30)
+        x, y, span = kit.group(form, 2, t("log_title"), 12, base, w - 24, h - base - 11)
+        kit.place(logging, x, y, span - 176, 27)
+        kit.place(open, x + span - 166, y - 3, 166, 30)
+        kit.place(rotation, x, y + 43, 117, 22)
+        kit.place(mode, x + 122, y + 37, math.min(210, span - 130), 160)
+        local rx, ry = narrow and x or x + span - 255, y + (narrow and 73 or 37)
+        kit.place(limit, rx, ry + 5, 139, 23)
+        kit.place(size, rx + 145, ry, 110, 30)
+        kit.place(info, x, ry + 38, span, 42)
     end
+    kit.reflow(form, arrange)
     -- Present the selected record's exact status and any recoverable errors.
     --@param event table|nil Selection change.
     --@return nil No return value.
@@ -120,11 +126,12 @@ function M.show(tab, app, pick)
     local function redraw(event)
         local labels, colors, active = {}, {}, 1
         rows = app.catalog
+        if tab.row_count ~= #rows then native.ui_layout(form, arrange, tab.view_width, tab.view_height) end
         for i, item in ipairs(rows) do
             labels[i], colors[i] = navigation.row(app, item, false)
             if selected and selected.id == item.id then active = i end
         end
-        native.ui_items(list, labels, active, colors)
+        kit.items(list, labels, active, colors)
         selection()
     end
     -- Validate directory and log settings independently before changing the corresponding workers.
@@ -164,7 +171,6 @@ function M.show(tab, app, pick)
     kit.on(logging, "click", apply)
     kit.on(mode, "select", apply)
     kit.on(list, "select", selection)
-    kit.on(form, "resize", layout)
     -- Return a directory chosen in the independent browser.
     --@param value string Verified directory path.
     --@return nil No return value.
@@ -210,7 +216,6 @@ function M.show(tab, app, pick)
     kit.on(list, "context", function(event) navigation.context(app, rows[event.number], event) end)
     tab.redraw = redraw
     kit.on(form, "reload", redraw)
-    layout()
     redraw()
     kit.show_modal(form, tab)
     native.ui_focus(enabled)

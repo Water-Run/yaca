@@ -8,6 +8,7 @@ Description: Searchable offline chapters from the packaged bilingual manual and 
 local native = require("yaca.native")
 local kit = require("yaca.ui.kit")
 local window = require("yaca.ui.window")
+local sched = require("yaca.sched")
 local markdown = require("yaca.ui.markdown")
 local i18n = require("yaca.i18n")
 local util = require("yaca.util")
@@ -158,7 +159,7 @@ function M.show(tab, settings, keys, navigate)
         local pictures, offsets = {}, {}
         for i, name in ipairs(illustrations) do pictures["yaca:" .. name] = i + (i18n.language == "zh" and 400 or 500) end
         preview = kit.create("button", form, { flat = true, text = t("picture") })
-        local current, width, runs
+        local current, width, runs, cancel_resize
         -- Lay out all paragraphs and their illustrations as one scrollable RichEdit document.
         --@param none Uses the active chapter, viewport and trusted local resource map.
         --@return nil No return value.
@@ -180,6 +181,31 @@ function M.show(tab, settings, keys, navigate)
             end
             native.ui_reading(view.transcript, false, first)
         end
+        -- Delay bitmap reflow during interactive resizing, without delaying direct chapter selection.
+        --@param none Captures the current topic and document lifetime.
+        --@return nil No return value.
+        --@effect Cancels redundant resize work and renders only the final viewport.
+        local function reflow()
+            if cancel_resize then cancel_resize() cancel_resize = nil end
+            if not width then render() return end
+            if not current or #current.figures == 0 then return end
+            -- Never re-enter a document that was closed or replaced during the debounce.
+            --@param none Uses the originating tab descriptor.
+            --@return nil No return value.
+            --@effect Rebuilds the chapter at most once per settled width.
+            cancel_resize = sched.after(125, function()
+                cancel_resize = nil
+                if not expanded and kit.belongs(form, tab.page) and tab.body == form then render() end
+            end)
+        end
+        -- Close the guide only after retiring any outstanding resize timer.
+        --@param event table Document closure.
+        --@return nil No return value.
+        --@effect Releases preview work and returns to the previous document.
+        kit.on(form, "close", function(event)
+            if cancel_resize then cancel_resize() end
+            kit.close_modal(form)
+        end)
         -- Enlarge only a clicked embedded object, leaving the document and its scroll position intact.
         --@param event table Character position supplied by the native document.
         --@return nil No return value.
@@ -213,7 +239,7 @@ function M.show(tab, settings, keys, navigate)
             current, width, expanded = item, nil, false
             runs = item and markdown.render(item.body, true, pictures) or { { text = t("no_topics") } }
             native.ui_text(title, item and item.title or t("guide_title"))
-            redraw = render
+            redraw = reflow
             layout()
         end
         -- Search complete chapters using literal text, including non-ASCII words.
@@ -228,7 +254,7 @@ function M.show(tab, settings, keys, navigate)
                     labels[#labels + 1], matches[#matches + 1] = item.title, item
                 end
             end
-            native.ui_items(topics, labels, 1)
+            kit.items(topics, labels, 1)
             show()
         end
         kit.on(search, "change", filter)

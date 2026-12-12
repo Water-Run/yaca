@@ -92,7 +92,7 @@ end
 --@param deck table Active tab controller.
 --@return nil No return value.
 --@effect Reflows the active viewport and updates overflow navigation.
-function M.layout(deck)
+local function arrange(deck)
     local w, h = native.ui_size(deck.root)
     if w <= 0 or h <= 0 or not deck.active then return end
     local dpi = kit.px(96)
@@ -121,8 +121,17 @@ function M.layout(deck)
     if deck.badge then kit.place(deck.badge, x, 0, 34, height) x = x + 34 end
     kit.place(deck.settings, x, 0, 38, height)
     local below = math.max(1, h - kit.px(height))
-    local offset = deck.dock and deck.dock.layout(width, below * 96 // dpi, height) or 0
+    local offset = deck.dock and native.ui_layout(deck.dock.page, deck.dock.layout,
+        width, below * 96 // dpi, height, deck.active.key == "options") or 0
     native.ui_move(deck.active.page, kit.px(offset), kit.px(height), w - kit.px(offset), below)
+end
+
+-- Commit the tab strip and its selected page in one native window operation.
+--@param deck table Active document host.
+--@return nil No return value.
+--@effect Keeps the navigation controls in their own sibling batch.
+function M.layout(deck)
+    native.ui_layout(deck.root, arrange, deck)
 end
 
 -- Switch documents without sending a message, saving settings or stealing another tab's task.

@@ -741,10 +741,11 @@ room to the conversation by reducing header and editor spacing.
 
 The satellite orbits once at startup. The icon responds to typing
 and incoming replies. Its usual blue briefly changes to orange for
-approval, red for errors or gray for a missing connection. On older
-systems or remote desktops, you can clear **Animate the yaca icon**.
-Windows high contrast takes precedence. Window frames, menus and
-scroll bars follow Windows settings.
+approval, red for errors or gray for a missing connection. Clear
+**Enable animations** to stop transitions on tabs, fields, navigation
+and scrolling as well as the icon. Clear **Animate the mascot** to stop
+only the icon. High contrast and Windows animation preferences take
+precedence. Window frames, menus and scroll bars follow Windows settings.
 
 In a conversation, tools appear in purple, paths in blue and timestamps
 in dark gold. Success, warning and error labels use green, orange and

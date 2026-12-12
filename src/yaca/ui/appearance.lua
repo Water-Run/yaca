@@ -90,7 +90,7 @@ function M.apply(app)
     M.stop(app)
     local now = os.date("*t")
     app.dark = native.ui_theme(M.dark(app.settings, now.hour * 60 + now.min),
-        app.settings.high_contrast, app.settings.text_scale or 100)
+        app.settings.high_contrast, app.settings.text_scale or 100, app.settings.animations ~= false)
     if app.settings.theme == "time" then
         -- Re-read local time rather than counting elapsed minutes.
         --@param none No arguments.

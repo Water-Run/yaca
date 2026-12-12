@@ -262,7 +262,7 @@ function M.create(tab, handlers)
             for i, name in ipairs(self.matches) do
                 labels[i] = self.prefix .. name .. "     " .. t("cmd_" .. name)
             end
-            native.ui_items(self.completion, labels, 1)
+            kit.items(self.completion, labels, 1)
             M.layout(self)
         end
     end
@@ -345,7 +345,7 @@ end
 --@param self table Main view.
 --@return nil No return value.
 --@effect Positions controls and hides secondary actions that do not fit.
-function M.layout(self)
+local function arrange(self)
     local width, height = native.ui_size(self.page)
     if width < 50 or height < 50 then return end
     local dpi = kit.px(96)
@@ -446,6 +446,14 @@ function M.layout(self)
     place(self.usage, right - stats, g.footer, stats, 20)
 end
 
+-- Position all chat children in a single native sibling transaction.
+--@param self table Chat page to lay out.
+--@return nil No return value.
+--@effect Commits changed controls at the end of the synchronous calculation.
+function M.layout(self)
+    native.ui_layout(self.page, arrange, self)
+end
+
 -- Update this document's heading and resume action.
 --@param self table Window handles and layout state.
 --@param session table Active conversation.
@@ -504,10 +512,10 @@ function M.set_busy(self, busy, steer)
             local elapsed = ((native.now_ms() - self.started) & 0xffffffff)
             local live = self.shown and not self.minimized
             if live then
-                local spin = self.reduced and "" or phases[(elapsed // 200) % 4 + 1]
+                local spin = self.effects and phases[(elapsed // 200) % 4 + 1] or ""
                 native.ui_text(self.progress, string.format("%s  %02d:%02d", spin, elapsed // 60000, elapsed // 1000 % 60))
             end
-            self.cancel_clock = sched.after(live and not self.reduced and 200 or 1000, tick)
+            self.cancel_clock = sched.after(live and self.effects and 200 or 1000, tick)
         end
         tick()
     end
@@ -518,7 +526,7 @@ function M.set_busy(self, busy, steer)
     native.ui_enable(self.stop, busy)
     native.ui_enable(self.effort, not busy and self.levels and #self.levels > 1 and not self.needs_setup or false)
     native.ui_enable(self.change, not busy)
-    M.layout(self)
+    if self.layout_busy ~= busy then self.layout_busy = busy M.layout(self) end
 end
 
 -- Append styled text to the transcript.
