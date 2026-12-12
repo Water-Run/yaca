@@ -102,8 +102,8 @@ function M.providers(owner, choose)
         local rows = (#catalog.rows + 1) // 2
         local step = math.max(37, math.min(80, (h - 61) // (rows + 1)))
         local x, width = 17, w - 34
-        kit.place(back, x, 8, 193, 30)
-        kit.place(title, x + 205, 9, width - 205, 30)
+        kit.place(title, x, 9, width - 180, 30)
+        kit.place(back, x + width - 168, 8, 168, 30)
         local cell = (width + 10) // 2
         for i = 1, #buttons - 1 do
             kit.place(buttons[i], x + (i - 1) % 2 * cell, 50 + (i - 1) // 2 * step, cell - 10, step - 7)
@@ -207,11 +207,10 @@ function M.settings(owner, settings, on_saved, navigate)
     local effort_label = kit.create("label", form, { text = t("effort_default_label") })
     kit.items(effort, level_labels, index_of(levels, settings.effort))
     native.ui_enable(effort, #levels > 1)
-    local key = property("key", "api_key", "edit", { text = locked and "" or settings.api_key, password = true })
+    local key = property("key", "api_key", "edit", { text = locked and "" or settings.api_key, password = true, eye = "key" })
     local protect = kit.create("button", form, { text = t("key_unlock") })
     local replace = kit.create("button", form, { text = t("key_replace") })
     local advice = kit.create("label", form, { text = t("key_choices"), small = true, muted = true })
-    local reveal = kit.create("check", form, { text = t("show_key") })
     local privacy = kit.create("label", form, { muted = true, small = true })
     local fields = { { "context_window", "context_window" }, { "max_tokens", "max_output" }, { "timeout", "timeout" } }
     local defaults = { context_window = catalog.context_size(provider, chosen), max_tokens = 0, timeout = 300 }
@@ -252,8 +251,10 @@ function M.settings(owner, settings, on_saved, navigate)
         native.ui_extent(form, height + 198)
         local x, y, body = kit.group(form, 1, t("model_access_group"), 12, 44, w - 24, height)
         local caption = body >= 550 and 146 or 113
-        kit.place(list, 17, 8, 193, 30)
-        kit.place(heading, 222, 9, w - 239, 30)
+        kit.place(heading, 17, 9, w - 214, 30)
+        kit.place(list, w - 185, 8, 168, 30)
+        kit.show_field(key, true, locked)
+        native.ui_text(labels.key, t(locked and "api_key_locked" or "api_key"))
         if filter then
             local space = math.min(410, body - caption - 158)
             kit.place(filter_label, x, y + 6, caption - 4, 24)
@@ -275,15 +276,13 @@ function M.settings(owner, settings, on_saved, navigate)
                         kit.place(effort_label, ex, ey + 6, stacked and caption or 145, 22)
                         kit.place(effort, stacked and x + caption or ex + 148, ey, stacked and body - caption or 131, 220)
                     end
-                    kit.place(inputs[id], x + caption, y, body - caption - (id == "storage" and not stacked and 291 or id == "key" and (locked and 240 or 78) or 0),
+                    kit.place(inputs[id], x + caption, y, body - caption - (id == "storage" and not stacked and 291 or id == "key" and locked and 240 or 0),
                         id == "model" and filter and 330 or (id == "protocol" or id == "model" or id == "storage") and 220 or 31)
                     if id == "key" then
                         native.ui_show(protect, locked)
                         native.ui_show(replace, locked)
-                        native.ui_show(reveal, not locked)
-                        native.ui_enable(key, not locked and not busy)
+                        kit.enable(key, not locked and not busy)
                         native.ui_enable(storage, not locked and not busy)
-                        kit.place(reveal, x + body - 72, y, 72, 30)
                         if locked then kit.place(protect, x + body - 234, y, 112, 31) end
                         kit.place(replace, x + body - 116, y, 116, 31)
                     end
@@ -378,9 +377,9 @@ function M.settings(owner, settings, on_saved, navigate)
         native.ui_enable(save_button, not busy)
         native.ui_enable(list, not owner.running)
         native.ui_text(cancel_button, t(busy and not owner.running and "cancel_test" or "cancel"))
-        native.ui_enable(reveal, not busy)
+        if busy then kit.mask(key, false) end
         native.ui_enable(storage, not busy and not locked)
-        native.ui_enable(key, not busy and not locked)
+        kit.enable(key, not busy and not locked)
         native.ui_enable(protect, not busy)
         native.ui_enable(replace, not busy)
         native.ui_enable(effort, not busy and #levels > 1)
@@ -597,11 +596,6 @@ function M.settings(owner, settings, on_saved, navigate)
         display({ flag = 0, text = t("test") }, t("missing_key"))
         native.ui_focus(key)
     end)
-    -- Toggle the current key's mask.
-    --@param event table Check box click.
-    --@return nil No return value.
-    --@effect Changes the native display only.
-    kit.on(reveal, "click", function(event) native.ui_password(key, not native.ui_checked(reveal)) end)
     -- Probe an in-memory snapshot without writing a new record or changing the selected one.
     --@param event table Click on the connection light.
     --@return nil No return value.

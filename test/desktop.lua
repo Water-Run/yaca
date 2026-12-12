@@ -172,6 +172,12 @@ test("Poe and Bailian service identity and request fields", function()
     local names, selected = catalog.models(11, "claude-sonnet-5.5")
     equal(names[selected], "claude-sonnet-5.5")
     assert(#names > 100)
+    local claude = catalog.filter(11, names, "claude")
+    equal(claude[1], "claude-sonnet-5.5")
+    equal(claude[2], "claude-haiku-5.5")
+    equal(claude[3], "claude-opus-4.8")
+    equal(claude[4], "claude-opus-4.7")
+    equal(#names, #require("yaca.providers.poe"))
     local seen, incomplete = {}, 0
     for _, id in ipairs(names) do
         assert(not seen[id], "duplicate model")

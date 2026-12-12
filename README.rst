@@ -235,8 +235,9 @@ connection and tool support before starting a task.
    Point to the button to see the round-trip time. To check tool
    support, try reading the sample log in section 4.
 
-5. Click **Save**. The back button returns to the list when editing an
-   existing connection, or to service selection when adding one.
+5. Click **Save**. The back button at the top right returns to the list
+   when editing a connection, or to service selection when adding one.
+   Switching tabs hides any key or password you revealed.
 
 .. image:: docs/images/en/connection.png
    :alt: Choose a DeepSeek model with Windows protection selected

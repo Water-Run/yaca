@@ -3232,12 +3232,18 @@ static LONG remember_view(HWND window, POINT *position)
  * @param position const_POINT* Saved virtual origin.
  * @param line LONG Previously visible line, or -1 when the paragraph layout may have changed.
  * @return void result No return value.
- * @effect Uses the compatible line operation only for controls that did not honor the pixel origin.
+ * @effect Uses display lines when a legacy scrollbar compresses pixels into a 16-bit range.
  */
 static void restore_view(HWND window, const POINT *position, LONG line)
 {
   POINT target = *position;
-  SendMessageW(window, EM_SETSCROLLPOS, 0, (LPARAM)&target);
+  SCROLLINFO info = {.cbSize = sizeof(info), .fMask = SIF_RANGE};
+  /* In a long document older RichEdit scales the scrollbar to 65535. As new
+     paragraphs arrive the saved thumb coordinate now denotes another line.
+     Applying it first can move an already correct viewport on every batch. */
+  int scaled = line >= 0 && GetScrollInfo(window, SB_VERT, &info) &&
+               info.nMax >= 65534 && info.nMax <= 65536;
+  if (!scaled) SendMessageW(window, EM_SETSCROLLPOS, 0, (LPARAM)&target);
   if (line >= 0) {
     LONG current = (LONG)SendMessageW(window, EM_GETFIRSTVISIBLELINE, 0, 0);
     if (current != line) SendMessageW(window, EM_LINESCROLL, 0, line - current);
@@ -5431,15 +5437,15 @@ static int l_ui_rich_truncate(lua_State *L)
   if (handle->used && handle->spans[handle->used - 1].last > range.cpMin)
     handle->spans[handle->used - 1].last = range.cpMin;
   SendMessageW(handle->window, EM_EXGETSEL, 0, (LPARAM)&selection);
-  SendMessageW(handle->window, EM_GETSCROLLPOS, 0, (LPARAM)&position);
+  LONG first = remember_view(handle->window, &position);
   if (!handle->flag) SendMessageW(handle->window, WM_SETREDRAW, FALSE, 0);
   SendMessageW(handle->window, EM_EXSETSEL, 0, (LPARAM)&range);
   SendMessageW(handle->window, EM_REPLACESEL, FALSE, (LPARAM)L"");
   if (handle->flag) return 0;
   if (selection.cpMin != selection.cpMax && selection.cpMax <= range.cpMin)
     SendMessageW(handle->window, EM_EXSETSEL, 0, (LPARAM)&selection);
-  SendMessageW(handle->window, EM_SETSCROLLPOS, 0, (LPARAM)&position);
   SendMessageW(handle->window, WM_SETREDRAW, TRUE, 0);
+  restore_view(handle->window, &position, first);
   InvalidateRect(handle->window, NULL, TRUE);
   return 0;
 }

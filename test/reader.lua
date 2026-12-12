@@ -10,7 +10,7 @@ local f = require("test.fixture")
 local native = require("yaca.native")
 local sessions = require("yaca.sessions")
 local op = f.op
-local n = math.tointeger(tonumber(arg[2]) or 320)
+local n = math.tointeger(tonumber(arg[2]) or 1200)
 assert(n and n >= 50 and n <= 3000)
 local part = "### Archive 备份\n\nStep **1** read " .. string.char(96) .. "data.log" .. string.char(96) ..
     " and *verify* the result.\n\n- 读取日志\n- Check the destination.\n\n"

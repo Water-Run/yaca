@@ -51,7 +51,7 @@ local other_models = {
     { "glm-5.3", "glm-5.3-flash", "glm-5.3-flashx" },
     { "qwen4-35b-a3b", "qwen3.8-max", "qwen3.8-flash", "qwen3.8-2.4t-a95b", "qwen3.8-27b", "qwen3.7-plus" },
     { "kimi-k3.1-pro-highspeed" },
-    { "gemini-3.8-flash", "grok-4.7", "gpt-5.4", "claude-opus-4.8" },
+    {},
     { "deepseek-v4-pro-0813", "deepseek-v4-flash-0731", "qwen4-max", "qwen4-35b-a3b", "qwen3.8-max",
       "qwen3.8-flash", "qwen3.8-2.4t-a95b", "qwen3.8-27b", "qwen3.7-plus", "glm-5.4", "glm-5.3",
       "kimi-k3.1-pro", "kimi-k3", "MiniMax/MiniMax-M4", "mimo-v2.6-pro-ultraspeed" },
@@ -63,16 +63,36 @@ local poe, families = {}, {
 }
 local publishers = { OpenAI = 3, Anthropic = 4, Google = 5, DeepSeek = 1, XAI = 6,
     ["Moonshot AI"] = 10, Xiaomi = 2, Alibaba = 9, MiniMax = 7, ["Z.ai"] = 8 }
-local leading = { [M.rows[11].model] = true }
-for _, model in ipairs(other_models[11]) do leading[model] = true end
+local featured = { "gemini-3.8-flash", "grok-4.7", "gpt-5.4", "claude-haiku-5.5",
+    "gemini-4-hydrogen", "deepseek-v4.1-flash-1017", "qwen4-max", "kimi-k3.1-pro",
+    "glm-5.3", "mimo-v2.6-flash", "claude-opus-4.8" }
+local priority = {}
+for i, name in ipairs(featured) do priority[name] = i end
 for _, item in ipairs(require("yaca.providers.poe")) do
     local id, owner, context, confirmed, parameter, choices = table.unpack(item)
     local levels = { "default" }
     for option in choices:gmatch("%S+") do levels[#levels + 1] = option end
+    local major, minor = id:match("(%d+)%.?(%d*)")
+    local family = id:match("^gpt%-oss") or id:match("^%a+") or id
     poe[id] = { owner = owner, context = context > 0 and context or nil, confirmed = confirmed,
-        parameter = parameter, levels = levels }
-    if not leading[id] then other_models[11][#other_models[11] + 1] = id end
+        family = family, major = tonumber(major) or 0, minor = tonumber(minor) or 0,
+        rank = priority[id] or math.huge, parameter = parameter, levels = levels }
+    if id ~= M.rows[11].model then other_models[11][#other_models[11] + 1] = id end
 end
+
+-- Keep representative families reachable from the first screen, then sort numbered releases newest first.
+--@param left string First id present in the public inventory.
+--@param right string Second id from the same inventory.
+--@return boolean True when the first model should appear above the second.
+table.sort(other_models[11], function(left, right)
+    local a, b = poe[left], poe[right]
+    if a.rank ~= b.rank then return a.rank < b.rank end
+    if a.family ~= b.family then return a.family < b.family end
+    if a.major ~= b.major then return a.major > b.major end
+    if a.minor ~= b.minor then return a.minor > b.minor end
+    if a.confirmed ~= b.confirmed then return a.confirmed end
+    return left < right
+end)
 
 -- Resolve an upstream icon and searchable publisher without rewriting a gateway's wire identifier.
 --@param index integer Service number selected by the user.

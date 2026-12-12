@@ -46,8 +46,10 @@ function M.create(kind, parent, options)
         owners[id] = owners[parent] or parent
     end
     if options and options.eye then
-        local toggle = M.create("button", parent, { text = t("tip_password"), symbol = "eye", tab = 3 })
-        eyes[id] = { button = toggle, shown = false }
+        local key = options.eye == "key"
+        local show = key and "show_key" or "tip_password"
+        local toggle = M.create("button", parent, { text = t(show), symbol = "eye", tab = 3 })
+        eyes[id] = { button = toggle, shown = false, show = show, hide = key and "hide_key" or "tip_hide" }
         -- Reveal only the adjacent secret. Never copy its value into the tooltip, caption or log.
         --@param event table Eye button activation.
         --@return nil No return value.
@@ -70,7 +72,7 @@ function M.mask(id, show)
     local eye = eyes[id]
     if not eye or eye.shown == show then return end
     eye.shown = show
-    local text = t(show and "tip_hide" or "tip_password")
+    local text = t(show and eye.hide or eye.show)
     native.ui_password(id, not show)
     native.ui_flag(eye.button, show and 1 or 0)
     native.ui_text(eye.button, text)
@@ -88,12 +90,14 @@ end
 -- Apply visibility to a field and its separate eye control.
 --@param id integer Edit control.
 --@param visible boolean Requested field visibility.
+--@param locked boolean|nil Suppress the reveal action for a stored credential until unlocked.
 --@return nil No return value.
 --@effect Conceals hidden passwords even if the section is reactivated later.
-function M.show_field(id, visible)
+function M.show_field(id, visible, locked)
     if eyes[id] then
-        if not visible then M.mask(id, false) end
-        native.ui_show(eyes[id].button, visible)
+        eyes[id].hidden = not visible or locked == true
+        if eyes[id].hidden then M.mask(id, false) end
+        native.ui_show(eyes[id].button, not eyes[id].hidden)
     end
     native.ui_show(id, visible)
 end
@@ -480,7 +484,7 @@ end
 --@return nil No return value.
 --@effect Moves and repaints the native child.
 function M.place(id, x, y, width, height)
-    if eyes[id] then
+    if eyes[id] and not eyes[id].hidden then
         width = width - 34
         native.ui_move(eyes[id].button, x + width + 3, y, 31, height, true)
     end
