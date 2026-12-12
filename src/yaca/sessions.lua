@@ -136,6 +136,117 @@ function M.path(directory, id)
     return util.join(directory, "CONTEXT\\" .. id .. ".xml")
 end
 
+-- Register an existing folder by creating only its empty Context mirror. No placeholder chat is written.
+--@param directory string Portable data directory.
+--@param workspace string Absolute Windows working directory, already checked by the asynchronous picker.
+--@return boolean|nil True if the directory is registered.
+--@return string|nil Path diagnostic.
+--@effect Creates only safe components below the program's CONTEXT directory.
+function M.register(directory, workspace)
+    local mirror = M.mirror(workspace)
+    if not mirror then return nil, "Invalid workspace" end
+    local path, err = resolve(directory, mirror .. "\\workspace-check", true)
+    if not path then return nil, err end
+    return true
+end
+
+-- Build a deletion preview restricted to this directory's own messages. Children are independent workspaces.
+--@param list table Current XML catalog.
+--@param workspace string Selected workspace.
+--@return table Matching summaries from the currently displayed generation.
+function M.in_folder(list, workspace)
+    local result = {}
+    for _, item in ipairs(list) do
+        if item.workspace:lower() == workspace:lower() then result[#result + 1] = item end
+    end
+    return result
+end
+
+-- Remove only the XMLs that matched the user's confirmation. Stage them first for rollback on a conflict.
+--@param directory string Portable installation data directory.
+--@param workspace string Exact workspace to retire, never passed as a filesystem deletion target.
+--@param expected table Confirmed catalog entries including their file stamps and byte counts.
+--@return boolean|nil True on completion.
+--@return string|nil Failure key or Windows diagnostic.
+--@effect Stages known XML under the same private mirror, removes it after validation and prunes empty mirror folders.
+function M.remove_workspace(directory, workspace, expected)
+    local mirror = M.mirror(workspace)
+    if not mirror then return nil, "workspace_invalid" end
+    local probe, reason = resolve(directory, mirror .. "\\workspace-check", false)
+    if not probe then return nil, reason end
+    local parent = util.dirname(probe)
+    local root = util.join(physical(directory), "CONTEXT")
+    if not util.is_within(parent, root) or parent == root then return nil, "workspace_invalid" end
+    local confirmed, moved = {}, {}
+    for _, item in ipairs(expected) do
+        local source = M.location(item.id)
+        if not source or source:lower() ~= workspace:lower() then return nil, "workspace_changed" end
+        confirmed[item.id] = item
+    end
+    -- Restore already staged files if the catalog changes before publication.
+    --@param failure string Reason to report to the caller.
+    --@return nil Always indicates a failed deletion.
+    --@return string Original failure or rollback error.
+    --@effect Restores original names without replacing concurrent files.
+    local function rollback(failure)
+        for i = #moved, 1, -1 do
+            local record = moved[i]
+            local ok, err = native.fs_rename(record.staging, record.path)
+            if not ok then failure = tostring(err) .. "\n" .. record.staging end
+        end
+        return nil, failure
+    end
+    -- Hold the shared directory lock while checking and publishing the selected generation.
+    --@param none Captures the confirmed directory and set of files.
+    --@return boolean|nil True after the confirmed XML files were removed.
+    --@return string|nil Detailed conflict or I/O error.
+    --@effect Rejects links and never traverses sub-workspaces for deletion.
+    local function remove()
+        local files, err = native.fs_list(parent)
+        if not files then return nil, err end
+        local paths = {}
+        for _, entry in ipairs(files) do
+            if not entry.dir and entry.name:lower():match("%.xml$") then
+                local item = confirmed[mirror .. "\\" .. entry.name:sub(1, -5)]
+                if not item or entry.reparse or item.stamp ~= entry.stamp or item.size ~= entry.size then
+                    return nil, "workspace_changed"
+                end
+                paths[#paths + 1] = util.join(parent, entry.name)
+            end
+        end
+        if #paths ~= #expected then return nil, "workspace_changed" end
+        for _, path in ipairs(paths) do
+            local staging = path .. ".remove-" .. util.hex(native.random_bytes(8))
+            -- Move a single file only under its normal writer lock.
+            --@param none Uses the validated mirror filename.
+            --@return boolean|nil True on a successful move.
+            --@return string|nil System error.
+            --@effect Refuses to replace any existing destination.
+            local function stage() return native.fs_rename(path, staging) end
+            local ok, why = native.fs_locked(path .. ".yaca-lock", stage)
+            if not ok then return rollback(why) end
+            moved[#moved + 1] = { path = path, staging = staging }
+        end
+        for _, item in ipairs(moved) do
+            local ok, why = native.fs_remove(item.staging)
+            if not ok then return nil, tostring(why) .. "\n" .. item.staging end
+        end
+        local cursor = parent
+        while cursor ~= root and util.is_within(cursor, root) do
+            local entries = native.fs_list(cursor)
+            if not entries or #entries ~= 0 then break end
+            local ok, why = native.fs_remove(cursor)
+            if not ok then
+                if cursor == parent then return nil, why end
+                break
+            end
+            cursor = util.dirname(cursor)
+        end
+        return true
+    end
+    return native.fs_locked(util.join(root, ".workspace-lock"), remove)
+end
+
 -- Save one complete XML generation. Imported history and explicitly rebound workspaces fork on write.
 --@param data_dir string Absolute portable data directory.
 --@param session table In-memory session with its last published revision fingerprint.
@@ -170,7 +281,13 @@ function M.save(data_dir, session)
         end
         return native.fs_write(path, bytes, generation == 1)
     end
-    local saved, reason = native.fs_locked(path .. ".yaca-lock", publish)
+    -- Serialize with a confirmed directory removal so no session can appear during its commit.
+    --@param none Uses the current Context root and selected XML.
+    --@return boolean|nil True when the XML was published.
+    --@return string|nil File lock or revision conflict.
+    --@effect Keeps the per-file lock while the global mirror lock is held.
+    local function guarded() return native.fs_locked(path .. ".yaca-lock", publish) end
+    local saved, reason = native.fs_locked(util.join(physical(data_dir), "CONTEXT\\.workspace-lock"), guarded)
     if not saved then return nil, reason end
     session.id, session.updated, session.imported = id, now, nil
     session.generation, session.revision = generation, revision
@@ -200,9 +317,10 @@ end
 -- Build the disposable catalog from the mirror. Ignore locks, archive directories and links.
 --@param data_dir string Portable data folder.
 --@param limit integer|nil Maximum displayed rows.
+--@param folders table|nil Optional output index of registered Context leaves and populated directories.
 --@return table Ordered summaries with the exact relative address of each XML.
 --@effect Reads up to 8192 bytes of each candidate. Malformed headers remain visible by filename.
-function M.list(data_dir, limit)
+function M.list(data_dir, limit, folders)
     local root = util.join(physical(data_dir), "CONTEXT")
     local info = native.fs_stat(root)
     if not info or info.reparse or not info.dir then return {} end
@@ -210,7 +328,12 @@ function M.list(data_dir, limit)
     while #stack > 0 do
         local relative = table.remove(stack)
         local parent = util.join(root, relative)
-        for _, entry in ipairs(native.fs_list(parent) or {}) do
+        local entries = native.fs_list(parent)
+        if folders and entries and #entries == 0 and relative ~= "" then
+            local path = M.location(relative .. "workspace-check")
+            if path then folders[path:lower()] = path end
+        end
+        for _, entry in ipairs(entries or {}) do
             if not entry.reparse then
                 if entry.dir and valid(entry.name) then
                     stack[#stack + 1] = relative .. entry.name .. "\\"
@@ -218,6 +341,7 @@ function M.list(data_dir, limit)
                     local id = relative .. entry.name:sub(1, -5)
                     local workspace, name = M.location(id)
                     if workspace then
+                        if folders then folders[workspace:lower()] = workspace end
                         local path = util.join(parent, entry.name)
                         local cached = catalog[path]
                         if not cached or cached.stamp ~= entry.stamp or cached.size ~= entry.size then

@@ -501,7 +501,7 @@ local function use_session(app, session)
     --@return nil No return value.
     --@effect Targets only the document under the pointer.
     local function context(event)
-        if event.id == chat.window.folder_list then navigation.folder_context(app, app.places[event.number], event)
+        if event.id == chat.window.folder_list then navigation.folder_context(app, app.places[event.number], event, true)
         elseif event.id == chat.window.recent_list then navigation.context(app, app.recent[event.number], event)
         else
             for _, item in ipairs(app.catalog) do
@@ -626,6 +626,8 @@ local function discard(chat)
     question.close(chat)
     motion.stop(chat.window)
     local deck = chat.tab.deck
+    local picker = tabs.find(deck, "add_workspace")
+    if picker and picker.launcher == chat then picker.launcher = nil end
     local browser = tabs.find(deck, "folders")
     if browser and browser.launcher == chat then browser.launcher = nil end
     local inspector = tabs.find(deck, "permissions")
@@ -787,20 +789,21 @@ local function on_menu(app, id)
         app.reflow()
         menu_state(app)
     elseif id == menu.more then
-        local actions = { "new", "marked", "open", "workspace", "document", "options", "help", "shortcuts", "updates", "about" }
-        local key = native.ui_popup(deck.more, { t("new"), t("marked"), t("history"), t("folders"), t("reader"),
+        local actions = { "new", "marked", "open", "workspace", "add_workspace", "document", "options", "help", "shortcuts", "updates", "about" }
+        local key = native.ui_popup(deck.more, { t("new"), t("marked"), t("history"), t("folders"), t("workspace_new"), t("reader"),
             t("options"), t("guide_title"), t("shortcuts"), t("updates"), t("about_short") }, false,
-            { "chat", "mark", "search", "folder", "file", "settings", "home", "keyboard", "update", "info" })
+            { "chat", "mark", "search", "folder", "plus", "file", "settings", "home", "keyboard", "update", "info" })
         if actions[key] then navigate(actions[key]) end
     elseif id == menu.admin then M.restart(app, chat)
+    elseif id == menu.add_workspace then app.add_workspace(selected.chat)
     elseif id == menu.workspace then
         local path = app.requested_folder or (chat and chat.session.workspace or app.workspace)
         local wanted = app.requested_folder
         app.requested_folder = nil
         local tab = utility(app, "folders", t("folders"), "folder", false)
         if deck.active.key ~= "folders" then return end
-        if tab then navigation.open(tab, app, path)
-        elseif wanted or selected.chat then deck.active.browser.reset(path) end
+        if tab then navigation.workspaces(tab, app, path)
+        elseif wanted or selected.chat then deck.active.browser.roots(path) end
         deck.active.launcher = selected.chat
     elseif id == menu.new then use_session(app, sessions.new(chat and chat.session.workspace or app.workspace))
     elseif id == menu.focus then
@@ -1186,6 +1189,94 @@ function M.start(argv)
     --@return nil No return value.
     --@effect Rebinds an empty draft, leaving nonempty or running chats open.
     app.choose = function(path, tab) M.change_workspace(app, path, tab) end
+    -- Open the only workspace action that can enumerate physical drives.
+    --@param launcher table|nil Originating conversation if selected through the workspace catalog.
+    --@return nil No return value.
+    --@effect Binds the picker to the correct draft and leaves the Context browser independent.
+    app.add_workspace = function(launcher)
+        local origin = app.tabs.active
+        local tab = utility(app, "add_workspace", t("workspace_new"), "folder", false)
+        local page = app.tabs.active
+        if page.key ~= "add_workspace" then return end
+        local source = launcher or (origin and origin.chat)
+        page.launcher = source and not source.closed and source or nil
+        if tab then navigation.open(tab, app, page.launcher and page.launcher.session.workspace or app.workspace) end
+    end
+    -- Add a verified Windows folder to the private Context hierarchy.
+    --@param path string Selected physical path.
+    --@param tab table Originating picker.
+    --@return nil No return value.
+    --@effect Creates the mirror only and returns to a conversation in the chosen directory.
+    app.register = function(path, tab)
+        local ok, err = sessions.register(settings.data_dir, path)
+        if not ok then native.ui_message(app.root, t("workspace_new"), tostring(err), "error") return end
+        navigation.refresh(app)
+        tab.browser.close()
+        kit.close_modal(tab.body)
+        M.change_workspace(app, path, tab)
+    end
+    -- Verify a registered workspace without blocking the UI if a removable drive is gone.
+    --@param path string Selected workspace path.
+    --@param tab table Originating catalog.
+    --@return nil No return value.
+    --@effect Changes only the originating draft or starts an independent conversation.
+    app.use_workspace = function(path, tab)
+        if app.check_folder then app.check_folder() end
+        -- Apply only the result owned by the foreground catalog.
+        --@param rows table|nil Children of the workspace.
+        --@param reason string|nil Error from the directory reader.
+        --@return nil No return value.
+        --@effect Checks the selected tab again before applying a slow filesystem result.
+        app.check_folder = navigation.scan(path, function(rows, reason)
+            app.check_folder = nil
+            if app.quitting or app.tabs.active ~= tab or not app.registered[path:lower()] then return end
+            if rows then M.change_workspace(app, path, tab)
+            else native.ui_message(app.root, t("folders"), reason, "error") end
+        end)
+    end
+    -- Remove a confirmed workspace without touching project files, nested workspaces or backup mirrors.
+    --@param path string Registered folder to remove.
+    --@return nil No return value.
+    --@effect Protects running tools and drafts, closes affected idle views and refreshes marks and lists.
+    app.remove_workspace = function(path)
+        local group = app.registered[path:lower()]
+        if not group then return end
+        local closing = {}
+        for _, tab in ipairs(app.tabs.items) do
+            local chat = tab.chat
+            if chat and chat.session.workspace:lower() == path:lower() then
+                if chat.agent.running or chat.question or native.ui_text(chat.window.input) ~= "" then
+                    native.ui_message(app.root, t("workspace_delete"), t("workspace_guard"), "info")
+                    return
+                end
+                closing[#closing + 1] = chat
+            end
+        end
+        if native.ui_message(app.root, t("workspace_delete"),
+            t("workspace_confirm", path, #group.items), "yesno") ~= "yes" then return end
+        if app.check_folder then app.check_folder() app.check_folder = nil end
+        local ok, err = sessions.remove_workspace(settings.data_dir, group.path, group.items)
+        if not ok then
+            native.ui_message(app.root, t("workspace_delete"), t(tostring(err)), "error")
+            navigation.refresh(app)
+            return
+        end
+        local marks, folders = {}, {}
+        for hash in pairs(settings.marked) do marks[hash] = true end
+        for _, item in ipairs(group.items) do
+            marks[item.hash] = nil
+            log.write(settings, "deleted", item.id)
+        end
+        for _, previous in ipairs(settings.folders) do
+            if previous:lower() ~= path:lower() then folders[#folders + 1] = previous end
+        end
+        local workspace = settings.workspace:lower() == path:lower() and "" or settings.workspace
+        ok, err = config.change(settings, { marked = marks, folders = folders, workspace = workspace })
+        if not ok then native.ui_message(app.root, t("options"), tostring(err), "error") end
+        if app.workspace:lower() == path:lower() then app.workspace = util.canonical(native.env_get("USERPROFILE") or native.fs_cwd()) end
+        for _, chat in ipairs(closing) do discard(chat) end
+        navigation.refresh(app)
+    end
     -- Create a new chat only after the chosen workspace has been read successfully.
     --@param path string Directory selected by its tree context menu.
     --@return nil No return value.

@@ -100,6 +100,7 @@ function M.shell(handlers)
             { separator = true },
             { id = M.MENU.document, text = t("menu_document") .. "\tCtrl+M" },
             { id = M.MENU.workspace, text = t("menu_workspace") .. "\tCtrl+Shift+O" },
+            { id = M.MENU.add_workspace, text = t("workspace_new") .. "..." },
             { id = M.MENU.data, text = t("menu_data") },
             { separator = true },
             { id = M.MENU.close_tab, text = t("close_tab") .. "\tCtrl+W" },

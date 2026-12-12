@@ -258,3 +258,79 @@ test("stable live connection identities", function()
     assert(config.publish(settings, { second }))
     assert(not settings.source:find("test-first", 1, true))
 end)
+
+-- Verify an empty registration, stale confirmation, nested folders and the boundary around project files.
+--@param none No arguments.
+--@return nil No return value.
+--@effect Creates and removes only synthetic XML inside a private test data directory.
+--@error Raises if a project file is touched, a new conversation escapes the preview or a nested chat disappears.
+test("registered workspace removal", function()
+    local source, project = temp("registry"), temp("business")
+    local folder = util.join(project, "nested")
+    local settings = assert(config.load(source))
+    assert(require("yaca.fsx").mkdirs(folder))
+    local proof = util.join(project, "business.txt")
+    assert(native.fs_write(proof, "intact"))
+    local mirrors = {}
+    equal(#sessions.list(source, nil, mirrors), 0)
+    equal(next(mirrors), nil)
+    assert(sessions.register(source, project))
+    sessions.list(source, nil, mirrors)
+    equal(mirrors[project:lower()], project)
+    local child = sessions.new(folder)
+    child.messages = { { role = "user", content = "child" } }
+    assert(sessions.save(source, child))
+    local first = sessions.new(project)
+    first.messages = { { role = "user", content = "one" } }
+    assert(sessions.save(source, first))
+    local preview = sessions.in_folder(sessions.list(source), project)
+    equal(#preview, 1)
+    local second = sessions.new(project)
+    second.messages = { { role = "user", content = "two" } }
+    assert(sessions.save(source, second))
+    local ok, reason = sessions.remove_workspace(source, project, preview)
+    assert(not ok and reason == "workspace_changed")
+    equal(#sessions.list(source), 3)
+    preview = sessions.in_folder(sessions.list(source), project)
+    assert(sessions.remove_workspace(source, project, preview))
+    equal(native.fs_read(proof), "intact")
+    local left = sessions.list(source)
+    equal(#left, 1)
+    equal(left[1].id, child.id)
+    assert(not sessions.remove_workspace(source, "relative", {}))
+    assert(settings.data_dir == source)
+end)
+
+-- Verify the command guidance never suggests a shell or a private service missing from the advertised schema.
+--@param none No arguments.
+--@return nil No return value.
+--@error Raises if a stale execution hint appears or the current native interpreter is omitted.
+test("tool-aware Windows prompt", function()
+    local prompt = require("yaca.agent.prompt")
+    local legacy = { major = 6, minor = 0, wow64 = true }
+    local read = prompt.guidance({ definitions = { { name = "read" } } }, legacy)
+    assert(read:find("WOW64") and read:find("Legacy Windows"))
+    assert(not read:find("fs.write", 1, true) and not read:find("$Host", 1, true))
+    local active = prompt.guidance({ definitions = { { name = "powershell" }, { name = "lua" } } }, legacy)
+    assert(active:find(native.lua_release, 1, true) and active:find("$Host.Version", 1, true))
+    assert(active:find("fs.read", 1, true) and not active:find("SSH"))
+end)
+
+-- Check noon, midnight and a cross-midnight light interval independent of system locale.
+--@param none No arguments.
+--@return nil No return value.
+--@error Raises on an incorrect conversion, invalid input acceptance or a changed saved model id.
+test("clock and preset round trips", function()
+    local style = require("yaca.ui.appearance")
+    for _, value in ipairs({ 0, 1, 435, 720, 1125, 1439 }) do
+        equal(style.minutes(style.clock(value, true)), value)
+        equal(style.minutes(style.clock(value, false)), value)
+    end
+    equal(style.minutes("13:40 PM"), nil)
+    equal(style.minutes("12:00 am"), 0)
+    equal(style.minutes("12:00 PM"), 720)
+    for i, entry in ipairs(catalog.rows) do
+        local names, pos = catalog.models(i, "original-id")
+        assert(#names >= 3 and names[pos] == "original-id" and names[1] == entry.model)
+    end
+end)

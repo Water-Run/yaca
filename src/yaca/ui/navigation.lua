@@ -103,10 +103,32 @@ end
 --@effect Updates the two conversation groups, optional detail views and directory shortcuts.
 function M.refresh(app, cached)
     local settings = app.settings
-    local list = cached and app.catalog or sessions.list(settings.data_dir)
-    local folders, places = M.paths(settings, list), {}
-    if #folders == 0 and app.workspace then folders[1] = app.workspace end
-    for i, path in ipairs(folders) do places[i] = util.basename(path) .. "\n" .. path end
+    local mirrors = cached and app.mirrors or {}
+    local list = cached and app.catalog or sessions.list(settings.data_dir, nil, mirrors)
+    local groups, registered, folders, places = {}, {}, {}, {}
+    for key, path in pairs(mirrors) do
+        local group = { path = path, items = {} }
+        groups[#groups + 1], registered[key] = group, group
+    end
+    for _, item in ipairs(list) do
+        local group = registered[item.workspace:lower()]
+        group.items[#group.items + 1] = item
+    end
+    -- Prefer the most recently used Context folder, then order empty folders by path.
+    --@param a table First registered workspace.
+    --@param b table Second registered workspace.
+    --@return boolean True when the first workspace should come first.
+    table.sort(groups, function(a, b)
+        local left, right = (a.items[1] or {}).updated or 0, (b.items[1] or {}).updated or 0
+        if left == right then return a.path:lower() < b.path:lower() end
+        return left > right
+    end)
+    app.groups, app.registered, app.mirrors = groups, registered, mirrors
+    for i, group in ipairs(groups) do
+        if i > settings.recent_limit then break end
+        folders[i] = group.path
+        places[i] = util.basename(group.path) .. "    " .. t("workspace_count", #group.items) .. "\n" .. group.path
+    end
     app.recent, app.marked, app.places, app.paths, app.catalog = {}, {}, folders, places, list
     for i, item in ipairs(list) do
         if i <= settings.recent_limit then app.recent[i] = item end
@@ -185,16 +207,20 @@ end
 --@param app table Outer application.
 --@param path string|nil Folder corresponding to the tree node or recent workspace.
 --@param event table Native context request.
+--@param registered boolean|nil Show removal only for a registered Context workspace.
 --@return nil No return value.
 --@effect Offers a dedicated browser, Windows Explorer and a clipboard operation.
-function M.folder_context(app, path, event)
+function M.folder_context(app, path, event, registered)
     if not path then return end
-    local choice = native.ui_popup(event.id, { t("visit_folder"), t("show_folder"), t("copy_folder"), t("new") },
-        event.data ~= "key")
+    local labels = { t("visit_folder"), t("show_folder"), t("copy_folder"), t("new") }
+    if registered then labels[5], labels[6], labels[7] = "", t("workspace_new"), t("workspace_delete") end
+    local choice = native.ui_popup(event.id, labels, event.data ~= "key")
     if choice == 1 then app.visit(path)
     elseif choice == 2 then external(app, path, "folder")
     elseif choice == 3 then external(app, path, "copy")
-    elseif choice == 4 then app.new_folder(path) end
+    elseif choice == 4 then app.new_folder(path)
+    elseif choice == 6 then app.add_workspace()
+    elseif choice == 7 then app.remove_workspace(path) end
 end
 
 -- Populate the two start-page lists, retaining empty states as ordinary labels.
@@ -383,7 +409,7 @@ end
 --@return nil No return value.
 --@effect Starts asynchronous navigation and creates a chat only after the user chooses a directory.
 function M.open(tab, app, initial, pick)
-    local form = kit.form(tab, { text = t("folders"), resize = true })
+    local form = kit.form(tab, { text = t(pick and "backup_folder" or "workspace_new"), resize = true })
     local address = kit.create("edit", form)
     local go = kit.create("button", form, { text = t("go") })
     local parent = kit.create("button", form, { text = t("up_folder") })
@@ -391,7 +417,7 @@ function M.open(tab, app, initial, pick)
     local contents = kit.create("list", form, { row_height = 25 })
     local tree_label = kit.create("label", form, { text = "   " .. t("folders"), rail = true, strong = true })
     local files_label = kit.create("label", form, { text = "   " .. t("folder_items"), rail = true, strong = true })
-    local choose = kit.create("button", form, { text = t("use_folder"), primary = true })
+    local choose = kit.create("button", form, { text = t(pick and "use_folder" or "workspace_added"), primary = true })
     local selected, entries
     -- Bind the result to the selected folder and display its immediate children only.
     --@param path string Requested path.
@@ -454,7 +480,7 @@ function M.open(tab, app, initial, pick)
     --@effect Applies the chosen path, preserving all open conversations.
     kit.on(choose, "click", function(event)
         if selected and selected == native.ui_text(address) then
-            if pick then browser.close() pick(selected) kit.close_modal(form) else app.choose(selected, tab) end
+            if pick then browser.close() pick(selected) kit.close_modal(form) else app.register(selected, tab) end
         end
     end)
     kit.on(go, "click", visit)
@@ -489,6 +515,236 @@ function M.open(tab, app, initial, pick)
     kit.show_modal(form, tab)
     browser.reset(initial)
     native.ui_focus(address)
+end
+
+-- Show Context roots and their XML conversations. This tree never enumerates a real drive.
+--@param parent integer Container for the native tree.
+--@param app table Application catalog.
+--@param selected function Receives a workspace and optional matching conversation on selection.
+--@return table Context tree controller.
+--@effect Rebuilds registered roots only on catalog changes and adds conversation children lazily.
+local function context_tree(parent, app, selected)
+    local browser = { id = kit.create("tree", parent), nodes = {}, serial = 0 }
+    local id = browser.id
+    -- Insert a folder or conversation with an application-local key for late native notifications.
+    --@param owner integer Parent item handle.
+    --@param path string Registered workspace.
+    --@param label string Display caption.
+    --@param item table|nil Catalog entry for child leaves.
+    --@param children boolean True for a nonempty workspace.
+    --@return table Native and logical node information.
+    --@effect Inserts one tree item and records the current catalog identity.
+    local function add(owner, path, label, item, children)
+        browser.serial = browser.serial + 1
+        local node = { path = path, item = item, handle = native.ui_tree(id, "add", owner,
+            util.truncate(label:gsub("%c", " "), 420), browser.serial, children) }
+        browser.nodes[browser.serial] = node
+        return node
+    end
+    -- Release the current generation when the section is destroyed.
+    --@param none No arguments.
+    --@return nil No return value.
+    --@effect Invalidates pending expand notifications.
+    function browser.close()
+        browser.nodes, browser.current, browser.generation = {}, nil, nil
+    end
+    -- Refresh roots after registration, deletion or a completed conversation.
+    --@param path string|nil Optional target for explicit navigation.
+    --@return nil No return value.
+    --@effect Keeps the last selected workspace when possible, preserving expanded groups.
+    function browser.roots(path)
+        local wanted = path or (browser.current and browser.current.path)
+        if browser.generation ~= app.catalog then
+            browser.close()
+            native.ui_tree(id, "clear")
+            browser.generation, browser.by_path = app.catalog, {}
+            for _, group in ipairs(app.groups) do
+                local label = util.basename(group.path)
+                local node = add(0, group.path, label .. "  (" .. #group.items .. ")", nil, #group.items > 0)
+                node.group = group
+                browser.by_path[group.path:lower()] = node
+                if browser.expanded and browser.expanded[group.path] then native.ui_tree(id, "expand", node.handle) end
+            end
+        end
+        local node = wanted and browser.by_path[wanted:lower()]
+        if node and (path or not browser.current) then
+            browser.current = node
+            native.ui_tree(id, "select", node.handle)
+            selected(node.path)
+        end
+    end
+    browser.reset = browser.roots
+    -- Insert just the conversations belonging directly to the requested root.
+    --@param event table Expansion notification.
+    --@return nil No return value.
+    --@effect Batches large branches without reading any XML bodies.
+    kit.on(id, "expand", function(event)
+        local node = browser.nodes[event.number]
+        if not node or not node.group or node.loaded then return end
+        node.loaded = true
+        browser.expanded = browser.expanded or {}
+        browser.expanded[node.path] = true
+        local i = 1
+        -- Append a bounded batch, abandoning it if the catalog or page has changed.
+        --@param none Captures the current root and position.
+        --@return nil No return value.
+        --@effect Yields after eighty child nodes.
+        local function batch()
+            if browser.nodes[event.number] ~= node then return end
+            local items = node.group.items
+            for _ = 1, 80 do
+                local item = items[i]
+                if not item then return end
+                add(node.handle, node.path, item.title ~= "" and item.title or t("untitled"), item, false)
+                i = i + 1
+            end
+            if items[i] then sched.after(16, batch) end
+        end
+        batch()
+        native.ui_tree(id, "expand", node.handle)
+    end)
+    -- Route a native selection to this tree's status or detail list.
+    --@param event table Selection notification.
+    --@return nil No return value.
+    --@effect Remembers only live node identities.
+    kit.on(id, "select", function(event)
+        local node = browser.nodes[event.number]
+        if not node then return end
+        browser.current = node
+        selected(node.path, node.item)
+    end)
+    -- Open a chat or the workspace page for the selected node.
+    --@param event table Tree activation.
+    --@return nil No return value.
+    --@effect Reuses open views.
+    kit.on(id, "activate", function(event)
+        local node = browser.current
+        if not node then return end
+        if node.item then app.open(node.item.id) else app.visit(node.path) end
+    end)
+    -- Apply commands to the exact node under the pointer.
+    --@param event table Right-click or keyboard menu request.
+    --@return nil No return value.
+    --@effect Opens the appropriate conversation or workspace menu.
+    kit.on(id, "context", function(event)
+        local node = browser.nodes[event.number]
+        if node and node.item then M.context(app, node.item, event)
+        elseif node then M.folder_context(app, node.path, event, true) end
+    end)
+    browser.roots()
+    return browser
+end
+
+-- Open the saved workspace catalog. Only Add workspace opens the physical drive picker.
+--@param tab table Workspace document.
+--@param app table Shared application.
+--@param initial string|nil Preferred registered workspace.
+--@return nil No return value.
+--@effect Presents the private mirror and its chats, with guarded removal and explicit selection.
+function M.workspaces(tab, app, initial)
+    local form = kit.form(tab, { text = t("folders"), resize = true, min_width = 490, min_height = 285 })
+    local title = kit.create("label", form, { text = t("folders"), heading = true })
+    local add = kit.create("button", form, { text = t("workspace_new"), symbol = "plus", primary = true })
+    local remove = kit.create("button", form, { text = t("workspace_delete"), danger = true })
+    local folder = kit.create("label", form, { muted = true, ellipsis = true })
+    local chats = kit.create("list", form)
+    local empty = kit.create("label", form, { muted = true, center = true })
+    local use = kit.create("button", form, { text = t("workspace_use"), primary = true })
+    local open = kit.create("button", form, { text = t("open") })
+    local path, items
+    -- Bind the right pane to exactly one registered directory.
+    --@param workspace string|nil Current source directory.
+    --@param item table|nil Optional desired conversation.
+    --@return nil No return value.
+    --@effect Updates the folder caption, activity list and available actions.
+    local function select(workspace, item)
+        local group = workspace and app.registered[workspace:lower()]
+        path, items = group and group.path, group and group.items or {}
+        native.ui_text(folder, path or t("workspace_subtitle"))
+        local labels, signals, index = {}, {}, 1
+        for i, row in ipairs(items) do
+            labels[i], signals[i] = M.row(app, row, false)
+            if item and row.id == item.id then index = i end
+        end
+        native.ui_items(chats, labels, index, signals)
+        native.ui_text(empty, t(path and "workspace_none" or "workspace_empty"))
+        native.ui_show(empty, #items == 0)
+        native.ui_show(chats, #items > 0)
+        native.ui_enable(open, #items > 0)
+        native.ui_enable(remove, path ~= nil)
+        native.ui_enable(use, path ~= nil)
+    end
+    local browser = context_tree(form, app, select)
+    tab.browser = browser
+    -- Keep the selected root and visible rows synchronized with external mutations.
+    --@param event table|nil Optional view activation.
+    --@return nil No return value.
+    --@effect Clears a removed workspace or selects the first available one.
+    local function refresh(event)
+        local current = path and app.registered[path:lower()] and path or initial
+        local group = current and app.registered[current:lower()] or app.groups[1]
+        browser.roots(group and group.path)
+        local row = items and items[native.ui_index(chats)]
+        select(group and group.path, row)
+    end
+    tab.redraw = refresh
+    kit.on(form, "reload", refresh)
+    -- Open the registered conversation without changing its original workspace.
+    --@param event table Click or activation.
+    --@return nil No return value.
+    --@effect Opens or activates the selected conversation.
+    local function visit(event)
+        local item = items[native.ui_index(chats)]
+        if item then app.open(item.id) end
+    end
+    kit.on(open, "click", visit)
+    kit.on(chats, "activate", visit)
+    kit.on(form, "ok", visit)
+    -- Dispatch the row's context menu to the shared history controller.
+    --@param event table Context request.
+    --@return nil No return value.
+    --@effect Acts only on the selected XML.
+    kit.on(chats, "context", function(event) M.context(app, items[event.number], event) end)
+    -- Start physical folder navigation only on explicit request.
+    --@param event table Add button click.
+    --@return nil No return value.
+    --@effect Opens the directory picker.
+    kit.on(add, "click", function(event) app.add_workspace(tab.launcher) end)
+    -- Adopt the selected registered folder after a background availability check.
+    --@param event table Use button click.
+    --@return nil No return value.
+    --@effect Changes the launching draft or starts another one.
+    kit.on(use, "click", function(event) if path then app.use_workspace(path, tab) end end)
+    -- Ask before deleting all conversations in this workspace.
+    --@param event table Delete button click.
+    --@return nil No return value.
+    --@effect Invokes the shared removal guard.
+    kit.on(remove, "click", function(event) if path then app.remove_workspace(path) end end)
+    -- Detach late tree insertions before destruction.
+    --@param event table Confirmed tab close.
+    --@return nil No return value.
+    --@effect Retires the private catalog viewport.
+    kit.on(form, "close", function(event) browser.close() kit.close_modal(form) end)
+    -- Fit tree and conversation rows above the action area.
+    --@param w integer Logical width.
+    --@param h integer Logical height.
+    --@return nil No return value.
+    --@effect Resizes the list while keeping all commands reachable.
+    kit.reflow(form, function(w, h)
+        local left = math.max(162, math.min(330, w // 3))
+        kit.place(title, 16, 13, w - 344, 32)
+        kit.place(add, w - 326, 12, 156, 31)
+        kit.place(remove, w - 162, 12, 146, 31)
+        kit.place(folder, 16, 54, w - 32, 25)
+        kit.place(browser.id, 12, 86, left - 14, h - 148)
+        kit.place(chats, left + 9, 86, w - left - 23, h - 148)
+        kit.place(empty, left + 10, h // 2, w - left - 26, 38)
+        kit.place(open, w - 284, h - 47, 105, 32)
+        kit.place(use, w - 170, h - 47, 154, 32)
+    end)
+    refresh()
+    kit.show_modal(form, tab)
+    native.ui_focus(path and browser.id or add)
 end
 
 -- Calculate the stack without wasting space on unused rows in the recent list.
@@ -532,7 +788,7 @@ function M.dock(app, menu)
     for i, label in ipairs({ "marked", "recent_chats", "tree_title" }) do
         local section = { bit = 1 << (i - 1) }
         section.title = kit.create("button", panel.page, { text = t(label), section = true, flat = true })
-        section.more = kit.create("button", panel.page, { text = t(i == 3 and "browse" or "details"), flat = true, rail = true })
+        section.more = kit.create("button", panel.page, { text = t("details"), flat = true, rail = true })
         sections[i] = section
         -- Toggle just this group, preserving selection, loaded nodes and the other groups.
         --@param event table Click on a section heading.
@@ -552,6 +808,13 @@ function M.dock(app, menu)
             else app.menu(i == 1 and menu.marked or menu.open) end
         end)
     end
+    local create = kit.create("button", panel.page, { tab = 3, text = t("workspace_new"), symbol = "plus" })
+    native.ui_tip(create, t("workspace_new"))
+    -- Invoke the physical picker independently of the collapsed tree.
+    --@param event table Click on the new-workspace plus.
+    --@return nil No return value.
+    --@effect Opens the dedicated folder picker.
+    kit.on(create, "click", function(event) app.add_workspace() end)
     local split = kit.create("button", app.root, { symbol = "split", flat = true })
     local divider = kit.create("button", panel.page, { symbol = "divider", flat = true })
     for i, key in ipairs({ "marked", "recent" }) do
@@ -576,20 +839,20 @@ function M.dock(app, menu)
     end
     panel.pins, panel.list = sections[1].list, sections[2].list
     local status = kit.create("label", panel.page, { ellipsis = true, small = true, muted = true })
-    -- Keep directory progress and errors in the browser footer.
-    --@param path string Current folder.
-    --@param rows table|nil Files or nil during a scan.
-    --@param note string|nil Status or error.
+    local empty_tree = kit.create("button", panel.page, { text = t("workspace_new"), flat = true, symbol = "plus", left = true })
+    -- Offer a first workspace directly when there is no catalog yet.
+    --@param event table Empty state action.
     --@return nil No return value.
-    --@effect Updates only the dock footer.
-    local function report(path, rows, note) native.ui_text(status, note or path) end
-    local browser = tree(panel.page, app, report)
+    --@effect Opens the same independent folder picker.
+    kit.on(empty_tree, "click", function(event) app.add_workspace() end)
+    -- Show the full path of the selected Context root below the tree.
+    --@param path string Absolute workspace.
+    --@param item table|nil Selected conversation, when present.
+    --@return nil No return value.
+    --@effect Displays the original Windows path without scanning it.
+    local function report(path, item) native.ui_text(status, path) end
+    local browser = context_tree(panel.page, app, report)
     panel.browser = browser
-    -- Inspect the selected directory in the full workspace tab.
-    --@param event table Tree activation.
-    --@return nil No return value.
-    --@effect Opens a workspace document.
-    kit.on(browser.id, "activate", function(event) if browser.current then app.visit(browser.current.path) end end)
     -- Resize the navigation pane or the recent section.
     --@param event table Pointer position relative to its parent.
     --@return nil No return value.
@@ -621,7 +884,8 @@ function M.dock(app, menu)
         local y = 0
         for i, section in ipairs(sections) do
             local h = sizes[i]
-            kit.place(section.title, 0, y, w - 56, 30)
+            kit.place(section.title, 0, y, w - (i == 3 and 86 or 56), 30)
+            if i == 3 then kit.place(create, w - 86, y, 30, 30) end
             native.ui_flag(section.title, settings.collapsed & section.bit == 0 and 1 or 2)
             kit.place(section.more, w - 56, y, 56, 30)
             y = y + 31
@@ -640,8 +904,10 @@ function M.dock(app, menu)
                     y = y + 5
                 end
             else
-                native.ui_show(browser.id, h > 0)
-                native.ui_show(status, h > 60)
+                native.ui_show(browser.id, h > 0 and #app.groups > 0)
+                native.ui_show(empty_tree, h > 34 and #app.groups == 0)
+                kit.place(empty_tree, 6, y + 6, w - 12, 30)
+                native.ui_show(status, h > 60 and #app.groups > 0)
                 kit.place(browser.id, 3, y + 2, w - 5, math.max(1, h - (h > 60 and 26 or 2)))
                 kit.place(status, 9, height - 23, w - 16, 21)
             end
