@@ -1,6 +1,6 @@
 /*
 Author: WaterRun
-Date: 2026-12-12
+Date: 2026-12-13
 File: display.c
 Description: Win32 presentation primitives shared by tab, navigation and form renderers. Keep sibling moves atomic and reuse one bounded, UI-thread-only memory surface for small GDI paints.
 */
@@ -98,13 +98,15 @@ int yaca_place_siblings(const yaca_placement *moves, int count)
   HDWP batch = count > 1 ? BeginDeferWindowPos(count) : NULL;
   for (int i = 0; batch && i < count; ++i) {
     const yaca_placement *m = moves + i;
-    batch = DeferWindowPos(batch, m->child, NULL, m->x, m->y, m->width, m->height, flags);
+    batch = DeferWindowPos(batch, m->child, NULL, m->x, m->y, m->width, m->height,
+                           flags | (m->fresh ? SWP_NOCOPYBITS : 0));
   }
   if (batch && EndDeferWindowPos(batch)) return 1;
   int ok = 1;
   for (int i = 0; i < count; ++i) {
     const yaca_placement *m = moves + i;
-    if (!SetWindowPos(m->child, NULL, m->x, m->y, m->width, m->height, flags)) ok = 0;
+    if (!SetWindowPos(m->child, NULL, m->x, m->y, m->width, m->height,
+                      flags | (m->fresh ? SWP_NOCOPYBITS : 0))) ok = 0;
   }
   return ok;
 }

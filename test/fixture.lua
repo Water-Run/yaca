@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-12
+Date: 2026-12-13
 File: fixture.lua
 Description: Shared Lua test client for private Win32 instances, real controls, temporary Context data and synthetic local HTTP streams. No existing settings or external model is used.
 ]]
@@ -134,6 +134,19 @@ function M.control(parent, class, title, index)
     --@return integer|nil Control handle, if created.
     local function lookup() return driver.find(parent or 0, class or "YacaWindow", title, index) end
     return M.until_ready(lookup, (class or "window") .. " " .. (title or "") .. " #" .. (index or 1))
+end
+
+-- Locate either supported RichEdit class after the child finishes a redraw transaction.
+--@param page integer Fixture-owned document.
+--@return integer Handle of the visible control.
+--@error Raises if neither implementation becomes visible before timeout.
+function M.rich(page)
+    -- Retry both alternatives because the preferred class may be temporarily hidden while painting.
+    --@param none Captures the parent being inspected.
+    --@return integer|nil Visible native view, or nil while loading.
+    return M.until_ready(function()
+        return driver.find(page, "RICHEDIT50W") or driver.find(page, "RichEdit20W")
+    end, "rich view")
 end
 
 -- Click a specific enabled control without using the system cursor.

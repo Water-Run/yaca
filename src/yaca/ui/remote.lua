@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-12
+Date: 2026-12-13
 File: remote.lua
 Description: Native property editor for named SSH and Remote Desktop profiles. Keeps local credentials independent, validates before publishing and launches RDP only on an explicit click.
 ]]
@@ -22,18 +22,20 @@ local fields = { "alias", "host", "port", "user", "fingerprint", "key", "secret"
 --@return nil No return value.
 --@effect Updates public connection properties and per-connection credentials without opening any network channel.
 function M.show(owner, settings, saved)
-    local form = kit.form(owner, { text = t("ssh_title"), resize = true, min_width = 606, min_height = 628 })
+    local form, frame, viewport = kit.action_form(owner, { text = t("ssh_title"), resize = true,
+        min_width = 606, min_height = 580 })
     local list = kit.create("list", form, { row_height = 30 })
     local add = kit.create("button", form, { text = t("add_connection") })
     local remove = kit.create("button", form, { text = t("delete"), danger = true })
     local protocol = kit.create("combo", form)
     local kind_label = kit.create("label", form, { text = t("remote_type") })
     local connect = kit.create("button", form, { text = t("remote_rdp") })
-    local save = kit.create("button", form, { text = t("save"), primary = true })
-    local cancel = kit.create("button", form, { text = t("cancel") })
+    local save = kit.create("button", frame, { text = t("save"), primary = true })
+    local cancel = kit.create("button", frame, { text = t("cancel") })
     native.ui_tip(save, t("save") .. "  Ctrl+S")
     local hint = kit.create("label", form, { small = true, muted = true })
-    local status = kit.create("label", form, { small = true, muted = true })
+    local status = kit.create("label", frame, { small = true, muted = true, rail = true })
+    kit.action_bar(frame, viewport, status, cancel, save)
     local edits, labels, snapshot = {}, {}, {}
     local index, kind, width, height = 0, "ssh"
     for _, field in ipairs(fields) do
@@ -84,10 +86,7 @@ function M.show(owner, settings, saved)
         kit.place(hint, x, y + (shell and 147 or 0), span, 52)
         local top = shell and 472 or 376
         kit.place(labels.prompt, x, top, span, 23)
-        kit.place(edits.prompt, x, top + 25, span, h - top - 84)
-        kit.place(status, x, h - 51, span - 188, 42)
-        kit.place(cancel, x + span - 180, h - 51, 86, 31)
-        kit.place(save, x + span - 86, h - 51, 86, 31)
+        kit.place(edits.prompt, x, top + 25, span, h - top - 38)
         native.ui_text(hint, t(shell and "ssh_hint" or "rdp_info"))
     end
     kit.reflow(form, layout)

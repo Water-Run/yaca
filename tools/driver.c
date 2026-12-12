@@ -1,6 +1,6 @@
 /*
 Author: WaterRun
-Date: 2026-12-12
+Date: 2026-12-13
 File: driver.c
 Description: Test-host-only Win32 bridge for disposable yaca builds. Drives only the child started here and listens only on an ephemeral IPv4 loopback address. Not linked into the GUI.
 */
@@ -180,9 +180,36 @@ static LRESULT send_control(HWND window, UINT message, WPARAM w, LPARAM l)
   return SendMessageTimeoutW(window, message, w, l, SMTO_ABORTIFHUNG, 3000, &out) ? (LRESULT)out : -1;
 }
 
+/* Verify a point against every visible ancestor, including covered and scrolled-out children.
+ * @param window HWND Candidate control in the fixture process.
+ * @param point POINT Target pixel in candidate client coordinates.
+ * @return int result One when the point reaches this control, or zero for clipping or occlusion.
+ * @effect Uses the test window's own hierarchy, without moving a system pointer or activating another application.
+ */
+static int reachable(HWND window, POINT point)
+{
+  HWND current = window;
+  while (current && owned(current)) {
+    RECT bounds;
+    LONG style = GetWindowLongW(current, GWL_STYLE);
+    if (!(style & WS_VISIBLE) || (style & WS_DISABLED) ||
+        !GetClientRect(current, &bounds) || !PtInRect(&bounds, point)) return 0;
+    if (!(style & WS_CHILD)) return !IsIconic(current);
+    HWND parent = GetParent(current);
+    if (!parent || !owned(parent)) return 0;
+    MapWindowPoints(current, parent, &point, 1);
+    if (ChildWindowFromPointEx(parent, point, CWP_SKIPINVISIBLE | CWP_SKIPTRANSPARENT) != current) return 0;
+    current = parent;
+  }
+  return 0;
+}
+
 /* Exercise a fixed set of control operations without system-wide keyboard or pointer input.
  * @param L lua_State* Owned handle, action and optional numeric or text argument.
  * @return int result A scalar or no value for ordinary actions. A sweep returns samples and the selected row.
+ *   Viewport returns the full 32-bit position, last valid offset and visible page size.
+ *   Highlighted returns the selection endpoints. Bounds returns the four screen edges.
+ *   Point checks or clicks an unobscured client point and returns success as an integer.
  * @effect Exercises only the child frame and measures synchronized pointer, CPU and GDI work.
  * @ownership Releases temporary text buffers.
  * @error Raises for stale controls, unrecognized actions or hung windows.
@@ -209,6 +236,29 @@ static int operate(lua_State *L)
     result = send_control(window, WM_GETTEXT, 8192, (LPARAM)buffer);
     if (result < 0) return luaL_error(L, "text query failed");
     yaca_push_wide(L, buffer, (int)result);
+    return 1;
+  }
+  if (!strcmp(action, "bounds")) {
+    RECT rect;
+    if (!GetWindowRect(window, &rect)) return luaL_error(L, "missing control bounds");
+    lua_pushinteger(L, rect.left);
+    lua_pushinteger(L, rect.top);
+    lua_pushinteger(L, rect.right);
+    lua_pushinteger(L, rect.bottom);
+    return 4;
+  }
+  if (!strcmp(action, "point")) {
+    RECT rect;
+    if (!GetClientRect(window, &rect)) return luaL_error(L, "missing client bounds");
+    POINT at = { (int)luaL_optinteger(L, 4, rect.right / 2), (int)luaL_optinteger(L, 5, rect.bottom / 2) };
+    int hit = reachable(window, at);
+    if (hit && arg) {
+      LPARAM position = MAKELPARAM(at.x, at.y);
+      send_control(window, WM_MOUSEMOVE, 0, position);
+      send_control(window, WM_LBUTTONDOWN, MK_LBUTTON, position);
+      send_control(window, WM_LBUTTONUP, 0, position);
+    }
+    lua_pushinteger(L, hit);
     return 1;
   }
   if (!strcmp(action, "cpu")) {
@@ -260,7 +310,27 @@ static int operate(lua_State *L)
   else if (!strcmp(action, "selection")) result = send_control(window, LB_GETCURSEL, 0, 0) + 1;
   else if (!strcmp(action, "choices")) result = send_control(window, CB_GETCOUNT, 0, 0);
   else if (!strcmp(action, "index")) result = send_control(window, CB_GETCURSEL, 0, 0) + 1;
-  else if (!strcmp(action, "first_line")) result = send_control(window, EM_GETFIRSTVISIBLELINE, 0, 0);
+  else if (!strcmp(action, "length")) result = send_control(window, WM_GETTEXTLENGTH, 0, 0);
+  else if (!strcmp(action, "highlight")) result = send_control(window, EM_SETSEL, arg, luaL_checkinteger(L, 4));
+  else if (!strcmp(action, "highlighted")) {
+    DWORD begin = 0, end = 0;
+    send_control(window, EM_GETSEL, (WPARAM)&begin, (LPARAM)&end);
+    lua_pushinteger(L, begin);
+    lua_pushinteger(L, end);
+    return 2;
+  } else if (!strcmp(action, "viewport")) {
+    SCROLLINFO info = { .cbSize = sizeof(info), .fMask = SIF_POS | SIF_PAGE | SIF_RANGE };
+    if (!GetScrollInfo(window, arg ? SB_HORZ : SB_VERT, &info)) return 0;
+    lua_pushinteger(L, info.nPos);
+    lua_pushinteger(L, max(info.nMin, info.nMax - max(0, (int)info.nPage - 1)));
+    lua_pushinteger(L, info.nPage);
+    return 3;
+  } else if (!strcmp(action, "wheel")) {
+    RECT rect;
+    if (!GetWindowRect(window, &rect)) return luaL_error(L, "missing wheel target");
+    LPARAM point = MAKELPARAM((rect.left + rect.right) / 2, (rect.top + rect.bottom) / 2);
+    result = send_control(window, WM_MOUSEWHEEL, MAKEWPARAM(lua_tointeger(L, 4), arg), point);
+  } else if (!strcmp(action, "first_line")) result = send_control(window, EM_GETFIRSTVISIBLELINE, 0, 0);
   else if (!strcmp(action, "scroll")) result = send_control(window, EM_LINESCROLL, 0, arg);
   else if (!strcmp(action, "key")) result = PostMessageW(window, WM_KEYDOWN, arg, 0);
   else if (!strcmp(action, "double")) result = send_control(window, WM_LBUTTONDBLCLK, MK_LBUTTON, MAKELPARAM(25, 12));

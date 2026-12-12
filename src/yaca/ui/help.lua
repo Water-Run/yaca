@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-12
+Date: 2026-12-13
 File: help.lua
 Description: Searchable offline chapters from the packaged bilingual manual and an independent keyboard reference reflecting the current editor preferences.
 ]]
@@ -197,13 +197,17 @@ function M.show(tab, settings, keys, navigate)
             local first = width and position or current and current.line or 0
             width, offsets, tab.illustrated = w, {}, false
             window.truncate(view, 0)
-            for _, run in ipairs(runs) do
+            local start = 1
+            for i, run in ipairs(runs) do
                 if run.image then
+                    window.append_runs(view, runs, start, i - 1)
                     local index = native.ui_inline(view.transcript, run.image, w)
                     if index then offsets[index], tab.illustrated = run.image, true end
                     window.append(view, (index and "\n" or "") .. run.text .. "\n\n", run.style)
-                else window.append(view, run.text, run.style) end
+                    start = i + 1
+                end
             end
+            window.append_runs(view, runs, start)
             native.ui_reading(view.transcript, false, first)
         end
         -- Delay bitmap reflow during interactive resizing, without delaying direct chapter selection.
@@ -269,7 +273,7 @@ function M.show(tab, settings, keys, navigate)
             native.ui_enable(following, at > 0 and at < #matches)
             native.ui_text(counter, item and (at .. " / " .. #matches) or "")
             if runs and current == item then return end
-            if current then current.line = native.ui_reading(view.transcript, true) end
+            if current then current.line = native.ui_reading(view.transcript) end
             current, width, expanded = item, nil, false
             runs = item and markdown.render(item.body, true, pictures) or { { text = t("no_topics") } }
             native.ui_text(title, item and item.title or t("guide_title"))

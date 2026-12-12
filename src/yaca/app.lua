@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-12
+Date: 2026-12-13
 File: app.lua
 Description: Application frame, independent conversation agents and embedded utility pages. Shared preferences propagate between turns while live permissions stay local to each chat.
 ]]
@@ -1733,7 +1733,8 @@ function M.start(argv)
     navigation.refresh(app)
     app.nav = navigation.dock(app, window.MENU)
     app.tabs.dock = app.nav
-    navigation.refresh(app)
+    app.reflow()
+    navigation.paint(app)
     -- Repaint backup states in the open catalogs only.
     --@param none Uses the current frame.
     --@return nil No return value.

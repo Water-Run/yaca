@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-12
+Date: 2026-12-13
 File: window.lua
 Description: Outer window commands and independent chat pages with a welcome view, RichEdit transcript, workspace, mode buttons and a task editor.
 ]]
@@ -615,13 +615,48 @@ function M.truncate(self, position)
     native.ui_rich_truncate(self.transcript, position)
 end
 
+-- Insert consecutive internal spans as escaped text, preserving standalone line breaks between batches.
+--@param self table Document view inside a reading or chat update.
+--@param runs table Rendered text and style pairs with no embedded pictures.
+--@param first integer|nil One-based first span to include.
+--@param last integer|nil Inclusive upper bound for this group.
+--@return nil No return value.
+--@effect Appends bounded fragments. Legacy controls that reject a fragment use individual Unicode inserts.
+function M.append_runs(self, runs, first, last)
+    local i, limit = first or 1, last or #runs
+    while i <= limit do
+        local parts, bytes = {}, 0
+        repeat
+            local run = runs[i]
+            local text = run.text
+            if text ~= "" then
+                if text:match("^\n+$") then self.pending_newlines = (self.pending_newlines or "") .. text
+                else
+                    if self.pending_newlines then
+                        text, self.pending_newlines = self.pending_newlines .. text, nil
+                        run = { text = text, style = run.style }
+                    end
+                    parts[#parts + 1], bytes = run, bytes + #text
+                end
+            end
+            i = i + 1
+        until i > limit or #parts >= 2048 or bytes >= 160 * 1024
+        if #parts < 4 or not native.ui_rich_runs(self.transcript, parts) then
+            for _, run in ipairs(parts) do native.ui_rich_append(self.transcript, run.text, run.style or {}) end
+        end
+    end
+end
+
 -- Append rendered Markdown.
 --@param self table Window object.
 --@param text string Markdown text.
 --@return nil No return value.
 --@effect Changes the transcript.
 function M.append_markdown(self, text)
-    for _, segment in ipairs(markdown.render(util.lf(text))) do M.append(self, segment.text, segment.style) end
+    local runs = markdown.render(util.lf(text))
+    if not self.replaying then native.ui_chat(self.transcript, "begin") end
+    M.append_runs(self, runs)
+    if not self.replaying then native.ui_chat(self.transcript, "end") end
 end
 
 -- Start a new message block with a speaker label.
@@ -717,7 +752,7 @@ function M.end_reply(self, text)
     local runs = text ~= "" and markdown.render(util.lf(text)) or {}
     native.ui_chat(self.transcript, "begin")
     M.truncate(self, self.stream.start)
-    for _, run in ipairs(runs) do M.append(self, run.text, run.style) end
+    M.append_runs(self, runs)
     native.ui_chat(self.transcript, "end")
     self.stream = nil
 end

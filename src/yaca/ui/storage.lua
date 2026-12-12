@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-12
+Date: 2026-12-13
 File: storage.lua
 Description: Backup status, verified XML copy commands and append-only log rotation on a single live property page. Only explicitly enabled backups can write outside the portable data folder.
 ]]
@@ -80,7 +80,7 @@ function M.show(tab, app, pick)
         kit.place(path, x + 109, y + 32, span - 225, 30)
         kit.place(browse, x + span - 110, y + 32, 110, 30)
         kit.place(destination, x, y + 69, span, 22)
-        kit.place(hint, x, y + 94, span, 42)
+        kit.place(hint, x, y + 93, span, 33)
         local row = base - (narrow and 91 or 54)
         kit.place(search, x, y + 138, 81, 24)
         kit.place(filter, x + 85, y + 132, span - 300, 29)

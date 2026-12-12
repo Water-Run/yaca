@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-12
+Date: 2026-12-13
 File: kit.lua
 Description: Small layer over the native window functions: event handler registration per window handle, modal dialog bookkeeping and DPI-scaled layout helpers.
 ]]
@@ -117,6 +117,59 @@ function M.form(owner, options)
     pages[owner.page] = owner
     owner.body = M.create("form", owner.page, options)
     return owner.body
+end
+
+-- Split a property editor into a scrollable document and a fixed row of commands.
+--@param owner table Section whose callbacks and focus must survive viewport scrolling.
+--@param options table Body geometry and accessible title.
+--@return integer Scrollable document for ordinary fields.
+--@return integer Stationary frame for commands and validation messages.
+--@return integer Clipping viewport above those commands.
+--@effect Creates one lifetime for both parts, preserving keyboard traversal and close handling.
+function M.action_form(owner, options)
+    pages[owner.page] = owner
+    local frame = M.create("form", owner.page, { resize = true, text = options.text })
+    local viewport = M.create("page", frame)
+    owners[viewport] = owner.page
+    owner.body = M.create("form", viewport, options)
+    native.ui_show(viewport, true)
+    native.ui_show(frame, true)
+    return owner.body, frame, viewport
+end
+
+-- Dock result text, an optional connection check, Cancel and Save outside the scrolling area.
+--@param frame integer Outer property sheet.
+--@param viewport integer Inner page holding all fields.
+--@param result integer Validation or status label.
+--@param cancel integer Cancel button.
+--@param save integer Default save action.
+--@param test integer|nil Connection check, if present.
+--@return nil No return value.
+--@effect Keeps all action targets inside the client rectangle and wraps status on narrow displays.
+function M.action_bar(frame, viewport, result, cancel, save, test)
+    -- Position the scrolling viewport and fixed controls in a single sibling transaction.
+    --@param w integer Available logical width.
+    --@param h integer Available logical height.
+    --@return nil No return value.
+    --@effect Recomputes the scrollable height when the result label needs its own row.
+    M.reflow(frame, function(w, h)
+        local wrap = w < (test and 720 or 542)
+        local top = math.max(1, h - (wrap and 86 or 54))
+        local row = h - 43
+        local gap, unit = 8, math.min(112, (w - 40) // (test and 3 or 2))
+        local x = w - 12 - 2 * unit - gap
+        M.place(viewport, 0, 0, w, top)
+        native.ui_frame(frame, 0, M.px(top))
+        local check_width = test and math.min(162, x - 24) or 0
+        if test then M.place(test, 12, row, check_width, 32) end
+        if wrap then M.place(result, 12, top + 5, w - 24, 36)
+        else
+            local left = test and check_width + 24 or 12
+            M.place(result, left, top + 9, x - left - 10, 38)
+        end
+        M.place(cancel, x, row, unit, 32)
+        M.place(save, x + unit + gap, row, unit, 32)
+    end)
 end
 
 -- Flush an unfinished text edit before the user leaves the tab.

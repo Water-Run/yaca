@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-12
+Date: 2026-12-13
 File: dialogs.lua
 Description: The application's dialogs: model and connection settings with a live connection test, the tool approval prompt, the searchable conversation picker and a shortcut guide.
 ]]
@@ -124,14 +124,15 @@ end
 function M.settings(owner, settings, on_saved, navigate)
     local provider = settings.preset or catalog.index(settings)
     local service = catalog.rows[provider]
-    local form = kit.form(owner, { text = t("settings_title"), resize = true, min_width = 515, min_height = service and 663 or 701 })
+    local form, frame, viewport = kit.action_form(owner, { text = t("settings_title"), resize = true,
+        min_width = 495, min_height = 460 })
     local heading = kit.create("label", form, { text = (settings.new and t("account_step") .. "   ·   " or t("edit_profile") .. "   ·   ") ..
         service_name(service), heading = true, end_ellipsis = true })
     local adding = settings.new
     local list = kit.create("button", form, { text = t(adding and "choose_channel" or "connections"),
         symbol = "prev", left = true, flat = true })
-    local save_button = kit.create("button", form, { text = t("save"), primary = true })
-    local cancel_button = kit.create("button", form, { text = t("cancel") })
+    local save_button = kit.create("button", frame, { text = t("save"), primary = true })
+    local cancel_button = kit.create("button", frame, { text = t("cancel") })
     native.ui_tip(save_button, t("save") .. "  Ctrl+S")
     local labels, inputs = {}, {}
     -- Add one aligned property with its accessible label.
@@ -194,8 +195,9 @@ function M.settings(owner, settings, on_saved, navigate)
     local repeat_key = property("confirmation", "key_repeat", "edit", { password = true, eye = true })
     local reminder = property("hint", "key_hint", "edit", { text = settings.key_hint or "" })
     local seal
-    local test = kit.create("button", form, { symbol = "light", text = t("test"), flat = true })
-    local result = kit.create("label", form, { muted = true, end_ellipsis = true })
+    local test = kit.create("button", frame, { symbol = "light", text = t("test") })
+    local result = kit.create("label", frame, { small = true, muted = true, rail = true })
+    kit.action_bar(frame, viewport, result, cancel_button, save_button, test)
     local busy, cancel_probe, custom_name, width, height
     -- Align credentials above optional connection tuning. Never create hidden credentials for another service.
     --@param w integer Logical width.
@@ -209,7 +211,7 @@ function M.settings(owner, settings, on_saved, navigate)
         local creating = not locked and method == "password"
         if creating then rows = rows + (stacked and 3 or 2) end
         local height = 105 + rows * 36 + (stacked and 57 or 0)
-        native.ui_extent(form, height + 294)
+        native.ui_extent(form, height + 198)
         local x, y, body = kit.group(form, 1, t("model_access_group"), 12, 44, w - 24, height)
         local caption = body >= 550 and 146 or 113
         kit.place(list, 17, 8, 193, 30)
@@ -263,7 +265,7 @@ function M.settings(owner, settings, on_saved, navigate)
         local advice_h = stacked and 38 or 23
         kit.place(advice, x, y + 2, body, advice_h)
         kit.place(privacy, x, y + advice_h + 3, body, 42)
-        x, y, body = kit.group(form, 2, t("network_options"), 12, 53 + height, w - 24, 187)
+        x, y, body = kit.group(form, 2, t("network_options"), 12, 53 + height, w - 24, 134)
         local col = (body + 12) // 3
         for i, f in ipairs(fields) do
             local left = x + (i - 1) * col
@@ -272,10 +274,6 @@ function M.settings(owner, settings, on_saved, navigate)
         end
         kit.place(labels.proxy, x, y + 70, caption, 22)
         kit.place(proxy, x + caption, y + 64, body - caption, 30)
-        kit.place(test, x, y + 104, 30, 30)
-        kit.place(result, x + 36, y + 109, body - 38, 44)
-        kit.place(cancel_button, w - 241, height + 250, 110, 32)
-        kit.place(save_button, w - 123, height + 250, 111, 32)
     end
     kit.reflow(form, layout)
     -- Keep a secret associated with its scheme, host and port.
@@ -340,7 +338,9 @@ function M.settings(owner, settings, on_saved, navigate)
         native.ui_enable(replace, not busy)
         native.ui_enable(effort, not busy and #levels > 1)
         probe.paint(test, state)
-        native.ui_text(result, error_text or state.detail or t(locked and "key_locked" or "model_access"))
+        local message = error_text or state.detail or t(locked and "key_locked" or "model_access")
+        native.ui_text(result, message)
+        native.ui_tip(result, message)
     end
     -- Validate a draft without publishing it, including during probes and ordinary typing.
     --@param event table|nil Field notification or manual refresh.
@@ -352,6 +352,7 @@ function M.settings(owner, settings, on_saved, navigate)
         owner.invalid = false
         probe.paint(test, { text = t("test"), flag = 0 })
         native.ui_text(result, t("draft_profile"))
+        native.ui_tip(result, t("draft_profile"))
     end
     -- Keep the editor open with a visible diagnostic and restore all input controls.
     --@param message string Localized validation or persistence failure.
@@ -445,7 +446,7 @@ function M.settings(owner, settings, on_saved, navigate)
                 kit.items(effort, level_labels, index_of(levels, mapped))
                 native.ui_enable(effort, #levels > 1)
             end
-            layout(width, height)
+            native.ui_layout(form, layout, width, height)
             if custom_name then native.ui_focus(name) end
             changed(event)
         end)
@@ -463,7 +464,7 @@ function M.settings(owner, settings, on_saved, navigate)
         end
         method = next_method
         if method ~= "password" then native.ui_text(password, "") native.ui_text(repeat_key, "") end
-        layout(width, height)
+        native.ui_layout(form, layout, width, height)
         changed(event)
     end)
     -- Restore a verified key into the masked field for deliberate edits.
@@ -479,7 +480,7 @@ function M.settings(owner, settings, on_saved, navigate)
             local function unlock()
                 locked = false
                 native.ui_text(key, secret.peek(settings))
-                layout(width, height)
+                native.ui_layout(form, layout, width, height)
                 display(probe.get(settings))
                 native.ui_focus(key)
             end
@@ -497,7 +498,7 @@ function M.settings(owner, settings, on_saved, navigate)
         method = secret.windows_available() and "windows" or "password"
         native.ui_index(storage, index_of(methods, method))
         native.ui_text(key, "")
-        layout(width, height)
+        native.ui_layout(form, layout, width, height)
         display({ flag = 0, text = t("test") }, t("missing_key"))
         native.ui_focus(key)
     end)

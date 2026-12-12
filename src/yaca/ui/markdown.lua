@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-12
+Date: 2026-12-13
 File: markdown.lua
 Description: Render the embedded MD4C event stream to native RichEdit runs. The chat, side answers and document reader share nested styles, tables, lists, diagnostics and fenced code.
 ]]
@@ -186,9 +186,11 @@ function M.render(text, plain, pictures)
             end
         else
             if key == "/pre" then
-                for _, line in ipairs(util.lines(table.concat(code))) do
-                    if plain then emit(line .. "\n", { mono = true, indent = 12 })
-                    else
+                local block = table.concat(code)
+                if plain then
+                    emit(block .. (block:sub(-1) == "\n" and "" or "\n"), { mono = true, indent = 12 })
+                else
+                    for _, line in ipairs(util.lines(block)) do
                         for _, part in ipairs(ink.line(line, false, true, language)) do emit(part.text, part.style) end
                     end
                 end

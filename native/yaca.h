@@ -1,6 +1,6 @@
 /*
 Author: WaterRun
-Date: 2026-12-12
+Date: 2026-12-13
 File: yaca.h
 Description: Shared declarations for the yaca native layer: UTF-8/UTF-16 helpers, the cross-thread event queue and per-subsystem Lua registration.
 */
@@ -148,16 +148,52 @@ void yaca_open_events(lua_State *L);
  */
 void yaca_open_ui(lua_State *L);
 
+/* @struct yaca_text_run One internal RichEdit span. Text is always data, never markup.
+ * @field text const_char* Borrowed UTF-8 bytes held by the caller's Lua table.
+ * @field bytes int Byte length within the bounded batch.
+ * @field effects DWORD Character effects restricted to bold, italic, strike and underline.
+ * @field fore COLORREF Text color or CLR_INVALID for automatic.
+ * @field back COLORREF Highlight color or CLR_INVALID for no highlight.
+ * @field mono int Nonzero to use the second font.
+ * @field size int Character height in half points.
+ * @field indent int Paragraph offset in twips.
+ * @field first LONG First styled UTF-16 unit relative to the batch.
+ * @field last LONG Exclusive UTF-16 end, including paragraph marks.
+ */
+typedef struct yaca_text_run {
+  const char *text;
+  int bytes;
+  DWORD effects;
+  COLORREF fore, back;
+  int mono, size, indent;
+  LONG first, last;
+} yaca_text_run;
+
+/* Insert escaped runs into the current selection of an application-owned read-only view.
+ * @param L lua_State* Temporary storage and font conversion buffers.
+ * @param window HWND Native RichEdit.
+ * @param runs yaca_text_run* Validated internal styles and text.
+ * @param count int Number of spans.
+ * @param body const_WCHAR* Preferred body font.
+ * @param mono const_WCHAR* Preferred code font.
+ * @return int result One on a completed stream, zero if the caller must undo a partial insertion.
+ * @ownership Borrows all inputs and releases its temporary Lua storage before returning.
+ * @effect Sets relative positions and streams a document fragment through the native control.
+ * @error Lua may raise on allocation failure.
+ */
+int yaca_insert_runs(lua_State *L, HWND window, yaca_text_run *runs, int count, const WCHAR *body, const WCHAR *mono);
+
 /* @struct yaca_placement Final requested size and position of one child window.
  * @field child HWND Window owned by the current layout's parent.
  * @field x int Left edge in client pixels.
  * @field y int Top edge in client pixels.
  * @field width int Requested width in pixels.
  * @field height int Requested height, including popup space for a combo box.
+ * @field fresh int Repaint a moving form field instead of copying pixels from a former sibling.
  */
 typedef struct yaca_placement {
   HWND child;
-  int x, y, width, height;
+  int x, y, width, height, fresh;
 } yaca_placement;
 
 /* Commit the positions of siblings with no activation or z-order changes.

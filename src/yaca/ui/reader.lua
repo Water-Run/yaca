@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-12
+Date: 2026-12-13
 File: reader.lua
 Description: Offline, resizable Markdown reader for a local file or the most recent reply. Viewing and copying never call the model or activate embedded links.
 ]]
@@ -110,21 +110,15 @@ function M.show(owner, title, source, options)
         --@effect Appends formatted text or posts a continuation until the document is complete.
         local function batch()
             cancel = nil
-            local line = native.ui_reading(view.transcript, true)
-            local began = native.now_ms()
-            local last = math.min(index + 119, #segments)
-            while index <= last do
-                local run = segments[index]
-                window.append(view, run.text, run.style)
-                index = index + 1
-                if index % 8 == 0 and ((native.now_ms() - began) & 0xffffffff) >= 8 then break end
-            end
-            native.ui_reading(view.transcript, false, line)
+            native.ui_reading(view.transcript, true)
+            local last = math.min(index + 1023, #segments)
+            window.append_runs(view, segments, index, last)
+            index = last + 1
+            native.ui_reading(view.transcript, false)
             if index <= #segments then
                 native.ui_text(status, string.format("%d%%", 100 * (index - 1) // #segments))
                 cancel = sched.after(16, batch)
             else
-                native.ui_rich_top(view.transcript)
                 native.ui_text(status, t(not literal and fallback and "reader_limit" or "reader_local"))
             end
         end

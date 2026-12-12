@@ -110,6 +110,8 @@ typedef struct ui_span {
  * @field sizing int Guard against recursive scrollbar layout.
  * @field iconic int Last reported minimize state of the main window.
  * @field paused int Chat reader has scrolled away from the live end.
+ * @field wheel int Fractional wheel motion accumulated separately for each document.
+ * @field saved_line LONG First visible display line for older RichEdit fallback.
  * @field chat int The RichEdit belongs to a conversation with a follow control.
  * @field code int Editable plain-source document with application-managed syntax colors.
  * @field saved_scroll POINT Pixel offset before a batched transcript edit.
@@ -162,7 +164,8 @@ typedef struct ui_handle {
   WCHAR *detail;
   int peer;
   int tab, sizing, strip, iconic;
-  int paused, chat, code;
+  int paused, chat, code, wheel;
+  LONG saved_line;
   POINT saved_scroll;
   CHARRANGE saved_range;
   HWND form;
@@ -952,8 +955,14 @@ static void paint_button(const ui_handle *handle, const DRAWITEMSTRUCT *item)
     return;
   }
   if (!strcmp(handle->symbol, "light")) {
-    rect.left = (rect.right - scale(8)) / 2;
+    int label = rect.right - rect.left >= scale(78);
+    rect.left = label ? scale(11) : (rect.right - scale(8)) / 2;
     connection_light(dc, &rect, disabled && handle->flag != 4 ? 0 : handle->flag);
+    if (label) {
+      rect.right -= scale(7);
+      SetTextColor(dc, ink);
+      DrawTextW(dc, text, -1, &rect, DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX);
+    }
     return;
   }
   if (!strcmp(handle->symbol, "provider")) {
@@ -2894,32 +2903,104 @@ static LRESULT CALLBACK top_proc(HWND window, UINT message, WPARAM wparam, LPARA
   return DefWindowProcW(window, message, wparam, lparam);
 }
 
-/* Track scrolling after the system processes scrollbar, keyboard and mouse input.
- * @param window HWND The conversation RichEdit.
+/* Measure document position without losing the upper bits of a long RichEdit transcript.
+ * @param window HWND Document being updated.
+ * @param position POINT* Receives the virtual origin in pixels when supported.
+ * @return LONG result First visible display line, usable on RichEdit 2.0.
+ * @effect Reads both the edit control and its full-width scrollbar state.
+ */
+static LONG remember_view(HWND window, POINT *position)
+{
+  SCROLLINFO info = {.cbSize = sizeof(info), .fMask = SIF_POS};
+  position->x = position->y = 0;
+  SendMessageW(window, EM_GETSCROLLPOS, 0, (LPARAM)position);
+  if (GetScrollInfo(window, SB_VERT, &info) && info.nPos > 65535 &&
+      position->y != info.nPos && (WORD)info.nPos == (WORD)position->y) position->y = info.nPos;
+  return (LONG)SendMessageW(window, EM_GETFIRSTVISIBLELINE, 0, 0);
+}
+
+/* Restore the reader after removing and appending a document suffix.
+ * @param window HWND Edit receiving the completed text.
+ * @param position const_POINT* Saved virtual origin.
+ * @param line LONG Previously visible line, or -1 when the paragraph layout may have changed.
+ * @return void result No return value.
+ * @effect Uses the compatible line operation only for controls that did not honor the pixel origin.
+ */
+static void restore_view(HWND window, const POINT *position, LONG line)
+{
+  POINT target = *position;
+  SendMessageW(window, EM_SETSCROLLPOS, 0, (LPARAM)&target);
+  if (line >= 0) {
+    LONG current = (LONG)SendMessageW(window, EM_GETFIRSTVISIBLELINE, 0, 0);
+    if (current != line) SendMessageW(window, EM_LINESCROLL, 0, line - current);
+  }
+}
+
+/* Read the actual scroll position after synchronous input and report only state transitions.
+ * @param id int Live chat control index.
+ * @param direction int Negative for an explicit upward wheel action, zero to sample without preference.
+ * @return void result No return value.
+ * @effect Changes the follow state and schedules an update of the corresponding resume button.
+ */
+static void track_reader(int id, int direction)
+{
+  ui_handle *view = g_handles + id;
+  SCROLLINFO info = {.cbSize = sizeof(info), .fMask = SIF_POS | SIF_RANGE | SIF_PAGE};
+  if (!view->chat || view->flag || !GetScrollInfo(view->window, SB_VERT, &info)) return;
+  int end = max(info.nMin, info.nMax - max(0, (int)info.nPage - 1));
+  int paused = end > info.nMin && (direction < 0 || info.nPos < end - scale(3));
+  if (view->paused != paused) {
+    view->paused = paused;
+    yaca_event_push("ui", id, "scroll", paused, NULL, 0);
+  }
+}
+
+/* Scroll by the system's configured number of lines. Native delayed wheel motion otherwise
+ * competes with the next streaming insert, and may continue after the user stops the wheel.
+ * @param view ui_handle* Read-only document receiving a vertical wheel gesture.
+ * @param delta int Signed wheel units, possibly a fraction of a detent.
+ * @return int result Applied line count, negative for movement toward the top.
+ * @effect Accumulates fractional motion locally and commits each complete request synchronously.
+ */
+static int document_wheel(ui_handle *view, int delta)
+{
+  UINT lines = 3;
+  SystemParametersInfoW(SPI_GETWHEELSCROLLLINES, 0, &lines, 0);
+  if (!lines) return 0;
+  if (lines == WHEEL_PAGESCROLL) {
+    RECT r;
+    GetClientRect(view->window, &r);
+    lines = max(1, r.bottom / max(1, scale(20)));
+  }
+  if ((view->wheel > 0 && delta < 0) || (view->wheel < 0 && delta > 0)) view->wheel = 0;
+  view->wheel += delta * (int)min(lines, 1000);
+  int move = -(view->wheel / WHEEL_DELTA);
+  view->wheel %= WHEEL_DELTA;
+  if (move) SendMessageW(view->window, EM_LINESCROLL, 0, move);
+  return move;
+}
+
+/* Track scrolling after scrollbar, keyboard and mouse input.
+ * @param window HWND Read-only RichEdit used by a chat or document.
  * @param message UINT Native control message.
  * @param wparam WPARAM First message parameter.
  * @param lparam LPARAM Second message parameter.
- * @return LRESULT result Original RichEdit response.
+ * @return LRESULT result Zero for a handled wheel action, otherwise the original RichEdit response.
  * @effect Reports only transitions between following and reading older output.
  */
 static LRESULT CALLBACK transcript_proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
 {
+  int id = handle_id(window);
   if (message == WM_MOUSEWHEEL || message == WM_VSCROLL || message == WM_KEYDOWN || message == WM_LBUTTONDOWN)
     yaca_fx_cancel(window, YACA_SCROLL);
-  LRESULT result = CallWindowProcW(g_transcript_proc, window, message, wparam, lparam);
-  if (message == WM_MOUSEWHEEL || message == WM_VSCROLL || message == WM_KEYUP || message == WM_LBUTTONUP) {
-    int id = handle_id(window);
-    SCROLLINFO info = {0};
-    info.cbSize = sizeof(info);
-    info.fMask = SIF_ALL;
-    if (id && !g_handles[id].flag && GetScrollInfo(window, SB_VERT, &info)) {
-      int paused = info.nPos + (int)info.nPage < info.nMax - scale(3);
-      if (g_handles[id].paused != paused) {
-        g_handles[id].paused = paused;
-        yaca_event_push("ui", id, "scroll", paused, NULL, 0);
-      }
-    }
+  if (id && message == WM_MOUSEWHEEL && !(LOWORD(wparam) & (MK_CONTROL | MK_SHIFT))) {
+    int move = document_wheel(g_handles + id, (short)HIWORD(wparam));
+    if (move) track_reader(id, move);
+    return 0;
   }
+  LRESULT result = CallWindowProcW(g_transcript_proc, window, message, wparam, lparam);
+  if (id && (message == WM_MOUSEWHEEL || message == WM_VSCROLL || message == WM_KEYUP || message == WM_LBUTTONUP))
+    track_reader(id, 0);
   return result;
 }
 
@@ -3264,7 +3345,7 @@ static int l_ui_create(lua_State *L)
   HWND window = NULL;
   WCHAR *text;
   int id, kind;
-  DWORD style = WS_CHILD | WS_VISIBLE, extended = 0;
+  DWORD style = WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS, extended = 0;
   const WCHAR *class_name = NULL;
   for (id = UI_FIRST_ID; id < UI_MAX_HANDLES && g_handles[id].window != NULL; id++) {
   }
@@ -3546,8 +3627,8 @@ static int l_ui_create(lua_State *L)
       SendMessageW(window, EM_SETEVENTMASK, 0, ENM_CHANGE);
       SendMessageW(window, EM_SETUNDOLIMIT, 200, 0);
     }
-    if (option_flag(L, "chat")) {
-      g_handles[id].chat = 1;
+    if (!g_handles[id].code) {
+      g_handles[id].chat = option_flag(L, "chat");
       g_transcript_proc = (WNDPROC)GetWindowLongPtrW(window, GWLP_WNDPROC);
       SetWindowLongPtrW(window, GWLP_WNDPROC, (LONG_PTR)transcript_proc);
     }
@@ -3668,6 +3749,9 @@ static int l_ui_layout(lua_State *L)
 static void place_control(ui_handle *handle, RECT box)
 {
   if (handle->placed && EqualRect(&box, &handle->requested)) return;
+  int fresh = g_handles[handle->parent].kind == UI_FORM && handle->kind != UI_PAGE &&
+              handle->kind != UI_RICH && (!handle->placed || handle->requested.left != box.left ||
+              handle->requested.top != box.top);
   handle->requested = box;
   handle->placed = 1;
   int x = box.left, y = box.top, width = box.right - x, height = box.bottom - y;
@@ -3683,7 +3767,7 @@ static void place_control(ui_handle *handle, RECT box)
     width -= scale(14);
     height -= padding * 2;
   }
-  yaca_placement move = { handle->window, x, y, max(1, width), max(1, height) };
+  yaca_placement move = { handle->window, x, y, max(1, width), max(1, height), fresh };
   if (g_arranging && g_arranging->parent == handle->parent) {
     if (g_arranging->count == 128) commit_layout(g_arranging);
     g_arranging->moves[g_arranging->count++] = move;
@@ -4372,6 +4456,79 @@ static void style_pair(lua_State *L, const char *name, int *pair)
   lua_pop(L, 1);
 }
 
+/* Lua: ui_rich_runs(id, runs) coalesces styled inserts within an existing redraw transaction.
+ * @param L lua_State* Read-only RichEdit id and a nonempty array of validated text/style pairs.
+ * @return int result One boolean. False selects the ordinary insertion path without retaining a partial batch.
+ * @ownership Pins the run table and temporary span arrays for the duration of the synchronous call.
+ * @effect Appends one escaped stream, verifies its UTF-16 boundaries and retains theme information.
+ * @error Raises for an invalid handle, run list or text value.
+ */
+static int l_ui_rich_runs(lua_State *L)
+{
+  ui_handle *handle = check_handle(L, 1);
+  luaL_checktype(L, 2, LUA_TTABLE);
+  size_t count = lua_rawlen(L, 2);
+  if (!handle->flag || handle->kind != UI_RICH || handle->code || !count || count > 4096) {
+    lua_pushboolean(L, 0);
+    return 1;
+  }
+  lua_settop(L, 3);
+  yaca_text_run *runs = lua_newuserdatauv(L, sizeof(*runs) * count, 0);
+  ui_span *spans = lua_newuserdatauv(L, sizeof(*spans) * count, 0);
+  int size = MulDiv(abs(g_logfont_ui.lfHeight), 144, g_dpi);
+  size_t bytes = 0;
+  for (size_t i = 0; i < count; ++i) {
+    lua_rawgeti(L, 2, (lua_Integer)i + 1);
+    lua_getfield(L, -1, "style");
+    lua_replace(L, 3);
+    lua_getfield(L, -1, "text");
+    size_t len = 0;
+    luaL_checktype(L, -1, LUA_TSTRING);
+    const char *part = lua_tolstring(L, -1, &len);
+    if (!len || len > 512 * 1024 - bytes || memchr(part, 0, len) || memchr(part, '\r', len)) {
+      lua_pushboolean(L, 0);
+      return 1;
+    }
+    bytes += len;
+    lua_pop(L, 2);
+    ui_span *span = spans + i;
+    style_pair(L, "color", span->color);
+    style_pair(L, "back", span->back);
+    span->mono = option_flag(L, "mono");
+    CHARFORMAT2W fmt;
+    ZeroMemory(&fmt, sizeof(fmt));
+    rich_colors(&fmt, span);
+    DWORD effects = (option_flag(L, "bold") ? CFE_BOLD : 0) | (option_flag(L, "italic") ? CFE_ITALIC : 0)
+                  | (option_flag(L, "strike") ? CFE_STRIKEOUT : 0) | (option_flag(L, "underline") ? CFE_UNDERLINE : 0);
+    int font = MulDiv(size, style_int(L, "scale", 100), 100);
+    runs[i] = (yaca_text_run){part, (int)len, effects, fmt.dwEffects & CFE_AUTOCOLOR ? CLR_INVALID : fmt.crTextColor,
+        fmt.dwEffects & CFE_AUTOBACKCOLOR ? CLR_INVALID : fmt.crBackColor, span->mono, max(1, min(512, font)),
+        MulDiv(style_int(L, "indent", 0), 1440, 96), 0, 0};
+  }
+  HWND window = handle->window;
+  LONG start = rich_length(window);
+  CHARRANGE selection = {start, start};
+  SendMessageW(window, EM_EXSETSEL, 0, (LPARAM)&selection);
+  int ok = yaca_insert_runs(L, window, runs, (int)count, g_logfont_ui.lfFaceName, g_mono_face);
+  LONG end = rich_length(window);
+  if (!ok || end - start != runs[count - 1].last) {
+    if (end > start) {
+      selection.cpMax = -1;
+      SendMessageW(window, EM_EXSETSEL, 0, (LPARAM)&selection);
+      SendMessageW(window, EM_REPLACESEL, FALSE, (LPARAM)L"");
+    }
+    lua_pushboolean(L, 0);
+    return 1;
+  }
+  for (size_t i = 0; i < count; ++i) {
+    spans[i].first = start + runs[i].first;
+    spans[i].last = start + runs[i].last;
+    remember_colors(handle, &spans[i]);
+  }
+  lua_pushboolean(L, 1);
+  return 1;
+}
+
 /* Lua: ui_rich_append(id, text, style?) appends styled text to a RichEdit transcript.
  * @param L lua_State* Lua state holding the RichEdit id, UTF-8 text and a style table with optional bold, italic, mono, color, back, scale (percent) and indent (pixels).
  * @return int result 0 values.
@@ -4389,7 +4546,7 @@ static int l_ui_rich_append(lua_State *L)
   SCROLLINFO scroll;
   POINT position;
   CHARRANGE range, selection;
-  LONG start;
+  LONG start, first = -1;
   ui_span run;
   int at_bottom = 0, percent, base_twips;
   WCHAR *cursor;
@@ -4409,7 +4566,7 @@ static int l_ui_rich_append(lua_State *L)
     }
     SendMessageW(handle->window, EM_EXGETSEL, 0, (LPARAM)&selection);
     if (!at_bottom || selection.cpMin != selection.cpMax)
-      SendMessageW(handle->window, EM_GETSCROLLPOS, 0, (LPARAM)&position);
+      first = remember_view(handle->window, &position);
     SendMessageW(handle->window, WM_SETREDRAW, FALSE, 0);
   }
   start = rich_length(handle->window);
@@ -4456,8 +4613,8 @@ static int l_ui_rich_append(lua_State *L)
     SendMessageW(handle->window, EM_EXSETSEL, 0, (LPARAM)&selection);
     at_bottom = 0;
   }
-  if (!at_bottom) SendMessageW(handle->window, EM_SETSCROLLPOS, 0, (LPARAM)&position);
   SendMessageW(handle->window, WM_SETREDRAW, TRUE, 0);
+  if (!at_bottom) restore_view(handle->window, &position, first);
   InvalidateRect(handle->window, NULL, FALSE);
   if (at_bottom) SendMessageW(handle->window, WM_VSCROLL, SB_BOTTOM, 0);
   return 0;
@@ -4477,7 +4634,7 @@ static int l_ui_chat(lua_State *L)
   luaL_argcheck(L, handle->kind == UI_RICH, 1, "expected RichEdit");
   if (!strcmp(op, "begin")) {
     SendMessageW(window, EM_EXGETSEL, 0, (LPARAM)&handle->saved_range);
-    SendMessageW(window, EM_GETSCROLLPOS, 0, (LPARAM)&handle->saved_scroll);
+    handle->saved_line = remember_view(window, &handle->saved_scroll);
     handle->flag = 1;
     SendMessageW(window, WM_SETREDRAW, FALSE, 0);
   } else if (!strcmp(op, "end")) {
@@ -4485,11 +4642,13 @@ static int l_ui_chat(lua_State *L)
     if (selection) SendMessageW(window, EM_EXSETSEL, 0, (LPARAM)&handle->saved_range);
     handle->flag = 0;
     SendMessageW(window, WM_SETREDRAW, TRUE, 0);
-    if (selection || handle->paused) SendMessageW(window, EM_SETSCROLLPOS, 0, (LPARAM)&handle->saved_scroll);
+    if (selection || handle->paused) restore_view(window, &handle->saved_scroll, handle->saved_line);
     else SendMessageW(window, WM_VSCROLL, SB_BOTTOM, 0);
     InvalidateRect(window, NULL, FALSE);
   } else if (!strcmp(op, "follow")) {
+    if (handle->paused) yaca_event_push("ui", (int)lua_tointeger(L, 1), "scroll", 0, NULL, 0);
     handle->paused = 0;
+    handle->wheel = 0;
     SendMessageW(window, EM_SETSEL, (WPARAM)-1, -1);
     SCROLLINFO info = {0};
     info.cbSize = sizeof(info);
@@ -4941,8 +5100,9 @@ static int l_ui_tip(lua_State *L)
   return 0;
 }
 
-/* Lua: ui_reading(id, begin, line) updates a help topic in one paint operation.
- * @param L lua_State* RichEdit handle, true to suspend painting or false to finish, and optional first visible line.
+/* Lua: ui_reading(id, begin?, line?) updates one document batch without disturbing an active reader.
+ * @param L lua_State* RichEdit handle, true to save and suspend, false to restore, absent for a query.
+ *   Supply a first line only when replacing the entire topic and clearing its previous selection.
  * @return int result Previous first visible line, zero-based.
  * @effect Suppresses chat-style automatic scrolling while inserting a whole help topic.
  * @error Raises on an invalid RichEdit or line number.
@@ -4953,16 +5113,24 @@ static int l_ui_reading(lua_State *L)
   luaL_argcheck(L, handle->kind == UI_RICH, 1, "expected RichEdit");
   HWND window = handle->window;
   LONG position = (LONG)SendMessageW(window, EM_GETFIRSTVISIBLELINE, 0, 0);
+  if (lua_isnoneornil(L, 2)) {
+    lua_pushinteger(L, position);
+    return 1;
+  }
   if (lua_toboolean(L, 2)) {
+    SendMessageW(window, EM_EXGETSEL, 0, (LPARAM)&handle->saved_range);
+    handle->saved_line = remember_view(window, &handle->saved_scroll);
     handle->flag = 1;
     SendMessageW(window, WM_SETREDRAW, FALSE, 0);
   } else {
-    LONG line = (LONG)luaL_optinteger(L, 3, 0);
-    SendMessageW(window, EM_SETSEL, 0, 0);
-    LONG current = (LONG)SendMessageW(window, EM_GETFIRSTVISIBLELINE, 0, 0);
-    SendMessageW(window, EM_LINESCROLL, 0, line - current);
+    int preserve = lua_isnoneornil(L, 3);
+    LONG line = (LONG)luaL_optinteger(L, 3, handle->saved_line);
+    if (preserve) SendMessageW(window, EM_EXSETSEL, 0, (LPARAM)&handle->saved_range);
+    else SendMessageW(window, EM_SETSEL, 0, 0);
     handle->flag = 0;
     SendMessageW(window, WM_SETREDRAW, TRUE, 0);
+    POINT top = {0, 0};
+    restore_view(window, preserve ? &handle->saved_scroll : &top, line);
     RedrawWindow(window, NULL, NULL, RDW_FRAME | RDW_INVALIDATE | RDW_NOERASE);
   }
   lua_pushinteger(L, position);
@@ -5407,6 +5575,7 @@ static const luaL_Reg ui_functions[] = {
   {"ui_checked", l_ui_checked},
   {"ui_reverse", l_ui_reverse},
   {"ui_rich_append", l_ui_rich_append},
+  {"ui_rich_runs", l_ui_rich_runs},
   {"ui_rich_length", l_ui_rich_length},
   {"ui_rich_top", l_ui_rich_top},
   {"ui_chat", l_ui_chat},

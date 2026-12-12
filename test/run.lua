@@ -532,6 +532,38 @@ test("settings save failure", function()
     equal(config.load(directory).model, "original")
 end)
 
+-- Compare literal text after streamed formatting, append, recolor, Unicode truncation and fallback.
+--@param none Uses an invisible RichEdit from this test process.
+--@return nil No return value.
+--@effect Creates a temporary document without using the clipboard or opening a file.
+--@error Raises if text becomes markup, UTF-16 boundaries drift or rejected input changes the view.
+test("rich fragment text integrity", function()
+    native.ui_init()
+    local owner = native.ui_create("window", 0, {})
+    local doc = native.ui_create("rich", owner, { chat = true })
+    native.ui_move(doc, 0, 0, 620, 400)
+    local runs = {
+        { text = "测试😀\n", style = { bold = true, color = { 0x990044, 0xFF6699 } } },
+        { text = "π\tשלום\n", style = { italic = true, indent = 16 } },
+        { text = [[{\rtf1\ansi\par\bin3 abc}\file]], style = { mono = true } },
+        { text = "\n\nPlain €", style = { underline = true, strike = true } },
+    }
+    local sample = runs[1].text .. runs[2].text .. runs[3].text .. runs[4].text
+    native.ui_chat(doc, "begin")
+    native.ui_rich_append(doc, "prefix\n", {})
+    assert(native.ui_rich_runs(doc, runs))
+    local boundary = native.ui_rich_length(doc)
+    assert(not native.ui_rich_runs(doc, { { text = "discard\0tail" } }))
+    assert(native.ui_rich_runs(doc, runs))
+    native.ui_chat(doc, "end")
+    equal(util.lf(native.ui_text(doc)), "prefix\n" .. sample .. sample)
+    native.ui_theme(true, false, 100, false)
+    native.ui_rich_truncate(doc, boundary)
+    native.ui_theme(false, false, 100, false)
+    equal(util.lf(native.ui_text(doc)), "prefix\n" .. sample)
+    native.ui_destroy(owner)
+end)
+
 -- Destroyed dialogs must release handlers before Win32 reuses their numeric control ids.
 --@param none No arguments.
 --@return nil No return value.
