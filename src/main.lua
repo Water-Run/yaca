@@ -35,7 +35,7 @@ if argv[1] == "--lua-stdio" then
     if #source > 2097152 or source:find("%z") then os.exit(2) end
     local budget = math.tointeger(tonumber(argv[2]) or 200)
     local ok, output, failed = pcall(require("yaca.agent.tools").lua.run,
-        { workspace = native.fs_cwd(), lua_budget = budget }, { code = source })
+        { workspace = native.fs_cwd(), lua_budget = budget, lua_libraries = argv[3] == "extended" }, { code = source })
     io.stdout:write(tostring(output))
     io.stdout:flush()
     os.exit(ok and not failed and 0 or 1)

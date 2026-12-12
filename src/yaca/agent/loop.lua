@@ -223,12 +223,14 @@ local function contract(agent, context)
         and context.control_mode == settings.control_mode
         and context.ssh == settings.remotes and context.shell_order == settings.shell_order
         and context.lua_enabled == settings.lua_enabled and context.lua_budget == settings.lua_budget
+        and context.lua_libraries == settings.lua_libraries
         and context.lua_timeout == settings.lua_timeout and context.prompt_style == settings.prompt_style
         and context.user_prompt == settings.user_prompt and context.prefer_shell == settings.prefer_shell then return end
     context.user_rules, context.user_prompt = settings.user_rules, settings.user_prompt
     context.prefer_shell = settings.prefer_shell
     context.ssh, context.shell_order = settings.remotes, settings.shell_order
     context.lua_enabled, context.lua_budget, context.lua_timeout = settings.lua_enabled, settings.lua_budget, settings.lua_timeout
+    context.lua_libraries = settings.lua_libraries
     context.prompt_style = settings.prompt_style
     context.control_mode = settings.control_mode
     context.mode = settings.permission
@@ -238,6 +240,7 @@ local function contract(agent, context)
     context.system = prompt.build({ workspace = context.workspace, data_dir = settings.data_dir,
         permission = context.mode, user_rules = settings.user_rules, user_prompt = settings.user_prompt,
         prompt_style = settings.prompt_style, lua_budget = settings.lua_budget, lua_timeout = settings.lua_timeout,
+        lua_libraries = settings.lua_libraries,
         definitions = context.definitions })
     context.overhead = math.floor((#context.system + #json.encode(json.array(context.definitions))) / 3)
 end

@@ -120,6 +120,9 @@ function M.guidance(context, info)
     if enabled.read then notes[#notes + 1] = "Use read with offset and limit for long text. An excerpt or truncated result cannot establish that a file contains no other matches." end
     if enabled.edit then notes[#notes + 1] = "For existing files use precise edit replacements after reading the relevant content. Avoid a full rewrite unless the task calls for it." end
     if enabled.lua then
+        if context.lua_libraries ~= false then
+            notes[#notes + 1] = "Lua require accepts only bundled modules: path (join, dirname, basename), text (decode, encode for UTF-8, GBK and Big5), ini (parse, get, set, serialize), json (decode, encode), hash (sha256, crc32), zlib (compress, decompress(bytes, limit)). Use fs.read with a size limit. No external package manager is needed."
+        else notes[#notes + 1] = "Lua extensions are off. Use standard functions and fs directly without require." end
         notes[#notes + 1] = "An integrated Lua interpreter is already available as the lua tool. Use the tool directly, never invoke lua.exe via the shell. Budget: " .. (context.lua_budget or 200) .. " million instructions, " .. (context.lua_timeout or 30) .. " seconds."
         if not enabled.pwsh or info.major < 6 or (info.major == 6 and info.minor <= 1) then
             notes[#notes + 1] = "Prefer built-in Lua to modern shell syntax for local log analysis, filtering and aggregation. For example, read a bounded prefix with local s = assert(fs.read('backup.log', 65536)), then count matches with string.gmatch. Do not assume modern PowerShell or other runtimes exist."

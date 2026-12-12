@@ -269,7 +269,8 @@ void yaca_event_push(const char *source, int id, const char *type, long long num
   yaca_event *event;
   int post = 0;
   if (g_notify_window == NULL) return;
-  if (!size && !strcmp(source, "ui") && (!strcmp(type, "resize") || !strcmp(type, "drag") || !strcmp(type, "fold"))) {
+  if (!size && !strcmp(source, "ui") && (!strcmp(type, "resize") || !strcmp(type, "drag") ||
+      !strcmp(type, "fold") || !strcmp(type, "interval") || !strcmp(type, "look"))) {
     EnterCriticalSection(&g_queue_lock);
     if (g_queue_tail && g_queue_tail->id == id && !strcmp(g_queue_tail->source, source) &&
         !strcmp(g_queue_tail->type, type) && !g_queue_tail->size) {
@@ -364,7 +365,7 @@ static int handler_traceback(lua_State *L)
   return 1;
 }
 
-/* Delivers all queued events to the registered Lua handler unless a delivery is already running.
+/* Deliver queued events in order, yielding to Windows between bursts of network or process output.
  * @param none No arguments.
  * @return void result Handler errors are shown in a message box and delivery continues.
  * @effect Calls into Lua on the UI thread.
@@ -375,6 +376,8 @@ void yaca_events_dispatch(void)
   yaca_event *event;
   if (L == NULL || g_handler_ref == LUA_NOREF || g_dispatching) return;
   g_dispatching = 1;
+  DWORD began = GetTickCount();
+  unsigned delivered = 0;
   while ((event = pop_event()) != NULL) {
     int base = lua_gettop(L);
     lua_pushcfunction(L, handler_traceback);
@@ -404,6 +407,10 @@ void yaca_events_dispatch(void)
       free(wide);
     }
     lua_settop(L, base);
+    if (++delivered >= 96 || GetTickCount() - began >= 10) {
+      /* Reserve the next delivery before yielding, including when a producer appends concurrently. */
+      if (PostMessageW(g_notify_window, YACA_WM_WAKE, 0, 0)) break;
+    }
   }
   g_dispatching = 0;
 }
@@ -493,21 +500,55 @@ static int l_text_decode(lua_State *L)
   return 1;
 }
 
-/* Convert edited Unicode text to the current ANSI code page. The caller checks an exact round trip.
- * @param L lua_State* UTF-8 editor text.
+/* Convert edited text to a Windows code page. The caller checks an exact round trip.
+ * @param L lua_State* UTF-8 editor text and optional numeric code page, defaulting to the system ANSI page.
  * @return int result One byte string or nil when the conversion is unavailable.
  * @ownership Releases the UTF-16 conversion. Temporary output belongs to Lua.
  * @error Raises for invalid Unicode input.
  */
 static int l_text_ansi(lua_State *L)
 {
+  UINT cp = (UINT)luaL_optinteger(L, 2, CP_ACP);
   WCHAR *text = yaca_check_wide(L, 1);
-  int bytes = WideCharToMultiByte(CP_ACP, 0, text, -1, NULL, 0, NULL, NULL);
+  int bytes = WideCharToMultiByte(cp, 0, text, -1, NULL, 0, NULL, NULL);
   char *output = bytes > 0 ? lua_newuserdatauv(L, bytes, 0) : NULL;
-  if (output && WideCharToMultiByte(CP_ACP, 0, text, -1, output, bytes, NULL, NULL) == bytes)
+  if (output && WideCharToMultiByte(cp, 0, text, -1, output, bytes, NULL, NULL) == bytes)
     lua_pushlstring(L, output, bytes - 1);
   else lua_pushnil(L);
   free(text);
+  return 1;
+}
+
+/* Convert an editor buffer to or from UTF-16 without its byte order mark.
+ * @param L lua_State* Bytes, true for encoding from UTF-8, true for big-endian words.
+ * @return int result One byte string or nil for odd length, embedded NUL or invalid surrogate pairs.
+ * @ownership Uses a bounded temporary array managed by Lua or frees the converted Windows text.
+ * @error Rejects oversized buffers and invalid input types.
+ */
+static int l_text_utf16(lua_State *L)
+{
+  size_t length;
+  const unsigned char *data = (const unsigned char *)luaL_checklstring(L, 1, &length);
+  int encode = lua_toboolean(L, 2), be = lua_toboolean(L, 3);
+  luaL_argcheck(L, length <= 8388608, 1, "text too large");
+  if (!encode && (length & 1)) { lua_pushnil(L); return 1; }
+  WCHAR *wide = encode ? yaca_check_wide(L, 1) : lua_newuserdatauv(L, length + 2, 0);
+  if (encode) length = wcslen(wide) * 2;
+  int pending = 0;
+  for (size_t i = 0; i < length / 2; ++i) {
+    unsigned u = encode ? wide[i] : data[2*i+be] | ((unsigned)data[2*i+1-be] << 8);
+    if (!u || (pending != (u >= 0xdc00 && u <= 0xdfff))) {
+      if (encode) free(wide);
+      lua_pushnil(L);
+      return 1;
+    }
+    pending = (u >= 0xd800 && u <= 0xdbff);
+    wide[i] = encode && be ? (WCHAR)((u << 8) | (u >> 8)) : (WCHAR)u;
+  }
+  if (pending) lua_pushnil(L);
+  else if (encode) lua_pushlstring(L, (const char *)wide, length);
+  else yaca_push_wide(L, wide, (int)(length / 2));
+  if (encode) free(wide);
   return 1;
 }
 
@@ -526,6 +567,29 @@ static int l_inflate(lua_State *L)
   uLongf count = (uLongf)limit;
   unsigned char *buffer = lua_newuserdatauv(L, count, 0);
   if (uncompress(buffer, &count, bytes, (uLong)length) == Z_OK) lua_pushlstring(L, (char *)buffer, count);
+  else lua_pushnil(L);
+  return 1;
+}
+
+/* Provide script-level zlib compression or CRC-32 for an already bounded memory buffer.
+ * @param L lua_State* Source bytes and optional CRC-only flag.
+ * @return int result Compressed bytes, checksum integer or nil on compression failure.
+ * @ownership Output storage is owned by Lua.
+ * @error Rejects buffers larger than four MiB.
+ */
+static int l_deflate(lua_State *L)
+{
+  size_t length;
+  const Bytef *data = (const Bytef *)luaL_checklstring(L, 1, &length);
+  luaL_argcheck(L, length <= 4194304, 1, "input too large");
+  if (lua_toboolean(L, 2)) {
+    lua_pushinteger(L, (lua_Integer)crc32(0, data, (uInt)length));
+    return 1;
+  }
+  uLongf size = compressBound((uLong)length);
+  Bytef *out = lua_newuserdatauv(L, size, 0);
+  if (compress2(out, &size, data, (uLong)length, Z_DEFAULT_COMPRESSION) == Z_OK)
+    lua_pushlstring(L, (const char *)out, size);
   else lua_pushnil(L);
   return 1;
 }
@@ -571,7 +635,9 @@ static const luaL_Reg core_functions[] = {
   {"timer_stop", l_timer_stop},
   {"text_decode", l_text_decode},
   {"text_ansi", l_text_ansi},
+  {"text_utf16", l_text_utf16},
   {"inflate", l_inflate},
+  {"deflate", l_deflate},
   {"now_ms", l_now_ms},
   {"random_bytes", l_random_bytes},
   {NULL, NULL}

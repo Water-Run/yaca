@@ -181,7 +181,11 @@ function M.settings(owner, settings, on_saved, navigate)
     local reveal = kit.create("check", form, { text = t("show_key") })
     local privacy = kit.create("label", form, { muted = true, small = true })
     local fields = { { "context_window", "context_window" }, { "max_tokens", "max_output" }, { "timeout", "timeout" } }
-    for _, f in ipairs(fields) do property(f[1], f[2], "edit", { text = tostring(settings[f[1]]) }) end
+    local defaults = { context_window = service and service.context or 128000, max_tokens = 0, timeout = 300 }
+    for _, f in ipairs(fields) do
+        local input = property(f[1], f[2], "edit", { text = tostring(settings[f[1]]) })
+        kit.number(form, input, f[1], t(f[2]), defaults[f[1]])
+    end
     local proxy = property("proxy", "proxy", "edit", { text = settings.proxy })
     local password = property("password", "key_required", "edit", { password = true })
     local repeat_key = property("confirmation", "key_repeat", "edit", { password = true })
@@ -202,6 +206,7 @@ function M.settings(owner, settings, on_saved, navigate)
         local creating = not locked and method == "password"
         if creating then rows = rows + (stacked and 3 or 2) end
         local height = 105 + rows * 36 + (stacked and 57 or 0)
+        native.ui_extent(form, height + 252)
         local x, y, body = kit.group(form, 1, t("model_access_group"), 12, 44, w - 24, height)
         local caption = body >= 550 and 146 or 113
         kit.place(list, 17, 8, 193, 30)
@@ -321,7 +326,7 @@ function M.settings(owner, settings, on_saved, navigate)
     local function display(state, error_text)
         busy = state.flag == 4
         owner.probing = busy
-        for _, control in pairs(inputs) do native.ui_enable(control, not busy) end
+        for _, control in pairs(inputs) do kit.enable(control, not busy) end
         native.ui_enable(reveal, not busy)
         native.ui_enable(storage, not busy and not locked)
         native.ui_enable(key, not busy and not locked)
@@ -1085,13 +1090,13 @@ function M.options(owner, settings, saved, navigate)
     local startup = kit.create("check", form, { text = t("update_auto") })
     native.ui_checked(startup, settings.automatic)
     local directory = kit.create("label", form, { text = settings.data_dir, ellipsis = true })
-    local open_data = kit.create("button", form, { text = t("open_data"), symbol = "folder" })
-    local open_config = kit.create("button", form, { text = t("open_config"), symbol = "file" })
+    local open_data = kit.create("button", form, { text = t("open_data"), flat = true })
+    local open_config = kit.create("button", form, { text = t("open_config"), flat = true })
     native.ui_tip(open_config, settings.path)
     -- Use the same command as the Settings menu; never send the file to a model.
     --@param event table Activation of the configuration button.
     --@return nil No return value.
-    --@effect Opens the portable INI in Windows Notepad.
+    --@effect Opens the portable INI in its dedicated local source editor.
     kit.on(open_config, "click", function(event) navigate("config") end)
     native.ui_tip(directory, settings.data_dir)
     -- Open only the local data directory of this running portable copy.
@@ -1107,6 +1112,7 @@ function M.options(owner, settings, saved, navigate)
     local access = kit.radios(form, { t("app_off"), t("app_read"), t("app_control") }, index_of(app_modes, settings.control_mode))
     local access_hint = kit.create("label", form, { text = t("app_access_note"), muted = true, small = true })
     local count = kit.create("edit", form, { text = tostring(settings.recent_limit) })
+    kit.number(form, count, "recent_limit", t("recent_limit"), 12)
     local note = kit.create("label", form, { text = t("recent_hint"), small = true, muted = true })
     -- Arrange conventional property groups on a common left edge. Wrap options on small screens.
     --@param w integer Logical page width.
@@ -1143,15 +1149,18 @@ function M.options(owner, settings, saved, navigate)
         kit.place(sidebar, x, y, wide and half or span, 26)
         local rx, ry = wide and right or x, wide and y or y + 35
         kit.place(count_label, rx, ry + 6, 148, 23)
-        kit.place(count, rx + 152, ry, 75, 30)
-        kit.place(note, wide and x or rx + 237, wide and y + 38 or ry,
-            wide and span or span - 237, 38)
+        kit.place(count, rx + 152, ry, 126, 30)
+        kit.place(note, wide and x or rx + 286, wide and y + 38 or ry,
+            wide and span or span - 286, 38)
         local stack = wide and 0 or 30
+        native.ui_extent(form, 624 + stack)
         x, y, span = kit.group(form, 5, t("data_files"), 12, 438 + offset, page, 65 + stack)
-        kit.place(directory, x, y + 3, wide and span - 410 or span, 22)
-        local bx = wide and x + span - 400 or x
-        kit.place(open_config, bx, y + stack - 4, 208, 30)
-        kit.place(open_data, bx + 216, y + stack - 4, 184, 30)
+        local links = i18n.language == "zh" and 276 or 386
+        kit.place(directory, x, y + 3, wide and span - links - 8 or span, 22)
+        local bx = wide and x + span - links or x
+        local first = links * 52 // 100
+        kit.place(open_config, bx, y + stack - 4, first, 30)
+        kit.place(open_data, bx + first + 4, y + stack - 4, links - first - 4, 30)
         x, y, span = kit.group(form, 6, t("app_access"), 12, 513 + offset + stack, page, 96)
         kit.radio_row(access, x, y, span, 142)
         kit.place(access_hint, x, y + 30, span, 37)

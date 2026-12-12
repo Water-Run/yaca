@@ -15,6 +15,7 @@ local M = {}
 local handlers = {}
 local owners = {}
 local list_state = {}
+local numbers = {}
 local modal_stack = {}
 local companions = {}
 local pages = {}
@@ -136,6 +137,12 @@ end
 function M.dispatch(event)
     local modal = modal_stack[#modal_stack]
     if modal and owners[event.id] ~= modal.dialog and event.type ~= "resize" then return false end
+    local number = numbers[event.id]
+    if number and event.type == "change" then
+        local valid = number.parse(number.key, native.ui_text(event.id))
+        native.ui_flag(event.id, valid and 0 or 1)
+        if valid then number.last = valid end
+    end
     local for_id = handlers[event.id]
     local handler = for_id and for_id[event.type]
     if not handler then return false end
@@ -151,7 +158,7 @@ function M.destroy(id)
     companions[id], pages[id] = nil, nil
     for handle, owner in pairs(owners) do
         if owner == id or handle == id then
-            handlers[handle], list_state[handle] = nil, nil
+            handlers[handle], list_state[handle], numbers[handle] = nil, nil, nil
             owners[handle] = nil
         end
     end
@@ -346,7 +353,75 @@ end
 --@return nil No return value.
 --@effect Moves and repaints the native child.
 function M.place(id, x, y, width, height)
+    local number = numbers[id]
+    if number then
+        width = width - 52
+        native.ui_move(number.spin, x + width, y, 21, height, true)
+        native.ui_move(number.reset, x + width + 24, y, 28, height, true)
+    end
     native.ui_move(id, x, y, width, height, true)
+end
+
+-- Attach a Windows up-down control and a separate restore command to an existing integer field.
+--@param form integer Owning property page.
+--@param id integer Numeric edit control.
+--@param key string Bounds table key shared with the INI parser.
+--@param caption string Fully translated field name for native accessibility.
+--@param default integer Initial factory value for the current service or protocol.
+--@return nil No return value.
+--@effect Supplies arrows and reset without silently coercing incomplete user input.
+function M.number(form, id, key, caption, default)
+    local config = require("yaca.config")
+    local range = config.LIMITS[key]
+    local spin = M.create("stepper", form, { buddy = id })
+    local title = t("reset_value", caption, default)
+    local reset = M.create("button", form, { text = title, tab = 3, symbol = "reset" })
+    local state = { key = key, parse = config.number, default = default,
+        last = config.number(key, native.ui_text(id)) or default, spin = spin, reset = reset, caption = caption }
+    numbers[id] = state
+    native.ui_tip(reset, title)
+    native.ui_tip(id, t("number_range", caption, range[1], range[2]))
+    -- Apply a single requested increment through the field's normal validation and notification path.
+    --@param event table Native signed delta or reset click.
+    --@return nil No return value.
+    --@effect Uses the last valid value when recovering from an invalid edit and clamps only explicit steps.
+    local function step(event)
+        local value = state.default
+        if event.id == spin then
+            value = config.number(key, native.ui_text(id)) or state.last
+            value = math.max(range[1], math.min(range[2], value + event.number))
+        end
+        native.ui_text(id, tostring(value))
+        native.ui_focus(id)
+    end
+    M.on(spin, "step", step)
+    M.on(reset, "click", step)
+end
+
+-- Change the reset value when a field belongs to a newly selected protocol.
+--@param id integer Existing numeric edit.
+--@param value integer New factory value.
+--@return nil No return value.
+--@effect Updates the spoken label and the visible hover explanation.
+function M.number_default(id, value)
+    local state = numbers[id]
+    state.default = value
+    local title = t("reset_value", state.caption, value)
+    native.ui_tip(state.reset, title)
+    native.ui_text(state.reset, title)
+end
+
+-- Apply one enabled state to an edit and both of its numeric companions.
+--@param id integer Editable field, numeric or ordinary.
+--@param enabled boolean True while the whole field can be edited.
+--@return nil No return value.
+--@effect Disables arrows and reset together with the underlying input.
+function M.enable(id, enabled)
+    native.ui_enable(id, enabled)
+    if numbers[id] then
+        native.ui_enable(numbers[id].spin, enabled)
+        native.ui_enable(numbers[id].reset, enabled)
+    end
 end
 
 -- Format a native list item with one title line and one time, XML size and workspace line.

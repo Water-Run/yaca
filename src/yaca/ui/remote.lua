@@ -40,6 +40,7 @@ function M.show(owner, settings, saved)
         edits[field] = kit.create(field == "prompt" and "multiline" or "edit", form, { password = field == "secret" })
     end
     kit.items(protocol, { "SSH", "RDP" }, 1)
+    kit.number(form, edits.port, "port", t("ssh_port"), 22)
     -- Keep a compact target list visible beside the detail and authentication groups.
     --@param w integer Logical width.
     --@param h integer Logical height.
@@ -59,9 +60,10 @@ function M.show(owner, settings, saved)
         for i, field in ipairs({ "alias", "host", "port", "note" }) do
             local yy = y + i * 36
             kit.place(labels[field], x, yy + 5, col - 4, 24)
-            kit.place(edits[field], x + col, yy, field == "port" and 91 or span - col, 29)
+            kit.place(edits[field], x + col, yy, field == "port" and 148 or span - col, 29)
         end
         local shell = kind == "ssh"
+        kit.number_default(edits.port, shell and 22 or 3389)
         x, y, span = kit.group(form, 3, shell and t("authentication") or "RDP", side + 24, 232,
             w - side - 36, shell and 231 or 135)
         for i, field in ipairs({ "user", "fingerprint", "key", "secret" }) do
@@ -135,7 +137,7 @@ function M.show(owner, settings, saved)
         if kind == "rdp" then
             row.user, row.fingerprint, row.key, row.secret = "", "", "", ""
         else row.secret = native.ui_text(edits.secret) end
-        row.port = math.tointeger(tonumber(row.port) or 0)
+        row.port = config.number("port", row.port)
         local problem = remote.issue(settings.remotes, index, row)
         if problem then
             owner.invalid = true

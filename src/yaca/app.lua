@@ -848,7 +848,7 @@ local function apply_settings(app)
             if chat.agent.running then
                 chat.settings.user_rules, chat.settings.user_prompt = app.settings.user_rules, app.settings.user_prompt
                 chat.settings.prefer_shell = app.settings.prefer_shell
-                for _, key in ipairs({ "shell_order", "remotes", "control_mode", "prompt_style", "lua_enabled", "lua_timeout", "lua_budget" }) do
+                for _, key in ipairs({ "shell_order", "remotes", "control_mode", "prompt_style", "lua_enabled", "lua_libraries", "lua_timeout", "lua_budget" }) do
                     chat.settings[key] = app.settings[key]
                 end
                 chat.settings.order, chat.settings.reverse = app.settings.order, app.settings.reverse
@@ -895,8 +895,34 @@ local function on_menu(app, id)
         local at = tabs.position(selected)
         tabs.move(deck, at, at + (id == menu.move_left and -1 or 1))
     elseif id == menu.config then
-        local ok, err = native.ui_file(owner, app.settings.path, "edit")
-        if not ok then native.ui_message(owner, t("open_config"), tostring(err), "error") end
+        local tab = utility(app, "config", "config.ini", "file", true)
+        if not tab then return end
+        local source = require("yaca.ui.source")
+        -- Publish a local configuration tab without overwriting an ordinary source draft.
+        --@param state table Editor state with original bytes and newline style.
+        --@param path string Fixed portable INI path.
+        --@param text string Edited UTF-8 text with normalized line endings.
+        --@return table|nil New clean document, or nil on validation failure.
+        --@return string|nil Localizable reason for rejecting the edit.
+        --@effect Refreshes clean settings and connections only after a successful atomic write.
+        local function publish(state, path, text)
+            if path ~= app.settings.path or not state.raw then return nil, "code_conflict" end
+            local options = tabs.find(app.tabs, "options")
+            if M.preflight(app) or options and kit.changed(options) then return nil, "pending_ini" end
+            local bytes = require("yaca.text").encode(text:gsub("\n", state.newline), state.encoding)
+            if not bytes then return nil, "invalid_ini" end
+            local ok, err = config.replace(app.settings, state.raw, bytes)
+            if not ok then return nil, err end
+            if options then close_tab(options) end
+            app.profiles, app.new_profile = config.profiles(app.settings), nil
+            appearance.apply(app)
+            backup.configure(app)
+            saved()
+            local latest = assert(source.decode(bytes))
+            latest.path = path
+            return latest
+        end
+        source.show(tab, app.settings.path, publish)
     elseif id == menu.toggle then
         app.settings.sidebar = not app.settings.sidebar
         app.save_nav()

@@ -30,7 +30,7 @@ end
 --@return integer Milliseconds until another frame is needed.
 function M.pose(mode, elapsed, silence)
     local phase, blink, wink, glance, mouth, companion = 0, 0, 0, 0, 1, 1
-    local delay = 40
+    local delay = 16
     if mode == "welcome" and elapsed < 1280 then
         phase = ease(elapsed / 1280)
     elseif mode == "speaking" and silence < 520 then
@@ -46,14 +46,14 @@ function M.pose(mode, elapsed, silence)
         glance = -0.23 * math.sin(elapsed / 310)
         blink = math.max(0, 1 - math.abs(elapsed % 4200 - 2020) / 100)
         wink = math.max(0, 1 - math.abs(elapsed % 3700 - 760) / 100)
-        delay = 66
+        delay = 24
     elseif mode == "waiting" then
         phase = 0.055 * math.sin(elapsed / 840)
         glance = -0.8 * math.sin(elapsed / 730) ^ 2
         blink = math.max(0, 1 - math.abs(elapsed % 4160 - 1720) / 110)
         wink = math.max(0, 1 - math.abs(elapsed % 5160 - 2050) / 110)
         mouth = 0.3 + 0.4 * math.cos(elapsed / 260)
-        delay = 66
+        delay = 32
     else
         local period = mode == "welcome" and 7600 or 10400
         local tick = (elapsed - (mode == "welcome" and 1280 or 0)) % period
@@ -113,8 +113,10 @@ function M.set(view, mode)
         end
         local turn, blink, wink, gaze, mouth, companion, delay = M.pose(mode, elapsed, silence)
         view.pose = { turn, blink, wink, gaze, mouth, companion }
-        if native.ui_orbit(view.hero, turn, blink, wink, gaze + (view.gaze or 0), mouth, companion, view.tone or 0) then
-            view.stop_motion = sched.after(delay, frame)
+        local enabled, remote = native.ui_orbit(view.hero, turn, blink, wink, gaze + (view.gaze or 0), mouth, companion, view.tone or 0)
+        if enabled then
+            local cost = (native.now_ms() - tick) & 0xffffffff
+            view.stop_motion = sched.after(math.max(10, math.max(remote and 42 or 16, delay) - cost), frame)
         end
     end
     frame()

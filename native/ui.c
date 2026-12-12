@@ -41,6 +41,8 @@ Description: Win32 UI binding, including DPI-scaled drawing for native buttons a
  * @field UI_TREE int Lazy workspace tree view.
  * @field UI_BOOK int Native multiline property selector.
  * @field UI_SLIDER int Native horizontal text scale trackbar.
+ * @field UI_STEPPER int Native up-down buddy for a range-checked integer edit.
+ * @field UI_GUTTER int Read-only line numbers adjacent to a native source editor.
  * @field UI_LOGO int Static application icon drawn at the view's requested size.
  */
 typedef enum ui_kind {
@@ -60,6 +62,8 @@ typedef enum ui_kind {
   UI_TREE,
   UI_BOOK,
   UI_SLIDER,
+  UI_STEPPER,
+  UI_GUTTER,
   UI_LOGO
 } ui_kind;
 
@@ -409,7 +413,7 @@ static void paint_window(const ui_handle *handle, HDC dc)
     for (index = UI_FIRST_ID; index < UI_MAX_HANDLES; index++) {
       const ui_handle *child = &g_handles[index];
       if ((child->kind == UI_EDIT || child->kind == UI_MULTILINE || child->kind == UI_INPUT) &&
-          child->window && RectVisible(dc, &child->field) && GetParent(child->window) == handle->window &&
+          child->window && &g_handles[child->parent] == handle && RectVisible(dc, &child->field) &&
           (GetWindowLongW(child->window, GWL_STYLE) & WS_VISIBLE))
         paint_field(dc, child->field, yaca_fx_value(child->window, YACA_FOCUS, child->editing * 256), CANVAS);
     }
@@ -473,6 +477,9 @@ static void draw_symbol(HDC dc, const char *name, int x, int y, COLORREF color)
     MoveToEx(dc, scale(8), scale(4), NULL); LineTo(dc, scale(8), scale(9));
     if (name[0] == 'a') Rectangle(dc, scale(8), scale(11), scale(9), scale(12));
     else LineTo(dc, scale(11), scale(9));
+  } else if (!strcmp(name, "reset")) {
+    MoveToEx(dc, scale(2), scale(1), NULL); LineTo(dc, scale(2), scale(6)); LineTo(dc, scale(7), scale(6));
+    Arc(dc, scale(2), scale(2), scale(15), scale(15), scale(1), scale(8), scale(2), scale(5));
   } else if (!strcmp(name, "browse")) {
     MoveToEx(dc, scale(7), scale(3), NULL); LineTo(dc, scale(2), scale(3));
     LineTo(dc, scale(2), scale(14)); LineTo(dc, scale(13), scale(14)); LineTo(dc, scale(13), scale(9));
@@ -764,10 +771,10 @@ static void paint_day(HDC dc, RECT box, const ui_handle *h, int disabled)
   int x = scale(10), width = max(1, box.right - 2 * x), mid = box.bottom / 2;
   int at[2] = { x + MulDiv(h->flag >> 11, width, 1439), x + MulDiv(h->flag & 2047, width, 1439) };
   COLORREF ink = palette(disabled ? GRAY50 : BLUE, disabled ? COLOR_GRAYTEXT : COLOR_HIGHLIGHT);
-  COLORREF day = palette(disabled ? GRAY30 : HOVER, COLOR_WINDOW);
+  COLORREF day = palette(disabled ? GRAY30 : RGB(183,207,255), COLOR_WINDOW);
   RECT track = { x, mid - scale(3), x + width, mid + scale(3) };
   fill_area(dc, &box, palette(CANVAS, COLOR_WINDOW));
-  fill_area(dc, &track, palette(disabled ? GRAY30 : GRAY60, disabled ? COLOR_GRAYTEXT : COLOR_WINDOWTEXT));
+  fill_area(dc, &track, palette(disabled ? GRAY30 : RGB(75,87,128), disabled ? COLOR_GRAYTEXT : COLOR_WINDOWTEXT));
   for (int i = 0; i < (at[0] <= at[1] ? 1 : 2); i++) {
     RECT part = track;
     part.left = i ? x : at[0];
@@ -1242,6 +1249,66 @@ static LRESULT CALLBACK order_proc(HWND window, UINT message, WPARAM wparam, LPA
   return CallWindowProcW(original, window, message, wparam, lparam);
 }
 
+/* Position each visible line number from RichEdit, including partial top lines and fallback fonts.
+ * @param h const_ui_handle* Number column with its source editor as a peer.
+ * @param item const_DRAWITEMSTRUCT* Native owner-draw notification.
+ * @return void result No return value.
+ * @effect Paints only visible line numbers and a narrow border in the current palette.
+ */
+static void paint_numbers(const ui_handle *h, const DRAWITEMSTRUCT *item)
+{
+  HWND edit = g_handles[h->peer].window;
+  HDC dc = item->hDC;
+  RECT area = item->rcItem, edge = area;
+  fill_area(dc, &area, palette(GRAY10, COLOR_BTNFACE));
+  edge.left = edge.right - 1;
+  fill_area(dc, &edge, palette(GRAY30, COLOR_GRAYTEXT));
+  if (!edit) return;
+  int first = (int)SendMessageW(edit, EM_GETFIRSTVISIBLELINE, 0, 0);
+  int count = (int)SendMessageW(edit, EM_GETLINECOUNT, 0, 0);
+  int current = (int)SendMessageW(edit, EM_LINEFROMCHAR, (WPARAM)-1, 0);
+  SelectObject(dc, g_font_small);
+  SetBkMode(dc, TRANSPARENT);
+  TEXTMETRICW tm;
+  GetTextMetricsW(dc, &tm);
+  area.right -= scale(6);
+  for (int line = max(0, first); line < count && line < first + 512; ++line) {
+    LONG at = (LONG)SendMessageW(edit, EM_LINEINDEX, line, 0);
+    if (at < 0) break;
+    POINTL p = { 0, (line - first) * tm.tmHeight };
+    SendMessageW(edit, EM_POSFROMCHAR, (WPARAM)&p, at);
+    if (p.y >= area.bottom) break;
+    RECT box = { area.left, p.y, area.right, p.y + tm.tmHeight + scale(2) };
+    WCHAR number[16];
+    wsprintfW(number, L"%d", line + 1);
+    SetTextColor(dc, palette(line == current ? BLUE : GRAY70, COLOR_BTNTEXT));
+    DrawTextW(dc, number, -1, &box, DT_SINGLELINE | DT_VCENTER | DT_RIGHT | DT_NOPREFIX);
+  }
+}
+
+/* Keep a non-editable number column synchronized with vertical scroll, caret and font changes.
+ * @param window HWND RichEdit source control.
+ * @param message UINT Original control message.
+ * @param wparam WPARAM Original first argument.
+ * @param lparam LPARAM Original second argument.
+ * @return LRESULT result Native response unchanged.
+ * @effect Invalidates the sibling column after updates and releases subclass state at destruction.
+ */
+static LRESULT CALLBACK source_proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
+{
+  WNDPROC old = (WNDPROC)GetPropW(window, L"YacaSourceProc");
+  if (!old) return DefWindowProcW(window, message, wparam, lparam);
+  if (message == WM_NCDESTROY) RemovePropW(window, L"YacaSourceProc");
+  LRESULT result = CallWindowProcW(old, window, message, wparam, lparam);
+  if (message == WM_PAINT || message == WM_MOUSEWHEEL || message == WM_VSCROLL ||
+      message == WM_KEYUP || message == WM_LBUTTONUP || message == WM_SIZE) {
+    int id = handle_id(window);
+    HWND gutter = id ? g_handles[g_handles[id].peer].window : NULL;
+    if (gutter) InvalidateRect(gutter, NULL, FALSE);
+  }
+  return result;
+}
+
 /* Dispatch owner drawing for the original application icon, push buttons and history rows.
  * @param item const_DRAWITEMSTRUCT* Notification from a child window.
  * @return LRESULT result TRUE when drawing was handled.
@@ -1281,6 +1348,8 @@ static LRESULT paint_item(const DRAWITEMSTRUCT *item)
     if (memory) DeleteDC(memory);
   } else if (handle->tab) {
     paint_tab(handle, item);
+  } else if (handle->kind == UI_GUTTER) {
+    paint_numbers(handle, item);
   } else if (handle->kind == UI_LOGO) {
     int size = item->rcItem.bottom - item->rcItem.top;
     COLORREF bg = palette(CANVAS, COLOR_WINDOW);
@@ -1348,6 +1417,48 @@ static int tab_destination(HWND source, POINT pt)
   }
   tab_marker(NULL);
   return 0;
+}
+
+/* Match the native up-down arrows to the dark palette without replacing the control's key repeat.
+ * @param window HWND Up-down buddy control.
+ * @param message UINT Original message.
+ * @param wparam WPARAM Native state or print device context.
+ * @param lparam LPARAM Original message data.
+ * @return LRESULT result Original behavior except for painting in dark mode.
+ * @effect Paints only the arrow column. High contrast and light mode retain the system renderer.
+ * @ownership Retires the subclass property on destruction.
+ */
+static LRESULT CALLBACK stepper_proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
+{
+  WNDPROC old = (WNDPROC)GetPropW(window, L"YacaStepProc");
+  if (!old) return DefWindowProcW(window, message, wparam, lparam);
+  if (message == WM_NCDESTROY) RemovePropW(window, L"YacaStepProc");
+  if (g_dark && !g_contrast) {
+    if (message == WM_ERASEBKGND) return TRUE;
+    if (message == WM_PAINT || message == WM_PRINTCLIENT) {
+      PAINTSTRUCT ps;
+      HDC dest = message == WM_PAINT ? BeginPaint(window, &ps) : (HDC)wparam;
+      RECT box;
+      GetClientRect(window, &box);
+      HDC dc = yaca_surface_begin(dest, box);
+      COLORREF color = IsWindowEnabled(window) ? INK : GRAY50;
+      fill_area(dc, &box, GetCapture() == window ? HOVER : GRAY10);
+      outline(dc, box, GRAY30, 1);
+      int x = box.right / 2, r = max(2, scale(3));
+      for (int i = 0; i < 2; ++i) {
+        int y = MulDiv(box.bottom, i * 2 + 1, 4), sign = i ? -1 : 1;
+        for (int j = 0; j <= r; ++j) {
+          int yy = y + sign * (j - r / 2);
+          RECT bar = { x - j, yy, x + j + 1, yy + 1 };
+          fill_area(dc, &bar, color);
+        }
+      }
+      yaca_surface_end(dest, dc, box);
+      if (message == WM_PAINT) EndPaint(window, &ps);
+      return 0;
+    }
+  }
+  return CallWindowProcW(old, window, message, wparam, lparam);
 }
 
 /* Supply a conventional double-click reset while retaining the system trackbar and arrow keys.
@@ -2270,7 +2381,23 @@ static LRESULT CALLBACK top_proc(HWND window, UINT message, WPARAM wparam, LPARA
     yaca_surface_reset();
     break;
   case WM_ERASEBKGND:
-    if (id) { paint_window(&g_handles[id], (HDC)wparam); return TRUE; }
+    if (id) return TRUE;
+    break;
+  case WM_PRINTCLIENT:
+    if (id && wparam) { paint_window(&g_handles[id], (HDC)wparam); return 0; }
+    break;
+  case WM_PAINT:
+    if (id) {
+      PAINTSTRUCT ps;
+      HDC target = BeginPaint(window, &ps);
+      if (!IsRectEmpty(&ps.rcPaint)) {
+        HDC dc = yaca_surface_begin(target, ps.rcPaint);
+        paint_window(&g_handles[id], dc);
+        yaca_surface_end(target, dc, ps.rcPaint);
+      }
+      EndPaint(window, &ps);
+      return 0;
+    }
     break;
   case WM_INITMENUPOPUP:
     if (!HIWORD(lparam) && GetMenuItemID((HMENU)wparam, 0) == 1401) {
@@ -2284,6 +2411,10 @@ static LRESULT CALLBACK top_proc(HWND window, UINT message, WPARAM wparam, LPARA
   case WM_NOTIFY: {
     NMHDR *note = (NMHDR *)lparam;
     int child = handle_id(note->hwndFrom);
+    if (child && g_handles[child].kind == UI_STEPPER && note->code == UDN_DELTAPOS) {
+      yaca_event_push("ui", child, "step", ((NMUPDOWN *)note)->iDelta, NULL, 0);
+      return TRUE;
+    }
     if (child && g_handles[child].kind == UI_BOOK && note->code == TCN_SELCHANGE) {
       yaca_fx_start(note->hwndFrom, YACA_SELECT, 0, 256, 155, 0, NULL, NULL);
       yaca_event_push("ui", child, "select", TabCtrl_GetCurSel(note->hwndFrom) + 1, NULL, 0);
@@ -2546,7 +2677,7 @@ static int l_ui_init(lua_State *L)
     if (g_dpi <= 0) g_dpi = 96;
     g_system_dpi = g_dpi;
     controls.dwSize = sizeof(controls);
-    controls.dwICC = ICC_BAR_CLASSES | ICC_STANDARD_CLASSES | ICC_TREEVIEW_CLASSES | ICC_TAB_CLASSES;
+    controls.dwICC = ICC_BAR_CLASSES | ICC_STANDARD_CLASSES | ICC_TREEVIEW_CLASSES | ICC_TAB_CLASSES | ICC_UPDOWN_CLASS;
     if (!InitCommonControlsEx(&controls)) {
       controls.dwICC = ICC_BAR_CLASSES;
       if (!InitCommonControlsEx(&controls)) return luaL_error(L, "cannot initialize common controls");
@@ -2772,19 +2903,22 @@ static int l_ui_theme(lua_State *L)
   }
   g_motion = g_system_motion && !contrast && (lua_isnoneornil(L, 4) || lua_toboolean(L, 4));
   yaca_fx_enable(g_motion);
-  if (g_dark != dark || g_strong_contrast != contrast || g_text_scale != zoom) {
+  int recoloring = g_dark != dark || g_strong_contrast != contrast;
+  int resizing = g_text_scale != zoom;
+  if (recoloring || resizing) {
     g_dark = dark;
     g_strong_contrast = contrast;
     g_text_scale = zoom;
     for (index = UI_FIRST_ID; index < UI_MAX_HANDLES; ++index) {
       ui_handle *handle = &g_handles[index];
       if (!handle->window) continue;
+      if (!recoloring && handle->kind != UI_RICH) continue;
       if (handle->kind == UI_WINDOW || handle->kind == UI_DIALOG) caption_theme(handle->window);
       if (handle->standard) SendMessageW(handle->window, BM_SETSTYLE, dark ? BS_OWNERDRAW : BS_PUSHBUTTON, FALSE);
       if (handle->kind == UI_RICH) {
-        if (handle->code) yaca_event_push("ui", index, "restyle", 0, NULL, 0);
-        else recolor(handle);
-        SendMessageW(handle->window, EM_SETZOOM, g_text_scale, 100);
+        if (recoloring && handle->code) yaca_event_push("ui", index, "restyle", 0, NULL, 0);
+        else if (recoloring) recolor(handle);
+        if (resizing) SendMessageW(handle->window, EM_SETZOOM, g_text_scale, 100);
       }
       if (handle->kind == UI_TREE) {
         TreeView_SetBkColor(handle->window, palette(CANVAS, COLOR_WINDOW));
@@ -2834,6 +2968,8 @@ static int l_ui_create(lua_State *L)
   else if (strcmp(kind_name, "tree") == 0) kind = UI_TREE;
   else if (strcmp(kind_name, "book") == 0) kind = UI_BOOK;
   else if (strcmp(kind_name, "slider") == 0) kind = UI_SLIDER;
+  else if (strcmp(kind_name, "stepper") == 0) kind = UI_STEPPER;
+  else if (strcmp(kind_name, "gutter") == 0) kind = UI_GUTTER;
   else if (strcmp(kind_name, "logo") == 0) kind = UI_LOGO;
   else return luaL_argerror(L, 1, "unknown control kind");
   if (kind != UI_WINDOW && kind != UI_DIALOG && parent == NULL) return luaL_argerror(L, 2, "controls need a parent");
@@ -2907,6 +3043,7 @@ static int l_ui_create(lua_State *L)
     class_name = L"BUTTON";
     style |= WS_TABSTOP | BS_OWNERDRAW;
     break;
+  case UI_GUTTER:
   case UI_LOGO:
     class_name = L"STATIC";
     style |= SS_OWNERDRAW;
@@ -2918,6 +3055,10 @@ static int l_ui_create(lua_State *L)
   case UI_BOOK:
     class_name = WC_TABCONTROLW;
     style |= WS_TABSTOP | TCS_MULTILINE | TCS_RAGGEDRIGHT | WS_CLIPSIBLINGS;
+    break;
+  case UI_STEPPER:
+    class_name = UPDOWN_CLASSW;
+    style |= UDS_ARROWKEYS | UDS_NOTHOUSANDS;
     break;
   case UI_SLIDER:
     class_name = TRACKBAR_CLASSW;
@@ -3009,6 +3150,28 @@ static int l_ui_create(lua_State *L)
                option_flag(L, "title") ? g_font_title : option_flag(L, "strong") ? g_font_strong :
                option_flag(L, "small") ? g_font_small : g_font_ui;
   SendMessageW(window, WM_SETFONT, (WPARAM)(font ? font : g_font_ui), TRUE);
+  if (kind == UI_STEPPER) {
+    int buddy = option_int(L, "buddy", 0);
+    if (buddy >= UI_FIRST_ID && buddy < UI_MAX_HANDLES && g_handles[buddy].kind == UI_EDIT &&
+        g_handles[buddy].parent == parent_id) {
+      SendMessageW(window, UDM_SETRANGE32, (WPARAM)-10000000, 10000000);
+      SendMessageW(window, UDM_SETBUDDY, (WPARAM)g_handles[buddy].window, 0);
+      if (SetPropW(window, L"YacaStepProc", (HANDLE)GetWindowLongPtrW(window, GWLP_WNDPROC)))
+        SetWindowLongPtrW(window, GWLP_WNDPROC, (LONG_PTR)stepper_proc);
+    }
+  }
+  if (kind == UI_GUTTER) {
+    int buddy = option_int(L, "buddy", 0);
+    if (buddy >= UI_FIRST_ID && buddy < UI_MAX_HANDLES && g_handles[buddy].code &&
+        g_handles[buddy].parent == parent_id && !g_handles[buddy].peer) {
+      HWND edit = g_handles[buddy].window;
+      if (SetPropW(edit, L"YacaSourceProc", (HANDLE)GetWindowLongPtrW(edit, GWLP_WNDPROC))) {
+        g_handles[buddy].peer = id;
+        g_handles[id].peer = buddy;
+        SetWindowLongPtrW(edit, GWLP_WNDPROC, (LONG_PTR)source_proc);
+      }
+    }
+  }
   if (kind == UI_SLIDER) {
     if (SetPropW(window, L"YacaScaleProc", (HANDLE)GetWindowLongPtrW(window, GWLP_WNDPROC)))
       SetWindowLongPtrW(window, GWLP_WNDPROC, (LONG_PTR)scale_proc);
@@ -3486,7 +3649,7 @@ static int l_ui_frame(lua_State *L)
 
 /* Lua: ui_orbit(id, fraction, blink, wink, glance, mouth, companion) updates the two faces.
  * @param L lua_State* Logo id, orbital turns, two eyelid fractions, gaze rotation and two mouth openings.
- * @return int result One boolean indicating whether animation is enabled.
+ * @return int result Two booleans indicating active motion and a remote Windows session.
  * @effect Schedules only the logo rectangle for repaint, respecting the Windows motion preference.
  * @error Raises for invalid arguments.
  */
@@ -3509,7 +3672,8 @@ static int l_ui_orbit(lua_State *L)
     InvalidateRect(handle->window, NULL, FALSE);
   }
   lua_pushboolean(L, g_motion);
-  return 1;
+  lua_pushboolean(L, GetSystemMetrics(SM_REMOTESESSION) != 0);
+  return 2;
 }
 
 /* Lua: ui_password(id, hidden) toggles password masking without replacing the field contents.
@@ -3603,6 +3767,26 @@ static int l_ui_book(lua_State *L)
   lua_pushinteger(L, TabCtrl_GetRowCount(window));
   lua_pushinteger(L, MulDiv(ideal, 96, g_dpi));
   return 3;
+}
+
+/* Lua: ui_extent(form, height) keeps the scroll range in sync with conditional form rows.
+ * @param L lua_State* Live responsive form and its measured minimum height in logical units.
+ * @return int result No values.
+ * @effect Recomputes scrollbar visibility only when content height changes.
+ * @error Rejects non-form handles or heights outside the supported layout range.
+ */
+static int l_ui_extent(lua_State *L)
+{
+  ui_handle *form = check_handle(L, 1);
+  int height = (int)luaL_checkinteger(L, 2);
+  luaL_argcheck(L, form->kind == UI_FORM, 1, "expected a form");
+  luaL_argcheck(L, height > 0 && height <= 4096, 2, "invalid height");
+  ui_handle *page = &g_handles[form->parent];
+  if (page->form == form->window && page->min_height != scale(height)) {
+    page->min_height = scale(height);
+    fit_form(page);
+  }
+  return 0;
 }
 
 /* Lua: ui_group(form, slot, caption, x, y, w, h) defines a passive Win32 property group.
@@ -3827,22 +4011,27 @@ static int l_ui_rich_append(lua_State *L)
   CHARRANGE range, selection;
   LONG start;
   ui_span run;
-  int at_bottom, percent, base_twips;
+  int at_bottom = 0, percent, base_twips;
   WCHAR *cursor;
   if (wide == NULL) return luaL_argerror(L, 2, "expected valid UTF-8 text");
   /* Callers pass LF line ends (Lua normalizes CRLF); RichEdit's paragraph mark is CR. */
   for (cursor = wide; *cursor; cursor++) {
     if (*cursor == L'\n') *cursor = L'\r';
   }
-  memset(&scroll, 0, sizeof(scroll));
-  scroll.cbSize = sizeof(scroll);
-  scroll.fMask = SIF_ALL;
-  GetScrollInfo(handle->window, SB_VERT, &scroll);
-  at_bottom = scroll.nMax <= (int)scroll.nPage || scroll.nPos + (int)scroll.nPage >= scroll.nMax - scale(4);
-  if (handle->chat) at_bottom = !handle->paused;
-  SendMessageW(handle->window, EM_GETSCROLLPOS, 0, (LPARAM)&position);
-  if (!handle->flag) SendMessageW(handle->window, WM_SETREDRAW, FALSE, 0);
-  SendMessageW(handle->window, EM_EXGETSEL, 0, (LPARAM)&selection);
+  if (!handle->flag) {
+    if (handle->chat) at_bottom = !handle->paused;
+    else {
+      memset(&scroll, 0, sizeof(scroll));
+      scroll.cbSize = sizeof(scroll);
+      scroll.fMask = SIF_ALL;
+      GetScrollInfo(handle->window, SB_VERT, &scroll);
+      at_bottom = scroll.nMax <= (int)scroll.nPage || scroll.nPos + (int)scroll.nPage >= scroll.nMax - scale(4);
+    }
+    SendMessageW(handle->window, EM_EXGETSEL, 0, (LPARAM)&selection);
+    if (!at_bottom || selection.cpMin != selection.cpMax)
+      SendMessageW(handle->window, EM_GETSCROLLPOS, 0, (LPARAM)&position);
+    SendMessageW(handle->window, WM_SETREDRAW, FALSE, 0);
+  }
   start = rich_length(handle->window);
   range.cpMin = range.cpMax = start;
   SendMessageW(handle->window, EM_EXSETSEL, 0, (LPARAM)&range);
@@ -3866,8 +4055,9 @@ static int l_ui_rich_append(lua_State *L)
   /* Leading paragraph marks end the previous paragraph, which keeps its own indent. */
   for (cursor = wide; *cursor == L'\r'; cursor++) start++;
   free(wide);
-  range.cpMin = start;
-  range.cpMax = rich_length(handle->window);
+  /* Replacement leaves the caret at the actual end, including RichEdit newline normalization. */
+  SendMessageW(handle->window, EM_EXGETSEL, 0, (LPARAM)&range);
+  range.cpMin = min(start, range.cpMax);
   run.first = start;
   run.last = range.cpMax;
   run.mono = option_flag(L, "mono");
@@ -3888,7 +4078,7 @@ static int l_ui_rich_append(lua_State *L)
   }
   if (!at_bottom) SendMessageW(handle->window, EM_SETSCROLLPOS, 0, (LPARAM)&position);
   SendMessageW(handle->window, WM_SETREDRAW, TRUE, 0);
-  InvalidateRect(handle->window, NULL, TRUE);
+  InvalidateRect(handle->window, NULL, FALSE);
   if (at_bottom) SendMessageW(handle->window, WM_VSCROLL, SB_BOTTOM, 0);
   return 0;
 }
@@ -4461,6 +4651,7 @@ static int l_ui_flag(lua_State *L)
     yaca_fx_start(handle->window, YACA_SELECT, handle->flag == 1 ? 256 : 0, flag == 1 ? 256 : 0, 155, 0, NULL, NULL);
   handle->flag = flag;
   handle->density = density;
+  if (handle->kind == UI_EDIT) handle->danger = flag != 0;
   if ((handle->kind == UI_LIST || (handle->kind == UI_BUTTON && strcmp(handle->symbol, "dayrange"))) && handle->flag)
     SetWindowPos(handle->window, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
   InvalidateRect(handle->window, NULL, FALSE);
@@ -4795,6 +4986,7 @@ static const luaL_Reg ui_functions[] = {
   {"ui_items", l_ui_items},
   {"ui_book", l_ui_book},
   {"ui_group", l_ui_group},
+  {"ui_extent", l_ui_extent},
   {"ui_index", l_ui_index},
   {"ui_zoom", l_ui_zoom},
   {"ui_checked", l_ui_checked},

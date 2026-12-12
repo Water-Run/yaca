@@ -85,6 +85,16 @@ end
 function M.read_text(path, limit)
     local bytes, truncated = native.fs_read(path, limit)
     if not bytes then return nil, truncated end
+    if bytes:sub(1, 2) == "\255\254" or bytes:sub(1, 2) == "\254\255" then
+        local source = bytes:sub(3)
+        if truncated then source = source:sub(1, #source - #source % 2) end
+        local decoded = native.text_utf16(source, false, bytes:byte(1) == 254)
+        if not decoded and truncated and #source >= 2 then
+            decoded = native.text_utf16(source:sub(1, -3), false, bytes:byte(1) == 254)
+        end
+        if decoded then return util.lf(decoded), truncated, false end
+        return "", truncated, true
+    end
     if bytes:find("\0", 1, true) then return "", truncated, true end
     bytes = bytes:gsub("^\239\187\191", "")
     return util.lf(decode(bytes, truncated)), truncated, false

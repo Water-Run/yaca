@@ -20,7 +20,8 @@ local appearance = require("yaca.ui.appearance")
 local M = { shell_defaults = { "pwsh", "powershell", "cmd" }, styles = { "Codewhale", "DSH", "OpenCode" } }
 
 M.LIMITS = { context_window = { 4096, 10000000 }, max_tokens = { 0, 1000000 }, timeout = { 10, 3600 },
-    recent_limit = { 1, 100 }, log_size = { 1, 1024 }, lua_timeout = { 1, 1800 }, lua_budget = { 1, 1000 } }
+    recent_limit = { 1, 100 }, log_size = { 1, 1024 }, lua_timeout = { 1, 1800 }, lua_budget = { 1, 1000 },
+    port = { 1, 65535 } }
 
 -- Parse an explicit decimal value using the bounds shared by settings and the INI reader.
 --@param key string Numeric model or network setting.
@@ -177,6 +178,7 @@ local function read_settings(data_dir, document, source)
         control_mode = control.mode(ini.get(document, "Agent", "ApplicationAccess")),
         shell_order = M.order(ini.get(document, "Agent", "ShellOrder"), M.shell_defaults),
         lua_enabled = ini.get(document, "Lua", "OfferTool") ~= "0",
+        lua_libraries = ini.get(document, "Lua", "Libraries") ~= "0",
         lua_timeout = integer(document, "Lua", "TimeoutSeconds", 30, 1, 1800),
         lua_budget = integer(document, "Lua", "InstructionMillions", 200, 1, 1000),
         automatic = ini.get(document, "Updates", "Automatic") ~= "0",
@@ -258,6 +260,7 @@ function M.save(settings, fill, preferences_only)
         ini.set(document, "Agent", "ApplicationAccess", control.mode(settings.control_mode))
         ini.set(document, "Agent", "ShellOrder", table.concat(settings.shell_order or M.shell_defaults, ","))
         ini.set(document, "Lua", "OfferTool", settings.lua_enabled == false and "0" or "1")
+        ini.set(document, "Lua", "Libraries", settings.lua_libraries == false and "0" or "1")
         ini.set(document, "Lua", "TimeoutSeconds", settings.lua_timeout or 30)
         ini.set(document, "Lua", "InstructionMillions", settings.lua_budget or 200)
         ini.set(document, "Model", "Protocol", settings.protocol)
@@ -426,6 +429,56 @@ local function validate(bytes)
     end
     if not recognized then return nil, "unrecognized sections" end
     return document
+end
+
+-- Check and publish a hand-edited configuration, preserving comments and the original INI ordering.
+--@param settings table Live application settings.
+--@param original string Original editor bytes used for conflict detection.
+--@param bytes string New UTF-8 document, at most one MiB.
+--@return boolean|nil True after the locked disk replacement and in-memory refresh.
+--@return string|nil Localizable error on invalid values, stale data or failed writes.
+--@effect Replaces only the known INI under the same revision lock used by the settings form.
+function M.replace(settings, original, bytes)
+    if settings.source ~= original then return nil, "code_conflict" end
+    local doc = #bytes <= 1048576 and validate(bytes)
+    if not doc or ini.get(doc, "Yaca", "Format") ~= "2" then return nil, "invalid_ini" end
+    for _, field in ipairs({ { "Interface", "RecentCount", "recent_limit" }, { "Log", "SizeMB", "log_size" },
+        { "Lua", "TimeoutSeconds", "lua_timeout" }, { "Lua", "InstructionMillions", "lua_budget" },
+        { "Network", "TimeoutSeconds", "timeout" } }) do
+        local value = ini.get(doc, field[1], field[2])
+        if value and not M.number(field[3], value) then return nil, "invalid_ini" end
+    end
+    for _, group in ipairs(doc.order) do
+        if group == "Model" or group:match("^Connection%.%d+$") then
+            for _, key in ipairs({ "context_window", "max_tokens", "timeout" }) do
+                local value = ini.get(doc, group, M.connection_fields[key])
+                if value and value ~= "" and not M.number(key, value) then return nil, "invalid_ini" end
+            end
+        end
+    end
+    local fresh = read_settings(settings.data_dir, doc, bytes)
+    for i, target in ipairs(fresh.remotes) do
+        local old = settings.remotes[i]
+        if old and old.kind == target.kind and old.host == target.host and old.port == target.port and
+            old.alias == target.alias and old.user == target.user and old.fingerprint == target.fingerprint and
+            old.key == target.key then target.secret = old.secret end
+    end
+    -- Recheck the exact file under the exclusive lock to protect concurrent portable instances.
+    --@param none Captures the fixed path and the two checked generations.
+    --@return boolean|nil True if the file was replaced.
+    --@return string|nil User-facing error key or native diagnostic.
+    --@effect Rejects replaced links and never writes an unrelated file.
+    local function write()
+        local stat = native.fs_stat(settings.path)
+        if not stat or stat.dir or stat.reparse or native.fs_read(settings.path, #original + 1) ~= original then
+            return nil, "code_conflict"
+        end
+        return native.fs_write(settings.path, bytes, false)
+    end
+    local ok, err = native.fs_locked(settings.path .. ".lock", write)
+    if not ok then return nil, err end
+    for key, value in pairs(fresh) do settings[key] = value end
+    return true
 end
 
 -- Examine a portable directory before creating any configuration or Context files.

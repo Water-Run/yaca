@@ -652,7 +652,7 @@ function M.stream_delta(self, kind, text)
         --@param none Captures the visible reply.
         --@return nil No return value.
         --@effect Appends one burst without adding a timer for every token.
-        stream.cancel = sched.after(40, function()
+        stream.cancel = sched.after(self.shown and not self.minimized and 24 or 110, function()
             stream.cancel = nil
             if self.stream == stream then flush_stream(self) end
         end)
@@ -690,8 +690,10 @@ function M.tool_line(self, name, description, state)
     local first = util.lf((util.truncate(description, 200))):match("^[^\n]*") or ""
     if first:sub(1, #name + 1) == name .. " " then first = first:sub(#name + 2) end
     local suffix = state == "denied" and ("  [" .. t("denied") .. "]") or ""
+    if not self.replaying then native.ui_chat(self.transcript, "begin") end
     M.append(self, "\194\187 " .. name .. "  ", { bold = true, color = M.COLORS.tool })
     M.append(self, first .. suffix .. "\n", { mono = true, color = state == "denied" and ink.orange or ink.sky, scale = 94 })
+    if not self.replaying then native.ui_chat(self.transcript, "end") end
 end
 
 -- Show the head of a tool result.
@@ -708,9 +710,11 @@ function M.tool_result(self, text, failed)
     local shown = {}
     for index = 1, math.min(#lines, 6) do shown[#shown + 1] = util.truncate(lines[index], 160) end
     if #lines > 6 then shown[#shown + 1] = t("more_lines", #lines - 6) end
+    if not self.replaying then native.ui_chat(self.transcript, "begin") end
     for _, line in ipairs(shown) do
         for _, part in ipairs(ink.line(line, failed)) do M.append(self, part.text, part.style) end
     end
+    if not self.replaying then native.ui_chat(self.transcript, "end") end
 end
 
 -- Show a short system notice.
@@ -747,6 +751,7 @@ end
 --@effect Replaces the transcript.
 function M.render_conversation(self, messages)
     native.ui_chat(self.transcript, "begin")
+    self.replaying = true
     M.truncate(self, 0)
     self.stream = nil
     for _, message in ipairs(messages) do
@@ -764,6 +769,7 @@ function M.render_conversation(self, messages)
             M.tool_result(self, message.content, message.is_error)
         end
     end
+    self.replaying = nil
     native.ui_chat(self.transcript, "end")
 end
 

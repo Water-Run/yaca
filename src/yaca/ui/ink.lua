@@ -126,6 +126,15 @@ function M.line(line, failed, code, language)
         out[#out + 1] = { text = text, style = { mono = true, scale = code and 96 or 90, indent = code and 12 or 14,
             color = color, bold = bold, italic = italic, back = background or (code and M.code or nil) } }
     end
+    if code and language == "ini" then
+        local key, value = line:match("^(%s*[^=%s]+%s*=)(.*)$")
+        if line:match("^%s*[;#]") then add(line, M.muted, false, nil, true)
+        elseif line:match("^%s*%[.-%]%s*$") then add(line, M.purple, true)
+        elseif key then add(key, M.sky, true) add(value, M.body)
+        else add(line, M.body) end
+        add("\n", M.body)
+        return out
+    end
     if code and scripts[language] then
         script(line, scripts[language], add)
         return out

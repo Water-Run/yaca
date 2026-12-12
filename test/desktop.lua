@@ -207,6 +207,63 @@ test("application tool and conversation permissions", function()
     end
 end)
 
+-- Exercise legacy Chinese text, surrogate pairs, byte-order marks and encoding failure behavior.
+--@param none Uses synthetic text only.
+--@return nil No return value.
+--@effect Saves independent text samples and an INI with a competing revision.
+--@error Raises when a round trip loses bytes or a stale or malformed preference can replace the file.
+test("editor encodings and portable configuration conflict", function()
+    local source = require("yaca.ui.source")
+    local codec = require("yaca.text")
+    for _, name in ipairs({ "UTF-8", "UTF-8 BOM", "UTF-16 LE", "UTF-16 BE", "GBK", "Big5" }) do
+        local file = temp("legacy") .. ".txt"
+        local text = "中文" .. ((name == "GBK" or name == "Big5") and "" or "🌙") .. "\r\n"
+        local raw = assert(codec.encode(text, name), name)
+        local doc = assert(source.decode(raw, name))
+        equal(doc.text, util.lf(text))
+        assert(native.fs_write(file, raw))
+        doc.path = file
+        local saved = assert(source.write(doc, file, doc.text .. "ABC\n"))
+        equal(saved.raw, codec.encode(text .. "ABC\r\n", name))
+        if name:match("^UTF%-16") then
+            equal(require("yaca.fsx").read_text(file, 2048), doc.text .. "ABC\n")
+            equal(source.decode(raw:sub(1, -2)), nil)
+        elseif name == "GBK" then
+            equal(source.write(saved, file, "🌙"), nil)
+            equal(native.fs_read(file), saved.raw)
+        end
+    end
+    local prefs = assert(config.load(temp("editor-ini")))
+    local original = prefs.source
+    assert(not config.replace(prefs, original, "[Yaca]\nFormat=1"))
+    local change = original:gsub("RecentCount%s*=%s*12", "RecentCount = 38")
+    assert(config.replace(prefs, original, change))
+    equal(prefs.recent_limit, 38)
+    assert(not config.replace(prefs, original, original))
+    equal(native.fs_read(prefs.path), change)
+end)
+
+-- Check that the optional module surface is explicit and does not install a general module loader.
+--@param none Runs calculations in a fresh script environment.
+--@return nil No return value.
+--@error Raises when extension visibility or the codec and compression round trip fails.
+test("isolated script extension selection", function()
+    local lua = require("yaca.agent.tools").lua
+    local result, failed = lua.run({ workspace = scratch, lua_libraries = true }, { code = [[
+        local hash, z = require("hash"), require("zlib")
+        assert(hash.crc32("123456789") == 0xcbf43926)
+        assert(#hash.sha256("hello") == 64)
+        assert(z.decompress(z.compress("中文"), 64) == "中文")
+        assert(require("ini").parse("[Agent]\nMode=Std"))
+        assert(require("path").basename("C:\\demo\\file") == "file")
+        assert(not pcall(require, "yaca.native"))
+        print("modules OK")
+    ]] })
+    assert(not failed and result:find("modules OK", 1, true), result)
+    local _, bad = lua.run({ workspace = scratch, lua_libraries = false }, { code = "assert(require == nil and fs.read)" })
+    assert(not bad)
+end)
+
 -- Check the review protocol, user-only task boundary and ambiguity fallback without model access.
 --@param none No arguments.
 --@return nil No return value.

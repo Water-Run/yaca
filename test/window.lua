@@ -100,8 +100,13 @@ f.case("Recovery, SSH settings, reopening and administrator menu", function(root
     wait(150)
     op(field(ssh, 1), "text", "desk")
     op(field(ssh, 2), "text", "localhost")
-    wait(430)
-    local saved = assert(config.load(data))
+    -- Both profile edits use a deferred write and may take longer on a busy Server 2008 session.
+    --@param none Reads the fixture directory.
+    --@return table|nil Complete two-row snapshot when committed.
+    local saved = check(function()
+        local snapshot = config.load(data)
+        if snapshot and #snapshot.remotes == 2 then return snapshot end
+    end, "both remote profiles written")
     assert(#saved.remotes == 2 and saved.remotes[1].note == "Test note")
     assert(saved.remotes[1].prompt == "First line\nSecond line" and saved.remotes[2].prompt == "")
     assert(saved.remotes[2].port == 3389 and saved.remotes[2].kind == "rdp")
@@ -258,6 +263,18 @@ f.case("Provider menu, nine live categories, time, drafts and tray", function(ro
     button(general, "Windows language")
     button(general, "简体中文")
     button(general, "English")
+    local count = field(general)
+    op(count, "text", "101")
+    f.control(general, "Static", "Choose 1 to 100 recent chats.")
+    assert(config.load(data).recent_limit == 12)
+    click(general, "Reset Recent chats to 12")
+    assert(op(count, "text") == "12")
+    op(count, "key", 38)
+    wait(250)
+    assert(op(count, "text") == "13", "up arrow " .. op(count, "text"))
+    op(count, "key", 40)
+    wait(250)
+    assert(op(count, "text") == "12")
     op(field(general), "text", "7")
     click(general, "12-hour clock (AM / PM)")
     assert(op(button(general, "24-hour clock"), "checked") == 0)
@@ -283,22 +300,30 @@ f.case("Provider menu, nine live categories, time, drafts and tray", function(ro
     local slider = field(appearance, 1, "msctls_trackbar32")
     op(slider, "slider", 119)
     f.control(appearance, "Static", "119%")
-    wait(350)
-    assert(config.load(data).text_scale == 119)
+    -- Wait for the actual delayed trackbar commit before testing reset.
+    --@param none Captures the private data directory.
+    --@return boolean True when the preview and persisted zoom agree.
+    check(function() return config.load(data).text_scale == 119 end, "persist text zoom")
     op(field(appearance, 1, "msctls_trackbar32"), "double")
-    wait(400)
-    assert(config.load(data).text_scale == 100)
+    -- Double-click must reach the saved settings, even when the desktop timer is delayed.
+    --@param none Captures the fixture preferences.
+    --@return boolean True after the reset.
+    check(function() return config.load(data).text_scale == 100 end, "reset text zoom")
     local axis = button(appearance, "Light interval")
     assert(op(axis, "enabled") == 0)
     click(appearance, "Time")
     wait(150)
     assert(op(axis, "enabled") == 1)
     op(axis, "key", 39)
-    wait(450)
-    assert(config.load(data).light_start == "07:16")
+    -- Wait for the time-range debounce, not merely its label.
+    --@param none Captures the fixture preferences.
+    --@return boolean True after a keyboard step was persisted.
+    check(function() return config.load(data).light_start == "07:16" end, "persist time step")
     op(axis, "double")
-    wait(400)
-    assert(config.load(data).light_start == "07:15")
+    -- Wait until the default interval is durable before changing the theme.
+    --@param none Captures the fixture preferences.
+    --@return boolean True when the saved start matches the default.
+    check(function() return config.load(data).light_start == "07:15" end, "restore time interval")
     click(appearance, "High contrast")
     click(appearance, "Prefer monospace for code")
     for _, label in ipairs({ "Light", "Dark" }) do

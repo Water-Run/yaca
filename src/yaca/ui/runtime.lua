@@ -102,13 +102,18 @@ end
 --@effect Checks syntax locally, runs only after confirmation and cancels the process when the page is retired.
 function M.lua(owner, app, saved)
     local settings = app.settings
-    local form = kit.form(owner, { text = t("lua_title"), resize = true, min_width = 480, min_height = 500 })
+    local form = kit.form(owner, { text = t("lua_title"), resize = true, min_width = 618, min_height = 500 })
     local enabled = kit.create("check", form, { text = t("lua_enable") })
     native.ui_checked(enabled, settings.lua_enabled)
+    local libraries = kit.create("check", form, { text = t("lua_libraries") })
+    native.ui_checked(libraries, settings.lua_libraries)
+    native.ui_tip(libraries, "require: path, text, ini, json, zlib, hash")
     local budget_label = kit.create("label", form, { text = t("lua_limit") })
     local budget = kit.create("edit", form, { text = tostring(settings.lua_budget) })
     local timeout_label = kit.create("label", form, { text = t("timeout") })
     local timeout = kit.create("edit", form, { text = tostring(settings.lua_timeout) })
+    kit.number(form, budget, "lua_budget", t("lua_limit"), 200)
+    kit.number(form, timeout, "lua_timeout", t("timeout"), 30)
     local directory_label = kit.create("label", form, { text = t("lua_cwd") })
     local directory = kit.create("edit", form, { text = app.workspace })
     local hint = kit.create("label", form, { text = t("lua_hint"), small = true, muted = true })
@@ -140,7 +145,8 @@ function M.lua(owner, app, saved)
         local seconds = config.number("lua_timeout", native.ui_text(timeout))
         owner.invalid = not n or not seconds
         if owner.invalid then native.ui_text(hint, t("lua_bad")) return end
-        local ok, err = config.change(settings, { lua_enabled = native.ui_checked(enabled), lua_timeout = seconds, lua_budget = n })
+        local ok, err = config.change(settings, { lua_enabled = native.ui_checked(enabled),
+            lua_libraries = native.ui_checked(libraries), lua_timeout = seconds, lua_budget = n })
         owner.invalid = not ok
         native.ui_text(hint, ok and t("lua_hint") or tostring(err))
         if ok then saved() end
@@ -182,6 +188,7 @@ function M.lua(owner, app, saved)
         if not util.is_absolute(path) then show(t("absolute_path")) return end
         if native.ui_message(app.root, t("lua_title"), t("lua_trust", path), "yesno") ~= "yes" then return end
         local context = { workspace = path, lua_budget = settings.lua_budget, lua_timeout = settings.lua_timeout,
+            lua_libraries = settings.lua_libraries,
             set_canceller = cancellation }
         busy(true)
         show(t("lua_running"))
@@ -198,6 +205,7 @@ function M.lua(owner, app, saved)
     kit.on(budget, "change", edit)
     kit.on(timeout, "change", edit)
     kit.on(enabled, "click", commit)
+    kit.on(libraries, "click", commit)
     kit.on(run, "click", execute)
     kit.on(syntax, "click", execute)
     -- Open a source file for inspection only.
@@ -232,11 +240,12 @@ function M.lua(owner, app, saved)
     --@effect Positions settings, script controls and output without a fixed-height editor.
     kit.reflow(form, function(w, h)
         local x, y, span = kit.group(form, 1, t("lua_environment") .. "    " .. native.lua_release, 12, 6, w - 24, 151)
-        kit.place(enabled, x, y, span, 24)
+        kit.place(enabled, x, y, 288, 24)
+        kit.place(libraries, x + 297, y, span - 297, 24)
         kit.place(budget_label, x, y + 36, 138, 22)
-        kit.place(budget, x + 142, y + 30, 64, 29)
-        kit.place(timeout_label, x + 220, y + 36, 125, 22)
-        kit.place(timeout, x + 351, y + 30, 66, 29)
+        kit.place(budget, x + 146, y + 30, 127, 29)
+        kit.place(timeout_label, x + 297, y + 36, 133, 22)
+        kit.place(timeout, x + 432, y + 30, 127, 29)
         kit.place(hint, x, y + 69, span, 45)
         local output_h = math.max(105, (h - 250) // 3)
         local bottom = h - output_h - 20
@@ -245,7 +254,7 @@ function M.lua(owner, app, saved)
         kit.place(directory, x + 112, y, span - 112, 29)
         local step = math.min(119, (span + 5) // 5)
         for i, id in ipairs({ open, save, syntax, run, stop }) do kit.place(id, x + (i - 1) * step, y + 36, step - 5, 29) end
-        kit.place(buffer.edit, x, y + 75, span, bottom - y - 108)
+        buffer.place(x, y + 75, span, bottom - y - 108)
         kit.place(buffer.status, x, bottom - 26, span, 20)
         x, y, span = kit.group(form, 3, t("lua_output"), 12, bottom + 8, w - 24, output_h)
         kit.place(output, x, y, span, output_h - 38)

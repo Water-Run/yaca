@@ -182,8 +182,8 @@ static LRESULT send_control(HWND window, UINT message, WPARAM w, LPARAM l)
 
 /* Exercise a fixed set of control operations without system-wide keyboard or pointer input.
  * @param L lua_State* Owned handle, action and optional numeric or text argument.
- * @return int result One string, boolean or number, or no value for an action.
- * @effect Posts test commands to the owned frame and reads control state or child CPU and GDI counters.
+ * @return int result A scalar or no value for ordinary actions. A sweep returns samples and the selected row.
+ * @effect Exercises only the child frame and measures synchronized pointer, CPU and GDI work.
  * @ownership Releases temporary text buffers.
  * @error Raises for stale controls, unrecognized actions or hung windows.
  */
@@ -270,6 +270,36 @@ static int operate(lua_State *L)
       return luaL_error(L, "invalid selection %d", arg);
     result = PostMessageW(GetParent(window), WM_COMMAND,
         MAKEWPARAM(GetDlgCtrlID(window), combo ? CBN_SELCHANGE : LBN_SELCHANGE), (LPARAM)window);
+  } else if (!strcmp(action, "center")) {
+    RECT rc;
+    GetClientRect(window, &rc);
+    LPARAM position = MAKELPARAM(rc.right / 2, rc.bottom / 2);
+    send_control(window, WM_LBUTTONDOWN, MK_LBUTTON, position);
+    result = send_control(window, WM_LBUTTONUP, 0, position);
+  } else if (!strcmp(action, "sweep")) {
+    int row = (int)send_control(window, LB_GETITEMHEIGHT, 0, 0);
+    luaL_argcheck(L, row > 0 && send_control(window, LB_GETCOUNT, 0, 0) >= 3, 1, "expected three rows");
+    int steps = min(240, max(12, arg));
+    LARGE_INTEGER freq, begin, end;
+    QueryPerformanceFrequency(&freq);
+    int start = row / 2;
+    send_control(window, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(12, start));
+    lua_createtable(L, steps, 0);
+    for (int i = 1; i <= steps; ++i) {
+      int y = start + MulDiv(2 * row, i, steps);
+      QueryPerformanceCounter(&begin);
+      send_control(window, WM_MOUSEMOVE, MK_LBUTTON, MAKELPARAM(12, y));
+      UpdateWindow(window);
+      send_control(window, WM_NULL, 0, 0);
+      QueryPerformanceCounter(&end);
+      lua_pushnumber(L, 1000.0 * (end.QuadPart - begin.QuadPart) / freq.QuadPart);
+      lua_rawseti(L, -2, i);
+      Sleep(8);
+    }
+    int selected = (int)send_control(window, LB_GETCURSEL, 0, 0) + 1;
+    send_control(window, WM_LBUTTONUP, 0, MAKELPARAM(12, start + 2 * row));
+    lua_pushinteger(L, selected);
+    return 2;
   } else if (!strcmp(action, "tab_drop")) {
     HWND dest = (HWND)(INT_PTR)luaL_checkinteger(L, 3);
     luaL_argcheck(L, owned(dest) && GetParent(window) == GetParent(dest), 3, "invalid destination tab");

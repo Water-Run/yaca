@@ -694,7 +694,8 @@ end
 function M.script(context, source)
     local budget = math.min(1000, math.max(1, math.tointeger(context.lua_budget) or 200))
     local timeout = math.min(1800, math.max(1, math.tointeger(context.lua_timeout) or 30))
-    local command = '"' .. assert(native.fs_exe_path()) .. '" --lua-stdio ' .. budget
+    local command = '"' .. assert(native.fs_exe_path()) .. '" --lua-stdio ' .. budget ..
+        (context.lua_libraries == false and " standard" or " extended")
     local text, code, reason = run_process(context, command, context.workspace, timeout, source)
     if reason then return text .. "\n[" .. reason .. "]", true end
     return text, code ~= 0
@@ -739,6 +740,32 @@ M.lua = {
         environment.utf8, environment.os, environment.io = utf8, os, io
         environment.workspace = context.workspace
         environment._VERSION = _VERSION
+        if context.lua_libraries ~= false then
+            local modules = {
+                path = { join = util.join, dirname = util.dirname, basename = util.basename, canonical = util.canonical },
+                text = require("yaca.text"), ini = require("yaca.ini"), json = require("yaca.json"),
+                zlib = { compress = native.deflate, decompress = native.inflate },
+                hash = {
+                    -- Present the built-in binary digest as conventional hexadecimal text.
+                    --@param value string Bytes supplied by the script.
+                    --@return string Lowercase SHA-256 digest.
+                    sha256 = function(value) return util.hex(native.sha256(value)):lower() end,
+                    -- Compute a CRC for a small local buffer.
+                    --@param value string Input through four MiB.
+                    --@return integer Unsigned CRC-32.
+                    --@error Rejects a larger buffer.
+                    crc32 = function(value) return native.deflate(value, true) end,
+                },
+            }
+            -- Resolve only the bundled script modules. No filesystem or DLL search paths are used.
+            --@param name string Public module name.
+            --@return table Library exported to the isolated script.
+            --@error Rejects unavailable or unlisted libraries.
+            environment.require = function(name)
+                if not modules[name] then error("Unknown built-in module: " .. tostring(name), 2) end
+                return modules[name]
+            end
+        end
         environment.fs = {
             read = workspace_fs(context, native.fs_read),
             write = workspace_fs(context, native.fs_write),

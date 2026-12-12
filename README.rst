@@ -26,7 +26,7 @@ English | `简体中文 <README-zh.rst>`__
 
 yaca, short for Yet Another Coding Agent, is a general-purpose AI agent
 with a traditional Windows interface. Like Lua, yaca is designed to be
-simple and lightweight. A single file of about 9 MB contains the
+simple and lightweight. A single file of about 11 MB contains the
 program, Lua 5.5.1 and the illustrated guide. Put ``yaca.exe`` on a PC
 or a USB drive and double-click it to run. No installation is required.
 
@@ -102,26 +102,33 @@ and reasoning level.
 
 The left pane shows **Marked chats**, **Recent chats** and the
 **Workspace tree**. Click a heading to fold or expand its section.
-Click **All** for a separate page. Drag a divider to
+Click the arrow in a square to open a full list. Drag a divider to
 adjust the width or recent list height. Press ``Ctrl+B`` to hide or
 show the pane. It folds away on narrow windows.
 
-Click **×** on a tab or press ``Ctrl+W`` to close the current page.
+Drag a tab by its title to the insertion line. Press ``Esc`` to cancel.
+You can also move the current tab with ``Ctrl+Shift+PgUp`` or
+``Ctrl+Shift+PgDn``. Click **×** or press ``Ctrl+W`` to close a tab.
 Saved conversations remain available. Stop a running task before
 closing its tab. Closing the last tab opens a new chat.
 
-By default, minimizing keeps the program on the taskbar. If you select
-**Minimize to the notification area** in **Settings > General**, click
-the tray icon to restore the window. Right-click it to start a chat
-or exit. Tasks continue while minimized and wait for any approval.
+Minimizing keeps the program on the taskbar. Closing the window exits
+by default. To keep working in the background, open **Settings >
+General** and select **Minimize to the notification area** under
+**On close**. Click the tray icon to restore the window. Right-click
+it to start a chat or exit. If the tray is unavailable, the window
+stays on the taskbar. Tasks continue and wait for any approval.
+Choose **File > Exit** to quit. **Ask before exiting** adds a prompt
+even when there are no drafts or running tasks.
 
 2.4 Finding your way around
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 Press ``F1`` to open **Getting started**. Choose a chapter on the left
 or search for a term such as “backup”. The instructions and figures
-appear on the right. Click a figure to enlarge it, then click again
-to return. The text and illustrations scroll together.
+appear on the right. Click a figure to enlarge it. Click **Zoom out**
+or press ``Esc`` to return to your reading position. **Previous** and
+**Next** at the bottom follow the order of the list on the left.
 
 In the main window, check the workspace below the tab strip. Relative
 paths start in this folder. Below the editor, check the mode on the
@@ -152,6 +159,13 @@ For **Language**, choose **Windows language**, **简体中文** or
 **English**. An asterisk indicates that a restart is required.
 Choose a 24-hour clock or a 12-hour clock with AM and PM. Check
 the sample date and time. Display changes leave stored times intact.
+
+Use the arrows beside a number to adjust it. The curved arrow restores
+its default. Invalid input shows the range and keeps the last valid
+value. Choose **Settings > Open configuration file** to view
+``__yaca__\config.ini`` in its own built-in editor tab. Other drafts
+stay open. The editor checks the format before saving. If the file has
+changed elsewhere, compare the changes before reloading. Keep keys private.
 
 2.5 Checking for updates
 ~~~~~~~~~~~~~~~~~~~~~~~~
@@ -213,8 +227,9 @@ choose **Custom**.
 when available to your Windows account. On another computer or under
 a different account, you may need to enter the API key again.
 
-**For a USB drive**, use **Password encryption**. Enter the key, click
-**Set password**, and enter the password twice. A hint is optional.
+**For a USB drive**, use **Password encryption**. Enter the key and
+type a password of 3 to 36 characters twice on the same page. Supply
+an optional hint and click **Encrypt**.
 After restarting yaca, enter the password the first time you use this
 connection. You can retry or cancel without sending a model request.
 This is the default when Windows protection is unavailable.
@@ -492,7 +507,9 @@ when you approve a tool.
 
 To elevate, wait for all tasks to finish. Choose **Settings > Request
 administrator privileges** and follow the Windows prompt. The command
-is disabled if yaca is already elevated. Cancelling leaves the original
+is disabled if yaca is already elevated. Check the list of active
+tasks, side questions, scripts and backups before restarting.
+Cancelling leaves the original
 window open. A restart reopens the selected workspace and saved chat.
 It does not replay commands. Other tabs, drafts, side questions and
 incomplete settings close.
@@ -510,12 +527,13 @@ Choose **Settings > General** and find **Yaca tool access**. The choice
 applies to all chats. Each chat's own permissions still apply.
 
 * **Off** disables the ``yaca`` tool.
-* **Read only** allows queries about the program version, current model,
-  mode and interface state.
-* **Control** is the default. The model can also open a page, start a
-  new chat, switch themes, show or hide navigation and mark this chat.
+* **Read only** allows queries about versions, models, preferences,
+  tab titles, recent chat titles and workspaces.
+* **Control** is the default. The model can also switch and move tabs,
+  adjust appearance and navigation, reorder priorities, select a model
+  and reasoning level, open a guide topic or mark the current chat.
 
-Try “Switch yaca to the dark theme.” The write rule applies. A chat
+Try “Move the third tab to the left end.” The write rule applies. A chat
 in **Readonly** mode can only query the program. This tool cannot
 read keys, approve actions or grant permissions. File, command and Lua
 tools have their own rules as described in section 5.2.
@@ -597,6 +615,13 @@ text processing and file operations. Lua shares the Shell permission
 with commands. You can disable the Lua tool for the model separately.
 The interpreter works on machines without PowerShell.
 
+**Enable extension libraries** applies to both manual scripts and model
+calls. It is on by default. Use ``require`` to load ``path``, ``text``,
+``ini``, ``json``, ``hash`` or ``zlib``. For example,
+``require("hash").sha256("abc")`` returns a SHA-256 digest. Basic Lua
+functions, strings, tables, math and ``fs`` remain available when
+extensions are off.
+
 Choose **Settings > Lua**. Open a script or type code and check its
 syntax. Verify the working folder and click **Run**. Output appears
 below the editor. You can set time and instruction limits and click
@@ -629,6 +654,12 @@ the absolute path to the PEM private key. Passwords and passphrases
 last only until exit. Enter them again after changing the target or
 user. Removing a profile does not change the remote computer.
 
+Use **Additional connection instructions** for details specific to one
+host. On first use of an SSH alias, yaca gives those instructions to
+the model before it requests the command again. For RDP, the program
+shows the instructions to you before launching Remote Desktop. Local
+notes stay private. Keep passwords and private keys out of instructions.
+
 .. image:: docs/images/en/ssh.png
    :alt: SSH host, fingerprint, private key and temporary password fields
    :align: center
@@ -653,9 +684,14 @@ and passwords are excluded from the model's tool list.
 6.5 Code editor
 ~~~~~~~~~~~~~~~
 
-Choose **File > Code editor**. Enter code or open a UTF-8 or local ANSI
-text file of up to 2 MB. Common script and source formats support basic
-highlighting. Large files use less highlighting. Press ``Ctrl+S`` to save.
+Choose **File > Code editor**. Enter code or open a text file of up to
+2 MB. The editor shows line numbers and basic syntax highlighting for
+common scripts and source files. Large files use less highlighting.
+
+The editor recognizes UTF-8, UTF-16 with a byte order mark and the
+local Windows code page. For Chinese files, use **Reopen with encoding**
+to select GBK or Big5 if necessary. Press ``Ctrl+S`` to preserve the
+original encoding. Use **Save as** to keep new characters in UTF-8.
 If another program has changed the file, use **Save as** and compare
 the two copies.
 
@@ -808,9 +844,11 @@ fetching external content.
 
 Choose **Settings > Appearance**. By default, yaca switches to light
 colors at ``07:15`` and dark colors at ``18:45``, using the local clock.
-You can change both times. The light interval can span midnight.
-Choose **Light** or **Dark** for a fixed appearance. The change takes
-effect immediately.
+Choose **Time** to adjust the light interval. Drag either handle, or
+press Space to switch handles and use the arrow keys for one-minute
+steps. The interval can span midnight. **Light** and **Dark** fix the
+appearance and disable the time bar. Double-click the time bar or
+the text size slider to restore its default.
 
 .. image:: docs/images/en/appearance.png
    :alt: Light and dark settings, time interval and animation
@@ -847,6 +885,8 @@ Press ``F1`` to search **Getting started** by chapter or text.
 ``Ctrl+W``           Close the current tab
 ``Ctrl+Tab``         Next tab
 ``Ctrl+Shift+Tab``   Previous tab
+``Ctrl+Shift+PgUp``  Move tab left
+``Ctrl+Shift+PgDn``  Move tab right
 ``Ctrl+1`` to ``8``  Select tabs 1 through 8
 ``Ctrl+9``           Select the last tab
 ``Ctrl+O``           Find and open a conversation
