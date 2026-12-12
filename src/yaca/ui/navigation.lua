@@ -35,25 +35,156 @@ function M.paths(settings, list)
     return result
 end
 
--- Render a small set of recent conversations and workspaces for a start page or navigation panel.
---@param app table Outer application.
+-- Resolve live task status before considering the last stored XML checkpoint.
+--@param app table Application with active and background chats.
+--@param item table Cached XML header.
+--@return string Translation suffix for the activity state.
+--@return integer Color signal for the native list.
+function M.activity(app, item)
+    for _, tab in ipairs(app.tabs.items) do
+        local chat = tab.chat
+        if chat and not chat.closed and chat.session.id == item.id then
+            if chat.deferred or chat.pending_approval then return "wait", 2 end
+            if chat.agent and chat.agent.running then return "running", 4 end
+            if chat.failed then return "error", 3 end
+            if native.ui_text(chat.window.input) ~= "" then return "draft", 4 end
+        end
+    end
+    if item.state == "unreadable" then return item.state, 3 end
+    if item.state == "done" then return item.state, 1 end
+    if item.state == "paused" then return item.state, 2 end
+    return "saved", 0
+end
+
+-- Format a compact status and exact time, retaining size before any optional path.
+--@param app table Application.
+--@param item table Header summary.
+--@param compact boolean True for the dock.
+--@return string Two lines of text for the owner-drawn list.
+--@return integer Native signal color for the status label.
+function M.row(app, item, compact)
+    local state, color = M.activity(app, item)
+    local stamp = os.date(compact and "%m-%d %H:%M" or "%Y-%m-%d %H:%M", item.updated)
+    local title = item.title ~= "" and item.title or t("untitled")
+    local text = util.truncate(title:gsub("%c", " "), 330) .. "\n" .. t("status_" .. state) .. "\t"
+        .. stamp .. "   " .. util.format_size(item.size)
+    if not compact then text = text .. "    " .. util.truncate(item.workspace, 395) end
+    return text, color
+end
+
+-- Repaint activity without rereading the file catalog on each streamed token.
+--@param app table Application.
 --@return nil No return value.
---@effect Reads the cached XML catalog once and refreshes open start pages.
-function M.refresh(app)
-    local list = sessions.list(app.settings.data_dir, 24)
-    local rows, folders, places = {}, M.paths(app.settings, list), {}
-    if #folders == 0 and app.workspace then folders[1] = app.workspace end
-    for i, item in ipairs(list) do rows[i] = kit.session_row(item, true) end
-    for i, path in ipairs(folders) do places[i] = util.basename(path) .. "\n" .. path end
-    app.recent, app.places, app.rows, app.paths = list, folders, rows, places
+--@effect Refreshes live controls while keeping the selected document and current scroll position.
+function M.paint(app)
+    local rows, colors, marked_rows, marked_colors = {}, {}, {}, {}
+    for i, item in ipairs(app.recent) do rows[i], colors[i] = M.row(app, item, true) end
+    for i, item in ipairs(app.marked) do marked_rows[i], marked_colors[i] = M.row(app, item, true) end
+    app.rows, app.colors = rows, colors
     if app.nav then
-        native.ui_items(app.nav.list, rows, 0)
-        app.nav.browser.roots()
-        app.reflow()
+        native.ui_items(app.nav.list, rows, 0, colors)
+        native.ui_items(app.nav.pins, marked_rows, 0, marked_colors)
     end
     for _, tab in ipairs(app.tabs.items) do
         if tab.chat and tab.chat.window.welcome then M.fill(app, tab.chat.window) end
+        if tab.redraw and tab.selected then tab.redraw() end
     end
+end
+
+-- Refresh the catalog after a completed write, a deletion or a setting change.
+--@param app table Outer application.
+--@param cached boolean|nil Reuse the previous header list for a presentation-only change.
+--@return nil No return value.
+--@effect Updates the two conversation groups, optional detail views and directory shortcuts.
+function M.refresh(app, cached)
+    local settings = app.settings
+    local list = cached and app.catalog or sessions.list(settings.data_dir)
+    local folders, places = M.paths(settings, list), {}
+    if #folders == 0 and app.workspace then folders[1] = app.workspace end
+    for i, path in ipairs(folders) do places[i] = util.basename(path) .. "\n" .. path end
+    app.recent, app.marked, app.places, app.paths, app.catalog = {}, {}, folders, places, list
+    for i, item in ipairs(list) do
+        if i <= settings.recent_limit then app.recent[i] = item end
+        if settings.marked[item.hash] then app.marked[#app.marked + 1] = item end
+    end
+    if app.nav then
+        app.nav.browser.roots()
+        app.reflow()
+    end
+    M.paint(app)
+end
+
+-- Update one mark by stable Context path hash without rewriting the original XML.
+--@param app table Shared application.
+--@param item table Selected summary or conversation with an id.
+--@param remove boolean|nil Remove only when called after deletion.
+--@return nil No return value.
+--@effect Commits the mark and updates both groups, preserving the prior state on conflict.
+function M.mark(app, item, remove)
+    local hash = sessions.hash(item.id)
+    local marks = {}
+    for key in pairs(app.settings.marked) do marks[key] = true end
+    if marks[hash] then marks[hash] = nil
+    elseif not remove then marks[hash] = true
+    else return end
+    local ok, err = config.change(app.settings, { marked = marks })
+    if not ok then native.ui_message(app.root, t("marked"), tostring(err), "error") return end
+    M.refresh(app, not remove)
+end
+
+-- Perform an explicit desktop action with a checked target and surface failures.
+--@param app table Main application.
+--@param path string|nil Absolute folder or conversation file.
+--@param action string Native destination or copy.
+--@param err string|nil Reason the target could not be resolved.
+--@return nil No return value.
+--@effect Copies text or launches a known Windows program only after a user choice.
+local function external(app, path, action, err)
+    local ok
+    if action == "copy" and path then ok = native.ui_copy(app.root, path)
+    elseif path then ok, err = native.ui_file(app.root, path, action) end
+    if not ok then native.ui_message(app.root, "yaca", err or t("copy_failed"), "error") end
+end
+
+-- Open a context menu for the hit-tested conversation, independent of the foreground document.
+--@param app table Main application.
+--@param item table|nil Exact catalog entry that was clicked.
+--@param event table Source control and keyboard flag.
+--@return nil No return value.
+--@effect Routes explicit actions and uses the same guarded deletion path as the catalog.
+function M.context(app, item, event)
+    if not item then return end
+    local labels = { t("open"), t(app.settings.marked[item.hash] and "unmark" or "mark"), "",
+        t("show_xml"), t("locate_xml"), t("visit_folder"), "", t("copy_title"), t("copy"),
+        t("copy_path"), t("copy_folder"), t("copy_ref"), "", t("delete") }
+    local choice = native.ui_popup(event.id, labels, event.data ~= "key")
+    if choice == 1 then app.open(item.id)
+    elseif choice == 2 then M.mark(app, item)
+    elseif choice == 4 or choice == 5 or choice == 10 then
+        local path, err = sessions.path(app.settings.data_dir, item.id)
+        external(app, path, choice == 4 and "edit" or choice == 5 and "locate" or "copy", err)
+    elseif choice == 6 then app.visit(item.workspace)
+    elseif choice == 8 then external(app, item.title, "copy")
+    elseif choice == 9 then app.copy_reply(item)
+    elseif choice == 11 then external(app, item.workspace, "copy")
+    elseif choice == 12 then external(app, item.hash, "copy")
+    elseif choice == 14 then app.remove(item) end
+end
+
+-- Show a directory menu without touching the selected drive until the user chooses an action.
+--@param app table Outer application.
+--@param path string|nil Folder corresponding to the tree node or recent workspace.
+--@param event table Native context request.
+--@return nil No return value.
+--@effect Offers a dedicated browser, Windows Explorer and a clipboard operation.
+function M.folder_context(app, path, event)
+    if not path then return end
+    local choice = native.ui_popup(event.id, { t("visit_folder"), t("show_folder"), t("copy_folder"), t("new") },
+        event.data ~= "key")
+    if choice == 1 then app.visit(path)
+    elseif choice == 2 then external(app, path, "folder")
+    elseif choice == 3 then external(app, path, "copy")
+    elseif choice == 4 then app.new_folder(path) end
 end
 
 -- Populate the two start-page lists, retaining empty states as ordinary labels.
@@ -63,7 +194,7 @@ end
 --@effect Updates only the in-memory list controls.
 function M.fill(app, view)
     view.has_chats, view.has_folders = #app.rows > 0, #app.paths > 0
-    native.ui_items(view.recent_list, app.rows, 0)
+    native.ui_items(view.recent_list, app.rows, 0, app.colors)
     native.ui_items(view.folder_list, app.paths, 0)
     if view.reflow then view.reflow() end
 end
@@ -219,6 +350,14 @@ local function tree(parent, app, report)
         end
         browser.cancel = M.scan(node.path, received)
     end
+    -- Route a right-click by node key without changing the selection.
+    --@param event table Native pointer or keyboard context request.
+    --@return nil No return value.
+    --@effect Opens the workspace context menu.
+    kit.on(id, "context", function(event)
+        local node = browser.nodes[event.number]
+        if node then M.folder_context(app, node.path, event) end
+    end)
     kit.on(id, "select", load)
     kit.on(id, "expand", load)
     browser.reset()
@@ -349,59 +488,101 @@ function M.recent_height(height, count, preference)
     return math.min(count * 46, math.max(46, math.min(height - 182, preference > 0 and preference or natural)))
 end
 
--- Build one explorer pane with stacked recent documents and directories.
---@param app table Shared frame with navigation and history actions.
---@param menu table Registered shell commands.
---@return table Handles and resize callback for the dock.
---@effect Creates the section links, directory tree and two splitters. No drive is scanned on creation.
+-- Fit three independently collapsible sections while leaving the directory tree usable.
+--@param settings table Navigation counts, split preference and collapsed section mask.
+--@param height integer Logical height below the strip.
+--@param pinned integer Number of available marked items.
+--@param recent integer Number of recent items.
+--@return table Three content heights, excluding the permanent section links.
+function M.stack(settings, height, pinned, recent)
+    local room, mask = math.max(0, height - 98), settings.collapsed
+    local tree_min = mask & 4 == 0 and math.min(140, room // 3) or 0
+    local first = mask & 1 ~= 0 and 0 or pinned == 0 and 32 or math.min(pinned * 46, math.max(46, room // 4 // 46 * 46))
+    local second = mask & 2 ~= 0 and 0 or recent == 0 and 32 or M.recent_height(height, recent, settings.nav_rows)
+    second = math.min(second, math.max(0, room - first - tree_min))
+    if mask & 4 ~= 0 then
+        if recent > 0 and second > 0 then second = math.min(recent * 46, room - first) end
+        if pinned > 0 and first > 0 then first = math.min(pinned * 46, room - second) end
+    end
+    return { first, second, mask & 4 == 0 and math.max(0, room - first - second) or 0 }
+end
+
+-- Build a single explorer with three folding sections and independent detail pages.
+--@param app table Shared application frame.
+--@param menu table Shell command ids.
+--@return table Native handles, tree controller and resize callback.
+--@effect Installs fold, resize, context menu and document activation handlers.
 function M.dock(app, menu)
     local panel = { page = kit.create("page", app.root, { text = t("navigation") }) }
-    local settings = app.settings
-    local recent = kit.create("button", panel.page, { text = t("recent"), section = true, symbol = "running" })
-    local folders = kit.create("button", panel.page, { text = t("folders"), section = true, symbol = "folder" })
+    local settings, sections = app.settings, {}
+    for i, label in ipairs({ "marked", "recent_chats", "tree_title" }) do
+        local section = { bit = 1 << (i - 1) }
+        section.title = kit.create("button", panel.page, { text = t(label), section = true, flat = true })
+        section.more = kit.create("button", panel.page, { text = t(i == 3 and "browse" or "details"), flat = true, rail = true })
+        sections[i] = section
+        -- Toggle just this group, preserving selection, loaded nodes and the other groups.
+        --@param event table Click on a section heading.
+        --@return nil No return value.
+        --@effect Records the visibility mask and reflows the shared pane.
+        kit.on(section.title, "click", function(event)
+            settings.collapsed = settings.collapsed ~ section.bit
+            app.reflow()
+            app.save_nav()
+        end)
+        -- Open the full page independently from the section's folded state.
+        --@param event table Detail action click.
+        --@return nil No return value.
+        --@effect Opens the selected catalog or workspace.
+        kit.on(section.more, "click", function(event)
+            if i == 3 then app.visit(panel.browser.current and panel.browser.current.path)
+            else app.menu(i == 1 and menu.marked or menu.open) end
+        end)
+    end
     local split = kit.create("button", app.root, { symbol = "split", flat = true })
     local divider = kit.create("button", panel.page, { symbol = "divider", flat = true })
-    panel.list = kit.create("list", panel.page)
-    panel.empty = kit.create("label", panel.page, { text = t("no_sessions"), muted = true })
+    for i, key in ipairs({ "marked", "recent" }) do
+        local section = sections[i]
+        section.list = kit.create("list", panel.page)
+        section.empty = kit.create("label", panel.page, { text = t(i == 1 and "no_marks" or "no_sessions"), muted = true })
+        -- Open a listed conversation, reusing an existing tab if present.
+        --@param event table List click or activation.
+        --@return nil No return value.
+        --@effect Loads the selected XML without touching the current editor.
+        local function open(event)
+            local item = app[key][native.ui_index(section.list)]
+            if item then app.open(item.id) end
+        end
+        kit.on(section.list, "select", open)
+        kit.on(section.list, "activate", open)
+        -- Target a right-click by row rather than opening it first.
+        --@param event table Hit-tested list notification.
+        --@return nil No return value.
+        --@effect Opens the conversation context menu.
+        kit.on(section.list, "context", function(event) M.context(app, app[key][event.number], event) end)
+    end
+    panel.pins, panel.list = sections[1].list, sections[2].list
     local status = kit.create("label", panel.page, { ellipsis = true, small = true, muted = true })
-    -- Keep folder diagnostics local to the tree that requested them.
-    --@param path string Directory being viewed.
-    --@param rows table|nil Loaded entries or nil during a scan.
-    --@param note string|nil Scan progress or diagnostic.
+    -- Keep directory progress and errors in the browser footer.
+    --@param path string Current folder.
+    --@param rows table|nil Files or nil during a scan.
+    --@param note string|nil Status or error.
     --@return nil No return value.
-    --@effect Updates a single status line.
+    --@effect Updates only the dock footer.
     local function report(path, rows, note) native.ui_text(status, note or path) end
     local browser = tree(panel.page, app, report)
     panel.browser = browser
-    -- Open the workspace browser at the indicated node, even while the dock is still reading it.
-    --@param event table Section click or tree activation.
+    -- Inspect the selected directory in the full workspace tab.
+    --@param event table Tree activation.
     --@return nil No return value.
-    --@effect Focuses a workspace tab. The active conversation is unchanged.
-    local function browse(event) app.visit(browser.current and browser.current.path) end
-    kit.on(folders, "click", browse)
-    kit.on(browser.id, "activate", browse)
-    -- Show the full searchable catalog without disturbing the navigation tree.
-    --@param event table Click on the recent section heading.
+    --@effect Opens a workspace document.
+    kit.on(browser.id, "activate", function(event) if browser.current then app.visit(browser.current.path) end end)
+    -- Resize the navigation pane or the recent section.
+    --@param event table Pointer position relative to its parent.
     --@return nil No return value.
-    --@effect Opens or activates the history tab.
-    kit.on(recent, "click", function(event) app.menu(menu.open) end)
-    -- Open the selected XML or reuse its existing tab.
-    --@param event table Recent list selection.
-    --@return nil No return value.
-    --@effect Routes one selected conversation through its normal checks.
-    local function open(event)
-        local item = app.recent[native.ui_index(panel.list)]
-        if item then app.open(item.id) end
-    end
-    kit.on(panel.list, "select", open)
-    kit.on(panel.list, "activate", open)
-    -- Resize the pane or adjust its vertical split. Persist a completed drag only.
-    --@param event table Pointer position in the relevant parent, in logical pixels.
-    --@return nil No return value.
-    --@effect Relayouts the active document and the shared navigation pane.
+    --@effect Commits the size once at drag end.
     local function drag(event)
-        if event.id == split then settings.nav_width = math.min(580, math.max(174, event.number))
-        else settings.nav_rows = math.min(1000, math.max(46, event.number - 32)) end
+        if event.id == split then settings.nav_width = math.min(580, math.max(190, event.number))
+        else settings.nav_rows = math.min(1000, math.max(46, event.number - panel.start)) end
         app.reflow()
         if event.type == "drop" then app.save_nav() end
     end
@@ -409,30 +590,49 @@ function M.dock(app, menu)
         kit.on(id, "drag", drag)
         kit.on(id, "drop", drag)
     end
-    -- Display the navigation pane while preserving a usable editor on small monitors.
+    -- Position the folding groups and preserve the document's minimum usable width.
     --@param width integer Logical frame width.
-    --@param height integer Logical height below tabs.
+    --@param height integer Available logical height.
     --@param top integer Tab strip height.
-    --@return integer Occupied width, including the vertical splitter.
-    --@effect Places the two sections and keeps the tree alive while collapsed.
+    --@return integer Reserved width including the splitter.
+    --@effect Resizes existing controls without recreating tree nodes or initiating I/O.
     function panel.layout(width, height, top)
         local visible = settings.sidebar and width >= 740
         native.ui_show(panel.page, visible)
         native.ui_show(split, visible)
         if not visible then return 0 end
         local w = math.min(settings.nav_width, width - 520)
-        local h = M.recent_height(height, #app.rows, settings.nav_rows)
-        local y = 32 + h
+        local sizes = M.stack(settings, height, #app.marked, #app.recent)
         kit.place(panel.page, 0, top, w, height)
-        kit.place(recent, 0, 0, w, 30)
-        kit.place(panel.list, 0, 31, w, h)
-        kit.place(panel.empty, 13, 40, w - 20, 24)
-        native.ui_show(panel.list, #app.rows > 0)
-        native.ui_show(panel.empty, #app.rows == 0)
-        kit.place(divider, 0, y, w, 5)
-        kit.place(folders, 0, y + 5, w, 30)
-        kit.place(browser.id, 3, y + 39, w - 5, height - y - 66)
-        kit.place(status, 9, height - 24, w - 16, 21)
+        local y = 0
+        for i, section in ipairs(sections) do
+            local h = sizes[i]
+            kit.place(section.title, 0, y, w - 56, 30)
+            native.ui_flag(section.title, settings.collapsed & section.bit == 0 and 1 or 2)
+            kit.place(section.more, w - 56, y, 56, 30)
+            y = y + 31
+            if i < 3 then
+                local empty = #(i == 1 and app.marked or app.recent) == 0
+                native.ui_show(section.list, h > 0 and not empty)
+                native.ui_show(section.empty, h > 0 and empty)
+                if h > 0 then
+                    kit.place(section.list, 0, y, w, h)
+                    kit.place(section.empty, 13, y + 6, w - 18, 23)
+                end
+                if i == 2 then
+                    panel.start = y
+                    native.ui_show(divider, h > 0 and not empty)
+                    kit.place(divider, 0, y + h, w, 5)
+                    y = y + 5
+                end
+            else
+                native.ui_show(browser.id, h > 0)
+                native.ui_show(status, h > 60)
+                kit.place(browser.id, 3, y + 2, w - 5, math.max(1, h - (h > 60 and 26 or 2)))
+                kit.place(status, 9, height - 23, w - 16, 21)
+            end
+            y = y + h
+        end
         kit.place(split, w, top, 6, height)
         return w + 6
     end

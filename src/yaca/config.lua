@@ -16,7 +16,8 @@ local appearance = require("yaca.ui.appearance")
 
 local M = {}
 
-M.LIMITS = { context_window = { 4096, 10000000 }, max_tokens = { 0, 1000000 }, timeout = { 10, 3600 } }
+M.LIMITS = { context_window = { 4096, 10000000 }, max_tokens = { 0, 1000000 }, timeout = { 10, 3600 },
+    recent_limit = { 1, 100 }, log_size = { 1, 1024 } }
 
 -- Parse an explicit decimal value using the bounds shared by settings and the INI reader.
 --@param key string Numeric model or network setting.
@@ -123,6 +124,17 @@ function M.folders(document)
     return list
 end
 
+-- Parse only the historical path references used for conversation marks.
+--@param text string|nil Comma-separated path hashes.
+--@return table Membership map without any conversation or credential content.
+function M.marks(text)
+    local result = {}
+    for hash in (text or ""):gmatch("[^,]+") do
+        if #hash == 16 and hash:match("^%x+$") then result[hash:upper()] = true end
+    end
+    return result
+end
+
 -- Project a syntactically valid portable INI into typed settings.
 --@param data_dir string Absolute data folder.
 --@param document table Ordered INI document.
@@ -158,6 +170,9 @@ local function read_settings(data_dir, document, source)
         sidebar = ini.get(document, "Interface", "Navigation") ~= "0",
         nav_width = integer(document, "Interface", "NavWidth", 224, 174, 580),
         nav_rows = integer(document, "Interface", "RecentHeight", 0, 0, 1000),
+        recent_limit = integer(document, "Interface", "RecentCount", 12, 1, 100),
+        collapsed = integer(document, "Interface", "Collapsed", 0, 0, 7),
+        marked = M.marks(ini.get(document, "Interface", "Marked")),
         folders = M.folders(document),
         reverse = ini.get(document, "Input", "ReverseEnter") == "1",
         order = M.order(ini.get(document, "Input", "Priority")),
@@ -235,6 +250,12 @@ function M.save(settings, fill, preferences_only)
         ini.set(document, "Interface", "Navigation", settings.sidebar == false and "0" or "1")
         ini.set(document, "Interface", "NavWidth", settings.nav_width or 224)
         ini.set(document, "Interface", "RecentHeight", settings.nav_rows or 0)
+        ini.set(document, "Interface", "RecentCount", settings.recent_limit or 12)
+        ini.set(document, "Interface", "Collapsed", settings.collapsed or 0)
+        local marks = {}
+        for hash in pairs(settings.marked or {}) do marks[#marks + 1] = hash end
+        table.sort(marks)
+        ini.set(document, "Interface", "Marked", table.concat(marks, ","))
         local folders = settings.folders or {}
         for i = 1, 12 do
             if folders[i] or ini.get(document, "Workspaces", tostring(i)) then

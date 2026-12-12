@@ -250,7 +250,9 @@ def exercise(proc, data):
     find(proc, main, u"Button", u"About")
     click(proc, main, u"Settings")
     options = find(proc, title=u"Settings")
-    note = find(proc, options, u"Edit")
+    count = find(proc, options, u"Edit")
+    text(count, u"7")
+    note = find(proc, options, u"Edit", index=1)
     text(note, u"Keep these instructions when changing tabs")
     # WM_SETTEXT on a multiline edit does not send the EN_CHANGE raised by keyboard input.
     assert ui.PostMessageW(ui.GetParent(note), 273, ui.GetDlgCtrlID(note) + (0x300 << 16), note)
@@ -261,7 +263,8 @@ def exercise(proc, data):
     click(proc, main, u"Settings")
     assert text(note) == u"Keep these instructions when changing tabs"
     with open(os.path.join(data, "config.ini"), "rb") as ini:
-        assert b"Keep these instructions when changing tabs" in ini.read()
+        preferences = ini.read()
+        assert b"Keep these instructions when changing tabs" in preferences and b"RecentCount = 7" in preferences
     assert not children(proc, options, u"Button", u"Save")
     click(proc, options, u"Minimize to the notification area")
     click(proc, options, u"Send priority")
@@ -354,6 +357,12 @@ def exercise(proc, data):
         text(query, needle)
         time.sleep(0.15)
         assert send(rows, 0x18B) == count
+    click(proc, history, u"Mark chat")
+    find(proc, history, u"Button", u"Unmark chat")
+    assert ui.PostMessageW(main, 273, 1017, None)
+    marked = find(proc, title=u"Marked chats")
+    assert send(find(proc, marked, u"ListBox"), 0x18B) == 1
+    close_page(main, marked)
     click(proc, history, u"Open")
     idle(main)
     other = find(proc, main, u"Edit")

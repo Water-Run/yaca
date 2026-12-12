@@ -46,12 +46,13 @@ local function metadata(root)
     assert(root.name == "YacaContext" and (version == M.VERSION or version == "0.1.0"), "unsupported Context schema")
     local hdr = child(root, "Header")
     local title = child(hdr, "Title", true)
+    local state = child(hdr, "State", true)
     local name = child(hdr, "Name").value
     local generation = count(root.attrs.generation)
     assert(generation > 0 and name ~= "", "invalid Context header")
     return { name = name, title = title and title.value or name, generation = generation,
         created = seconds(child(hdr, "CreatedAt").value), updated = seconds(child(hdr, "UpdatedAt").value),
-        imported = version == "0.1.0" }
+        imported = version == "0.1.0", state = state and state.value }
 end
 
 -- Parse only the bounded header portion of a Context for the conversation list.
@@ -92,12 +93,14 @@ end
 --@error Raises for malformed messages, detached model-view entries or excessive document size.
 function M.encode(session, name, generation, updated)
     local facts, view = session.facts or session.messages, session.messages
+    local last = facts[#facts]
+    local status = last and last.role == "assistant" and "done" or "paused"
     local time_format = "!%Y-%m-%dT%H:%M:%SZ"
     local out = { '<?xml version="1.0" encoding="UTF-8"?>',
         string.format('<YacaContext schemaVersion="%s" generation="%d">', M.VERSION, generation),
         "  <Header>" .. leaf("Name", name) .. leaf("Title", session.title or "")
            .. leaf("CreatedAt", os.date(time_format, session.created))
-           .. leaf("UpdatedAt", os.date(time_format, updated)) .. "</Header>",
+           .. leaf("UpdatedAt", os.date(time_format, updated)) .. leaf("State", status) .. "</Header>",
         string.format('  <Session input="%d" output="%d"%s/>', session.usage.input, session.usage.output,
             session.last_input and (' lastInput="' .. session.last_input .. '"') or ""),
         "  <Facts>" }

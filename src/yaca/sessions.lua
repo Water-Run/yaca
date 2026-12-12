@@ -125,6 +125,17 @@ local function resolve(directory, id, create)
     return path
 end
 
+-- Return the checked path of an existing XML for a user-requested desktop operation.
+--@param directory string Portable data folder.
+--@param id string Conversation address.
+--@return string|nil Normal Windows path or nil if the file or its parent is unavailable.
+--@return string|nil Diagnostic on failure.
+function M.path(directory, id)
+    local path, err = resolve(directory, id, false)
+    if not path or not native.fs_stat(path) then return nil, err or "XML unavailable" end
+    return util.join(directory, "CONTEXT\\" .. id .. ".xml")
+end
+
 -- Save one complete XML generation. Imported history and explicitly rebound workspaces fork on write.
 --@param data_dir string Absolute portable data directory.
 --@param session table In-memory session with its last published revision fingerprint.
@@ -213,7 +224,8 @@ function M.list(data_dir, limit)
                             local head = native.fs_read(path, 8192)
                             local ok, meta = pcall(context.header, head or "")
                             cached = { id = id, workspace = workspace, hash = M.hash(id), size = entry.size,
-                                stamp = entry.stamp, title = ok and meta.title or name, updated = ok and meta.updated or entry.mtime }
+                                stamp = entry.stamp, title = ok and meta.title or name, updated = ok and meta.updated or entry.mtime,
+                                state = not ok and "unreadable" or meta.state or "saved" }
                         end
                         fresh[path] = cached
                         result[#result + 1] = cached

@@ -263,7 +263,7 @@ def illustrate(exe, workspace, destination, language, server):
         options = dialog(proc, main, 1206, u"设置" if language == "zh" else u"Settings")
         # Verify the five visible rules in the order used by the manual's log analysis example.
         assert [send(find(proc, options, u"ComboBox", index=i), 0x147) for i in (0, 1, 3, 4, 5, 6, 7)] == [0, 0, 0, 1, 2, 2, 2]
-        instructions = find(proc, options, u"Edit")
+        instructions = find(proc, options, u"Edit", index=1)
         text(instructions, u"修改前说明原因。" if language == "zh" else u"Explain each change before making it.")
         assert ui.PostMessageW(ui.GetParent(instructions), 273, ui.GetDlgCtrlID(instructions) + (0x300 << 16), instructions)
         capture(main, os.path.join(destination, "settings.png"))

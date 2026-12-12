@@ -62,7 +62,7 @@ local function reference(settings)
     local enter, newline = "Enter", "Shift+Enter"
     if settings.reverse then enter, newline = newline, enter end
     local groups = {
-        { t("navigation"), { "Ctrl+N", "new" }, { "Ctrl+O", "history" }, { "Ctrl+Shift+O", "folders" },
+        { t("navigation"), { "Ctrl+N / Ctrl+T", "new" }, { "Ctrl+D", "key_mark" }, { "Ctrl+O", "history" }, { "Ctrl+Shift+O", "folders" },
             { "Ctrl+B", "navigation" }, { "Ctrl+M", "reader" }, { "Ctrl+,", "settings_title" },
             { "Ctrl+W", "close_tab" }, { "Ctrl+Tab", "next_tab" }, { "Ctrl+Shift+Tab", "previous_tab" },
             { "Ctrl+1…8 / 9", "key_tab" }, { "Alt+F4", "key_close" } },

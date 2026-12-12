@@ -103,6 +103,9 @@ local function menu_state(app)
     end
     native.ui_menu_enable(app.root, menu.workspace, true)
     native.ui_menu_check(app.root, menu.toggle, app.settings.sidebar)
+    local can_mark = chat and #chat.session.messages > 0
+    native.ui_menu_enable(app.root, menu.mark, not not can_mark)
+    native.ui_menu_check(app.root, menu.mark, not not (can_mark and app.settings.marked[sessions.hash(chat.session.id)]))
     native.ui_menu_enable(app.root, menu.btw, chat ~= nil)
     native.ui_menu_enable(app.root, menu.copy, chat ~= nil and chat.window.copyable)
     native.ui_menu_enable(app.root, menu.preview, chat ~= nil and chat.window.copyable)
@@ -272,6 +275,7 @@ local function refresh(app, state)
     end
     tabs.caption(tab, title, symbol, flag == "tab_wait" or flag == "tab_error")
     if tab.selected then menu_state(app.host) end
+    if app.nav_flag ~= flag then app.nav_flag = flag navigation.paint(app.host) end
 end
 
 -- Present an approval only when the user is looking at the conversation that requested it.
@@ -310,6 +314,7 @@ local function agent_ui(app)
             if view.stream then window.notice(view, t("redirected")) end
             if #app.session.messages == 1 then window.truncate(view, 0) end
             window.user_message(view, text, delivery)
+            navigation.refresh(app.host)
         end,
         -- Restore any unsent guidance and queued tasks to the draft after a stop or failed turn.
         --@param guides table Unconsumed guidance in arrival order.
@@ -478,6 +483,20 @@ local function use_session(app, session)
         end,
     })
     tab.focus = chat.window.input
+    -- Resolve context menus against the originating tab or welcome list.
+    --@param event table Source control and hit-tested row.
+    --@return nil No return value.
+    --@effect Targets only the document under the pointer.
+    local function context(event)
+        if event.id == chat.window.folder_list then navigation.folder_context(app, app.places[event.number], event)
+        elseif event.id == chat.window.recent_list then navigation.context(app, app.recent[event.number], event)
+        else
+            for _, item in ipairs(app.catalog) do
+                if item.id == chat.session.id then navigation.context(app, item, event) return end
+            end
+        end
+    end
+    for _, id in ipairs({ tab.button, chat.window.recent_list, chat.window.folder_list }) do kit.on(id, "context", context) end
     navigation.fill(app, chat.window)
     sync(chat)
     chat.agent = loop.new(chat.settings, session, agent_ui(chat))
@@ -684,6 +703,7 @@ end
 --@effect Updates connection hints, keyboard choices and appearance without replacing drafts or running jobs.
 local function apply_settings(app)
     tray(app)
+    navigation.refresh(app, true)
     tabs.layout(app.tabs)
     for _, item in ipairs(app.tabs.items) do
         local chat = item.chat
@@ -741,8 +761,8 @@ local function on_menu(app, id)
         app.reflow()
         menu_state(app)
     elseif id == menu.more then
-        local actions = { "new", "open", "workspace", "document", "options", "help", "shortcuts", "updates", "about" }
-        local key = native.ui_popup(deck.more, { t("new"), t("history"), t("folders"), t("reader"),
+        local actions = { "new", "marked", "open", "workspace", "document", "options", "help", "shortcuts", "updates", "about" }
+        local key = native.ui_popup(deck.more, { t("new"), t("marked"), t("history"), t("folders"), t("reader"),
             t("options"), t("guide_title"), t("shortcuts"), t("updates"), t("about_short") })
         if actions[key] then navigate(actions[key]) end
     elseif id == menu.admin then
@@ -765,7 +785,8 @@ local function on_menu(app, id)
     elseif id == menu.focus then
         if chat then tabs.select(chat.tab) native.ui_focus(chat.window.input) else navigate("new") end
     elseif id == menu.data then
-        native.proc_start('explorer.exe "' .. app.settings.data_dir .. '"', app.settings.data_dir)
+        local ok, err = native.ui_file(owner, app.settings.data_dir, "folder")
+        if not ok then native.ui_message(owner, t("about_data"), tostring(err), "error") end
     elseif id == menu.document then
         -- Keep a local document isolated from any conversation, even when the model is streaming.
         --@param path string Selected file path.
@@ -867,36 +888,14 @@ local function on_menu(app, id)
         local keys = id == menu.shortcuts
         local tab = utility(app, keys and "shortcuts" or "help", t(keys and "shortcuts" or "guide_title"), "info", false)
         if tab then help.show(tab, app.settings, keys, navigate) end
-    elseif id == menu.open then
-        local tab = utility(app, "history", t("history"), "search", false)
-        if not tab then return end
-        -- Show the chosen XML without reloading an already active document.
-        --@param address string Context address.
-        --@return nil No return value.
-        --@effect Opens or activates a conversation.
-        local function pick(address) open_session(app, address) end
-        -- Retire the corresponding open tab only after deleting the saved XML.
-        --@param address string Deleted Context address.
-        --@return nil No return value.
-        --@effect Discards only an idle conversation previously cleared for deletion.
-        local function deleted(address)
-            local item = opened(app, address)
-            if item then discard(item) end
-            navigation.refresh(app)
-        end
-        -- Protect a writer and its unsent draft from deletion through the history list.
-        --@param address string Context address under review.
-        --@return boolean True only when deleting the selected XML is safe.
-        --@effect Explains why deletion cannot proceed with pending work.
-        local function removable(address)
-            local item = opened(app, address)
-            if item and (item.agent.running or item.question or native.ui_text(item.window.input) ~= "") then
-                native.ui_message(owner, t("delete"), t("in_use"), "info")
-                return false
-            end
-            return true
-        end
-        dialogs.open_session(tab, app.settings.data_dir, pick, deleted, removable)
+    elseif id == menu.open or id == menu.marked then
+        local marked = id == menu.marked
+        local key = marked and "marked" or "history"
+        local tab = utility(app, key, t(key), "search", false)
+        if tab then dialogs.open_session(tab, app, marked) end
+    elseif id == menu.mark and selected.chat and #selected.chat.session.messages > 0 then
+        navigation.mark(app, selected.chat.session)
+        menu_state(app)
     elseif id == menu.permissions and chat then
         local tab = utility(app, "permissions", t("permissions"), "shield", false)
         if tab then
@@ -1125,6 +1124,56 @@ function M.start(argv)
     --@return nil No return value.
     --@effect Rebinds an empty draft, leaving nonempty or running chats open.
     app.choose = function(path, tab) M.change_workspace(app, path, tab) end
+    -- Create a new chat only after the chosen workspace has been read successfully.
+    --@param path string Directory selected by its tree context menu.
+    --@return nil No return value.
+    --@effect Starts a nonblocking check without retargeting any current task.
+    app.new_folder = function(path)
+        if app.check_folder then app.check_folder() end
+        local origin = app.tabs.active
+        -- Ignore a stale result if the user moved to a different document.
+        --@param rows table|nil Directory entries on success.
+        --@param reason string|nil Windows diagnostic.
+        --@return nil No return value.
+        --@effect Creates a new chat or reports a folder error.
+        app.check_folder = navigation.scan(path, function(rows, reason)
+            app.check_folder = nil
+            if app.tabs.active ~= origin or app.quitting then return end
+            if rows then use_session(app, sessions.new(path)) remember_workspace(app, path)
+            else native.ui_message(app.root, t("folders"), reason, "error") end
+        end)
+    end
+    -- Copy only an explicitly requested answer, without switching away from the current page.
+    --@param item table Selected catalog entry.
+    --@return nil No return value.
+    --@effect Reads the selected XML only if a matching conversation is not in memory.
+    app.copy_reply = function(item)
+        local active = opened(app, item.id)
+        local data = active and active.session or sessions.load(settings.data_dir, item.id)
+        local reply = data and last_reply(data.facts or data.messages)
+        if not reply then native.ui_message(app.root, t("copy"), t("no_reply"), "info")
+        elseif not native.ui_copy(app.root, (util.lf(reply):gsub("\n", "\r\n"))) then
+            native.ui_message(app.root, t("copy"), t("copy_failed"), "error")
+        end
+    end
+    -- Use a single deletion path across the catalog and every context menu.
+    --@param item table Specific XML entry.
+    --@return nil No return value.
+    --@effect Verifies pending work, requests confirmation and removes the selected file and mark only.
+    app.remove = function(item)
+        local chat = opened(app, item.id)
+        if chat and (chat.agent.running or chat.question or native.ui_text(chat.window.input) ~= "") then
+            native.ui_message(app.root, t("delete"), t("in_use"), "info")
+            return
+        end
+        local title = item.title ~= "" and item.title or t("untitled")
+        if native.ui_message(app.root, t("delete"), t("delete_confirm", title), "yesno") ~= "yes" then return end
+        local ok, err = sessions.delete(settings.data_dir, item.id)
+        if not ok then native.ui_message(app.root, t("delete"), tostring(err), "error") return end
+        if chat then discard(chat) end
+        navigation.mark(app, item, true)
+        navigation.refresh(app)
+    end
     navigation.refresh(app)
     app.nav = navigation.dock(app, window.MENU)
     app.tabs.dock = app.nav

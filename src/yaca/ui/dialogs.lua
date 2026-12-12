@@ -16,6 +16,7 @@ local config = require("yaca.config")
 local appearance = require("yaca.ui.appearance")
 local permission = require("yaca.agent.permission")
 local prompt = require("yaca.agent.prompt")
+local navigation = require("yaca.ui.navigation")
 local sessions = require("yaca.sessions")
 local util = require("yaca.util")
 
@@ -331,17 +332,15 @@ function M.approval(owner, request, on_answer)
     return dialog, finish
 end
 
--- Browse, search and manage the saved sessions in a native keyboard-accessible list.
---@param owner integer|table Tab descriptor or native owner.
---@param data_dir string Absolute portable data directory.
---@param on_open function Receives a selected session id after the dialog closes.
---@param on_delete function|nil Receives a successfully deleted session id.
---@param removable function|nil Reject deletion of a running or edited conversation.
---@return integer Dialog handle.
---@effect Reads headers, opens a modal picker and removes a file only after confirmation.
-function M.open_session(owner, data_dir, on_open, on_delete, removable)
-    local list = sessions.list(data_dir)
-    local dialog = kit.form(owner, { text = t("open_title"), width = 600, height = 442, resize = true })
+-- Manage a complete or marked conversation catalog without loading message bodies.
+--@param owner table Detail page.
+--@param app table Application providing shared file operations.
+--@param marked boolean True to restrict search to marked conversations.
+--@return integer Native form id.
+--@effect Registers storage, clipboard, search and navigation actions for the selected record.
+function M.open_session(owner, app, marked)
+    local list = marked and app.marked or app.catalog
+    local dialog = kit.form(owner, { text = t(marked and "marked" or "open_title"), width = 600, height = 442, resize = true })
     local label = child(dialog, "label", { text = t("search_label"), strong = true }, 24, 16, 552, 22)
     local search = child(dialog, "edit", {}, 24, 44, 552, 32)
     local results = child(dialog, "list", {}, 24, 90, 552, 224)
@@ -349,6 +348,7 @@ function M.open_session(owner, data_dir, on_open, on_delete, removable)
     local where = child(dialog, "label", { text = "", ellipsis = true, muted = true }, 24, 337, 552, 22)
     local delete = child(dialog, "button", { text = t("delete"), danger = true }, 24, 392, 112, 36)
     local open = child(dialog, "button", { text = t("open"), primary = true }, 464, 392, 112, 36)
+    local mark = kit.create("button", dialog, { text = t("mark") })
     -- Give the catalog the full available page. Reserve the footer for path details and actions.
     --@param event table|nil Page resize notification or nil for initial placement.
     --@return nil No return value.
@@ -366,6 +366,7 @@ function M.open_session(owner, data_dir, on_open, on_delete, removable)
         kit.place(empty, margin, h // 2 - 10, width, 32)
         kit.place(where, margin, h - 94, width, 22)
         kit.place(delete, margin, h - 48, 100, 36)
+        kit.place(mark, margin + 110, h - 48, 152, 36)
         kit.place(open, w - margin - 102, h - 48, 102, 36)
     end
     kit.on(dialog, "resize", layout)
@@ -383,6 +384,8 @@ function M.open_session(owner, data_dir, on_open, on_delete, removable)
         native.ui_text(where, item and (item.hash .. "    " .. item.workspace) or "")
         native.ui_enable(open, item ~= nil)
         native.ui_enable(delete, item ~= nil)
+        native.ui_enable(mark, item ~= nil)
+        native.ui_text(mark, t(item and app.settings.marked[item.hash] and "unmark" or "mark"))
     end
     -- Filter the in-memory summaries without reopening files on every keystroke.
     --@param event table|nil Text change notification or nil on initial display and after deletion.
@@ -391,21 +394,39 @@ function M.open_session(owner, data_dir, on_open, on_delete, removable)
     local function fill(event)
         local selected = filtered[native.ui_index(results)]
         filtered = sessions.filter(list, native.ui_text(search))
-        local rows, active = {}, #filtered > 0 and 1 or 0
+        local rows, signals, active = {}, {}, #filtered > 0 and 1 or 0
         for index, item in ipairs(filtered) do
-            rows[index] = kit.session_row(item, false)
+            rows[index], signals[index] = navigation.row(app, item, false)
             if selected and selected.id == item.id then active = index end
         end
-        native.ui_items(results, rows, active)
+        native.ui_items(results, rows, active, signals)
         selection()
     end
-    -- Refresh after background saves or revisiting this tab, retaining the current search.
-    --@param event table Activation or catalog invalidation.
+    -- Reuse cached headers when activity changes and fetch new headers when reactivating the page.
+    --@param none Reads the application's current summaries.
     --@return nil No return value.
-    --@effect Rebuilds the visible results from the current XML headers.
-    kit.on(dialog, "reload", function(event)
-        list = sessions.list(data_dir)
+    --@effect Keeps a mark change or a deletion in sync with both detail pages.
+    owner.redraw = function()
+        list = marked and app.marked or app.catalog
         fill()
+    end
+    -- Reload after a possible write from another running instance.
+    --@param event table Page activation.
+    --@return nil No return value.
+    --@effect Refreshes the application's cached summary list.
+    kit.on(dialog, "reload", function(event) navigation.refresh(app) end)
+    -- Display menu commands for the precise row that was clicked.
+    --@param event table Context request and row.
+    --@return nil No return value.
+    --@effect Routes a file or clipboard action to the shared controller.
+    kit.on(results, "context", function(event) navigation.context(app, filtered[event.number], event) end)
+    -- Toggle membership without rewriting this conversation.
+    --@param event table Mark action.
+    --@return nil No return value.
+    --@effect Updates all views of this reference.
+    kit.on(mark, "click", function(event)
+        local item = filtered[native.ui_index(results)]
+        if item then navigation.mark(app, item) end
     end)
     kit.on(search, "change", fill)
     kit.on(results, "select", selection)
@@ -417,8 +438,7 @@ function M.open_session(owner, data_dir, on_open, on_delete, removable)
     local function do_open(event)
         local item = filtered[native.ui_index(results)]
         if not item then return end
-        if type(owner) ~= "table" then kit.close_modal(dialog) end
-        on_open(item.id)
+        app.open(item.id)
     end
     kit.on(open, "click", do_open)
     kit.on(results, "activate", do_open)
@@ -430,24 +450,13 @@ function M.open_session(owner, data_dir, on_open, on_delete, removable)
     local function close(event) kit.close_modal(dialog) end
     kit.on(dialog, "close", close)
     kit.on(dialog, "cancel", close)
-    -- Delete by identity, never by the index into the filtered subset.
-    --@param event table Click notification.
+    -- Delete only a confirmed conversation that is idle and has no unsent draft.
+    --@param event table Delete button click.
     --@return nil No return value.
-    --@effect Asks for confirmation, deletes the selected file and refreshes both views.
+    --@effect Invokes the shared deletion guard.
     kit.on(delete, "click", function(event)
         local item = filtered[native.ui_index(results)]
-        if not item or (removable and not removable(item.id)) then return end
-        local title = item.title ~= "" and item.title or t("untitled")
-        if native.ui_message(dialog, t("delete"), t("delete_confirm", title), "yesno") ~= "yes" then return end
-        local removed, err = sessions.delete(data_dir, item.id)
-        if not removed then
-            native.ui_message(dialog, t("delete"), tostring(err), "error")
-            return
-        end
-        table.remove(list, index_of(list, item))
-        if on_delete then on_delete(item.id) end
-        fill()
-        native.ui_focus(search)
+        if item then app.remove(item) end
     end)
     kit.show_modal(dialog, owner)
     native.ui_focus(search)
@@ -876,6 +885,8 @@ function M.options(owner, settings, navigate, saved)
         native.ui_items(fields[axis], { t("permitted"), t("prompt_each"), t("blocked") },
             index_of(permission.choices, settings.user_rules[axis]))
     end
+    local count_label = kit.create("label", dialog, { text = t("recent_limit") })
+    local count = kit.create("edit", dialog, { text = tostring(settings.recent_limit) })
     local prompt_label = kit.create("label", dialog, { text = t("user_prompt"), strong = true })
     local instructions = kit.create("multiline", dialog, { text = settings.user_prompt:gsub("\n", "\r\n") })
     local note = kit.create("label", dialog, { text = t("scope_note"), small = true, muted = true })
@@ -906,6 +917,8 @@ function M.options(owner, settings, navigate, saved)
             kit.place(labels[axis], left, y + 5, 108, 24)
             kit.place(fields[axis], left + 112, y, half - 112, 142)
         end
+        kit.place(count_label, right, 301, 111, 24)
+        kit.place(count, right + 112, 296, half - 112, 30)
         kit.place(prompt_label, x, 340, span, 22)
         kit.place(instructions, x, 364, span, h - 410)
         kit.place(note, x, h - 38, span, 34)
@@ -915,7 +928,8 @@ function M.options(owner, settings, navigate, saved)
     --@return nil No return value.
     --@effect Propagates rules and keyboard choices only after an atomic configuration update.
     local function apply(event)
-        local changes = { default_mode = permission.order[native.ui_index(default)],
+        local changes = { recent_limit = config.number("recent_limit", native.ui_text(count)),
+            default_mode = permission.order[native.ui_index(default)],
             prefer_shell = native.ui_checked(shells), confirm_yolo = native.ui_checked(confirm),
             prefix = config.symbols[native.ui_index(prefix)], tray = native.ui_checked(tray),
             language = LANGUAGES[native.ui_index(language)], user_prompt = util.lf(native.ui_text(instructions)), user_rules = {} }
@@ -926,8 +940,8 @@ function M.options(owner, settings, navigate, saved)
             changes.default_mode = settings.default_mode
         end
         local ok, err = config.change(settings, changes)
-        owner.invalid = not ok
-        native.ui_text(note, ok and t("scope_note") or tostring(err))
+        owner.invalid = not ok or changes.recent_limit == nil
+        native.ui_text(note, not ok and tostring(err) or t(owner.invalid and "bad_count" or "scope_note"))
         if ok then saved() end
     end
     for _, field in ipairs({ default, prefix, language }) do kit.on(field, "select", apply) end
@@ -937,7 +951,9 @@ function M.options(owner, settings, navigate, saved)
     --@param event table Instruction edit.
     --@return nil No return value.
     --@effect Arms a short idle write, flushed on tab changes or exit.
-    kit.on(instructions, "change", function(event) kit.edited(owner, apply) end)
+    local function typing(event) kit.edited(owner, apply) end
+    kit.on(instructions, "change", typing)
+    kit.on(count, "change", typing)
     kit.on(dialog, "resize", layout)
     layout()
     kit.show_modal(dialog, owner)
