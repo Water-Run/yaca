@@ -15,6 +15,7 @@ local ini = require("yaca.ini")
 local sessions = require("yaca.sessions")
 local json = require("yaca.json")
 local endpoint = "https://api.deepseek.com/chat/completions"
+local reviewing = arg[2] == "review"
 local op = f.op
 
 -- Copy just the protected credential for this one fixed HTTPS origin into the disposable profile.
@@ -29,8 +30,9 @@ local function configure(data)
     assert(protected and protected:match("^win1:%x+$"), "Windows protection required")
     f.configure(data, nil, "openai", "en", "[Model]\r\nProtocol=openai\r\nName=deepseek-flash\r\nEndpoint=" .. endpoint ..
         "\r\nProtectedKey=" .. protected .. "\r\nEffort=high\r\nMaxTokens=2048\r\n[Agent]\r\nDefaultMode=User\r\n" ..
-        "MaxSteps=5\r\nApplicationAccess=control\r\n[Permission.User]\r\nRead=allow\r\nWrite=confirm\r\n" ..
-        "Shell=confirm\r\nOutsideWorkspace=deny\r\nDelete=deny\r\n")
+        "MaxSteps=7\r\nApplicationAccess=" .. (reviewing and "readonly" or "control") ..
+        "\r\n[Permission.User]\r\nRead=allow\r\nWrite=" .. (reviewing and "review" or "confirm") ..
+        "\r\nShell=" .. (reviewing and "deny" or "confirm") .. "\r\nOutsideWorkspace=deny\r\nDelete=deny\r\n")
 end
 
 -- Send one local command or one bounded task via the normal input and button.
@@ -85,7 +87,19 @@ local function turn(main, data, text, tool, token)
         if dialog or not stop or op(stop, "enabled") ~= 1 then
             local item = sessions.list(data)[1]
             local chat = item and sessions.load(data, item.id)
-            if dialog then
+            if dialog and reviewing then
+                -- Wait for the independent review without pressing either approval button.
+                --@param none Observes the active test dialog.
+                --@return boolean Whether the reviewer has finished the decision.
+                --@error Stops on a manual fallback, leaving the proposed action unapproved.
+                f.until_ready(function()
+                    if not f.find(0, "YacaWindow", "Approval needed") then return true end
+                    assert(not f.find(dialog, "Static", "Review inconclusive. Confirm this action."), "manual fallback")
+                    assert(not f.find(dialog, "Static", "Review timed out. Confirm this action."), "review timeout")
+                    return false
+                end, "automatic review")
+                print("review dialog resolved without manual input")
+            elseif dialog then
                 local allowed = chat and not approved and permitted(chat, tool)
                 f.click(dialog, allowed and "Allow" or "Deny")
                 assert(allowed, "unexpected tool arguments denied")
@@ -134,6 +148,25 @@ f.case("DeepSeek live desktop", function(root, data)
     assert(native.fs_write(work .. "\\input.txt", marker, true))
     f.start(root, work)
     local main = f.control(nil, nil, "New chat  -  yaca")
+    if reviewing then
+        local record = "incident=" .. marker .. "\r\nstate=pending\r\n"
+        local path = work .. "\\记录.txt"
+        assert(native.fs_write(path, record, true))
+        submit(main, "/effort max")
+        local saved = turn(main, data, "在当前目录中依次使用 list 列目录，使用 search 搜索含有 incident= 的文件，" ..
+            "再用 read 读取该文件，使用 edit 仅把这个文件的 state=pending 改为 state=checked。" ..
+            "用 read 复查并回复 incident 的完整值。不要修改其他内容。", "edit", marker)
+        local hits = {}
+        for _, msg in ipairs(saved.messages) do
+            if msg.role == "tool" and not msg.is_error then hits[msg.name] = (hits[msg.name] or 0) + 1 end
+        end
+        assert(hits.list and hits.search and hits.edit == 1 and (hits.read or 0) >= 2, "missing workflow step")
+        assert(saved.effort == "max", "reasoning setting not persisted")
+        assert(native.fs_read(path) == record:gsub("pending", "checked"), "incorrect edit or line endings")
+        op(main, "close")
+        f.exit(0)
+        return
+    end
     submit(main, "/readonly")
     local first = turn(main, data, "Use only the read tool to read input.txt in this workspace. Reply with its exact content.", "read", marker)
     submit(main, "/user")

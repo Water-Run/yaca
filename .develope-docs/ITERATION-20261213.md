@@ -45,7 +45,7 @@
 | Git 与解压 | 只读本地分支和提交。ZIP、RAR、RAR5、CAB、TAR、TGZ 预览及解压到新目录。测试中文路径、校验、覆盖、异常路径、符号链接、取消和多块压缩 | studio、archive、codecs |
 | 产物 | 单个 x86 PE32 GUI 5.0，无运行时解包。12,224,000 字节。相对加入 ZIP 前的 11,652,608 字节，整包增加 571,392 字节，含本轮其他改动 | dist、PE 审计、静态库导出比对 |
 | 文档 | 三份 RST 经 docutils 检查，无警告。双语各 12 章、20 张程序截图，离线链接、行宽及 CRLF 检查通过。第三方说明包含静态归档读取库 | package_release、ui |
-| 代码 | 注释检查 120 文件、1670 声明、0 违规。改动路径语义审阅见 [复核记录](REVIEW-1.0.0.md)。独立人工复核仍待完成 | comments |
+| 代码 | 注释检查 120 文件，预览标签 1670 声明，补充实测后 1671 声明，均为 0 违规。改动路径语义审阅见 [复核记录](REVIEW-1.0.0.md)。独立人工复核仍待完成 | comments |
 
 ## 反例与修复
 
@@ -62,3 +62,42 @@
 Windows XP SP3 和 Windows 7 SP1 按仓库约定只做逻辑检查。Windows 安全桌面上
 UAC 图标的最终显示、不同显卡与显示器的实际帧率、所有系统字体及全部压缩变种
 均未穷尽。性能测量为消息处理和测试批次耗时，不能换算成屏幕刷新率。
+
+| 项目 | Windows 11 x64，192 DPI | Windows Server 2008 SP2 x64，96 DPI |
+|---|---|---|
+| 单元、核心和界面 | 79 项通过，core、ui 通过 | 79 项通过，core、ui 通过 |
+| 实际程序 | 15 组通过 | 15 组通过。登录会话另跑 tabs、workflow、catalog 通过 |
+| HTTPS、命令解释器 | lua.org 200，pwsh 7.7、PowerShell 5.1 | lua.org 200，无 pwsh，PowerShell 1.0 |
+| 密钥 | Windows 和密码两种均通过 | 服务会话回退密码，已登录会话两种均通过 |
+| 嵌套 PowerShell 停止到提示 | 47 ms | 78 ms |
+| 192 次拖动中位数 / P95 | 1.76 / 3.31 ms | 0.19 / 0.24 ms |
+| 32 次切页 P95，GDI 前后 | 16 ms，81 → 81 | 16 ms，64 → 64 |
+| 连续 48 次缩放整批中位数，欢迎 / 设置 / 会话 | 531 / 656 / 594 ms | 47 / 31 / 47 ms |
+| 12,188,780 字节 XML 保存 / 读取 | 453 / 109 ms | 1623 / 265 ms |
+
+独立程序用例为 tabs、workflow、catalog、archive、codecs、window、protected、
+control、studio、stop、tasks、review、transport、interaction、drawing。
+两端均执行 `--selftest-core`、`--selftest-ui` 和 `--selftest-net`。
+`--selftest-agent` 只接入回环服务。真实模型另走程序正常对话窗口。
+2008 登录会话的自检记录为 `visual-ad6d2e99.txt` 和 `visual-bd6d2e99.txt`。
+断开远程桌面时的窗口截图不能用作显示器目视证据。
+
+## 发布核验和真实模型
+
+[预览标签](https://github.com/Water-Run/yaca/releases/tag/v1.0.0-preview.20261213)
+指向 `844a0d3b537c8a954a84173bfb804489d51e1178`。草稿和公开后各下载一次，
+均核对唯一附件名、长度、完整摘要、`--version` 和 `--selftest-core`。
+正式版接口返回 404，预览版未进入稳定通道。Windows 11 和 Server 2008
+均在独立非桌面目录启动，未复制既有对话与密钥。
+
+第二阶段从公开下载的同一份程序启动隔离窗口，通过正常输入框提交任务。
+仅使用获授权的 DeepSeek 连接和临时合成文件。测试目录在结束时清除。
+
+| 场景 | 核对结果 |
+|---|---|
+| `deepseek-flash`，high | 连续五轮各调用一个工具。只读模式下读取随机文件，切 User，改标题，调用 Lua 并回忆第一轮内容，CMD 回显，写文件，调用 yaca 标记。核对同一编号、文件实值和标记。各轮 1531、1328、1578、2078、1313 ms |
+| 随问 | `/ask` 独立作答，关闭后主线程 XML 摘要未变 |
+| `/effort max` | 中文指令下完成 list、search、read、edit、read。写入走独立模型判断，观察到弹窗自行结束，全程未按允许。核对目标行、中文路径、原 CRLF、会话思考等级和随机回执。5047 ms |
+| 边界 | 第二组禁用 Shell、删除与工作区外访问，应用控制只读。拒绝、超时、断流、并发与 RDP 别名走回环用例。未发起外部远程桌面登录。模型响应和用时会随服务变化 |
+
+复测入口见 [BUILD.md](BUILD.md)。预览发布后仅补充测试及开发记录。

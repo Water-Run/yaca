@@ -118,7 +118,7 @@ build/host/lua.exe test/shells.lua
 | `test/codecs.lua` | 使用构建缓存中 libarchive 的 uu 样本测 RAR、RAR5、CAB 和链接拒绝，另测 TAR、TGZ |
 | `test/catalog.lua` | 在临时目录生成 1000 份真实 XML，检查备份页筛选、多选、清除及恢复 |
 | `test/workflow.lua` | 悬浮标记、分隔条、命令、快捷键、致谢、备份、运行中改名和 RDP 权限 |
-| `test/live.lua` | 仅明确授权实测时设置 `YACA_LIVE_PROFILE` 指向本机使用 Windows 保护的 DeepSeek 配置。使用独立工作目录和临时配置，产生 API 费用，未配置时跳过 |
+| `test/live.lua` | 仅明确授权实测时设置 `YACA_LIVE_PROFILE` 指向本机使用 Windows 保护的 DeepSeek 配置。第一参数为 exe 路径，第二参数留空验证五轮及随问，传 `review` 验证独立审批和中文多工具任务。使用独立工作目录和临时配置，产生 API 费用，未配置时跳过 |
 | `test/tasks.lua` | 多标签并行、后台审批、XML、历史、溢出和两种协议下随问的取消与隔离 |
 | `test/transport.lua` | HTTP 分块、断流、空正文、代理、连接失败，以及两种模型协议的 503 重试、401 和不完整响应 |
 | `test/large_context.lua` | 记录 XML 大小、目录扫描、读取及保存耗时，不含排版 |
