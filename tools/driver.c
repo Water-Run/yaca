@@ -242,7 +242,7 @@ static int reachable(HWND window, POINT point)
  *   Point checks or clicks an unobscured client point and returns success as an integer.
  *   Children returns a table of direct visible window identifiers. Class returns a control class.
  *   Option reads a bounded fixture list or combo caption. Expanded checks a combo's native popup state.
- *   Focus reports keyboard focus in the target thread.
+ *   Focus reports keyboard focus in the target thread. Readonly checks the live text control style.
  * @effect Exercises only the child frame and measures synchronized pointer, CPU and GDI work.
  * @ownership Releases temporary text buffers.
  * @error Raises for stale controls, unrecognized actions or hung windows.
@@ -374,6 +374,7 @@ static int operate(lua_State *L)
   }
   else if (!strcmp(action, "checked")) result = send_control(window, BM_GETCHECK, 0, 0);
   else if (!strcmp(action, "masked")) result = send_control(window, EM_GETPASSWORDCHAR, 0, 0);
+  else if (!strcmp(action, "readonly")) result = !!(GetWindowLongW(window, GWL_STYLE) & ES_READONLY);
   else if (!strcmp(action, "count")) result = send_control(window, LB_GETCOUNT, 0, 0);
   else if (!strcmp(action, "selected_count")) result = send_control(window, LB_GETSELCOUNT, 0, 0);
   else if (!strcmp(action, "select_more")) {

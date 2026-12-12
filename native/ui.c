@@ -3679,8 +3679,8 @@ static ITextDocument *rich_document(HWND window)
 /* Update only colors, using an independent range so the user's caret never traverses the document.
  * @param handle ui_handle* Document containing stored light and dark formatting.
  * @return int result One on success. A partial or unsupported operation asks for the ordinary full recolor.
- * @effect Freezes layout once and applies the default text color and each non-default range.
- * @ownership Balances every successful freeze and releases all intermediate COM objects.
+ * @effect Applies the palette while frozen. The format-only operation runs synchronously on the GUI thread.
+ * @ownership Restores read-only mode before unfreezing, balances all COM references on either path.
  */
 static int color_ranges(ui_handle *handle)
 {
@@ -3688,8 +3688,12 @@ static int color_ranges(ui_handle *handle)
   if (!doc) return 0;
   LONG depth = 0;
   int frozen = SUCCEEDED(doc->lpVtbl->Freeze(doc, &depth));
+  /* A read-only RichEdit accepts EM_SETCHARFORMAT but TOM rejects SetForeColor with
+     E_ACCESSDENIED. Restrict write access to this frozen operation, without a message loop. */
+  int readonly = (GetWindowLongW(handle->window, GWL_STYLE) & ES_READONLY) != 0;
+  int unlocked = frozen && readonly && SendMessageW(handle->window, EM_SETREADONLY, FALSE, 0);
   ITextRange *range = NULL;
-  int ok = frozen && SUCCEEDED(doc->lpVtbl->Range(doc, 0, 0, &range)) && range;
+  int ok = frozen && (!readonly || unlocked) && SUCCEEDED(doc->lpVtbl->Range(doc, 0, 0, &range)) && range;
   for (size_t i = 0; ok && i <= handle->used; ++i) {
     const ui_span *span = i ? handle->spans + i - 1 : NULL;
     if (span && span->color[0] < 0 && span->back[0] < 0) continue;
@@ -3707,6 +3711,10 @@ static int color_ranges(ui_handle *handle)
     if (font) font->lpVtbl->Release(font);
   }
   if (range) range->lpVtbl->Release(range);
+  if (unlocked && !SendMessageW(handle->window, EM_SETREADONLY, TRUE, 0)) {
+    SendMessageW(handle->window, EM_SETOPTIONS, ECOOP_OR, ECO_READONLY);
+    ok = 0;
+  }
   if (frozen) doc->lpVtbl->Unfreeze(doc, &depth);
   doc->lpVtbl->Release(doc);
   return ok;
@@ -4143,6 +4151,7 @@ static int l_ui_create(lua_State *L)
       SendMessageW(window, EM_SETUNDOLIMIT, 200, 0);
     }
     if (!g_handles[id].code) {
+      SendMessageW(window, EM_SETUNDOLIMIT, 0, 0);
       g_handles[id].chat = option_flag(L, "chat");
       g_transcript_proc = (WNDPROC)GetWindowLongPtrW(window, GWLP_WNDPROC);
       SetWindowLongPtrW(window, GWLP_WNDPROC, (LONG_PTR)transcript_proc);

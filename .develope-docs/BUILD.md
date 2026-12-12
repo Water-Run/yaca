@@ -112,6 +112,8 @@ build/host/lua.exe test/shells.lua
 `build/host/lua.exe test/gateways.lua build/out/yaca.exe` 在隔离目录测试两种
 协议中止后的重开、继续、工具结果配对和出错时尚未发送的草稿。服务仅使用本地回环。
 另用 `test/typing.lua` 验证按键补全、本地命令、未识别输入的保留及原文发送。
+在可抓图的本机给 `test/replay.lua` 的 exe 参数后追加
+`3200 build/night/colors`，可核对长会话的换色、只读状态、选区和六张实窗截图。
 
 `test/run.lua` 覆盖接口报文、XML、路径、INI、URL、SSE、模型请求与流式解析、
 权限、Markdown、文件工具、保护密钥、备份和会话存储。程序在真实原生模块上运行。

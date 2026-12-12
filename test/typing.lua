@@ -105,11 +105,13 @@ f.case("Pointer completion over welcome and transcript", function(root, data)
     local main = f.control(nil, nil, "New chat  -  yaca")
     local dpi = op(main, "dpi")
     for pass, size in ipairs({ { 1090, 768 }, { 712, 530 } }) do
-        op(main, "resize", size[1] * dpi // 96, size[2] * dpi // 96)
         if pass == 2 then
             op(f.control(f.control(main, nil, "Navigation"), "ListBox"), "row", 1)
             f.expect(main, "Chat ")
         end
+        op(main, "resize", size[1] * dpi // 96, size[2] * dpi // 96)
+        f.wait(220)
+        if pass == 2 then assert(not f.find(main, "YacaWindow", "Navigation"), "sidebar should collapse") end
         local field = f.control(main, "Edit")
         op(field, "text", "/model ")
         f.wait(400)

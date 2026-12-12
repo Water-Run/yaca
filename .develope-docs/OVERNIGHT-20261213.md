@@ -401,3 +401,23 @@ PowerShell 1.0.0.0 返回正常，未安装 pwsh。
 | 修复程序 | 19 → 24。对比命令退出码、文件内容和随机校验值，4156 ms |
 
 同一份程序的使用路径实测与压力回归另外记录。
+
+## 07 时全流程和长会话反例
+
+两端完成 `256174e0` 各 33 组程序检查。新增 3200 轮混合内容，选区和阅读位置
+稳定，但本机深浅换色分别耗时 2204 和 2578 ms。诊断构建中，首段调用
+`ITextFont::SetForeColor` 返回 `0x80070005`，原路径会退回逐段选择和格式化。
+仅变更处理次序并分批涂色没有解决这个问题，未采用这版实现。
+
+改为在同步格式更新的冻结区间使用文档接口，不运行消息循环，恢复只读再解冻。
+保留不支持该接口时的旧控件路径。对照
+[Freeze](https://learn.microsoft.com/en-us/windows/win32/api/tom/nf-tom-itextdocument-freeze)、
+[EM_SETREADONLY](https://learn.microsoft.com/en-us/windows/win32/controls/em-setreadonly) 和
+[EM_SETUNDOLIMIT](https://learn.microsoft.com/en-us/windows/win32/controls/em-setundolimit)。
+撤销记录只在只读文档中禁用，代码编辑器不变。
+
+`af644c8c` 在两端各通过 33 组程序用例。本机 3200 轮记录的深浅切换均为 47 ms。
+选区 128–142，切换前后所在行相同，首屏、跳到底部和返回的实际像素分别核验。
+80 轮设置、外观和文档反复打开关闭，抽样 GDI 对象数保持 96，峰值 97。
+检查过程发现窄窗用例依赖侧栏尚未折叠的短暂时序，改为先打开所需会话，
+缩窄后断言侧栏已收起，再测试鼠标命中。

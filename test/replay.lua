@@ -10,6 +10,36 @@ local f = require("test.fixture")
 local op = f.op
 local native = require("yaca.native")
 local sessions = require("yaca.sessions")
+local evidence = arg[3] and assert(native.fs_full_path(arg[3]))
+if evidence then assert(require("yaca.fsx").mkdirs(evidence)) end
+
+-- Check the code highlight in a generated conversation before and after a long jump.
+--@param main integer Top-level fixture frame supplying a complete print surface.
+--@param reader integer RichEdit window belonging to the test process.
+--@param theme string Current test palette.
+--@param position string Synthetic viewport label included in the screenshot name.
+--@return nil No return value.
+--@effect Captures only the generated document when explicitly asked to collect evidence.
+--@error Rejects missing markup or a previous palette surviving in the visible area.
+local function verify_ink(main, reader, theme, position)
+    local w, h, pixels = f.wire.capture(main)
+    local colors = require("yaca.ui.ink").path
+    local index = theme == "dark" and 2 or 1
+    local current, old = string.pack(">I3", colors[index]), string.pack(">I3", colors[3 - index])
+    local sample = position .. "-" .. theme
+    require("tools.png").write(evidence .. "\\" .. sample .. ".png", w, h, pixels)
+    local x, y = op(main, "bounds")
+    local left, top, right, bottom = op(reader, "bounds")
+    local found = false
+    for line = top - y, bottom - y - 1 do
+        local start = line * (w * 3 + 1) + 2 + 3 * (left - x)
+        local row = pixels:sub(start, start + 3 * (right - left) - 1)
+        if row:find(current:rep(3), 1, true) then found = true end
+        assert(not row:find(old:rep(3), 1, true), "stale code background in " .. sample)
+    end
+    assert(found, "code background missing in " .. sample)
+    print("verified", sample)
+end
 
 -- Reopen a fully generated context, read earlier answers and change theme via the local command interface.
 --@param root string Fixture installation and workspace.
@@ -33,6 +63,7 @@ f.case("Many-turn replay and palette", function(root, data)
     f.start(root, "--reopen", root, chat.title)
     local main = f.control(nil, nil, chat.title .. "  -  yaca")
     local reader = f.rich(main)
+    assert(op(reader, "readonly") == 1)
     local size = op(reader, "length")
     local ready = (native.now_ms() - tick) & 0xffffffff
     print("turns", turns, "startup ms", ready, "length", size)
@@ -63,8 +94,25 @@ f.case("Many-turn replay and palette", function(root, data)
         f.until_ready(function() return op(input, "text") == "" end, "theme applied")
         local a, b = op(reader, "highlighted")
         local at = op(reader, "first_line")
+        assert(op(reader, "readonly") == 1, "theme left the document editable")
         print(theme, "ms", (native.now_ms() - tick) & 0xffffffff, "lines", before, at, "range", a, b)
         assert(op(reader, "length") == size and a == 128 and b == 142 and math.abs(before - at) <= 1, "theme lost reading state")
+        if evidence then
+            verify_ink(main, reader, theme, "start")
+            op(reader, "scrollbar", 7)
+            f.wait(75)
+            local bottom = op(reader, "first_line")
+            assert(bottom > at, "long jump did not reach later messages")
+            verify_ink(main, reader, theme, "tail")
+            op(reader, "scrollbar", 6)
+            op(reader, "scrollbar", 3)
+            f.wait(125)
+            verify_ink(main, reader, theme, "return")
+            local start, finish = op(reader, "highlighted")
+            assert(start == 128 and finish == 142, "jump altered the selection")
+            before = op(reader, "first_line")
+            assert(before >= 0 and before < bottom, "jump did not return to earlier messages")
+        end
     end
     op(main, "close")
     f.exit(0)
