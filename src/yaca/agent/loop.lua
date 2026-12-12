@@ -144,9 +144,10 @@ local function run_call(agent, call, context, result)
     end
     if decision == "ask" or decision == "review" then
         local mode, rules = agent.settings.permission, agent.settings.user_rules
-        local answer = ask(agent, { tool = tool.name, kind = kind, description = description,
+        local request = { tool = tool.name, kind = kind, description = description,
             reason = reason, workspace = context.workspace, automatic = decision == "review",
-            arguments = call.arguments, paths = paths })
+            arguments = call.arguments, paths = paths, application = tool.name == "yaca" and args or nil }
+        local answer = ask(agent, request)
         if agent.cancelled or agent.steered then return "Stopped by the user before the action ran.", true end
         if answer ~= "allow" and answer ~= "review_allow" then
             result.decision = answer == "review_deny" and answer or "deny"
@@ -160,6 +161,10 @@ local function run_call(agent, call, context, result)
             or (answer == "review_allow" and (decision ~= "review" or current ~= decision or reason ~= why)) then
             agent.ui.on_tool(call, description, "denied")
             return "Permissions or target changed during review. The action was not run.", true
+        end
+        if request.validate and not request.validate() then
+            agent.ui.on_tool(call, description, "denied")
+            return "Application target changed during approval. The action was not run. Inspect the current page and positions again.", true
         end
         result.decision = answer
     end

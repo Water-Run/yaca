@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-12
+Date: 2026-12-13
 File: commands.lua
 Description: Single typed registry for local chat commands, completion, argument hints and the offline reference. Only complete tokens can become commands.
 ]]
@@ -97,7 +97,11 @@ function M.reference(prefix, filter)
             local name = section[i][1]
             local label = M.label(name)
             if (prefix .. name .. " " .. label):lower():find(query, 1, true) then
-                if first then parts[#parts + 1] = "## " .. t(section[1]) .. "\n" first = false end
+                if first then
+                    local title = t(section[1]):gsub("%(&%a%)", ""):gsub("&", "")
+                    parts[#parts + 1] = "## " .. title .. "\n"
+                    first = false
+                end
                 parts[#parts + 1] = "- " .. tick .. prefix .. name .. tick .. "  " .. label
             end
         end

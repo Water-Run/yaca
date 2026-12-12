@@ -170,6 +170,7 @@ function M.settings(owner, settings, on_saved, navigate)
         options[#options + 1] = t("custom_model")
         kit.items(model, options, custom_name and #options or current, icons)
         if filter then
+            owner.match_count = count
             native.ui_text(count_label, t("model_matches", count, #all_ids))
             native.ui_enable(clear_filter, query ~= "")
         end
@@ -225,6 +226,7 @@ function M.settings(owner, settings, on_saved, navigate)
     if all_ids and #all_ids > 7 then
         filter_label = kit.create("label", form, { text = t("filter_models") })
         filter = kit.create("edit", form, { tip = t("filter_models_tip") })
+        owner.search_field = filter
         count_label = kit.create("label", form, { small = true, muted = true })
         clear_filter = kit.create("button", form, { text = t("clear_model_filter"), symbol = "close", tab = 3 })
         native.ui_text(count_label, t("model_matches", #all_ids, #all_ids))
@@ -682,6 +684,7 @@ function M.open_session(owner, app, marked)
     local label = child(dialog, "label", { text = t("search_label"), strong = true }, 24, 16, 552, 22)
     local search = child(dialog, "edit", {}, 24, 44, 552, 32)
     if type(owner) == "table" then
+        owner.search_field = search
         -- Keep the history page open when the user dismisses a search.
         --@param none Uses the search field in this history page.
         --@return boolean True if the query was cleared, false to close the tab.
@@ -739,6 +742,7 @@ function M.open_session(owner, app, marked)
     local function fill(event)
         local selected = filtered[native.ui_index(results)]
         filtered = sessions.filter(list, native.ui_text(search))
+        if type(owner) == "table" then owner.match_count = #filtered end
         local rows, signals, active = {}, {}, #filtered > 0 and 1 or 0
         for index, item in ipairs(filtered) do
             rows[index], signals[index] = navigation.row(app, item, false)
@@ -1486,7 +1490,13 @@ function M.modes(owner, settings, saved)
             native.ui_index(default, index_of(permission.order, settings.default_mode))
             changes.default_mode = settings.default_mode
         end
-        for axis, field in pairs(fields) do changes.user_rules[axis] = permission.choices[native.ui_index(field)] end
+        local rules_changed = false
+        for axis, field in pairs(fields) do
+            local value = permission.choices[native.ui_index(field)]
+            changes.user_rules[axis] = value
+            if value ~= settings.user_rules[axis] then rules_changed = true end
+        end
+        if not rules_changed then changes.user_rules = nil end
         local ok, err = config.change(settings, changes)
         owner.invalid = not ok or not changes.review_seconds
         native.ui_flag(range, changes.review_seconds and 0 or 1)

@@ -111,8 +111,9 @@ function M.show(view, request, answer, takeover)
     if view.approval or native.ui_available() < 16 then return nil end
     local root = kit.create("page", view.page, { text = t("approval_title"), approval = true })
     local panel = { id = root, view = view, request = request }
-    panel.caption = t("approval_kind_" .. request.kind) .. "  ·  " .. request.tool
-    panel.reason = t("reason_" .. request.reason)
+    local role = ({ yaca = "approval_app", rdp = "approval_rdp", delete = "approval_delete" })[request.tool]
+    panel.caption = t(role or "approval_kind_" .. request.kind) .. "  ·  " .. request.tool
+    panel.reason = t(role and request.reason ~= "repeated" and role .. "_note" or "reason_" .. request.reason)
     local description = util.lf(request.description)
     local preview = util.truncate(description:match("^%s*([^\n]+)") or description, 550):gsub("%c", " ")
     if description:find("\n%s*%S") then preview = preview .. "  …" end

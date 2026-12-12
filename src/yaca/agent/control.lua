@@ -10,11 +10,13 @@ local M = { modes = { "off", "readonly", "control" } }
 M.pages = { general = "options", appearance = "appearance", models = "connections", permissions = "modes",
     input = "priorities", remote = "ssh", storage = "storage", shells = "shells", lua = "lua", editor = "editor",
     git = "git", help = "help", shortcuts = "shortcuts", credits = "credits", about = "about", history = "open",
-    workspaces = "workspace", marked = "marked", updates = "updates", scope = "permissions", zip = "zip" }
-local read = { "status", "help", "tabs", "settings", "models", "recent", "marked", "workspaces" }
+    workspaces = "workspace", marked = "marked", updates = "updates", scope = "permissions", zip = "zip",
+    commands = "commands", notices = "notices" }
+local read = { "status", "help", "tabs", "settings", "models", "recent", "marked", "workspaces",
+    "view", "commands", "find_chat" }
 local write = { "open", "theme", "navigation", "mark", "new_chat", "select_tab", "move_tab", "close_tab",
     "previous", "next", "back", "set", "reorder", "fold", "select_model", "reasoning", "open_chat", "follow",
-    "topic", "zoom", "preview", "test_model" }
+    "topic", "zoom", "preview", "test_model", "filter", "open_marked", "open_id", "rename", "workspace" }
 M.switches = { animate = true, high_contrast = true, prefer_sans = true, prefer_mono = true, clock12 = true,
     reverse = true, tray = true, confirm_exit = true, automatic = true, sidebar = true }
 M.bounds = { text_scale = { 80, 150 }, recent_limit = { 1, 100 }, date_style = { 1, 4 },
@@ -22,6 +24,16 @@ M.bounds = { text_scale = { 80, 150 }, recent_limit = { 1, 100 }, date_style = {
 M.options = { language = { "auto", "zh", "en" }, theme = { "time", "light", "dark" },
     prompt_style = { "Codewhale", "DSH", "OpenCode" }, prefix = { ".", "/", "?", ":", "!", "#" } }
 M.orders = { marked = "marked", models = "profiles", modes = "mode_order", input = "order", shells = "shell_order" }
+
+-- Keep startup help, application discovery and tool routing on the same list of public pages.
+--@param none Reads the fixed command mapping.
+--@return table Fresh list of supported page names in stable alphabetical order.
+function M.page_names()
+    local result = {}
+    for name in pairs(M.pages) do result[#result + 1] = name end
+    table.sort(result)
+    return result
+end
 
 -- Decode a preference without allowing arbitrary INI names or changes to the authorization rules.
 --@param value string One key=value pair using the public action vocabulary.
@@ -56,19 +68,32 @@ end
 --@return string|nil Read or write capability, or nil when unsupported or blocked.
 function M.capability(settings, action, value)
     local mode = M.mode(settings.control_mode)
-    if mode == "off" then return nil end
+    if mode == "off" or type(action) ~= "string" or
+        value ~= nil and (type(value) ~= "string" or #value > 512 or value:find("%c")) then return nil end
     local matrix = permission.matrix(settings.permission, settings.user_rules)
+    local arg = value or ""
     if matrix.Read ~= "deny" then
-        for _, key in ipairs(read) do if key == action then return "read" end end
+        for _, key in ipairs(read) do
+            if key == action then
+                if key == "find_chat" and not arg:find("%S") then return nil end
+                return "read"
+            end
+        end
     end
     if mode ~= "control" or matrix.Write == "deny" then return nil end
-    local arg = value or ""
     if action == "set" and M.preference(arg) then return "write" end
-    if action == "move_tab" and arg:match("^%d+:%d+$") then return "write" end
-    if action == "reorder" and M.orders[arg:match("^(%a+):%d+:%d+$")] then return "write" end
-    if action == "fold" and arg:match("^(%a+):%a+$") then return "write" end
+    if action == "rename" and arg:find("%S") then return "write" end
+    if action == "filter" and value ~= nil then return "write" end
+    if action == "open_id" and #arg == 16 and arg:match("^%x+$") then return "write" end
+    if action == "move_tab" and arg:match("^[1-9]%d*:[1-9]%d*$") then return "write" end
+    if action == "reorder" and M.orders[arg:match("^(%a+):[1-9]%d*:[1-9]%d*$")] then return "write" end
+    if action == "fold" then
+        local name, state = arg:match("^(%a+):(%a+)$")
+        if (name == "marked" or name == "recent" or name == "tree") and (state == "on" or state == "off") then return "write" end
+    end
     if (action == "select_tab" or action == "close_tab" or action == "select_model" or action == "open_chat"
-        or action == "topic" or action == "zoom") and arg:match("^%d+$") then return "write" end
+        or action == "open_marked" or action == "workspace" or action == "topic" or action == "zoom")
+        and arg:match("^[1-9]%d*$") and tonumber(arg) <= 1000000 then return "write" end
     if action == "reasoning" and arg:match("^%a+$") then return "write" end
     if action == "previous" or action == "next" or action == "back" or action == "follow"
         or action == "preview" or action == "test_model" then return "write" end
@@ -95,11 +120,20 @@ end
 --@param settings table Current chat preferences.
 --@return string Compact, mode-specific usage text.
 function M.help(settings)
-    local info = "Yaca is a portable 32-bit Windows application. Each chat has a workspace, independent mode, draft and reasoning setting. Language takes effect on restart. Connection editors require Save. Context is XML. Built-in Lua, code editing, Git history and named remote profiles are available. Use the yaca tool, not shell or file edits, to operate the application."
-    if M.capability(settings, "new_chat") then
-        info = info .. " Use action and optional string value. Read tabs, models, settings, recent or marked before changing them. Positions start at 1. select_tab/close_tab/select_model/open_chat/topic use a position. move_tab uses from:to. reorder uses models|modes|input|shells|marked followed by :from:to. open accepts general, appearance, models, permissions, input, remote, storage, shells, lua, editor, git, zip, help, shortcuts, credits, about, history, workspaces, marked, scope, updates. theme(time/light/dark), navigation(on/off), mark(on/off), fold(marked|recent|tree followed by :on or :off), reasoning(level), zoom(80 to 150). set uses key=value from settings; booleans use on/off. No action grants permissions, returns keys or approves tools."
+    local info = {
+        "Operate the portable Windows application Yaca with this tool. Use action and optional string value.",
+        "Chats have independent workspaces, drafts, permissions and reasoning. Never approve tools, change permission rules or request credentials.",
+    }
+    if M.capability(settings, "status") then
+        info[#info + 1] = "Read status for the requesting chat, view for the displayed page and tabs for tab positions. Use commands for local shortcuts or find_chat with a title fragment for IDs."
     end
-    return info
+    if M.capability(settings, "new_chat") then
+        info[#info + 1] = "Read the relevant list first. Positions start at 1. select_tab/close_tab use tabs, select_model uses models, open_chat uses recent, open_marked uses marked, workspace uses workspaces. open_id accepts an ID from find_chat."
+        info[#info + 1] = "move_tab uses from:to. reorder uses models|modes|input|shells|marked then :from:to. rename schedules an origin chat title when the task ends."
+        info[#info + 1] = "open accepts " .. table.concat(M.page_names(), ", ") .. ". filter applies to visible help, model, storage or history search fields. Use an empty string to clear. topic uses the filtered chapter number."
+        info[#info + 1] = "Use theme(time/light/dark), navigation(on/off), mark(on/off), fold(marked|recent|tree then :on or :off), reasoning(level) and zoom(80 to 150). set takes key=value from settings. Use on/off for switches. Verify changes using view or the relevant list."
+    end
+    return table.concat(info, " ")
 end
 
 return M

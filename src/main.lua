@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-12
+Date: 2026-12-13
 File: main.lua
 Description: Entry point of yaca.exe. Starts the window application, or one of the built-in self-tests, and turns any startup failure into a message box because the program has no console.
 ]]
@@ -11,19 +11,33 @@ local native = require("yaca.native")
 local argv = arg
 
 -- Redirectable commands expose a small public summary without opening model connections.
-if argv[1] == "--version" or argv[1] == "--help" or argv[1] == "--status" then
+if argv[1] == "--version" or argv[1] == "--help" or argv[1] == "--status" or argv[1] == "--commands" then
     local control = require("yaca.agent.control")
     local version = require("yaca.app").VERSION
     if argv[1] == "--help" then
-        io.write("yaca.exe [WORKSPACE] | --version | --status | --page NAME\n",
-            "general appearance models permissions input remote storage shells lua editor git zip help shortcuts credits about history workspaces marked updates scope\n")
+        io.write("yaca.exe [WORKSPACE] | --version | --status [--json] | --commands [FILTER] | --page NAME\n",
+            table.concat(control.page_names(), " "), "\n")
     elseif argv[1] == "--version" then io.write("yaca ", version, " x86\n")
     else
         local config = require("yaca.config")
         local settings = config.load(config.data_dir())
         if not settings or control.mode(settings.control_mode) == "off" then os.exit(1) end
-        io.write("yaca ", version, " x86\n", native.lua_release, "\naccess=", settings.control_mode,
-            "\nstyle=", settings.prompt_style, "\nlua_tool=", tostring(settings.lua_enabled), "\n")
+        if argv[1] == "--commands" then
+            require("yaca.i18n").choose(settings.language, native.sys_info().ui_language)
+            io.write(require("yaca.commands").reference(settings.prefix, argv[2]), "\n")
+        elseif argv[2] == "--json" then
+            local json = require("yaca.json")
+            io.write(json.encode({ version = version, platform = "x86", lua = native.lua_release,
+                access = settings.control_mode, style = settings.prompt_style, prefix = settings.prefix,
+                lua_tool = settings.lua_enabled, default_mode = settings.default_mode,
+                review_seconds = settings.review_seconds, connections = #config.profiles(settings),
+                actions = json.array(control.actions(settings)), pages = json.array(settings.control_mode == "control"
+                    and control.page_names() or {}) }), "\n")
+        elseif argv[2] then os.exit(2)
+        else
+            io.write("yaca ", version, " x86\n", native.lua_release, "\naccess=", settings.control_mode,
+                "\nstyle=", settings.prompt_style, "\nlua_tool=", tostring(settings.lua_enabled), "\n")
+        end
     end
     io.flush()
     os.exit(0)

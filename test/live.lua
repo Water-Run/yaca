@@ -16,6 +16,7 @@ local sessions = require("yaca.sessions")
 local json = require("yaca.json")
 local endpoint = "https://api.deepseek.com/chat/completions"
 local reviewing = arg[2] == "review"
+local managing = arg[2] == "manage"
 local op = f.op
 
 -- Copy just the protected credential for this one fixed HTTPS origin into the disposable profile.
@@ -30,9 +31,9 @@ local function configure(data)
     assert(protected and protected:match("^win1:%x+$"), "Windows protection required")
     f.configure(data, nil, "openai", "en", "[Model]\r\nProtocol=openai\r\nName=deepseek-flash\r\nEndpoint=" .. endpoint ..
         "\r\nProtectedKey=" .. protected .. "\r\nEffort=high\r\nMaxTokens=2048\r\n[Agent]\r\nDefaultMode=User\r\n" ..
-        "MaxSteps=7\r\nApplicationAccess=" .. (reviewing and "readonly" or "control") ..
+        "MaxSteps=" .. (managing and "11" or "7") .. "\r\nApplicationAccess=" .. (reviewing and "readonly" or "control") ..
         "\r\n[Permission.User]\r\nRead=allow\r\nWrite=" .. (reviewing and "review" or "confirm") ..
-        "\r\nShell=" .. (reviewing and "deny" or "confirm") .. "\r\nOutsideWorkspace=deny\r\nDelete=deny\r\n")
+        "\r\nShell=" .. ((reviewing or managing) and "deny" or "confirm") .. "\r\nOutsideWorkspace=deny\r\nDelete=deny\r\n")
 end
 
 -- Send one local command or one bounded task via the normal input and button.
@@ -134,6 +135,64 @@ local function turn(main, data, text, tool, token)
     error("live task timeout")
 end
 
+-- Verify that a real model can navigate, inspect, reorder and restore two disposable pages.
+--@param main integer Synthetic instance connected only to the authorized provider.
+--@param data string Temporary directory of that instance.
+--@return nil No return value.
+--@effect Sends one bounded task. Only four named UI operations are approved, once each and in order.
+--@error Refuses other actions, an unexpected target, an unpaired result or any missing verification step.
+local function manage(main, data)
+    local proposed = { "open help", "topic 3", "move_tab 2:1", "select_tab 2" }
+    local start, count = native.now_ms(), 0
+    submit(main, "Manage only these two Yaca tabs using only the yaca tool. " ..
+        "First call tabs to inspect the order. Then use open with value help, topic with value 3, " ..
+        "view to verify chapter 3, move_tab with value 2:1, then select_tab with value 2 to return to this chat. " ..
+        "Use tabs once more to verify the guide is first and the origin is second. " ..
+        "Use string values. Do not change any preferences or files. End with TABS_VERIFIED only on success.")
+    repeat
+        assert(not f.wait(105), "test application closed")
+        local item = sessions.list(data)[1]
+        local chat = item and sessions.load(data, item.id)
+        local panel = f.find(main, "YacaWindow", "Approval needed")
+        if panel then
+            local expected = proposed[count + 1]
+            local match = expected and f.find(panel, "Static", "Control yaca  ·  yaca")
+                and f.find(panel, "Static", "yaca " .. expected)
+            local decision = f.control(panel, "Button", match and "Allow" or "Deny")
+            assert(op(decision, "point", 1) == 1)
+            assert(match, "unexpected application action declined after " .. count .. " decisions")
+            count = count + 1
+            print("approved fixture UI action", expected)
+            io.stdout:flush()
+            f.wait(180)
+        elseif chat then
+            local request = f.find(main, "Button", "Approval needed · " .. chat.title)
+            if request then
+                assert(op(request, "point", 1) == 1)
+                f.wait(130)
+            end
+            local last = chat.messages[#chat.messages]
+            if last.role == "assistant" and #(last.tool_calls or {}) == 0 then
+                local chapter, order, paired = false, false, 0
+                for _, message in ipairs(chat.messages) do
+                    if message.role == "tool" then
+                        assert(message.name == "yaca" and not message.is_error, "unexpected application tool outcome")
+                        if message.decision == "allow" then paired = paired + 1 end
+                        if message.content:find("topic=3/12", 1, true) then chapter = true end
+                        if message.content:find("2 * [origin]", 1, true) and message.content:find("Getting started", 1, true) then order = true end
+                    end
+                end
+                print("UI decisions", count, "paired", paired, "chapter", chapter, "order", order,
+                    "usage", chat.usage.input, chat.usage.output, "elapsed_ms", (native.now_ms() - start) & 0xffffffff)
+                assert(chapter and order and count == 4 and paired == 4 and last.content:find("TABS_VERIFIED", 1, true))
+                assert(f.find(main, "Button", "Send"), "the model left a different tab active")
+                return
+            end
+        end
+    until ((native.now_ms() - start) & 0xffffffff) > 90000
+    error("live UI management timeout")
+end
+
 -- Drive multiple turns, a local rename and an isolated side question through the actual executable.
 --@param root string Private copy of the program and its data.
 --@param data string Directory for the disposable connection, logs and XML.
@@ -147,6 +206,13 @@ f.case("DeepSeek live desktop", function(root, data)
     assert(require("yaca.fsx").mkdirs(work))
     assert(native.fs_write(work .. "\\input.txt", marker, true))
     f.start(root, work)
+    if managing then
+        local main = f.control(nil, nil, "New chat  -  yaca")
+        manage(main, data)
+        op(main, "close")
+        f.exit(0)
+        return
+    end
     local main = f.control(nil, nil, "New chat  -  yaca")
     if reviewing then
         local record = "incident=" .. marker .. "\r\nstate=pending\r\n"

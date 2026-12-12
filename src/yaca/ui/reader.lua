@@ -53,6 +53,7 @@ function M.show(owner, title, source, options)
     local function set_zoom(value)
         if value < 80 or value > 150 then return false end
         zoom = value
+        if type(owner) == "table" then owner.zoom_value = value end
         native.ui_zoom(view.transcript, zoom, true)
         native.ui_text(restore, zoom .. "%")
         native.ui_enable(smaller, zoom > 80)

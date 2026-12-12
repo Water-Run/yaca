@@ -39,7 +39,7 @@ for _, mode in ipairs({ "off", "readonly", "control" }) do
         local peer, request = f.request()
         local allowed = actions(request)
         if mode == "off" then assert(allowed == "")
-        elseif mode == "readonly" then assert(allowed == "status,help,tabs,settings,models,recent,marked,workspaces")
+        elseif mode == "readonly" then assert(allowed == "status,help,tabs,settings,models,recent,marked,workspaces,view,commands,find_chat")
         else assert(allowed:find("theme", 1, true)) end
         f.answer(peer, f.stream("openai", nil, { { "yaca", { action = "status" }, "inspect" } }))
         local next_peer, status = f.request()
@@ -105,7 +105,18 @@ f.case("Live application actions across tabs", function(root, data)
         { "open", "appearance" }, { "theme", "dark" }, { "set", "text_scale=110" },
         { "reorder", "modes:1:3" }, { "fold", "recent:on" }, { "select_tab", "1" },
         { "marked", nil, "1 First pin" }, { "reorder", "marked:2:1" }, { "marked", nil, "1 Other pin" },
-        { "settings", nil, "text_scale=110" }, { "set", "control_mode=off", "denied" } }) do
+        { "settings", nil, "text_scale=110" }, { "set", "control_mode=off", "denied" },
+        { "view", nil, "page=chat" }, { "commands", "move", "/move" },
+        { "workspaces", nil, root }, { "workspace", "1" }, { "view", nil, "page=folders" },
+        { "back", nil }, { "find_chat", "Other pin", two.hash }, { "open_id", two.hash },
+        { "tabs", nil, "* Other pin" }, { "select_tab", "1" },
+        { "open", "history" }, { "filter", "Other pin" }, { "view", nil, "matches=1" },
+        { "filter", "" }, { "select_tab", "1" }, { "open_marked", "2" }, { "tabs", nil, "* First pin" },
+        { "select_tab", "1" }, { "open", "commands" }, { "view", nil, "page=commands" },
+        { "open", "notices" }, { "zoom", "120" }, { "view", nil, "zoom=120" },
+        { "back", nil, "Returned one level" }, { "select_tab", "1" },
+        { "set", "review_seconds=17" }, { "status", nil, "review_seconds=17" },
+        { "rename", "A completed UI test", "Scheduled chat name" } }) do
         local args = { action = row[1], value = row[2] }
         f.answer(peer, f.stream("openai", nil, { { "yaca", args, "step" .. i } }))
         local request
@@ -121,5 +132,7 @@ f.case("Live application actions across tabs", function(root, data)
     local saved = assert(config.load(data))
     assert(saved.theme == "dark" and saved.text_scale == 110 and saved.control_mode == "control")
     assert(saved.collapsed & 2 ~= 0 and saved.mode_order[3] == "standard")
+    assert(saved.review_seconds == 17)
+    assert(#sessions.filter(sessions.list(data), "A completed UI test") == 1)
     assert(saved.marked[one.hash] == 2 and saved.marked[two.hash] == 1)
 end)

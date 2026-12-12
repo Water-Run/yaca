@@ -176,6 +176,7 @@ function M.show(tab, settings, keys, navigate)
         local matches = {}
         label = kit.create("label", form, { text = t("find_help"), strong = true })
         search = kit.create("edit", form)
+        tab.search_field = search
         topics = kit.create("list", form, { row_height = 30 })
         local pictures, offsets = {}, {}
         for i, name in ipairs(illustrations) do pictures["yaca:" .. name] = i + (i18n.language == "zh" and 400 or 500) end
@@ -272,6 +273,7 @@ function M.show(tab, settings, keys, navigate)
             local item = matches[at]
             native.ui_enable(previous, at > 1)
             native.ui_enable(following, at > 0 and at < #matches)
+            tab.topic_index, tab.topic_count = item and at or 0, #matches
             native.ui_text(counter, item and (at .. " / " .. #matches) or "")
             if runs and current == item then return end
             if current then current.line = native.ui_reading(view.transcript) end
@@ -287,6 +289,7 @@ function M.show(tab, settings, keys, navigate)
         --@effect Filters the chapter list and shows the first match.
         local function filter(event)
             local query, labels = util.trim(native.ui_text(search)):lower(), {}
+            tab.filter_text = query
             matches = {}
             for _, item in ipairs(chapters) do
                 if (item.title .. "\n" .. item.body):lower():find(query, 1, true) then
@@ -312,7 +315,7 @@ function M.show(tab, settings, keys, navigate)
         --@effect Dismisses an enlarged figure first and reuses the normal selection path.
         function tab.topic(at)
             if not matches[at] then return false end
-            collapse()
+            if expanded then collapse() end
             native.ui_index(topics, at)
             show()
             return true

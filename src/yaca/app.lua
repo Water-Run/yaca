@@ -334,7 +334,7 @@ local function review(chat)
     -- Consume the authorization before waking the agent, which may immediately ask about its next action.
     --@param decision string Allow or deny, with a review prefix for an independent model decision.
     --@return nil No return value.
-    --@effect Disposes of the current panel, updates the timeline and wakes only the matching task.
+    --@effect Disposes of the current panel, logs the decision and wakes only the matching task.
     local function answer(decision)
         if chat.closed or chat.host.quitting or chat.pending_approval ~= panel
             or chat.agent.pending_question ~= request.key or chat.agent.cancelled then return end
@@ -412,6 +412,8 @@ local function agent_ui(app)
             if action == "status" then
                 return table.concat({ "yaca " .. M.VERSION, native.lua_release, "mode=" .. settings.permission,
                     "model=" .. settings.model, "effort=" .. (settings.effort or "default"),
+                    "tab=" .. tabs.position(app.tab), "context=" .. settings.context_window,
+                    "review_seconds=" .. settings.review_seconds, "prompt=" .. settings.prompt_style,
                     "theme=" .. host.settings.theme, "navigation=" .. tostring(host.settings.sidebar),
                     "access=" .. settings.control_mode }, "\n"), false
             end
@@ -540,6 +542,9 @@ local function agent_ui(app)
         --@param request table Approval request with key.
         --@return nil No return value.
         ask = function(request)
+            if request.application then
+                request.validate = require("yaca.ui.operations").prepare(app, request.application)
+            end
             app.deferred = request
             log.write(app.host.settings, "permission", app.session)
             if app.host.minimized then tray(app.host, t("waiting_approval")) end
@@ -669,17 +674,62 @@ local function use_session(app, session)
     return chat
 end
 
+-- Wait for the same directory check as the desktop before reporting a model-requested tab change.
+--@param chat table Issuing conversation whose cooperative task can be cancelled.
+--@param path string Workspace decoded from the selected conversation header.
+--@return boolean True only for a verified folder while this command still owns the same foreground.
+--@effect Starts an asynchronous scan. Stop, insertion and late navigation cannot steal another tab's focus.
+local function checked_workspace(chat, path)
+    local host, agent = chat.host, chat.agent
+    if host.check_folder or not coroutine.isyieldable() then return false end
+    local before = host.tabs.active
+    local mode, rules = chat.settings.permission, chat.settings.user_rules
+    local key = "control-folder:" .. tostring(agent)
+    local finished, accessible = false, false
+    -- A worker allocation failure may invoke this continuation before the first wait.
+    --@param rows table|nil Entries on success or nil after an error or timeout.
+    --@param reason string|nil Local diagnostic kept out of model output.
+    --@return nil No return value.
+    --@effect Updates this request only and resumes its coroutine if already waiting.
+    local cancel = navigation.scan(path, function(rows, reason)
+        finished, accessible = true, rows ~= nil
+        if sched.is_waiting(key) then sched.wake(key) end
+    end)
+    if not finished then
+        -- Interrupt a scan without waiting for a network share or another process.
+        --@param none Captures the live folder command.
+        --@return nil No return value.
+        --@effect Disarms native completion and wakes the issuing task without authorizing a switch.
+        agent.canceller = function()
+            cancel()
+            sched.wake(key)
+        end
+        sched.wait(key)
+        agent.canceller = nil
+    end
+    return accessible and not chat.closed and not host.quitting and not host.minimized and not kit.modal()
+        and not agent.cancelled and not agent.steered and host.tabs.active == before and not host.check_folder
+        and mode == chat.settings.permission and rules == chat.settings.user_rules
+        and control.mode(chat.settings.control_mode) == "control"
+end
+
 -- Open a saved XML once. Repeated selections restore the existing draft and running job.
 --@param app table Outer application.
 --@param id string Mirror address of the selected conversation.
+--@param issuer table|nil Calling chat when a local tool needs to await completion.
 --@return nil No return value.
---@effect Reads the selected context and asks before using a replacement workspace.
-local function open_session(app, id)
+--@effect Reads the selected context. Only a manual request can propose a replacement workspace.
+local function open_session(app, id, issuer)
     local existing = opened(app, id)
     if existing then tabs.select(existing.tab) return end
     local session, err = sessions.load(app.settings.data_dir, id)
     if not session then
+        if issuer then return end
         native.ui_message(app.root, t("open_title"), t("xml_error", "CONTEXT\\" .. id .. ".xml", tostring(err)), "error")
+        return
+    end
+    if issuer then
+        if checked_workspace(issuer, session.workspace) and not opened(app, id) then use_session(app, session) end
         return
     end
     if app.check_folder then app.check_folder() end
@@ -1558,9 +1608,10 @@ function M.start(argv)
     end
     -- Reopen a stored conversation once.
     --@param id string Relative XML address.
+    --@param issuer table|nil A chat requesting verified, cancellable navigation from its own task.
     --@return nil No return value.
     --@effect Focuses an existing page or opens the selected record.
-    app.open = function(id) open_session(app, id) end
+    app.open = function(id, issuer) open_session(app, id, issuer) end
     -- Accept a visible rename request for either an open document or a catalog row.
     --@param item table Selected summary or live session.
     --@param requested string|nil A command argument, queued title or nil to ask interactively.

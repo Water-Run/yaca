@@ -10,6 +10,7 @@ local config = require("yaca.config")
 local catalog = require("yaca.providers.catalog")
 local control = require("yaca.agent.control")
 local sessions = require("yaca.sessions")
+local commands = require("yaca.commands")
 local tabs = require("yaca.ui.tabs")
 local kit = require("yaca.ui.kit")
 local window = require("yaca.ui.window")
@@ -17,6 +18,107 @@ local appearance = require("yaca.ui.appearance")
 local navigation = require("yaca.ui.navigation")
 local preferences = require("yaca.ui.preferences")
 local M = {}
+
+-- Resolve positions to live objects without reading credentials, editable text or conversation bodies.
+--@param host table Application holding the current tab order and public lists.
+--@param action string Approved application verb.
+--@param value string Application argument, empty for actions without values.
+--@return table|nil Ordered list being addressed, or nil for a non-positional command.
+--@return integer|nil One-based first position in the list.
+--@return integer|nil Optional second position for a move.
+local function targets(host, action, value)
+    if action == "move_tab" then
+        local a, b = value:match("^(%d+):(%d+)$")
+        return host.tabs.items, tonumber(a), tonumber(b)
+    elseif action == "reorder" then
+        local name, a, b = value:match("^(%a+):(%d+):(%d+)$")
+        local key = control.orders[name]
+        local list = key == "marked" and host.marked or key == "profiles" and host.profiles or host.settings[key]
+        return list, tonumber(a), tonumber(b)
+    elseif action == "select_tab" or action == "close_tab" then return host.tabs.items, tonumber(value)
+    elseif action == "select_model" then return host.profiles, tonumber(value)
+    elseif action == "open_chat" then return host.recent, tonumber(value)
+    elseif action == "open_marked" then return host.marked, tonumber(value)
+    elseif action == "workspace" then return host.places, tonumber(value) end
+end
+
+-- Model and tab objects have reference identity. A refreshed history row keeps its stable conversation key.
+--@param row table|string|nil Target list member.
+--@return table|string|nil Comparable identity, or nil for an unavailable target.
+local function identity(row)
+    if type(row) == "table" and row.hash and row.id then return row.hash end
+    return row
+end
+
+-- Bind the one-action approval to the exact page and row identities that existed before the wait.
+--@param chat table Issuing chat, whose controller remembers its own last activated document.
+--@param args table Parsed application command.
+--@return function Single-use validator for the waiting agent. It never grants an action.
+function M.prepare(chat, args)
+    local host, action, value = chat.host, args.action, args.value or ""
+    local deck = host.tabs
+    local page = deck.active
+    local section, query = page.current, page.filter_text
+    local targeted = action == "topic" or action == "zoom" or action == "back" or action == "next"
+        or action == "previous" or action == "filter"
+    local related_tab = action == "back" and page.back or nil
+    local next_at = (action == "next" or action == "previous") and tabs.position(page)
+    local neighbor = next_at and deck.items[(next_at - 1 + (action == "next" and 1 or -1)) % #deck.items + 1]
+    local related = page == chat.tab or page == chat.controlled
+    local list, a, b = targets(host, action, value)
+    local first = list and identity(list[a])
+    local last = list and b and identity(list[b])
+    local consumed = false
+    -- Re-evaluate the live capability and positions before restoring an intentionally controlled utility.
+    --@param none Captures references only for this pending approval.
+    --@return boolean False for a closed, replaced or reordered target or a superseded authorization.
+    --@effect Restores the same utility after the user switched to the issuer solely to answer this prompt.
+    return function()
+        if consumed or chat.closed or host.quitting or host.minimized or kit.modal()
+            or not control.capability(chat.settings, action, value) then return false end
+        consumed = true
+        if list then
+            local current = targets(host, action, value)
+            if not first or not current or first ~= identity(current[a]) or b and
+                (not last or last ~= identity(current[b])) then return false end
+        end
+        if targeted then
+            if not related or not tabs.position(page) or page.current ~= section or page.filter_text ~= query then return false end
+            if action == "back" and page.back ~= related_tab then return false end
+            if next_at and (tabs.position(page) ~= next_at or
+                deck.items[(next_at - 1 + (action == "next" and 1 or -1)) % #deck.items + 1] ~= neighbor) then return false end
+            if page ~= deck.active then
+                if deck.active ~= chat.tab or page ~= chat.controlled then return false end
+                tabs.select(page)
+            end
+        end
+        return true
+    end
+end
+
+-- Report the active UI's public state without exposing drafts, form contents, filters or file paths.
+--@param host table Main application with its current live document.
+--@return string Visible document type, tab position and available navigation actions.
+local function current_view(host)
+    local tab = host.tabs.active
+    local page = tab.current or tab
+    local key = page.key
+    if tab.chat then key = "chat"
+    elseif type(key) == "table" then key = "connection_editor"
+    elseif type(key) ~= "string" or not key:match("^[%a_]+$") then
+        key = type(key) == "string" and (key:match("^commands:") and "commands" or key:match("^git:") and "git") or "document"
+    end
+    local rows = { "page=" .. key, "tab=" .. tabs.position(tab), "count=" .. #host.tabs.items }
+    if page.search_field then rows[#rows + 1] = "filter=available" end
+    if page.match_count then rows[#rows + 1] = "matches=" .. page.match_count end
+    if tab.topic_index then rows[#rows + 1] = "topic=" .. tab.topic_index .. "/" .. tab.topic_count end
+    if tab.zoom_value then rows[#rows + 1] = "zoom=" .. tab.zoom_value end
+    if tab.chat then
+        rows[#rows + 1] = "activity=" .. navigation.activity(host, tab.chat.session)
+        rows[#rows + 1] = "following=" .. (tab.chat.window.detached and "off" or "on")
+    end
+    return table.concat(rows, "\n")
+end
 
 -- Present only public settings, never the source INI or a profile's connection details.
 --@param settings table Live preferences.
@@ -39,10 +141,21 @@ end
 -- Enumerate labels using the same one-based positions as the desktop.
 --@param chat table Originating conversation.
 --@param action string Public list name.
+--@param value string|nil Optional literal search value for public command names and chat titles.
 --@return string|nil Selected list or nil for a non-query action.
-local function listing(chat, action)
+local function listing(chat, action, value)
     local host, rows = chat.host, {}
     if action == "settings" then return describe(host.settings)
+    elseif action == "view" then return current_view(host)
+    elseif action == "commands" then return commands.reference(host.settings.prefix, value)
+    elseif action == "find_chat" then
+        local query = value:lower()
+        for _, entry in ipairs(host.catalog) do
+            if entry.title:lower():find(query, 1, true) or entry.hash:lower() == query then
+                if #rows == 40 then rows[#rows + 1] = "(more matches, narrow the query)" break end
+                rows[#rows + 1] = entry.hash .. "  " .. entry.title .. "  [" .. navigation.activity(host, entry) .. "]"
+            end
+        end
     elseif action == "tabs" then
         for i, item in ipairs(host.tabs.items) do
             rows[i] = i .. (item.selected and " * " or "   ") .. (item == chat.tab and "[origin] " or "") .. item.title
@@ -52,9 +165,11 @@ local function listing(chat, action)
             rows[i] = i .. " " .. profile.model .. " (" .. table.concat(catalog.efforts(profile), ",") .. ")"
         end
     elseif action == "workspaces" then
-        for i, entry in ipairs(host.places or {}) do rows[i] = i .. " " .. entry.path end
+        for i, path in ipairs(host.places or {}) do rows[i] = i .. " " .. path end
     elseif action == "recent" or action == "marked" then
-        for i, entry in ipairs(host[action]) do rows[i] = i .. " " .. entry.title end
+        for i, entry in ipairs(host[action]) do
+            rows[i] = i .. " " .. entry.title .. "  [" .. navigation.activity(host, entry) .. "]  " .. entry.hash
+        end
     else return nil end
     return #rows == 0 and "(empty)" or table.concat(rows, "\n")
 end
@@ -113,7 +228,7 @@ end
 function M.perform(chat, action, value)
     local host = chat.host
     local deck, menu = host.tabs, window.MENU
-    local contents = listing(chat, action)
+    local contents = listing(chat, action, value)
     if contents then return contents, false end
     if host.minimized or kit.modal() then return "A modal dialog or minimized window is waiting for the user.", true end
     if not chat.tab.selected and chat.controlled ~= deck.active then return "Select the originating chat first.", true end
@@ -146,12 +261,31 @@ function M.perform(chat, action, value)
         local hash = chat.session.hash or sessions.hash(chat.session.id)
         if (not not host.settings.marked[hash]) ~= (value == "on") then navigation.mark(host, chat.session) end
         ok = (not not host.settings.marked[hash]) == (value == "on")
-    elseif action == "open" then host.menu(menu[control.pages[value]])
+    elseif action == "open" then
+        local target = control.pages[value]
+        host.menu(menu[target])
+        local page = deck.active.current or deck.active
+        local key = ({ open = "history", workspace = "folders", commands = "commands:" })[target] or target
+        ok = page.key == key or key == "git" and type(page.key) == "string" and page.key:match("^git:") ~= nil
+        if not ok then err = "The requested page did not open. Read view to inspect the current page." end
+    elseif action == "filter" then
+        local page = active.current or active
+        if not page.search_field then return "This page has no available filter.", true end
+        native.ui_text(page.search_field, value)
+        ok = native.ui_text(page.search_field) == value
+    elseif action == "rename" then
+        local name = sessions.stem(value)
+        if name == "" then return "This name is not usable for a conversation.", true end
+        host.rename(chat.session, name)
+        return "Scheduled chat name after this task: " .. name, false
     elseif action == "new_chat" then host.menu(menu.new) ok = deck.active ~= active
     elseif action == "previous" or action == "next" then tabs.cycle(deck, action == "previous" and -1 or 1)
     elseif action == "back" then
-        if active.back_step and active.back_step() then return "Returned one level.", false end
-        if not active.back then return "No previous page.", true end
+        if active.back_step and active.back_step() then
+            chat.controlled = deck.active
+            return "Returned one level.", false
+        end
+        if not active.back or not tabs.position(active.back) then return "No previous page.", true end
         tabs.select(active.back)
     elseif action == "move_tab" then
         local from, to = value:match("^(%d+):(%d+)$")
@@ -166,7 +300,23 @@ function M.perform(chat, action, value)
         end
         deck.close(tab)
         ok = not tabs.position(tab)
-    elseif action == "open_chat" and host.recent[pos] then host.open(host.recent[pos].id)
+    elseif action == "workspace" and host.places[pos] then
+        host.visit(host.places[pos])
+        ok = deck.active.key == "folders"
+    elseif action == "open_chat" or action == "open_marked" or action == "open_id" then
+        local entry
+        if action == "open_id" then
+            for _, item in ipairs(host.catalog) do
+                if item.hash == value:upper() then
+                    if entry then return "Ambiguous conversation ID.", true end
+                    entry = item
+                end
+            end
+        else entry = (action == "open_chat" and host.recent or host.marked)[pos] end
+        if not entry or entry.state == "unreadable" then return "Conversation unavailable.", true end
+        host.open(entry.id, chat)
+        ok = deck.active.chat and deck.active.chat.session.id == entry.id
+        if not ok then err = "Conversation or workspace unavailable. Check the current view." end
     elseif action == "select_model" and host.profiles[pos] then
         chat.choice = host.profiles[pos]
         host.models(chat)
@@ -179,7 +329,7 @@ function M.perform(chat, action, value)
         return "Reasoning level selected for the next submission.", false
     elseif action == "follow" then native.ui_chat(chat.window.transcript, "follow")
     elseif action == "test_model" and chat.tab.selected then host.menu(menu.check)
-    elseif action == "preview" and chat.tab.selected then host.menu(menu.preview)
+    elseif action == "preview" and chat.tab.selected and chat.window.copyable then host.menu(menu.preview)
     elseif action == "topic" and active.topic then ok = active.topic(pos)
     elseif action == "zoom" and active.zoom then ok = active.zoom(pos)
     else return "Action unavailable on this page or position out of range.", true end

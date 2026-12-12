@@ -221,7 +221,9 @@ test("application tool and conversation permissions", function()
             end
             if mode == "off" then equal(actions, nil)
             elseif mode == "readonly" or profile == "readonly" then
-                equal(table.concat(actions, ","), "status,help,tabs,settings,models,recent,marked,workspaces")
+                equal(table.concat(actions, ","), "status,help,tabs,settings,models,recent,marked,workspaces,view,commands,find_chat")
+                equal(control.capability(s, "find_chat", "query"), "read")
+                equal(control.capability(s, "rename", "query"), nil)
                 equal(control.capability(s, "reorder", "marked:2:1"), nil)
                 equal(control.capability(s, "new_chat"), nil)
             else
@@ -231,6 +233,11 @@ test("application tool and conversation permissions", function()
                 equal(control.capability(s, "set", "control_mode=control"), nil)
                 equal(control.capability(s, "set", "text_scale=151"), nil)
                 equal(control.capability(s, "open", "models"), "write")
+                equal(control.capability(s, "open_id", "abcdef0123456789"), "write")
+                equal(control.capability(s, "open_id", "unknown"), nil)
+                equal(control.capability(s, "close_tab", "0"), nil)
+                equal(control.capability(s, "filter", ""), "write")
+                equal(control.capability(s, "fold", "foo:on"), nil)
             end
         end
     end

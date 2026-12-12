@@ -43,6 +43,7 @@ function M.show(tab, app, pick)
     local list = field("list", nil, { multiple = true, history = true, tip = t("backup_multiple") })
     local empty = field("label", "no_sessions", { center = true, muted = true })
     local filter = field("edit")
+    tab.search_field = filter
     local reset_filter = field("button", "clear_model_filter", { symbol = "close", tab = 3 })
     local search = field("label", "backup_search")
     local select_all = field("button", "select_matches")
@@ -153,6 +154,7 @@ function M.show(tab, app, pick)
         local labels, colors, positions, wanted = {}, {}, {}, {}
         for _, item in ipairs(selected) do wanted[item.hash] = true end
         rows = require("yaca.sessions").filter(app.catalog, native.ui_text(filter))
+        tab.match_count = #rows
         native.ui_enable(reset_filter, native.ui_text(filter) ~= "")
         for i, item in ipairs(rows) do
             labels[i], colors[i] = navigation.row(app, item, false)

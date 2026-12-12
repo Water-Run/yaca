@@ -555,10 +555,11 @@ applies to all chats. Each chat's own permissions still apply.
 
 * **Off** disables the ``yaca`` tool.
 * **Read only** allows queries about versions, models, preferences,
-  tab titles, recent chat titles and workspaces.
+  page positions, commands and workspaces. It can find chats by title.
 * **Control** is the default. The model can also switch and move tabs,
   adjust appearance and navigation, reorder priorities, select a model
-  and reasoning level, open a guide topic or mark the current chat.
+  and reasoning level, filter lists, open a guide topic, mark the
+  current chat or rename it when the task finishes.
 
 Try “Move the third tab to the left end.” The write rule applies. A chat
 in **Readonly** mode can only query the program. This tool cannot
@@ -566,7 +567,11 @@ read keys, approve actions or grant permissions. File, command and Lua
 tools have their own rules as described in section 5.2.
 
 On the command line, ``yaca.exe --help`` lists the available pages.
-With read or control access, ``yaca.exe --status`` prints program status.
+With read or control access, ``yaca.exe --status`` prints a summary of
+the saved settings. For scripts, ``yaca.exe --status --json`` includes
+the default mode and available actions. ``yaca.exe --commands`` lists
+local commands. To filter them, use ``yaca.exe --commands rename``.
+
 With control access, ``yaca.exe --page models`` opens the connection
 list in a new window. You can redirect text output to a file.
 
