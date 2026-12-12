@@ -73,6 +73,21 @@ for _, language in ipairs({ "en", "zh" }) do
         local dpi = op(main, "dpi")
         local page = f.menu(main, 1011, t("permission_modes"))
         local field = f.control(page, "Edit", "15")
+        -- Observe a real persisted change instead of guessing the write latency on an older host.
+        --@param wanted integer Expected value after the edit debounce.
+        --@return nil No return value.
+        --@error Rejects a missing or stalled write and reports the exact elapsed time.
+        local function persisted(wanted)
+            local start = native.now_ms()
+            repeat
+                f.wait(85)
+                local current = config.load(data)
+                if current and current.review_seconds == wanted then break end
+            until ((native.now_ms() - start) & 0xffffffff) > 3000
+            local ms = (native.now_ms() - start) & 0xffffffff
+            assert(config.load(data).review_seconds == wanted, "review value " .. wanted .. " missing after " .. ms .. " ms")
+            print("review setting", wanted, "elapsed ms", ms)
+        end
         for _, value in ipairs({ "", "2", "121", "15.2" }) do
             op(field, "text", value)
             f.control(page, "Static", t("review_invalid"))
@@ -80,14 +95,11 @@ for _, language in ipairs({ "en", "zh" }) do
             assert(config.load(data).review_seconds == 15)
         end
         op(field, "text", "120")
-        f.wait(475)
-        assert(config.load(data).review_seconds == 120)
+        persisted(120)
         f.click(page, t("reset_value", t("review_seconds"), 15))
-        f.wait(400)
-        assert(config.load(data).review_seconds == 15)
+        persisted(15)
         op(field, "text", "12")
-        f.wait(450)
-        assert(config.load(data).review_seconds == 12)
+        persisted(12)
         shot(main, language .. "-setting")
         f.close(main, page)
         local editor = f.control(main, "Edit")

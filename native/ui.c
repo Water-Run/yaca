@@ -103,6 +103,8 @@ typedef struct ui_span {
  * @field selection int Last committed one-based combo selection, zero for no selection.
  * @field density int Logical list row height.
  * @field picture HBITMAP Optional decoded illustration owned by this control.
+ * @field figures LONG[20] Active character offsets of the guide's embedded objects in this RichEdit.
+ * @field figure_count int Number of valid offsets in the current chapter.
  * @field tip HWND Shared tooltip owned by a top-level frame, borrowed by registered controls.
  * @field hint WCHAR* Retained tooltip text.
  * @field detail WCHAR* Service preset caption, or owned tooltip for the current history row.
@@ -139,7 +141,7 @@ typedef struct ui_span {
  * @field drag_to int Pending one-based row under the insertion gap.
  * @field drag_grip int Mouse offset within the grabbed row, in device pixels.
  * @field drag_top int Current top of the floating row, relative to the list client.
- * @field row_hot int One-based hovered conversation, zero outside a live row.
+ * @field row_hot int One-based hovered conversation or property tab, zero when outside.
  * @field row_action int Hovered quick command, one for bookmark or two for the menu.
  * @field row_press int Captured conversation command including the original item index.
  * @field field RECT Bounds of a padded dialog editor in parent coordinates.
@@ -171,6 +173,8 @@ typedef struct ui_handle {
   int min_height;
   int flag, density, approval, dropping, selection;
   HBITMAP picture;
+  LONG figures[20];
+  int figure_count;
   HWND tip;
   WCHAR *hint;
   WCHAR *detail;
@@ -611,13 +615,15 @@ static void paint_tab(const ui_handle *handle, const DRAWITEMSTRUCT *item)
   HDC dc = item->hDC;
   RECT rect = item->rcItem, line = rect;
   int active = handle->primary && handle->tab != 3;
-  int hot = handle->hot || (handle->peer && g_handles[handle->peer].hot) || (item->itemState & ODS_SELECTED);
+  int disabled = !!(item->itemState & ODS_DISABLED);
+  int hot = !disabled && (handle->hot || (handle->peer && g_handles[handle->peer].hot) || (item->itemState & ODS_SELECTED));
   int edge = scale(1);
   int h = rect.bottom - rect.top;
   const ui_handle *title = handle->tab == 2 && handle->peer ? &g_handles[handle->peer] : handle;
-  int hover = yaca_fx_value(title->window, YACA_HOVER, hot ? 256 : 0);
+  int hover = disabled ? 0 : yaca_fx_value(title->window, YACA_HOVER, hot ? 256 : 0);
   COLORREF face = yaca_fx_color(active ? CANVAS : GRAY10, HOVER, hover);
   COLORREF ink = palette(active ? BLUE : hot ? INK : GRAY70, active ? COLOR_HIGHLIGHTTEXT : COLOR_WINDOWTEXT);
+  if (disabled) ink = palette(GRAY50, COLOR_GRAYTEXT);
   WCHAR text[512];
   fill_area(dc, &rect, palette(face, active ? COLOR_HIGHLIGHT : COLOR_WINDOW));
   if (active) {
@@ -649,6 +655,10 @@ static void paint_tab(const ui_handle *handle, const DRAWITEMSTRUCT *item)
   if (handle->tab == 2 || (handle->tab == 3 && rect.right - rect.left < scale(56))) {
     const char *symbol = handle->flag && !strcmp(handle->symbol, "eye") ? "hidden" : handle->symbol;
     draw_symbol(dc, symbol, (rect.right + rect.left - scale(16)) / 2, glyph_y, ink);
+    if (!disabled && (item->itemState & ODS_FOCUS) && !(item->itemState & ODS_NOFOCUSRECT)) {
+      InflateRect(&rect, -scale(3), -scale(3));
+      DrawFocusRect(dc, &rect);
+    }
     return;
   }
   rect.left += scale(handle->tab == 1 ? 12 : 8);
@@ -2945,7 +2955,15 @@ static LRESULT CALLBACK top_proc(HWND window, UINT message, WPARAM wparam, LPARA
       if (mouse->msg == WM_LBUTTONDOWN) {
         POINTL hit = {(short)LOWORD(mouse->lParam), (short)HIWORD(mouse->lParam)};
         LONG pos = (LONG)SendMessageW(note->hwndFrom, EM_CHARFROMPOS, 0, (LPARAM)&hit);
-        yaca_event_push("ui", child, "figure", pos, NULL, 0);
+        const ui_handle *document = &g_handles[child];
+        for (int i = 0; i < document->figure_count; ++i) {
+          LONG offset = document->figures[i];
+          if (pos == offset || pos == offset + 1) {
+            yaca_event_push("ui", child, "figure", offset, NULL, 0);
+            /* Do not scroll a tall embedded object into view or replace the current selection. */
+            return 1;
+          }
+        }
       }
       return 0;
     }
@@ -3316,8 +3334,8 @@ static LRESULT CALLBACK transcript_proc(HWND window, UINT message, WPARAM wparam
   return result;
 }
 
-/* Keep native tab hit testing, keyboard navigation, row wrapping and accessibility. Paint only
- * the dark appearance, for which classic common controls do not provide a system theme.
+/* Keep native tab hit testing, keyboard navigation and accessibility. Draw matching property
+ * selectors on both palettes and let the operating system provide its high-contrast selector.
  * @param window HWND Native property selector.
  * @param message UINT Window message.
  * @param wparam WPARAM First message parameter.
@@ -3327,7 +3345,25 @@ static LRESULT CALLBACK transcript_proc(HWND window, UINT message, WPARAM wparam
  */
 static LRESULT CALLBACK book_proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
 {
-  if (g_dark && !g_contrast) {
+  if (!g_contrast) {
+    ui_handle *book = g_handles + handle_id(window);
+    if (message == WM_MOUSEMOVE || message == WM_MOUSELEAVE) {
+      int row = 0;
+      if (message == WM_MOUSEMOVE) {
+        TCHITTESTINFO hit = {0};
+        hit.pt.x = (short)LOWORD(lparam);
+        hit.pt.y = (short)HIWORD(lparam);
+        row = TabCtrl_HitTest(window, &hit) + 1;
+      }
+      if (row != book->row_hot) {
+        if (!book->row_hot && row) {
+          TRACKMOUSEEVENT track = {sizeof(track), TME_LEAVE, window, 0};
+          TrackMouseEvent(&track);
+        }
+        book->row_hot = row;
+        InvalidateRect(window, NULL, FALSE);
+      }
+    }
     if (message == WM_ERASEBKGND) return TRUE;
     if (message == WM_PAINT || message == WM_PRINTCLIENT) {
       PAINTSTRUCT ps;
@@ -3348,8 +3384,9 @@ static LRESULT CALLBACK book_proc(HWND window, UINT message, WPARAM wparam, LPAR
         item.cchTextMax = 128;
         if (!TabCtrl_GetItemRect(window, i, &rect) || !SendMessageW(window, TCM_GETITEMW, i, (LPARAM)&item)) continue;
         int active = i == selected;
-        fill_area(dc, &rect, active ? HOVER : GRAY10);
-        outline(dc, rect, GRAY30, 1);
+        int hot = i + 1 == book->row_hot;
+        fill_area(dc, &rect, active ? GRAY20 : hot ? HOVER : GRAY10);
+        outline(dc, rect, g_strong_contrast ? GRAY30 : yaca_fx_color(GRAY10, GRAY30, 132), 1);
         if (active) {
           RECT stripe = rect;
           stripe.bottom = stripe.top + scale(2);
@@ -3358,7 +3395,7 @@ static LRESULT CALLBACK book_proc(HWND window, UINT message, WPARAM wparam, LPAR
           if (GetFocus() == window) { InflateRect(&rect, -scale(3), -scale(3)); DrawFocusRect(dc, &rect); }
         }
         SelectObject(dc, active ? g_font_strong : g_font_ui);
-        SetTextColor(dc, active ? BLUE : INK);
+        SetTextColor(dc, active || hot ? BLUE : INK);
         DrawTextW(dc, name, -1, &rect, DT_SINGLELINE | DT_CENTER | DT_VCENTER | DT_NOPREFIX);
       }
       RestoreDC(dc, saved);
@@ -4467,8 +4504,8 @@ static int l_ui_enable(lua_State *L)
   return 0;
 }
 
-/* Lua: ui_show(id, visible) shows or hides a window; top-level windows are activated when shown.
- * @param L lua_State* Lua state holding the handle id and a boolean.
+/* Lua: ui_show(id, visible, ready) shows or hides a window and activates top-level windows.
+ * @param L lua_State* Handle id, visibility and optional flag to publish a fully laid out settings page.
  * @return int result 0 values.
  * @effect Changes visibility and may change the foreground window.
  */
@@ -4479,6 +4516,10 @@ static int l_ui_show(lua_State *L)
   if (handle->kind != UI_WINDOW && handle->kind != UI_DIALOG &&
       ((GetWindowLongW(handle->window, GWL_STYLE) & WS_VISIBLE) != 0) == visible) return 0;
   ShowWindow(handle->window, visible ? SW_SHOW : SW_HIDE);
+  if (!IsRectEmpty(&handle->field) && handle->parent)
+    InvalidateRect(g_handles[handle->parent].window, &handle->field, FALSE);
+  if (visible && handle->kind == UI_PAGE && lua_toboolean(L, 3) && IsWindowVisible(handle->window))
+    RedrawWindow(handle->window, NULL, NULL, RDW_INVALIDATE | RDW_FRAME | RDW_ERASE | RDW_ALLCHILDREN | RDW_UPDATENOW);
   if (visible && (handle->kind == UI_WINDOW || handle->kind == UI_DIALOG)) {
     UpdateWindow(handle->window);
     SetForegroundWindow(handle->window);
@@ -5340,6 +5381,8 @@ static int l_ui_rich_truncate(lua_State *L)
   POINT position;
   range.cpMin = (LONG)luaL_checkinteger(L, 2);
   range.cpMax = -1;
+  while (handle->figure_count && handle->figures[handle->figure_count - 1] >= range.cpMin)
+    --handle->figure_count;
   while (handle->used && handle->spans[handle->used - 1].first >= range.cpMin) --handle->used;
   if (handle->used && handle->spans[handle->used - 1].last > range.cpMin)
     handle->spans[handle->used - 1].last = range.cpMin;
@@ -5659,7 +5702,9 @@ static int l_ui_inline(lua_State *L)
   LONG start = rich_length(window);
   CHARRANGE tail = {start, start};
   SendMessageW(window, EM_EXSETSEL, 0, (LPARAM)&tail);
-  if (yaca_inline_picture(window, id, width, g_dpi) && rich_length(window) > start) {
+  if (handle->figure_count < (int)(sizeof(handle->figures) / sizeof(handle->figures[0])) &&
+      yaca_inline_picture(window, id, width, g_dpi) && rich_length(window) > start) {
+    handle->figures[handle->figure_count++] = start;
     DWORD mask = (DWORD)SendMessageW(window, EM_GETEVENTMASK, 0, 0);
     SendMessageW(window, EM_SETEVENTMASK, 0, mask | ENM_MOUSEEVENTS);
     lua_pushinteger(L, start);
@@ -6029,6 +6074,10 @@ static int l_ui_run(lua_State *L)
       if (message.message == WM_KEYDOWN && (message.wParam == VK_ESCAPE || message.wParam == VK_RETURN) &&
           child && g_handles[child].kind == UI_COMBO && SendMessageW(message.hwnd, CB_GETDROPPEDSTATE, 0, 0)) {
         DispatchMessageW(&message);
+        continue;
+      }
+      if (dialog && message.message == WM_KEYDOWN && message.wParam == VK_ESCAPE && !g_handles[child].composing) {
+        if (!(message.lParam & (1L << 30))) yaca_event_push("ui", id, "cancel", 0, NULL, 0);
         continue;
       }
       if (message.message == WM_MOUSEMOVE && !dialog && g_motion) {

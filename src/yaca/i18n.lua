@@ -27,7 +27,12 @@ local STRINGS = {
         ssh_hint = "请核对 SSH 主机指纹。私钥路径可留空。密码和私钥口令仅保留到程序退出。",
         ssh_alias = "连接别名",
         ssh_invalid = "请检查 SSH 地址、用户名、SHA256 指纹和私钥路径。",
-        rdp_bad = "请输入有效的主机名或 IP 地址。",
+        rdp_bad = "请输入有效的主机名或 IP 地址。端口请单独填写。",
+        remote_limit = "最多可配置 128 个远程连接。",
+        ssh_host_bad = "请填写主机名或 IP 地址，用户名、端口分别填写。",
+        ssh_user_bad = "请输入远程用户名。",
+        ssh_pin_bad = "请填写以 SHA256: 开头的完整主机指纹。",
+        ssh_key_bad = "私钥路径须为绝对路径。使用密码时可留空。",
         remote_note = "备注",
         remote_type = "连接方式",
         remote_profiles = "连接列表",
@@ -41,7 +46,7 @@ local STRINGS = {
         draft_profile = "未保存。测试连接只使用当前输入。",
         cancel_test = "停止测试",
         rdp_missing = "无法启动远程桌面客户端。请检查系统是否提供 mstsc.exe。",
-        alias_bad = "别名可用英文字母、数字、点、下划线和短横线。",
+        alias_bad = "请输入 1 至 48 位别名，可用英文字母、数字、点、下划线和短横线。",
         alias_duplicate = "此别名已使用。请换一个别名。",
         port_bad = "端口范围为 1 至 65535。",
         remote_active = "SSH 已可用。",
@@ -141,7 +146,7 @@ local STRINGS = {
         connection_first = "点击“新增”，选择模型服务并填写 API Key。本地模型和兼容接口可选“自定义”。",
         selected_connection = "所选连接",
         connection_summary = "上下文长度  %d     默认思考等级  %s     超时  %d 秒",
-        probe_hint = "点击指示灯测试连接。",
+        probe_hint = "测试发送 ping，不包含对话内容。",
         key_storage = "密钥存储",
         key_windows = "Windows 保护",
         key_password = "密码加密",
@@ -485,10 +490,31 @@ local STRINGS = {
         animations = "启用界面动画",
         animation_hint = "旧电脑或远程桌面上可关闭。系统关闭窗口动画时，此设置不生效。",
         btw_title = "随问  %sask",
-        btw_desc = "参考当前对话的近期内容，单独回答一个问题。不会调用工具或保存问答。",
+        btw_desc = "参考主对话，单独回答。本窗口不调用工具，关闭后清空。",
+        btw_start = "想了解哪个细节？",
+        btw_intro = "在下方输入问题，或选择一个示例再编辑。",
+        btw_access = "解释“拒绝访问”",
+        btw_access_text = "Windows 提示“拒绝访问”时，应先核对哪些信息？",
+        btw_log = "读懂一条日志",
+        btw_log_text = "一条错误日志通常包含哪些信息？应怎样区分发生时间、错误码和原因？",
+        btw_explain = "解释最近的报错",
+        btw_explain_text = "最近一次报错说明了什么？请区分已知事实和可能的原因。",
+        btw_check = "梳理当前进展",
+        btw_check_text = "请简要概括目前的进展和仍需核实的事项。",
+        btw_previous = "上一次随问",
+        btw_next = "下一次随问",
+        btw_example = "填入问题，不立即发送",
+        btw_ready = "就绪",
+        btw_input = "每次提问独立作答，不带入之前的随问。",
+        btw_keys = "%s 提问    %s 换行    Esc 停止或关闭",
+        btw_reuse = "重新编辑",
+        btw_failed = "这次没有获得答复",
+        btw_stop_tip = "仅停止这次随问，保留已收到的部分",
+        btw_send_tip = "单独向当前模型提问",
         btw_label = "问题",
         btw_answer = "答复",
         btw_wait = "正在等待答复...",
+        btw_streaming = "正在回答…",
         btw_ask = "提问",
         btw_done = "答复完成",
         btw_no_tools = "模型请求使用工具。随问未执行任何操作。",
@@ -717,7 +743,12 @@ local STRINGS = {
         ssh_hint = "Check the SSH host fingerprint. The private key path is optional. Passwords and passphrases are kept only until exit.",
         ssh_alias = "Alias",
         ssh_invalid = "Check the host, user, SHA256 fingerprint and private key path.",
-        rdp_bad = "Enter a valid host name or IP address.",
+        rdp_bad = "Enter a valid host or IP address. Specify the port separately.",
+        remote_limit = "Up to 128 remote profiles are supported.",
+        ssh_host_bad = "Enter a host or IP address without a user name or port.",
+        ssh_user_bad = "Enter the remote user name.",
+        ssh_pin_bad = "Enter the full host fingerprint beginning with SHA256:.",
+        ssh_key_bad = "Enter an absolute private key path or leave it empty for password access.",
         remote_note = "Note",
         remote_type = "Protocol",
         remote_profiles = "Profiles",
@@ -731,7 +762,7 @@ local STRINGS = {
         draft_profile = "Unsaved. A test uses the values shown here.",
         cancel_test = "Stop test",
         rdp_missing = "Cannot launch Remote Desktop. Check that mstsc.exe is installed.",
-        alias_bad = "Use letters, digits, dots, underscores or hyphens for the alias.",
+        alias_bad = "Enter a 1–48 character alias using letters, digits, dots, underscores or hyphens.",
         alias_duplicate = "Alias already in use. Choose a different one.",
         port_bad = "Port must be between 1 and 65535.",
         remote_active = "SSH is ready.",
@@ -831,7 +862,7 @@ local STRINGS = {
         connection_first = "Select Add, choose a service and enter your API key. For a local model or compatible endpoint, select Custom.",
         selected_connection = "Selected connection",
         connection_summary = "Context  %d     Default reasoning  %s     Timeout  %d s",
-        probe_hint = "Click the light to test the connection.",
+        probe_hint = "The test sends a ping and omits chat history.",
         key_storage = "Key storage",
         key_windows = "Windows protection",
         key_password = "Password encryption",
@@ -1175,10 +1206,31 @@ local STRINGS = {
         animations = "Enable animations",
         animation_hint = "Turn this off on slower PCs or remote desktops. Windows animation settings take precedence.",
         btw_title = "Side question  %sask",
-        btw_desc = "Uses recent context. No tools are run, and the exchange is not saved.",
+        btw_desc = "Uses the main chat. No tools. Answers are cleared on close.",
+        btw_start = "What would you like to know?",
+        btw_intro = "Enter a question below or choose a draft to edit.",
+        btw_access = "Access denied",
+        btw_access_text = "What should I check first when Windows reports access denied?",
+        btw_log = "Read a log entry",
+        btw_log_text = "How do I identify the timestamp, error code and cause in a log entry?",
+        btw_explain = "Explain the last error",
+        btw_explain_text = "What does the last error mean? Distinguish known facts from possible causes.",
+        btw_check = "Summarize progress",
+        btw_check_text = "Summarize the progress so far and what is left to verify.",
+        btw_previous = "Previous question",
+        btw_next = "Next question",
+        btw_example = "Insert a draft without sending it",
+        btw_ready = "Ready",
+        btw_input = "Each question is independent of previous side questions.",
+        btw_keys = "%s Ask    %s New line    Esc Stop or close",
+        btw_reuse = "Edit again",
+        btw_failed = "No reply received",
+        btw_stop_tip = "Stop this question only and keep the partial answer",
+        btw_send_tip = "Ask the current model independently",
         btw_label = "Question",
         btw_answer = "Answer",
         btw_wait = "Waiting for a reply...",
+        btw_streaming = "Answering…",
         btw_ask = "Ask",
         btw_done = "Answer received",
         btw_no_tools = "The model requested a tool. No action was taken.",
@@ -1406,13 +1458,24 @@ function M.choose(setting, ui_language)
     return M.language
 end
 
--- Look up and format a string.
+local singular = { code_lines = "%d line", workspace_count = "%d chat", folder_count = "%d item",
+    more_lines = "… %d more line" }
+
+-- Look up and format a string, including singular English labels for counts in the desktop.
 --@param key string String key.
 --@param ... any Values for string.format placeholders.
 --@return string Localized text, or the key itself when missing.
 --@error Propagates a formatting error when supplied values do not match the placeholders.
 function M.t(key, ...)
     local text = STRINGS[M.language][key] or STRINGS.en[key] or key
+    if M.language == "en" then
+        local first, second, third = ...
+        if singular[key] and first == 1 then text = singular[key]
+        elseif key == "zip_count" then
+            text = (first == 1 and "%d item, " or "%d items, ") ..
+                (second == 1 and "%d byte uncompressed." or "%d bytes uncompressed.")
+        elseif key == "relocate_confirm" and third == 1 then text = text:gsub("chats", "chat") end
+    end
     if select("#", ...) > 0 then return string.format(text, ...) end
     return text
 end

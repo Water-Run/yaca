@@ -297,7 +297,10 @@ end
 function M.show_modal(dialog, owner)
     if type(owner) == "table" then
         native.ui_show(dialog, true)
-        if owner.parent then owner.parent.mark = owner.mark end
+        if owner.parent then
+            owner.parent.mark = owner.mark
+            native.ui_show(owner.page, true, true)
+        end
         return
     end
     owner = M.root(owner)

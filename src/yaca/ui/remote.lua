@@ -14,6 +14,9 @@ local util = require("yaca.util")
 local t = require("yaca.i18n").t
 local M = {}
 local fields = { "alias", "host", "port", "user", "fingerprint", "key", "secret", "note", "prompt" }
+local targets = { alias_bad = "alias", alias_duplicate = "alias", port_bad = "port", ssh_host_bad = "host",
+    ssh_user_bad = "user", ssh_pin_bad = "fingerprint", ssh_key_bad = "key", rdp_bad = "host",
+    remote_prompt_long = "prompt" }
 
 -- Open one remote profile editor with a shared list and separate protocol-specific fields.
 --@param owner table Settings section.
@@ -104,6 +107,7 @@ function M.show(owner, settings, saved)
         kit.items(list, rows, index)
         native.ui_show(empty, #rows == 0)
         native.ui_show(list, #rows ~= 0)
+        native.ui_enable(add, #rows < remote.limit)
         native.ui_enable(remove, index > 0 and not owner.dirty)
         native.ui_enable(connect, index > 0 and kind == "rdp" and not owner.dirty and not owner.invalid)
     end
@@ -114,6 +118,7 @@ function M.show(owner, settings, saved)
     local function bind(i)
         local row = settings.remotes[i] or remote.blank()
         kit.mask(edits.secret, false)
+        native.ui_flag(status, 0)
         index, kind, owner.invalid = i, row.kind, false
         owner.dirty = false
         native.ui_index(protocol, kind == "rdp" and 2 or 1)
@@ -153,7 +158,9 @@ function M.show(owner, settings, saved)
         if problem then
             owner.invalid = true
             native.ui_text(status, t(problem))
+            native.ui_flag(status, 1)
             native.ui_enable(connect, false)
+            if targets[problem] then native.ui_focus(edits[targets[problem]]) end
             return
         end
         local rows = { table.unpack(settings.remotes) }
@@ -182,6 +189,7 @@ function M.show(owner, settings, saved)
                 if text == snapshot[field] then return end
                 snapshot[field] = text
                 if field ~= "secret" and field ~= "alias" and field ~= "note" and field ~= "prompt" then
+                    kit.mask(edits.secret, false)
                     snapshot.secret = ""
                     native.ui_text(edits.secret, "")
                 end
@@ -189,6 +197,7 @@ function M.show(owner, settings, saved)
         end
         native.ui_enable(connect, false)
         native.ui_enable(remove, false)
+        native.ui_flag(status, 0)
         owner.dirty = true
         native.ui_text(status, t("code_dirty"))
     end

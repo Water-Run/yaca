@@ -405,6 +405,11 @@ test("independent remote targets", function()
     equal(ssh.instructions(context, "TEST-1"), nil)
     assert(ssh.instructions(context, "test-3"):find(rows[3].prompt, 1, true))
     assert(not ssh.target(rows, "test-2") and not remote.host("name /admin"))
+    for _, address in ipairs({ "127.0.0.1", "::1", "[::1]", "fe80::1", "::ffff:192.0.2.8", "old-server.local." }) do
+        assert(remote.host(address), address)
+    end
+    for _, bad in ipairs({ ":", "a:22", "127.0.0.1:3389", "10.300.2.3", "::1::2", "1:::[2]", "1:2:3:4:5:6:7:8:9",
+        "a..example", "test:wrong", "::ffff:192.0.2.999" }) do assert(not remote.host(bad), bad) end
     local list = require("yaca.agent.tools").definitions("standard", {}, {}, rows)
     local description, desktop
     for _, spec in ipairs(list) do

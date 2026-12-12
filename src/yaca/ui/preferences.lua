@@ -139,13 +139,15 @@ local function create(tab, app, menu)
         end
         tab.current, tab.mark = page, page.mark
         tab.place_section()
-        native.ui_show(page.page, true)
+        -- Newly allocated sections stay hidden until kit.show_modal finishes their first layout.
+        if not page.body then return end
         if page.mark then
             page.mark.reduced = not app.settings.animate or app.settings.high_contrast
             page.mark.shown = true
             motion.set(page.mark, "idle")
         end
-        if page.body then kit.dispatch({ id = page.body, type = "reload" }) end
+        kit.dispatch({ id = page.body, type = "reload" })
+        native.ui_show(page.page, true, true)
         if page.focus and kit.belongs(page.focus, page.page) then native.ui_focus(page.focus) end
     end
     -- Forward a shared catalog or backup status refresh only to its live property page.

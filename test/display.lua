@@ -21,7 +21,13 @@ driver.observe_self()
 local lang = arg[1] == "en" and "en" or "zh"
 local theme = arg[2] == "dark" and "dark" or "light"
 local settings = assert(config.load(data))
-assert(config.change(settings, { language = lang, theme = theme, animate = false, automatic = false }))
+local preferences = { language = lang, theme = theme, animate = false, automatic = false }
+if arg[4] == "configured" then
+    preferences.protocol = "openai"
+    preferences.endpoint = "http://127.0.0.1:1/v1/chat/completions"
+    preferences.model = "offline-layout"
+end
+assert(config.change(settings, preferences))
 local app = assert(require("yaca.app").start({ "--selftest" }))
 local main = assert(driver.find(0, "YacaWindow"))
 local issues, reported = 0, {}
@@ -118,6 +124,7 @@ local function visit()
         io.stdout:flush()
     end
     print("geometry exceptions", issues)
+    assert(issues == 0, "overlapping property controls")
     native.ui_quit(0)
 end
 

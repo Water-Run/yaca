@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-12
+Date: 2026-12-13
 File: remote.lua
 Description: Typed remote profiles shared by Settings, the SSH tool and the interactive Remote Desktop launcher. Notes, endpoints and authentication data never become advertised tool descriptions.
 ]]
@@ -22,14 +22,51 @@ function M.blank(kind)
         user = "", fingerprint = "", key = "", note = "", prompt = "", secret = "" }
 end
 
+-- Check dotted decimal before treating a numeric literal as a DNS name.
+--@param value string Address without brackets or port.
+--@return boolean True for four decimal octets in range.
+local function ipv4(value)
+    local n = 0
+    for part in (value .. "."):gmatch("(.-)%.") do
+        if not part:match("^%d%d?%d?$") or tonumber(part) > 255 then return false end
+        n = n + 1
+    end
+    return n == 4
+end
+
+-- Count hexadecimal groups and the optional final IPv4 pair in an IPv6 literal.
+--@param value string Unbracketed address, without scope names or a separate port.
+--@return boolean True for eight groups or a single valid compression gap.
+local function ipv6(value)
+    if not value:match("^[%x:%.]+$") or value:find(":::", 1, true) then return false end
+    if value:find(".", 1, true) then
+        local tail = value:match(":([%d%.]+)$")
+        if not tail or not ipv4(tail) then return false end
+        value = value:sub(1, -#tail - 1) .. "0:0"
+    end
+    if value:match("^:[^:]") or value:match("[^:]:$") then return false end
+    local _, gaps = value:gsub("::", "")
+    local count = 0
+    for part in value:gmatch("[^:]+") do
+        if #part > 4 then return false end
+        count = count + 1
+    end
+    return gaps == 0 and count == 8 or gaps == 1 and count < 8
+end
+
 -- Validate a host for the Windows client without accepting switches, URI syntax or shell expressions.
 --@param host string Hostname, IPv4 address or IPv6 literal.
 --@return boolean True for a single host, excluding ports and command arguments.
 function M.host(host)
-    if type(host) ~= "string" or #host > 255 then return false end
-    if host:match("^[%w][%w%.%-_]*$") then return true end
-    local value = host:match("^%[([%x:%.]+)%]$") or host
-    return value:match("^[%x:%.]+$") ~= nil and value:find(":", 1, true) ~= nil
+    if type(host) ~= "string" or host == "" or #host > 255 then return false end
+    if host:find(":", 1, true) then return ipv6(host:match("^%[(.+)%]$") or host) end
+    if host:find(".", 1, true) and host:match("^[%d%.]+$") then return ipv4(host) end
+    local name = host:gsub("%.$", "")
+    if not name:match("^[%w][%w%.%-_]*$") or name:find("..", 1, true) then return false end
+    for part in name:gmatch("[^.]+") do
+        if #part > 63 or part:match("^%-") or part:match("%-$") then return false end
+    end
+    return true
 end
 
 -- Validate an endpoint and reject an alias already used by another SSH or RDP entry.
@@ -43,11 +80,18 @@ function M.issue(rows, index, row)
     if not row.port or math.type(row.port) ~= "integer" or row.port < 1 or row.port > 65535 then return "port_bad" end
     if row.kind == "rdp" then
         if not M.host(row.host) then return "rdp_bad" end
-    elseif row.kind ~= "ssh" or not ssh.valid(row) then return "ssh_invalid" end
+    elseif row.kind == "ssh" then
+        if row.host == "" or #row.host > 255 or row.host:find("[%s%c/\\@]") or
+            (row.host:find(":", 1, true) and not ipv6(row.host)) then return "ssh_host_bad" end
+        if row.user == "" or row.user:find("%c") then return "ssh_user_bad" end
+        if not ssh.pin(row.fingerprint) then return "ssh_pin_bad" end
+        if row.key ~= "" and not util.is_absolute(row.key) then return "ssh_key_bad" end
+        if not ssh.valid(row) then return "ssh_invalid" end
+    else return "ssh_invalid" end
     for i, target in ipairs(rows) do
         if i ~= index and target.alias:lower() == row.alias:lower() then return "alias_duplicate" end
     end
-    if index == 0 and #rows >= M.limit then return "model_limit" end
+    if index == 0 and #rows >= M.limit then return "remote_limit" end
 end
 
 -- Resolve an unambiguous RDP alias, checking the actual record again at the dispatch boundary.

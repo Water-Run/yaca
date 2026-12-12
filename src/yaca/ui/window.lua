@@ -82,6 +82,7 @@ local function navigation(self)
         kit.on(id, "click", function(event)
             local draft = native.ui_text(self.input)
             native.ui_text(self.input, (draft ~= "" and draft .. "\r\n" or "") .. t("example_" .. index))
+            self.suggest(true)
             native.ui_focus(self.input)
         end)
     end

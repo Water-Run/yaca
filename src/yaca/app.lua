@@ -835,7 +835,7 @@ local function leave(tab)
     if not chat then return end
     chat.window.shown = false
     motion.stop(chat.window)
-    if chat.question then native.ui_show(chat.question.dialog, false) end
+    if chat.question then question.visible(chat, false) end
 end
 
 -- Resume the selected document and refresh its menu state.
@@ -860,7 +860,7 @@ local function enter(app, tab)
     window.layout(view)
     refresh(chat)
     motion.set(view, view.welcome and "welcome" or view.busy and "waiting" or "idle")
-    if chat.question then native.ui_show(chat.question.dialog, true) end
+    if chat.question then question.visible(chat, true) end
     review(chat)
 end
 
@@ -1820,6 +1820,7 @@ function M.start(argv)
         if not view then return end
         view.minimized = app.minimized
         motion.stop(view)
+        if item.chat and item.chat.question then question.visible(item.chat, not app.minimized) end
         if not app.minimized then
             motion.set(view, view.busy and "waiting" or "idle")
             if item.chat then review(item.chat) end

@@ -10,7 +10,7 @@ yaca 1.0.0
 
 :Status:    Development version, not yet released.
             Target qualification pending.
-:Platforms: Windows 2000 through Windows 11 (design target), x86 and x64
+:Platforms: Windows XP SP3 through Windows 11 (design target), x86 and x64
 :License:   GNU General Public License v3.0
 :Copyright: © 2026 WaterRun
 
@@ -26,11 +26,11 @@ English | `简体中文 <README-zh.rst>`__
 
 yaca, short for Yet Another Coding Agent, is a general-purpose AI agent
 with a traditional Windows interface. Like Lua, yaca is designed to be
-simple and lightweight. A single file of about 12 MB contains the
+simple and lightweight. A single file of about 13 MB contains the
 program, Lua 5.5.1 and the illustrated guide. Put ``yaca.exe`` on a PC
 or a USB drive and double-click it to run. No installation is required.
 
-The design spans Windows 2000 through Windows 11. On an older computer,
+The design spans Windows XP SP3 through Windows 11. On an older computer,
 the built-in file tools and Lua let you examine logs without installing
 a separate scripting environment.
 
@@ -60,8 +60,8 @@ test. The screenshots show Windows 11 with a local test service.
 ~~~~~~~~~~~~~~~~~
 
 =============  =============================================================
-Windows        One program for 32-bit and 64-bit Windows. Windows 2000 is
-               a design target and has not been tested on a device.
+Windows        One program for 32-bit and 64-bit Windows. Windows XP SP3
+               and Windows 7 SP1 have not been tested on hardware.
 Storage        A writable program folder with room for settings and
                conversations.
 Model          An OpenAI-compatible service or an Anthropic Messages
@@ -418,9 +418,12 @@ results. It can run alongside the main task without calling tools or
 redirecting that task. Each question stands alone. The model service
 still receives the question and its context.
 
-Stopping a side question or closing its window affects only that question.
-The exchange is not saved to the conversation file. To keep an answer,
-click **Copy reply** before closing the window or asking again.
+You can draft a new question while the reply arrives. Press ``Esc`` to
+stop the current answer and keep the part already received. The arrow
+buttons recall the last eight questions. **Edit again** places a
+question in an empty editor. To keep an answer, click **Copy reply**.
+This history stays out of the conversation file and is cleared when
+you close the side window.
 
 4.4 Review a file change
 ~~~~~~~~~~~~~~~~~~~~~~~~

@@ -88,6 +88,8 @@ build/host/lua.exe test/run.lua
 build/host/lua.exe test/protected.lua build/out/yaca.exe
 build/host/lua.exe test/review.lua build/out/yaca.exe
 build/host/lua.exe test/inline.lua build/out/yaca.exe
+build/host/lua.exe test/sideview.lua build/out/yaca.exe
+build/host/lua.exe test/illustration.lua build/out/yaca.exe
 build/host/lua.exe test/stop.lua build/out/yaca.exe
 build/host/lua.exe test/window.lua build/out/yaca.exe
 build/host/lua.exe test/tasks.lua build/out/yaca.exe
@@ -132,6 +134,8 @@ build/host/lua.exe test/shells.lua
 | `test/workflow.lua` | 悬浮标记、分隔条、命令、快捷键、致谢、备份、运行中改名和 RDP 权限 |
 | `test/live.lua` | 仅明确授权实测时设置 `YACA_LIVE_PROFILE` 指向本机使用 Windows 保护的 DeepSeek 配置。第一参数为 exe 路径，第二参数留空验证五轮及随问，传 `review` 验证独立审批和中文多工具任务。使用独立工作目录和临时配置，产生 API 费用，未配置时跳过 |
 | `test/tasks.lua` | 多标签并行、后台审批、XML、历史、溢出和两种协议下随问的取消与隔离 |
+| `test/sideview.lua` | 随问的双语、窄窗、键盘、草稿、取消、历史上限、重新编辑及关闭后清空 |
+| `test/illustration.lua` | 双语首章插图命中，检查缩小及 Esc 后的首行和原选区，实点上一项和下一项 |
 | `test/transport.lua` | HTTP 分块、断流、空正文、代理、连接失败，以及两种模型协议的 503 重试、401 和不完整响应 |
 | `test/large_context.lua` | 记录 XML 大小、目录扫描、读取及保存耗时，不含排版 |
 | `test/shells.lua` | 运行本机可用的 Windows PowerShell 和 pwsh |

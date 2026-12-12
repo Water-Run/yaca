@@ -10,7 +10,7 @@ yaca 1.0.0: Third-Party Notices
 
 :Status:    Development version, not yet released.
             Target qualification pending.
-:Platforms: Windows 2000 through Windows 11 (design target), x86 and x64
+:Platforms: Windows XP SP3 through Windows 11 (design target), x86 and x64
 :License:   GNU General Public License v3.0 for yaca.
             See `LICENSE <LICENSE>`__.
 :Copyright: © 2026 WaterRun

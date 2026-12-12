@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-12
+Date: 2026-12-13
 File: window.lua
 Description: Exercise one private copy at a time, including startup recovery, native documents, live property pages, asynchronous workspaces, independent tasks, shortcuts and side questions.
 ]]
@@ -87,6 +87,11 @@ f.case("Recovery, SSH settings, reopening and administrator menu", function(root
     local copies = assert(native.fs_list(data .. "\\Archive"))
     assert(#copies == 1 and native.fs_read(data .. "\\Archive\\" .. copies[1].name .. "\\sessions\\former.dat") == "unrelated file")
     local ssh = menu(main, 1210, "Remote connections")
+    click(ssh, "Save")
+    assert(op(field(ssh, 1), "focus") == 1, "missing alias not focused")
+    op(field(ssh, 1), "text", "fixture")
+    click(ssh, "Save")
+    assert(op(field(ssh, 2), "focus") == 1, "missing host not focused")
     for _, row in ipairs({ { 1, "fixture" }, { 2, "127.0.0.1" }, { 4, "test-user" },
         { 5, "SHA256:" .. string.rep("A", 43) }, { 7, "TEST-ONLY-SECRET" } }) do
         op(field(ssh, row[1]), "text", row[2])
@@ -101,6 +106,9 @@ f.case("Recovery, SSH settings, reopening and administrator menu", function(root
     op(field(ssh, 1, "ComboBox"), "choose", 2)
     wait(150)
     op(field(ssh, 1), "text", "desk")
+    op(field(ssh, 2), "text", "127.0.0.1:3389")
+    click(ssh, "Save")
+    assert(op(field(ssh, 2), "focus") == 1 and #config.load(data).remotes == 1)
     op(field(ssh, 2), "text", "localhost")
     click(ssh, "Save")
     -- Both profile edits use a deferred write and may take longer on a busy Server 2008 session.
