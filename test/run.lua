@@ -751,14 +751,14 @@ test("Context validation and concurrency", function()
         assert(not sessions.location(id), id)
     end
     local session = sessions.new("c:\\work")
-    local address = session.id
     local data_text = "full <message> & '汉字'\0\r\n"
     session.messages = { { role = "user", content = data_text }, { role = "assistant", content = "a & <b>\r\n",
         tool_calls = { { id = "1", name = "read", arguments = '{"items":[1,true,false,null,{}],"path":"x"}' } } },
         { role = "tool", tool_call_id = "1", content = "ok", name = "read" } }
     assert(sessions.save(data, session))
     assert(sessions.save(data, session))
-    equal(session.id, address)
+    assert(not session.id:find("Untitled Conversation", 1, true))
+    equal(session.title, util.basename(session.id))
     equal(#sessions.list(data), 1)
     equal(session.generation, 2)
     local file = util.join(data, "CONTEXT\\" .. session.id .. ".xml")
@@ -769,10 +769,14 @@ test("Context validation and concurrency", function()
     equal(a.messages[1].content, data_text)
     equal(a.messages[2].content, session.messages[2].content)
     equal(a.messages[2].tool_calls[1].arguments, session.messages[2].tool_calls[1].arguments)
-    a.title = "saved"
-    assert(sessions.save(data, a))
+    local original_hash = a.hash
+    assert(sessions.save(data, a, "saved"))
     assert(not sessions.save(data, b))
     equal(sessions.load(data, a.id).title, "saved")
+    equal(sessions.load(data, a.id).hash, original_hash)
+    assert(not native.fs_stat(file))
+    session = a
+    file = assert(sessions.path(data, a.id))
     for _, invalid in ipairs({ "", "<!DOCTYPE x>", "<x>&unknown;</x>", "<x> &</x>",
         bytes:gsub('schemaVersion="1.0.0"', 'schemaVersion="2.0.0"'), bytes:gsub('digest="', 'digest="0'),
         bytes:gsub('seq="2"', 'seq="4"'), (bytes:gsub("<CallId>1", "<CallId>other")) }) do

@@ -609,7 +609,8 @@ local function build_library(lua_dir, tls_dir, pem, markdown, expat, ssh)
         rmtree(OBJ .. "/native")
         write_file(native_stamp, snapshot)
     end
-    local includes = { lua_dir .. "/src", tls_dir .. "/include", markdown .. "/src", expat .. "/lib", ssh .. "/include", ROOT .. "/native", GEN }
+    local codec = extract(deps.libarchive, fetch(deps.libarchive)) .. "/libarchive"
+    local includes = { lua_dir .. "/src", tls_dir .. "/include", markdown .. "/src", expat .. "/lib", ssh .. "/include", ROOT .. "/native", GEN, codec }
     local flags = { "-Wall", "-Wextra", "-Wno-unused-parameter", "-DXML_STATIC" }
     local objects = compile(native_sources, OBJ .. "/native", includes, flags)
     for _, object in ipairs(compile(tls_sources, OBJ .. "/mbedtls", { tls_dir .. "/include", tls_dir .. "/library" }, {})) do
@@ -628,6 +629,24 @@ local function build_library(lua_dir, tls_dir, pem, markdown, expat, ssh)
     for _, object in ipairs(compile(ssh_sources, ssh_dir,
         { ssh .. "/include", ssh .. "/src", tls_dir .. "/include" },
         { "-DLIBSSH2_MBEDTLS", "-DLIBSSH2_STATIC", "-DLIBSSH2_NO_DSA" })) do
+        objects[#objects + 1] = object
+    end
+    local readers = {}
+    for _, name in ipairs({ "archive_entry", "archive_entry_sparse", "archive_entry_xattr", "archive_read",
+        "archive_read_open_memory", "archive_read_support_filter_gzip", "archive_read_support_format_cab",
+        "archive_read_support_format_rar", "archive_read_support_format_rar5", "archive_read_support_format_tar",
+        "archive_string", "archive_string_sprintf", "archive_time", "archive_util", "archive_virtual",
+        "archive_windows", "archive_blake2sp_ref", "archive_blake2s_ref", "archive_acl", "archive_check_magic",
+        "archive_crc32", "archive_ppmd7" }) do readers[#readers + 1] = codec .. "/" .. name .. ".c" end
+    local platform = ROOT .. "/native/archive_port"
+    local marker = OBJ .. "/archive-inputs"
+    local stamp = table.concat({ identity, deps.libarchive.sha256, read_file(platform .. "/config.h") }, "\n")
+    if not exists(marker) or read_file(marker) ~= stamp then
+        rmtree(OBJ .. "/archive")
+        write_file(marker, stamp)
+    end
+    for _, object in ipairs(compile(readers, OBJ .. "/archive", { platform, codec },
+        { "-DHAVE_CONFIG_H=1", "-DLIBARCHIVE_STATIC", "-DNTDDI_VERSION=0x05010000", "-Os" })) do
         objects[#objects + 1] = object
     end
     archive("libyaca.a", objects)

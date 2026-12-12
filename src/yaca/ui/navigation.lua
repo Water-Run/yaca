@@ -169,7 +169,7 @@ end
 --@return nil No return value.
 --@effect Commits the mark and updates both groups, preserving the prior state on conflict.
 function M.mark(app, item, remove)
-    local hash = sessions.hash(item.id)
+    local hash = item.hash or sessions.hash(item.id)
     local marks = {}
     for key in pairs(app.settings.marked) do marks[key] = true end
     if marks[hash] then marks[hash] = nil
@@ -177,7 +177,7 @@ function M.mark(app, item, remove)
     else return end
     local ok, err = config.change(app.settings, { marked = marks })
     if not ok then native.ui_message(app.root, t("marked"), tostring(err), "error") return end
-    log.write(app.settings, marks[hash] and "marked" or "unmarked", item.id)
+    log.write(app.settings, marks[hash] and "marked" or "unmarked", item)
     M.refresh(app, not remove)
 end
 
@@ -206,7 +206,7 @@ function M.context(app, item, event)
     local labels = { t("open"), t(app.settings.marked[item.hash] and "unmark" or "mark"), "",
         t("show_xml"), t("locate_xml"), t("visit_folder"), "", t("copy_title"), t("copy"),
         t("copy_path"), t("copy_folder"), t("copy_ref"), "", t("delete"), "",
-        t(app.backups and "backup_now" or "storage") }
+        t(app.backups and "backup_now" or "storage"), t("rename_chat") .. "..." }
     local choice = native.ui_popup(event.id, labels, event.data ~= "key")
     if choice == 1 then app.open(item.id)
     elseif choice == 2 then M.mark(app, item)
@@ -221,6 +221,7 @@ function M.context(app, item, event)
     elseif choice == 14 then app.remove(item)
     elseif choice == 16 then
         if app.backups then backup.request(app, { item }, true) else app.storage() end
+    elseif choice == 17 then app.rename(item)
     end
 end
 

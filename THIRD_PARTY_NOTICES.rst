@@ -36,7 +36,8 @@ Component                    Purpose                 License
 `Expat`_ 2.11.0              XML parser              MIT License (section 4)
 `MD4C`_ 0.6.0                Markdown parser         MIT License (section 3)
 `Mbed TLS`_ 3.6.7            HTTPS connections       Apache License 2.0
-`zlib`_ 1.4                  Relink archive          zlib License
+`libarchive`_ 3.8.11         Archive readers         BSD license (section 6)
+`zlib`_ 1.4                  Compression             zlib License
 `Mozilla CA list`_           Trusted certificates    Mozilla Public License
                                                      2.0
 `luainstaller`_ 1.9.0        Application launcher    GNU Lesser General
@@ -65,6 +66,7 @@ to GitHub, Inc.
 .. _Lua: https://www.lua.org/
 .. _zlib: https://zlib.net/zlib_license.html
 .. _libssh2: https://libssh2.org/
+.. _libarchive: https://github.com/libarchive/libarchive/tree/v3.8.11
 .. _Expat: https://github.com/libexpat/libexpat/tree/R_2_11_0
 .. _MD4C: https://github.com/mity/md4c/tree/v0.6.0
 .. _Mbed TLS: https://github.com/Mbed-TLS/mbedtls/tree/mbedtls-3.6.7
@@ -202,3 +204,44 @@ to GitHub, Inc.
    NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE
    USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY
    OF SUCH DAMAGE.
+
+
+6. libarchive license notices
+-----------------------------
+
+The application uses selected readers from libarchive 3.8.11. The PPMd
+code is based on work by Dmitry Shkarin and Igor Pavlov in the public
+domain. The BLAKE2 reference routines by Samuel Neves are used under
+CC0 1.0. The following notices apply to the included BSD sources.
+
+.. code:: text
+
+   Copyright (c) 2003-2007 Kees Zeelenberg
+   Copyright (c) 2003-2023 Tim Kientzle
+   Copyright (c) 2009 Joerg Sonnenberger
+   Copyright (c) 2009-2012,2014 Michihiro NAKAJIMA
+   Copyright (c) 2011 Andres Mejia
+   Copyright (c) 2016 Martin Matuska
+   Copyright (c) 2018 Grzegorz Antoniak (http://antoniak.org)
+   Copyright © 2025 ARJANEN Loïc Jean David
+   All rights reserved.
+
+   Redistribution and use in source and binary forms, with or without
+   modification, are permitted provided that the following conditions
+   are met:
+   1. Redistributions of source code must retain the above copyright
+      notice, this list of conditions and the following disclaimer.
+   2. Redistributions in binary form must reproduce the above copyright
+      notice, this list of conditions and the following disclaimer in the
+      documentation and/or other materials provided with the distribution.
+
+   THIS SOFTWARE IS PROVIDED BY THE AUTHOR(S) ``AS IS'' AND ANY EXPRESS OR
+   IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES
+   OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED.
+   IN NO EVENT SHALL THE AUTHOR(S) BE LIABLE FOR ANY DIRECT, INDIRECT,
+   INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT
+   NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+   DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+   THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+   (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF
+   THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.

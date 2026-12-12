@@ -19,17 +19,24 @@ local M = {}
 --@param owner integer|table Native owner or tab descriptor.
 --@param title string File name or localized reply label.
 --@param source string Original text in UTF-8 with LF newlines.
+--@param options table|nil Built-in document options, with optional navigation and refresh callbacks.
 --@return integer Dialog handle.
 --@return function Close callback, also used by the built-in window test.
 --@effect Opens an embedded or owned reader and streams large formatted documents to its read-only control in batches.
-function M.show(owner, title, source)
-    local dialog = kit.form(owner, { text = t("reader"), width = 780, height = 600,
+function M.show(owner, title, source, options)
+    local dialog = kit.form(owner, { text = options and title or t("reader"), width = 780, height = 600,
         resize = true, min_width = 456, min_height = 300 })
     local heading = kit.create("label", dialog, { text = title, heading = true, end_ellipsis = true })
-    local mode = kit.create("check", dialog, { text = t("reader_source") })
+    local mode, link
+    if not options then mode = kit.create("check", dialog, { text = t("reader_source") })
+    elseif options.link then
+        link = kit.create("button", dialog, { text = options.link, flat = true })
+        kit.on(link, "click", options.open)
+    end
     local view = { transcript = kit.create("rich", dialog) }
     local status = kit.create("label", dialog, { small = true, rail = true, muted = true, end_ellipsis = true })
-    local copy = kit.create("button", dialog, { text = t("reader_copy"), symbol = "copy" })
+    local copy
+    if not options then copy = kit.create("button", dialog, { text = t("reader_copy"), symbol = "copy" }) end
     local smaller = kit.create("button", dialog, { text = "−" })
     local restore = kit.create("button", dialog, { text = "100%" })
     local larger = kit.create("button", dialog, { text = "+" })
@@ -68,14 +75,16 @@ function M.show(owner, title, source)
         local dpi = kit.px(96)
         w, h = (w * 96) // dpi, (h * 96) // dpi
         native.ui_frame(dialog, 0, kit.px(h - 60))
-        kit.place(heading, 20, 12, w - 194, 32)
-        kit.place(mode, w - 156, 14, 140, 28)
+        kit.place(heading, 20, 12, w - (link and 224 or 194), 32)
+        if mode then kit.place(mode, w - 156, 14, 140, 28) end
+        if link then kit.place(link, w - 200, 12, 184, 31) end
         kit.place(view.transcript, 20, 58, w - 40, h - 132)
-        kit.place(status, 20, h - 42, w - 350, 24)
-        kit.place(smaller, w - 323, h - 47, 34, 34)
-        kit.place(restore, w - 286, h - 47, 62, 34)
-        kit.place(larger, w - 221, h - 47, 34, 34)
-        kit.place(copy, w - 176, h - 48, 156, 36)
+        local x = w - (copy and 323 or 155)
+        kit.place(status, 20, h - 42, x - 27, 24)
+        kit.place(smaller, x, h - 47, 34, 34)
+        kit.place(restore, x + 37, h - 47, 62, 34)
+        kit.place(larger, x + 102, h - 47, 34, 34)
+        if copy then kit.place(copy, w - 176, h - 48, 156, 36) end
     end
     -- Cancel incomplete painting when the view changes or the reader closes.
     --@param none Uses the pending one-shot timer.
@@ -91,7 +100,7 @@ function M.show(owner, title, source)
     local function render(event)
         stop()
         window.truncate(view, 0)
-        local literal = native.ui_checked(mode)
+        local literal = mode and native.ui_checked(mode)
         if not literal and not runs then runs, fallback = markdown.render(source, true) end
         local segments = literal and { { text = source, style = { mono = true, scale = 95 } } } or runs
         local index = 1
@@ -133,14 +142,27 @@ function M.show(owner, title, source)
     --@param event table Copy button notification.
     --@return nil No return value.
     --@effect Writes Unicode text to the clipboard on request.
-    kit.on(copy, "click", function(event)
+    local function copy_source(event)
         local copied = native.ui_copy(dialog, (source:gsub("\n", "\r\n")))
         native.ui_text(status, t(copied and "copied" or "copy_failed"))
-    end)
+    end
+    if copy then kit.on(copy, "click", copy_source) end
     kit.on(dialog, "resize", layout)
     kit.on(dialog, "cancel", close)
     kit.on(dialog, "close", close)
-    kit.on(mode, "click", render)
+    if mode then kit.on(mode, "click", render) end
+    if options and options.refresh then
+        -- Refresh a generated document only when its content actually changed.
+        --@param event table Page activation.
+        --@return nil No return value.
+        --@effect Retains scroll position and parsed runs on ordinary tab switches.
+        kit.on(dialog, "reload", function(event)
+            local updated = options.refresh()
+            if updated == source then return end
+            source, runs = updated, nil
+            render()
+        end)
+    end
     layout()
     kit.show_modal(dialog, owner)
     render()

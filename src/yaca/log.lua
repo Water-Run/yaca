@@ -11,7 +11,7 @@ local sessions = require("yaca.sessions")
 local M = { modes = { "daily", "hourly", "size" } }
 local names = { start = true, exit = true, submitted = true, completed = true, stopped = true, failed = true,
     permission = true, allow = true, deny = true, marked = true, unmarked = true, deleted = true,
-    review_manual = true, review_allow = true, review_deny = true, stopping = true, relocated = true,
+    review_manual = true, review_allow = true, review_deny = true, stopping = true, relocated = true, renamed = true,
     synced = true, backup_failed = true, stale = true, probe_ok = true, probe_failed = true,
     update_ok = true, update_failed = true, enabled = true, disabled = true }
 
@@ -36,7 +36,7 @@ end
 -- Append one record, rotating without rewriting or truncating an old log.
 --@param settings table Configuration and transient log cursor for this process.
 --@param event string One of the recognized fixed event labels.
---@param id string|nil Context address, hashed before use.
+--@param id table|string|nil Stable session reference or a path hashed before use.
 --@param number integer|nil Optional count, elapsed time or Windows error.
 --@param when integer|nil Local timestamp for deterministic rotation tests.
 --@return boolean|nil True on success or when disabled.
@@ -48,7 +48,7 @@ function M.write(settings, event, id, number, when)
     local folder, err = M.folder(settings, true)
     if not folder then settings.log_error = err return nil, err end
     when = when or os.time()
-    local ref = id and sessions.hash(id) or "-"
+    local ref = type(id) == "table" and (id.hash or sessions.hash(id.id)) or id and sessions.hash(id) or "-"
     local count = math.type(number) == "integer" and ("\t" .. number) or ""
     local line = os.date("%Y-%m-%d %H:%M:%S", when) .. "\t" .. event .. "\t" .. ref .. count .. "\r\n"
     local size_mode = settings.log_mode == "size"

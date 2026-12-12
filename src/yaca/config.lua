@@ -112,14 +112,14 @@ local function alternatives(document)
     return list
 end
 
-M.symbols = { ".", "/", "?", ":", "!", "#" }
+M.symbols = { "/", ".", "?", ":", "!", "#" }
 
 -- Validate an INI command prefix, accepting only the characters listed by the preferences form.
 --@param value string|nil Configured marker.
---@return string Supported single character, defaulting to a period.
+--@return string Supported single character, defaulting to a slash.
 function M.prefix(value)
     for _, symbol in ipairs(M.symbols) do if value == symbol then return symbol end end
-    return "."
+    return "/"
 end
 
 -- Read the portable directory MRU without touching the paths on disk.

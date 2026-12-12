@@ -66,13 +66,28 @@ function M.hash(id)
     return util.hex(native.sha256("/" .. id:gsub("\\", "/") .. ".xml")):sub(1, 16):upper()
 end
 
+-- Normalize a title to one safe Windows file stem. Never use user text as a directory.
+--@param title string Proposed name or the first message.
+--@return string Safe, UTF-8 bounded stem, or an empty string when there is no useful name.
+function M.stem(title)
+    local value = util.trim(util.valid_utf8(title):gsub("[%c]+", " "):gsub('[<>:"/\\|?*]+', " "))
+    value = value:gsub("%s+", " "):gsub("[ .]+$", ""):gsub("%.[Xx][Mm][Ll]$", ""):gsub("[ .]+$", "")
+    value = value:gsub("sk%-%w%w%w%w%w%w%w%w[%w_%-]+", "[key]")
+    value = util.truncate(value, 158):gsub("[ .]+$", "")
+    if value == "" then return "" end
+    local base = value:match("^[^.]*"):upper():gsub(" +$", "")
+    if not valid(base) or base == "CONIN$" or base == "CONOUT$" or base:match("^COM\194[\185\178\179]$")
+        or base:match("^LPT\194[\185\178\179]$") then value = "_" .. value end
+    return value
+end
+
 -- Allocate an in-memory name without reserving a disk file until the first message.
 --@param workspace string Absolute Windows workspace.
 --@return string Relative future address, or a draft-only name on an unsupported root.
 --@effect Obtains a short random label from Windows.
 local function address(workspace)
     local suffix = util.hex(native.random_bytes(4) or tostring(os.time())):upper()
-    return (M.mirror(workspace) or "") .. "\\Untitled Conversation [" .. suffix .. "]"
+    return (M.mirror(workspace) or "") .. "\\draft-" .. suffix
 end
 
 -- Create a draft. No empty context is written on startup.
@@ -318,26 +333,34 @@ function M.relocate(directory, workspace, expected, destination)
     return retire_workspace(directory, workspace, expected, destination)
 end
 
--- Save one complete XML generation. A changed workspace forks on write.
+-- Save one complete generation. First writes and explicit renames resolve a safe title under the mirror lock.
 --@param data_dir string Absolute portable data directory.
 --@param session table In-memory session with its last published revision fingerprint.
+--@param requested string|nil Explicit rename. Existing conversations otherwise retain their address.
 --@return boolean|nil True on successful publication.
 --@return string|nil Diagnostic on failure, leaving the prior file intact.
 --@effect Serializes under a short-lived writer lock, then updates the in-memory generation after commit.
-function M.save(data_dir, session)
+function M.save(data_dir, session, requested)
     if #session.messages == 0 then return true end
-    local id = session.id
-    local parent = M.location(id)
+    local id, old = session.id, session.id
+    local parent, previous = M.location(id)
     local fork = not parent or M.mirror(parent) ~= M.mirror(session.workspace)
     if fork then id = address(session.workspace) end
-    local path, err = resolve(data_dir, id, true)
-    if not path then return nil, err end
-    local _, name = M.location(id)
     local generation = fork and 1 or (session.generation or 0) + 1
     local now = math.max(os.time(), session.updated)
-    local ok, bytes = pcall(context.encode, session, name, generation, now)
-    if not ok then return nil, tostring(bytes) end
-    local revision = native.sha256(bytes)
+    local base = requested or session.title
+    if not requested and (not base or base == "") then base = session.messages[1].content or "" end
+    local name = (generation == 1 or requested) and M.stem(base) or previous
+    if name == "" then
+        if requested then return nil, "invalid_title" end
+        name = os.date("Chat %Y-%m-%d %H-%M-%S", session.created)
+    end
+    local directory = M.mirror(session.workspace)
+    if not directory then return nil, "Invalid workspace" end
+    local prior, err = resolve(data_dir, id, generation == 1)
+    if not prior then return nil, err end
+    local path, revision
+    local ref = generation > 1 and (session.hash or M.hash(old)) or util.hex(native.random_bytes(8)):upper()
     -- Refuse to overwrite another window's newer generation or an unrelated file.
     --@param none Uses the validated target and expected revision.
     --@return boolean|nil True on atomic commit, nil on a conflict or I/O failure.
@@ -345,24 +368,54 @@ function M.save(data_dir, session)
     --@effect Checks the previous generation under the lock and publishes the complete replacement.
     local function publish()
         if generation > 1 then
-            local success, _, previous = pcall(xml.read, path, true)
+            local success, _, previous = pcall(xml.read, prior, true)
             if not success or previous ~= session.revision then
                 return nil, "Context changed or was removed. Reopen it before continuing."
             end
         end
-        return native.fs_write(path, bytes, generation == 1)
+        local candidate, serial = name, 1
+        while true do
+            id = directory .. "\\" .. candidate
+            local dest, issue = resolve(data_dir, id, false)
+            if not dest then return nil, issue end
+            path = dest
+            if (generation > 1 and id:lower() == old:lower()) or not native.fs_stat(path) then break end
+            if requested then return nil, "title_taken" end
+            serial = serial + 1
+            if serial > 10000 then return nil, "title_taken" end
+            candidate = name .. " (" .. serial .. ")"
+        end
+        local document = {}
+        for k, v in pairs(session) do document[k] = v end
+        document.title, document.hash = candidate, ref
+        local ok, bytes = pcall(context.encode, document, candidate, generation, now)
+        if not ok then return nil, tostring(bytes) end
+        revision = native.sha256(bytes)
+        if generation == 1 or id == old then return native.fs_write(path, bytes, generation == 1) end
+        local stage = prior .. ".rename-" .. util.hex(native.random_bytes(8))
+        local staged, why = native.fs_rename(prior, stage)
+        if not staged then return nil, why end
+        local written, problem = native.fs_write(path, bytes, true)
+        if not written then
+            local restored, failure = native.fs_rename(stage, prior)
+            if not restored then return nil, tostring(failure) .. "\n" .. stage end
+            return nil, problem
+        end
+        native.fs_remove(stage)
+        return true
     end
     -- Serialize with a confirmed directory removal so no session can appear during its commit.
     --@param none Uses the current Context root and selected XML.
     --@return boolean|nil True when the XML was published.
     --@return string|nil File lock or revision conflict.
     --@effect Keeps the per-file lock while the global mirror lock is held.
-    local function guarded() return native.fs_locked(path .. ".yaca-lock", publish) end
+    local function guarded() return native.fs_locked(prior .. ".yaca-lock", publish) end
     local saved, reason = native.fs_locked(util.join(physical(data_dir), "CONTEXT\\.workspace-lock"), guarded)
     if not saved then return nil, reason end
     session.id, session.updated = id, now
+    session.title, session.name, session.hash = util.basename(id), util.basename(id), ref
     session.generation, session.revision = generation, revision
-    catalog[path] = nil
+    catalog[prior], catalog[path] = nil, nil
     return true
 end
 
@@ -382,6 +435,7 @@ function M.load(data_dir, id)
     local workspace, name = M.location(id)
     if record.name ~= name then return nil, "Context name does not match its filename" end
     record.id, record.workspace, record.revision = id, workspace, digest
+    record.hash = record.hash or M.hash(id)
     return record
 end
 
@@ -421,7 +475,8 @@ function M.list(data_dir, limit, folders)
                         if not cached or cached.stamp ~= entry.stamp or cached.size ~= entry.size then
                             local head = native.fs_read(path, 8192)
                             local ok, meta = pcall(context.header, head or "")
-                            cached = { id = id, workspace = workspace, hash = M.hash(id), size = entry.size,
+                            cached = { id = id, workspace = workspace, hash = ok and meta.hash or M.hash(id),
+                                stable = ok and meta.hash ~= nil, size = entry.size,
                                 stamp = entry.stamp, title = ok and meta.title or name, updated = ok and meta.updated or entry.mtime,
                                 state = not ok and "unreadable" or meta.state or "saved" }
                         end

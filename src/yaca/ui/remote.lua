@@ -40,7 +40,8 @@ function M.show(owner, settings, saved)
         local key = field == "fingerprint" and "ssh_pin" or field == "note" and "remote_note" or
             field == "prompt" and "remote_prompt" or "ssh_" .. field
         labels[field] = kit.create("label", form, { text = t(key) })
-        edits[field] = kit.create(field == "prompt" and "multiline" or "edit", form, { password = field == "secret" })
+        edits[field] = kit.create(field == "prompt" and "multiline" or "edit", form,
+            { password = field == "secret", eye = field == "secret", tip = t(key) })
     end
     kit.items(protocol, { "SSH", "RDP" }, 1)
     kit.number(form, edits.port, "port", t("ssh_port"), 22)
@@ -72,7 +73,7 @@ function M.show(owner, settings, saved)
         for i, field in ipairs({ "user", "fingerprint", "key", "secret" }) do
             local yy = y + (i - 1) * 36
             native.ui_show(labels[field], shell)
-            native.ui_show(edits[field], shell)
+            kit.show_field(edits[field], shell)
             if shell then
                 kit.place(labels[field], x, yy + 5, col - 4, 23)
                 kit.place(edits[field], x + col, yy, span - col, 29)
@@ -109,6 +110,7 @@ function M.show(owner, settings, saved)
     --@effect Resets stale status and populates masked fields only for the selected endpoint.
     local function bind(i)
         local row = settings.remotes[i] or remote.blank()
+        kit.mask(edits.secret, false)
         index, kind, owner.invalid = i, row.kind, false
         owner.dirty = false
         native.ui_index(protocol, kind == "rdp" and 2 or 1)

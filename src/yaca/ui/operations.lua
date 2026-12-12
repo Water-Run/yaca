@@ -140,7 +140,7 @@ function M.perform(chat, action, value)
         table.insert(rows, b, table.remove(rows, a))
         ok, err = change(host, key, rows)
     elseif action == "mark" then
-        local hash = sessions.hash(chat.session.id)
+        local hash = chat.session.hash or sessions.hash(chat.session.id)
         if (not not host.settings.marked[hash]) ~= (value == "on") then navigation.mark(host, chat.session) end
         ok = (not not host.settings.marked[hash]) == (value == "on")
     elseif action == "open" then host.menu(menu[control.pages[value]])

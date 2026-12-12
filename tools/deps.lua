@@ -6,6 +6,14 @@ Description: Pinned third-party inputs of the yaca build. Every archive is verif
 ]]
 
 return {
+    libarchive = {
+        version = "3.8.11",
+        url = "https://github.com/libarchive/libarchive/releases/download/v3.8.11/libarchive-3.8.11.tar.gz",
+        file = "libarchive-3.8.11.tar.gz",
+        directory = "libarchive-3.8.11",
+        sha256 = "900fe9fc7237c2b04f090f3c3648de8fe597525771f5035016537ce2d667d12b",
+        license = "BSD-2-Clause",
+    },
     lua = {
         version = "5.5.1",
         url = "https://www.lua.org/ftp/lua-5.5.1.tar.gz",

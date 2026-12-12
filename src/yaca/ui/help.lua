@@ -75,7 +75,7 @@ local function reference(settings)
     local groups = {
         { t("navigation"), { "Ctrl+N / Ctrl+T", "new" }, { "Ctrl+D", "key_mark" }, { "Ctrl+O", "history" }, { "Ctrl+Shift+O", "folders" },
             { "Ctrl+B", "navigation" }, { "Ctrl+M", "reader" }, { "Ctrl+,", "connections" },
-            { "Ctrl+W", "close_tab" }, { "Ctrl+Tab", "next_tab" }, { "Ctrl+Shift+Tab", "previous_tab" },
+            { "F2", "rename_chat" }, { "Ctrl+S", "save_binding" }, { "Ctrl+W", "close_tab" }, { "Ctrl+Tab", "next_tab" }, { "Ctrl+Shift+Tab", "previous_tab" },
             { "Ctrl+Shift+PgUp", "tab_left" }, { "Ctrl+Shift+PgDn", "tab_right" },
             { "Ctrl+1…8 / 9", "key_tab" }, { "Alt+F4", "key_close" } },
         { t("priorities"), { "Ctrl+L", "key_editor" }, { enter, "key_send", 1 }, { "Ctrl+Enter", "key_send", 2 },
@@ -87,6 +87,26 @@ local function reference(settings)
     return groups
 end
 
+-- Build the current shortcut reference as standard Markdown with inline-code keystrokes.
+--@param settings table Current bindings, including Enter inversion and command prefix.
+--@return string Markdown text ready for the offline reader.
+function M.keys(settings)
+    local sections = {}
+    local tick = string.char(96)
+    for _, group in ipairs(reference(settings)) do
+        sections[#sections + 1] = "## " .. group[1] .. "\n"
+        for i = 2, #group do
+            local name, key, priority = table.unpack(group[i])
+            local body = priority and t(key, t("input_" .. settings.order[priority])) or t(key)
+            local keys = tick .. name:gsub(" / ", tick .. " / " .. tick) .. tick
+            sections[#sections + 1] = "- " .. keys .. "  " .. body
+        end
+        sections[#sections + 1] = ""
+    end
+    sections[#sections + 1] = t("key_prefix", tick .. settings.prefix .. tick)
+    return table.concat(sections, "\n")
+end
+
 -- Display one independent help page. Guide searches remain local and never touch a conversation.
 --@param tab table Active tab descriptor.
 --@param settings table Shared display and keyboard preferences.
@@ -95,9 +115,23 @@ end
 --@return nil No return value.
 --@effect Installs search, topic selection, page layout and cross-navigation handlers.
 function M.show(tab, settings, keys, navigate)
-    local form = kit.form(tab, { text = t(keys and "shortcuts" or "guide_title"), resize = true })
+    if keys then
+        -- Read the active shortcuts when the tab is revisited.
+        --@param none Reads the shared preference object.
+        --@return string Localized Markdown with the latest assignments.
+        local function keys_text() return M.keys(settings) end
+        -- Navigate from the shortcut reference to the illustrated guide.
+        --@param event table Link activation.
+        --@return nil No return value.
+        --@effect Selects or opens the guide.
+        local function guide(event) navigate("help") end
+        require("yaca.ui.reader").show(tab, t("shortcuts"), keys_text(), {
+            refresh = keys_text, link = t("guide_title"), open = guide })
+        return
+    end
+    local form = kit.form(tab, { text = t("guide_title"), resize = true })
     local title = kit.create("label", form, { heading = true, end_ellipsis = true })
-    local link = kit.create("button", form, { text = t(keys and "guide_title" or "shortcuts") })
+    local link = kit.create("button", form, { text = t("shortcuts") })
     local view = { transcript = kit.create("rich", form) }
     local topics, search, label, preview, redraw
     local previous, following, shrink, counter
@@ -109,15 +143,15 @@ function M.show(tab, settings, keys, navigate)
     local function layout(event)
         local w, h = native.ui_size(form)
         w, h = w * 96 // kit.px(96), h * 96 // kit.px(96)
-        local x = keys and 20 or math.max(160, math.min(254, w // 3))
-        if not keys then
+        local x = math.max(160, math.min(254, w // 3))
+        do
             kit.place(label, 14, 14, x - 28, 22)
             kit.place(search, 14, 40, x - 28, 28)
             kit.place(topics, 6, 78, x - 16, h - 92)
         end
         kit.place(title, x, 14, w - x - 184, 34)
         kit.place(link, w - 174, 14, 158, 31)
-        if not keys then
+        do
             for _, id in ipairs({ label, search, topics, title, link, view.transcript, previous, following, counter }) do
                 native.ui_show(id, not expanded)
             end
@@ -133,34 +167,10 @@ function M.show(tab, settings, keys, navigate)
             kit.place(counter, x + unit + 5, h - 36, w - x - 2 * unit - 26, 24)
             kit.place(following, w - 16 - unit, h - 41, unit, 30)
         end
-        kit.place(view.transcript, x, 58, w - x - 16, h - (keys and 72 or 109))
+        kit.place(view.transcript, x, 58, w - x - 16, h - 109)
         if redraw then redraw() end
     end
-    if keys then
-        native.ui_text(title, t("shortcuts"))
-        -- Reflect saved input priority changes each time the shortcut document becomes active.
-        --@param event table|nil Activation event.
-        --@return nil No return value.
-        --@effect Replaces the key list using current preferences.
-        local function refresh(event)
-            local line = native.ui_reading(view.transcript, true)
-            window.truncate(view, 0)
-            for _, group in ipairs(reference(settings)) do
-                window.append(view, group[1] .. "\n", { bold = true, scale = 112 })
-                for i = 2, #group do
-                    local name, key, priority = table.unpack(group[i])
-                    local body = priority and t(key, t("input_" .. settings.order[priority])) or t(key)
-                    window.append(view, string.format("%-21s", name), { mono = true, scale = 90 })
-                    window.append(view, body .. "\n")
-                end
-                window.append(view, "\n")
-            end
-            window.append(view, t("key_prefix", settings.prefix), { italic = true })
-            native.ui_reading(view.transcript, false, line)
-        end
-        kit.on(form, "reload", refresh)
-        refresh()
-    else
+    do
         local chapters = M.chapters(native.ui_manual(i18n.language == "zh"))
         local matches = {}
         label = kit.create("label", form, { text = t("find_help"), strong = true })
@@ -310,7 +320,7 @@ function M.show(tab, settings, keys, navigate)
     --@param event table Link click.
     --@return nil No return value.
     --@effect Opens or selects the other tab.
-    kit.on(link, "click", function(event) navigate(keys and "help" or "shortcuts") end)
+    kit.on(link, "click", function(event) navigate("shortcuts") end)
     kit.on(form, "resize", layout)
     layout()
     kit.show_modal(form, tab)

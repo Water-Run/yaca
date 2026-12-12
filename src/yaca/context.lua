@@ -47,10 +47,15 @@ local function metadata(root)
     local hdr = child(root, "Header")
     local title = child(hdr, "Title", true)
     local state = child(hdr, "State", true)
+    local reference = child(hdr, "Id", true)
+    if reference then
+        assert(#reference.value == 16 and reference.value:match("^[0-9A-F]+$"), "invalid Context identifier")
+    end
     local name = child(hdr, "Name").value
     local generation = count(root.attrs.generation)
     assert(generation > 0 and name ~= "", "invalid Context header")
     return { name = name, title = title and title.value or name, generation = generation,
+        hash = reference and reference.value,
         created = seconds(child(hdr, "CreatedAt").value), updated = seconds(child(hdr, "UpdatedAt").value),
         state = state and state.value }
 end
@@ -99,6 +104,7 @@ function M.encode(session, name, generation, updated)
     local out = { '<?xml version="1.0" encoding="UTF-8"?>',
         string.format('<YacaContext schemaVersion="%s" generation="%d">', M.VERSION, generation),
         "  <Header>" .. leaf("Name", name) .. leaf("Title", session.title or "")
+           .. (session.hash and leaf("Id", session.hash) or "")
            .. leaf("CreatedAt", os.date(time_format, session.created))
            .. leaf("UpdatedAt", os.date(time_format, updated)) .. leaf("State", status) .. "</Header>",
         string.format('  <Session input="%d" output="%d" effort="%s"%s/>', session.usage.input, session.usage.output,

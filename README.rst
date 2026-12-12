@@ -26,7 +26,7 @@ English | `简体中文 <README-zh.rst>`__
 
 yaca, short for Yet Another Coding Agent, is a general-purpose AI agent
 with a traditional Windows interface. Like Lua, yaca is designed to be
-simple and lightweight. A single file of about 11 MB contains the
+simple and lightweight. A single file of about 12 MB contains the
 program, Lua 5.5.1 and the illustrated guide. Put ``yaca.exe`` on a PC
 or a USB drive and double-click it to run. No installation is required.
 
@@ -122,7 +122,8 @@ General** and select **Minimize to the notification area** under
 it to start a chat or exit. If the tray is unavailable, the window
 stays on the taskbar. Tasks continue and wait for any approval.
 Choose **File > Exit** to quit. **Ask before exiting** adds a prompt
-even when there are no drafts or running tasks.
+even when there are no drafts or running tasks. **File > Restart
+application** checks pending work and reopens the current saved chat.
 
 2.4 Finding your way around
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -236,7 +237,8 @@ a different account, you may need to enter the API key again.
 
 **For a USB drive**, use **Password encryption**. Enter the key and
 type a password of 3 to 36 characters twice on the same page. Supply
-an optional hint and click **Save** to encrypt the key.
+an optional hint and click **Save** to encrypt the key. Use the eye
+button to check one password field.
 After restarting yaca, enter the password the first time you use this
 connection. You can retry or cancel without sending a model request.
 This is the default when Windows protection is unavailable.
@@ -388,13 +390,13 @@ before checking the system settings.
 4.3 Ask a side question
 ~~~~~~~~~~~~~~~~~~~~~~~
 
-In the main editor, type ``.ask``, a space and your question, then
+In the main editor, type ``/ask``, a space and your question, then
 press ``Enter``. You can also press ``Ctrl+J`` to ask in a separate
 window.
 
 .. code:: text
 
-   .ask I can create files in that folder. Why did the backup fail?
+   /ask I can create files in that folder. Why did the backup fail?
 
 .. image:: docs/images/en/question.png
    :alt: A side question about account and file permissions
@@ -441,15 +443,15 @@ a separate message.
 ========  ============  =============  =====================================
 Button    Mode          Command        Tool access
 ========  ============  =============  =====================================
-**S**     **Std**       ``.std``       Read the workspace. Confirm deletion.
+**S**     **Std**       ``/std``       Read the workspace. Confirm deletion.
                                        Review writes, commands, Lua and
                                        outside access using the model.
-**R**     **Readonly**  ``.readonly``  List, read and search only within
+**R**     **Readonly**  ``/readonly``  List, read and search only within
                                        the workspace.
-**Y**     **Yolo**      ``.yolo``      Allow all tools, including deletion,
+**Y**     **Yolo**      ``/yolo``      Allow all tools, including deletion,
                                        commands and outside access. Asks for
                                        confirmation by default.
-**U**     **User**      ``.user``      Apply your rules and instructions
+**U**     **User**      ``/user``      Apply your rules and instructions
                                        from section 5.2.
 ========  ============  =============  =====================================
 
@@ -711,17 +713,18 @@ You can read the branch, commit IDs and up to 100 first-parent commits
 in a local SHA-1 repository without installing Git. This read-only view
 does not commit, push or synchronize with remote services.
 
-6.7 Extracting a ZIP
-~~~~~~~~~~~~~~~~~~~~
+6.7 Extracting an archive
+~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-Choose **Tools > Extract ZIP** and click **Open ZIP**. Check the names
-in the list. For an older Chinese archive, select **GBK** or **Big5**
-if needed. Specify a new folder under an existing local directory and
-click **Extract**. An existing destination will not be overwritten.
+Choose **Tools > Extract archive** and click **Open archive**. The
+reader accepts single-volume ZIP, RAR, RAR5, TAR, TGZ and CAB files.
+For an older Chinese ZIP, select **GBK** or **Big5** if needed. Check
+the names, specify a new local folder and click **Extract**. Existing
+folders are never overwritten.
 
-The program reads single-volume ZIPs with stored or Deflate entries.
 Limits are 64 MB per archive, 4096 entries, 32 MB per extracted file
-and 256 MB in total. Encryption, ZIP64 and links are unsupported.
+and 256 MB in total. Encrypted and split files, ZIP64, links and some
+compression methods are unsupported.
 
 
 7. Conversations and tasks
@@ -786,8 +789,14 @@ preserving your draft and reading position.
    :align: center
 
 When two titles look alike, select a row and check the full reference
-and workspace below the list. Moving or renaming the XML file changes
-its reference.
+and workspace below the list. Press ``F2`` or choose **Rename conversation**
+from the shortcut menu. The XML file uses the conversation title. New
+chats with matching names receive a number. Check the preview for any
+changes to characters reserved by Windows.
+
+A running task finishes its turn before the rename. The reference and
+bookmark stay with the chat. The log records the rename by reference.
+Rename in yaca to keep the internal title and the file name together.
 
 After an interruption or a step limit, choose **Chat > Resume task** if
 the last item is your message or a tool result. The model continues
@@ -902,6 +911,8 @@ Press ``F1`` to search **Getting started** by chapter or text.
 
 ===================  =======================================================
 ``Ctrl+N``           Open a new chat tab, also available with ``Ctrl+T``
+``Ctrl+S``           Save the connection or document
+``F2``               Rename the current conversation
 ``Ctrl+W``           Close the current tab
 ``Ctrl+Tab``         Next tab
 ``Ctrl+Shift+Tab``   Previous tab
@@ -932,23 +943,29 @@ Press ``F1`` to search **Getting started** by chapter or text.
 8.3 Entering commands
 ~~~~~~~~~~~~~~~~~~~~~
 
-Type ``.`` at the start of the editor. Keep typing to narrow the list.
-Select a command with the arrow keys, press ``Tab`` to complete it or
-``Esc`` to dismiss the list. Under **Input and sending**,
-**Command prefix** also
-accepts ``/``, ``?``, ``:``, ``!`` and ``#``. The examples use the
-default period.
+Type ``/`` in the chat editor to list commands. Use the arrow keys,
+``Tab`` to complete and ``Esc`` to dismiss. Type ``/commands`` for the
+full reference or ``/commands tab`` to filter it. **Input and sending**
+also accepts a period, question mark, colon, exclamation mark or hash.
+The examples use the default slash.
 
 ==========================  ==============================================
-``.ask``                    Add a space and a question. ``/btw`` also works.
-``.std``, ``.readonly``     Switch to standard or read-only mode
-``.yolo``, ``.user``        Switch to Yolo or User mode
-``.new``, ``.recent``       Start a chat or open the chat list
-``.workspace``              Choose a workspace
-``.settings``, ``.model``   Open settings or the model connection list
-``.help``, ``.keys``        Open Getting started or keyboard shortcuts
-``.compact``                Compact the current conversation
-``.resume``, ``.stop``      Resume or stop a task
+``/ask``                    Add a space and a question. ``/btw`` also works.
+``/std``, ``/readonly``     Switch to standard or read-only mode
+``/yolo``, ``/user``        Switch to Yolo or User mode
+``/new``, ``/recent``       Start a chat or open the chat list
+``/workspace``              Choose a workspace
+``/settings``, ``/model``   Open settings or the model connection list
+``/help``, ``/keys``        Open Getting started or keyboard shortcuts
+``/compact``                Compact the current conversation
+``/resume``, ``/stop``      Resume or stop a task
+``/model 2``                Select the second connection for this chat
+``/effort high``            Set this chat to high reasoning
+``/rename Check log``       Rename this conversation
+``/tab 2``, ``/move 1``     Choose tab two or move it to the start
+``/theme dark``             Use dark colors
+``/lua``                    Open the script page
+``/zip``, ``/git``          Open the archive reader or Git history
 ==========================  ==============================================
 
 
@@ -1016,8 +1033,9 @@ copy of the conversations. Backups are off by default.
 2. Select **Back up conversation XML when a task ends**. yaca first
    checks existing copies. On first use, most rows will show
    “Not backed up”.
-3. Click **Back up all**. To copy just one conversation, select it and
-   click **Back up selected**. You can work in other tabs during a copy.
+3. To copy individual chats, filter the list, select rows with ``Ctrl``
+   or ``Shift`` and click **Back up selected**. **Select all** selects
+   matches. **Back up all** copies the full catalog, including hidden rows.
 4. Click **Check status**. When the required rows show “Synced”, click
    **Open backup folder** to inspect the files. Wait for copying to
    finish before disconnecting removable media.
@@ -1122,7 +1140,7 @@ See ``.develope-docs\BUILD.md`` in the source tree for details.
 -----------------------
 
 The application and build use Lua, LuaInstaller, MinGW-w64, Mbed TLS,
-Mozilla CA, libssh2, Expat, MD4C and zlib.
+Mozilla CA, libssh2, Expat, MD4C, libarchive and zlib.
 
 Codewhale, DeepSeek Harness, OpenCode, Pi, Claude Code and OpenAI Codex
 informed the prompt styles and agent loop. Windows Common Controls and

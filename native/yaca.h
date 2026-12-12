@@ -348,6 +348,13 @@ void yaca_open_secret(lua_State *L);
  */
 void yaca_open_fs(lua_State *L);
 
+/* Register bounded, memory-only archive readers.
+ * @param L lua_State* Lua state with the native module table on top.
+ * @return void result No return value.
+ * @effect Adds the archive reader functions and its collector.
+ */
+void yaca_open_archive(lua_State *L);
+
 /* Registers the child process functions into the module table on top of the stack.
  * @param L lua_State* Lua state whose top value is the module table.
  * @return void result Adds functions to the table in place.

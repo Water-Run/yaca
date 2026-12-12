@@ -131,6 +131,7 @@ local function create(tab, app, menu)
     function tab.show_section(page)
         local previous = tab.current
         if previous and previous ~= page then
+            kit.conceal(previous.page)
             kit.flush(previous)
             local focus = native.ui_focus_id()
             if kit.belongs(focus, previous.page) then previous.focus = focus end

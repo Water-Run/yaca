@@ -48,6 +48,10 @@ f.case("Windows key defaults, password hint, cancel, retry and single delivery",
     assert(not native.fs_read(data .. "\\config.ini"):find(api_key, 1, true))
     local first, confirm, reminder = f.control(page, "Edit", nil, 8), f.control(page, "Edit", nil, 9), f.control(page, "Edit", nil, 10)
     assert(op(first, "masked") ~= 0 and op(confirm, "masked") ~= 0)
+    f.click(page, "Show password")
+    assert(op(first, "masked") == 0 and op(confirm, "masked") ~= 0)
+    f.click(page, "Hide password")
+    assert(op(first, "masked") ~= 0)
     for _, bad in ipairs({ "", "中文", string.rep("a", 37) }) do
         op(first, "text", bad)
         op(confirm, "text", bad)

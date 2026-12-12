@@ -18,7 +18,7 @@ local function ease(t)
 end
 
 -- Evaluate both faces at an elapsed time, including pauses between streamed text fragments.
---@param mode string welcome, waiting, speaking or idle.
+--@param mode string Welcome, chat activity, update search, result reaction or idle.
 --@param elapsed integer Milliseconds since the current motion began.
 --@param silence integer Milliseconds since the last visible fragment.
 --@return number Satellite travel in turns.
@@ -42,10 +42,24 @@ function M.pose(mode, elapsed, silence)
         blink = math.max(0, 1 - math.abs(elapsed % 4260 - 2320) / 95)
         wink = math.max(0, 1 - math.abs(elapsed % 5630 - 1280) / 95)
     elseif mode == "searching" then
-        phase = (elapsed % 3100) / 3100
-        glance = -0.23 * math.sin(elapsed / 310)
-        blink = math.max(0, 1 - math.abs(elapsed % 4200 - 2020) / 100)
-        wink = math.max(0, 1 - math.abs(elapsed % 3700 - 760) / 100)
+        local cycle = elapsed % 3600
+        -- Accelerate away, overshoot the original position and settle while the eye catches up.
+        phase = 0.62 * ease(cycle / 1560) + 0.43 * ease((cycle - 1470) / 1420) - 0.05 * ease((cycle - 2780) / 820)
+        glance = 0.64 * math.sin((cycle - 210) * math.pi / 1800) - 0.35
+        blink = math.max(0, 1 - math.abs(cycle - 2220) / 94)
+        wink = math.max(0, 1 - math.abs(cycle - 3050) / 88)
+        mouth = 0.45 + 0.65 * math.sin(cycle * math.pi / 1800) ^ 2
+        companion = 1 - wink
+        delay = 24
+    elseif (mode == "found" or mode == "current" or mode == "offline") and elapsed < 1500 then
+        local age = elapsed / 1500
+        local swing = math.sin(math.pi * age) * (1 - age)
+        phase = mode == "found" and ease(age) or (mode == "current" and 0.14 or -0.075) * swing
+        wink = math.max(0, 1 - math.abs(elapsed - 940) / 128)
+        blink = math.max(0, 1 - math.abs(elapsed - (mode == "offline" and 770 or 420)) / 130)
+        mouth = mode == "offline" and 1 - 0.95 * swing or 1 + swing
+        glance = (mode == "offline" and 2.2 or -0.9) * swing
+        companion = 1 - wink
         delay = 24
     elseif mode == "waiting" then
         phase = 0.055 * math.sin(elapsed / 840)
@@ -56,7 +70,8 @@ function M.pose(mode, elapsed, silence)
         delay = 32
     else
         local period = mode == "welcome" and 7600 or 10400
-        local tick = (elapsed - (mode == "welcome" and 1280 or 0)) % period
+        local offset = mode == "welcome" and 1280 or mode == "idle" and 0 or 1500
+        local tick = (elapsed - offset) % period
         if tick < 1280 then
             blink = math.max(0, 1 - math.abs(tick - 360) / 90)
             wink = math.max(0, 1 - math.abs(tick - 680) / 90)

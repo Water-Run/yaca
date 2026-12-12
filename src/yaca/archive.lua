@@ -46,6 +46,33 @@ function M.name(raw, flags, legacy)
     return (path:gsub("/", "\\")), dir
 end
 
+-- Inspect the same immutable snapshot using the built-in RAR, Cabinet and tar readers.
+--@param bytes string Complete compressed input bounded by the caller.
+--@return table|nil Validated listing and original bytes for a separate extraction pass.
+--@return string|nil Error key on invalid or unsupported input.
+--@effect Opens and closes a memory-only native reader, without invoking external programs.
+local function inspect_stream(bytes)
+    local stream <close> = native.archive_open(bytes)
+    if not stream then return nil, "zip_unsupported" end
+    local rows, seen, total = {}, {}, 0
+    while true do
+        local raw, directory, size = native.archive_next(stream)
+        if not raw then
+            if directory then return nil, directory end
+            break
+        end
+        if #rows >= M.count or total + size > M.total then return nil, "zip_limit" end
+        local relative = raw:gsub("^%./", "")
+        local path = M.name(relative, 0x800)
+        local root = relative == "" and directory
+        if not root and (not path or seen[path:lower()]) then return nil, "zip_path" end
+        if not root then seen[path:lower()] = true end
+        rows[#rows + 1] = { path = root and "." or path, source = raw, directory = directory, size = size }
+        total = total + size
+    end
+    return { bytes = bytes, entries = rows, total = total, streamed = true }
+end
+
 -- Parse an ordinary single-volume central directory and match every entry with its local header.
 --@param bytes string Complete archive snapshot.
 --@param legacy string|nil Encoding override for unmarked names.
@@ -53,6 +80,7 @@ end
 --@return string|nil Short localized error key without the untrusted entry name.
 function M.inspect(bytes, legacy)
     if #bytes > M.input then return nil, "zip_limit" end
+    if bytes:sub(1, 2) ~= "PK" then return inspect_stream(bytes) end
     local at = math.max(1, #bytes - 65557 + 1)
     while true do
         at = bytes:find("PK\5\6", at, true)
@@ -134,10 +162,19 @@ function M.extract(archive, destination, progress)
     --@return string|nil Error key if publication failed.
     --@effect Inflates one member at a time and never follows a stored link.
     local function unpack_all()
+        local stream <close> = archive.streamed and native.archive_open(archive.bytes) or nil
+        if archive.streamed and not stream then return nil, "zip_bad" end
         for i, item in ipairs(archive.entries) do
             if progress and not progress(i - 1) then return nil, "zip_cancel" end
-            local bytes = archive.bytes:sub(item.offset, item.offset + item.stored - 1)
-            local raw = native.zip_member(bytes, item.size, item.crc, item.method)
+            local raw
+            if stream then
+                local file, directory, size, contents = native.archive_next(stream, true)
+                if file ~= item.source or directory ~= item.directory or size ~= item.size then return nil, "zip_bad" end
+                raw = contents
+            else
+                local bytes = archive.bytes:sub(item.offset, item.offset + item.stored - 1)
+                raw = native.zip_member(bytes, item.size, item.crc, item.method)
+            end
             if not raw then return nil, "zip_bad" end
             local path = root
             if not ensure(path) then return nil, "zip_path" end
@@ -146,10 +183,16 @@ function M.extract(archive, destination, progress)
                 if not ensure(path) then return nil, "zip_path" end
             end
             path = util.join(root, item.path)
-            if item.directory then
+            if item.directory and item.path == "." then
+                -- Conventional tar root, already created exclusively by this transaction.
+            elseif item.directory then
                 if not ensure(path) then return nil, "zip_path" end
             elseif native.fs_write(path, raw, true) then created[#created + 1] = path
             else return nil, "zip_folder" end
+        end
+        if stream then
+            local more, why = native.archive_next(stream)
+            if more or why then return nil, "zip_bad" end
         end
         if not native.fs_rename(root, destination) then return nil, "zip_folder" end
         return true

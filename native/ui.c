@@ -278,7 +278,7 @@ static int g_text_scale = 100;
 #define GRAY60  (g_dark ? RGB(165,167,182) : RGB(96,103,121))
 #define GRAY50  (g_dark ? RGB(125,128,143) : RGB(133,140,158))
 #define GRAY30  (g_strong_contrast ? GRAY70 : g_dark ? RGB(67,69,83) : RGB(195,200,216))
-#define GRAY20  (g_strong_contrast ? GRAY60 : g_dark ? RGB(35,41,62) : RGB(223,229,249))
+#define GRAY20  (g_dark ? (g_strong_contrast ? RGB(43,54,92) : RGB(35,41,62)) : g_strong_contrast ? RGB(202,218,255) : RGB(223,229,249))
 #define GRAY10  (g_dark ? RGB(24,25,30) : RGB(245,246,250))
 #define HOVER   (g_dark ? RGB(37,40,53) : RGB(232,236,249))
 #define BLUE    (g_dark ? RGB(165,184,255) : RGB(25,49,154))
@@ -497,6 +497,15 @@ static void draw_symbol(HDC dc, const char *name, int x, int y, COLORREF color)
     LineTo(dc, scale(1), scale(12)); LineTo(dc, scale(1), scale(2));
     MoveToEx(dc, scale(4), scale(6), NULL); LineTo(dc, scale(12), scale(6));
     MoveToEx(dc, scale(4), scale(9), NULL); LineTo(dc, scale(9), scale(9));
+  } else if (!strcmp(name, "eye") || !strcmp(name, "hidden")) {
+    POINT eye[] = {{0,scale(8)}, {scale(4),scale(1)}, {scale(12),scale(1)}, {scale(16),scale(8)},
+                   {scale(12),scale(15)}, {scale(4),scale(15)}, {0,scale(8)}};
+    PolyBezier(dc, eye, 7);
+    Ellipse(dc, scale(6), scale(6), scale(11), scale(11));
+    if (name[0] == 'h') {
+      MoveToEx(dc, scale(2), scale(1), NULL);
+      LineTo(dc, scale(15), scale(15));
+    }
   } else if (!strcmp(name, "marked")) {
     POINT points[] = { {scale(3),scale(15)}, {scale(3),scale(2)}, {scale(13),scale(2)},
                        {scale(13),scale(15)}, {scale(8),scale(11)} };
@@ -712,7 +721,8 @@ static void paint_tab(const ui_handle *handle, const DRAWITEMSTRUCT *item)
     rect.left += scale(30);
   }
   if (handle->tab == 2 || (handle->tab == 3 && rect.right - rect.left < scale(56))) {
-    draw_symbol(dc, handle->symbol, (rect.right + rect.left - scale(16)) / 2, glyph_y, ink);
+    const char *symbol = handle->flag && !strcmp(handle->symbol, "eye") ? "hidden" : handle->symbol;
+    draw_symbol(dc, symbol, (rect.right + rect.left - scale(16)) / 2, glyph_y, ink);
     return;
   }
   rect.left += scale(handle->tab == 1 ? 12 : 8);
@@ -779,10 +789,11 @@ static void paint_day(HDC dc, RECT box, const ui_handle *h, int disabled)
   int x = scale(10), width = max(1, box.right - 2 * x), mid = box.bottom / 2;
   int at[2] = { x + MulDiv(h->flag >> 11, width, 1439), x + MulDiv(h->flag & 2047, width, 1439) };
   COLORREF ink = palette(disabled ? GRAY50 : BLUE, disabled ? COLOR_GRAYTEXT : COLOR_HIGHLIGHT);
-  COLORREF day = palette(disabled ? GRAY30 : RGB(183,207,255), COLOR_WINDOW);
+  COLORREF inactive = g_dark ? RGB(67,69,83) : RGB(194,199,211);
+  COLORREF day = palette(disabled ? inactive : RGB(183,207,255), COLOR_WINDOW);
   RECT track = { x, mid - scale(3), x + width, mid + scale(3) };
   fill_area(dc, &box, palette(CANVAS, COLOR_WINDOW));
-  fill_area(dc, &track, palette(disabled ? GRAY30 : RGB(75,87,128), disabled ? COLOR_GRAYTEXT : COLOR_WINDOWTEXT));
+  fill_area(dc, &track, palette(disabled ? inactive : RGB(75,87,128), disabled ? COLOR_GRAYTEXT : COLOR_WINDOWTEXT));
   for (int i = 0; i < (at[0] <= at[1] ? 1 : 2); i++) {
     RECT part = track;
     part.left = i ? x : at[0];
@@ -1692,13 +1703,44 @@ static LRESULT CALLBACK scale_proc(HWND window, UINT message, WPARAM wparam, LPA
 {
   WNDPROC original = (WNDPROC)GetPropW(window, L"YacaScaleProc");
   if (!original) return DefWindowProcW(window, message, wparam, lparam);
+  if (message == WM_ERASEBKGND && !g_contrast) return TRUE;
+  if (!g_contrast && (message == WM_PAINT || message == WM_PRINTCLIENT)) {
+    PAINTSTRUCT ps;
+    HDC dest = message == WM_PAINT ? BeginPaint(window, &ps) : (HDC)wparam;
+    RECT box, channel = {0}, thumb = {0};
+    GetClientRect(window, &box);
+    SendMessageW(window, TBM_GETCHANNELRECT, 0, (LPARAM)&channel);
+    SendMessageW(window, TBM_GETTHUMBRECT, 0, (LPARAM)&thumb);
+    HDC dc = yaca_surface_begin(dest, box);
+    fill_area(dc, &box, CANVAS);
+    int mid = (thumb.top + thumb.bottom) / 2;
+    int x = (thumb.left + thumb.right) / 2;
+    RECT rail = {channel.left, mid - scale(2), channel.right, mid + scale(2)};
+    fill_area(dc, &rail, GRAY30);
+    rail.right = x;
+    fill_area(dc, &rail, BLUE);
+    for (int i = 0; i <= 7; ++i) {
+      int tick = channel.left + MulDiv(channel.right - channel.left - 1, i, 7);
+      RECT bar = {tick, box.bottom - scale(5), tick + max(1,scale(1)), box.bottom - scale(2)};
+      fill_area(dc, &bar, i == 2 ? BLUE : GRAY50);
+    }
+    fill_area(dc, &thumb, GetCapture() == window ? BLUE : ACCENT);
+    outline(dc, thumb, BLUE, max(1, scale(1)));
+    if (GetFocus() == window) { InflateRect(&thumb, scale(2), scale(2)); DrawFocusRect(dc, &thumb); }
+    yaca_surface_end(dest, dc, box);
+    if (message == WM_PAINT) EndPaint(window, &ps);
+    return 0;
+  }
   if (message == WM_LBUTTONDBLCLK && IsWindowEnabled(window)) {
     SendMessageW(window, TBM_SETPOS, TRUE, 100);
     yaca_event_push("ui", handle_id(window), "select", 100, NULL, 0);
     return 0;
   }
   if (message == WM_NCDESTROY) RemovePropW(window, L"YacaScaleProc");
-  return CallWindowProcW(original, window, message, wparam, lparam);
+  LRESULT result = CallWindowProcW(original, window, message, wparam, lparam);
+  if (message == TBM_SETPOS || message == WM_LBUTTONUP || message == WM_SETFOCUS || message == WM_KILLFOCUS ||
+      message == WM_KEYDOWN || (message == WM_MOUSEMOVE && (wparam & MK_LBUTTON))) InvalidateRect(window, NULL, FALSE);
+  return result;
 }
 
 /* Track paired tab buttons, splitters and hover without changing keyboard activation.
@@ -2063,18 +2105,23 @@ static void create_fonts(void)
   }
   g_logfont_ui.lfHeight = MulDiv(g_logfont_ui.lfHeight, g_dpi, g_system_dpi);
   g_logfont_ui.lfHeight = -max(scale(13), min(scale(14), abs(g_logfont_ui.lfHeight)));
+  BOOL smoothing = FALSE;
+  UINT smoothing_type = 0;
+  if (SystemParametersInfoW(SPI_GETFONTSMOOTHING, 0, &smoothing, 0) && smoothing &&
+      SystemParametersInfoW(SPI_GETFONTSMOOTHINGTYPE, 0, &smoothing_type, 0) &&
+      smoothing_type == FE_FONTSMOOTHINGCLEARTYPE) g_logfont_ui.lfQuality = CLEARTYPE_QUALITY;
   g_font_ui = CreateFontIndirectW(&g_logfont_ui);
   face = g_logfont_ui;
   face.lfHeight = -scale(12);
   g_font_small = CreateFontIndirectW(&face);
   face.lfHeight = g_logfont_ui.lfHeight;
-  face.lfWeight = FW_SEMIBOLD;
+  face.lfWeight = wcsstr(face.lfFaceName, L"YaHei") ? FW_BOLD : FW_SEMIBOLD;
   g_font_strong = CreateFontIndirectW(&face);
   face.lfWeight = FW_NORMAL;
   face.lfHeight = -scale(17);
   g_font_heading = CreateFontIndirectW(&face);
   face.lfHeight = -scale(24);
-  face.lfWeight = FW_LIGHT;
+  face.lfWeight = FW_NORMAL;
   g_font_title = CreateFontIndirectW(&face);
   wcscpy(g_mono_face, L"Courier New");
   for (index = 0; index < sizeof(mono_faces) / sizeof(mono_faces[0]); index++) {
@@ -3334,6 +3381,7 @@ static int l_ui_create(lua_State *L)
     break;
   case UI_LIST:
     class_name = L"LISTBOX";
+    if (option_flag(L, "multiple")) style |= LBS_EXTENDEDSEL;
     style |= WS_TABSTOP | WS_VSCROLL | LBS_NOTIFY | LBS_HASSTRINGS | LBS_OWNERDRAWFIXED | LBS_NOINTEGRALHEIGHT;
     break;
   case UI_LABEL:
@@ -4174,6 +4222,43 @@ static int l_ui_zoom(lua_State *L)
   return 0;
 }
 
+/* Read or restore the selected items in a native extended-selection list.
+ * @param L lua_State* List control, optionally followed by one-based positions to restore.
+ * @return int result One array of selected positions for a query, or zero values on restore.
+ * @effect Applies a restored selection in a single repaint while leaving scroll position unchanged.
+ * @ownership The scratch array is allocated as Lua userdata.
+ * @error Rejects an invalid control type or invalid selection array.
+ */
+static int l_ui_selections(lua_State *L)
+{
+  ui_handle *control = check_handle(L, 1);
+  HWND w = control->window;
+  luaL_argcheck(L, control->kind == UI_LIST && (GetWindowLongW(w, GWL_STYLE) & LBS_EXTENDEDSEL), 1, "expected multiple list");
+  if (lua_istable(L, 2)) {
+    int count = (int)lua_rawlen(L, 2), total = (int)SendMessageW(w, LB_GETCOUNT, 0, 0);
+    int visible = IsWindowVisible(w);
+    if (visible) SendMessageW(w, WM_SETREDRAW, FALSE, 0);
+    SendMessageW(w, LB_SETSEL, FALSE, -1);
+    for (int i = 1; i <= count; ++i) {
+      lua_rawgeti(L, 2, i);
+      int item = (int)lua_tointeger(L, -1);
+      lua_pop(L, 1);
+      if (item > 0 && item <= total) SendMessageW(w, LB_SETSEL, TRUE, item - 1);
+    }
+    if (visible) { SendMessageW(w, WM_SETREDRAW, TRUE, 0); InvalidateRect(w, NULL, FALSE); }
+    return 0;
+  }
+  int count = max(0, (int)SendMessageW(w, LB_GETSELCOUNT, 0, 0));
+  int *selected = lua_newuserdatauv(L, sizeof(int) * (size_t)count, 0);
+  if (count) count = (int)SendMessageW(w, LB_GETSELITEMS, count, (LPARAM)selected);
+  lua_createtable(L, max(0, count), 0);
+  for (int i = 0; i < count; i++) {
+    lua_pushinteger(L, selected[i] + 1);
+    lua_rawseti(L, -2, i + 1);
+  }
+  return 1;
+}
+
 /* Lua: ui_index(id, index?) sets or returns a 1-based selection or an exact slider value.
  * @param L lua_State* Lua state holding the control id and optional index (zero clears selection).
  * @return int result 0 values when setting, 1 value (index, 0 for none) when reading.
@@ -4441,7 +4526,7 @@ static int l_ui_markdown_file(lua_State *L)
   const char *kind = luaL_optstring(L, 3, "markdown");
   int save = !strcmp(kind, "save");
   if (!strcmp(kind, "lua")) open.lpstrFilter = L"Lua (*.lua)\0*.lua\0*.*\0*.*\0";
-  if (!strcmp(kind, "zip")) open.lpstrFilter = L"ZIP (*.zip)\0*.zip\0";
+  if (!strcmp(kind, "zip")) open.lpstrFilter = L"ZIP, RAR, TAR, TGZ, CAB\0*.zip;*.rar;*.tar;*.tar.gz;*.tgz;*.cab\0*.*\0*.*\0";
   if (!strcmp(kind, "source") || save) open.lpstrFilter = L"*.*\0*.*\0Lua (*.lua)\0*.lua\0";
   if (save) open.Flags = (open.Flags & ~OFN_FILEMUSTEXIST) | OFN_OVERWRITEPROMPT | OFN_NOREADONLYRETURN;
   BOOL ok = save ? GetSaveFileNameW(&open) : GetOpenFileNameW(&open);
@@ -5243,7 +5328,7 @@ static int l_ui_run(lua_State *L)
         if ((ctrl && key == 'F') || key == VK_F3 || (ctrl && key == 'A')) {
           if (edit_command(root, key == VK_F3 ? 1408 : key == 'F' ? 1407 : 1406, 1)) continue;
         }
-        if (key == VK_F1 || key == VK_ESCAPE || (ctrl && GetKeyState(VK_MENU) >= 0 &&
+        if (key == VK_F1 || key == VK_F2 || key == VK_ESCAPE || (ctrl && GetKeyState(VK_MENU) >= 0 &&
             (key == 'N' || key == 'D' || key == 'B' || key == 'T' || key == 'W' || key == VK_TAB || (key >= '1' && key <= '9') || key == 'J' || key == 'M' || key == 'O' || key == 'L' || key == VK_OEM_COMMA || (shift && (key == 'C' || key == VK_PRIOR || key == VK_NEXT))))) {
           if (!(message.lParam & 0x40000000))
             yaca_event_push("ui", id, "shortcut", key + (shift && ctrl ? 256 : 0) + (ctrl && key == VK_F1 ? 512 : 0), NULL, 0);
@@ -5305,6 +5390,7 @@ static const luaL_Reg ui_functions[] = {
   {"ui_group", l_ui_group},
   {"ui_extent", l_ui_extent},
   {"ui_index", l_ui_index},
+  {"ui_selections", l_ui_selections},
   {"ui_zoom", l_ui_zoom},
   {"ui_checked", l_ui_checked},
   {"ui_reverse", l_ui_reverse},

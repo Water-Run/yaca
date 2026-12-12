@@ -40,7 +40,12 @@ function M.show(tab, app, pick)
     local browse = field("button", "browse", { symbol = "folder" })
     local destination = field("label", nil, { small = true, muted = true, ellipsis = true })
     local hint = field("label", "backup_note", { small = true, muted = true })
-    local list = field("list")
+    local list = field("list", nil, { multiple = true, history = true, tip = t("backup_multiple") })
+    local filter = field("edit")
+    local search = field("label", "backup_search")
+    local select_all = field("button", "select_matches")
+    local clear = field("button", "clear_selection")
+    native.ui_tip(filter, t("backup_search"))
     local check = field("button", "backup_check")
     local one = field("button", "backup_one")
     local all = field("button", "backup_all", { primary = true })
@@ -54,7 +59,7 @@ function M.show(tab, app, pick)
     kit.number(form, size, "log_size", t("log_size"), 4)
     local open = field("button", "log_open")
     local info = field("label", "log_note", { small = true, muted = true })
-    local selected, folder_issue, log_issue, rows
+    local selected, folder_issue, log_issue, rows = {}, nil, nil, {}
     native.ui_checked(enabled, settings.backup)
     native.ui_checked(logging, settings.logging)
     local index = settings.log_mode == "daily" and 1 or settings.log_mode == "hourly" and 2 or 3
@@ -67,7 +72,7 @@ function M.show(tab, app, pick)
     local function arrange(w, h)
         local narrow = w < 707
         tab.view_width, tab.view_height, tab.row_count = w, h, #app.catalog
-        h = math.min(h, (narrow and 503 or 426) + math.min(10, #app.catalog) * 46)
+        native.ui_extent(form, narrow and 672 or 570)
         local base = h - (narrow and 202 or 162)
         local x, y, span = kit.group(form, 1, t("backup_title"), 12, 6, w - 24, base - 16)
         kit.place(enabled, x, y, span, 25)
@@ -77,8 +82,11 @@ function M.show(tab, app, pick)
         kit.place(destination, x, y + 69, span, 22)
         kit.place(hint, x, y + 94, span, 42)
         local row = base - (narrow and 91 or 54)
-        native.ui_show(list, #app.catalog > 0)
-        kit.place(list, x, y + 136, span, math.max(1, row - y - 167))
+        kit.place(search, x, y + 138, 81, 24)
+        kit.place(filter, x + 85, y + 132, span - 300, 29)
+        kit.place(select_all, x + span - 208, y + 132, 102, 29)
+        kit.place(clear, x + span - 100, y + 132, 100, 29)
+        kit.place(list, x, y + 168, span, math.max(1, row - y - 196))
         kit.place(report, x, row - 25, span, 23)
         local unit = math.min(163, (span - (narrow and 6 or 18)) // (narrow and 2 or 4))
         kit.place(check, x, row, unit, 30)
@@ -101,18 +109,23 @@ function M.show(tab, app, pick)
     --@return nil No return value.
     --@effect Keeps backup actions unavailable while disabled or during an invalid edit.
     local function selection(event)
-        selected = rows and rows[native.ui_index(list)]
+        selected = {}
+        for _, index in ipairs(native.ui_selections(list)) do
+            if rows[index] then selected[#selected + 1] = rows[index] end
+        end
         local active = app.backups ~= nil and not folder_issue
-        local text = t("backup_hint")
-        if active and selected then
-            local status, code = backup.status(app, selected)
-            text = code and code > 0 and t("backup_error", code) or
-                selected.hash .. "     " .. t("backup_" .. status) .. "     " .. selected.workspace
-        elseif active then text = t("no_sessions") end
+        local text = t("backup_count", #selected, #rows, #app.catalog)
+        if active and #selected == 1 then
+            local status, code = backup.status(app, selected[1])
+            text = text .. "    " .. (code and code > 0 and t("backup_error", code) or
+                t("backup_" .. status) .. "    " .. selected[1].workspace)
+        end
+        native.ui_enable(select_all, #rows > #selected)
+        native.ui_enable(clear, #selected > 0)
         native.ui_text(report, folder_issue or text)
         native.ui_text(destination, app.backups and t("backup_path", app.backups.root) or t("backup_off"))
         native.ui_enable(check, active and #app.catalog > 0)
-        native.ui_enable(one, active and selected ~= nil)
+        native.ui_enable(one, active and #selected > 0)
         native.ui_enable(all, active and #app.catalog > 0)
         native.ui_enable(explore, active)
         native.ui_enable(mode, settings.logging)
@@ -125,16 +138,37 @@ function M.show(tab, app, pick)
     --@return nil No return value.
     --@effect Preserves the selected conversation across reorders.
     local function redraw(event)
-        local labels, colors, active = {}, {}, 1
-        rows = app.catalog
-        if tab.row_count ~= #rows then native.ui_layout(form, arrange, tab.view_width, tab.view_height) end
+        local labels, colors, positions, wanted = {}, {}, {}, {}
+        for _, item in ipairs(selected) do wanted[item.hash] = true end
+        rows = require("yaca.sessions").filter(app.catalog, native.ui_text(filter))
         for i, item in ipairs(rows) do
             labels[i], colors[i] = navigation.row(app, item, false)
-            if selected and selected.id == item.id then active = i end
+            if wanted[item.hash] then positions[#positions + 1] = i end
         end
-        kit.items(list, labels, active, colors)
+        kit.items(list, labels, 0, colors)
+        native.ui_selections(list, positions)
         selection()
     end
+    -- Select only the visible matches. Hidden rows never enter a partial backup.
+    --@param event table Select-all or clear command.
+    --@return nil No return value.
+    --@effect Updates the native selection without activating a conversation.
+    local function choose(event)
+        local positions = {}
+        if event.id == select_all then for i = 1, #rows do positions[i] = i end end
+        native.ui_selections(list, positions)
+        selection()
+    end
+    kit.on(select_all, "click", choose)
+    kit.on(clear, "click", choose)
+    kit.on(filter, "change", redraw)
+    -- Toggle the explicit hover target without losing the multiple selection.
+    --@param event table One-based visible row.
+    --@return nil No return value.
+    --@effect Persists only the targeted mark.
+    kit.on(list, "bookmark", function(event)
+        if rows[event.number] then navigation.mark(app, rows[event.number]) end
+    end)
     -- Validate directory and log settings independently before changing the corresponding workers.
     --@param event table|nil Direct selection or completion of a text edit.
     --@return nil No return value.
@@ -190,7 +224,8 @@ function M.show(tab, app, pick)
         kit.flush(tab)
         if not app.backups or folder_issue then return end
         navigation.refresh(app)
-        backup.request(app, event.id == one and { selected } or app.catalog, event.id ~= check)
+        if event.id == one and #selected == 0 then return end
+        backup.request(app, event.id == one and selected or app.catalog, event.id ~= check)
     end
     for _, button in ipairs({ one, all, check }) do kit.on(button, "click", run) end
     -- Open the chosen storage folder in Explorer.

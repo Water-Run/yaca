@@ -37,7 +37,7 @@ local function unlock(owner, row, complete)
     end
     field("label", { text = row.model, strong = true, end_ellipsis = true }, 18, 15, 438, 24)
     field("label", { text = t("key_label") }, 18, 53, 125, 22)
-    local password = field("edit", { password = true }, 154, 47, 300, 32)
+    local password = field("edit", { password = true, eye = true }, 154, 47, 300, 32)
     local note = row.key_hint and row.key_hint ~= "" and t("key_hint_show", row.key_hint) or t("key_hint_none")
     field("label", { text = note, muted = true }, 18, 91, 438, 46)
     local status = field("label", { danger = true }, 18, height - 99, 438, 43)
@@ -63,7 +63,7 @@ local function unlock(owner, row, complete)
         detach = nil
         if closed then return end
         if success then close() complete() return end
-        for _, id in ipairs({ submit, password }) do native.ui_enable(id, true) end
+        for _, id in ipairs({ submit, password }) do kit.enable(id, true) end
         native.ui_text(status, t("key_wrong"))
         native.ui_focus(password)
     end
@@ -78,7 +78,8 @@ local function unlock(owner, row, complete)
         if count < 3 or count > 36 then native.ui_text(status, t("key_empty")) return end
         native.ui_text(password, "")
         native.ui_text(status, t("key_wait"))
-        for _, id in ipairs({ submit, password }) do native.ui_enable(id, false) end
+        kit.mask(password, false)
+        for _, id in ipairs({ submit, password }) do kit.enable(id, false) end
         native.ui_focus(cancel)
         detach = secret.password(row, pass, nil, finished)
         if not detach then finished(false) end

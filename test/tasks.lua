@@ -137,7 +137,7 @@ for _, protocol in ipairs({ "openai", "anthropic" }) do
     --@return nil No return value.
     --@effect Exchanges four scripted requests while the first answer is still streaming.
     --@error Raises on side effects, missing main context, persisted side messages or an interrupted main stream.
-    f.case(protocol .. " .ask cancellation and isolation", function(root, data)
+    f.case(protocol .. " /ask cancellation and isolation", function(root, data)
         f.configure(data, wire.listen(), protocol)
         f.start(root, root)
         local main = f.control()
@@ -148,9 +148,9 @@ for _, protocol in ipairs({ "openai", "anthropic" }) do
         local tail = f.stream(protocol, "MAIN_FINISHED")
         f.answer(primary, f.stream(protocol, "MAIN_PENDING", nil, true), 200, tail)
         f.expect(main, "MAIN_PENDING")
-        op(editor, "text", ".ask SIDE_CANCEL")
+        op(editor, "text", "/ask SIDE_CANCEL")
         click(main, "Send")
-        local side = f.control(nil, nil, "Side question  .ask")
+        local side = f.control(nil, nil, "Side question  /ask")
         -- Verify that every independent question sees the main stream but no previous side replies.
         --@param none Uses the current loopback request.
         --@return integer Socket slot.

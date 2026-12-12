@@ -16,6 +16,7 @@ local handlers = {}
 local owners = {}
 local list_state = {}
 local numbers = {}
+local eyes = {}
 local modal_stack = {}
 local companions = {}
 local pages = {}
@@ -44,7 +45,57 @@ function M.create(kind, parent, options)
     else
         owners[id] = owners[parent] or parent
     end
+    if options and options.eye then
+        local toggle = M.create("button", parent, { text = t("tip_password"), symbol = "eye", tab = 3 })
+        eyes[id] = { button = toggle, shown = false }
+        -- Reveal only the adjacent secret. Never copy its value into the tooltip, caption or log.
+        --@param event table Eye button activation.
+        --@return nil No return value.
+        --@effect Changes only this edit's masking and the matching accessible button name.
+        M.on(toggle, "click", function(event) M.mask(id, not eyes[id].shown) end)
+    end
+    if options and (options.tip or options.history or options.reorder or
+        ((kind == "button" or kind == "check") and options.text and options.text ~= "")) then
+        native.ui_tip(id, options.tip or options.history and t("tip_history") or options.reorder and t("order_hint") or options.text)
+    end
     return id
+end
+
+-- Apply the mask state and synchronize the paired reveal control.
+--@param id integer Password edit with an optional eye.
+--@param show boolean True only after an explicit reveal action.
+--@return nil No return value.
+--@effect Updates both the native password character and the screen reader caption.
+function M.mask(id, show)
+    local eye = eyes[id]
+    if not eye or eye.shown == show then return end
+    eye.shown = show
+    local text = t(show and "tip_hide" or "tip_password")
+    native.ui_password(id, not show)
+    native.ui_flag(eye.button, show and 1 or 0)
+    native.ui_text(eye.button, text)
+    native.ui_tip(eye.button, text)
+end
+
+-- Hide every revealed password when a section leaves the foreground.
+--@param page integer Page whose secret fields should be concealed.
+--@return nil No return value.
+--@effect Restores masking without writing or clearing drafts.
+function M.conceal(page)
+    for id in pairs(eyes) do if owners[id] == page then M.mask(id, false) end end
+end
+
+-- Apply visibility to a field and its separate eye control.
+--@param id integer Edit control.
+--@param visible boolean Requested field visibility.
+--@return nil No return value.
+--@effect Conceals hidden passwords even if the section is reactivated later.
+function M.show_field(id, visible)
+    if eyes[id] then
+        if not visible then M.mask(id, false) end
+        native.ui_show(eyes[id].button, visible)
+    end
+    native.ui_show(id, visible)
 end
 
 -- Resolve a tab or owned modal editor to its actual top-level owner.
@@ -158,7 +209,7 @@ function M.destroy(id)
     companions[id], pages[id] = nil, nil
     for handle, owner in pairs(owners) do
         if owner == id or handle == id then
-            handlers[handle], list_state[handle], numbers[handle] = nil, nil, nil
+            handlers[handle], list_state[handle], numbers[handle], eyes[handle] = nil, nil, nil, nil
             owners[handle] = nil
         end
     end
@@ -353,6 +404,10 @@ end
 --@return nil No return value.
 --@effect Moves and repaints the native child.
 function M.place(id, x, y, width, height)
+    if eyes[id] then
+        width = width - 34
+        native.ui_move(eyes[id].button, x + width + 3, y, 31, height, true)
+    end
     local number = numbers[id]
     if number then
         width = width - 52
@@ -418,6 +473,7 @@ end
 --@effect Disables arrows and reset together with the underlying input.
 function M.enable(id, enabled)
     native.ui_enable(id, enabled)
+    if eyes[id] then native.ui_enable(eyes[id].button, enabled) end
     if numbers[id] then
         native.ui_enable(numbers[id].spin, enabled)
         native.ui_enable(numbers[id].reset, enabled)

@@ -251,6 +251,11 @@ static int operate(lua_State *L)
   else if (!strcmp(action, "checked")) result = send_control(window, BM_GETCHECK, 0, 0);
   else if (!strcmp(action, "masked")) result = send_control(window, EM_GETPASSWORDCHAR, 0, 0);
   else if (!strcmp(action, "count")) result = send_control(window, LB_GETCOUNT, 0, 0);
+  else if (!strcmp(action, "selected_count")) result = send_control(window, LB_GETSELCOUNT, 0, 0);
+  else if (!strcmp(action, "select_more")) {
+    send_control(window, LB_SETSEL, TRUE, arg - 1);
+    result = PostMessageW(GetParent(window), WM_COMMAND, MAKEWPARAM(GetDlgCtrlID(window), LBN_SELCHANGE), (LPARAM)window);
+  }
   else if (!strcmp(action, "trees")) result = send_control(window, 0x1105, 0, 0);
   else if (!strcmp(action, "selection")) result = send_control(window, LB_GETCURSEL, 0, 0) + 1;
   else if (!strcmp(action, "choices")) result = send_control(window, CB_GETCOUNT, 0, 0);

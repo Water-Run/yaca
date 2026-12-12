@@ -31,7 +31,7 @@ M.MENU = {
     marked = 1017, mark = 1018, storage = 1019,
     add_workspace = 1021, shells = 1211, lua = 1212, editor = 1022, git = 1023,
     config = 1024, move_left = 1025, move_right = 1026,
-    zip = 1027, save_form = 1028, restart = 1029,
+    zip = 1027, save_form = 1028, restart = 1029, rename = 1030, commands = 1031, notices = 1032,
 }
 
 M.COLORS = {
@@ -133,6 +133,7 @@ function M.shell(handlers)
         { text = t("menu_chat"), items = {
             { id = M.MENU.btw, text = t("menu_btw") .. "\tCtrl+J" },
             { id = M.MENU.mark, text = t("mark") .. "\tCtrl+D" },
+            { id = M.MENU.rename, text = t("rename_chat") .. "...\tF2" },
             { id = M.MENU.stop, text = t("menu_stop") .. "\tEsc" },
             { id = M.MENU.resume, text = t("menu_resume") },
             { id = M.MENU.compact, text = t("menu_compact") },
@@ -173,6 +174,7 @@ function M.shell(handlers)
         } },
         { text = t("menu_help"), items = {
             { id = M.MENU.help, text = t("menu_guide") .. "\tF1" },
+            { id = M.MENU.commands, text = t("cmd_reference") },
             { id = M.MENU.shortcuts, text = t("shortcuts") .. "\tCtrl+F1" },
             { id = M.MENU.updates, text = t("menu_updates") },
             { id = M.MENU.credits, text = t("credits") },
@@ -197,6 +199,7 @@ function M.shell(handlers)
         local commands = { [27] = M.MENU.stop, [112] = M.MENU.help, [624] = M.MENU.shortcuts, [66] = M.MENU.toggle,
             [68] = M.MENU.mark, [188] = M.MENU.connections, [83] = M.MENU.save_form,
             [289] = M.MENU.move_left, [290] = M.MENU.move_right,
+            [113] = M.MENU.rename,
             [84] = M.MENU.new, [87] = M.MENU.close_tab, [76] = M.MENU.focus,
             [9] = M.MENU.next, [265] = M.MENU.previous, [74] = M.MENU.btw, [77] = M.MENU.document, [78] = M.MENU.new, [79] = M.MENU.open, [335] = M.MENU.workspace, [323] = M.MENU.copy }
         if event.number >= 49 and event.number <= 57 then handlers.select(event.number - 48)
@@ -247,20 +250,24 @@ function M.create(tab, handlers)
     self.effort = kit.create("combo", root)
     native.ui_tip(self.effort, t("effort"))
     self.check = action(self, M.MENU.check, { text = t("test"), symbol = "light", flat = true, rail = true })
-    self.modes, self.mode_order = {}, permission.order
+    self.modes, self.mode_order, self.weights = {}, permission.order, {}
     for i, key in ipairs(permission.order) do
         self.modes[key] = action(self, M.MENU[key], { text = permission.labels[i],
             flat = true, segment = true })
         native.ui_flag(self.modes[key], i)
-        native.ui_tip(self.modes[key], permission.labels[i])
+        native.ui_tip(self.modes[key], permission.labels[i] .. "  ·  " .. t("tip_" .. key))
     end
     self.stop = action(self, M.MENU.stop, { text = t("stop"), danger = true })
     self.send = kit.create("button", root, { text = t("send"), primary = true })
+    native.ui_tip(self.model, t("tip_model"))
+    native.ui_tip(self.stop, t("stop") .. "  Esc")
+    native.ui_tip(self.send, t("tip_send"))
+    native.ui_tip(self.input, t("tip_input"))
     self.status = kit.create("label", root, { muted = true, small = true, end_ellipsis = true })
     self.usage = kit.create("label", root, { muted = true, small = true, right = true })
     self.completion = kit.create("list", root, { row_height = 25 })
     native.ui_flag(self.completion, 1)
-    self.matches, self.prefix = {}, "."
+    self.matches, self.prefix = {}, "/"
     native.ui_show(self.completion, false)
     -- Present only matches for a command token, leaving partial prose and paths untouched.
     --@param hide boolean|nil Explicitly dismiss the list.
@@ -276,7 +283,7 @@ function M.create(tab, handlers)
         if #self.matches > 0 then
             local labels = {}
             for i, name in ipairs(self.matches) do
-                labels[i] = self.prefix .. name .. "     " .. t("cmd_" .. name)
+                labels[i] = self.prefix .. name .. "     " .. commands.label(name)
             end
             kit.items(self.completion, labels, 1)
             M.layout(self)
@@ -339,6 +346,16 @@ function M.create(tab, handlers)
     --@return nil No return value.
     --@effect Repositions this chat's children.
     kit.on(root, "resize", function(event) M.layout(self) end)
+    -- Sample only the strip when a mode is expanding, even on very long transcripts.
+    --@param event table Current eased progress between zero and 256.
+    --@return nil No return value.
+    --@effect Moves the four native controls in one batch without changing the active policy.
+    kit.on(root, "mode_frame", function(event)
+        if not self.mode_from or not self.mode_x then return end
+        self.mode_phase = event.number
+        native.ui_layout(self.page, M.place_modes, self)
+        if event.number >= 256 then self.mode_from = nil end
+    end)
     -- Keep unsent text while configuring a model or waiting for a turn to finish.
     --@param event table Submit or button event.
     --@return nil No return value.
@@ -355,6 +372,24 @@ function M.create(tab, handlers)
     kit.on(self.input, "submit", submit)
     kit.on(self.send, "click", submit)
     return self
+end
+
+-- Divide the fixed expansion allowance among four native buttons using cumulative rounding.
+--@param self table Current strip geometry, mode order and prior width distribution.
+--@return nil No return value.
+--@effect Moves only changed controls and keeps the right edge stationary during rapid reversals.
+function M.place_modes(self)
+    local phase = self.mode_from and self.mode_phase or 256
+    local total, x = 0, self.mode_x
+    for i, key in ipairs(self.mode_order) do
+        local prior = self.mode_from and self.mode_from[key] or 0
+        local weight = (prior * (256 - phase) / 256) + (self.current_mode == key and phase or 0)
+        self.weights[key] = weight
+        total = total + weight
+        local right = self.mode_x + i * (self.mode_unit + 1) + math.floor(self.mode_extra * total / 256 + 0.5)
+        place(self.modes[key], x, self.mode_y, right - x - 1, 32)
+        x = right
+    end
 end
 
 -- Size the controls for the current client area and session state.
@@ -431,12 +466,10 @@ local function arrange(self)
     place(self.input, left + 12, g.top + 9, g.width - 24, g.actions - g.top - 13)
     local compact = g.width < 630
     local unit, active = compact and 26 or 33, compact and 77 or 88
-    local start = left + 6
-    for _, key in ipairs(self.mode_order) do
-        local size = self.current_mode == key and active or unit
-        place(self.modes[key], start, g.actions + 4, size, 32)
-        start = start + size + 1
-    end
+    self.mode_x, self.mode_y = left + 6, g.actions + 4
+    self.mode_unit, self.mode_extra = unit, active - unit
+    M.place_modes(self)
+    local start = self.mode_x + 4 * (unit + 1) + self.mode_extra
     local send_width = compact and 74 or 100
     local send_x = right - send_width - 5
     place(self.send, send_x, g.actions + 3, send_width, 34)
@@ -501,6 +534,9 @@ function M.set_status(self, state, model, usage, mode)
     self.current_model = model
     native.ui_text(self.usage, usage)
     if mode and mode ~= self.current_mode then
+        if self.current_mode and self.shown and not self.reduced and native.ui_fold(self.page, true) then
+            self.mode_from, self.weights, self.mode_phase = self.weights, {}, 0
+        else self.mode_from = nil end
         self.current_mode = mode
         for key, button in pairs(self.modes) do native.ui_segment(button, key == mode) end
         M.layout(self)

@@ -65,8 +65,8 @@ f.case("ZIP mixed methods, Chinese names and rollback", function(root, data)
     local path = root .. "\\example.zip"
     assert(native.fs_write(path, raw, true))
     f.start(root, path)
-    local main = f.control(nil, nil, "Extract ZIP  -  yaca")
-    local page = f.control(main, nil, "Extract ZIP")
+    local main = f.control(nil, nil, "Extract archive  -  yaca")
+    local page = f.control(main, nil, "Extract archive")
     assert(f.op(f.control(page, "ListBox"), "count") == 4)
     f.click(page, "Extract")
     -- Wait for the actual destination to become visible after the final rename.

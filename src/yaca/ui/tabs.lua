@@ -75,6 +75,8 @@ function M.caption(tab, title, symbol, attention)
         native.ui_text(tab.button, text)
         tab.measured = native.ui_caption_width(tab.button)
         native.ui_text(tab.close, t("close_tab") .. "  " .. text)
+        native.ui_tip(tab.button, text .. "   ·   " .. t("tip_tab"))
+        native.ui_tip(tab.close, t("close_tab") .. "  " .. text)
     end
     if tab.selected ~= selected or tab.symbol ~= symbol or tab.attention ~= attention then
         tab.selected, tab.symbol, tab.attention = selected, symbol, attention
@@ -144,6 +146,7 @@ function M.select(tab)
     if not index(deck, tab) then return end
     if old == tab then return end
     if old then
+        kit.conceal(old.current and old.current.page or old.page)
         local focus = native.ui_focus_id()
         if kit.belongs(focus, old.page) then old.focus = focus end
         deck.leave(old)

@@ -55,7 +55,7 @@ function M.show(owner, initial)
     local function busy(running)
         owner.running = running
         native.ui_enable(open, not running)
-        native.ui_enable(encoding, not running and bytes ~= nil)
+        native.ui_enable(encoding, not running and bytes ~= nil and bytes:sub(1, 2) == "PK")
         native.ui_enable(output, not running and snapshot ~= nil)
         native.ui_enable(reveal, not running and finished ~= nil)
         native.ui_enable(extract, snapshot ~= nil)
@@ -92,7 +92,8 @@ function M.show(owner, initial)
         end
         native.ui_text(file, path)
         native.ui_tip(file, path)
-        local proposed = path:gsub("%.[Zz][Ii][Pp]$", "")
+        local proposed = path:gsub("%.[Tt][Aa][Rr]%.[Gg][Zz]$", "")
+        if proposed == path then proposed = path:gsub("%.[%a%d]+$", "") end
         if proposed == path or native.fs_stat(proposed) then proposed = proposed .. "-files" end
         native.ui_text(output, proposed)
         inspect()

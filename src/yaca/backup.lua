@@ -114,7 +114,7 @@ local function next_job(app, queue)
         if queue.timer then queue.timer() end
         queue.id, queue.timer, queue.active_copy = nil, nil, false
         job.state, job.code = event.type, event.number
-        if job.copy then log.write(app.settings, event.type == "failed" and "backup_failed" or event.type, item.id, job.code) end
+        if job.copy then log.write(app.settings, event.type == "failed" and "backup_failed" or event.type, item, job.code) end
         repaint(app, queue)
         next_job(app, queue)
     end

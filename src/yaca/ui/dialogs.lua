@@ -190,8 +190,8 @@ function M.settings(owner, settings, on_saved, navigate)
         kit.number(form, input, f[1], t(f[2]), defaults[f[1]])
     end
     local proxy = property("proxy", "proxy", "edit", { text = settings.proxy })
-    local password = property("password", "key_required", "edit", { password = true })
-    local repeat_key = property("confirmation", "key_repeat", "edit", { password = true })
+    local password = property("password", "key_required", "edit", { password = true, eye = true })
+    local repeat_key = property("confirmation", "key_repeat", "edit", { password = true, eye = true })
     local reminder = property("hint", "key_hint", "edit", { text = settings.key_hint or "" })
     local seal
     local test = kit.create("button", form, { symbol = "light", text = t("test"), flat = true })
@@ -245,7 +245,7 @@ function M.settings(owner, settings, on_saved, navigate)
         end
         for _, id in ipairs({ "password", "confirmation", "hint" }) do
             native.ui_show(labels[id], creating)
-            native.ui_show(inputs[id], creating)
+            kit.show_field(inputs[id], creating)
         end
         if creating then
             local half = (body - 16) // 2
@@ -1536,8 +1536,12 @@ function M.updates(owner, state)
     --@effect Updates only this page and prevents overlapping checks.
     state.display = function()
         native.ui_checked(automatic, state.settings.automatic)
-        mark.activity = (state.busy or state.list_busy) and "searching" or "idle"
+        local was = mark.activity
+        mark.activity = (state.busy or state.list_busy) and "searching" or
+            (state.error or state.list_error) and "offline" or
+            updates.newer(state.settings.latest, state.current) and "found" or "current"
         motion.set(mark, mark.activity)
+        if was ~= mark.activity and mark.activity == "offline" then motion.react(mark, 0, 3) end
         native.ui_text(status, updates.status(state))
         native.ui_enable(check, not state.busy and not state.list_busy)
         local labels = {}
@@ -1663,6 +1667,54 @@ function M.about(owner, version, directory, navigate, animate)
     motion.set(owner.mark, "welcome")
     native.ui_focus(buttons[1])
     return form
+end
+
+-- Preview the actual Windows name, including normalization, before accepting a rename.
+--@param root integer Main application window.
+--@param title string Current or pending title.
+--@param busy boolean|nil Whether publication is deferred until the active turn ends.
+--@param apply function Receives only the accepted nonempty safe file stem.
+--@return nil No return value.
+--@effect Creates a short-lived modal editor and releases it before any disk access.
+function M.rename(root, title, busy, apply)
+    local dialog = kit.create("dialog", root, { text = t("rename_chat"), width = 474, height = 193 })
+    child(dialog, "label", { text = t(busy and "rename_later" or "rename_chat"), strong = true }, 16, 13, 442, 23)
+    local field = child(dialog, "edit", { text = title }, 16, 42, 442, 32)
+    local preview = child(dialog, "label", { muted = true, end_ellipsis = true }, 16, 84, 442, 39)
+    local cancel = child(dialog, "button", { text = t("cancel") }, 232, 139, 110, 33)
+    local save = child(dialog, "button", { text = t("save"), primary = true }, 350, 139, 108, 33)
+    -- Recompute the exact file preview without changing the user's caret.
+    --@param event table|nil Edit notification or initial display.
+    --@return string Normalized title.
+    --@effect Enables saving only a valid stem.
+    local function changed(event)
+        local stem = sessions.stem(native.ui_text(field))
+        native.ui_text(preview, stem == "" and t("invalid_title") or t("rename_preview", stem))
+        native.ui_enable(save, stem ~= "")
+        return stem
+    end
+    -- Retire the modal dialog before resolving the current address.
+    --@param event table Save button or Enter notification.
+    --@return nil No return value.
+    --@effect Commits or defers the normalized value.
+    local function submit(event)
+        local stem = changed()
+        if stem ~= "" then kit.close_modal(dialog) apply(stem) end
+    end
+    -- Dismiss without retaining any new name.
+    --@param event table Cancel, Escape or close event.
+    --@return nil No return value.
+    --@effect Restores input to the original document.
+    local function dismiss(event) kit.close_modal(dialog) end
+    kit.on(field, "change", changed)
+    kit.on(save, "click", submit)
+    kit.on(cancel, "click", dismiss)
+    kit.on(dialog, "ok", submit)
+    kit.on(dialog, "close", dismiss)
+    kit.on(dialog, "cancel", dismiss)
+    changed()
+    kit.show_modal(dialog, root)
+    native.ui_focus(field)
 end
 
 return M

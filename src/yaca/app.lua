@@ -112,7 +112,8 @@ local function menu_state(app)
     native.ui_menu_check(app.root, menu.toggle, app.settings.sidebar)
     local can_mark = chat and #chat.session.messages > 0
     native.ui_menu_enable(app.root, menu.mark, not not can_mark)
-    native.ui_menu_check(app.root, menu.mark, not not (can_mark and app.settings.marked[sessions.hash(chat.session.id)]))
+    native.ui_menu_enable(app.root, menu.rename, not not can_mark)
+    native.ui_menu_check(app.root, menu.mark, not not (can_mark and app.settings.marked[chat.session.hash or sessions.hash(chat.session.id)]))
     native.ui_menu_enable(app.root, menu.btw, chat ~= nil)
     native.ui_menu_enable(app.root, menu.copy, chat ~= nil and chat.window.copyable)
     native.ui_menu_enable(app.root, menu.preview, chat ~= nil and chat.window.copyable)
@@ -323,7 +324,7 @@ local function review(chat)
     local function answer(answer)
         if cancel_review then cancel_review() end
         chat.pending_approval = nil
-        log.write(chat.host.settings, answer, chat.session.id)
+        log.write(chat.host.settings, answer, chat.session)
         refresh(chat, t("thinking"))
         loop.answer(chat.agent, request.key, answer)
     end
@@ -340,7 +341,7 @@ local function review(chat)
             if verdict == "allow" or verdict == "deny" then
                 finish("review_" .. verdict)
             else
-                if verdict ~= "checking" then log.write(chat.host.settings, "review_manual", chat.session.id) end
+                if verdict ~= "checking" then log.write(chat.host.settings, "review_manual", chat.session) end
                 progress(verdict, seconds)
             end
         end
@@ -385,7 +386,7 @@ local function agent_ui(app)
             if view.stream then window.notice(view, t("redirected")) end
             if #app.session.messages == 1 then window.truncate(view, 0) end
             window.user_message(view, text, delivery)
-            log.write(app.host.settings, "submitted", app.session.id)
+            log.write(app.host.settings, "submitted", app.session)
             navigation.refresh(app.host)
         end,
         -- Restore any unsent guidance and queued tasks to the draft after a stop or failed turn.
@@ -469,10 +470,15 @@ local function agent_ui(app)
             refresh(app, busy and t("thinking") or t("ready"))
             if not busy and app.tab.selected and not app.question then native.ui_focus(view.input) end
             if not busy then
+                if app.pending_title then
+                    local title = app.pending_title
+                    app.pending_title = nil
+                    app.host.rename(app.session, title)
+                end
                 navigation.refresh(app.host)
                 local elapsed = app.stop_tick and ((native.now_ms() - app.stop_tick) & 0xffffffff)
                 log.write(app.host.settings, app.failed and "failed" or app.agent.cancelled and "stopped" or "completed",
-                    app.session.id, elapsed)
+                    app.session, elapsed)
                 app.stop_tick = nil
                 if app.host.backups then
                     for _, item in ipairs(app.host.catalog) do
@@ -492,7 +498,7 @@ local function agent_ui(app)
         --@return nil No return value.
         ask = function(request)
             app.deferred = request
-            log.write(app.host.settings, "permission", app.session.id)
+            log.write(app.host.settings, "permission", app.session)
             if app.host.minimized then tray(app.host, t("waiting_approval")) end
             motion.react(view, 0, 2)
             refresh(app, t("waiting_approval"))
@@ -1132,9 +1138,32 @@ local function on_menu(app, id)
                 saved()
             end)
         end
+    elseif id == menu.commands then
+        local term = app.command_filter or ""
+        app.command_filter = nil
+        local tab = utility(app, "commands:" .. term, t("cmd_reference"), "keyboard", false)
+        if tab then
+            -- Reuse the exact completion registry with the current command marker.
+            --@param none Captures the local search term and input preferences.
+            --@return string Plain Markdown for the offline command reference.
+            local function reference()
+                return t("cmd_guide") .. "\n\n" .. commands.reference(app.settings.prefix, term)
+            end
+            reader.show(tab, t("cmd_reference"), reference(), { refresh = reference })
+        end
+    elseif id == menu.notices then
+        local tab = utility(app, "notices", t("notices"), "file", false)
+        if tab then reader.show(tab, t("notices"), require("yaca.credits").notices(), {}) end
     elseif id == menu.credits then
         local tab = utility(app, "credits", t("credits"), "info", false)
-        if tab then reader.show(tab, t("credits"), require("yaca.credits").text()) end
+        if tab then
+            -- Defer loading the full third-party text until explicitly requested.
+            --@param event table Notice link selection.
+            --@return nil No return value.
+            --@effect Opens a read-only document without disturbing the credits scroll position.
+            local function notices(event) navigate("notices") end
+            reader.show(tab, t("credits"), require("yaca.credits").text(), { link = t("notices"), open = notices })
+        end
     elseif id == menu.about then
         local tab = utility(app, "about", t("about_short"), "info", false)
         if tab then dialogs.about(tab, M.VERSION, app.settings.data_dir, navigate, app.settings.animate) end
@@ -1150,6 +1179,8 @@ local function on_menu(app, id)
     elseif id == menu.mark and selected.chat and #selected.chat.session.messages > 0 then
         navigation.mark(app, selected.chat.session)
         menu_state(app)
+    elseif id == menu.rename and selected.chat and #selected.chat.session.messages > 0 then
+        app.rename(selected.chat.session)
     elseif id == menu.permissions and chat then
         local tab = utility(app, "permissions", t("permissions"), "shield", false)
         if tab then
@@ -1161,7 +1192,7 @@ local function on_menu(app, id)
     elseif id == menu.stop then
         if chat.agent.running and not chat.agent.cancelled then
             chat.stop_tick = native.now_ms()
-            log.write(app.settings, "stopping", chat.session.id)
+            log.write(app.settings, "stopping", chat.session)
             refresh(chat, t("stopping"))
             native.ui_enable(chat.window.stop, false)
             loop.cancel(chat.agent)
@@ -1236,8 +1267,65 @@ end
 --@effect Sends only to this conversation, or opens a connection page without clearing its draft.
 local function on_submit(app, chat, text, priority)
     local command, body = commands.parse(text, chat.settings.prefix)
+    -- Invalid local commands leave the draft intact and never reach a paid model.
+    --@param none Uses this chat's configured prefix and status line.
+    --@return boolean False to keep the input for correction.
+    --@effect Shows a local usage hint.
+    local function invalid()
+        native.ui_text(chat.window.status, t("bad_command", chat.settings.prefix))
+        return false
+    end
+    if not command and text:sub(1, 1) == chat.settings.prefix then
+        local token = text:match("^.(%a+)%s") or text:match("^.(%a+)$")
+        if token and (commands.records[token:lower()] or chat.settings.prefix == "/") then return invalid() end
+    end
     if command and command ~= "ask" then
-        on_menu(app, window.MENU[commands.target[command]])
+        local index = body:match("^%d+$") and tonumber(body)
+        local target = commands.target[command]
+        if command == "status" then
+            native.ui_text(chat.window.status, t("cmd_state", chat.settings.permission, chat.settings.model,
+                chat.settings.effort, tabs.position(chat.tab), #app.tabs.items))
+        elseif command == "rename" then
+            if #chat.session.messages == 0 then return invalid() end
+            if body ~= "" then
+                local name = sessions.stem(body)
+                if name == "" then return invalid() end
+                app.rename(chat.session, name)
+            else app.rename(chat.session) end
+        elseif command == "tab" then
+            if not app.tabs.items[index] then return invalid() end
+            tabs.select(app.tabs.items[index])
+        elseif command == "move" then
+            if not index or not tabs.move(app.tabs, tabs.position(chat.tab), index) then return invalid() end
+        elseif command == "model" and body ~= "" then
+            if not chat.connections[index] then return invalid() end
+            choose_model(chat, index)
+        elseif command == "recent" and body ~= "" then
+            if not app.recent[index] then return invalid() end
+            app.open(app.recent[index].id)
+        elseif command == "effort" then
+            if body == "" then native.ui_text(chat.window.status, table.concat(chat.window.levels, " / ")) return true end
+            if chat.agent.running or not chat.connections[chat.choice_index] then return invalid() end
+            for i, level in ipairs(chat.window.levels) do
+                if level == body:lower() then
+                    native.ui_index(chat.window.effort, i)
+                    kit.dispatch({ id = chat.window.effort, type = "select" })
+                    return true
+                end
+            end
+            return invalid()
+        elseif command == "theme" then
+            if body ~= "" and body ~= "light" and body ~= "dark" and body ~= "time" then return invalid() end
+            if body == "" then on_menu(app, window.MENU.appearance)
+            else
+                local ok, issue = config.change(app.settings, { theme = body })
+                if not ok then native.ui_text(chat.window.status, tostring(issue)) return false end
+                appearance.apply(app)
+                apply_settings(app)
+            end
+        elseif command == "follow" then native.ui_chat(chat.window.transcript, "follow")
+        elseif command == "commands" then app.command_filter = body on_menu(app, window.MENU.commands)
+        else on_menu(app, window.MENU[target]) end
         return true
     end
     if not ready(chat) then return false end
@@ -1411,6 +1499,43 @@ function M.start(argv)
     --@return nil No return value.
     --@effect Focuses an existing page or opens the selected record.
     app.open = function(id) open_session(app, id) end
+    -- Accept a visible rename request for either an open document or a catalog row.
+    --@param item table Selected summary or live session.
+    --@param requested string|nil A command argument, queued title or nil to ask interactively.
+    --@return nil No return value.
+    --@effect Queues a busy chat until its final save, otherwise updates filename and header under lock.
+    app.rename = function(item, requested)
+        local chat = opened(app, item.id)
+        if not requested then
+            -- Apply to the same record even if a background save resorted the recent list.
+            --@param title string Sanitized replacement chosen in the dialog.
+            --@return nil No return value.
+            --@effect Rechecks the current task state and uses the shared rename operation.
+            local function apply(title) app.rename(item, title) end
+            dialogs.rename(app.root, chat and chat.pending_title or item.title, chat and chat.agent.running, apply)
+            return
+        end
+        if chat and chat.agent.running then
+            chat.pending_title = requested
+            native.ui_text(chat.window.status, t("rename_later") .. "  " .. requested)
+            return
+        end
+        local session, why
+        if chat then session = chat.session else session, why = sessions.load(settings.data_dir, item.id) end
+        if not session then native.ui_message(app.root, t("rename_chat"), tostring(why), "error") return end
+        if session.name == requested then return end
+        local ok, err = sessions.save(settings.data_dir, session, requested)
+        if not ok then native.ui_message(app.root, t("rename_chat"), t(tostring(err)), "error") return end
+        log.write(settings, "renamed", session)
+        if chat then refresh(chat, t("rename_done")) end
+        navigation.refresh(app)
+        if app.backups then
+            for _, saved in ipairs(app.catalog) do
+                if saved.id == session.id then backup.request(app, { saved }, true) break end
+            end
+        end
+    end
+
     -- Open the workspace page from a recent path or the current chat.
     --@param path string|nil Selected path.
     --@return nil No return value.
@@ -1510,11 +1635,11 @@ function M.start(argv)
         local marks, folders = {}, {}
         for hash in pairs(settings.marked) do marks[hash] = true end
         for _, item in ipairs(group.items) do
-            if destination and marks[item.hash] then
+            if destination and not item.stable and marks[item.hash] then
                 marks[sessions.hash(sessions.mirror(destination) .. "\\" .. util.basename(item.id))] = true
             end
-            marks[item.hash] = nil
-            log.write(settings, destination and "relocated" or "deleted", item.id)
+            if not destination or not item.stable then marks[item.hash] = nil end
+            log.write(settings, destination and "relocated" or "deleted", item)
         end
         for _, previous in ipairs(settings.folders) do
             if previous:lower() == path:lower() then previous = destination end
@@ -1671,7 +1796,8 @@ function M.start(argv)
     end
     if argv[1] ~= "--selftest" then updates.schedule(app.updates) end
     local extension = (argv[1] or ""):lower():match("%.([%a]+)$")
-    if extension == "zip" then
+    if extension == "zip" or extension == "rar" or extension == "tar" or extension == "cab" or extension == "tgz"
+        or (argv[1] or ""):lower():match("%.tar%.gz$") then
         app.archive_path = native.fs_full_path(argv[1])
         on_menu(app, window.MENU.zip)
     elseif extension == "md" or extension == "markdown" or extension == "mdown" then
