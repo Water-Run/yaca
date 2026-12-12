@@ -907,20 +907,20 @@ function M.options(owner, settings, navigate, saved)
         kit.place(prefix, right + 112, 44, half - 112, 225)
         kit.place(language_label, x, 88, 145, 24)
         kit.place(language, x + 146, 82, half - 146, 150)
-        kit.place(restart, right, 84, half, 34)
-        kit.place(confirm, x, 120, half + 8, 26)
-        kit.place(tray, right, 120, half + 1, 26)
-        kit.place(shells, x, 150, span, 26)
-        kit.place(group, x, 189, span, 28)
+        kit.place(count_label, right, 88, 111, 24)
+        kit.place(count, right + 112, 82, half - 112, 32)
+        kit.place(restart, x, 122, span, 21)
+        kit.place(confirm, x, 144, half + 8, 26)
+        kit.place(tray, right, 144, half + 1, 26)
+        kit.place(shells, x, 172, span, 26)
+        kit.place(group, x, 206, span, 28)
         for i, axis in ipairs(permission.axes) do
-            local left, y = i % 2 == 1 and x or right, 224 + ((i - 1) // 2) * 36
+            local left, y = i % 2 == 1 and x or right, 238 + ((i - 1) // 2) * 36
             kit.place(labels[axis], left, y + 5, 108, 24)
             kit.place(fields[axis], left + 112, y, half - 112, 142)
         end
-        kit.place(count_label, right, 301, 111, 24)
-        kit.place(count, right + 112, 296, half - 112, 30)
-        kit.place(prompt_label, x, 340, span, 22)
-        kit.place(instructions, x, 364, span, h - 410)
+        kit.place(prompt_label, x, 350, span, 22)
+        kit.place(instructions, x, 372, span, h - 418)
         kit.place(note, x, h - 38, span, 34)
     end
     -- Validate elevated defaults and publish the complete current form.

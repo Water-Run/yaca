@@ -950,8 +950,8 @@ static void paint_choice(HWND window, HDC dc)
     fill_area(dc, &rect, g_handles[handle_id(GetParent(window))].kind == UI_PAGE ? GRAY10 : CANVAS);
     SetRect(&box, scale(4), top, scale(20), top + scale(16));
     if (checked) {
-      HPEN pen = CreatePen(PS_SOLID, scale(2), CANVAS);
-      fill_area(dc, &box, ink);
+      HPEN pen = CreatePen(PS_SOLID, scale(2), PAPER);
+      fill_area(dc, &box, enabled ? ACCENT : GRAY50);
       if (pen) {
         HGDIOBJ old = SelectObject(dc, pen);
         MoveToEx(dc, scale(7), top + scale(8), NULL);
@@ -960,12 +960,12 @@ static void paint_choice(HWND window, HDC dc)
         SelectObject(dc, old);
         DeleteObject(pen);
       }
-    } else outline(dc, box, ink, scale(1));
+    } else outline(dc, box, enabled ? BLUE : GRAY50, scale(1));
     if (focus) outline(dc, rect, BLUE, scale(2));
     rect.left += scale(28);
   } else {
     paint_field(dc, rect, focus, CANVAS);
-    draw_symbol(dc, "down", rect.right - scale(23), (rect.bottom - scale(16)) / 2, ink);
+    draw_symbol(dc, "down", rect.right - scale(23), (rect.bottom - scale(16)) / 2, enabled ? BLUE : GRAY50);
     rect.left += scale(10);
     rect.right -= scale(29);
     LRESULT slot = SendMessageW(window, CB_GETCURSEL, 0, 0);
