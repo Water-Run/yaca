@@ -1,0 +1,89 @@
+--[[
+Author: WaterRun
+Date: 2026-12-12
+File: protected.lua
+Description: Real Win32 model protection tests. A private fixture uses fake credentials with a synthetic server and checks cancellation, wrong passwords and resuming exactly once.
+]]
+
+package.path = "src/?.lua;" .. package.path
+local f = require("test.fixture")
+local native = require("yaca.native")
+local config = require("yaca.config")
+local secret = require("yaca.secret")
+local wire, op = f.wire, f.op
+
+-- Protect, restart and unlock one custom loopback profile. No user password or account is read.
+--@param root string Disposable program and workspace.
+--@param data string Temporary configuration.
+--@return nil No return value.
+--@effect Creates one temporary encrypted connection and sends one authenticated request to localhost.
+--@error Raises if plaintext is persisted, if invalid credentials cause a request or if the draft is lost.
+f.case("Windows key defaults, password hint, cancel, retry and single delivery", function(root, data)
+    local port = wire.listen()
+    f.configure(data)
+    f.start(root, root)
+    local main = f.control()
+    local picker = f.menu(main, 1020, "Add model")
+    f.click(picker, "Custom")
+    local page = f.control(main, nil, "Model and connection")
+    local storage = f.control(page, "ComboBox", nil, 2)
+    assert(op(storage, "index") == 1)
+    assert(op(storage, "choices") == (secret.windows_available() and 3 or 2))
+    op(storage, "choose", secret.windows_available() and 2 or 1)
+    f.wait(150)
+    op(f.control(page, "Edit"), "text", "http://127.0.0.1:" .. port .. "/v1/chat/completions")
+    op(f.control(page, "Edit", nil, 2), "text", "unit-model")
+    local api_key, password = "fixture-credential-not-a-real-key", "synthetic test password"
+    op(f.control(page, "Edit", nil, 3), "text", api_key)
+    f.wait(550)
+    assert(not native.fs_read(data .. "\\config.ini"):find(api_key, 1, true))
+    f.click(page, "Set password")
+    local box = f.control(nil, nil, "Set password")
+    op(f.control(box, "Edit"), "text", password)
+    op(f.control(box, "Edit", nil, 2), "text", password)
+    op(f.control(box, "Edit", nil, 3), "text", "fixture note")
+    f.click(box, "OK")
+    -- Wait for authenticated encryption and the subsequent INI write to finish.
+    --@param none Uses only the synthetic installation.
+    --@return boolean True when the encrypted record is present.
+    f.until_ready(function() return native.fs_read(data .. "\\config.ini"):find("pw1:", 1, true) ~= nil end, "seal password")
+    local settings = assert(config.load(data))
+    assert(settings.api_key == "" and settings.key_hint == "fixture note" and secret.mode(settings) == "password")
+    assert(not settings.source:find(api_key, 1, true) and not settings.source:find(password, 1, true))
+    op(main, "close")
+    f.exit(0)
+    f.start(root, root)
+    main = f.control()
+    local editor = f.control(main, "Edit")
+    local message = "Private test message"
+    op(editor, "text", message)
+    f.click(main, "Send")
+    box = f.control(nil, nil, "Unlock key")
+    f.control(box, "Static", "Hint  fixture note")
+    f.click(box, "Cancel")
+    assert(not wire.request(200) and op(editor, "text") == message)
+    f.click(main, "Send")
+    box = f.control(nil, nil, "Unlock key")
+    local input = f.control(box, "Edit")
+    op(input, "text", "invalid")
+    f.click(box, "OK")
+    -- The failed request must re-enable input without releasing any network action.
+    --@param none Uses the password editor.
+    --@return boolean True when another attempt is possible.
+    f.until_ready(function() return op(input, "enabled") == 1 end, "password retry")
+    assert(not wire.request(200) and op(editor, "text") == message)
+    op(input, "text", password)
+    f.click(box, "OK")
+    local peer, header, bytes = wire.request(20000)
+    assert(peer and header:find("Bearer " .. api_key, 1, true) and bytes:find(message, 1, true))
+    f.answer(peer, f.stream("openai", "KEY_ACCEPTED"))
+    f.expect(main, "KEY_ACCEPTED")
+    assert(not wire.request(200))
+    assert(op(editor, "text") == "")
+    op(main, "close")
+    f.exit(0)
+    for _, item in ipairs(native.fs_list(data .. "\\LOG")) do
+        local log = assert(native.fs_read(data .. "\\LOG\\" .. item.name))
+        assert(not log:find(message, 1, true) and not log:find(password, 1, true) and not log:find(api_key, 1, true))
+    end
+end)

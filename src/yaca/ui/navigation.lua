@@ -353,8 +353,8 @@ local function tree(parent, app, report)
         if browser.current == node and (node.entries or browser.cancel) then return end
         if browser.cancel then browser.cancel() browser.cancel = nil end
         browser.current = node
-        if node.entries then report(node.path, node.entries, node.note) return end
-        report(node.path, nil, t("loading_folder"))
+        if node.entries then report(node.path, node.entries, node.note, true) return end
+        report(node.path, nil, t("loading_folder"), true)
         -- Populate native nodes in small batches so switching tabs remains responsive.
         --@param rows table|nil Sorted folder result.
         --@param reason string|nil Diagnostic or truncation warning.
@@ -423,15 +423,16 @@ function M.open(tab, app, initial, pick)
     --@param path string Requested path.
     --@param rows table|nil Entries, nil while loading or on failure.
     --@param note string|nil Status or diagnostic.
+    --@param began boolean|nil True for the explicit selection rather than a later worker result.
     --@return nil No return value.
     --@effect Updates the page without switching documents.
-    local function report(path, rows, note)
+    local function report(path, rows, note, began)
         selected, entries = rows and path or nil, rows
-        native.ui_text(address, path)
+        if began then native.ui_text(address, path) end
         local names, symbols = {}, {}
         for i, row in ipairs(rows or {}) do names[i], symbols[i] = row.name, row.dir and 1 or 2 end
         native.ui_items(contents, names, 0, symbols)
-        native.ui_enable(choose, rows ~= nil)
+        native.ui_enable(choose, rows ~= nil and native.ui_text(address) == path)
         native.ui_text(status, note or t("folder_count", #names))
     end
     local browser = tree(form, app, report)

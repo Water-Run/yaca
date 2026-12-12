@@ -1,0 +1,314 @@
+--[[
+Author: WaterRun
+Date: 2026-12-12
+File: window.lua
+Description: Exercise one private copy at a time, including startup recovery, native documents, live property pages, asynchronous workspaces, independent tasks, shortcuts and side questions.
+]]
+
+package.path = "src/?.lua;" .. package.path
+local f = require("test.fixture")
+local native = require("yaca.native")
+local config = require("yaca.config")
+local sessions = require("yaca.sessions")
+local util = require("yaca.util")
+local json = require("yaca.json")
+local op, click, menu, wait = f.op, f.click, f.menu, f.wait
+local check = f.until_ready
+
+-- Resolve one visible document or Windows message box.
+--@param title string|nil Exact title, nil for the current frame.
+--@param box boolean|nil True for the system confirmation class.
+--@return integer Handle in the private test process.
+--@error Raises on a missing page.
+local function page(title, box) return f.control(nil, box and "#32770" or "YacaWindow", title) end
+
+-- Resolve a numbered field within one visible test page.
+--@param owner integer Parent handle.
+--@param index integer|nil One-based control number.
+--@param class string|nil Native class, default Edit.
+--@return integer Private control handle.
+--@error Raises on timeout.
+local function field(owner, index, class) return f.control(owner, class or "Edit", nil, index) end
+
+-- Require a named button.
+--@param owner integer Active form.
+--@param name string Accessible action name.
+--@return integer Matched control.
+--@error Raises when the requested button is absent.
+local function button(owner, name) return f.control(owner, "Button", name) end
+
+-- Wait for a modeless document activation, without relying on a fixed desktop drawing speed.
+--@param main integer Main frame.
+--@param title string Expected caption.
+--@return nil No return value.
+--@error Raises if a previous action failed to switch the active tab.
+local function active(main, title)
+    -- Match only the beginning of this frame's current caption.
+    --@param none Uses the expected title and main window.
+    --@return boolean True when the expected document is active.
+    check(function() return op(main, "text"):sub(1, #title) == title end, title)
+end
+
+-- Post a user response to the expected message box.
+--@param title string|nil Expected title.
+--@param answer integer Windows command id for the chosen response.
+--@return nil No return value.
+--@effect Answers only a fixture-owned dialog.
+--@error Raises if the prompt does not dismiss.
+local function answer(title, answer)
+    local dialog = page(title, true)
+    op(dialog, "menu", answer)
+    -- Wait for the dialog itself to close before sending more input.
+    --@param none Uses the owned message box.
+    --@return boolean True when the box is retired.
+    check(function() return not op(dialog, "exists") end, "dismiss message")
+end
+
+-- Test incompatible storage, explicit archival, ephemeral SSH secrets and process-level elevation.
+--@param root string Temporary installation.
+--@param data string Temporary preferences.
+--@return nil No return value.
+--@effect Cancels the first recovery, accepts the second and declines actual elevation.
+--@error Raises on lost data, an exposed credential, a stale context or an unexpected prompt.
+f.case("Recovery, SSH settings, reopening and administrator menu", function(root, data)
+    f.configure(data)
+    local ini = data .. "\\config.ini"
+    local original = "; preserve this text\r\n" .. native.fs_read(ini)
+    assert(native.fs_write(ini, original))
+    assert(native.fs_mkdir(data .. "\\sessions"))
+    assert(native.fs_write(data .. "\\sessions\\former.dat", "unrelated file"))
+    f.start(root, root)
+    op(page(nil, true), "menu", 7)
+    f.exit(1)
+    assert(#native.fs_list(data) == 2 and native.fs_read(ini) == original)
+    f.start(root, root)
+    answer(nil, 6)
+    local main = page()
+    local copies = assert(native.fs_list(data .. "\\Archive"))
+    assert(#copies == 1 and native.fs_read(data .. "\\Archive\\" .. copies[1].name .. "\\sessions\\former.dat") == "unrelated file")
+    local ssh = menu(main, 1210, "SSH connection")
+    for _, row in ipairs({ { 1, "fixture" }, { 2, "127.0.0.1" }, { 4, "test-user" },
+        { 5, "SHA256:" .. string.rep("A", 43) }, { 7, "TEST-ONLY-SECRET" } }) do
+        op(field(ssh, row[1]), "text", row[2])
+        wait(55)
+    end
+    f.close(main, ssh)
+    local bytes = assert(native.fs_read(ini))
+    assert(bytes:find("; preserve this text", 1, true) and bytes:find("Alias = fixture") and not bytes:find("TEST-ONLY", 1, true))
+    op(main, "close")
+    f.exit(0)
+    local chat = f.session(data, root, "Reopen")
+    local _, stem = sessions.location(chat.id)
+    f.start(root, "--reopen", root, stem)
+    main = page()
+    active(main, "Reopen")
+    local state = op(main, "menu_state", 1016)
+    assert(state ~= -1)
+    if state & 3 == 0 then
+        menu(main, 1016)
+        answer("Restart as administrator", 7)
+        active(main, "Reopen")
+    else print("Already elevated, menu disabled") end
+    op(main, "close")
+    f.exit(0)
+end)
+
+-- Verify a context-only tree and destructive confirmation against synthetic data.
+--@param root string Disposable working directory.
+--@param data string Data under the fixture.
+--@return nil No return value.
+--@effect Adds and removes only a test workspace, keeping its original business file.
+--@error Raises if the root lists drives, freezes, or removes project files.
+f.case("Workspace registration, catalog, cancellation and removal", function(root, data)
+    f.configure(data)
+    local target = root .. "\\example"
+    assert(native.fs_mkdir(target))
+    local proof = target .. "\\original.txt"
+    assert(native.fs_write(proof, "untouched"))
+    f.start(root, root)
+    local main = page()
+    local catalog = menu(main, 1003, "Workspaces")
+    assert(op(field(catalog, 1, "SysTreeView32"), "trees") == 0)
+    click(catalog, "Add workspace")
+    local picker = page("Add workspace")
+    local address = field(picker)
+    local use = button(picker, "Add and use")
+    -- Wait for initial selection before entering the pair of replacement addresses.
+    --@param none Uses the picker address.
+    --@return boolean True once the first scan has initialized the path.
+    check(function() return op(address, "text") ~= "" end, "initial location")
+    for _, path in ipairs({ root .. "\\missing", target }) do
+        op(address, "text", path)
+        click(picker, "Go")
+    end
+    -- Confirm that a previous failed location cannot replace the selected folder.
+    --@param none Uses visible path and eligibility.
+    --@return boolean True once this specific scan is ready.
+    check(function() return op(use, "enabled") == 1 and op(address, "text") == target end, "folder verification")
+    click(picker, "Add and use")
+    active(main, "Start")
+    local item = f.session(data, target, "Synthetic")
+    op(main, "close")
+    f.exit(0)
+    f.start(root, root)
+    main = page()
+    catalog = menu(main, 1003, "Workspaces")
+    assert(op(field(catalog, 1, "SysTreeView32"), "trees") >= 1)
+    click(catalog, "Remove workspace")
+    f.control(page("Remove workspace", true), "Button")
+    answer("Remove workspace", 7)
+    assert(sessions.load(data, item.id))
+    click(catalog, "Remove workspace")
+    answer("Remove workspace", 6)
+    -- Wait for the mirror transaction and catalog refresh to end.
+    --@param none Uses the one synthetic record in this fixture.
+    --@return boolean True when the confirmed record has disappeared.
+    check(function() return #sessions.list(data) == 0 end, "remove Context")
+    assert(native.fs_read(proof) == "untouched")
+    op(main, "close")
+    f.exit(0)
+end)
+
+-- Verify preset isolation, immediate changes, permission ordering and restoration after minimize.
+--@param root string Private installation.
+--@param data string Data folder.
+--@return nil No return value.
+--@effect Uses two inactive loopback records, never submitting a model request.
+--@error Raises for any unexpected edit loss, secret transfer, stuck tray or misassigned field.
+f.case("Provider menu, seven live categories, time, drafts and tray", function(root, data)
+    f.configure(data)
+    f.start(root, root)
+    local main = page()
+    local editor = field(main)
+    click(main, "Explore this workspace")
+    local draft = op(editor, "text")
+    assert(draft:find("Inspect this workspace", 1, true))
+    click(main, "Send")
+    answer("Model required", 2)
+    assert(op(editor, "text") == draft)
+    click(main, "Send")
+    answer("Model required", 1)
+    local pick = page("Add model")
+    for _, name in ipairs({ "DeepSeek", "MiMo", "GPT", "Claude", "Gemini", "Grok", "MiniMax", "GLM", "Qwen", "Kimi", "Custom" }) do
+        button(pick, name)
+    end
+    click(pick, "DeepSeek")
+    local edit = page("Model and connection")
+    assert(op(field(edit, 1, "ComboBox"), "choices") >= 3)
+    assert(op(field(edit), "masked") ~= 0, "preset exposed address or unmasked key")
+    assert(not f.find(edit, "Button", "Claude"))
+    assert(not f.find(edit, "Static", "Endpoint"))
+    menu(main, 1020)
+    click(page("Add model"), "Custom")
+    edit = page("Model and connection")
+    local fields = {}
+    for i = 1, 7 do fields[i] = field(edit, i) end
+    op(fields[1], "text", "http://127.0.0.1:1/v1/chat/completions")
+    op(fields[2], "text", "fixture")
+    op(fields[3], "text", "temporary")
+    click(edit, "Show")
+    assert(op(fields[3], "masked") == 0)
+    op(fields[4], "text", "1024")
+    wait(450)
+    assert(config.load(data).context_window ~= 1024)
+    op(fields[4], "text", "8192")
+    op(fields[3], "text", "")
+    local settings = page("Settings")
+    local general = menu(main, 1206, "General")
+    assert(page("Settings") == settings)
+    button(general, "Windows language")
+    button(general, "简体中文")
+    button(general, "English")
+    op(field(general), "text", "7")
+    op(field(general, 1, "ComboBox"), "choose", 2)
+    click(general, "Minimize to the notification area")
+    click(settings, "Appearance")
+    local appearance = page("Appearance")
+    local start, finish = field(appearance), field(appearance, 2)
+    assert(op(start, "text") == "07:15 AM" and op(finish, "text") == "06:45 PM")
+    op(start, "text", "10:00 PM")
+    op(finish, "text", "10:00 PM")
+    wait(160)
+    assert(config.load(data).light_end ~= "22:00")
+    op(finish, "text", "06:30 AM")
+    click(appearance, "High contrast")
+    click(appearance, "Compact layout")
+    local palette = field(appearance, 1, "ComboBox")
+    for _, index in ipairs({ 2, 3 }) do
+        op(palette, "choose", index)
+        wait(150)
+        assert(op(start, "enabled") == 0)
+    end
+    click(settings, "Input and sending")
+    local input = page("Input and sending")
+    local actions = field(input, 1, "ListBox")
+    assert(op(actions, "count") == 3)
+    op(actions, "drag", 1, 3)
+    wait(250)
+    assert(op(actions, "selection") == 3, "unexpected drop row: " .. op(actions, "selection"))
+    click(input, "Swap Enter and Shift+Enter")
+    click(settings, "Permission modes")
+    local modes = page("Permission modes")
+    assert(op(field(modes, 1, "ListBox"), "count") == 4)
+    click(modes, "Move down")
+    op(field(modes, 1, "ComboBox"), "choose", 2)
+    op(field(modes), "text", "Keep these instructions when changing tabs")
+    click(settings, "Model connections")
+    local connections = page("Model connections")
+    click(connections, "Add")
+    click(page("Add model"), "Custom")
+    local second = page("Model and connection")
+    assert(op(field(second, 3), "masked") ~= 0)
+    op(field(second), "text", "http://127.0.0.1:2/v1/chat/completions")
+    op(field(second, 2), "text", "second model")
+    click(second, "Model connections")
+    local profiles = field(connections, 1, "ListBox")
+    assert(op(profiles, "count") == 2)
+    op(profiles, "row", 2)
+    click(connections, "Move up")
+    f.close(main, settings)
+    active(main, "Start")
+    assert(op(editor, "text") == draft)
+    local combo = field(main, 1, "ComboBox")
+    assert(op(combo, "choices") == 3 and op(combo, "index") == 1)
+    op(combo, "choose", 2)
+    click(main, "Yolo")
+    answer("Yolo", 7)
+    click(main, "Readonly")
+    local scope = menu(main, 1204, "Permissions")
+    f.control(scope, "Static", "Blocked", 4)
+    f.close(main, scope)
+    op(main, "minimize")
+    wait(450)
+    assert(op(main, "minimized") == 1)
+    local tray = op(main, "visible") == 0
+    op(main, tray and "tray" or "restore")
+    wait(400)
+    assert(op(main, "visible") == 1 and op(editor, "text") == draft)
+    print(tray and "Tray restore verified" or "Taskbar fallback verified")
+    op(editor, "text", "")
+    menu(main, 1301, "About")
+    f.control(main, "Button", "GitHub")
+    local updates = menu(main, 1303, "Software updates")
+    local option = "Check for updates at startup"
+    assert(op(button(updates, option), "checked") == 0)
+    click(updates, option)
+    click(updates, option)
+    f.close(main, updates)
+    local guide = menu(main, 1302, "Getting started")
+    assert(op(field(guide, 1, "ListBox"), "count") == 12)
+    click(guide, "Keyboard shortcuts")
+    page("Keyboard shortcuts")
+    op(main, "close")
+    f.exit(0)
+    local prefs = assert(config.load(data))
+    assert(prefs.model == "second model" and prefs.alternatives[1].model == "fixture" and prefs.alternatives[1].context_window == 8192)
+    assert(not prefs.source:find("temporary", 1, true))
+    assert(prefs.default_mode == "readonly", "default: " .. prefs.default_mode)
+    assert(prefs.mode_order[1] == "readonly", "mode order: " .. table.concat(prefs.mode_order, ","))
+    assert(prefs.reverse, "Enter inversion")
+    assert(prefs.order[3] == "guide", "input order: " .. table.concat(prefs.order, ","))
+    assert(prefs.tray and prefs.high_contrast and prefs.compact and prefs.clock12 and prefs.recent_limit == 7)
+    assert(prefs.theme == "dark" and prefs.light_start == "22:00" and prefs.light_end == "06:30")
+    assert(prefs.user_prompt == "Keep these instructions when changing tabs")
+end)

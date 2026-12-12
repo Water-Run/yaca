@@ -1,0 +1,204 @@
+--[[
+Author: WaterRun
+Date: 2026-12-12
+File: manual_screens.lua
+Description: Capture bilingual documentation from the verified Win32 program with synthetic conversations, a private loopback server and a fresh local workspace. No real key or model request is involved.
+]]
+
+package.path = "src/?.lua;" .. package.path
+local f = require("test.fixture")
+local native = require("yaca.native")
+local fsx = require("yaca.fsx")
+local util = require("yaca.util")
+local sessions = require("yaca.sessions")
+local i18n = require("yaca.i18n")
+local png = require("tools.png")
+local t = i18n.t
+local output = assert(native.fs_full_path(assert(arg[2], "supply an unused screenshot directory")))
+local workspace = util.canonical(assert(native.fs_full_path(arg[3] or "C:\\YacaSample")))
+assert(not native.fs_stat(output), "output already exists")
+assert(not native.fs_stat(workspace), "sample folder already exists")
+assert(fsx.mkdirs(output))
+local log = "08:30:00  INFO   Backup started\r\n08:30:04  ERROR  Access denied: D:\\Archive\\orders.zip\r\n08:30:05  INFO   Backup stopped\r\n"
+local sample = util.join(workspace, "backup.log")
+local words = {
+    zh = {
+        inspect = "请读 backup.log，查明备份失败的原因。",
+        reply = "## 备份因访问被拒绝而中止\n第 2 行显示，08:30:04 访问 `D:\\Archive\\orders.zip` 时被拒绝。一秒后，备份任务停止。\n\n**建议先核对运行账号。** 计划任务使用的账号可能与你登录时使用的账号不同。日志没有说明是目录还是文件拒绝了访问。",
+        question = "我能在这个目录里新建文件，为什么备份还是失败了？",
+        answer = "你新建文件时用的是当前登录账号。备份可能由另一个账号运行。\n\n即使是同一个账号，能新建文件也不一定能覆盖已有的 orders.zip。先查看计划任务的运行账号，再检查压缩包本身的权限。",
+        write = "把诊断结果写入当前目录的 summary.txt。",
+        summary = "08:30:04  访问 D:\\Archive\\orders.zip 被拒绝。\n请核对备份任务的运行账号和目标文件的权限。",
+        denied = "未写入 summary.txt。原日志保持不变。",
+        prompt = "修改前说明原因。",
+        example = "# 备份任务检查\n\n**检查对象**　`orders.zip`　·　*每天 08:30 运行*\n\n| 时间 | 步骤 | 结果 |\n|:---|:---|:---|\n| 08:30:00 | 启动计划任务 | 成功 |\n| 08:30:04 | 写入压缩包 | 拒绝访问 |\n\n## 复查清单\n\n- [x] 核对日志时间\n- [ ] 确认任务的运行账号\n- [ ] 检查目标目录与现有文件的权限\n\n> 先保留原始日志，再决定是否调整权限。\n\n",
+    },
+    en = {
+        inspect = "Read backup.log. Why did the backup fail?",
+        reply = "## The backup stopped after an access error\nLine 2 shows that access to `D:\\Archive\\orders.zip` was denied at 08:30:04. The job stopped one second later.\n\n**Check the account that runs the job.** It may differ from your sign-in account. The log does not say whether the folder or the file denied access.",
+        question = "I can create files in that folder. Why did the backup fail?",
+        answer = "You created the file under your own account. The backup may run under a different account.\n\nEven the same account may be able to create files but not replace an existing orders.zip. Check the scheduled task account and the permissions on the archive.",
+        write = "Save the diagnosis as summary.txt in this folder.",
+        summary = "08:30:04  Access denied to D:\\Archive\\orders.zip.\nCheck the backup account and permissions on the archive.",
+        denied = "Nothing was written to summary.txt. The original log is unchanged.",
+        prompt = "Explain each change before making it.",
+        example = "# Backup review\n\n**Archive**   `orders.zip`   ·   *Daily at 08:30*\n\n| Time | Step | Result |\n|:---|:---|:---|\n| 08:30:00 | Start scheduled task | Success |\n| 08:30:04 | Write archive | Access denied |\n\n## Checklist\n\n- [x] Check the timestamp\n- [ ] Identify the task account\n- [ ] Check folder and file permissions\n\n> Keep the original log before changing access rights.\n\n",
+    },
+}
+
+-- Exercise one language using real controls and an exclusive test folder.
+--@param root string Private installation.
+--@param data string Temporary portable settings.
+--@return nil No return value.
+--@effect Writes screenshots, serves fixed tool requests and denies the sample write.
+--@error Raises if an expected page, transcript or control does not appear.
+local function illustrate(root, data)
+    local language, text = i18n.language, words[i18n.language]
+    local directory = util.join(output, language)
+    assert(native.fs_mkdir(directory))
+    f.configure(data, f.wire.listen(), "openai", language, "[Agent]\r\nDefaultMode=Std\r\n[Permission.User]\r\nRead=allow\r\nWrite=confirm\r\nDelete=deny\r\nShell=deny\r\nOutsideWorkspace=deny\r\n")
+    assert(sessions.register(data, workspace))
+    local markdown = root .. "\\backup.md"
+    assert(native.fs_write(markdown, text.example .. "```log\n" .. log .. "```\n"))
+    f.start(root, markdown, workspace)
+    local viewer = f.control(nil, nil, t("reader"))
+    local main = f.control()
+    -- Capture only the isolated application frame or the specified transient dialog.
+    --@param name string Stable illustration filename without extension.
+    --@param window integer|nil Optional owned dialog.
+    --@return nil No return value.
+    --@effect Saves a lossless, unedited view of the control hierarchy.
+    --@error Propagates rendering or PNG errors.
+    local function shot(name, window)
+        f.wait(320)
+        png.write(util.join(directory, name .. ".png"), f.wire.capture(window or main))
+    end
+    -- Activate an integral settings section and check it belongs to the common settings window.
+    --@param command integer Main menu command.
+    --@param key string Localization key of the displayed page.
+    --@return integer Visible property page handle.
+    --@effect Navigates within the same tab.
+    --@error Raises on an unexpected window.
+    local function show(command, key)
+        return f.menu(main, command, t(key))
+    end
+    shot("markdown")
+    f.close(main, viewer)
+    local editor = f.control(main, "Edit")
+    shot("start")
+    local registry = show(1003, "folders")
+    shot("workspace")
+    f.close(main, registry)
+    local general = show(1206, "general")
+    shot("general")
+    local modes = show(1011, "permission_modes")
+    f.op(f.control(modes, "Edit"), "text", text.prompt)
+    shot("settings")
+    show(1012, "send_options")
+    shot("priorities")
+    show(1210, "ssh_title")
+    shot("ssh")
+    local picker = show(1020, "add_model")
+    shot("providers")
+    f.click(picker, "DeepSeek")
+    local profile = f.control(nil, nil, t("settings_title"))
+    assert(not f.find(profile, "Static", t("endpoint")))
+    shot("connection")
+    f.close(main, general)
+    local primary = show(1201, "settings_title")
+    f.click(primary, t("test"))
+    local peer, request = f.request()
+    assert(not request.tools and request.messages[#request.messages].content == "ping")
+    f.answer(peer, f.stream("openai", "OK"))
+    f.wait(250)
+    local connections = show(1209, "connections")
+    f.click(connections, t("add_connection"))
+    f.click(f.control(nil, nil, t("add_model")), t("custom_service"))
+    local second = f.control(nil, nil, t("settings_title"))
+    f.op(f.control(second, "Edit"), "text", "https://lab.example/v1/chat/completions")
+    f.op(f.control(second, "Edit", nil, 2), "text", "lab-chat")
+    f.wait(380)
+    show(1209, "connections")
+    local models = f.control(connections, "ListBox")
+    assert(f.op(models, "count") == 2)
+    f.op(models, "row", 2)
+    shot("connections")
+    f.close(main, connections)
+    f.click(main, "Readonly")
+    f.op(editor, "text", text.inspect)
+    f.click(main, t("send"))
+    local read = f.request()
+    f.answer(read, f.stream("openai", nil, { { "read", { path = "backup.log" }, "read_log" } }))
+    local reply, question = f.request()
+    assert(question.messages[#question.messages].content:find("Access denied", 1, true))
+    f.answer(reply, f.stream("openai", text.reply))
+    f.expect(main, "orders.zip")
+    f.wait(350)
+    f.menu(main, 1018)
+    show(1206, "general")
+    f.menu(main, 1001)
+    f.click(main, text.inspect)
+    f.expect(main, "orders.zip")
+    shot("main")
+    show(1019, "storage")
+    shot("storage")
+    f.click(main, text.inspect)
+    f.op(editor, "text", ".ask " .. text.question)
+    f.click(main, t("send"))
+    local side = f.control(nil, nil, t("btw_title", "."))
+    local channel, body = f.request()
+    assert(not body.tools)
+    f.answer(channel, f.stream("openai", text.answer))
+    f.control(side, "Static", t("btw_done"))
+    shot("question", side)
+    f.op(side, "close")
+    f.wait(150)
+    f.click(main, "Std")
+    f.op(editor, "text", text.write)
+    f.click(main, t("send"))
+    local write = f.request()
+    f.answer(write, f.stream("openai", nil, { { "write", { path = "summary.txt", content = text.summary }, "write_log" } }))
+    local approval = f.control(nil, nil, t("approval_title"))
+    shot("approval", approval)
+    f.click(approval, t("deny"))
+    local denial = f.request()
+    f.answer(denial, f.stream("openai", text.denied))
+    f.expect(main, text.denied)
+    assert(not native.fs_stat(util.join(workspace, "summary.txt")))
+    local theme = show(1205, "appearance")
+    shot("appearance")
+    f.op(f.control(theme, "ComboBox"), "choose", 3)
+    f.wait(200)
+    f.click(main, text.inspect)
+    shot("dark")
+    local history = show(1002, "open_title")
+    f.op(f.control(history, "Edit"), "text", "backup")
+    shot("history")
+    f.close(main, history)
+    local updates = show(1303, "updates")
+    local releases = f.control(updates, "ListBox")
+    local start = native.now_ms()
+    while f.op(releases, "count") < 2 and (native.now_ms() - start) & 0xffffffff < 9000 do f.wait(100) end
+    shot("updates")
+    f.op(main, "close")
+    f.exit(0)
+end
+
+-- Save both language sets and clean only the newly reserved sample directory.
+--@param none Uses the command-line workspace and output.
+--@return nil No return value.
+--@effect Creates private fixtures for each UI language.
+--@error Propagates setup and navigation failures.
+local function run()
+    assert(native.fs_write(sample, log, true))
+    for _, language in ipairs({ "zh", "en" }) do
+        i18n.choose(language, 0)
+        f.case("Manual " .. language .. " (18 figures)", illustrate)
+    end
+end
+
+assert(native.fs_mkdir(workspace))
+local ok, err = xpcall(run, debug.traceback)
+if native.fs_read(sample) == log then assert(native.fs_remove(sample)) end
+assert(native.fs_remove(workspace))
+assert(ok, err)

@@ -19,7 +19,7 @@ local target = { host = "127.0.0.1", alias = "fixture", port = assert(tonumber(a
 local function ignore(cancel) end
 
 -- Test wrong-host rejection before authentication, then command output and exit status.
---@param none Uses the loopback port and expected server key supplied by the test.
+--@param none Uses the loopback port and expected server key supplied by the isolated libssh fixture.
 --@return nil No return value.
 --@effect Opens only local test sessions. Never invokes a remote command interpreter.
 --@error Raises on accidental exposure, pin bypass or lost output.

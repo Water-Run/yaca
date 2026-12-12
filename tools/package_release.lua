@@ -86,4 +86,61 @@ SHA-256: %s
     print(target)
 end
 
-stage()
+-- Assemble the optional local manual with its actual screenshots, CRLF text and offline HTML links.
+--@param none Reads UTF-8 documents from the checkout and invokes the Docutils CLI for HTML only.
+--@return nil No return value.
+--@effect Writes an independent reading copy under build/manual/Manual.
+--@error Rejects missing pictures, failed rendering and incomplete documents.
+local function manual()
+    local output = "build/manual/Manual/"
+    local documents = { "README", "README-zh", "THIRD_PARTY_NOTICES" }
+    local renderer = os.getenv("DOCUTILS") or "docutils"
+    assert(renderer:match("^[%w%._:%-/\\]+$"), "set DOCUTILS to a CLI path without shell metacharacters")
+    assert(fsx.mkdirs(output))
+    require("tools.make_icon").preview(output .. "logo.png", 288)
+    assert(native.fs_write(output .. "LICENSE", (util.lf(read("LICENSE")):gsub("\n", "\r\n"))))
+    assert(native.fs_write(output .. "guide.css", [[body { margin:2em auto; padding:0 2em; max-width:60em;
+font:16px/1.7 'Segoe UI','Microsoft YaHei',sans-serif; color:#161922; background:white }
+a,h1,h2 { color:#152d8b } h1 { margin-top:1.8em; border-bottom:1px solid #dce0eb }
+h1.title { margin-top:0 } img { max-width:100%; height:auto } img.align-right {float:right}
+img.align-center {display:block; margin:1em auto; border:1px solid #dce0eb}
+table { border-collapse:collapse; border:0; width:100% } td,th { padding:6px 10px; text-align:left;
+border:0; border-bottom:1px solid #e1e4ed; vertical-align:top } pre,blockquote,th { background:#f3f5fa }
+pre,blockquote { margin:1em 0; padding:12px 16px; border-left:3px solid #2441af; overflow:auto }
+tt,pre {font-family:Consolas,monospace} tt { color:#006392 } .field-list {width:auto}
+]]))
+    for _, name in ipairs(documents) do
+        local source = util.lf(read(name .. ".rst"))
+        local html = source:gsub("logo%.svg", "logo.png")
+        local lines, skipping = {}, false
+        for _, line in ipairs(util.lines(source)) do
+            if line:match("^%.%. image::") or line:match("^%.%. contents::") then skipping = true
+            elseif skipping and line:match("^   :") then
+                -- Omit attributes belonging to the removed picture or generated contents.
+            else
+                if not skipping or line ~= "" then lines[#lines + 1] = line end
+                skipping = false
+            end
+        end
+        local text = table.concat(lines, "\r\n") .. "\r\n"
+        for _, reference in ipairs(documents) do
+            local pattern = util.escape_pattern(reference .. ".rst")
+            text = text:gsub(pattern, reference .. ".txt")
+            html = html:gsub(pattern, reference .. ".html")
+        end
+        assert(native.fs_write(output .. name .. ".txt", text))
+        for image in html:gmatch("%.%. image:: (docs/images/[%w_/-]+%.png)") do
+            assert(fsx.mkdirs(util.dirname(output .. image)))
+            assert(native.fs_write(output .. image, read(image)))
+        end
+        local input = "build/manual/" .. name .. ".render.rst"
+        assert(native.fs_write(input, html))
+        local cmd = renderer:gsub("/", "\\") .. " --writer=html4 --halt=warning --no-file-insertion --no-raw --syntax-highlight=none"
+            .. " --stylesheet=guide.css --link-stylesheet " .. input .. " " .. output .. name .. ".html"
+        assert(os.execute(cmd), "Docutils failed for " .. name)
+        assert(native.fs_remove(input))
+    end
+    print(output)
+end
+
+if arg[1] == "--manual" then manual() else stage() end
