@@ -958,6 +958,33 @@ test("full approval details", function()
     assert(edit:find("replace all", 1, true) and edit:find(text .. "\n+++ after\n" .. text .. "!", 1, true))
 end)
 
+-- Stress the tab viewport across narrow widths, overflow, closing and keyboard cycling.
+--@param none No arguments.
+--@return nil No return value.
+--@error Raises on overlap, insufficient room for the active caption or a hidden active document.
+test("tab strip overflow", function()
+    local tabs = require("yaca.ui.tabs")
+    for _, width in ipairs({ 520, 550, 720, 809, 810, 960, 1088, 1440, 1920 }) do
+        local first = 1
+        for count = 1, 35 do
+            for selected = 1, count do
+                local g = tabs.measure(width, count, selected, first)
+                first = g.first
+                assert(g.slots[selected] and g.plus + 38 <= g.actions)
+                local right = 0
+                for i = 1, count do
+                    local slot = g.slots[i]
+                    if slot then
+                        assert(slot.x >= right and slot.width >= 74)
+                        right = slot.x + slot.width
+                    end
+                end
+                assert(right <= g.plus)
+            end
+        end
+    end
+end)
+
 -- Keep navigation, welcome actions, text input and footer disjoint at supported sizes.
 --@param none No arguments.
 --@return nil No return value.
@@ -967,10 +994,8 @@ test("adaptive conversation geometry", function()
     for _, width in ipairs({ 520, 689, 799, 800, 900, 960, 1060, 1920 }) do
         for _, height in ipairs({ 380, 410, 510, 528, 620, 720, 1080 }) do
             for _, setup in ipairs({ true, false }) do
-                local g = layout.measure(width, height, false, setup)
-                equal(g.rail > 0, width >= 800)
-                equal(layout.measure(width, height, true, setup).rail, 0)
-                assert(g.left > g.rail and g.right < width and g.width >= 488)
+                local g = layout.measure(width, height, setup)
+                assert(g.left > 0 and g.right < width and g.width >= width - 40)
                 assert(g.top > g.header and g.actions - g.top >= 50 and g.footer + 20 < height)
                 assert(g.block_x >= g.left and g.block_x + g.block_width <= g.right)
                 for _, rect in ipairs(g.tiles) do

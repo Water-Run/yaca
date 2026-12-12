@@ -2,7 +2,7 @@
 Author: WaterRun
 Date: 2026-12-12
 File: window.lua
-Description: Main conversation view with recent sessions, workspace and model actions, a RichEdit transcript and an adaptive task editor.
+Description: Outer window commands and independent chat pages with a welcome view, RichEdit transcript, workspace, mode buttons and a task editor.
 ]]
 
 local native = require("yaca.native")
@@ -19,7 +19,8 @@ local t, place = i18n.t, kit.place
 local M = {}
 
 M.MENU = {
-    new = 1001, open = 1002, workspace = 1003, data = 1004, exit = 1005, panel = 1006, document = 1007,
+    new = 1001, open = 1002, workspace = 1003, data = 1004, exit = 1005, close_tab = 1006, document = 1007,
+    previous = 1008, next = 1009, focus = 1010, modes = 1011, priorities = 1012,
     stop = 1101, compact = 1102, resume = 1103, copy = 1104, btw = 1105, preview = 1106,
     model = 1201, standard = 1202, readonly = 1203, permissions = 1204, appearance = 1205, options = 1206, yolo = 1207, user = 1208, connections = 1209, ssh = 1210,
     about = 1301, help = 1302, updates = 1303,
@@ -37,7 +38,7 @@ M.COLORS = {
 --@return integer Button id.
 --@effect Creates a child button and registers its click handler.
 local function action(self, command, options)
-    local id = kit.create("button", self.window, options)
+    local id = kit.create("button", self.page, options)
     -- Route the click through the controller's busy and permission checks.
     --@param event table Native click notification.
     --@return nil No return value.
@@ -46,28 +47,12 @@ local function action(self, command, options)
     return id
 end
 
--- Build the permanent navigation and new-conversation controls.
---@param self table Main view.
+-- Build the welcome area of a fresh tab.
+--@param self table Per-conversation view.
 --@return nil No return value.
---@effect Creates children and registers history and starter actions.
+--@effect Registers example buttons that edit only this tab's draft.
 local function navigation(self)
-    local root = self.window
-    self.new = action(self, M.MENU.new, { text = t("new"), primary = true, rail = true, symbol = "plus" })
-    self.open = action(self, M.MENU.open, { text = t("history"), flat = true, rail = true, left = true, symbol = "search" })
-    self.recent_label = kit.create("label", root, { text = t("recent"), muted = true, rail = true, small = true })
-    self.recent = kit.create("list", root, { rail = true })
-    self.empty = kit.create("label", root, { text = t("no_sessions"), muted = true, rail = true })
-    self.options = action(self, M.MENU.options, { text = t("options"), flat = true, rail = true, left = true, symbol = "settings" })
-    self.about = action(self, M.MENU.about, { text = t("about_short"), flat = true, rail = true, left = true, symbol = "info" })
-    self.rail = { self.new, self.open, self.recent_label, self.about, self.options }
-    -- Load the selected recent session by its stable file id.
-    --@param event table Selection notification.
-    --@return nil No return value.
-    --@effect Asks the controller to switch the conversation.
-    kit.on(self.recent, "select", function(event)
-        local item = self.history[native.ui_index(self.recent)]
-        if item then self.handlers.open(item.id) end
-    end)
+    local root = self.page
     self.hero = kit.create("logo", root)
     self.example_label = kit.create("label", root, { text = t("examples"), small = true, muted = true })
     self.greeting = kit.create("label", root, { title = true })
@@ -89,37 +74,14 @@ local function navigation(self)
     end
 end
 
--- Create the main window and its controls without showing the window.
---@param handlers table Callbacks submit(text, priority), menu(id), open(session_id), close().
---@return table Window handles and rendering state.
---@effect Creates native windows and installs the application menu and handlers.
-function M.create(handlers)
-    local self = { handlers = handlers, history = {}, welcome = true }
+-- Create the sole outer frame and its application-wide keyboard and menu commands.
+--@param handlers table Controller callbacks menu(id), select(index) and close().
+--@return integer Top-level window handle.
+--@effect Creates the frame and binds commands independently of the selected document.
+function M.shell(handlers)
     local root = kit.create("window", nil, {
         text = t("app_title"), width = 1088, height = 736, min_width = 520, min_height = 410,
     })
-    self.window = root
-    navigation(self)
-    self.title = kit.create("label", root, { heading = true, end_ellipsis = true })
-    self.workspace_path = kit.create("label", root, { ellipsis = true, muted = true })
-    local admin = native.sys_admin()
-    self.identity = action(self, M.MENU.permissions, { symbol = "uac", flat = true, left = true,
-        text = t(admin == nil and "badge_unknown" or admin and "badge_admin" or "badge_user") })
-    self.change = action(self, M.MENU.workspace, { text = t("change"), symbol = "folder", flat = true, left = true })
-    self.resume = action(self, M.MENU.resume, { text = t("resume"), primary = true })
-    self.transcript = kit.create("rich", root)
-    self.input = kit.create("input", root)
-    self.model = action(self, M.MENU.model, { flat = true, left = true, symbol = "model" })
-    self.modes, self.mode_order = {}, permission.order
-    for i, key in ipairs(permission.order) do
-        self.modes[key] = action(self, M.MENU[key], { text = i == 1 and "STD" or permission.labels[i],
-            flat = true, segment = true })
-    end
-    self.btw = action(self, M.MENU.btw, { text = t("btw"), symbol = "chat", left = true, flat = true })
-    self.stop = action(self, M.MENU.stop, { text = t("stop"), danger = true, symbol = "stop" })
-    self.send = kit.create("button", root, { text = t("send"), primary = true, symbol = "send" })
-    self.status = kit.create("label", root, { muted = true, small = true, end_ellipsis = true })
-    self.usage = kit.create("label", root, { muted = true, small = true, right = true })
     native.ui_menu(root, {
         { text = t("menu_file"), items = {
             { id = M.MENU.new, text = t("menu_new") .. "\tCtrl+N" },
@@ -129,6 +91,7 @@ function M.create(handlers)
             { id = M.MENU.workspace, text = t("menu_workspace") .. "\tCtrl+Shift+O" },
             { id = M.MENU.data, text = t("menu_data") },
             { separator = true },
+            { id = M.MENU.close_tab, text = t("close_tab") .. "\tCtrl+W" },
             { id = M.MENU.exit, text = t("menu_exit") },
         } },
         { text = t("menu_chat"), items = {
@@ -139,7 +102,8 @@ function M.create(handlers)
             { separator = true },
             { id = M.MENU.preview, text = t("menu_preview") },
             { id = M.MENU.copy, text = t("menu_copy") .. "\tCtrl+Shift+C" },
-            { id = M.MENU.panel, text = t("menu_panel") .. "\tCtrl+B" },
+            { id = M.MENU.previous, text = t("previous_tab") .. "\tCtrl+Shift+Tab" },
+            { id = M.MENU.next, text = t("next_tab") .. "\tCtrl+Tab" },
         } },
         { text = t("menu_settings"), items = {
             { id = M.MENU.options, text = t("options") .. "..." },
@@ -161,11 +125,6 @@ function M.create(handlers)
             { id = M.MENU.about, text = t("menu_about") },
         } },
     })
-    -- Resize the controls to the current client area.
-    --@param event table Resize event.
-    --@return nil No return value.
-    --@effect Applies the new responsive layout.
-    kit.on(root, "resize", function(event) M.layout(self) end)
     -- Close the conversation window.
     --@param event table Close notification.
     --@return nil No return value.
@@ -182,10 +141,48 @@ function M.create(handlers)
     --@effect Focuses the editor or dispatches a menu command.
     kit.on(root, "shortcut", function(event)
         local commands = { [27] = M.MENU.stop, [112] = M.MENU.help, [188] = M.MENU.model,
-            [66] = M.MENU.panel, [74] = M.MENU.btw, [77] = M.MENU.document, [78] = M.MENU.new, [79] = M.MENU.open, [335] = M.MENU.workspace, [323] = M.MENU.copy }
-        if event.number == 76 then native.ui_focus(self.input)
+            [84] = M.MENU.new, [87] = M.MENU.close_tab, [76] = M.MENU.focus,
+            [9] = M.MENU.next, [265] = M.MENU.previous, [74] = M.MENU.btw, [77] = M.MENU.document, [78] = M.MENU.new, [79] = M.MENU.open, [335] = M.MENU.workspace, [323] = M.MENU.copy }
+        if event.number >= 49 and event.number <= 57 then handlers.select(event.number - 48)
         elseif commands[event.number] then handlers.menu(commands[event.number]) end
     end)
+    return root
+end
+
+-- Build one conversation, including its own editor, transcript and welcome controls.
+--@param tab table Native document descriptor.
+--@param handlers table Controller callbacks submit(text, priority) and menu(id).
+--@return table Persistent per-document view.
+--@effect Creates page children and routes user messages only to this document.
+function M.create(tab, handlers)
+    local root = tab.page
+    local self = { window = tab.root, page = root, handlers = handlers, welcome = true }
+    navigation(self)
+    self.title = kit.create("label", root, { heading = true, end_ellipsis = true })
+    self.workspace_path = kit.create("label", root, { ellipsis = true, muted = true })
+    local admin = native.sys_admin()
+    self.identity = action(self, M.MENU.permissions, { symbol = "uac", flat = true, left = true,
+        text = t(admin == nil and "badge_unknown" or admin and "badge_admin" or "badge_user") })
+    self.change = action(self, M.MENU.workspace, { text = t("change"), symbol = "folder", flat = true, left = true })
+    self.resume = action(self, M.MENU.resume, { text = t("resume"), primary = true })
+    self.transcript = kit.create("rich", root)
+    self.input = kit.create("input", root)
+    self.model = action(self, M.MENU.model, { flat = true, left = true, symbol = "model" })
+    self.modes, self.mode_order = {}, permission.order
+    for i, key in ipairs(permission.order) do
+        self.modes[key] = action(self, M.MENU[key], { text = i == 1 and "STD" or permission.labels[i],
+            flat = true, segment = true })
+    end
+    self.btw = action(self, M.MENU.btw, { text = t("btw"), symbol = "chat", left = true, flat = true })
+    self.stop = action(self, M.MENU.stop, { text = t("stop"), danger = true, symbol = "stop" })
+    self.send = kit.create("button", root, { text = t("send"), primary = true, symbol = "send" })
+    self.status = kit.create("label", root, { muted = true, small = true, end_ellipsis = true })
+    self.usage = kit.create("label", root, { muted = true, small = true, right = true })
+    -- Reflow only this page after a size change.
+    --@param event table Page resize notification.
+    --@return nil No return value.
+    --@effect Repositions this chat's children.
+    kit.on(root, "resize", function(event) M.layout(self) end)
     -- Keep unsent text while configuring a model or waiting for a turn to finish.
     --@param event table Submit or button event.
     --@return nil No return value.
@@ -205,28 +202,14 @@ end
 --@return nil No return value.
 --@effect Positions controls and hides secondary actions that do not fit.
 function M.layout(self)
-    local width, height = native.ui_size(self.window)
+    local width, height = native.ui_size(self.page)
+    if width < 50 or height < 50 then return end
     local dpi = kit.px(96)
     width, height = (width * 96) // dpi, (height * 96) // dpi
-    local g = layout.measure(width, height, self.collapsed, self.needs_setup)
-    self.wide = g.wide
-    native.ui_menu_check(self.window, M.MENU.panel, g.rail > 0)
-    native.ui_menu_enable(self.window, M.MENU.panel, g.wide)
-    local rail, left, right = g.rail, g.left, g.right
+    local g = layout.measure(width, height, self.needs_setup)
+    local left, right = g.left, g.right
     local px = kit.px
-    native.ui_frame(self.window, px(rail), px(g.header), px(left), px(g.top), px(right), px(g.bottom))
-    for _, id in ipairs(self.rail) do native.ui_show(id, rail > 0) end
-    native.ui_show(self.recent, rail > 0 and #self.history > 0)
-    native.ui_show(self.empty, rail > 0 and #self.history == 0)
-    if rail > 0 then
-        place(self.new, 12, 12, rail - 24, 36)
-        place(self.open, 0, 54, rail - 1, 36)
-        place(self.recent_label, 12, 104, rail - 24, 20)
-        place(self.empty, 12, 132, rail - 24, 48)
-        place(self.recent, 0, 128, rail - 1, height - 236)
-        place(self.options, 0, height - 96, rail - 1, 40)
-        place(self.about, 0, height - 56, rail - 1, 40)
-    end
+    native.ui_frame(self.page, 0, px(g.header), px(left), px(g.top), px(right), px(g.bottom))
     local head_y = (g.header - 56) // 2
     -- Place the two persistent actions in one column, aligned with the title and path.
     local action_left = right - 116
@@ -283,47 +266,7 @@ function M.layout(self)
     place(self.usage, right - stats, g.footer, stats, 20)
 end
 
--- Toggle the navigation panel when the client is wide enough to display it.
---@param self table Main view.
---@return nil No return value.
---@effect Reflows the window and focuses the task editor.
-function M.toggle_panel(self)
-    if not self.wide then return end
-    self.collapsed = not self.collapsed
-    M.layout(self)
-    native.ui_focus(self.input)
-end
-
--- Show the window for the first time.
---@param self table Window object.
---@return nil No return value.
---@effect Shows and activates the window, focusing the input.
-function M.show(self)
-    M.layout(self)
-    native.ui_show(self.window, true)
-    native.ui_focus(self.input)
-    self.shown = true
-    motion.set(self, self.welcome and "welcome" or "idle")
-end
-
--- Replace the sidebar summaries and select the active conversation, if saved.
---@param self table Main view.
---@param list table Ordered session summaries.
---@param current string Current session id.
---@return nil No return value.
---@effect Populates the list and refreshes its empty state.
-function M.set_history(self, list, current)
-    self.history = list
-    local rows, selected = {}, 0
-    for index, item in ipairs(list) do
-        rows[index] = kit.session_row(item, true)
-        if item.id == current then selected = index end
-    end
-    native.ui_items(self.recent, rows, selected)
-    M.layout(self)
-end
-
--- Update window titles, workspace and available actions.
+-- Update this document's heading and resume action.
 --@param self table Window handles and layout state.
 --@param session table Active conversation.
 --@param resumable boolean Whether the last submitted task can continue.
@@ -334,9 +277,7 @@ function M.set_context(self, session, resumable, copyable)
     local title = session.title ~= "" and session.title or t("new")
     native.ui_text(self.title, title)
     native.ui_text(self.workspace_path, session.workspace)
-    native.ui_text(self.window, title .. "  -  yaca")
-    native.ui_menu_enable(self.window, M.MENU.copy, copyable)
-    native.ui_menu_enable(self.window, M.MENU.preview, copyable and not self.busy)
+    self.copyable = copyable
     if self.resumable ~= resumable then
         self.resumable = resumable
         M.layout(self)
@@ -375,13 +316,8 @@ function M.set_busy(self, busy, steer)
     native.ui_enable(self.send, not busy or steer == true)
     native.ui_text(self.send, t(steer and "steer" or "send"))
     native.ui_enable(self.stop, busy)
-    native.ui_menu_enable(self.window, M.MENU.stop, busy)
-    for _, id in ipairs({ self.new, self.open, self.recent, self.options, self.model, self.identity, self.change }) do
+    for _, id in ipairs({ self.model, self.change }) do
         native.ui_enable(id, not busy)
-    end
-    for _, id in ipairs({ M.MENU.new, M.MENU.open, M.MENU.document, M.MENU.workspace, M.MENU.compact, M.MENU.model, M.MENU.permissions,
-        M.MENU.options, M.MENU.appearance, M.MENU.connections, M.MENU.ssh, M.MENU.updates }) do
-        native.ui_menu_enable(self.window, id, not busy)
     end
     M.layout(self)
 end

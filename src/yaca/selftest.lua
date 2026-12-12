@@ -73,7 +73,7 @@ function M.ui(app_module, directory)
     local report = { "yaca " .. app_module.VERSION .. " ui self-test" }
     local app = app_module.start({ "--selftest" })
     if not app then return 1 end
-    local view = app.window
+    local view = app.tabs.active.chat.window
     local info = native.ui_init()
     report[#report + 1] = string.format("dpi=%d ui_font=%s mono_font=%s rich=%s font_px=%d",
         info.dpi, info.ui_font, info.mono_font, info.rich_class, info.font_px)
@@ -98,11 +98,11 @@ function M.ui(app_module, directory)
         pause(1400)
         capture(view.window, "welcome.bmp")
         window.truncate(view, 0)
-        window.set_context(view, { title = "检查磁盘空间", workspace = app.session.workspace }, false, true)
-        window.set_history(view, {
-            { id = "demo", title = "检查磁盘空间", workspace = app.session.workspace, updated = os.time() },
-            { id = "example", title = "检查系统日志", workspace = "C:\\Windows", updated = os.time() - 3600 },
-        }, "demo")
+        window.set_context(view, { title = "检查磁盘空间", workspace = app.tabs.active.chat.session.workspace }, false, true)
+        view.welcome = false
+        local tabs = require("yaca.ui.tabs")
+        local menu = window.MENU
+        tabs.caption(app.tabs.active, "检查磁盘空间", "chat")
         window.user_message(view, "请检查当前目录，看看哪些文件夹占用的空间最多。")
         window.tool_line(view, "list", "工作目录", "running")
         window.tool_result(view, "build\\    6.2 GB\nlogs\\     3.1 GB", false)
@@ -112,18 +112,24 @@ function M.ui(app_module, directory)
         window.set_status(view, t("ready"), "gpt-test", t("tokens", "1.2k", "300"), false)
         pause(1200)
         capture(view.window, "main.bmp")
-        local options = dialogs.options(view.window, app.settings, ignore, ignore)
-        pause(250)
-        capture(options, "options.bmp")
-        local priority = dialogs.priorities(options, app.settings, ignore)
-        pause(250)
-        capture(priority, "priorities.bmp")
-        kit.close_modal(priority)
-        kit.close_modal(options)
-        local settings_dialog = dialogs.settings(view.window, app.settings, ignore)
-        pause(900)
-        capture(settings_dialog, "settings.bmp")
-        kit.close_modal(settings_dialog)
+        -- Visit one shell document using the same action as the user.
+        --@param command integer Shell menu id.
+        --@param filename string Output bitmap.
+        --@return nil No return value.
+        --@effect Opens and captures an embedded page, then closes it.
+        --@error Raises if navigation fails to activate a non-chat page.
+        local function page(command, filename)
+            app.menu(command)
+            pause(320)
+            assert(not app.tabs.active.chat and app.tabs.active.body, "expected an embedded document")
+            capture(app.root, filename)
+            app.menu(menu.close_tab)
+        end
+        page(menu.options, "options.bmp")
+        page(menu.priorities, "priorities.bmp")
+        page(menu.model, "settings.bmp")
+        page(menu.about, "about.bmp")
+        page(menu.connections, "connections.bmp")
         local approval, finish = dialogs.approval(view.window, {
             kind = "exec", reason = "exec", tool = "exec", workspace = "C:\\Users\\Admin",
             description = "dir logs /o-s\n\n(in C:\\Users\\Admin)",
@@ -131,39 +137,27 @@ function M.ui(app_module, directory)
         pause(900)
         capture(approval, "approval.bmp")
         finish("deny")
-        local history = dialogs.open_session(view.window, app.settings.data_dir, ignore)
-        pause(350)
-        capture(history, "history.bmp")
-        kit.close_modal(history)
-        local guide = dialogs.guide(view.window)
-        pause(350)
-        capture(guide, "guide.bmp")
-        kit.close_modal(guide)
-        local theme = dialogs.appearance(view.window, app.settings, ignore)
-        pause(300)
-        capture(theme, "appearance.bmp")
-        kit.close_modal(theme)
-        local update = dialogs.updates(view.window, app.updates)
-        pause(300)
-        capture(update, "updates.bmp")
-        app.updates.display = nil
-        kit.close_modal(update)
-        local permissions = dialogs.permissions(view.window, app.agent, ignore)
-        pause(300)
-        capture(permissions, "permissions.bmp")
-        kit.close_modal(permissions)
+        page(menu.open, "history.bmp")
+        page(menu.help, "guide.bmp")
+        page(menu.appearance, "appearance.bmp")
+        page(menu.updates, "updates.bmp")
+        page(menu.permissions, "permissions.bmp")
+        page(menu.ssh, "ssh.bmp")
         local sample = SAMPLE .. "\n\n**Bold** · *italic* · ~~done~~ · ==review==\n\n"
             .. "| Tool | Result |\n|:---|---:|\n| read | OK |\n\n"
             .. "```log\n08:30:00 INFO Connected\n08:30:01 WARN Slow\n08:30:03 ERROR Failed\n08:30:04 PASS Retried\n```"
-        local reader, close = require("yaca.ui.reader").show(view.window, "diagnostics.md", sample)
+        local doc = tabs.add(app.tabs, "demo", "diagnostics.md", "folder")
+        tabs.select(doc)
+        local _, close = require("yaca.ui.reader").show(doc, "diagnostics.md", sample)
         pause(450)
-        capture(reader, "markdown.bmp")
+        capture(app.root, "markdown.bmp")
         close()
         local question = require("yaca.ui.question")
-        question.open(app, "")
+        local chat = app.tabs.active.chat
+        question.open(chat, "")
         pause(300)
-        capture(app.question.dialog, "btw.bmp")
-        question.close(app)
+        capture(chat.question.dialog, "btw.bmp")
+        question.close(chat)
         local length = native.ui_rich_length(view.transcript)
         report[#report + 1] = "transcript_chars=" .. length
         assert(length > 0, "empty transcript")

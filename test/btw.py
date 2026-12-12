@@ -21,7 +21,7 @@ except ImportError:
     from SocketServer import ThreadingMixIn
 
 from agent_transport import HTTPServer, Endpoint, stream
-from window import ui, find, text, click
+from window import ui, find, text, click, children
 
 
 # @class Concurrent Allows a main request to stay open while testing side requests.
@@ -78,7 +78,9 @@ def expect(proc, owner, marker):
     deadline = time.time() + 7
     sample = ""
     while time.time() < deadline and proc.poll() is None:
-        rich = ui.FindWindowExW(owner, None, u"RICHEDIT50W", None) or ui.FindWindowExW(owner, None, u"RichEdit20W", None)
+        pages = children(proc, owner, u"YacaWindow")
+        frame = pages[0] if pages else owner
+        rich = ui.FindWindowExW(frame, None, u"RICHEDIT50W", None) or ui.FindWindowExW(frame, None, u"RichEdit20W", None)
         if rich:
             sample = text(rich)
             if marker in sample:

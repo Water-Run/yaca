@@ -243,21 +243,22 @@ def illustrate(exe, workspace, destination, language, server):
         proc = subprocess.Popen([app, sample, workspace], cwd=home)
         viewer = find(proc, title=u"Markdown 查看器" if language == "zh" else u"Markdown viewer")
         time.sleep(0.4)
-        capture(viewer, os.path.join(destination, "markdown.png"))
-        click(proc, viewer, words["close"])
         main = find(proc)
+        capture(main, os.path.join(destination, "markdown.png"))
+        click(proc, viewer, words["close"])
         idle(main)
         editor = find(proc, main, u"Edit")
         time.sleep(0.4)
+        capture(main, os.path.join(destination, "start.png"))
         options = dialog(proc, main, 1206, u"设置" if language == "zh" else u"Settings")
         # Verify the five visible rules in the order used by the manual's log analysis example.
         assert [send(find(proc, options, u"ComboBox", index=i), 0x147) for i in range(6)] == [0, 0, 1, 2, 2, 2]
         text(find(proc, options, u"Edit"), u"修改前说明原因。" if language == "zh" else u"Explain each change before making it.")
-        capture(options, os.path.join(destination, "settings.png"))
+        capture(main, os.path.join(destination, "settings.png"))
         caption = u"发送优先级" if language == "zh" else u"Send priority"
         click(proc, options, caption)
         priority = find(proc, title=caption)
-        capture(priority, os.path.join(destination, "priorities.png"))
+        capture(main, os.path.join(destination, "priorities.png"))
         click(proc, priority, words["cancel"])
         idle(options)
         click(proc, options, words["cancel"])
@@ -265,7 +266,7 @@ def illustrate(exe, workspace, destination, language, server):
         settings = dialog(proc, main, 1201, words["connection"])
         click(proc, settings, words["test"])
         find(proc, settings, u"Static", u"连接成功，模型回复：OK" if language == "zh" else u"Connected. The model replied: OK")
-        capture(settings, os.path.join(destination, "connection.png"))
+        capture(main, os.path.join(destination, "connection.png"))
         click(proc, settings, words["cancel"])
         idle(main)
         # Only the loopback model receives requests. The second row illustrates the selection before Save.
@@ -278,13 +279,19 @@ def illustrate(exe, workspace, destination, language, server):
         idle(connections)
         models = find(proc, connections, u"ListBox")
         assert send(models, 0x18B) == 2 and send(models, 0x188) == 1
-        capture(connections, os.path.join(destination, "connections.png"))
+        capture(main, os.path.join(destination, "connections.png"))
         click(proc, connections, words["cancel"])
         idle(main)
         click(proc, main, u"Readonly")
         text(editor, words["inspect"])
         click(proc, main, words["send"])
         wait_for_answer(proc, main, data, words, words["reply"])
+        # Keep two real background documents open to show the tabbed shell and preserve a live chat.
+        dialog(proc, main, 1206, u"设置" if language == "zh" else u"Settings")
+        assert ui.PostMessageW(main, 273, 1001, None)
+        time.sleep(0.3)
+        click(proc, main, words["inspect"])
+        assert find(proc, main, u"Edit") == editor
         capture(main, os.path.join(destination, "main.png"))
         reply = dialog(proc, main, 1106, u"Markdown 查看器" if language == "zh" else u"Markdown viewer")
         click(proc, reply, u"显示原文" if language == "zh" else u"Show source")
@@ -314,7 +321,7 @@ def illustrate(exe, workspace, destination, language, server):
             ui.PostMessageW(theme, 273, ui.GetDlgCtrlID(combo) + 65536, combo)
             time.sleep(0.2)
             if index == 0:
-                capture(theme, os.path.join(destination, "appearance.png"))
+                capture(main, os.path.join(destination, "appearance.png"))
         click(proc, theme, words["save"])
         idle(main)
         capture(main, os.path.join(destination, "dark.png"))
@@ -323,14 +330,14 @@ def illustrate(exe, workspace, destination, language, server):
         rows = find(proc, history, u"ListBox")
         time.sleep(0.2)
         assert send(rows, 0x18B) == 1
-        capture(history, os.path.join(destination, "history.png"))
+        capture(main, os.path.join(destination, "history.png"))
         click(proc, history, words["cancel"])
         idle(main)
         updates = dialog(proc, main, 1303, u"软件更新" if language == "zh" else u"Software updates")
-        capture(updates, os.path.join(destination, "updates.png"))
+        capture(main, os.path.join(destination, "updates.png"))
         click(proc, updates, words["close"])
         idle(main)
-        print(language, "twelve screenshots captured")
+        print(language, "thirteen screenshots captured")
     finally:
         if proc is not None:
             if main:

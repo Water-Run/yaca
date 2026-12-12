@@ -1,0 +1,265 @@
+--[[
+Author: WaterRun
+Date: 2026-12-12
+File: tabs.lua
+Description: Document strip for the Win32 shell. Each page owns its child windows, focus and callbacks. A narrow window scrolls the strip without destroying hidden documents.
+]]
+
+local native = require("yaca.native")
+local kit = require("yaca.ui.kit")
+local t = require("yaca.i18n").t
+local M = { height = 38 }
+
+-- Return the position of a live page, or nil for an already closed page.
+--@param deck table Tab controller.
+--@param tab table|nil Page descriptor.
+--@return integer|nil Current position.
+local function index(deck, tab)
+    for i, item in ipairs(deck.items) do
+        if item == tab then return i end
+    end
+end
+
+-- Allocate visible tab widths in logical pixels. Preserve the active title first.
+--@param width integer Client width.
+--@param count integer Number of open pages.
+--@param selected integer One-based active index.
+--@param first integer Previous leading tab.
+--@param pages table|nil Optional page descriptors with native caption measurements.
+--@return table Strip geometry, including the selected tab even when the strip overflows.
+function M.measure(width, count, selected, first, pages)
+    local compact = width < 810
+    local actions = compact and 114 or 282
+    local available = width - actions - 40
+    local minimum = 112
+    local overflow = count * minimum > available
+    if overflow then available = available - 60 end
+    local visible = math.min(count, math.max(1, available // minimum))
+    first = math.min(math.max(1, first, selected - visible + 1), selected, math.max(1, count - visible + 1))
+    local last = first + visible - 1
+    local widths, spare, demand = {}, available - visible * minimum, 0
+    for i = first, last do
+        local text = pages and pages[i].measured or 116
+        widths[i] = math.max(0, math.min(392, text + 78) - minimum)
+        if i ~= selected then demand = demand + widths[i] end
+    end
+    local extra = math.min(spare, widths[selected])
+    spare = spare - extra
+    local x = overflow and 30 or 0
+    local slots = {}
+    for i = first, last do
+        local amount = i == selected and extra or math.min(widths[i], widths[i] * spare // math.max(1, demand))
+        local size = minimum + amount
+        slots[i] = { x = x, width = size }
+        x = x + size
+    end
+    return { slots = slots, first = first, overflow = overflow, compact = compact, actions = width - actions,
+        plus = x + (overflow and 30 or 0), arrow = x }
+end
+
+-- Update one tab caption and state icon, keeping the outer caption tied to the selected page.
+--@param tab table Open page.
+--@param title string Current title without status decorations.
+--@param symbol string Native symbol or live activity mark.
+--@param attention boolean|nil Whether a pending approval needs attention.
+--@return nil No return value.
+--@effect Repaints the affected button and updates its accessible name.
+function M.caption(tab, title, symbol, attention)
+    local selected = tab.deck.active == tab
+    local text = title:gsub("%c", " ")
+    local resized = tab.title ~= nil and tab.title ~= text
+    if tab.title ~= text then
+        tab.title = text
+        native.ui_text(tab.page, text)
+        native.ui_text(tab.button, text)
+        tab.measured = native.ui_caption_width(tab.button)
+        native.ui_text(tab.close, t("close_tab") .. "  " .. text)
+    end
+    if tab.selected ~= selected or tab.symbol ~= symbol or tab.attention ~= attention then
+        tab.selected, tab.symbol, tab.attention = selected, symbol, attention
+        native.ui_tab(tab.button, selected, symbol, attention)
+        native.ui_tab(tab.close, selected, "close")
+    end
+    if selected then native.ui_text(tab.root, text .. "  -  yaca") end
+    if resized then M.layout(tab.deck) end
+end
+
+-- Position the strip and selected page without resizing hidden controls unnecessarily.
+--@param deck table Active tab controller.
+--@return nil No return value.
+--@effect Reflows the active viewport and updates overflow navigation.
+function M.layout(deck)
+    local w, h = native.ui_size(deck.root)
+    if w <= 0 or h <= 0 or not deck.active then return end
+    local dpi = kit.px(96)
+    local width = w * 96 // dpi
+    local g = M.measure(width, #deck.items, index(deck, deck.active), deck.first, deck.items)
+    deck.first = g.first
+    local height = M.height
+    native.ui_frame(deck.root, kit.px(height), 0)
+    for i, tab in ipairs(deck.items) do
+        local slot = g.slots[i]
+        if slot then
+            kit.place(tab.button, slot.x, 0, slot.width - 30, height)
+            kit.place(tab.close, slot.x + slot.width - 30, 0, 30, height)
+        end
+        native.ui_show(tab.button, slot ~= nil)
+        native.ui_show(tab.close, slot ~= nil)
+    end
+    native.ui_show(deck.prev, g.overflow)
+    native.ui_show(deck.next, g.overflow)
+    kit.place(deck.prev, 0, 0, 30, height)
+    kit.place(deck.next, g.arrow, 0, 30, height)
+    kit.place(deck.add, g.plus, 0, 38, height)
+    local x = g.actions
+    for i, button in ipairs(deck.actions) do
+        local size = g.compact and 38 or ({ 112, 88, 82 })[i]
+        kit.place(button, x, 0, size, height)
+        x = x + size
+    end
+    native.ui_move(deck.active.page, 0, kit.px(height), w, math.max(1, h - kit.px(height)))
+end
+
+-- Switch documents without sending a message, saving settings or stealing another tab's task.
+--@param tab table Existing page to bring forward.
+--@return nil No return value.
+--@effect Remembers the previous focus, swaps child windows and activates the selected controller.
+function M.select(tab)
+    local deck = tab.deck
+    local old = deck.active
+    if not index(deck, tab) then return end
+    if old == tab then return end
+    if old then
+        local focus = native.ui_focus_id()
+        if kit.belongs(focus, old.page) then old.focus = focus end
+        deck.leave(old)
+        native.ui_show(old.page, false)
+    end
+    deck.active = tab
+    if old then M.caption(old, old.title, old.symbol, old.attention) end
+    M.caption(tab, tab.title, tab.symbol, tab.attention)
+    M.layout(deck)
+    native.ui_show(tab.page, true)
+    local focus = tab.focus
+    if focus and kit.belongs(focus, tab.page) then native.ui_focus(focus)
+    else native.ui_focus(tab.button) end
+    deck.enter(tab)
+end
+
+-- Cycle through all open documents, wrapping on both ends.
+--@param deck table Tab controller.
+--@param delta integer Signed page count.
+--@return nil No return value.
+--@effect Shows the destination document.
+function M.cycle(deck, delta)
+    local i = index(deck, deck.active)
+    if i then M.select(deck.items[(i - 1 + delta) % #deck.items + 1]) end
+end
+
+-- Remove a committed or discarded page after its controller has detached any active work.
+--@param tab table Page to release.
+--@return nil No return value.
+--@effect Destroys its controls, reactivating the previous document or requesting a fresh start page.
+function M.remove(tab)
+    local deck = tab.deck
+    local at = index(deck, tab)
+    if not at then return end
+    local current = deck.active == tab
+    if current then
+        deck.leave(tab)
+        deck.active = nil
+    end
+    table.remove(deck.items, at)
+    for _, other in ipairs(deck.items) do
+        if other.back == tab then other.back = tab.back end
+    end
+    kit.destroy(tab.page)
+    kit.destroy(tab.close)
+    kit.destroy(tab.button)
+    if not current then M.layout(deck)
+    elseif #deck.items == 0 then deck.empty()
+    else M.select(tab.back or deck.items[math.min(at, #deck.items)]) end
+end
+
+-- Find an existing singleton page so a second invocation preserves its draft and selection.
+--@param deck table Tab controller.
+--@param key string Singleton page key.
+--@return table|nil Matching page.
+function M.find(deck, key)
+    for _, item in ipairs(deck.items) do if item.key == key then return item end end
+end
+
+-- Allocate native caption, close control and a hidden page. The caller installs content before selection.
+--@param deck table Shell tab controller.
+--@param key string Document kind or singleton identity.
+--@param title string Initial caption.
+--@param symbol string Native line icon.
+--@param editable boolean|nil Track unsaved preference changes.
+--@return table New descriptor, initially hidden.
+--@effect Adds the document and routes clicks through its identity, independent of tab position.
+function M.add(deck, key, title, symbol, editable)
+    local tab = { root = deck.root, deck = deck, key = key, back = deck.active, editable = editable }
+    tab.page = kit.create("page", deck.root, { text = title })
+    tab.button = kit.create("button", deck.root, { tab = 1 })
+    tab.close = kit.create("button", deck.root, { tab = 2 })
+    deck.items[#deck.items + 1] = tab
+    -- Show the associated page.
+    --@param event table Native button event.
+    --@return nil No return value.
+    --@effect Selects this document by reference.
+    kit.on(tab.button, "click", function(event) M.select(tab) end)
+    -- Request closing from the cross or middle mouse button.
+    --@param event table Click notification.
+    --@return nil No return value.
+    --@effect Checks for pending edits or running tasks before removal.
+    local function close(event) deck.close(tab) end
+    kit.on(tab.button, "middle", close)
+    kit.on(tab.close, "click", close)
+    kit.on(tab.close, "middle", close)
+    -- A form has finished its own Save or Cancel path.
+    --@param none Uses the current tab.
+    --@return nil No return value.
+    --@effect Retires the page once its caller has completed cleanup.
+    tab.done = function() M.remove(tab) end
+    M.caption(tab, title, symbol)
+    return tab
+end
+
+-- Create the permanent commands at the edge of the document strip.
+--@param root integer Outer Win32 frame.
+--@param callbacks table Controller callbacks enter, leave, close, empty and menu.
+--@param menu table Shared command ids.
+--@return table Document controller with no pages yet.
+--@effect Creates native command buttons and installs the outer resize handler.
+function M.create(root, callbacks, menu)
+    local deck = { root = root, items = {}, first = 1, actions = {}, enter = callbacks.enter,
+        leave = callbacks.leave, close = callbacks.close, empty = callbacks.empty }
+    -- Create a command that retains its full accessible name when drawn icon-only.
+    --@param label string Translation key.
+    --@param symbol string Drawn command icon.
+    --@param command integer Command id in the common menu.
+    --@return integer Native button handle.
+    --@effect Registers the button click with the shared menu dispatcher.
+    local function button(label, symbol, command)
+        local id = kit.create("button", root, { text = t(label), tab = 3, symbol = symbol })
+        -- Execute the corresponding menu action.
+        --@param event table Button click.
+        --@return nil No return value.
+        --@effect Dispatches the command to the application.
+        kit.on(id, "click", function(event) callbacks.menu(command) end)
+        return id
+    end
+    deck.add = button("new", "plus", menu.new)
+    deck.prev = button("previous_tab", "prev", menu.previous)
+    deck.next = button("next_tab", "next", menu.next)
+    deck.actions = { button("history", "search", menu.open), button("options", "settings", menu.options),
+        button("about_short", "info", menu.about) }
+    -- Fit the active document when the frame changes size.
+    --@param event table Resize notification.
+    --@return nil No return value.
+    --@effect Repositions strip and active page.
+    kit.on(root, "resize", function(event) M.layout(deck) end)
+    return deck
+end
+
+return M

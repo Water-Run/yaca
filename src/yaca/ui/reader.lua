@@ -16,14 +16,14 @@ local t = require("yaca.i18n").t
 local M = {}
 
 -- Display a frozen Markdown source and let the user switch between original text and native rendering.
---@param owner integer Main window handle.
+--@param owner integer|table Native owner or tab descriptor.
 --@param title string File name or localized reply label.
 --@param source string Original text in UTF-8 with LF newlines.
 --@return integer Dialog handle.
 --@return function Close callback, also used by the built-in window test.
---@effect Opens an owned dialog and streams large formatted documents to its read-only control in batches.
+--@effect Opens an embedded or owned reader and streams large formatted documents to its read-only control in batches.
 function M.show(owner, title, source)
-    local dialog = kit.create("dialog", owner, { text = t("reader"), width = 780, height = 600,
+    local dialog = kit.form(owner, { text = t("reader"), width = 780, height = 600,
         resize = true, min_width = 456, min_height = 300 })
     local heading = kit.create("label", dialog, { text = title, heading = true, end_ellipsis = true })
     local mode = kit.create("check", dialog, { text = t("reader_source") })
@@ -119,15 +119,16 @@ end
 -- Open a document selected by the user. Reject binary and truncated input instead of presenting an incomplete file.
 --@param owner integer Main window handle.
 --@param path string|nil Explicit startup document or nil to open the Windows file picker.
+--@param present function|nil Tab host receiving the verified absolute path and text.
 --@return nil No return value.
 --@effect Reads at most 2 MiB and opens a local viewer or an actionable error dialog.
-function M.open(owner, path)
+function M.open(owner, path, present)
     local err
     if not path then path, err = native.ui_markdown_file(owner, t("reader_open")) end
     if path then
         local text, truncated, binary = fsx.read_text(path, 2 * 1024 * 1024)
         if text and not binary and not truncated then
-            M.show(owner, util.basename(path), text)
+            if present then present(path, text) else M.show(owner, util.basename(path), text) end
             return
         end
         err = text and t("reader_invalid") or truncated

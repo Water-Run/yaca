@@ -24,34 +24,49 @@ ui.GetWindowThreadProcessId.argtypes = [hwnd, c.POINTER(c.c_ulong)]
 ui.SendMessageTimeoutW.argtypes = [hwnd, c.c_uint, c.c_size_t, hwnd, c.c_uint, c.c_uint, c.POINTER(c.c_size_t)]
 ui.PostMessageW.argtypes = [hwnd, c.c_uint, c.c_size_t, hwnd]
 ui.GetWindowLongW.argtypes = [hwnd, c.c_int]
+ui.IsWindow.argtypes = [hwnd]
 ui.IsWindowEnabled.argtypes = [hwnd]
 ui.MoveWindow.argtypes = [hwnd, c.c_int, c.c_int, c.c_int, c.c_int, c.c_int]
 ui.GetDlgCtrlID.argtypes = [hwnd]
 
 
-# Wait for a window owned by the test process or a specific child of one of its windows.
-#@param proc Popen Private test program.
-#@param parent int|None Parent handle, or None for a top-level window.
-#@param kind unicode Win32 window class.
-#@param title unicode|None Optional exact caption.
-#@param index int Zero-based match among sibling controls.
-#@return int Handle of the requested application window or child.
+# Enumerate visible child windows of the private process without disturbing inactive tab contents.
+#@param proc Popen Test-owned process.
+#@param parent int|None Parent handle or None for top-level windows.
+#@param kind unicode Native class name.
+#@param title unicode|None Exact caption when present.
+#@return list Handles in window order.
+#@effect Reads visibility and process identity from Win32.
+def children(proc, parent, kind, title=None):
+    previous, matches = None, []
+    while True:
+        handle = ui.FindWindowExW(parent, previous, kind, title)
+        if not handle:
+            return matches
+        pid = c.c_ulong()
+        ui.GetWindowThreadProcessId(handle, c.byref(pid))
+        if pid.value == proc.pid and ui.GetWindowLongW(handle, -16) & 0x10000000:
+            matches.append(handle)
+        previous = handle
+
+
+# Find the visible page, form or child inside the test window, ignoring inactive siblings.
+#@param proc Popen Private test process.
+#@param parent int|None Parent handle or None for the top-level frame.
+#@param kind unicode Class of the desired control.
+#@param title unicode|None Optional caption of the native control or document.
+#@param index int Zero-based match within one parent.
+#@return int Handle of the requested application window or control.
 #@error Raises if the window is not available within the timeout.
 def find(proc, parent=None, kind=u"YacaWindow", title=None, index=0):
-    deadline = time.time() + 6
+    deadline = time.time() + 8
     while time.time() < deadline and proc.poll() is None:
-        previous, count = None, 0
-        while True:
-            handle = ui.FindWindowExW(parent, previous, kind, title)
-            if not handle:
-                break
-            pid = c.c_ulong()
-            ui.GetWindowThreadProcessId(handle, c.byref(pid))
-            if pid.value == proc.pid:
-                if count == index:
-                    return handle
-                count += 1
-            previous = handle
+        parents = [parent]
+        for node in parents:
+            matches = children(proc, node, kind, title)
+            if len(matches) > index:
+                return matches[index]
+            parents.extend(children(proc, node, u"YacaWindow"))
         time.sleep(0.04)
     raise AssertionError(("missing window", kind, title, index))
 
@@ -133,7 +148,7 @@ def appearance(proc, main, data):
             text(start, u"22:00")
             text(end, u"22:00")
             click(proc, dialog, u"Save")
-            assert not ui.IsWindowEnabled(main)
+            assert ui.IsWindowEnabled(main) and u'Appearance' in text(main)
             text(end, u"06:30")
             click(proc, dialog, u"Animate the yaca icon")
         else:
@@ -143,10 +158,15 @@ def appearance(proc, main, data):
             time.sleep(0.15)
             assert not ui.IsWindowEnabled(start) and not ui.IsWindowEnabled(end)
         click(proc, dialog, u"Save")
+        # A document never disables the main frame. Wait for the saved form to close.
+        deadline = time.time() + 6
+        while ui.IsWindow(dialog) and time.time() < deadline:
+            time.sleep(0.04)
+        assert not ui.IsWindow(dialog), ("appearance did not close", index)
         idle(main)
         with open(os.path.join(data, "config.ini"), "rb") as saved:
             config = saved.read().replace(b" ", b"")
-        assert (b"Theme=" + name.encode("ascii")) in config and b"Animate=0" in config
+        assert (b"Theme=" + name.encode("ascii")) in config and b"Animate=0" in config, (index, config.split(b"[Interface]")[-1][:120])
 
 
 # Check first-run editing, form validation, recent history, filtering and deletion of the active file.
@@ -174,7 +194,7 @@ def exercise(proc, data):
     assert send(fields[2], 0xD2) == 0
     text(fields[3], u"1024")
     click(proc, dialog, u"Save")
-    assert not ui.IsWindowEnabled(main), "accepted a context below 4096"
+    assert ui.IsWindowEnabled(main) and u"Model and connection" in text(main), "invalid model page closed"
     text(fields[3], u"8192")
     text(fields[2], u"")
     click(proc, dialog, u"Save")
@@ -185,6 +205,18 @@ def exercise(proc, data):
     find(proc, main, u"Button", u"About")
     click(proc, main, u"Settings")
     options = find(proc, title=u"Settings")
+    note = find(proc, options, u"Edit")
+    text(note, u"Keep these instructions when changing tabs")
+    click(proc, main, u"About")
+    find(proc, title=u"About")
+    assert ui.IsWindowEnabled(main)
+    click(proc, main, u"Settings")
+    assert text(note) == u"Keep these instructions when changing tabs"
+    assert ui.PostMessageW(main, 273, 1006, None)
+    confirm = find(proc, kind=u"#32770", title=u"Settings")
+    assert ui.PostMessageW(confirm, 273, 7, None)
+    time.sleep(0.2)
+    assert text(note) == u"Keep these instructions when changing tabs"
     click(proc, options, u"Send priority")
     priority = find(proc, title=u"Send priority")
     rows = find(proc, priority, u"ListBox")
@@ -206,6 +238,7 @@ def exercise(proc, data):
     send(default, 0x14E, 1)
     click(proc, options, u"Save")
     idle(main)
+    click(proc, main, u"Start")
     assert ui.PostMessageW(main, 273, 1209, None)
     connections = find(proc, title=u"Model connections")
     click(proc, connections, u"Add")
@@ -252,10 +285,13 @@ def exercise(proc, data):
         assert send(rows, 0x18B) == count
     click(proc, history, u"Open")
     idle(main)
-    assert u"Beta" in text(main) and not text(editor)
-    text(editor, u"Beta draft")
+    other = find(proc, main, u"Edit")
+    assert u"Beta" in text(main) and other != editor and not text(other)
+    text(other, u"Beta draft")
     assert ui.PostMessageW(main, 273, 1001, None)
     time.sleep(0.2)
+    blank = find(proc, main, u"Edit")
+    assert blank != editor and blank != other and not text(blank)
     assert text(editor) == draft
     click(proc, main, u"All chats")
     history = find(proc, title=u"Open conversation")
@@ -263,7 +299,8 @@ def exercise(proc, data):
     time.sleep(0.15)
     click(proc, history, u"Open")
     idle(main)
-    assert text(editor) == u"Beta draft"
+    assert find(proc, main, u"Edit") == other and text(other) == u"Beta draft"
+    text(other, u"")
     click(proc, main, u"All chats")
     history = find(proc, title=u"Open conversation")
     text(find(proc, history, u"Edit"), u"beta")
@@ -279,10 +316,12 @@ def exercise(proc, data):
     time.sleep(0.3)
     click(proc, history, u"Cancel")
     idle(main)
+    click(proc, main, u"Start")
     assert ui.MoveWindow(main, 10, 10, 560, 490, 1)
     time.sleep(0.25)
-    assert not ui.GetWindowLongW(find(proc, main, u"Button", u"All chats"), -16) & 0x10000000
-    assert ui.GetWindowLongW(editor, -16) & 0x10000000
+    find(proc, main, u"Button", u"All chats")
+    find(proc, main, u"Edit")
+    text(editor, u"")
     assert ui.PostMessageW(main, 273, 1302, None)
     guide = find(proc, title=u"Quick guide")
     click(proc, guide, u"Close")
@@ -319,7 +358,7 @@ def main(exe):
             context_files.fixture(data, root, title)
         proc = subprocess.Popen([app, root], cwd=root)
         exercise(proc, data)
-        print("Window: input drag, modes, connection priority, settings, permissions, updates, history and layout PASS")
+        print("Window: tabbed drafts, unsaved settings, input drag, modes, connection priority, settings, permissions, updates, history and layout PASS")
     finally:
         if proc is not None and proc.poll() is None:
             proc.kill()

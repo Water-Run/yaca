@@ -21,7 +21,9 @@ Description: Win32 UI binding, including DPI-scaled drawing for native buttons a
 
 /* @enum ui_kind Control categories that need kind-specific behaviour.
  * @field UI_WINDOW int Resizable top-level main window.
- * @field UI_DIALOG int Fixed-size owned top-level dialog window.
+ * @field UI_DIALOG int Owned modal or side window.
+ * @field UI_PAGE int Child document page or scrollable form viewport.
+ * @field UI_FORM int Native form embedded inside a page.
  * @field UI_BUTTON int Push button.
  * @field UI_LABEL int Static text.
  * @field UI_EDIT int Single-line edit box.
@@ -36,6 +38,8 @@ Description: Win32 UI binding, including DPI-scaled drawing for native buttons a
 typedef enum ui_kind {
   UI_WINDOW,
   UI_DIALOG,
+  UI_PAGE,
+  UI_FORM,
   UI_BUTTON,
   UI_LABEL,
   UI_EDIT,
@@ -62,9 +66,12 @@ typedef struct ui_span {
 /* @struct ui_handle Registry entry mapping a Lua handle id to its window.
  * @field window HWND Window handle, or NULL for a free slot.
  * @field kind int One of the ui_kind values.
- * @field min_width int Minimum outer width in pixels for top-level windows.
- * @field min_height int Minimum outer height in pixels for top-level windows.
- * @field sidebar int Width of the navigation column in physical pixels.
+ * @field min_width int Minimum top-level width or fixed child form width in pixels.
+ * @field min_height int Minimum top-level height or fixed child form height in pixels.
+ * @field tab int Button role in the strip: caption, close or command.
+ * @field form HWND Optional settings form managed by a page viewport.
+ * @field sizing int Guard against recursive scrollbar layout.
+ * @field strip int Height of the document tab strip on the outer frame.
  * @field rule int Vertical position of the heading separator, zero to omit it.
  * @field composer RECT Input frame bounds relative to the main client area.
  * @field editing int Nonzero while the task editor has focus.
@@ -94,7 +101,8 @@ typedef struct ui_handle {
   int kind;
   int min_width;
   int min_height;
-  int sidebar;
+  int tab, sizing, strip;
+  HWND form;
   int rule;
   RECT composer;
   int editing;
@@ -249,7 +257,7 @@ static void paint_field(HDC dc, RECT bounds, int active, COLORREF face)
   else outline(dc, bounds, palette(GRAY30, COLOR_WINDOWTEXT), max(1, scale(1)));
 }
 
-/* Draw the shell's navigation rail, content surface, text fields and editor.
+/* Draw the tab strip, content surface, text fields and editor.
  * @param handle const_ui_handle* Top-level window with the current Lua layout.
  * @param dc HDC Background device context supplied by WM_ERASEBKGND.
  * @return void result No return value.
@@ -262,26 +270,18 @@ static void paint_window(const ui_handle *handle, HDC dc)
   if (!saved) return;
   GetClientRect(handle->window, &area);
   fill_area(dc, &area, palette(CANVAS, COLOR_WINDOW));
-  if (handle->sidebar > 0) {
+  if (handle->strip > 0) {
     part = area;
-    part.right = handle->sidebar;
+    part.bottom = handle->strip;
     fill_area(dc, &part, palette(GRAY10, COLOR_WINDOW));
-    part.left = part.right - 1;
-    fill_area(dc, &part, palette(GRAY20, COLOR_WINDOWTEXT));
-    part.left = scale(16);
-    part.right -= scale(16);
-    part.top = scale(120);
-    part.bottom = part.top + 1;
-    fill_area(dc, &part, palette(GRAY20, COLOR_WINDOWTEXT));
-    part.top = area.bottom - scale(104);
-    part.bottom = part.top + 1;
-    fill_area(dc, &part, palette(GRAY20, COLOR_WINDOWTEXT));
+    part.top = part.bottom - scale(1);
+    fill_area(dc, &part, palette(GRAY30, COLOR_WINDOWTEXT));
   }
   if (handle->rule > 0) {
     part = area;
-    part.left = handle->sidebar;
+    part.left = 0;
     part.top = handle->rule;
-    if (handle->kind == UI_DIALOG) fill_area(dc, &part, palette(GRAY10, COLOR_WINDOW));
+    if (handle->kind == UI_DIALOG || handle->kind == UI_FORM) fill_area(dc, &part, palette(GRAY10, COLOR_WINDOW));
     part.bottom = part.top + 1;
     fill_area(dc, &part, palette(GRAY20, COLOR_WINDOWTEXT));
   }
@@ -293,7 +293,7 @@ static void paint_window(const ui_handle *handle, HDC dc)
     part.top = part.bottom - scale(46);
     fill_area(dc, &part, palette(GRAY10, COLOR_WINDOW));
   }
-  if (handle->kind == UI_DIALOG) {
+  if (handle->kind == UI_DIALOG || handle->kind == UI_FORM) {
     for (index = UI_FIRST_ID; index < UI_MAX_HANDLES; index++) {
       const ui_handle *child = &g_handles[index];
       if ((child->kind == UI_EDIT || child->kind == UI_MULTILINE || child->kind == UI_INPUT) &&
@@ -326,6 +326,21 @@ static void draw_symbol(HDC dc, const char *name, int x, int y, COLORREF color)
   OffsetViewportOrgEx(dc, x, y, NULL);
   if (strcmp(name, "down") == 0) {
     MoveToEx(dc, scale(4), scale(6), NULL); LineTo(dc, scale(8), scale(10)); LineTo(dc, scale(12), scale(6));
+  } else if (strcmp(name, "close") == 0) {
+    MoveToEx(dc, scale(4), scale(4), NULL); LineTo(dc, scale(13), scale(13));
+    MoveToEx(dc, scale(4), scale(12), NULL); LineTo(dc, scale(13), scale(3));
+  } else if (strcmp(name, "home") == 0) {
+    MoveToEx(dc, scale(1), scale(8), NULL); LineTo(dc, scale(8), scale(1)); LineTo(dc, scale(15), scale(8));
+    MoveToEx(dc, scale(3), scale(6), NULL); LineTo(dc, scale(3), scale(14));
+    LineTo(dc, scale(13), scale(14)); LineTo(dc, scale(13), scale(6));
+  } else if (strcmp(name, "prev") == 0 || strcmp(name, "next") == 0) {
+    int start = name[0] == 'p' ? 10 : 6;
+    MoveToEx(dc, scale(start), scale(3), NULL); LineTo(dc, scale(16 - start), scale(8)); LineTo(dc, scale(start), scale(13));
+  } else if (strcmp(name, "running") == 0 || strcmp(name, "attention") == 0) {
+    Ellipse(dc, scale(1), scale(1), scale(15), scale(15));
+    MoveToEx(dc, scale(8), scale(4), NULL); LineTo(dc, scale(8), scale(9));
+    if (name[0] == 'a') Rectangle(dc, scale(8), scale(11), scale(9), scale(12));
+    else LineTo(dc, scale(11), scale(9));
   } else if (strcmp(name, "arrow") == 0) {
     MoveToEx(dc, scale(1), scale(8), NULL); LineTo(dc, scale(15), scale(8));
     MoveToEx(dc, scale(9), scale(2), NULL); LineTo(dc, scale(15), scale(8)); LineTo(dc, scale(9), scale(14));
@@ -427,6 +442,56 @@ static HICON load_shield(void)
   /* SIID_SHIELD and SHGSI_ICON | SHGSI_SMALLICON. */
   if (get_icon && SUCCEEDED(get_icon(77, SHGFI_ICON | SHGFI_SMALLICON, &info))) return info.icon;
   return NULL;
+}
+
+/* Draw one part of a document tab or a compact command on the same strip.
+ * @param handle const_ui_handle* Button with tab role, symbol and selection.
+ * @param item const_DRAWITEMSTRUCT* Item bounds and target device.
+ * @return void result No return value.
+ * @effect Paints the full tab face and an accent line shared with its close button.
+ */
+static void paint_tab(const ui_handle *handle, const DRAWITEMSTRUCT *item)
+{
+  HDC dc = item->hDC;
+  RECT rect = item->rcItem, line = rect;
+  int active = handle->primary && handle->tab != 3;
+  int hot = handle->hot || (item->itemState & ODS_SELECTED);
+  int edge = scale(1);
+  int h = rect.bottom - rect.top;
+  COLORREF face = hot ? HOVER : active ? CANVAS : GRAY10;
+  COLORREF ink = palette(active ? BLUE : hot ? INK : GRAY70, active ? COLOR_HIGHLIGHTTEXT : COLOR_WINDOWTEXT);
+  WCHAR text[512];
+  fill_area(dc, &rect, palette(face, active ? COLOR_HIGHLIGHT : COLOR_WINDOW));
+  if (active) {
+    line.bottom = line.top + scale(3);
+    fill_area(dc, &line, ink);
+  } else {
+    line.top = line.bottom - edge;
+    fill_area(dc, &line, palette(GRAY30, COLOR_WINDOWTEXT));
+  }
+  if (handle->tab == 2 && !active) {
+    line = rect;
+    line.left = line.right - edge;
+    line.top += scale(8);
+    line.bottom -= scale(8);
+    fill_area(dc, &line, palette(GRAY30, COLOR_WINDOWTEXT));
+  }
+  int glyph_y = rect.top + (h - scale(16)) / 2;
+  if (handle->tab == 2 || (handle->tab == 3 && rect.right - rect.left < scale(56))) {
+    draw_symbol(dc, handle->symbol, (rect.right + rect.left - scale(16)) / 2, glyph_y, ink);
+    return;
+  }
+  rect.left += scale(handle->tab == 1 ? 12 : 8);
+  rect.right -= scale(4);
+  if (handle->symbol[0]) {
+    draw_symbol(dc, handle->symbol, rect.left, glyph_y, handle->danger ? palette(RED, COLOR_WINDOWTEXT) : ink);
+    rect.left += scale(23);
+  }
+  GetWindowTextW(item->hwndItem, text, 512);
+  SetTextColor(dc, ink);
+  SetBkMode(dc, TRANSPARENT);
+  SelectObject(dc, active ? g_font_strong : g_font_ui);
+  DrawTextW(dc, text, -1, &rect, DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX);
 }
 
 /* Draw native actions using primary, secondary, ghost and tile treatments.
@@ -660,7 +725,9 @@ static LRESULT paint_item(const DRAWITEMSTRUCT *item)
   handle = &g_handles[id];
   saved = SaveDC(item->hDC);
   if (!saved) return FALSE;
-  if (handle->kind == UI_LOGO) {
+  if (handle->tab) {
+    paint_tab(handle, item);
+  } else if (handle->kind == UI_LOGO) {
     int size = item->rcItem.bottom - item->rcItem.top;
     COLORREF bg = palette(CANVAS, COLOR_WINDOW);
     fill_area(item->hDC, &item->rcItem, bg);
@@ -677,7 +744,7 @@ static LRESULT paint_item(const DRAWITEMSTRUCT *item)
     if (g_contrast) DrawFocusRect(item->hDC, &focus);
     else {
       outline(item->hDC, focus, BLUE, scale(2));
-      if (handle->primary || handle->secondary) {
+      if (!handle->tab && (handle->primary || handle->secondary)) {
         InflateRect(&focus, -scale(2), -scale(2));
         outline(item->hDC, focus, PAPER, scale(1));
       }
@@ -698,6 +765,10 @@ static LRESULT paint_item(const DRAWITEMSTRUCT *item)
 static LRESULT CALLBACK button_proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
 {
   int id = handle_id(window);
+  if (id && g_handles[id].tab && g_handles[id].tab < 3 && message == WM_MBUTTONUP) {
+    yaca_event_push("ui", id, "middle", 0, NULL, 0);
+    return 0;
+  }
   if (id && message == WM_MOUSEMOVE && !g_handles[id].hot) {
     TRACKMOUSEEVENT track = {sizeof(track), TME_LEAVE, window, 0};
     g_handles[id].hot = TrackMouseEvent(&track);
@@ -733,7 +804,7 @@ static void paint_choice(HWND window, HDC dc)
   if (handle->kind == UI_CHECK) {
     int checked = SendMessageW(window, BM_GETCHECK, 0, 0) == BST_CHECKED;
     int top = (rect.bottom - scale(16)) / 2;
-    fill_area(dc, &rect, g_handles[handle_id(GetParent(window))].kind == UI_DIALOG ? CANVAS : GRAY10);
+    fill_area(dc, &rect, g_handles[handle_id(GetParent(window))].kind == UI_PAGE ? GRAY10 : CANVAS);
     SetRect(&box, scale(4), top, scale(20), top + scale(16));
     if (checked) {
       HPEN pen = CreatePen(PS_SOLID, scale(2), CANVAS);
@@ -911,7 +982,90 @@ static LRESULT CALLBACK input_proc(HWND window, UINT message, WPARAM wparam, LPA
   return CallWindowProcW(g_edit_proc, window, message, wparam, lparam);
 }
 
-/* Window procedure for yaca top-level windows and dialogs; forwards user actions to the event queue.
+/* Center a settings form in its page, preserving access to every field on a small desktop.
+ * @param page ui_handle* Viewport whose form has fixed logical dimensions.
+ * @return void result No return value.
+ * @effect Synchronizes both scrollbar ranges and positions the form without resizing its controls.
+ */
+static void fit_form(ui_handle *page)
+{
+  if (!page->form || page->sizing) return;
+  page->sizing = 1;
+  RECT bounds;
+  if (!page->min_width && !page->min_height) {
+    GetClientRect(page->window, &bounds);
+    MoveWindow(page->form, 0, 0, bounds.right, bounds.bottom, TRUE);
+    page->sizing = 0;
+    return;
+  }
+  int offset[2] = {0, 0};
+  for (int pass = 0; pass < 3; ++pass) {
+    GetClientRect(page->window, &bounds);
+    for (int axis = 0; axis < 2; ++axis) {
+      int available = axis ? bounds.bottom : bounds.right;
+      int total = axis ? page->min_height : page->min_width;
+      SCROLLINFO info = {.cbSize = sizeof(info), .fMask = SIF_RANGE | SIF_PAGE};
+      info.nMax = max(0, total - 1);
+      info.nPage = max(1, available);
+      SetScrollInfo(page->window, axis ? SB_VERT : SB_HORZ, &info, TRUE);
+      offset[axis] = available >= total ? (available - total) / 2 :
+                     -GetScrollPos(page->window, axis ? SB_VERT : SB_HORZ);
+    }
+  }
+  MoveWindow(page->form, offset[0], min(offset[1], scale(28)), page->min_width, page->min_height, TRUE);
+  page->sizing = 0;
+}
+
+/* Scroll a fixed-size form when the tab is smaller than its contents.
+ * @param page ui_handle* Page holding the form.
+ * @param bar int SB_HORZ or SB_VERT.
+ * @param code int Scrollbar request or -1 for a wheel movement.
+ * @param delta int Relative distance in pixels for the mouse wheel.
+ * @return void result No return value.
+ * @effect Clamps and repaints the viewport.
+ */
+static void scroll_form(ui_handle *page, int bar, int code, int delta)
+{
+  SCROLLINFO info = {.cbSize = sizeof(info), .fMask = SIF_ALL};
+  if (!GetScrollInfo(page->window, bar, &info)) return;
+  int position = info.nPos;
+  switch (code) {
+  case SB_LINEUP: position -= scale(20); break;
+  case SB_LINEDOWN: position += scale(20); break;
+  case SB_PAGEUP: position -= info.nPage; break;
+  case SB_PAGEDOWN: position += info.nPage; break;
+  case SB_TOP: position = 0; break;
+  case SB_BOTTOM: position = info.nMax; break;
+  case SB_THUMBTRACK: case SB_THUMBPOSITION: position = info.nTrackPos; break;
+  case -1: position += delta; break;
+  default: return;
+  }
+  SetScrollPos(page->window, bar, position, TRUE);
+  fit_form(page);
+}
+
+/* Keep keyboard navigation within a scrolled settings page visible.
+ * @param form HWND Immediate parent of the newly focused field.
+ * @param field HWND Child receiving focus.
+ * @return void result No return value.
+ * @effect Reveals clipped content along either axis when tabbing through a form.
+ */
+static void reveal_field(HWND form, HWND field)
+{
+  HWND parent = GetParent(form);
+  int id = handle_id(parent);
+  if (!id || g_handles[id].form != form) return;
+  RECT outer, inner;
+  GetClientRect(parent, &outer);
+  GetWindowRect(field, &inner);
+  MapWindowPoints(NULL, parent, (POINT *)&inner, 2);
+  int dy = inner.top < 0 ? inner.top - scale(8) : inner.bottom > outer.bottom ? inner.bottom - outer.bottom + scale(8) : 0;
+  int dx = inner.left < 0 ? inner.left - scale(8) : inner.right > outer.right ? inner.right - outer.right + scale(8) : 0;
+  if (dx) scroll_form(&g_handles[id], SB_HORZ, -1, dx);
+  if (dy) scroll_form(&g_handles[id], SB_VERT, -1, dy);
+}
+
+/* Window procedure for top-level windows, embedded pages and dialogs; forwards user actions to the event queue.
  * @param window HWND Top-level window receiving the message.
  * @param message UINT Window message identifier.
  * @param wparam WPARAM Message-specific value.
@@ -956,8 +1110,10 @@ static LRESULT CALLBACK top_proc(HWND window, UINT message, WPARAM wparam, LPARA
     int code = HIWORD(wparam);
     if (lparam != 0) {
       if (control >= UI_MAX_HANDLES || g_handles[control].window != (HWND)lparam) return 0;
+      if (g_handles[id].kind == UI_FORM && (code == EN_SETFOCUS || code == CBN_SETFOCUS || code == LBN_SETFOCUS || code == BN_SETFOCUS))
+        reveal_field(window, (HWND)lparam);
       if (code == EN_SETFOCUS || code == EN_KILLFOCUS) {
-        if (g_handles[id].kind == UI_DIALOG) {
+        if (g_handles[id].kind == UI_DIALOG || g_handles[id].kind == UI_FORM) {
           g_handles[control].editing = code == EN_SETFOCUS;
           InvalidateRect(window, &g_handles[control].field, TRUE);
         } else if (g_handles[control].kind == UI_INPUT) {
@@ -976,13 +1132,27 @@ static LRESULT CALLBACK top_proc(HWND window, UINT message, WPARAM wparam, LPARA
     }
     return 0;
   }
+  case WM_HSCROLL: case WM_VSCROLL:
+    if (id && g_handles[id].form && !lparam) {
+      scroll_form(&g_handles[id], message == WM_HSCROLL ? SB_HORZ : SB_VERT, LOWORD(wparam), 0);
+      return 0;
+    }
+    break;
+  case WM_MOUSEWHEEL:
+    if (id && g_handles[id].form) {
+      int axis = LOWORD(wparam) & MK_SHIFT ? SB_HORZ : SB_VERT;
+      scroll_form(&g_handles[id], axis, -1, -MulDiv((short)HIWORD(wparam), scale(52), WHEEL_DELTA));
+      return 0;
+    }
+    break;
   case WM_SIZE:
-    if (wparam != SIZE_MINIMIZED) {
+    if (id && g_handles[id].form) { fit_form(&g_handles[id]); return 0; }
+    if (id && wparam != SIZE_MINIMIZED) {
       yaca_event_push("ui", id, "resize", (long long)LOWORD(lparam) * 65536 + HIWORD(lparam), NULL, 0);
     }
     return 0;
   case WM_GETMINMAXINFO:
-    if (id != 0) {
+    if (id != 0 && (g_handles[id].kind == UI_WINDOW || g_handles[id].kind == UI_DIALOG)) {
       MINMAXINFO *info = (MINMAXINFO *)lparam;
       if (g_handles[id].min_width > 0) info->ptMinTrackSize.x = g_handles[id].min_width;
       if (g_handles[id].min_height > 0) info->ptMinTrackSize.y = g_handles[id].min_height;
@@ -1270,6 +1440,8 @@ static int l_ui_create(lua_State *L)
   if (parent_id != 0) parent = check_handle(L, 2)->window;
   if (strcmp(kind_name, "window") == 0) kind = UI_WINDOW;
   else if (strcmp(kind_name, "dialog") == 0) kind = UI_DIALOG;
+  else if (strcmp(kind_name, "page") == 0) kind = UI_PAGE;
+  else if (strcmp(kind_name, "form") == 0) kind = UI_FORM;
   else if (strcmp(kind_name, "button") == 0) kind = UI_BUTTON;
   else if (strcmp(kind_name, "label") == 0) kind = UI_LABEL;
   else if (strcmp(kind_name, "edit") == 0) kind = UI_EDIT;
@@ -1341,6 +1513,13 @@ static int l_ui_create(lua_State *L)
     }
     break;
   }
+  case UI_PAGE:
+  case UI_FORM:
+    class_name = L"YacaWindow";
+    style = WS_CHILD | WS_CLIPCHILDREN | WS_CLIPSIBLINGS;
+    if (kind == UI_FORM) style |= WS_VISIBLE;
+    extended = WS_EX_CONTROLPARENT;
+    break;
   case UI_BUTTON:
     class_name = L"BUTTON";
     style |= WS_TABSTOP | BS_OWNERDRAW;
@@ -1398,6 +1577,7 @@ static int l_ui_create(lua_State *L)
   g_handles[id].muted = option_flag(L, "muted");
   g_handles[id].danger = option_flag(L, "danger");
   if (kind == UI_BUTTON) {
+    g_handles[id].tab = option_int(L, "tab", 0);
     g_handles[id].segment = option_flag(L, "segment");
     g_handles[id].secondary = option_flag(L, "secondary");
     g_handles[id].tile = option_flag(L, "tile");
@@ -1451,6 +1631,13 @@ static int l_ui_create(lua_State *L)
     format.yHeight = MulDiv(g_logfont_ui.lfHeight < 0 ? -g_logfont_ui.lfHeight : g_logfont_ui.lfHeight, 1440, g_dpi);
     wcsncpy(format.szFaceName, g_logfont_ui.lfFaceName, LF_FACESIZE - 1);
     SendMessageW(window, EM_SETCHARFORMAT, SCF_ALL, (LPARAM)&format);
+  }
+  if (kind == UI_FORM) {
+    ui_handle *page = &g_handles[parent_id];
+    page->form = window;
+    page->min_width = option_flag(L, "resize") ? 0 : scale(option_int(L, "width", 580));
+    page->min_height = option_flag(L, "resize") ? 0 : scale(option_int(L, "height", 480));
+    fit_form(page);
   }
   if (kind == UI_WINDOW || kind == UI_DIALOG) ShowWindow(window, SW_HIDE);
   lua_pushinteger(L, id);
@@ -1512,7 +1699,7 @@ static int l_ui_size(lua_State *L)
 {
   ui_handle *handle = check_handle(L, 1);
   RECT rect;
-  if (handle->kind == UI_WINDOW || handle->kind == UI_DIALOG) GetClientRect(handle->window, &rect);
+  if (handle->kind == UI_WINDOW || handle->kind == UI_DIALOG || handle->kind == UI_PAGE || handle->kind == UI_FORM) GetClientRect(handle->window, &rect);
   else GetWindowRect(handle->window, &rect);
   lua_pushinteger(L, rect.right - rect.left);
   lua_pushinteger(L, rect.bottom - rect.top);
@@ -1553,6 +1740,70 @@ static int l_ui_text(lua_State *L)
     free(buffer);
     return 1;
   }
+}
+
+/* Report the number of free control slots before a tab reserves its controls.
+ * @param L lua_State* Lua state receiving the count.
+ * @return int result One integer, excluding reserved low control identifiers.
+ */
+static int l_ui_available(lua_State *L)
+{
+  int free_slots = 0;
+  for (int id = UI_FIRST_ID; id < UI_MAX_HANDLES; ++id)
+    if (!g_handles[id].window) ++free_slots;
+  lua_pushinteger(L, free_slots);
+  return 1;
+}
+
+/* Measure a caption at the current desktop DPI with the selected tab font.
+ * @param L lua_State* Stack containing a native tab button id.
+ * @return int result Width in 96-DPI units excluding padding, icon and close button.
+ * @effect Temporarily selects the emphasis font in the control's drawing context.
+ * @ownership Restores the original font and releases the borrowed DC before returning.
+ * @error Raises for an invalid control handle.
+ */
+static int l_ui_caption_width(lua_State *L)
+{
+  HWND window = check_handle(L, 1)->window;
+  WCHAR text[512];
+  int length = GetWindowTextW(window, text, 512);
+  SIZE size = {0, 0};
+  HDC dc = GetDC(window);
+  if (dc) {
+    HGDIOBJ old = SelectObject(dc, g_font_strong);
+    GetTextExtentPoint32W(dc, text, length, &size);
+    if (old) SelectObject(dc, old);
+    ReleaseDC(window, dc);
+  }
+  lua_pushinteger(L, MulDiv(size.cx, 96, g_dpi));
+  return 1;
+}
+
+/* Lua: ui_tab(id, selected, symbol, attention) updates one persistent strip button.
+ * @param L lua_State* Button handle, selection state, icon key and attention state.
+ * @return int result No values.
+ * @effect Changes only the tab face and its status mark.
+ * @error Raises on an invalid button or symbol string.
+ */
+static int l_ui_tab(lua_State *L)
+{
+  ui_handle *button = check_handle(L, 1);
+  button->primary = lua_toboolean(L, 2);
+  const char *symbol = luaL_checkstring(L, 3);
+  snprintf(button->symbol, sizeof(button->symbol), "%s", symbol);
+  button->danger = lua_toboolean(L, 4);
+  InvalidateRect(button->window, NULL, FALSE);
+  return 0;
+}
+
+/* Lua: ui_focus_id() reports the focused control for restoration when a tab is revisited.
+ * @param L lua_State* Active main state.
+ * @return int result One registered control id or zero outside yaca.
+ */
+static int l_ui_focus_id(lua_State *L)
+{
+  lua_pushinteger(L, handle_id(GetFocus()));
+  return 1;
 }
 
 /* Lua: ui_segment(id, active) sets the selected member of the mode strip.
@@ -1609,8 +1860,8 @@ static int l_ui_focus(lua_State *L)
   return 0;
 }
 
-/* Lua: ui_frame(id, sidebar, rule, left, top, right, bottom) supplies decoration bounds.
- * @param L lua_State* Top-level id, sidebar width, rule y, and optional composer rectangle in pixels.
+/* Lua: ui_frame(id, strip, rule, left, top, right, bottom) supplies decoration bounds.
+ * @param L lua_State* Window id, tab strip height, rule y, and optional composer rectangle in pixels.
  * @return int result 0 values.
  * @effect Stores the layout and schedules the background repaint.
  * @error Raises for an invalid window or non-integer coordinate.
@@ -1618,7 +1869,7 @@ static int l_ui_focus(lua_State *L)
 static int l_ui_frame(lua_State *L)
 {
   ui_handle *handle = check_handle(L, 1);
-  handle->sidebar = (int)luaL_checkinteger(L, 2);
+  handle->strip = (int)luaL_checkinteger(L, 2);
   handle->rule = (int)luaL_checkinteger(L, 3);
   SetRect(&handle->composer, (int)luaL_optinteger(L, 4, 0), (int)luaL_optinteger(L, 5, 0),
           (int)luaL_optinteger(L, 6, 0), (int)luaL_optinteger(L, 7, 0));
@@ -1642,7 +1893,7 @@ static int l_ui_orbit(lua_State *L)
     handle->pose.glance = luaL_optnumber(L, 5, 0);
     handle->pose.mouth = luaL_optnumber(L, 6, 1);
     handle->pose.companion = luaL_optnumber(L, 7, 1);
-    if (!IsIconic(GetParent(handle->window))) InvalidateRect(handle->window, NULL, FALSE);
+    if (!IsIconic(GetAncestor(handle->window, GA_ROOT))) InvalidateRect(handle->window, NULL, FALSE);
   }
   lua_pushboolean(L, g_motion);
   return 1;
@@ -2381,11 +2632,18 @@ static int l_ui_run(lua_State *L)
         continue;
       }
       if (!dialog && message.message == WM_KEYDOWN && !g_handles[child].composing) {
+        if (message.wParam == VK_RETURN && (g_handles[child].kind == UI_EDIT || g_handles[child].kind == UI_LIST)) {
+          int form = handle_id(GetParent(message.hwnd));
+          if (form && g_handles[form].kind == UI_FORM) {
+            if (!(message.lParam & 0x40000000)) yaca_event_push("ui", form, "ok", 0, NULL, 0);
+            continue;
+          }
+        }
         int key = (int)message.wParam;
         int ctrl = GetKeyState(VK_CONTROL) < 0;
         int shift = GetKeyState(VK_SHIFT) < 0;
         if (key == VK_F1 || key == VK_ESCAPE || (ctrl && GetKeyState(VK_MENU) >= 0 &&
-            (key == 'N' || key == 'B' || key == 'J' || key == 'M' || key == 'O' || key == 'L' || key == VK_OEM_COMMA || (shift && key == 'C')))) {
+            (key == 'N' || key == 'T' || key == 'W' || key == VK_TAB || (key >= '1' && key <= '9') || key == 'J' || key == 'M' || key == 'O' || key == 'L' || key == VK_OEM_COMMA || (shift && key == 'C')))) {
           if (!(message.lParam & 0x40000000))
             yaca_event_push("ui", id, "shortcut", key + (shift && ctrl ? 256 : 0), NULL, 0);
           continue;
@@ -2433,6 +2691,10 @@ static const luaL_Reg ui_functions[] = {
   {"ui_text", l_ui_text},
   {"ui_enable", l_ui_enable},
   {"ui_segment", l_ui_segment},
+  {"ui_tab", l_ui_tab},
+  {"ui_caption_width", l_ui_caption_width},
+  {"ui_available", l_ui_available},
+  {"ui_focus_id", l_ui_focus_id},
   {"ui_show", l_ui_show},
   {"ui_focus", l_ui_focus},
   {"ui_items", l_ui_items},

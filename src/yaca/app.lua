@@ -2,7 +2,7 @@
 Author: WaterRun
 Date: 2026-12-12
 File: app.lua
-Description: Application controller: loads settings, chooses the workspace, owns the current conversation and agent, and connects agent callbacks, menus and dialogs to the main window.
+Description: Application frame, independent conversation agents and embedded utility pages. Shared preferences propagate between turns while live permissions stay local to each chat.
 ]]
 
 local native = require("yaca.native")
@@ -16,6 +16,7 @@ local updates = require("yaca.updates")
 local loop = require("yaca.agent.loop")
 local compact = require("yaca.agent.compact")
 local window = require("yaca.ui.window")
+local tabs = require("yaca.ui.tabs")
 local reader = require("yaca.ui.reader")
 local dialogs = require("yaca.ui.dialogs")
 local question = require("yaca.ui.question")
@@ -70,42 +71,108 @@ local function last_reply(messages)
     return nil
 end
 
--- Refresh recent session headers after a turn, a switch or a deletion.
---@param app table Application state.
---@return nil No return value.
---@effect Reads up to twelve session headers and updates the sidebar selection.
-local function recent(app)
-    window.set_history(app.window, sessions.list(app.settings.data_dir, 12), app.session.id)
+-- Return the latest open chat for context-dependent actions on a utility page.
+--@param app table Outer application.
+--@return table|nil Active or most recently used live conversation.
+local function current(app)
+    local selected = app.tabs.active
+    if selected and selected.chat then return selected.chat end
+    if app.last and not app.last.closed then return app.last end
+    for i = #app.tabs.items, 1, -1 do
+        if app.tabs.items[i].chat then return app.tabs.items[i].chat end
+    end
 end
 
--- Refresh status bar, title and menu check marks.
---@param app table Application state.
---@param state string|nil Left status text; keeps "ready" when nil.
+-- Reflect only the selected chat's permissions and task state in the shared menu.
+--@param app table Outer application with a single native menu.
 --@return nil No return value.
---@effect Updates the window.
+--@effect Changes menu availability and check marks, leaving tabs accessible during work.
+local function menu_state(app)
+    local tab = app.tabs.active
+    local chat = tab and tab.chat
+    local menu = window.MENU
+    local idle = chat ~= nil and not chat.agent.running
+    for _, mode in ipairs(permission.order) do
+        native.ui_menu_enable(app.root, menu[mode], chat ~= nil)
+        native.ui_menu_check(app.root, menu[mode], chat ~= nil and chat.settings.permission == mode)
+    end
+    native.ui_menu_enable(app.root, menu.workspace, idle)
+    native.ui_menu_enable(app.root, menu.btw, chat ~= nil)
+    native.ui_menu_enable(app.root, menu.copy, chat ~= nil and chat.window.copyable)
+    native.ui_menu_enable(app.root, menu.preview, chat ~= nil and chat.window.copyable)
+    native.ui_menu_enable(app.root, menu.stop, chat ~= nil and chat.agent.running)
+    native.ui_menu_enable(app.root, menu.resume, idle and loop.can_resume(chat.agent))
+    native.ui_menu_enable(app.root, menu.compact, idle and compact.can_compact(chat.session.messages))
+    native.ui_menu_enable(app.root, menu.permissions, current(app) ~= nil)
+end
+
+-- Copy global preferences between turns. A running task retains its endpoint and tool configuration.
+--@param chat table One independent conversation.
+--@return nil No return value.
+--@effect Synchronizes the chat snapshot without resetting its chosen permission mode.
+local function sync(chat)
+    if chat.agent and chat.agent.running then return end
+    for key, value in pairs(chat.host.settings) do
+        if key ~= "permission" then chat.settings[key] = value end
+    end
+    native.ui_reverse(chat.window.input, chat.settings.reverse)
+    chat.window.reduced = not chat.settings.animate
+end
+
+-- Update tab title and status for a chat, including a background approval or finished answer.
+--@param app table Conversation state, never the currently selected tab by implication.
+--@param state string|nil Optional task status.
+--@return nil No return value.
+--@effect Repaints the page and its own tab. Only a foreground page may update the menu.
 local function refresh(app, state)
-    local session = app.session
+    if app.closed then return end
+    local session, tab = app.session, app.tab
     if app.window.mode_order ~= app.settings.mode_order then
         app.window.mode_order = app.settings.mode_order
         window.layout(app.window)
     end
     local configured = config.is_configured(app.settings)
-    if not app.agent.running and (not state or state == t("ready"))
-        and updates.newer(app.settings.latest, M.VERSION) then state = t("update_available", app.settings.latest) end
+    if state then app.state = state end
+    if app.agent.running then state = app.state or t("thinking")
+    elseif updates.newer(app.host.settings.latest, M.VERSION) then state = t("update_available", app.host.settings.latest)
+    else state = t(configured and "ready" or "not_configured") end
     local usage = session.usage.input + session.usage.output > 0
         and t("tokens", tokens(session.usage.input), tokens(session.usage.output)) or t("input_hint",
             app.settings.reverse and "Shift+Enter" or "Enter", t("input_" .. app.settings.order[1]),
             app.settings.reverse and "Enter" or "Shift+Enter")
     window.set_context(app.window, session, loop.can_resume(app.agent), last_reply(session.facts or session.messages) ~= nil)
     if #app.agent.guides + #app.agent.queue > 0 then state = t("waiting_input", #app.agent.guides, #app.agent.queue) end
-    window.set_status(app.window, state or t(configured and "ready" or "not_configured"),
-        configured and app.settings.model or t("connect"), usage, app.settings.permission)
-    for _, mode in ipairs(permission.order) do
-        native.ui_menu_check(app.window.window, window.MENU[mode], app.settings.permission == mode)
+    window.set_status(app.window, state, configured and app.settings.model or t("connect"), usage, app.settings.permission)
+    local title = session.title ~= "" and session.title or app.start_title
+    local symbol = #session.messages > 0 and "chat" or "home"
+    local flag = app.deferred and "tab_wait" or app.agent.running and "tab_running" or app.unread
+    if flag then
+        symbol = flag == "tab_running" and "running" or flag == "tab_done" and "shield" or "attention"
+        if not tab.selected then title = t(flag) .. " · " .. title end
     end
-    native.ui_menu_enable(app.window.window, window.MENU.resume, loop.can_resume(app.agent))
-    native.ui_menu_enable(app.window.window, window.MENU.compact,
-        not app.agent.running and compact.can_compact(session.messages))
+    tabs.caption(tab, title, symbol, flag == "tab_wait" or flag == "tab_error")
+    if tab.selected then menu_state(app.host) end
+end
+
+-- Present an approval only when the user is looking at the conversation that requested it.
+--@param chat table Conversation awaiting a tool choice.
+--@return nil No return value.
+--@effect Opens the modal review and binds the response to this agent's precise request key.
+local function review(chat)
+    local request = chat.deferred
+    if not request or not chat.tab.selected or chat.closed then return end
+    chat.deferred = nil
+    -- Resume the issuing coroutine with the user's decision.
+    --@param answer string Approval or refusal for this operation.
+    --@return nil No return value.
+    --@effect Releases the modal review and wakes the associated task.
+    local function answer(answer)
+        chat.pending_approval = nil
+        refresh(chat, t("thinking"))
+        loop.answer(chat.agent, request.key, answer)
+    end
+    local _, finish = dialogs.approval(chat.host.root, request, answer)
+    chat.pending_approval = finish
 end
 
 -- Build the agent callbacks that drive the window.
@@ -184,17 +251,26 @@ local function agent_ui(app)
         --@param text string Error message.
         --@return nil No return value.
         on_error = function(text)
+            app.failed = true
             window.notice(view, t("error", tostring(text)), true)
         end,
         -- Switch between busy and idle.
         --@param busy boolean True while a turn runs.
         --@return nil No return value.
         on_busy = function(busy)
+            if app.closed or app.host.quitting then return end
+            if busy then app.failed = nil
+            else
+                app.deferred = nil
+                if not app.tab.selected then app.unread = app.failed and "tab_error" or "tab_done" end
+                sync(app)
+            end
             window.set_busy(view, busy, loop.can_steer(app.agent))
             refresh(app, busy and t("thinking") or t("ready"))
+            if not busy and app.tab.selected and not app.question then native.ui_focus(view.input) end
             if not busy then
-                recent(app)
-                if not app.question then native.ui_focus(view.input) end
+                local page = tabs.find(app.host.tabs, "history")
+                if page and page.selected and page.body then kit.dispatch({ id = page.body, type = "reload" }) end
             end
         end,
         -- Update token usage in the status bar.
@@ -207,72 +283,93 @@ local function agent_ui(app)
         --@param request table Approval request with key.
         --@return nil No return value.
         ask = function(request)
+            app.deferred = request
             refresh(app, t("waiting_approval"))
-            -- Pass the answer back to the waiting turn.
-            --@param answer string "allow" or "deny".
-            --@return nil No return value.
-            local function on_answer(answer)
-                app.pending_approval = nil
-                refresh(app, t("thinking"))
-                loop.answer(app.agent, request.key, answer)
-            end
-            local _, finish = dialogs.approval(view.window, request, on_answer)
-            app.pending_approval = finish
+            review(app)
         end,
     }
 end
 
--- Make a session current and attach a fresh agent to it.
---@param app table Application state.
---@param session table Session record.
---@return nil No return value.
---@effect Replaces the agent and redraws the transcript.
-local function use_session(app, session)
-    question.close(app)
-    if app.session then
-        local key = #app.session.messages > 0 and app.session.id or ""
-        local draft = native.ui_text(app.window.input)
-        app.drafts[key] = draft ~= "" and draft or nil
+-- Find an open XML by its current mirror address, including a first save or an imported fork.
+--@param app table Outer application.
+--@param id string Verified session address.
+--@return table|nil Existing conversation or nil when not yet open.
+local function opened(app, id)
+    for _, tab in ipairs(app.tabs.items) do
+        if tab.chat and tab.chat.session.id == id then return tab.chat end
     end
-    app.session = session
-    app.settings.permission = app.settings.default_mode
-    local key = #session.messages > 0 and session.id or ""
-    native.ui_text(app.window.input, app.drafts[key] or "")
-    app.drafts[key] = nil
-    app.agent = loop.new(app.settings, session, agent_ui(app))
-    if #session.messages == 0 then
-        window.welcome(app.window, not config.is_configured(app.settings))
-    else
-        window.render_conversation(app.window, session.facts or session.messages)
-        if session.imported then window.notice(app.window, t("imported")) end
-    end
-    refresh(app)
-    recent(app)
-    native.ui_focus(app.window.input)
 end
 
--- Load a saved conversation, checking its workspace before resuming on another computer.
---@param app table Application state.
---@param id string Selected session file identifier.
+-- Add a native chat page with its own agent, draft, permission mode and transcript.
+--@param app table Outer application.
+--@param session table New draft or loaded conversation.
+--@return table|nil Conversation state, or nil if native control slots are exhausted.
+--@effect Installs the page, replays saved messages without executing them and gives the editor focus.
+local function use_session(app, session)
+    -- Leave enough handles for the largest page and an approval prompt on a running tab.
+    if native.ui_available() < 56 then native.ui_message(app.root, "yaca", t("tab_limit"), "info") return nil end
+    local used, number = {}, 1
+    for _, other in ipairs(app.tabs.items) do
+        if other.chat and #other.chat.session.messages == 0 then used[other.chat.start_title] = true end
+    end
+    local title = t("start_page")
+    while used[title] do
+        number = number + 1
+        title = t("start_page") .. " " .. number
+    end
+    local tab = tabs.add(app.tabs, "chat", title, "home")
+    local chat = { host = app, tab = tab, session = session, settings = { permission = app.settings.default_mode } }
+    tab.chat, chat.start_title = chat, title
+    chat.window = window.create(tab, {
+        -- Do not forward queued button notifications from a page no longer selected.
+        --@param command integer Application menu command.
+        --@return nil No return value.
+        --@effect Routes the foreground action to the shared controller.
+        menu = function(command)
+            if tab.selected then app.menu(command) end
+        end,
+        -- Accept a message only from the active editor.
+        --@param text string Submitted text.
+        --@param priority integer Keyboard priority.
+        --@return boolean True when the originating draft can be cleared.
+        --@effect Submits to the originating conversation.
+        submit = function(text, priority)
+            return tab.selected and app.submit(chat, text, priority)
+        end,
+    })
+    tab.focus = chat.window.input
+    sync(chat)
+    chat.agent = loop.new(chat.settings, session, agent_ui(chat))
+    window.set_busy(chat.window, false)
+    if #session.messages == 0 then
+        window.welcome(chat.window, not config.is_configured(chat.settings))
+    else
+        window.render_conversation(chat.window, session.facts or session.messages)
+        if session.imported then window.notice(chat.window, t("imported")) end
+    end
+    tabs.select(tab)
+    return chat
+end
+
+-- Open a saved XML once. Repeated selections restore the existing draft and running job.
+--@param app table Outer application.
+--@param id string Mirror address of the selected conversation.
 --@return nil No return value.
---@effect Loads the session, confirms any replacement folder and switches the active agent.
+--@effect Reads the selected context and asks before using a replacement workspace.
 local function open_session(app, id)
-    if app.agent.running or app.session.id == id then return end
-    local owner = app.window.window
+    local existing = opened(app, id)
+    if existing then tabs.select(existing.tab) return end
     local session, err = sessions.load(app.settings.data_dir, id)
     if not session then
-        native.ui_message(owner, t("open_title"), t("xml_error", "CONTEXT\\" .. id .. ".xml", tostring(err)), "error")
-        recent(app)
+        native.ui_message(app.root, t("open_title"), t("xml_error", "CONTEXT\\" .. id .. ".xml", tostring(err)), "error")
         return
     end
     local stat = native.fs_stat(session.workspace)
     if not stat or not stat.dir then
-        local question = t("missing_workspace", session.workspace, app.session.workspace)
-        if native.ui_message(owner, t("open_title"), question, "yesno") ~= "yes" then
-            recent(app)
-            return
-        end
-        session.workspace = app.session.workspace
+        local active = current(app)
+        local folder = active and active.session.workspace or app.workspace
+        if native.ui_message(app.root, t("open_title"), t("missing_workspace", session.workspace, folder), "yesno") ~= "yes" then return end
+        session.workspace = folder
     end
     use_session(app, session)
 end
@@ -289,241 +386,393 @@ local function remember_workspace(app, workspace)
         local ok, err = config.save(app.settings)
         if not ok then
             app.settings.workspace = previous
-            native.ui_message(app.window.window, t("app_title"), tostring(err), "error")
+            native.ui_message(app.root, t("app_title"), tostring(err), "error")
         end
     end
 end
 
--- Request elevation at an idle boundary, reopening only a validated workspace and saved file.
---@param app table Active main window and session.
---@return boolean True after Windows accepted the launch.
---@effect Shows a confirmation, starts this executable with runas and closes the old window only on success.
-function M.restart(app)
-    if app.agent.running or native.sys_admin() == true then return false end
-    local owner = app.window.window
-    if native.ui_message(owner, t("restart_admin"), t("restart_confirm"), "yesno") ~= "yes" then return false end
-    local session, name = app.session, ""
+-- Test whether any conversation still has an active request or operation.
+--@param app table Outer application.
+--@return boolean True when an agent has not returned to idle.
+local function running(app)
+    for _, tab in ipairs(app.tabs.items) do
+        if tab.chat and tab.chat.agent.running then return true end
+    end
+    return false
+end
+
+-- Reopen only the selected workspace and saved XML after a successful Windows elevation request.
+--@param app table Outer application.
+--@param chat table Conversation whose permissions were being reviewed.
+--@return boolean True when Windows launched the new process.
+--@effect Confirms loss of temporary UI state, starts this binary and exits only after a successful launch.
+function M.restart(app, chat)
+    if not chat or chat.closed or native.sys_admin() == true then return false end
+    if running(app) then native.ui_message(app.root, t("restart_admin"), t("active_task"), "info") return false end
+    if native.ui_message(app.root, t("restart_admin"), t("restart_confirm"), "yesno") ~= "yes" then return false end
+    local session, name = chat.session, ""
     if #session.messages > 0 then
         local workspace, stem = sessions.location(session.id)
         if not workspace or sessions.mirror(workspace) ~= sessions.mirror(session.workspace) then
             local saved, reason = sessions.save(app.settings.data_dir, session)
-            if not saved then
-                native.ui_message(owner, t("restart_admin"), tostring(reason), "error")
-                return false
-            end
+            if not saved then native.ui_message(app.root, t("restart_admin"), tostring(reason), "error") return false end
             workspace, stem = sessions.location(session.id)
         end
         name = stem
     end
-    local ok, err = native.ui_restart_admin(owner, session.workspace, name)
+    local ok, err = native.ui_restart_admin(app.root, session.workspace, name)
     if not ok then
-        if err ~= "cancelled" then native.ui_message(owner, t("restart_admin"), tostring(err), "error") end
+        if err ~= "cancelled" then native.ui_message(app.root, t("restart_admin"), tostring(err), "error") end
         return false
     end
-    M.quit(app)
+    M.quit(app, true)
     return true
 end
 
--- Handle a menu command.
---@param app table Application state.
---@param id integer Menu item id.
+-- Detach a conversation that is idle and no longer needed.
+--@param chat table Conversation selected for closure or explicitly deleted.
 --@return nil No return value.
---@effect Runs the chosen command.
+--@effect Retires motion and side questions before releasing native handles. The XML is left alone.
+local function discard(chat)
+    chat.closed = true
+    if chat.host.last == chat then chat.host.last = nil end
+    question.close(chat)
+    motion.stop(chat.window)
+    local deck = chat.tab.deck
+    local inspector = tabs.find(deck, "permissions")
+    if inspector and inspector.subject == chat then tabs.remove(inspector) end
+    tabs.remove(chat.tab)
+    menu_state(chat.host)
+end
+
+-- Close one tab, never mistaking a background tab's cross for the selected tab.
+--@param tab table Document to close.
+--@return nil No return value.
+--@effect Prompts for unsaved work and lets the document cancel its own pending operations.
+local function close_tab(tab)
+    if tab.chat then
+        local chat = tab.chat
+        if chat.agent.running then
+            tabs.select(tab)
+            native.ui_message(tab.root, tab.title, t("close_busy"), "info")
+            return
+        end
+        if native.ui_text(chat.window.input) ~= "" or chat.question then
+            if native.ui_message(tab.root, tab.title, t("close_draft"), "yesno") ~= "yes" then return end
+        end
+        discard(chat)
+    else
+        if kit.changed(tab) and native.ui_message(tab.root, tab.title, t("close_edits"), "yesno") ~= "yes" then return end
+        if not tab.body or not kit.dispatch({ id = tab.body, type = "close" }) then tabs.remove(tab) end
+    end
+end
+
+-- Suspend only invisible animations. Keep the transcript, scroll position and in-flight work alive.
+--@param tab table Outgoing page.
+--@return nil No return value.
+--@effect Hides its transient side window without cancelling the request.
+local function leave(tab)
+    local chat = tab.chat
+    if not chat then return end
+    chat.window.shown = false
+    motion.stop(chat.window)
+    if chat.question then native.ui_show(chat.question.dialog, false) end
+end
+
+-- Resume the selected document and refresh its menu state.
+--@param app table Outer application.
+--@param tab table Newly selected page.
+--@return nil No return value.
+--@effect Repaints only the appropriate controls and presents any pending approval for this chat.
+local function enter(app, tab)
+    local chat = tab.chat
+    if not chat then
+        if tab.key == "permissions" then tab.subject = current(app) or tab.subject end
+        menu_state(app)
+        if tab.body then kit.dispatch({ id = tab.body, type = "reload" }) end
+        return
+    end
+    app.last = chat
+    local view = chat.window
+    view.shown, chat.unread = true, nil
+    sync(chat)
+    window.layout(view)
+    refresh(chat)
+    motion.set(view, view.welcome and "welcome" or view.busy and "waiting" or "idle")
+    if chat.question then native.ui_show(chat.question.dialog, true) end
+    review(chat)
+end
+
+-- Lazily create a singleton utility tab. Existing pages keep selection, edits and pending tests.
+--@param app table Outer application.
+--@param key string Document key.
+--@param title string Display caption.
+--@param symbol string Native strip icon.
+--@param editable boolean Track field changes before closing.
+--@return table|nil New tab to populate or nil after activating a live one.
+--@effect Focuses an existing page or creates and displays a blank child host.
+local function utility(app, key, title, symbol, editable)
+    local found = tabs.find(app.tabs, key)
+    if found then tabs.select(found) return nil end
+    if native.ui_available() < 56 then native.ui_message(app.root, "yaca", t("tab_limit"), "info") return nil end
+    local tab = tabs.add(app.tabs, key, title, symbol, editable)
+    tabs.select(tab)
+    return tab
+end
+
+-- Refresh idle page snapshots after an explicit preference change.
+--@param app table Outer application.
+--@return nil No return value.
+--@effect Updates connection hints, keyboard choices and appearance without replacing drafts or running jobs.
+local function apply_settings(app)
+    for _, item in ipairs(app.tabs.items) do
+        local chat = item.chat
+        if chat then
+            local view = chat.window
+            if not chat.agent.running then
+                sync(chat)
+                if view.welcome then window.welcome(view, not config.is_configured(chat.settings)) end
+            end
+            view.reduced = not app.settings.animate
+            if view.shown then
+                motion.stop(view)
+                motion.set(view, view.welcome and "welcome" or view.busy and "waiting" or "idle")
+            end
+            refresh(chat)
+        end
+    end
+end
+
+-- Route shared application commands, tab navigation and chat-only actions.
+--@param app table Outer application.
+--@param id integer Native menu command.
+--@return nil No return value.
+--@effect May open a document, send an agent command or present a transient Windows dialog.
 local function on_menu(app, id)
-    local menu = window.MENU
-    local owner = app.window.window
-    if id == menu.exit then
-        M.quit(app)
-    elseif id == menu.stop then
-        loop.cancel(app.agent)
-    elseif id == menu.panel then
-        window.toggle_panel(app.window)
+    local menu, deck, owner = window.MENU, app.tabs, app.root
+    local selected, chat = deck.active, current(app)
+    -- Apply a verified change to the live editor controls.
+    --@param none Uses the global preferences.
+    --@return nil No return value.
+    --@effect Refreshes idle documents and the foreground menu.
+    local function saved() apply_settings(app) end
+    -- Route a named child command from Settings or About.
+    --@param key string Menu name.
+    --@return nil No return value.
+    --@effect Opens a document or runs a shared shell action.
+    local function navigate(key) on_menu(app, menu[key]) end
+    if id == menu.exit then M.quit(app)
+    elseif id == menu.close_tab then close_tab(selected)
+    elseif id == menu.previous or id == menu.next then tabs.cycle(deck, id == menu.next and 1 or -1)
+    elseif id == menu.new then use_session(app, sessions.new(chat and chat.session.workspace or app.workspace))
+    elseif id == menu.focus then
+        if chat then tabs.select(chat.tab) native.ui_focus(chat.window.input) else navigate("new") end
+    elseif id == menu.data then
+        native.proc_start('explorer.exe "' .. app.settings.data_dir .. '"', app.settings.data_dir)
+    elseif id == menu.document then
+        -- Keep a local document isolated from any conversation, even when the model is streaming.
+        --@param path string Selected file path.
+        --@param text string Original Markdown text.
+        --@return nil No return value.
+        --@effect Reuses the tab for this file or creates a new reader.
+        local function show_document(path, text)
+            local tab = utility(app, "file:" .. path:lower(), util.basename(path), "folder", false)
+            if tab then reader.show(tab, util.basename(path), text) end
+        end
+        reader.open(owner, app.document, show_document)
+        app.document = nil
+    elseif id == menu.options then
+        local tab = utility(app, "options", t("options"), "settings", true)
+        if tab then dialogs.options(tab, app.settings, navigate, saved) end
+    elseif id == menu.model or id == menu.connections then
+        local key = id == menu.model and "model" or "connections"
+        local other = tabs.find(deck, key == "model" and "connections" or "model")
+        if other then
+            if kit.changed(other) then
+                tabs.select(other)
+                native.ui_message(owner, other.title, t("save_connection_first"), "info")
+                return
+            end
+            close_tab(other)
+        end
+        local tab = utility(app, key, t(key == "model" and "settings_title" or "connections"), "model", true)
+        if tab then
+            if key == "model" then dialogs.settings(tab, app.settings, saved)
+            else dialogs.ranking(tab, app.settings, saved, true) end
+        end
+    elseif id == menu.ssh then
+        local tab = utility(app, "ssh", t("ssh_title"), "monitor", true)
+        if tab then dialogs.ssh(tab, app.settings) end
+    elseif id == menu.modes then
+        local tab = utility(app, "modes", t("mode_order"), "settings", true)
+        if tab then dialogs.ranking(tab, app.settings, saved, false) end
+    elseif id == menu.priorities then
+        local tab = utility(app, "priorities", t("priorities"), "settings", true)
+        if tab then dialogs.priorities(tab, app.settings, saved) end
+    elseif id == menu.updates then
+        local tab = utility(app, "updates", t("updates"), "info", false)
+        if tab then dialogs.updates(tab, app.updates) end
+    elseif id == menu.appearance then
+        local tab = utility(app, "appearance", t("appearance"), "settings", true)
+        if tab then
+            -- Refresh palettes in every native page without rebuilding its contents.
+            --@param none Uses the saved color preference.
+            --@return nil No return value.
+            --@effect Replaces the shared clock and applies animation preferences.
+            dialogs.appearance(tab, app.settings, function()
+                appearance.apply(app)
+                saved()
+            end)
+        end
+    elseif id == menu.about then
+        local tab = utility(app, "about", t("about_short"), "info", false)
+        if tab then dialogs.about(tab, M.VERSION, app.settings.data_dir, navigate) end
+    elseif id == menu.help then
+        local tab = utility(app, "help", t("guide_title"), "info", false)
+        if tab then dialogs.guide(tab, app.settings) end
+    elseif id == menu.open then
+        local tab = utility(app, "history", t("history"), "search", false)
+        if not tab then return end
+        -- Show the chosen XML without reloading an already active document.
+        --@param address string Context address.
+        --@return nil No return value.
+        --@effect Opens or activates a conversation.
+        local function pick(address) open_session(app, address) end
+        -- Retire the corresponding open tab only after deleting the saved XML.
+        --@param address string Deleted Context address.
+        --@return nil No return value.
+        --@effect Discards only an idle conversation previously cleared for deletion.
+        local function deleted(address)
+            local item = opened(app, address)
+            if item then discard(item) end
+        end
+        -- Protect a writer and its unsent draft from deletion through the history list.
+        --@param address string Context address under review.
+        --@return boolean True only when deleting the selected XML is safe.
+        --@effect Explains why deletion cannot proceed with pending work.
+        local function removable(address)
+            local item = opened(app, address)
+            if item and (item.agent.running or item.question or native.ui_text(item.window.input) ~= "") then
+                native.ui_message(owner, t("delete"), t("in_use"), "info")
+                return false
+            end
+            return true
+        end
+        dialogs.open_session(tab, app.settings.data_dir, pick, deleted, removable)
+    elseif id == menu.permissions and chat then
+        local tab = utility(app, "permissions", t("permissions"), "shield", false)
+        if tab then
+            tab.subject = chat
+            -- Reopen only the chat named by this scope inspector after explicit confirmation.
+            --@param none Uses the conversation currently displayed by the inspector.
+            --@return nil No return value.
+            --@effect Requests elevation when all chats are idle.
+            dialogs.permissions(tab, chat.agent, function() M.restart(app, tab.subject) end)
+        end
+    elseif not selected.chat then
+        if id == menu.stop then close_tab(selected) end
+    elseif id == menu.stop then loop.cancel(chat.agent)
     elseif id == menu.btw then
-        if config.is_configured(app.settings) then question.open(app, "") else on_menu(app, menu.model) end
-    elseif id == menu.copy then
-        local text = last_reply(app.session.facts or app.session.messages)
-        if text then
+        if config.is_configured(chat.settings) then question.open(chat, "") else navigate("model") end
+    elseif id == menu.copy or id == menu.preview then
+        local text = last_reply(chat.session.facts or chat.session.messages)
+        if not text then return end
+        if id == menu.copy then
             local copied = native.ui_copy(owner, (util.lf(text):gsub("\n", "\r\n")))
-            native.ui_text(app.window.status, t(copied and "copied" or "copy_failed"))
+            native.ui_text(chat.window.status, t(copied and "copied" or "copy_failed"))
+        else
+            local tab = utility(app, "reply:" .. chat.session.id .. ":" .. util.hex(native.sha256(text)),
+                t("reader_reply"), "chat", false)
+            if tab then reader.show(tab, chat.session.title, util.lf(text)) end
         end
     elseif id == menu.standard or id == menu.readonly or id == menu.yolo or id == menu.user then
         for _, mode in ipairs(permission.order) do
-            if id == menu[mode] and mode ~= app.settings.permission then
+            if id == menu[mode] and mode ~= chat.settings.permission then
                 if mode ~= "yolo" or native.ui_message(owner, "Yolo", t("mode_confirm"), "yesno") == "yes" then
-                    app.settings.permission = mode
+                    chat.settings.permission = mode
                 end
             end
         end
-        refresh(app, app.agent.running and t("thinking") or nil)
-    elseif app.agent.running then
-        native.ui_message(owner, t("app_title"), t("busy"), "info")
-    elseif id == menu.document then
-        reader.open(owner)
-    elseif id == menu.preview then
-        local reply = last_reply(app.session.facts or app.session.messages)
-        if reply then reader.show(owner, t("reader_reply"), util.lf(reply)) end
-    elseif id == menu.resume then
-        if config.is_configured(app.settings) then
-            remember_workspace(app, app.session.workspace)
-            loop.resume(app.agent)
-        else
-            on_menu(app, menu.model)
-        end
-    elseif id == menu.new then
-        use_session(app, sessions.new(app.session.workspace))
-    elseif id == menu.ssh then
-        dialogs.ssh(owner, app.settings)
-    elseif id == menu.connections then
-        -- Apply the highest-ranked connection without transferring pending side requests.
-        --@param none Uses the newly committed portable configuration.
-        --@return nil No return value.
-        --@effect Refreshes model and setup actions after the connection list closes.
-        local function apply_connections()
-            question.close(app)
-            if #app.session.messages == 0 then window.welcome(app.window, not config.is_configured(app.settings)) end
-            refresh(app)
-        end
-        dialogs.ranking(owner, app.settings, apply_connections, true)
-    elseif id == menu.options then
-        -- Follow a settings shortcut from the general page.
-        --@param target string Registered page command.
-        --@return nil No return value.
-        --@effect Opens the selected native form.
-        local function navigate(target) on_menu(app, menu[target]) end
-        -- Refresh the effective User mode after saving settings.
-        --@param none No arguments.
-        --@return nil No return value.
-        --@effect Updates the visible mode and state.
-        local function saved()
-            native.ui_reverse(app.window.input, app.settings.reverse)
-            refresh(app)
-        end
-        dialogs.options(owner, app.settings, navigate, saved)
-    elseif id == menu.permissions then
-        -- Confirm the restart separately from opening the permission inspector.
-        --@param none Uses the current application and effective process rights.
-        --@return nil No return value.
-        --@effect Requests elevation only when the dedicated button is clicked.
-        dialogs.permissions(owner, app.agent, function() M.restart(app) end)
-    elseif id == menu.updates then
-        dialogs.updates(owner, app.updates)
-    elseif id == menu.appearance then
-        -- Install new colors and animation preference immediately after the portable settings save.
-        --@param none No arguments.
-        --@return nil No return value.
-        --@effect Updates the application timer and the current logo.
-        dialogs.appearance(owner, app.settings, function()
-            appearance.apply(app)
-            app.window.reduced = not app.settings.animate
-            motion.stop(app.window)
-            motion.set(app.window, app.window.welcome and "welcome" or "idle")
-        end)
-    elseif id == menu.open then
-        -- Open by file id after closing the history picker.
-        --@param session_id string Selected file identifier.
-        --@return nil No return value.
-        --@effect Loads the saved conversation and updates the main window.
-        local function selected(session_id) open_session(app, session_id) end
-        -- Discard cached text and detach the current file so quitting cannot recreate it.
-        --@param session_id string Deleted session identifier.
-        --@return nil No return value.
-        --@effect Clears any associated draft and updates the active conversation or sidebar.
-        local function deleted(session_id)
-            if session_id == app.session.id then
-                use_session(app, sessions.new(app.session.workspace))
-            else
-                recent(app)
-            end
-            app.drafts[session_id] = nil
-        end
-        dialogs.open_session(owner, app.settings.data_dir, selected, deleted)
-    elseif id == menu.workspace then
-        M.change_workspace(app)
-    elseif id == menu.data then
-        native.proc_start('explorer.exe "' .. app.settings.data_dir .. '"', app.settings.data_dir)
-    elseif id == menu.compact then
-        if config.is_configured(app.settings) then loop.compact_now(app.agent) else on_menu(app, menu.model) end
-    elseif id == menu.model then
-        -- Redraw the welcome text and status after the settings change.
-        --@param none No arguments.
-        --@return nil No return value.
-        --@effect Retires any question addressed to the previous connection.
-        -- Restores focus to the editor without submitting the pending draft.
-        dialogs.settings(owner, app.settings, function()
-            question.close(app)
-            if #app.session.messages == 0 then window.welcome(app.window, not config.is_configured(app.settings)) end
-            refresh(app)
-            native.ui_focus(app.window.input)
-        end)
-    elseif id == menu.help then
-        dialogs.guide(owner, app.settings)
-    elseif id == menu.about then
-        native.ui_message(owner, t("menu_about"):gsub("%(&.%)", ""):gsub("&", ""), t("about", M.VERSION, app.settings.data_dir), "info")
+        refresh(chat)
+    elseif chat.agent.running then native.ui_message(owner, t("app_title"), t("busy"), "info")
+    elseif id == menu.workspace then M.change_workspace(app)
+    elseif id == menu.resume or id == menu.compact then
+        if not config.is_configured(chat.settings) then navigate("model")
+        elseif id == menu.compact then loop.compact_now(chat.agent)
+        else remember_workspace(app, chat.session.workspace) loop.resume(chat.agent) end
     end
 end
 
--- Let the user pick another workspace; a non-empty conversation continues in a new session.
---@param app table Application state.
+-- Pick a workspace only for the selected document. Existing conversations stay in their original tabs.
+--@param app table Outer application.
 --@return nil No return value.
---@effect Shows a folder picker and may switch sessions.
+--@effect Updates a draft or creates a fresh tab for the selected workspace.
 function M.change_workspace(app)
-    if app.agent.running then
-        native.ui_message(app.window.window, t("app_title"), t("busy"), "info")
-        return
-    end
-    local chosen = native.ui_browse_folder(app.window.window, t("pick_workspace"), app.session.workspace)
+    local chat = app.tabs.active.chat
+    if not chat or chat.agent.running then return end
+    local chosen = native.ui_browse_folder(app.root, t("pick_workspace"), chat.session.workspace)
     if not chosen then return end
     local workspace = util.canonical(chosen)
-    question.close(app)
+    app.workspace = workspace
     remember_workspace(app, workspace)
-    if #app.session.messages == 0 then
-        app.session.workspace = workspace
-        app.agent = loop.new(app.settings, app.session, agent_ui(app))
-        refresh(app)
-    else
-        use_session(app, sessions.new(workspace))
-    end
+    if #chat.session.messages > 0 then use_session(app, sessions.new(workspace)) return end
+    question.close(chat)
+    chat.session = sessions.new(workspace)
+    chat.agent = loop.new(chat.settings, chat.session, agent_ui(chat))
+    refresh(chat)
 end
 
--- Send a user message to the agent.
---@param app table Application state.
+-- Submit from one originating editor, routing local commands and side questions independently.
+--@param app table Outer application.
+--@param chat table Issuing conversation.
 --@param text string Message text.
---@param priority integer Send priority selected by the native keyboard handler.
---@return boolean True when the message was accepted.
---@effect Opens settings when unconfigured, routes /btw separately, or starts or redirects a turn.
-local function on_submit(app, text, priority)
+--@param priority integer Send priority from this editor.
+--@return boolean True when accepted.
+--@effect Sends only to this conversation, or opens a connection page without clearing its draft.
+local function on_submit(app, chat, text, priority)
     local command = util.trim(text):lower():match("^%.([a-z]+)$")
-    if (command == "std" or command == "readonly" or command == "yolo" or command == "user") then
+    if command == "std" or command == "readonly" or command == "yolo" or command == "user" then
         on_menu(app, window.MENU[permission.mode(command)])
         return true
     end
-    if not config.is_configured(app.settings) then
-        on_menu(app, window.MENU.model)
-        return false
-    end
+    if not config.is_configured(chat.settings) then on_menu(app, window.MENU.model) return false end
     local aside = btw.parse(text)
-    if aside ~= nil then return question.open(app, aside) end
-    if app.agent.running then
-        if not loop.can_steer(app.agent) then return false end
-        local mode = app.settings.order[priority] or app.settings.order[1]
-        local accepted = loop.steer(app.agent, text, mode)
-        if accepted and app.agent.running then refresh(app, t("thinking")) end
+    if aside ~= nil then return question.open(chat, aside) end
+    if chat.agent.running then
+        if not loop.can_steer(chat.agent) then return false end
+        local accepted = loop.steer(chat.agent, text, chat.settings.order[priority] or chat.settings.order[1])
+        if accepted and chat.agent.running then refresh(chat, t("thinking")) end
         return accepted
     end
-    remember_workspace(app, app.session.workspace)
-    return loop.submit(app.agent, text)
+    remember_workspace(app, chat.session.workspace)
+    return loop.submit(chat.agent, text)
 end
 
--- Quit the application, stopping any running turn first.
---@param app table Application state.
+-- Exit the whole frame after protecting unsent work in every open page.
+--@param app table Outer application.
+--@param confirmed boolean|nil True after Windows has accepted the explicit restart.
 --@return nil No return value.
---@effect Cancels side and main requests, retires timers and exits. Completed turns are already durable.
-function M.quit(app)
-    question.close(app)
+--@effect Cancels outstanding work, releases timers and terminates the native event loop.
+function M.quit(app, confirmed)
+    local pending = false
+    for _, tab in ipairs(app.tabs.items) do
+        local chat = tab.chat
+        if kit.changed(tab) or (chat and (chat.agent.running or chat.question or native.ui_text(chat.window.input) ~= "")) then
+            pending = true
+        end
+    end
+    if pending and not confirmed and native.ui_message(app.root, t("app_title"), t("exit_pending"), "yesno") ~= "yes" then return end
+    app.quitting = true
     appearance.stop(app)
-    motion.stop(app.window)
-    if app.agent and app.agent.running then loop.cancel(app.agent) end
-    if app.updates then updates.stop(app.updates) end
+    updates.stop(app.updates)
+    for _, tab in ipairs(app.tabs.items) do
+        local chat = tab.chat
+        if chat then
+            question.close(chat)
+            motion.stop(chat.window)
+            if chat.agent.running then loop.cancel(chat.agent) end
+        end
+    end
     native.ui_quit(0)
 end
 
@@ -561,60 +810,80 @@ function M.start(argv)
     end
     i18n.choose(settings.language, language)
     native.events_set_handler(on_event)
-    local app = { settings = settings, drafts = {} }
+    local app = { settings = settings, workspace = initial_workspace(argv, settings) }
     appearance.apply(app)
-    app.window = window.create({
-        -- Forward the chat input.
-        --@param text string Message text.
-        --@param priority integer Primary, Ctrl or Alt action index.
-        --@return boolean True when accepted.
-        submit = function(text, priority)
-            return on_submit(app, text, priority)
-        end,
-        -- Run a menu command.
-        --@param id integer Menu item id.
+    -- Route menu and keyboard commands through a single active frame.
+    --@param id integer Registered command id.
+    --@return nil No return value.
+    --@effect Executes a tab or conversation command.
+    app.menu = function(id) on_menu(app, id) end
+    -- Submit a message from the specific chat that generated the event.
+    --@param chat table Document state.
+    --@param text string User input.
+    --@param priority integer Selected send action.
+    --@return boolean True when consumed.
+    --@effect Routes to the originating document.
+    app.submit = function(chat, text, priority) return on_submit(app, chat, text, priority) end
+    app.root = window.shell({
+        menu = app.menu,
+        -- Select a tab by keyboard position; Ctrl+9 selects the last tab.
+        --@param position integer Requested one-based position.
         --@return nil No return value.
-        menu = function(id)
-            on_menu(app, id)
+        --@effect Focuses an existing tab when available.
+        select = function(position)
+            local items = app.tabs.items
+            local tab = items[position == 9 and #items or position]
+            if tab then tabs.select(tab) end
         end,
-        -- Switch to a recent session from the sidebar.
-        --@param id string Selected session identifier.
-        --@return nil No return value.
-        --@effect Loads the selected history and redraws the conversation.
-        open = function(id) open_session(app, id) end,
-        -- Close the main window.
+        -- Close the whole frame rather than just the currently displayed page.
         --@param none No arguments.
         --@return nil No return value.
-        close = function()
-            M.quit(app)
-        end,
+        --@effect Runs the application shutdown path.
+        close = function() M.quit(app) end,
     })
-    native.ui_reverse(app.window.input, settings.reverse)
-    app.window.reduced = not settings.animate
-    window.set_busy(app.window, false)
-    use_session(app, sessions.new(initial_workspace(argv, settings)))
+    app.tabs = tabs.create(app.root, {
+        menu = app.menu, leave = leave, close = close_tab,
+        -- Restore presentation and permission checks on a selected document.
+        --@param tab table Activated page.
+        --@return nil No return value.
+        --@effect Updates the shared menu and resumes animations.
+        enter = function(tab) enter(app, tab) end,
+        -- Keep a useful start page when the final document closes.
+        --@param none No arguments.
+        --@return nil No return value.
+        --@effect Opens an unsaved draft without creating an XML file.
+        empty = function() use_session(app, sessions.new(app.workspace)) end,
+    }, window.MENU)
     app.updates = { current = M.VERSION, settings = settings }
-    -- Update the idle status only. A running tool or approval owns the status until it finishes.
-    --@param none Uses the current agent and release metadata.
+    -- Update idle pages only. A running job or approval retains ownership of its status.
+    --@param none No arguments.
     --@return nil No return value.
-    --@effect Refreshes the main status outside active work.
+    --@effect Updates version notifications without switching or focusing any page.
     app.updates.changed = function()
-        if not app.agent.running then refresh(app) end
+        for _, tab in ipairs(app.tabs.items) do
+            if tab.chat and not tab.chat.agent.running then refresh(tab.chat) end
+        end
     end
-    window.show(app.window)
     if argv[1] == "--reopen" and argv[2] and argv[3] and argv[3] ~= "" then
         local parent = sessions.mirror(argv[2])
         local id = parent and parent .. "\\" .. argv[3]
-        if id and parent == sessions.mirror(app.session.workspace) and sessions.location(id) and not argv[3]:find("[\\/]") then open_session(app, id) end
+        if id and parent == sessions.mirror(app.workspace) and sessions.location(id) and not argv[3]:find("[\\/]") then
+            open_session(app, id)
+        end
     end
+    if not app.tabs.active then use_session(app, sessions.new(app.workspace)) end
+    native.ui_show(app.root, true)
+    native.ui_focus(app.tabs.active.chat.window.input)
     if argv[1] ~= "--selftest" then updates.schedule(app.updates) end
     local extension = (argv[1] or ""):lower():match("%.([%a]+)$")
     if extension == "md" or extension == "markdown" or extension == "mdown" then
         local file = native.fs_full_path(argv[1])
         local info = file and native.fs_stat(file)
-        if info and not info.dir then reader.open(app.window.window, file) end
+        if info and not info.dir then
+            app.document = file
+            on_menu(app, window.MENU.document)
+        end
     end
-    refresh(app)
     return app
 end
 

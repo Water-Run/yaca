@@ -54,14 +54,14 @@ local function child(dialog, kind, options, x, y, width, height)
 end
 
 -- Show the model and connection settings dialog.
---@param owner integer Owner window handle.
+--@param owner integer|table Tab descriptor or native owner.
 --@param settings table Settings table, updated only on successful save.
 --@param on_saved function Called after a successful save.
 --@param draft_only boolean|nil Edit a row of a larger configuration draft without writing the INI.
 --@return integer Dialog handle.
 --@effect Opens a modal dialog; testing sends a request and saving writes config.ini.
 function M.settings(owner, settings, on_saved, draft_only)
-    local dialog = kit.create("dialog", owner, { text = t("settings_title"), width = 624, height = 488 })
+    local dialog = kit.form(owner, { text = t("settings_title"), width = 624, height = 488 })
     native.ui_frame(dialog, 0, kit.px(424))
     local closed, test_request = false, nil
     child(dialog, "label", { text = t("model_group"), heading = true }, 24, 12, 500, 29)
@@ -196,7 +196,7 @@ function M.settings(owner, settings, on_saved, draft_only)
         end
         for field_name, value in pairs(candidate) do settings[field_name] = value end
         close()
-        if language_changed and not draft_only then native.ui_message(owner, t("app_title"), t("restart_language"), "info") end
+        if language_changed and not draft_only then native.ui_message(kit.root(owner), t("app_title"), t("restart_language"), "info") end
         on_saved()
     end
     kit.on(save, "click", do_save)
@@ -328,17 +328,17 @@ function M.approval(owner, request, on_answer)
 end
 
 -- Browse, search and manage the saved sessions in a native keyboard-accessible list.
---@param owner integer Main window handle.
+--@param owner integer|table Tab descriptor or native owner.
 --@param data_dir string Absolute portable data directory.
 --@param on_open function Receives a selected session id after the dialog closes.
 --@param on_delete function|nil Receives a successfully deleted session id.
+--@param removable function|nil Reject deletion of a running or edited conversation.
 --@return integer Dialog handle.
 --@effect Reads headers, opens a modal picker and removes a file only after confirmation.
-function M.open_session(owner, data_dir, on_open, on_delete)
+function M.open_session(owner, data_dir, on_open, on_delete, removable)
     local list = sessions.list(data_dir)
-    local dialog = kit.create("dialog", owner, { text = t("open_title"), width = 600, height = 442 })
-    native.ui_frame(dialog, 0, kit.px(378))
-    child(dialog, "label", { text = t("search_label"), strong = true }, 24, 16, 552, 22)
+    local dialog = kit.form(owner, { text = t("open_title"), width = 600, height = 442, resize = true })
+    local label = child(dialog, "label", { text = t("search_label"), strong = true }, 24, 16, 552, 22)
     local search = child(dialog, "edit", {}, 24, 44, 552, 32)
     local results = child(dialog, "list", {}, 24, 90, 552, 224)
     local empty = child(dialog, "label", { center = true, muted = true }, 24, 192, 552, 32)
@@ -346,6 +346,28 @@ function M.open_session(owner, data_dir, on_open, on_delete)
     local delete = child(dialog, "button", { text = t("delete"), danger = true }, 24, 392, 112, 36)
     local open = child(dialog, "button", { text = t("open"), primary = true }, 464, 392, 112, 36)
     local cancel = child(dialog, "button", { text = t("cancel") }, 336, 392, 112, 36)
+    -- Give the catalog the full available page. Reserve the footer for path details and actions.
+    --@param event table|nil Page resize notification or nil for initial placement.
+    --@return nil No return value.
+    --@effect Resizes the list without changing search, selection or scroll position.
+    local function layout(event)
+        local w, h = native.ui_size(dialog)
+        local dpi = kit.px(96)
+        w, h = w * 96 // dpi, h * 96 // dpi
+        local margin = w < 640 and 14 or 24
+        local width = w - margin * 2
+        native.ui_frame(dialog, 0, kit.px(h - 60))
+        kit.place(label, margin, 15, width, 22)
+        kit.place(search, margin, 42, width, 32)
+        kit.place(results, margin, 86, width, h - 192)
+        kit.place(empty, margin, h // 2 - 10, width, 32)
+        kit.place(where, margin, h - 94, width, 22)
+        kit.place(delete, margin, h - 48, 100, 36)
+        kit.place(cancel, w - margin - 212, h - 48, 100, 36)
+        kit.place(open, w - margin - 102, h - 48, 102, 36)
+    end
+    kit.on(dialog, "resize", layout)
+    layout()
     local filtered = {}
     -- Show the selected folder or explain the empty list.
     --@param event table|nil Selection notification or nil after refilling the list.
@@ -365,23 +387,35 @@ function M.open_session(owner, data_dir, on_open, on_delete)
     --@return nil No return value.
     --@effect Replaces the list contents and selects the first match.
     local function fill(event)
+        local selected = filtered[native.ui_index(results)]
         filtered = sessions.filter(list, native.ui_text(search))
-        local rows = {}
-        for index, item in ipairs(filtered) do rows[index] = kit.session_row(item, false) end
-        native.ui_items(results, rows, #rows > 0 and 1 or 0)
+        local rows, active = {}, #filtered > 0 and 1 or 0
+        for index, item in ipairs(filtered) do
+            rows[index] = kit.session_row(item, false)
+            if selected and selected.id == item.id then active = index end
+        end
+        native.ui_items(results, rows, active)
         selection()
     end
+    -- Refresh after background saves or revisiting this tab, retaining the current search.
+    --@param event table Activation or catalog invalidation.
+    --@return nil No return value.
+    --@effect Rebuilds the visible results from the current XML headers.
+    kit.on(dialog, "reload", function(event)
+        list = sessions.list(data_dir)
+        fill()
+    end)
     kit.on(search, "change", fill)
     kit.on(results, "select", selection)
     fill()
     -- Open the highlighted conversation, ignoring an empty search.
     --@param event table Button click, Enter or double-click.
     --@return nil No return value.
-    --@effect Closes the picker and hands the selected id to the controller.
+    --@effect Keeps the history tab accessible and gives the selected address to the controller.
     local function do_open(event)
         local item = filtered[native.ui_index(results)]
         if not item then return end
-        kit.close_modal(dialog)
+        if type(owner) ~= "table" then kit.close_modal(dialog) end
         on_open(item.id)
     end
     kit.on(open, "click", do_open)
@@ -401,7 +435,7 @@ function M.open_session(owner, data_dir, on_open, on_delete)
     --@effect Asks for confirmation, deletes the selected file and refreshes both views.
     kit.on(delete, "click", function(event)
         local item = filtered[native.ui_index(results)]
-        if not item then return end
+        if not item or (removable and not removable(item.id)) then return end
         local title = item.title ~= "" and item.title or t("untitled")
         if native.ui_message(dialog, t("delete"), t("delete_confirm", title), "yesno") ~= "yes" then return end
         local removed, err = sessions.delete(data_dir, item.id)
@@ -420,13 +454,13 @@ function M.open_session(owner, data_dir, on_open, on_delete)
 end
 
 -- Edit the light interval and icon motion without requiring a configured model.
---@param owner integer Main window id.
+--@param owner integer|table Tab descriptor or native owner.
 --@param settings table Active configuration to replace after a successful write.
 --@param on_saved function Applies the saved palette and motion setting to the open windows.
 --@return integer Dialog id.
 --@effect Opens a modal form; Save validates and atomically writes the portable configuration.
 function M.appearance(owner, settings, on_saved)
-    local dialog = kit.create("dialog", owner, { text = t("appearance"), width = 528, height = 376 })
+    local dialog = kit.form(owner, { text = t("appearance"), width = 528, height = 376 })
     native.ui_frame(dialog, 0, kit.px(312))
     child(dialog, "label", { text = t("mode"), heading = true }, 24, 16, 480, 32)
     local mode = child(dialog, "combo", {}, 24, 56, 480, 148)
@@ -492,13 +526,13 @@ function M.appearance(owner, settings, on_saved)
 end
 
 -- Configure one pinned SSH target and an optional password held only by this process.
---@param owner integer Main window handle.
+--@param owner integer|table Tab descriptor or native owner.
 --@param settings table Live portable preferences.
 --@return integer Dialog handle.
 --@effect Writes public target fields to the INI. Does not connect or expose a secret to the model.
 function M.ssh(owner, settings)
     local ssh = require("yaca.agent.ssh")
-    local dialog = kit.create("dialog", owner, { text = t("ssh_title"), width = 590, height = 464 })
+    local dialog = kit.form(owner, { text = t("ssh_title"), width = 590, height = 464 })
     native.ui_frame(dialog, 0, kit.px(402))
     local edits = {}
     for i, name in ipairs({ "alias", "host", "port", "user", "fingerprint", "key", "secret" }) do
@@ -554,7 +588,7 @@ function M.ssh(owner, settings)
 end
 
 -- Edit one ordered list using the same keyboard and pointer handling as send priorities.
---@param owner integer Owner window id.
+--@param owner integer|table Tab descriptor or native owner. Owner window id.
 --@param settings table Portable configuration.
 --@param saved function Repaint the main window after a successful save.
 --@param connections boolean True to edit model connections, false for the permission button order.
@@ -563,7 +597,7 @@ end
 function M.ranking(owner, settings, saved, connections)
     local title = t(connections and "connections" or "mode_order")
     local height = connections and 466 or 366
-    local dialog = kit.create("dialog", owner, { text = title, width = 576, height = height })
+    local dialog = kit.form(owner, { text = title, width = 576, height = height })
     native.ui_frame(dialog, 0, kit.px(height - 60))
     local draft, language = {}, settings.language
     if connections then
@@ -626,6 +660,7 @@ function M.ranking(owner, settings, saved, connections)
     --@effect Reorders the local draft.
     local function move(from, to)
         if not draft[from] or not draft[to] then return end
+        kit.modified(dialog)
         table.insert(draft, to, table.remove(draft, from))
         display(to)
     end
@@ -668,6 +703,7 @@ function M.ranking(owner, settings, saved, connections)
             --@return nil No return value.
             --@effect Replaces only the selected connection in memory.
             M.settings(dialog, row, function()
+                kit.modified(dialog)
                 draft[index], language = config.connection(row), row.language
                 display(index)
             end, true)
@@ -683,6 +719,7 @@ function M.ranking(owner, settings, saved, connections)
             local index = native.ui_index(list)
             local item = draft[index]
             if not item or native.ui_message(dialog, title, t("delete_connection", item.model), "yesno") ~= "yes" then return end
+            kit.modified(dialog)
             table.remove(draft, index)
             display(math.min(index, #draft))
         end)
@@ -713,7 +750,7 @@ function M.ranking(owner, settings, saved, connections)
         local changed = settings.language ~= language
         for key, value in pairs(candidate) do settings[key] = value end
         close(event)
-        if changed then native.ui_message(owner, title, t("restart_language"), "info") end
+        if changed then native.ui_message(kit.root(owner), title, t("restart_language"), "info") end
         saved()
     end)
     kit.on(cancel, "click", close)
@@ -726,13 +763,13 @@ function M.ranking(owner, settings, saved, connections)
 end
 
 -- Edit the order of the three send actions while keeping their shortcuts fixed by position.
---@param owner integer Settings window.
+--@param owner integer|table Tab descriptor or settings window.
 --@param settings table Current portable preferences.
 --@param saved function Applies a successful change to the main editor.
 --@return integer Dialog id.
 --@effect Opens a modal reorder list with keyboard alternatives and a separate Enter inversion preference.
 function M.priorities(owner, settings, saved)
-    local dialog = kit.create("dialog", owner, { text = t("priorities"), width = 480, height = 396 })
+    local dialog = kit.form(owner, { text = t("priorities"), width = 480, height = 396 })
     native.ui_frame(dialog, 0, kit.px(334))
     local order = { table.unpack(settings.order) }
     child(dialog, "label", { text = t("order_hint"), muted = true }, 22, 14, 436, 42)
@@ -759,6 +796,7 @@ function M.priorities(owner, settings, saved)
     kit.on(list, "reorder", function(event)
         local from, to = event.number // 65536, event.number % 65536
         if not order[from] or not order[to] then return end
+        kit.modified(dialog)
         table.insert(order, to, table.remove(order, from))
         display(to)
     end)
@@ -798,49 +836,44 @@ function M.priorities(owner, settings, saved)
 end
 
 -- Edit defaults and the five User capabilities without changing the active mode.
---@param owner integer Main window id.
+--@param owner integer|table Tab descriptor or native owner.
 --@param settings table Live portable preferences.
---@param navigate function Opens one of the other settings dialogs after closing this form.
+--@param navigate function Opens a related page while retaining this settings draft.
 --@param saved function Refreshes the conversation after a successful preference change.
 --@return integer Dialog id.
 --@effect Shows a private settings draft, persisting it only on Save.
 function M.options(owner, settings, navigate, saved)
-    local dialog = kit.create("dialog", owner, { text = t("options"), width = 580, height = 548 })
+    local dialog = kit.form(owner, { text = t("options"), width = 580, height = 548 })
     native.ui_frame(dialog, 0, kit.px(486))
-    local targets = { { "connections", "connections", 22, 170 }, { "appearance", "appearance", 200, 104 },
-        { "permissions", "permissions", 312, 120 }, { "updates", "updates_short", 440, 118 } }
+    local targets = { { "connections", "connections", 22, 146 }, { "ssh", "ssh_short", 174, 58 },
+        { "appearance", "appearance", 238, 102 }, { "permissions", "permissions", 346, 114 },
+        { "updates", "updates_short", 466, 92 } }
     for _, item in ipairs(targets) do
         local button = child(dialog, "button", { text = t(item[2]) }, item[3], 16, item[4], 34)
         -- Route directly to the chosen settings page.
         --@param event table Navigation button event.
         --@return nil No return value.
-        --@effect Opens a separate settings form through the controller.
-        kit.on(button, "click", function(event) kit.close_modal(dialog) navigate(item[1]) end)
+        --@effect Opens a related page without discarding the settings draft.
+        kit.on(button, "click", function(event) navigate(item[1]) end)
     end
-    child(dialog, "label", { text = t("default_mode"), strong = true }, 22, 70, 208, 25)
-    local default = child(dialog, "combo", {}, 230, 64, 136, 170)
-    local modes = child(dialog, "button", { text = t("mode_order"), flat = true }, 384, 62, 174, 34)
+    child(dialog, "label", { text = t("default_mode"), strong = true }, 22, 70, 155, 25)
+    local default = child(dialog, "combo", {}, 184, 64, 116, 170)
+    local modes = child(dialog, "button", { text = t("mode_order") }, 312, 64, 116, 32)
     -- Change only the horizontal arrangement, independently of the default for new conversations.
     --@param event table Mode-order button notification.
     --@return nil No return value.
-    --@effect Opens a separate priority list.
-    kit.on(modes, "click", function(event) M.ranking(dialog, settings, saved, false) end)
+    --@effect Opens or activates the mode-order tab.
+    kit.on(modes, "click", function(event) navigate("modes") end)
     native.ui_items(default, permission.labels, index_of(permission.order, settings.default_mode))
-    local shells = child(dialog, "check", { text = t("prefer_shell") }, 22, 108, 441, 28)
-    local ssh = child(dialog, "button", { text = "SSH", flat = true }, 469, 104, 89, 33)
-    -- Open the pinned target editor without discarding the rest of this page.
-    --@param event table SSH button notification.
-    --@return nil No return value.
-    --@effect Opens an owned connection dialog.
-    kit.on(ssh, "click", function(event) M.ssh(dialog, settings) end)
+    local shells = child(dialog, "check", { text = t("prefer_shell") }, 22, 109, 536, 29)
     native.ui_checked(shells, settings.prefer_shell)
     child(dialog, "label", { text = t("user_rules"), heading = true }, 22, 152, 266, 30)
-    local inputs = child(dialog, "button", { text = t("priorities"), flat = true }, 318, 146, 240, 36)
+    local inputs = child(dialog, "button", { text = t("priorities") }, 436, 64, 122, 32)
     -- Open input preferences while preserving any unsaved User values.
     --@param event table Input settings button notification.
     --@return nil No return value.
-    --@effect Opens an owned reorder dialog.
-    kit.on(inputs, "click", function(event) M.priorities(dialog, settings, saved) end)
+    --@effect Opens or activates the keyboard preferences tab.
+    kit.on(inputs, "click", function(event) navigate("priorities") end)
     local fields = {}
     for index, key in ipairs(permission.axes) do
         local x, y = 22 + ((index - 1) % 2) * 274, 196 + ((index - 1) // 2) * 40
@@ -889,28 +922,25 @@ function M.options(owner, settings, navigate, saved)
 end
 
 -- Show the Windows identity, selected workspace and the effective matrix of this conversation.
---@param owner integer Main window id.
---@param agent table Idle agent with its current mode.
+--@param owner integer|table Tab descriptor or native owner.
+--@param agent table Initial agent whose settings are inspected.
 --@param restart function|nil Callback requesting a user-confirmed elevation.
 --@return integer Dialog id.
 --@effect Queries Windows and opens a modal scope inspector.
 function M.permissions(owner, agent, restart)
-    local dialog = kit.create("dialog", owner, { text = t("permissions"), width = 560, height = 464 })
+    local dialog = kit.form(owner, { text = t("permissions"), width = 560, height = 464 })
     native.ui_frame(dialog, 0, kit.px(400))
-    local mode = agent.settings.permission
-    local matrix = permission.matrix(mode, agent.settings.user_rules)
     local info = native.sys_info()
     local admin = native.sys_admin()
     local token = t(admin == nil and "admin_unknown" or admin and "admin_on" or "admin_off")
     child(dialog, "label", { text = t("grant_title"), heading = true }, 24, 16, 332, 31)
-    child(dialog, "label", { text = permission.labels[index_of(permission.order, mode)], strong = true, right = true },
-        360, 21, 176, 22)
+    local mode_label = child(dialog, "label", { strong = true, right = true }, 360, 21, 176, 22)
     child(dialog, "label", { text = prompt.windows_name(info) .. "    " .. info.computer .. "\\" .. info.user,
         muted = true, end_ellipsis = true }, 24, 56, 512, 22)
     child(dialog, "label", { text = token, strong = admin == true, end_ellipsis = true }, 24, 86, 263, 22)
     local elevate = child(dialog, "button", { text = t("restart_admin"), symbol = "uac", left = true }, 292, 78, 244, 36)
     native.ui_enable(elevate, admin ~= true and restart ~= nil)
-    -- Hand off to the controller after the modal owner is active again.
+    -- Close the inspector before the controller requests Windows consent.
     --@param event table Click notification from the administrator button.
     --@return nil No return value.
     --@effect Closes this dialog before Windows requests consent.
@@ -920,13 +950,30 @@ function M.permissions(owner, agent, restart)
         restart()
     end)
     child(dialog, "label", { text = t("current_scope"), small = true, muted = true }, 24, 119, 512, 18)
-    child(dialog, "label", { text = agent.session.workspace, ellipsis = true }, 24, 141, 512, 22)
+    local path = child(dialog, "label", { ellipsis = true }, 24, 141, 512, 22)
+    local rows = {}
     for i, axis in ipairs(permission.axes) do
         local y = 178 + (i - 1) * 29
         child(dialog, "label", { text = t("axis_" .. axis) }, 24, y, 306, 24)
-        local key = matrix[axis] == "allow" and "permitted" or matrix[axis] == "deny" and "blocked" or "prompt_each"
-        child(dialog, "label", { text = t(key), right = true, strong = true }, 330, y, 206, 24)
+        rows[axis] = child(dialog, "label", { right = true, strong = true }, 330, y, 206, 24)
     end
+    -- Always reflect the last selected conversation, including changes made while this tab was hidden.
+    --@param event table|nil Reactivation notification or nil on first display.
+    --@return nil No return value.
+    --@effect Updates mode, path and all five capability values from the same agent.
+    local function reload(event)
+        local active = type(owner) == "table" and owner.subject.agent or agent
+        local mode = active.settings.permission
+        local matrix = permission.matrix(mode, active.settings.user_rules)
+        native.ui_text(mode_label, permission.labels[index_of(permission.order, mode)])
+        native.ui_text(path, active.session.workspace)
+        for axis, row in pairs(rows) do
+            local key = matrix[axis] == "allow" and "permitted" or matrix[axis] == "deny" and "blocked" or "prompt_each"
+            native.ui_text(row, t(key))
+        end
+    end
+    kit.on(dialog, "reload", reload)
+    reload()
     child(dialog, "label", { text = t("scope_note"), small = true, muted = true }, 24, 335, 512, 58)
     local done = child(dialog, "button", { text = t("close"), primary = true }, 424, 414, 112, 36)
     -- Return to the conversation with no other changes.
@@ -942,12 +989,12 @@ function M.permissions(owner, agent, restart)
 end
 
 -- Show update preferences and the last verified release without blocking the GUI thread.
---@param owner integer Main window handle.
+--@param owner integer|table Tab descriptor or native owner.
 --@param state table Window's shared update state.
 --@return integer Update dialog handle.
 --@effect Saves the daily preference immediately, starts manual checks and can open the fixed GitHub page.
 function M.updates(owner, state)
-    local dialog = kit.create("dialog", owner, { text = t("updates"), width = 536, height = 310 })
+    local dialog = kit.form(owner, { text = t("updates"), width = 536, height = 310 })
     native.ui_frame(dialog, 0, kit.px(246))
     child(dialog, "label", { text = t("update_installed", state.current), heading = true }, 24, 16, 488, 32)
     local status = child(dialog, "label", {}, 24, 60, 488, 48)
@@ -1010,15 +1057,15 @@ function M.updates(owner, state)
 end
 
 -- Show the primary keyboard commands and permission guidance without opening a browser.
---@param owner integer Main window id.
+--@param owner integer|table Tab descriptor or native owner.
 --@param settings table|nil Optional keyboard mapping preferences.
 --@return integer Dialog handle.
 --@effect Creates a local, modal quick reference.
 function M.guide(owner, settings)
-    local dialog = kit.create("dialog", owner, { text = t("guide_title"), width = 520, height = 456 })
-    native.ui_frame(dialog, 0, kit.px(392))
+    local dialog = kit.form(owner, { text = t("guide_title"), width = 520, height = 504 })
+    native.ui_frame(dialog, 0, kit.px(440))
     child(dialog, "label", { text = t("guide_body"), muted = true }, 24, 19, 448, 41)
-    local keys = { "Ctrl+N", "Ctrl+O", "Ctrl+Shift+O", "Ctrl+,", "Ctrl+L", "Enter", "Shift+Enter", "Esc", "Ctrl+Shift+C", "Ctrl+J", "Ctrl+B" }
+    local keys = { "Ctrl+N", "Ctrl+O", "Ctrl+Shift+O", "Ctrl+,", "Ctrl+L", "Enter", "Shift+Enter", "Esc", "Ctrl+Shift+C", "Ctrl+J", "Ctrl+W", "Ctrl+Tab", "Ctrl+Shift+Tab" }
     if settings and settings.reverse then keys[6], keys[7] = keys[7], keys[6] end
     local labels = util.lines(t("guide_keys"))
     for index, key in ipairs(keys) do
@@ -1026,8 +1073,8 @@ function M.guide(owner, settings)
         child(dialog, "label", { text = labels[index] }, 24, y, 280, 22)
         child(dialog, "label", { text = key, mono = true, right = true }, 311, y, 159, 22)
     end
-    child(dialog, "label", { text = t("guide_note"), muted = true, small = true }, 24, 332, 472, 56)
-    local button = child(dialog, "button", { text = t("close"), primary = true }, 384, 406, 112, 36)
+    child(dialog, "label", { text = t("guide_note"), muted = true, small = true }, 24, 380, 472, 56)
+    local button = child(dialog, "button", { text = t("close"), primary = true }, 384, 454, 112, 36)
     -- Return to the main window.
     --@param event table Button or dialog event.
     --@return nil No return value.
@@ -1038,6 +1085,45 @@ function M.guide(owner, settings)
     kit.show_modal(dialog, owner)
     native.ui_focus(button)
     return dialog
+end
+
+-- Show product identity, portable location and release controls in a first-class page.
+--@param owner table Tab descriptor.
+--@param version string Application version.
+--@param directory string Full portable data folder.
+--@param navigate function Routes a named command through the shell.
+--@return integer Embedded page content handle.
+--@effect Displays the local path and allows explicit navigation to the folder or updates.
+function M.about(owner, version, directory, navigate)
+    local form = kit.form(owner, { text = t("about_short"), width = 492, height = 367 })
+    local mark = child(form, "logo", {}, 202, 16, 88, 88)
+    native.ui_orbit(mark, 0)
+    child(form, "label", { text = "yaca " .. version, center = true, title = true }, 16, 115, 460, 36)
+    child(form, "label", { text = "Yet Another Coding Agent", center = true, strong = true }, 16, 153, 460, 24)
+    child(form, "label", { text = t("app_type"), center = true, muted = true }, 16, 178, 460, 24)
+    child(form, "label", { text = t("about_license"), center = true, muted = true }, 16, 204, 460, 24)
+    child(form, "label", { text = t("about_data"), center = true, small = true, muted = true }, 16, 249, 460, 18)
+    child(form, "label", { text = directory, center = true, ellipsis = true }, 16, 270, 460, 24)
+    local folder = child(form, "button", { text = t("open_data"), symbol = "folder" }, 62, 313, 184, 36)
+    local updates_button = child(form, "button", { text = t("updates"), primary = true }, 258, 313, 172, 36)
+    -- Open the application's data directory.
+    --@param event table Folder button click.
+    --@return nil No return value.
+    --@effect Starts Windows Explorer for the known data folder.
+    kit.on(folder, "click", function(event) navigate("data") end)
+    -- Switch to the software update page.
+    --@param event table Update button click.
+    --@return nil No return value.
+    --@effect Opens or selects an update tab.
+    kit.on(updates_button, "click", function(event) navigate("updates") end)
+    -- Close the about page.
+    --@param event table Tab close notification.
+    --@return nil No return value.
+    --@effect Releases the native form and its children.
+    kit.on(form, "close", function(event) kit.close_modal(form) end)
+    kit.show_modal(form, owner)
+    native.ui_focus(updates_button)
+    return form
 end
 
 return M

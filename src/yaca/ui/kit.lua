@@ -16,6 +16,7 @@ local handlers = {}
 local owners = {}
 local modal_stack = {}
 local companions = {}
+local pages, fields = {}, {}
 
 -- Create a window or control and remember its top-level owner.
 --@param kind string Control kind accepted by ui_create.
@@ -25,13 +26,77 @@ local companions = {}
 --@effect Creates a native window.
 --@error Propagates native window creation and invalid-handle errors.
 function M.create(kind, parent, options)
+    local container = pages[owners[parent]]
+    if kind == "dialog" and container then parent = container.root end
     local id = native.ui_create(kind, parent or 0, options or {})
-    if kind == "window" or kind == "dialog" then
+    if kind == "window" or kind == "dialog" or kind == "page" then
         owners[id] = id
     else
         owners[id] = owners[parent] or parent
     end
+    if container and (kind == "edit" or kind == "multiline" or kind == "combo" or kind == "check") then
+        fields[id] = kind
+    end
     return id
+end
+
+-- Resolve a tab or owned modal editor to its actual top-level owner.
+--@param owner table|integer Tab descriptor or native handle.
+--@return integer Top-level window id.
+function M.root(owner)
+    if type(owner) == "table" then return owner.root end
+    local page = pages[owners[owner]]
+    return page and page.root or owner
+end
+
+-- Build an embedded form inside a document page, or a child editor when a native owner is supplied.
+--@param owner table|integer Tab descriptor or native handle for a transient editor.
+--@param options table Caption and logical dimensions.
+--@return integer Form or dialog handle for the existing control builders.
+--@effect Registers the embedded form for closing, focus restoration and change detection.
+function M.form(owner, options)
+    if type(owner) ~= "table" then return M.create("dialog", owner, options) end
+    pages[owner.page] = owner
+    owner.body = M.create("form", owner.page, options)
+    return owner.body
+end
+
+-- Mark ordered rows as modified, since list selection alone cannot identify a reorder.
+--@param id integer Embedded form or transient dialog.
+--@return nil No return value.
+--@effect Records a pending edit for explicit tab-close confirmation.
+function M.modified(id)
+    local tab = pages[owners[id]]
+    if tab then tab.modified = true end
+end
+
+-- Read a control for comparison with its initial state without retaining secret text.
+--@param id integer Registered edit, check box or combo.
+--@param kind string Native control kind.
+--@return string|boolean|integer Digest, checked state or selected index.
+local function value(id, kind)
+    if kind == "combo" then return native.ui_index(id) end
+    if kind == "check" then return native.ui_checked(id) end
+    return native.sha256(native.ui_text(id))
+end
+
+-- Check whether closing an embedded preferences tab would discard edits.
+--@param tab table Open page descriptor.
+--@return boolean True when the form has unsaved changes.
+function M.changed(tab)
+    if tab.modified then return true end
+    for id, before in pairs(tab.initial or {}) do
+        if value(id, fields[id]) ~= before then return true end
+    end
+    return false
+end
+
+-- Test a saved focus target after the user has switched pages.
+--@param child integer Control to focus.
+--@param page integer Native page handle.
+--@return boolean True when the control still belongs to the page.
+function M.belongs(child, page)
+    return owners[child] == page
 end
 
 -- Register a handler for one event type of one handle.
@@ -64,10 +129,10 @@ end
 --@return nil No return value.
 --@effect Destroys native windows.
 function M.destroy(id)
-    companions[id] = nil
+    companions[id], pages[id] = nil, nil
     for handle, owner in pairs(owners) do
-        if owner == id then
-            handlers[handle] = nil
+        if owner == id or handle == id then
+            handlers[handle], fields[handle] = nil, nil
             owners[handle] = nil
         end
     end
@@ -83,12 +148,22 @@ function M.companion(dialog, owner)
     companions[dialog] = owner
 end
 
--- Show a dialog modally over its owner window.
+-- Finish an embedded page, or show a transient dialog modally over its owner.
 --@param dialog integer Dialog handle.
---@param owner integer Owner window handle, disabled while the dialog is open.
+--@param owner integer|table Native owner for a dialog or tab descriptor for an embedded page.
 --@return nil No return value.
---@effect Disables the owner and shows the dialog.
+--@effect Records initial form state or disables the owner and shows a modal dialog.
 function M.show_modal(dialog, owner)
+    if type(owner) == "table" then
+        if owner.editable then
+            owner.initial = {}
+            for id, kind in pairs(fields) do
+                if owners[id] == owner.page then owner.initial[id] = value(id, kind) end
+            end
+        end
+        return
+    end
+    owner = M.root(owner)
     modal_stack[#modal_stack + 1] = { dialog = dialog, owner = owner }
     for id, parent in pairs(companions) do
         if parent == owner then native.ui_enable(id, false) end
@@ -102,6 +177,8 @@ end
 --@return nil No return value.
 --@effect Re-enables the owner, activates it and destroys the dialog.
 function M.close_modal(dialog)
+    local tab = pages[owners[dialog]]
+    if tab and tab.body == dialog then tab.done() return end
     for index = #modal_stack, 1, -1 do
         local entry = modal_stack[index]
         if entry.dialog == dialog then

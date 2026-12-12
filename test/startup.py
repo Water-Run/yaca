@@ -75,6 +75,10 @@ def main(exe):
             text(find(proc, ssh, u"Edit", index=index), value)
             time.sleep(0.05)
         click(proc, ssh, u"Save")
+        deadline = time.time() + 6
+        while ui.IsWindow(ssh) and time.time() < deadline:
+            time.sleep(0.04)
+        assert not ui.IsWindow(ssh), "SSH form is still open"
         idle(main_window)
         with open(ini, "rb") as source:
             snapshot = source.read()
