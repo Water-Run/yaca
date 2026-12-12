@@ -161,13 +161,12 @@ function M.shell(handlers)
             { id = M.MENU.options, text = t("general") },
             { id = M.MENU.appearance, text = t("menu_appearance") },
             { id = M.MENU.connections, text = t("menu_model") .. "\tCtrl+," },
-            { id = M.MENU.ssh, text = t("ssh_title") },
-            { id = M.MENU.shells, text = t("shells_title") },
-            { id = M.MENU.lua, text = t("lua_title") },
-            { separator = true },
             { id = M.MENU.modes, text = t("permission_modes") },
             { id = M.MENU.priorities, text = t("send_options") },
+            { id = M.MENU.ssh, text = t("ssh_title") },
             { id = M.MENU.storage, text = t("storage") },
+            { id = M.MENU.shells, text = t("shells_title") },
+            { id = M.MENU.lua, text = t("lua_title") },
             { separator = true },
             { id = M.MENU.config, text = t("open_config") },
             { id = M.MENU.admin, text = t("admin_request") .. "..." },
@@ -455,7 +454,8 @@ local function arrange(self)
             native.ui_show(section[2], headers and list_h >= (i == 1 and 62 or 42) and section[4] == true)
             native.ui_show(section[3], headers and list_h >= 28 and not section[4])
             place(section[1], start, list_y, col, 30)
-            place(section[2], start, list_y + 32, col, math.max(1, list_h))
+            local row = i == 1 and 64 or 46
+            place(section[2], start, list_y + 32, col, math.max(1, list_h // row * row))
             place(section[3], start + 12, list_y + 40, col - 22, 22)
         end
     elseif self.was_welcome ~= false then

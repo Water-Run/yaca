@@ -95,11 +95,12 @@ function M.keys(settings)
     local tick = string.char(96)
     for _, group in ipairs(reference(settings)) do
         sections[#sections + 1] = "## " .. group[1] .. "\n"
+        sections[#sections + 1] = "| " .. t("key_binding") .. " | " .. t("key_action") .. " |\n| --- | --- |"
         for i = 2, #group do
             local name, key, priority = table.unpack(group[i])
             local body = priority and t(key, t("input_" .. settings.order[priority])) or t(key)
             local keys = tick .. name:gsub(" / ", tick .. " / " .. tick) .. tick
-            sections[#sections + 1] = "- " .. keys .. "  " .. body
+            sections[#sections + 1] = "| " .. keys .. " | " .. body .. " |"
         end
         sections[#sections + 1] = ""
     end
@@ -252,7 +253,7 @@ function M.show(tab, settings, keys, navigate)
         --@return boolean Whether an expanded picture was dismissed.
         --@effect Restores keyboard focus to the scrollable document.
         local function collapse(event)
-            if not expanded then return false end
+            if not expanded then return kit.clear_search(search) end
             expanded = false
             layout()
             native.ui_picture(preview, 0)

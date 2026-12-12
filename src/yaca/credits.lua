@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-12
+Date: 2026-12-13
 File: credits.lua
 Description: Bilingual, offline project credits separating linked libraries, design references, provider marks and the original notices shipped in this executable.
 ]]
@@ -31,19 +31,52 @@ function M.text()
     return table.concat(parts, "\n\n")
 end
 
--- Turn the notice headings into Markdown, preserving the verbatim license paragraphs separately.
+-- Read the embedded simple table and keep multi-line license names in the proper column.
+--@param summary string RST from the components heading through the first set of reference targets.
+--@return string Markdown component list and explanatory paragraphs without RST directives.
+local function components(summary)
+    local out, rules, rows = {}, 0, {}
+    for line in (summary .. "\n"):gmatch("(.-)\n") do
+        if line:match("^=+  =+  =+") then
+            rules = rules + 1
+            if rules == 3 then
+                for _, row in ipairs(rows) do
+                    out[#out + 1] = "- **" .. row[1] .. "**  ·  " .. row[2] .. "  ·  " .. row[3]
+                end
+            end
+        elseif rules == 2 then
+            local name = line:sub(1, 27):gsub("%s+$", ""):gsub("`([^`]+)`_", "%1")
+            if name ~= "" then
+                rows[#rows + 1] = { name, line:sub(30, 51):gsub("%s+$", ""), line:sub(54) }
+            elseif rows[#rows] then
+                rows[#rows][3] = rows[#rows][3] .. " " .. line:match("^%s*(.-)%s*$")
+            end
+        elseif rules ~= 1 and not line:match("^%.%. _") and not line:match("^%-%-+$") then
+            out[#out + 1] = line:gsub("^1%. Components$", "## 1. Components"):gsub("``", "`")
+        end
+    end
+    return table.concat(out, "\n"):gsub("%s+$", "") .. "\n"
+end
+
+-- Link clean section headings to the full verbatim license excerpts in the offline document.
 --@param none Uses the embedded notices on demand.
---@return string Local Markdown without the RST title page, navigation or field directives.
+--@return string Markdown without the RST title page, navigation or field directives.
 function M.notices()
     local raw = native.ui_manual(false, true):gsub("\r\n", "\n")
-    local body = raw:match("\n(1%. Components\n.*)") or raw
-    local out, fenced = {}, false
+    local summary, body = raw:match("\n(1%. Components\n.-)\n(2%. [^\n]+\n.*)")
+    if not summary then return "~~~text\n" .. raw .. "\n~~~" end
+    local out, fenced = { components(summary) }, false
     for line in (body .. "\n"):gmatch("(.-)\n") do
         if line:match("^%d+%. ") then
             if fenced then out[#out + 1] = "~~~\n" end
-            out[#out + 1] = "## " .. line .. "\n\n~~~text"
+            out[#out + 1] = "## " .. line .. "\n"
+            fenced = false
+        elseif line == "::" or line == ".. code:: text" then
+            out[#out + 1] = "~~~text"
             fenced = true
-        elseif not line:match("^%-%-+$") and not line:match("^%.%. _") then
+        elseif fenced then
+            out[#out + 1] = line:gsub("^   ", "")
+        elseif not line:match("^%-%-+$") then
             out[#out + 1] = line
         end
     end

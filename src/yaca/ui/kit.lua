@@ -224,6 +224,16 @@ function M.belongs(child, page)
     return owners[child] == page
 end
 
+-- Give Escape to a focused search before allowing the page to navigate away.
+--@param edit integer Search field owned by the current page.
+--@return boolean True when a nonempty query was dismissed.
+--@effect Clears only the filter and triggers the page's normal change notification.
+function M.clear_search(edit)
+    if native.ui_focus_id() ~= edit or native.ui_text(edit) == "" then return false end
+    native.ui_text(edit, "")
+    return true
+end
+
 -- Register a handler for one event type of one handle.
 --@param id integer Handle id.
 --@param event_type string Event type such as "click", "close", "resize", "submit".

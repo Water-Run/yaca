@@ -1041,9 +1041,9 @@ copy of the conversations. Backups are off by default.
 1. Choose **Settings > Backup and logs**. Enter a full **Backup folder**
    path or click **Browse** to select a folder. The default destination
    is ``C:\YACABAK``.
-2. Select **Back up conversation XML when a task ends**. yaca first
-   checks existing copies. On first use, most rows will show
-   “Not backed up”.
+2. For automatic copies, select
+   **Back up conversation XML when a task ends**.
+   Leave it clear if you prefer to back up by hand.
 3. To copy individual chats, filter the list, select rows with ``Ctrl``
    or ``Shift`` and click **Back up selected**. **Select all** selects
    matches. **Back up all** copies the full catalog, including hidden rows.
@@ -1056,7 +1056,7 @@ copy of the conversations. Backups are off by default.
    :align: center
 
 ================  =========================================================
-Untracked         Backups are off. Previous copies remain in place.
+Untracked         Copies are not being monitored. Existing files remain.
 Not backed up     No copy was found at this destination.
 Working           A check or copy is in progress.
 Synced            The files matched byte for byte at the last check.

@@ -87,9 +87,10 @@ end
 --@param text string Markdown source, using LF line endings.
 --@param plain boolean|nil Use the uncolored standard Markdown viewer with no extra emphasis syntax.
 --@param pictures table|nil Trusted in-memory image destinations supplied only by the built-in guide.
+--@param reference boolean|nil Retain paired code and heading colors in built-in reference pages.
 --@return table Text segments containing text and style tables. Oversized input falls back to literal source.
 --@return string|nil Explanation of any parser fallback.
-function M.render(text, plain, pictures)
+function M.render(text, plain, pictures, reference)
     local events, reason = native.markdown(text, plain)
     if not events then return { { text = text, style = { mono = true } } }, reason end
     local out, parents, lists, style = {}, {}, {}, {}
@@ -136,9 +137,12 @@ function M.render(text, plain, pictures)
         elseif key:sub(1, 1) ~= "/" then
             parents[#parents + 1] = style
             if styles[key] then style = combine(style, styles[key]) end
+            if key == "code" and cell then style.scale = 100 end
+            if reference and (key == "th" or key == "code") then style.back = nil end
             if key == "p" or key == "h" then
                 if not item_start then newline() end
                 if key == "h" then
+                    if reference and #out > 0 then emit("\n", { scale = 55 }) end
                     local scales = { 134, 120, 110, 105, 100, 96 }
                     style = combine(style, { bold = true, scale = scales[value], color = ink.body })
                 end
@@ -219,7 +223,7 @@ function M.render(text, plain, pictures)
             end
         end
     end
-    if plain then
+    if plain and not reference then
         for _, part in ipairs(out) do
             local copy = combine(part.style, {})
             copy.color, copy.back = nil, nil

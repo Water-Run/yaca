@@ -464,6 +464,19 @@ test("workspace ancestry and trusted guide images", function()
     equal(nodes[1].label, "C:\\")
     equal(nodes[3].path, "C:\\Users\\Demo")
     equal(navigation.ancestry("\\\\host\\share\\sub")[1].path, "\\\\host\\share")
+    local workspaces = {
+        { path = "D:\\long\\route\\src" },
+        { path = "D:\\long\\route\\src\\left\\build\\demo" },
+        { path = "D:\\long\\route\\src\\right\\build\\demo" },
+    }
+    local compact = navigation.tree_paths(workspaces, true)
+    equal(#compact[1], 2)
+    equal(compact[1][2].label, "…\\src")
+    equal(compact[1][2].descendants, true)
+    equal(compact[2][3].label, "left")
+    equal(compact[3][3].label, "right")
+    equal(compact[3][4].path, workspaces[3].path)
+    equal(#navigation.tree_paths(workspaces)[2], 7)
     local md = require("yaca.ui.markdown")
     local runs = md.render("Before\n\n![Example](yaca:main)\n\nAfter", true, { ["yaca:main"] = 401 })
     equal(runs[2].image, 401)

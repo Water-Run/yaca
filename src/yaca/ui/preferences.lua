@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-12
+Date: 2026-12-13
 File: preferences.lua
 Description: Native single-row categories with measured short labels and a narrow-screen selector. Property pages own their controls, validation state, focus and pending edits.
 ]]
@@ -44,8 +44,7 @@ local function create(tab, app, menu)
     --@effect Navigates through the same back command as its visible button.
     function tab.back_step()
         if not tab.current or not tab.current.back_step then return false end
-        tab.current.back_step()
-        return true
+        return tab.current.back_step() ~= false
     end
     for i, category in ipairs(M.categories) do
         labels[i], positions[category[1]] = t(category[2]), i

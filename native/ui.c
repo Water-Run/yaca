@@ -295,20 +295,22 @@ static int scale(int value)
 /* The layout uses a neutral surface hierarchy and the Lua-blue application accent. */
 static int g_dark;
 static int g_strong_contrast;
+static HWND quiet_tip;
+static POINT quiet_point;
 static int g_text_scale = 100;
 #define INK     (g_strong_contrast ? (g_dark ? RGB(255,255,255) : RGB(0,0,0)) : g_dark ? RGB(244,244,244) : RGB(22,25,34))
 #define GRAY70  (g_strong_contrast ? INK : g_dark ? RGB(195,196,206) : RGB(78,83,99))
 #define GRAY60  (g_dark ? RGB(165,167,182) : RGB(96,103,121))
 #define GRAY50  (g_dark ? RGB(125,128,143) : RGB(133,140,158))
-#define GRAY30  (g_strong_contrast ? GRAY70 : g_dark ? RGB(67,69,83) : RGB(195,200,216))
-#define GRAY20  (g_dark ? (g_strong_contrast ? RGB(43,54,92) : RGB(35,41,62)) : g_strong_contrast ? RGB(202,218,255) : RGB(223,229,249))
-#define GRAY10  (g_dark ? RGB(24,25,30) : RGB(245,246,250))
-#define HOVER   (g_dark ? RGB(37,40,53) : RGB(232,236,249))
+#define GRAY30  (g_strong_contrast ? GRAY70 : g_dark ? RGB(63,67,78) : RGB(190,199,216))
+#define GRAY20  (g_dark ? (g_strong_contrast ? RGB(43,54,92) : RGB(37,46,71)) : g_strong_contrast ? RGB(201,218,255) : RGB(225,233,255))
+#define GRAY10  (g_dark ? RGB(24,26,32) : RGB(244,246,251))
+#define HOVER   (g_dark ? RGB(36,40,53) : RGB(232,238,252))
 #define BLUE    (g_dark ? RGB(165,184,255) : RGB(25,49,154))
 #define CANVAS  (g_dark ? (g_strong_contrast ? RGB(0,0,0) : RGB(15,15,17)) : RGB(255,255,255))
 #define RED     (g_dark ? RGB(255,145,154) : RGB(177,30,53))
 #define PAPER   RGB(255,255,255)
-#define ACCENT  (g_dark ? RGB(55,82,196) : RGB(19,39,147))
+#define ACCENT  (g_dark ? RGB(58,83,186) : RGB(26,54,157))
 
 static HFONT g_font_heading, g_font_title, g_font_strong, g_font_small;
 static WNDPROC g_button_proc;
@@ -324,6 +326,19 @@ static int g_system_motion, g_motion;
 static COLORREF palette(COLORREF normal, int system)
 {
   return g_contrast ? GetSysColor(system) : normal;
+}
+
+/* Update the frame menu with the same spacing, text and selection colors as the tab strip.
+ * @param window HWND Main application frame.
+ * @return void result No return value.
+ * @effect Updates only the specified application menu without changing system preferences.
+ */
+static void style_menu(HWND window)
+{
+  yaca_menu_colors theme = {g_font_ui, g_dpi, g_contrast, palette(g_dark ? GRAY10 : CANVAS, COLOR_MENU),
+      palette(INK, COLOR_MENUTEXT), palette(GRAY60, COLOR_GRAYTEXT), palette(GRAY20, COLOR_HIGHLIGHT),
+      palette(BLUE, COLOR_HIGHLIGHTTEXT)};
+  yaca_menu_theme(window, &theme);
 }
 
 /* Fill a solid area with the device context's stock brush.
@@ -731,6 +746,57 @@ static void day_adjust(ui_handle *h, int value)
   yaca_event_push("ui", handle_id(h->window), "interval", pair, NULL, 0);
 }
 
+/* Round one edge using a coverage ramp one device pixel wide.
+ * @param distance int Squared distance to the corner center in half-pixel units.
+ * @param radius int Radius in physical pixels.
+ * @return int result Coverage from zero to 256.
+ */
+static int edge_weight(int distance, int radius)
+{
+  if (radius < 1) return 0;
+  int r = 2 * radius;
+  int amount = 128 + (r * r - distance) * 64 / r;
+  return min(256, max(0, amount));
+}
+
+/* Paint a restrained raised frame using the control's real DPI and a solid fallback.
+ * @param dc HDC Buffered control surface.
+ * @param rect RECT Full bounds in client pixels.
+ * @param face COLORREF Surface fill after resolving pressed and hover states.
+ * @param border COLORREF Resolved edge color.
+ * @param ground COLORREF Surrounding parent surface.
+ * @param raised int True for enabled interactive controls at rest.
+ * @return void result No return value.
+ * @effect Composes the face, a single highlight and four antialiased corners without allocating GDI objects.
+ */
+static void action_face(HDC dc, RECT rect, COLORREF face, COLORREF border, COLORREF ground, int raised)
+{
+  int line = max(1, scale(1));
+  int radius = min(12, min(scale(3), min(rect.right - rect.left, rect.bottom - rect.top) / 2));
+  fill_area(dc, &rect, face);
+  outline(dc, rect, border, line);
+  if (raised && radius > line) {
+    RECT shine = {rect.left + radius, rect.top + line, rect.right - radius, rect.top + line + 1};
+    fill_area(dc, &shine, yaca_fx_color(face, PAPER, g_dark ? 18 : 31));
+    RECT base = {shine.left, rect.bottom - line, shine.right, rect.bottom};
+    fill_area(dc, &base, yaca_fx_color(border, RGB(0,0,52), g_dark ? 28 : 16));
+  }
+  for (int y = 0; y < radius; ++y) {
+    int dy = 2 * (radius - y) - 1;
+    for (int x = 0; x < radius; ++x) {
+      int dx = 2 * (radius - x) - 1;
+      int d = dx * dx + dy * dy;
+      int a = edge_weight(d, radius), b = edge_weight(d, radius - line);
+      if (b == 256) continue;
+      COLORREF color = yaca_fx_color(yaca_fx_color(ground, border, a), face, b);
+      SetPixelV(dc, rect.left + x, rect.top + y, color);
+      SetPixelV(dc, rect.right - x - 1, rect.top + y, color);
+      SetPixelV(dc, rect.left + x, rect.bottom - y - 1, color);
+      SetPixelV(dc, rect.right - x - 1, rect.bottom - y - 1, color);
+    }
+  }
+}
+
 /* Draw native actions using primary, secondary, ghost and tile treatments.
  * @param handle const_ui_handle* Button role and pointer state.
  * @param item const_DRAWITEMSTRUCT* Control geometry, state and target.
@@ -765,7 +831,7 @@ static void paint_button(const ui_handle *handle, const DRAWITEMSTRUCT *item)
   }
   int hover = yaca_fx_value(handle->window, YACA_HOVER, handle->hot ? 256 : 0);
   if (handle->primary) {
-    face = pressed ? RGB(0,0,104) : yaca_fx_color(ACCENT, RGB(36,71,184), hover);
+    face = pressed ? RGB(15,35,124) : yaca_fx_color(ACCENT, g_dark ? RGB(75,104,222) : RGB(38,72,191), hover);
     ink = PAPER;
   } else if (handle->secondary) {
     face = pressed ? RGB(38,42,54) : yaca_fx_color(RGB(56,63,83), RGB(78,85,105), hover);
@@ -774,22 +840,28 @@ static void paint_button(const ui_handle *handle, const DRAWITEMSTRUCT *item)
     face = pressed ? GRAY20 : yaca_fx_color(face, HOVER, hover);
   }
   if (disabled) {
-    face = solid ? GRAY30 : GRAY10;
-    ink = solid ? GRAY50 : GRAY60;
+    face = solid ? yaca_fx_color(GRAY10, GRAY30, 124) : GRAY10;
+    ink = GRAY60;
   }
   ink = palette(ink, disabled ? COLOR_GRAYTEXT : solid ? COLOR_HIGHLIGHTTEXT : COLOR_WINDOWTEXT);
-  fill_area(dc, &rect, palette(face, solid ? COLOR_HIGHLIGHT : COLOR_WINDOW));
-  if (border || g_contrast) outline(dc, rect, g_contrast ? ink : yaca_fx_color(GRAY30, BLUE, hover), max(1, scale(1)));
-  if (!g_contrast && (border || solid) && !disabled) {
-    RECT gleam = rect;
-    InflateRect(&gleam, -1, -1);
-    gleam.bottom = gleam.top + 1;
-    fill_area(dc, &gleam, yaca_fx_color(face, pressed ? INK : PAPER, pressed ? 24 : 38));
-    RECT lower = rect;
-    lower.top = lower.bottom - 1;
-    fill_area(dc, &lower, yaca_fx_color(face, solid ? RGB(0,0,72) : GRAY70, solid ? 134 : 94));
+  if (!g_contrast && (border || solid || handle->tile)) {
+    const ui_handle *parent = g_handles + handle->parent;
+    int on_rail = (parent->rule > 0 && handle->requested.top >= parent->rule && parent->kind == UI_FORM) ||
+        (!IsRectEmpty(&parent->composer) && handle->requested.top >= parent->composer.top);
+    COLORREF ground = on_rail ? GRAY10 : CANVAS;
+    COLORREF edge = yaca_fx_color(GRAY30, BLUE, disabled ? 0 : hover);
+    if (handle->tile) edge = yaca_fx_color(yaca_fx_color(GRAY10, GRAY30, 72), BLUE, hover);
+    if (solid && !disabled) edge = yaca_fx_color(face, g_dark ? PAPER : RGB(0,0,74), 45);
+    if (handle->standard) {
+      if (!disabled) ink = handle->danger ? RED : yaca_fx_color(INK, BLUE, hover);
+      if (g_dark && !disabled && !pressed) face = yaca_fx_color(RGB(29,31,38), HOVER, hover);
+    }
+    action_face(dc, rect, face, edge, ground, !disabled && !pressed);
+  } else {
+    fill_area(dc, &rect, palette(face, solid ? COLOR_HIGHLIGHT : COLOR_WINDOW));
+    if (g_contrast) outline(dc, rect, ink, max(1, scale(1)));
   }
-  SelectObject(dc, tile ? g_font_strong : g_font_ui);
+  SelectObject(dc, tile || (solid && !disabled && !handle->symbol[0]) ? g_font_strong : g_font_ui);
   SetBkMode(dc, TRANSPARENT);
   SetTextColor(dc, ink);
   GetWindowTextW(item->hwndItem, text, 512);
@@ -905,7 +977,7 @@ static void paint_button(const ui_handle *handle, const DRAWITEMSTRUCT *item)
     int x = left ? rect.left : rect.right - scale(16);
     int y = (rect.top + rect.bottom - scale(16)) / 2;
     if (!shield || !g_shield || !DrawIconEx(dc, x, y, g_shield, scale(16), scale(16), 0, NULL, DI_NORMAL))
-      draw_symbol(dc, shield ? "shield" : handle->symbol, x, y, ink);
+      draw_symbol(dc, shield ? "shield" : handle->symbol, x, y, handle->tile && !g_contrast ? BLUE : ink);
     if (left) rect.left += scale(28);
     else rect.right -= scale(24);
   }
@@ -913,7 +985,7 @@ static void paint_button(const ui_handle *handle, const DRAWITEMSTRUCT *item)
             | (handle->symbol[0] ? DT_LEFT : DT_CENTER));
 }
 
-/* Draw the two-line title and metadata of a native history list item.
+/* Draw the title, activity, metadata and optional workspace of a native history row.
  * @param handle const_ui_handle* List control and sidebar placement.
  * @param item const_DRAWITEMSTRUCT* Zero-based row index, state and bounds.
  * @return void result No return value.
@@ -2883,11 +2955,18 @@ static LRESULT CALLBACK top_proc(HWND window, UINT message, WPARAM wparam, LPARA
     if (note->code == NM_DBLCLK || note->code == NM_RETURN) yaca_event_push("ui", child, "activate", 0, NULL, 0);
     return 0;
   }
+  case WM_MENUCHAR: {
+    LRESULT key = yaca_menu_access((HMENU)lparam, LOWORD(wparam));
+    if (key) return key;
+    break;
+  }
   case WM_DRAWITEM:
+    if (yaca_menu_paint(window, (const DRAWITEMSTRUCT *)lparam)) return TRUE;
     if (page_count && ((DRAWITEMSTRUCT *)lparam)->CtlType == ODT_MENU)
       return paint_page_action((const DRAWITEMSTRUCT *)lparam);
     return paint_item((const DRAWITEMSTRUCT *)lparam);
   case WM_MEASUREITEM:
+    if (yaca_menu_measure(window, (MEASUREITEMSTRUCT *)lparam)) return TRUE;
     if (page_count && ((MEASUREITEMSTRUCT *)lparam)->CtlType == ODT_MENU) {
       MEASUREITEMSTRUCT *entry = (MEASUREITEMSTRUCT *)lparam;
       entry->itemWidth = scale(204);
@@ -3044,6 +3123,7 @@ static LRESULT CALLBACK top_proc(HWND window, UINT message, WPARAM wparam, LPARA
     return 0;
   case WM_DESTROY:
     if (id && g_handles[id].resize_queued) KillTimer(window, 0x593f);
+    yaca_menu_release(window);
     if (id && g_handles[id].kind == UI_WINDOW) yaca_surface_reset();
     if (tray_owner == window) { tray_icon(window, 0, NULL); tray_owner = NULL; }
     if (g_active_top == window) g_active_top = NULL;
@@ -3394,6 +3474,44 @@ static void caption_theme(HWND window)
   if (apply) apply(window, 20, &dark, sizeof(dark));
 }
 
+/* Optional theme association exported by the installed Windows visual style library.
+ * @param window HWND Application-owned scrollable child.
+ * @param name LPCWSTR Local visual style group, NULL to restore the default.
+ * @param classes LPCWSTR Optional class list, unused.
+ * @return HRESULT result Theme manager status, ignored if the style is unavailable.
+ * @effect Associates a style with one child only.
+ */
+typedef HRESULT (WINAPI *associate_theme_fn)(HWND window, LPCWSTR name, LPCWSTR classes);
+
+/* Request native dark scrollbars when the current Windows theme provides them.
+ * @param window HWND Scrollable edit, list or tree.
+ * @param kind int Application control class.
+ * @return void result No return value.
+ * @effect Leaves legacy controls and high-contrast visuals under system control.
+ */
+static void scrollbar_theme(HWND window, int kind)
+{
+  if (kind != UI_RICH && kind != UI_LIST && kind != UI_TREE && kind != UI_PAGE &&
+      kind != UI_MULTILINE && kind != UI_INPUT && kind != UI_COMBO) return;
+  static int checked;
+  static associate_theme_fn associate;
+  if (!checked) {
+    checked = 1;
+    HMODULE ux = GetModuleHandleW(L"uxtheme.dll");
+    if (ux && GetProcAddress(GetModuleHandleW(L"user32.dll"), "GetDpiForWindow"))
+      associate = (associate_theme_fn)(void *)GetProcAddress(ux, "SetWindowTheme");
+  }
+  if (!associate) return;
+  LPCWSTR style = g_dark && !g_contrast ? L"DarkMode_Explorer" : NULL;
+  associate(window, style, NULL);
+  if (kind == UI_COMBO) {
+    COMBOBOXINFO box = {0};
+    box.cbSize = sizeof(box);
+    if (SendMessageW(window, CB_GETCOMBOBOXINFO, 0, (LPARAM)&box) && box.hwndList)
+      associate(box.hwndList, style, NULL);
+  }
+}
+
 /* Resolve a semantic text style for the current surface, leaving system contrast in control.
  * @param format CHARFORMAT2W* Initialized RichEdit style structure.
  * @param span const_ui_span* Light and dark colors or NULL for the default paragraph.
@@ -3591,7 +3709,8 @@ static int l_ui_theme(lua_State *L)
       if (!handle->window) continue;
       if (!recoloring && handle->kind != UI_RICH) continue;
       if (handle->kind == UI_WINDOW || handle->kind == UI_DIALOG) caption_theme(handle->window);
-      if (handle->standard) SendMessageW(handle->window, BM_SETSTYLE, dark ? BS_OWNERDRAW : BS_PUSHBUTTON, FALSE);
+      if (handle->kind == UI_WINDOW) style_menu(handle->window);
+      if (recoloring) scrollbar_theme(handle->window, handle->kind);
       if (handle->kind == UI_RICH) {
         if (recoloring && handle->code) yaca_event_push("ui", index, "restyle", 0, NULL, 0);
         else if (recoloring) {
@@ -3794,6 +3913,7 @@ static int l_ui_create(lua_State *L)
   g_handles[id].parent = parent_id;
   g_handles[id].kind = kind;
   if (kind == UI_WINDOW) yaca_fx_owner(window);
+  if (g_dark && !g_contrast) scrollbar_theme(window, kind);
   g_handles[id].radio = kind == UI_CHECK && option_flag(L, "radio");
   g_handles[id].pose.mouth = g_handles[id].pose.companion = 1;
   g_handles[id].rail = option_flag(L, "rail");
@@ -3824,7 +3944,7 @@ static int l_ui_create(lua_State *L)
     ui_handle *button = g_handles + id;
     button->standard = !button->tab && !button->segment && !button->symbol[0] && !button->flat &&
         !button->tile && !button->primary && !button->secondary && !button->danger && !button->rail;
-    if (button->standard && !g_dark) SendMessageW(window, BM_SETSTYLE, BS_PUSHBUTTON, FALSE);
+    if (button->standard && g_contrast) SendMessageW(window, BM_SETSTYLE, BS_PUSHBUTTON, FALSE);
     if (!g_shield && !strcmp(g_handles[id].symbol, "uac")) g_shield = load_shield();
     SetWindowLongPtrW(window, GWLP_WNDPROC, (LONG_PTR)button_proc);
   }
@@ -3896,7 +4016,13 @@ static int l_ui_create(lua_State *L)
         SetWindowLongPtrW(window, GWLP_WNDPROC, (LONG_PTR)history_proc);
     }
   }
-  if (kind == UI_COMBO) SendMessageW(window, CB_SETITEMHEIGHT, (WPARAM)-1, scale(28));
+  if (kind == UI_COMBO) {
+    SendMessageW(window, CB_SETITEMHEIGHT, (WPARAM)-1, scale(28));
+    /* Probe the v6 minimum row count before reducing the default 30-row
+     * popup. Older controls continue to use the placement height. */
+    if (SendMessageW(window, 0x1702 /* CB_GETMINVISIBLE */, 0, 0) > 0)
+      SendMessageW(window, 0x1701 /* CB_SETMINVISIBLE */, 9, 0);
+  }
   if (kind == UI_COMBO || (!g_contrast && kind == UI_CHECK)) {
     WNDPROC previous = (WNDPROC)GetWindowLongPtrW(window, GWLP_WNDPROC);
     if (SetPropW(window, L"YacaChoiceProc", (HANDLE)previous))
@@ -3966,9 +4092,10 @@ static int l_ui_destroy(lua_State *L)
       retired[index] = 1;
       if (g_handles[index].peer) g_handles[g_handles[index].peer].peer = 0;
       if (g_handles[index].tip && IsWindow(g_handles[index].tip)) {
-        if (g_handles[index].kind == UI_WINDOW || g_handles[index].kind == UI_DIALOG)
+        if (g_handles[index].kind == UI_WINDOW || g_handles[index].kind == UI_DIALOG) {
+          if (quiet_tip == g_handles[index].tip) quiet_tip = NULL;
           DestroyWindow(g_handles[index].tip);
-        else {
+        } else {
           TOOLINFOW tool = {0};
           tool.cbSize = TTTOOLINFOW_V2_SIZE;
           tool.uFlags = TTF_IDISHWND | TTF_SUBCLASS;
@@ -4092,6 +4219,7 @@ static void refresh_metrics(int dpi)
     HWND window = h->window;
     if (!window) continue;
     HFONT current = (HFONT)SendMessageW(window, WM_GETFONT, 0, 0);
+    if (h->kind == UI_WINDOW) style_menu(window);
     if (h->kind != UI_RICH) {
       for (int j = 0; j < 6; ++j) {
         if (current && current == before[j]) {
@@ -5271,6 +5399,7 @@ static int l_ui_menu(lua_State *L)
     return luaL_error(L, "cannot install menu bar");
   }
   if (previous != NULL) DestroyMenu(previous);
+  style_menu(handle->window);
   DrawMenuBar(handle->window);
   return 0;
 }
@@ -5779,6 +5908,11 @@ static int l_ui_run(lua_State *L)
   yaca_set_main_state(L);
   yaca_events_dispatch();
   while ((received = GetMessageW(&message, NULL, 0, 0)) > 0) {
+    if (quiet_tip && message.message == WM_MOUSEMOVE && !GetCapture() &&
+        (abs(message.pt.x - quiet_point.x) > scale(2) || abs(message.pt.y - quiet_point.y) > scale(2))) {
+      SendMessageW(quiet_tip, TTM_ACTIVATE, TRUE, 0);
+      quiet_tip = NULL;
+    }
     if (message.message == WM_KEYDOWN && message.wParam == VK_ESCAPE) {
       int drag = handle_id(GetCapture());
       if (drag && g_handles[drag].drag_from) {
@@ -5792,6 +5926,21 @@ static int l_ui_run(lua_State *L)
     if (id && IsWindowEnabled(root)) {
       int dialog = g_handles[id].kind == UI_DIALOG;
       int child = handle_id(message.hwnd);
+      if (g_handles[id].tip && (message.message == WM_LBUTTONDOWN || message.message == WM_LBUTTONUP ||
+          message.message == WM_RBUTTONDOWN || message.message == WM_KEYDOWN || message.message == WM_MOUSEWHEEL)) {
+        HWND tip = g_handles[id].tip;
+        if (quiet_tip != tip) {
+          if (quiet_tip) SendMessageW(quiet_tip, TTM_ACTIVATE, TRUE, 0);
+          SendMessageW(tip, TTM_ACTIVATE, FALSE, 0);
+          quiet_tip = tip;
+        }
+        quiet_point = message.pt;
+      }
+      if (message.message == WM_KEYDOWN && (message.wParam == VK_ESCAPE || message.wParam == VK_RETURN) &&
+          child && g_handles[child].kind == UI_COMBO && SendMessageW(message.hwnd, CB_GETDROPPEDSTATE, 0, 0)) {
+        DispatchMessageW(&message);
+        continue;
+      }
       if (message.message == WM_MOUSEMOVE && !dialog && g_motion) {
         static DWORD previous_pointer;
         DWORD now = GetTickCount();

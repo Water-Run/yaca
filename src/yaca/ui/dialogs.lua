@@ -629,6 +629,7 @@ function M.settings(owner, settings, on_saved, navigate)
     --@return nil No return value.
     --@effect Closes only a confirmed draft and restores its actual caller.
     owner.back_step = function(event)
+        if not event and filter and kit.clear_search(filter) then return end
         if owner.can_leave() then navigate(adding and "choose_channel" or "connections") end
     end
     kit.on(list, "click", owner.back_step)
@@ -747,6 +748,13 @@ function M.open_session(owner, app, marked)
     local dialog = kit.form(owner, { text = t(marked and "marked" or "open_title"), width = 600, height = 442, resize = true })
     local label = child(dialog, "label", { text = t("search_label"), strong = true }, 24, 16, 552, 22)
     local search = child(dialog, "edit", {}, 24, 44, 552, 32)
+    if type(owner) == "table" then
+        -- Keep the history page open when the user dismisses a search.
+        --@param none Uses the search field in this history page.
+        --@return boolean True if the query was cleared, false to close the tab.
+        --@effect Resets the history filter without changing the selected chat.
+        function owner.back_step() return kit.clear_search(search) end
+    end
     local results = child(dialog, "list", { history = true, pinned = marked, tip = marked and t("tip_pinned") or nil }, 24, 90, 552, 224)
     local empty = child(dialog, "label", { center = true, muted = true }, 24, 192, 552, 32)
     local where = child(dialog, "label", { text = "", ellipsis = true, muted = true }, 24, 337, 552, 22)
@@ -1026,7 +1034,8 @@ end
 function M.connections(owner, app, edit, publish)
     local title = t("connections")
     local dialog = kit.form(owner, { text = title, resize = true, min_width = 476, min_height = 451 })
-    local empty = kit.create("label", dialog, { text = t("connection_empty"), muted = true })
+    local empty = kit.create("label", dialog, { text = t("connection_empty"), heading = true })
+    local first = kit.create("label", dialog, { text = t("connection_first"), muted = true })
     local hint = kit.create("label", dialog, { text = t("order_hint"), muted = true })
     local list = kit.create("list", dialog, { reorder = true, row_height = 35 })
     local note = kit.create("label", dialog, { text = t("connections_hint"), muted = true, small = true })
@@ -1050,16 +1059,18 @@ function M.connections(owner, app, edit, publish)
         local count = #app.profiles
         last_width, last_height, last_count = w, h, count
         local bottom = h - 135
-        local x, y, span = kit.group(dialog, 1, title, 12, 6, w - 24, count == 0 and 103 or bottom - 16)
+        local x, y, span = kit.group(dialog, 1, title, 12, 6, w - 24, count == 0 and 151 or bottom - 16)
         local edge = x + span - 112
         for _, control in ipairs({ hint, list, modify, remove, up, down, note, check, detail, summary, limits }) do
             native.ui_show(control, count > 0)
         end
         native.ui_show(empty, count == 0)
+        native.ui_show(first, count == 0)
         if count == 0 then
             native.ui_group(dialog, 2, "", 0, 0, 0, 0)
-            kit.place(empty, x, y + 8, span - 128, 55)
-            kit.place(add, edge, y + 2, 112, 30)
+            kit.place(empty, x + 6, y + 5, span - 138, 33)
+            kit.place(first, x + 6, y + 51, span - 12, 60)
+            kit.place(add, edge - 6, y + 4, 112, 34)
             return
         end
         kit.place(hint, x, y, span, 26)

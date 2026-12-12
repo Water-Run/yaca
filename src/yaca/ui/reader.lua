@@ -115,7 +115,7 @@ function M.show(owner, title, source, options)
         stop()
         window.truncate(view, 0)
         local literal = mode and native.ui_checked(mode)
-        if not literal and not runs then runs, fallback = markdown.render(source, true) end
+        if not literal and not runs then runs, fallback = markdown.render(source, true, nil, options ~= nil) end
         local segments = literal and { { text = source, style = { mono = true, scale = 95 } } } or runs
         local index = 1
         -- Yield between run batches on slow systems.

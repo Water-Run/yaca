@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-12
+Date: 2026-12-13
 File: backup.lua
 Description: Optional XML-only backup mirror. A single Lua queue prioritizes requested writes over background comparisons. Stale callbacks cannot update another destination.
 ]]
@@ -52,7 +52,7 @@ function M.status(app, item)
     local queue = app.backups
     if not queue then return "off" end
     local record = queue.records[item.id]
-    if not record then return "missing" end
+    if not record then return queue.manual and "off" or "missing" end
     if record.state == "synced" and (record.stamp ~= item.stamp or record.size ~= item.size) then return "stale" end
     return record.state, record.code
 end
@@ -154,19 +154,28 @@ function M.request(app, list, copy)
     repaint(app, queue)
 end
 
--- Activate the configured backup location. Startup checks existing copies without creating any files.
+-- Activate a configured location for automatic checks or an explicit one-time command.
 --@param app table Application after loading its portable preferences and XML index.
+--@param manual boolean|nil True only when a user has just requested a check or backup.
 --@return nil No return value.
---@effect Replaces the queue only when the destination changed and validates existing backups asynchronously.
-function M.configure(app)
+--@effect Creates no folder on startup. Keeps an explicit queue local to the chosen destination.
+function M.configure(app, manual)
     local settings = app.settings
-    local enabled = settings.backup and M.destination(settings.backup_dir, settings.data_dir)
+    local keep = app.backups and app.backups.manual and app.backups.directory == settings.backup_dir
+    local enabled = (settings.backup or manual or keep) and M.destination(settings.backup_dir, settings.data_dir)
     local root = enabled and M.root(settings, native.sys_info().computer)
-    if (app.backups and app.backups.root) == root then return end
+    if (app.backups and app.backups.root) == root then
+        if app.backups and app.backups.manual and settings.backup then
+            app.backups.manual = false
+            M.request(app, app.catalog, false)
+        end
+        return
+    end
     M.stop(app)
     if root then
-        app.backups = { root = root, records = {}, checks = {}, writes = {} }
-        M.request(app, app.catalog, false)
+        app.backups = { root = root, directory = settings.backup_dir, manual = not settings.backup,
+            records = {}, checks = {}, writes = {} }
+        if settings.backup then M.request(app, app.catalog, false) end
     end
     app.backup_changed()
 end

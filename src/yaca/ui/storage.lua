@@ -2,7 +2,7 @@
 Author: WaterRun
 Date: 2026-12-13
 File: storage.lua
-Description: Backup status, verified XML copy commands and append-only log rotation on a single live property page. Only explicitly enabled backups can write outside the portable data folder.
+Description: Backup status, verified XML copy commands and append-only log rotation. Outside writes require an explicit manual command or the automatic backup preference.
 ]]
 
 local native = require("yaca.native")
@@ -41,7 +41,9 @@ function M.show(tab, app, pick)
     local destination = field("label", nil, { small = true, muted = true, ellipsis = true })
     local hint = field("label", "backup_note", { small = true, muted = true })
     local list = field("list", nil, { multiple = true, history = true, tip = t("backup_multiple") })
+    local empty = field("label", "no_sessions", { center = true, muted = true })
     local filter = field("edit")
+    local reset_filter = field("button", "clear_model_filter", { symbol = "close", tab = 3 })
     local search = field("label", "backup_search")
     local select_all = field("button", "select_matches")
     local clear = field("button", "clear_selection")
@@ -60,6 +62,7 @@ function M.show(tab, app, pick)
     local open = field("button", "log_open")
     local info = field("label", "log_note", { small = true, muted = true })
     local selected, folder_issue, log_issue, rows = {}, nil, nil, {}
+    local computer = native.sys_info().computer
     native.ui_checked(enabled, settings.backup)
     native.ui_checked(logging, settings.logging)
     local index = settings.log_mode == "daily" and 1 or settings.log_mode == "hourly" and 2 or 3
@@ -80,13 +83,18 @@ function M.show(tab, app, pick)
         kit.place(path, x + 109, y + 32, span - 225, 30)
         kit.place(browse, x + span - 110, y + 32, 110, 30)
         kit.place(destination, x, y + 69, span, 22)
-        kit.place(hint, x, y + 93, span, 33)
+        kit.place(hint, x, y + 92, span, narrow and 33 or 27)
         local row = base - (narrow and 91 or 54)
-        kit.place(search, x, y + 138, 81, 24)
-        kit.place(filter, x + 85, y + 132, span - 300, 29)
-        kit.place(select_all, x + span - 208, y + 132, 102, 29)
-        kit.place(clear, x + span - 100, y + 132, 100, 29)
-        kit.place(list, x, y + 168, span, math.max(1, row - y - 196))
+        local field_y = y + (narrow and 132 or 124)
+        local filter_x = x + (narrow and 54 or 85)
+        kit.place(search, x, field_y + 6, filter_x - x - 4, 24)
+        kit.place(filter, filter_x, field_y, x + span - 249 - filter_x, 29)
+        kit.place(reset_filter, x + span - 245, field_y, 29, 29)
+        kit.place(select_all, x + span - 208, field_y, 102, 29)
+        kit.place(clear, x + span - 100, field_y, 100, 29)
+        local list_height = math.max(1, (row - field_y - 64) // 64) * 64
+        kit.place(list, x, field_y + 36, span, list_height)
+        kit.place(empty, x + 8, field_y + 36 + (list_height - 26) // 2, span - 16, 26)
         kit.place(report, x, row - 25, span, 23)
         local unit = math.min(163, (span - (narrow and 6 or 18)) // (narrow and 2 or 4))
         kit.place(check, x, row, unit, 30)
@@ -107,14 +115,15 @@ function M.show(tab, app, pick)
     -- Present the selected record's exact status and any recoverable errors.
     --@param event table|nil Selection change.
     --@return nil No return value.
-    --@effect Keeps backup actions unavailable while disabled or during an invalid edit.
+    --@effect Rejects invalid paths and empty selections independently of the automatic preference.
     local function selection(event)
         selected = {}
         for _, index in ipairs(native.ui_selections(list)) do
             if rows[index] then selected[#selected + 1] = rows[index] end
         end
-        local active = app.backups ~= nil and not folder_issue
+        local active = not folder_issue and backup.destination(settings.backup_dir, settings.data_dir) ~= nil
         local text = t("backup_count", #selected, #rows, #app.catalog)
+        if #rows < #app.catalog then text = text .. "    " .. t("backup_hidden", #app.catalog - #rows) end
         if active and #selected == 1 then
             local status, code = backup.status(app, selected[1])
             text = text .. "    " .. (code and code > 0 and t("backup_error", code) or
@@ -123,7 +132,10 @@ function M.show(tab, app, pick)
         native.ui_enable(select_all, #rows > #selected)
         native.ui_enable(clear, #selected > 0)
         native.ui_text(report, folder_issue or text)
-        native.ui_text(destination, app.backups and t("backup_path", app.backups.root) or t("backup_off"))
+        native.ui_tip(report, folder_issue or text)
+        local target = active and (app.backups and app.backups.root or backup.root(settings, computer))
+        native.ui_text(destination, target and t("backup_path", target) or t("backup_bad"))
+        native.ui_flag(report, folder_issue and 1 or 0)
         native.ui_enable(check, active and #app.catalog > 0)
         native.ui_enable(one, active and #selected > 0)
         native.ui_enable(all, active and #app.catalog > 0)
@@ -141,12 +153,16 @@ function M.show(tab, app, pick)
         local labels, colors, positions, wanted = {}, {}, {}, {}
         for _, item in ipairs(selected) do wanted[item.hash] = true end
         rows = require("yaca.sessions").filter(app.catalog, native.ui_text(filter))
+        native.ui_enable(reset_filter, native.ui_text(filter) ~= "")
         for i, item in ipairs(rows) do
             labels[i], colors[i] = navigation.row(app, item, false)
             if wanted[item.hash] then positions[#positions + 1] = i end
         end
         kit.items(list, labels, 0, colors)
         native.ui_selections(list, positions)
+        native.ui_text(empty, t(app.indexing and "loading_chats" or #app.catalog == 0 and "no_sessions" or "no_matches"))
+        native.ui_show(empty, #rows == 0)
+        native.ui_show(list, #rows ~= 0)
         selection()
     end
     -- Select only the visible matches. Hidden rows never enter a partial backup.
@@ -162,6 +178,19 @@ function M.show(tab, app, pick)
     kit.on(select_all, "click", choose)
     kit.on(clear, "click", choose)
     kit.on(filter, "change", redraw)
+    -- Return to the complete catalog before leaving settings with Escape.
+    --@param none Uses the active search field.
+    --@return boolean Whether a nonempty filter was dismissed.
+    --@effect Refreshes the catalog using the field's standard change event.
+    function tab.back_step() return kit.clear_search(filter) end
+    -- Restore all rows without changing the selection command.
+    --@param event table Clear-filter button event.
+    --@return nil No return value.
+    --@effect Returns the keyboard to the cleared filter.
+    kit.on(reset_filter, "click", function(event)
+        native.ui_text(filter, "")
+        native.ui_focus(filter)
+    end)
     -- Toggle the explicit hover target without losing the multiple selection.
     --@param event table One-based visible row.
     --@return nil No return value.
@@ -222,7 +251,9 @@ function M.show(tab, app, pick)
     --@effect Re-reads XML headers and schedules the requested background operation.
     local function run(event)
         kit.flush(tab)
-        if not app.backups or folder_issue then return end
+        if folder_issue then return end
+        backup.configure(app, true)
+        if not app.backups then return end
         navigation.refresh(app)
         if event.id == one and #selected == 0 then return end
         backup.request(app, event.id == one and selected or app.catalog, event.id ~= check)
@@ -234,8 +265,10 @@ function M.show(tab, app, pick)
     --@effect Resolves the log or backup folder and shows a Windows error if launch fails.
     local function show_folder(event)
         local target, err
+        kit.flush(tab)
         if event.id == open then target, err = log.folder(settings, true)
-        elseif app.backups then target = app.backups.root end
+        elseif not folder_issue then target = backup.root(settings, computer)
+        else err = folder_issue end
         if target then
             local ok
             ok, err = native.ui_file(app.root, target, "folder")

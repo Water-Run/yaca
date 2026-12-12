@@ -148,6 +148,61 @@ void yaca_open_events(lua_State *L);
  */
 void yaca_open_ui(lua_State *L);
 
+/* @struct yaca_menu_colors Per-window menu colors and metrics supplied by the UI thread.
+ * @field font HFONT Shared user interface font.
+ * @field dpi int Pixels per inch for this window.
+ * @field system int Preserve the native system high-contrast presentation.
+ * @field base COLORREF Main menu and item face.
+ * @field text COLORREF Normal text color.
+ * @field muted COLORREF Shortcut and disabled text.
+ * @field hover COLORREF Selection background.
+ * @field accent COLORREF Active label and check mark.
+ */
+typedef struct yaca_menu_colors {
+  HFONT font;
+  int dpi, system;
+  COLORREF base, text, muted, hover, accent;
+} yaca_menu_colors;
+
+/* Attach a freshly installed menu to the frame palette or refresh the palette in place.
+ * @param window HWND Top-level application window.
+ * @param theme const_yaca_menu_colors* Live shared font and palette.
+ * @return void result No return value.
+ * @effect Retains the native menu for system high contrast. Rebuilds measured captions when DPI changes.
+ * @ownership Borrows the font and menu. Owns one solid menu brush while installed.
+ */
+void yaca_menu_theme(HWND window, const yaca_menu_colors *theme);
+
+/* Drop non-window resources after the owning frame has been destroyed.
+ * @param window HWND Owner being retired, ignored if another window is active.
+ * @return void result No return value.
+ * @effect Clears stale command identities and releases the menu background brush.
+ */
+void yaca_menu_release(HWND window);
+
+/* Measure a header or popup command in the frame's actual UI font.
+ * @param window HWND Active menu owner.
+ * @param item MEASUREITEMSTRUCT* Native request with application item data.
+ * @return int result Nonzero when the request belongs to this frame menu.
+ * @effect Sets item dimensions and restores the leased frame device context.
+ */
+int yaca_menu_measure(HWND window, MEASUREITEMSTRUCT *item);
+
+/* Paint a single native command, including disabled state, shortcuts and the current option.
+ * @param window HWND Current menu frame.
+ * @param item const_DRAWITEMSTRUCT* Borrowed geometry and device context.
+ * @return int result Nonzero for a fully painted frame item, otherwise zero.
+ * @effect Never dispatches or changes a command during a paint.
+ */
+int yaca_menu_paint(HWND window, const DRAWITEMSTRUCT *item);
+
+/* Resolve the mnemonic of an owner-drawn item through normal menu navigation.
+ * @param menu HMENU Current popup or menu bar.
+ * @param letter WCHAR Access key from Windows.
+ * @return LRESULT result Native MNC_EXECUTE response for an enabled item, or zero for system fallback.
+ */
+LRESULT yaca_menu_access(HMENU menu, WCHAR letter);
+
 /* @struct yaca_text_run One internal RichEdit span. Text is always data, never markup.
  * @field text const_char* Borrowed UTF-8 bytes held by the caller's Lua table.
  * @field bytes int Byte length within the bounded batch.

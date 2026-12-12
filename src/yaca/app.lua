@@ -486,7 +486,7 @@ local function agent_ui(app)
                 log.write(app.host.settings, app.failed and "failed" or app.agent.cancelled and "stopped" or "completed",
                     app.session, elapsed)
                 app.stop_tick = nil
-                if app.host.backups then
+                if app.host.settings.backup and app.host.backups then
                     for _, item in ipairs(app.host.catalog) do
                         if item.id == app.session.id then backup.request(app.host, { item }, true) break end
                     end
@@ -1550,7 +1550,7 @@ function M.start(argv)
         log.write(settings, "renamed", session)
         if chat then refresh(chat, t("rename_done")) end
         navigation.refresh(app)
-        if app.backups then
+        if settings.backup and app.backups then
             for _, saved in ipairs(app.catalog) do
                 if saved.id == session.id then backup.request(app, { saved }, true) break end
             end

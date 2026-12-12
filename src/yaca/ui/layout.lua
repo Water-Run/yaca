@@ -23,6 +23,7 @@ function M.welcome(width, room, setup, count)
     local base = hero + 35 + intro + action + gap + examples + titles
     local wanted = count == 0 and 37 or math.min(6, count) * 64
     local visible = math.max(0, math.min(wanted, room - base - 12))
+    if count > 0 then visible = visible // 64 * 64 end
     local top = math.max(3, (room - base - visible) // 2)
     local y = top + hero
     return { top = top, hero = hero, title = y, intro = y + 35, show_intro = intro > 0,

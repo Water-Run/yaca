@@ -219,7 +219,7 @@ function M.initialize(app)
         if coroutine.status(job) == "dead" then
             app.indexing = nil
             publish(app, result, mirrors, true)
-            if app.backups then backup.request(app, result, false) end
+            if app.settings.backup and app.backups then backup.request(app, result, false) end
         else
             if not app.catalog then publish(app, {}, {}, true) end
             sched.after(1, advance)
@@ -666,13 +666,47 @@ function M.open(tab, app, initial, pick, title)
     native.ui_focus(address)
 end
 
+-- Shorten single-child directory chains in a narrow sidebar without merging unrelated names.
+--@param groups table Ordered workspace groups, each retaining its original absolute path.
+--@param compact boolean|nil Keep only paths needed for branching, registration and identification.
+--@return table Per-group lists of visible components with absolute keys and optional collapsed prefixes.
+function M.tree_paths(groups, compact)
+    local rows, present, children = {}, {}, {}
+    for index, group in ipairs(groups) do
+        local chain = M.ancestry(group.path)
+        rows[index], present[group.path:lower()] = chain, true
+        for i = 2, #chain do
+            local parent, child = chain[i - 1].path:lower(), chain[i].path:lower()
+            if children[parent] == nil then children[parent] = child
+            elseif children[parent] ~= child then children[parent] = false end
+        end
+    end
+    for index, chain in ipairs(rows) do
+        local visible, folded = {}, false
+        for i, part in ipairs(chain) do
+            local key = part.path:lower()
+            part.descendants = children[key] ~= nil
+            if not compact or i == 1 or i == #chain or present[key] or children[key] == false
+                or children[chain[i - 1].path:lower()] == false then
+                if folded then part.label = "…\\" .. part.label end
+                visible[#visible + 1], folded = part, false
+            else
+                folded = true
+            end
+        end
+        rows[index] = visible
+    end
+    return rows
+end
+
 -- Show Context roots and their XML conversations. This tree never enumerates a real drive.
 --@param parent integer Container for the native tree.
 --@param app table Application catalog.
 --@param selected function Receives a workspace and optional matching conversation on selection.
+--@param compact boolean|nil Fold unregistered single-child ancestors only in the navigation rail.
 --@return table Context tree controller.
 --@effect Rebuilds registered roots only on catalog changes and adds conversation children lazily.
-local function context_tree(parent, app, selected)
+local function context_tree(parent, app, selected, compact)
     local browser = { id = kit.create("tree", parent), nodes = {}, serial = 0 }
     local id = browser.id
     -- Insert a folder or conversation with an application-local key for late native notifications.
@@ -757,15 +791,16 @@ local function context_tree(parent, app, selected)
             browser.generation, browser.by_path, browser.by_id = app.catalog, {}, {}
             local branches = {}
             for _, group in ipairs(app.groups) do branches[group.path:lower()] = group end
-            for _, group in ipairs(app.groups) do
+            local paths = M.tree_paths(app.groups, compact)
+            for index, group in ipairs(app.groups) do
                 local owner, previous = 0, nil
-                for _, part in ipairs(M.ancestry(group.path)) do
+                for _, part in ipairs(paths[index]) do
                     local key = part.path:lower()
                     local node = browser.by_path[key]
                     if not node then
                         local registered = branches[key]
                         local label = part.label .. (registered and "  (" .. #registered.items .. ")" or "")
-                        node = add(owner, part.path, label, nil, not registered or #registered.items > 0)
+                        node = add(owner, part.path, label, nil, part.descendants or registered and #registered.items > 0)
                         node.group = registered
                         browser.by_path[key] = node
                     end
@@ -1112,7 +1147,7 @@ function M.dock(app, menu)
     --@return nil No return value.
     --@effect Displays the original Windows path without scanning it.
     local function report(path, item) native.ui_text(status, path) end
-    local browser = context_tree(panel.page, app, report)
+    local browser = context_tree(panel.page, app, report, true)
     panel.browser = browser
     -- Resize the navigation pane or the recent section.
     --@param event table Pointer position relative to its parent.

@@ -2,7 +2,7 @@
 Author: WaterRun
 Date: 2026-12-13
 File: remote.lua
-Description: Native property editor for named SSH and Remote Desktop profiles. Keeps local credentials independent, validates before publishing and launches RDP only on an explicit click.
+Description: Native property editor for named SSH and Remote Desktop profiles. Keeps local credentials independent and validates the saved destination before an interactive launch.
 ]]
 
 local native = require("yaca.native")
@@ -25,6 +25,7 @@ function M.show(owner, settings, saved)
     local form, frame, viewport = kit.action_form(owner, { text = t("ssh_title"), resize = true,
         min_width = 606, min_height = 580 })
     local list = kit.create("list", form, { row_height = 30 })
+    local empty = kit.create("label", form, { text = t("remote_empty"), muted = true, small = true })
     local add = kit.create("button", form, { text = t("add_connection") })
     local remove = kit.create("button", form, { text = t("delete"), danger = true })
     local protocol = kit.create("combo", form)
@@ -56,9 +57,10 @@ function M.show(owner, settings, saved)
         width, height = w, h
         local side = math.max(164, math.min(326, w * 30 // 100))
         local x, y, span = kit.group(form, 1, t("remote_profiles"), 12, 6, side, h - 18)
-        kit.place(list, x, y, span, h - y - 66)
-        kit.place(add, x, h - 54, (span - 6) // 2, 29)
-        kit.place(remove, x + (span + 6) // 2, h - 54, (span - 6) // 2, 29)
+        kit.place(add, x, y, (span - 6) // 2, 29)
+        kit.place(remove, x + (span + 6) // 2, y, (span - 6) // 2, 29)
+        kit.place(list, x, y + 40, span, h - y - 66)
+        kit.place(empty, x + 4, y + 46, span - 8, 124)
         x, y, span = kit.group(form, 2, t("server_settings"), side + 24, 6, w - side - 36, 218)
         local col = math.min(150, span * 36 // 100)
         kit.place(kind_label, x, y + 6, col, 22)
@@ -100,6 +102,8 @@ function M.show(owner, settings, saved)
             rows[i] = row.kind:upper() .. "   " .. row.alias .. (row.note ~= "" and "  ·  " .. row.note or "")
         end
         kit.items(list, rows, index)
+        native.ui_show(empty, #rows == 0)
+        native.ui_show(list, #rows ~= 0)
         native.ui_enable(remove, index > 0 and not owner.dirty)
         native.ui_enable(connect, index > 0 and kind == "rdp" and not owner.dirty and not owner.invalid)
     end

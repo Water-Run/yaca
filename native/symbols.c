@@ -177,6 +177,9 @@ static int stroke(HDC dc, const char *name, int x, int y, COLORREF color, int si
         {unit(side, 5),unit(side, 14)}, {unit(side, 3),unit(side, 13)}, {unit(side, 2),unit(side, 10)}};
     PolyBezier(dc, arc, sizeof(arc) / sizeof(arc[0]));
     MoveToEx(dc, unit(side, 2), unit(side, 1), NULL); LineTo(dc, unit(side, 2), unit(side, 6)); LineTo(dc, unit(side, 7), unit(side, 6));
+  } else if (!strcmp(name, "tick")) {
+    MoveToEx(dc, unit(side, 2), unit(side, 8), NULL);
+    LineTo(dc, unit(side, 6), unit(side, 12)); LineTo(dc, unit(side, 14), unit(side, 4));
   } else if (!strcmp(name, "up")) {
     MoveToEx(dc, unit(side, 4), unit(side, 10), NULL); LineTo(dc, unit(side, 8), unit(side, 6)); LineTo(dc, unit(side, 12), unit(side, 10));
   } else if (!strcmp(name, "browse")) {
