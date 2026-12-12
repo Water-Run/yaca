@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-12
+Date: 2026-12-13
 File: selftest.lua
 Description: Built-in checks used to verify a build on a target machine without a person at the screen: renders the windows into BMP files, performs an HTTPS request, and exercises the tools against a scratch folder. Each writes a plain-text report.
 ]]
@@ -11,7 +11,7 @@ local sched = require("yaca.sched")
 local http = require("yaca.http")
 local kit = require("yaca.ui.kit")
 local window = require("yaca.ui.window")
-local dialogs = require("yaca.ui.dialogs")
+local approval = require("yaca.ui.approval")
 local t = require("yaca.i18n").t
 local tools = require("yaca.agent.tools")
 local prompt = require("yaca.agent.prompt")
@@ -90,6 +90,27 @@ function M.ui(app_module, directory)
         if not ok then error(filename .. ": " .. tostring(err)) end
         report[#report + 1] = filename .. " ok"
     end
+    -- Test the application-painted progress line even on hosts without cross-process desktop capture.
+    --@param panel table Active synthetic approval and progress callback.
+    --@param seconds integer Whole seconds remaining of this fifteen-second sample.
+    --@return integer Number of foreground pixels in the second row.
+    --@effect Renders and rereads the native 24-bit bottom-up BMP of this child only.
+    --@error Fails for an unreadable frame, a blank indicator or the wrong fractional length.
+    local function measure(panel, seconds)
+        local filename = "review-" .. seconds .. ".bmp"
+        panel.progress("checking", seconds, seconds * 1000 // 15)
+        capture(panel.id, filename)
+        local image = assert(native.fs_read(util.join(directory, filename)))
+        local w, h = string.unpack("<I4I4", image, 19)
+        local row = 55 + (h - 2) * ((w * 3 + 3) & ~3)
+        local ink, active = image:sub(row + 9, row + 11), 0
+        for x = 1, w - 2 do
+            local pixel = row + x * 3
+            if image:sub(pixel, pixel + 2) == ink then active = active + 1 end
+        end
+        assert(math.abs(active - w * seconds / 15) < 5, "bad approval meter " .. active .. " of " .. w)
+        return active
+    end
     -- Fill the transcript, capture each window, then quit.
     --@param none No arguments.
     --@return nil No return value.
@@ -148,13 +169,17 @@ function M.ui(app_module, directory)
         page(menu.shells, "shells.bmp")
         page(menu.about, "about.bmp")
         page(menu.connections, "connections.bmp")
-        local approval, finish = dialogs.approval(view.window, {
+        local panel = assert(approval.show(view, {
             kind = "exec", reason = "exec", tool = "exec", workspace = "C:\\Users\\Admin",
             description = "dir logs /o-s\n\n(in C:\\Users\\Admin)",
-        }, ignore)
+        }, ignore, ignore))
+        local early = measure(panel, 12)
+        local later = measure(panel, 9)
+        assert(later < early)
+        report[#report + 1] = "review line pixels " .. early .. " -> " .. later
         pause(900)
-        capture(approval, "approval.bmp")
-        finish("deny")
+        capture(view.window, "approval.bmp")
+        panel.close()
         page(menu.open, "history.bmp")
         page(menu.help, "guide.bmp")
         page(menu.shortcuts, "shortcuts.bmp")

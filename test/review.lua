@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-12
+Date: 2026-12-13
 File: review.lua
 Description: Exercise real application windows, the review countdown and both network conversations on isolated loopback endpoints. Only a synthetic marker can be written inside the fixture.
 ]]
@@ -13,6 +13,7 @@ local cases = {
     { "allow", "ALLOW", true }, { "deny", "DENY" }, { "ask", "ASK" },
     { "incomplete", "ALLOW" }, { "tool", "ALLOW" }, { "early", "ALLOW" },
     { "deadline", "ALLOW" }, { "manual delete", "ALLOW" },
+    { "short", "ALLOW" }, { "inspect", "ALLOW" }, { "stop", "ALLOW" },
 }
 
 for _, row in ipairs(cases) do
@@ -24,7 +25,7 @@ for _, row in ipairs(cases) do
     --@error Raises for tool leakage, a missing prompt, uncontrolled fallback, duplicate delivery or unauthorized writes.
     f.case("Permission review " .. row[1], function(root, data)
         local scenario = row[1]
-        f.configure(data, f.wire.listen())
+        f.configure(data, f.wire.listen(), nil, nil, scenario == "short" and "[Agent]\r\nReviewSeconds=3\r\n" or "")
         local marker = root .. "\\review-proof.txt"
         local deletion = scenario == "manual delete"
         if deletion then assert(native.fs_write(marker, "original", true)) end
@@ -37,7 +38,11 @@ for _, row in ipairs(cases) do
         if not deletion then args.content = "verified" end
         local calls = { { deletion and "delete" or "write", args, "one" } }
         f.answer(peer, f.stream("openai", nil, calls))
-        local dialog = f.control(nil, nil, "Approval needed")
+        local dialog = f.control(main, nil, "Approval needed")
+        assert(f.op(main, "enabled") == 1 and not f.find(0, "YacaWindow", nil, 2), "authorization opened a second window")
+        for _, caption in ipairs({ "Deny", "Allow", "Details" }) do
+            assert(f.op(f.control(dialog, "Button", caption), "point", 0) == 1, caption .. " not reachable")
+        end
         if deletion then
             assert(not f.wire.request(320), "deletion was delegated to the reviewer")
             f.click(dialog, "Deny")
@@ -47,13 +52,38 @@ for _, row in ipairs(cases) do
             assert(request.messages[2].content:find("review-proof.txt", 1, true))
             assert(not native.fs_stat(marker))
             local body = f.stream("openai", row[2], scenario == "tool" and calls or nil, scenario == "incomplete")
-            if scenario == "deadline" or scenario == "early" then
+            if scenario == "stop" or scenario == "inspect" then
                 f.answer(reviewer, "", 200, body)
-                if scenario == "deadline" then
+                if scenario == "stop" then
+                    f.click(main, "Stop")
+                    f.expect(main, "Stopped.")
+                    assert(not f.find(main, "YacaWindow", "Approval needed"))
+                    pcall(f.wire.respond, reviewer, body, false)
+                    f.wait(240)
+                    assert(not native.fs_stat(marker) and not f.wire.request(220))
+                    f.op(main, "close")
+                    f.exit(0)
+                    return
+                end
+                assert(f.op(f.control(dialog, "Button", "Details"), "point", 1) == 1)
+                local details = f.control(nil, nil, "Action details")
+                assert(f.op(main, "enabled") == 0 and not f.find(details, "Button", "Allow"))
+                f.expect(details, "review-proof.txt")
+                f.expect(details, "Full arguments")
+                pcall(f.wire.respond, reviewer, body, false)
+                f.click(details, "Close")
+                assert(f.op(main, "enabled") == 1 and f.control(main, nil, "Approval needed") == dialog)
+                f.control(dialog, "Static", "Review stopped. Confirm this action.")
+                assert(not native.fs_stat(marker) and not f.wire.request(210))
+                assert(f.op(f.control(dialog, "Button", "Deny"), "point", 1) == 1)
+            elseif scenario == "deadline" or scenario == "early" or scenario == "short" then
+                f.answer(reviewer, "", 200, body)
+                if scenario ~= "early" then
                     local started = native.now_ms()
                     f.control(dialog, "Static", "Review timed out. Confirm this action.")
                     local elapsed = (native.now_ms() - started) & 0xffffffff
-                    assert(elapsed >= 12000 and elapsed < 21000, elapsed)
+                    local target = scenario == "short" and 3000 or 15000
+                    assert(elapsed >= target - 1100 and elapsed < target + 3000, elapsed)
                     assert(not native.fs_stat(marker))
                 end
                 f.click(dialog, "Deny")
@@ -71,11 +101,16 @@ for _, row in ipairs(cases) do
         assert(next_body.tools and next_body.messages[#next_body.messages].role == "tool")
         f.answer(next_peer, f.stream("openai", "REVIEW_FINISHED"))
         f.expect(main, "REVIEW_FINISHED")
+        assert(not f.find(main, "YacaWindow", "Approval needed"))
+        if scenario == "allow" then f.expect(main, "Allowed by review") end
         assert(not f.wire.request(150))
         f.op(main, "close")
         f.exit(0)
         local saved = assert(sessions.load(data, sessions.list(data)[1].id))
         assert(#saved.messages == 4 and saved.messages[3].role == "tool")
+        local verdict = scenario == "allow" and "review_allow" or scenario == "deny" and "review_deny" or "deny"
+        assert(saved.messages[3].decision == verdict)
+        for _, message in ipairs(next_body.messages) do assert(message.decision == nil, "local verdict leaked to model") end
         if row[3] then assert(native.fs_read(marker) == "verified" and not saved.messages[3].is_error)
         elseif deletion then assert(native.fs_read(marker) == "original")
         else assert(not native.fs_stat(marker) and saved.messages[3].is_error) end

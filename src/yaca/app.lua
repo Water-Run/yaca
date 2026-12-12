@@ -19,6 +19,7 @@ local window = require("yaca.ui.window")
 local tabs = require("yaca.ui.tabs")
 local reader = require("yaca.ui.reader")
 local dialogs = require("yaca.ui.dialogs")
+local approval = require("yaca.ui.approval")
 local question = require("yaca.ui.question")
 local appearance = require("yaca.ui.appearance")
 local motion = require("yaca.ui.motion")
@@ -293,7 +294,9 @@ local function refresh(app, state)
             app.settings.reverse and "Shift+Enter" or "Enter", t("input_" .. app.settings.order[1]),
             app.settings.reverse and "Enter" or "Shift+Enter")
     window.set_context(app.window, session, loop.can_resume(app.agent), last_reply(session.facts or session.messages) ~= nil)
-    if #app.agent.guides + #app.agent.queue > 0 then state = t("waiting_input", #app.agent.guides, #app.agent.queue) end
+    if app.reviewing then state = t("status_review")
+    elseif app.deferred or app.pending_approval then state = t("waiting_approval")
+    elseif #app.agent.guides + #app.agent.queue > 0 then state = t("waiting_input", #app.agent.guides, #app.agent.queue) end
     window.set_status(app.window, state, configured and app.settings.model or t("connect"), usage, app.settings.permission)
     local title = session.title ~= "" and session.title or app.start_title
     local symbol = #session.messages > 0 and "chat" or "home"
@@ -308,52 +311,84 @@ local function refresh(app, state)
     if app.nav_flag ~= flag then app.nav_flag = flag navigation.paint(app.host) end
 end
 
--- Present an approval only when the user is looking at the conversation that requested it.
+-- Retire a pending review without implicitly answering it, including during cancellation.
+--@param chat table Conversation whose current request owns the reviewer and panel.
+--@return nil No return value.
+--@effect Stops the independent request, clears the pending identity and releases the child controls.
+local function retire_approval(chat)
+    local panel = chat.pending_approval
+    chat.pending_approval, chat.deferred, chat.reviewing = nil, nil, nil
+    if panel then panel.close() end
+end
+
+-- Present a pending operation in its own visible chat. Background requests wait for that tab.
 --@param chat table Conversation awaiting a tool choice.
 --@return nil No return value.
---@effect Opens the modal review and binds the response to this agent's precise request key.
+--@effect Associates the one-use decision, local controls and reviewer with the exact request.
 local function review(chat)
     local request = chat.deferred
     if not request or not chat.tab.selected or chat.closed or chat.host.minimized then return end
     chat.deferred = nil
-    if chat.agent.pending_question ~= request.key then return end
-    local cancel_review
-    -- Resume the issuing coroutine with the user's decision.
-    --@param answer string Approval or refusal for this operation.
+    if chat.agent.pending_question ~= request.key or chat.agent.cancelled then return end
+    local panel
+    -- Consume the authorization before waking the agent, which may immediately ask about its next action.
+    --@param decision string Allow or deny, with a review prefix for an independent model decision.
     --@return nil No return value.
-    --@effect Releases the modal review and wakes the associated task.
-    local function answer(answer)
-        if cancel_review then cancel_review() end
-        chat.pending_approval, chat.reviewing = nil, nil
-        log.write(chat.host.settings, answer, chat.session)
+    --@effect Disposes of the current panel, updates the timeline and wakes only the matching task.
+    local function answer(decision)
+        if chat.closed or chat.host.quitting or chat.pending_approval ~= panel
+            or chat.agent.pending_question ~= request.key or chat.agent.cancelled then return end
+        retire_approval(chat)
+        log.write(chat.host.settings, decision, chat.session)
         refresh(chat, t("thinking"))
-        loop.answer(chat.agent, request.key, answer)
+        loop.answer(chat.agent, request.key, decision)
     end
-    local _, finish, progress = dialogs.approval(chat.host.root, request, answer)
-    chat.pending_approval = finish
-    if request.automatic then
-        -- Manual input always takes precedence. A stale reviewer cannot act on a different tab.
-        --@param verdict string Current review phase or decision.
-        --@param seconds integer|nil Seconds left for this request.
+    -- Do not let a concurrent reviewer decide while the user is inspecting the requested action.
+    --@param none Uses the same panel identity as the decision handler.
+    --@return nil No return value.
+    --@effect Cancels only automatic review. Manual actions remain attached to the conversation.
+    local function take_over()
+        if chat.pending_approval ~= panel or not chat.reviewing then return end
+        if panel.cancel then panel.cancel() panel.cancel = nil end
+        chat.reviewing = nil
+        log.write(chat.host.settings, "review_manual", chat.session)
+        panel.progress("taken")
+        refresh(chat, t("waiting_approval"))
+    end
+    panel = approval.show(chat.window, request, answer, take_over)
+    if not panel then
+        window.notice(chat.window, t("approval_unavailable"), true)
+        -- Wait until the requesting coroutine has registered its suspension key.
+        --@param none Captures this request only.
         --@return nil No return value.
-        --@effect Resolves only the matching approval, or leaves the user in control on uncertainty.
-        local function result(verdict, seconds)
-            if chat.closed or chat.host.quitting or chat.pending_approval ~= finish then return end
-            if verdict == "allow" or verdict == "deny" then
-                finish("review_" .. verdict)
-            else
-                if verdict ~= "checking" then log.write(chat.host.settings, "review_manual", chat.session) end
-                local checking = verdict == "checking"
-                if not not chat.reviewing ~= checking then
-                    chat.reviewing = checking
-                    refresh(chat, t(checking and "status_review" or "waiting_approval"))
-                end
-                progress(verdict, seconds)
-            end
-        end
-        local ok, cancel = pcall(reviewer.start, chat.agent, request, result)
-        if ok then cancel_review = cancel else result("manual") end
+        --@effect Declines an action that could not be displayed.
+        sched.after(1, function() answer("deny") end)
+        return
     end
+    chat.pending_approval = panel
+    if not request.automatic then return end
+    -- Apply time updates and accept one final verdict, ignoring stale callbacks after manual intervention.
+    --@param verdict string Current review phase or independent decision.
+    --@param seconds integer|nil Whole seconds remaining.
+    --@param fraction integer|nil Remaining fraction in thousandths.
+    --@return nil No return value.
+    --@effect Repaints just this strip, retiring automation on uncertainty.
+    local function result(verdict, seconds, fraction)
+        if chat.closed or chat.host.quitting or chat.pending_approval ~= panel then return end
+        if verdict == "allow" or verdict == "deny" then
+            answer("review_" .. verdict)
+            return
+        end
+        local checking = verdict == "checking"
+        if not checking then log.write(chat.host.settings, "review_manual", chat.session) end
+        if not not chat.reviewing ~= checking then
+            chat.reviewing = checking
+            refresh(chat, t(checking and "status_review" or "waiting_approval"))
+        end
+        panel.progress(verdict, seconds, fraction)
+    end
+    local ok, cancel = pcall(reviewer.start, chat.agent, request, result)
+    if ok then panel.cancel = cancel else result("manual") end
 end
 
 -- Build the agent callbacks that drive the window.
@@ -429,18 +464,20 @@ local function agent_ui(app)
         --@param call table Tool call.
         --@param description string Human description.
         --@param state string "running" or "denied".
+        --@param decision string|nil Explicit reviewer or user verdict for this single operation.
         --@return nil No return value.
-        on_tool = function(call, description, state)
-            window.tool_line(view, call.name, description, state)
+        on_tool = function(call, description, state, decision)
+            window.tool_line(view, call.name, description, state, decision)
             if state == "running" then refresh(app, t("running_tool", call.name)) end
         end,
         -- Show the head of a tool result.
         --@param call table Tool call.
         --@param text string Result text.
         --@param failed boolean True when the call failed.
+        --@param decision string|nil One-time decision already shown on the tool line.
         --@return nil No return value.
-        on_tool_result = function(call, text, failed)
-            window.tool_result(view, text, failed)
+        on_tool_result = function(call, text, failed, decision)
+            window.tool_result(view, text, failed, decision)
             refresh(app, t("thinking"))
         end,
         -- Show a notice; known keys are translated.
@@ -467,7 +504,7 @@ local function agent_ui(app)
             if app.closed or app.host.quitting then return end
             if busy then app.failed = nil
             else
-                app.deferred, app.reviewing = nil, nil
+                retire_approval(app)
                 if not app.tab.selected then app.unread = app.failed and "tab_error" or "tab_done" end
                 sync(app)
             end
@@ -745,6 +782,7 @@ end
 --@effect Retires motion and side questions before releasing native handles. The XML is left alone.
 local function discard(chat)
     chat.closed = true
+    retire_approval(chat)
     if chat.cancel_probe then chat.cancel_probe() end
     if chat.host.last == chat then chat.host.last = nil end
     question.close(chat)
@@ -875,7 +913,8 @@ local function apply_settings(app)
             if chat.agent.running then
                 chat.settings.user_rules, chat.settings.user_prompt = app.settings.user_rules, app.settings.user_prompt
                 chat.settings.prefer_shell = app.settings.prefer_shell
-                for _, key in ipairs({ "shell_order", "remotes", "control_mode", "prompt_style", "lua_enabled", "lua_libraries", "lua_timeout", "lua_budget" }) do
+                for _, key in ipairs({ "shell_order", "remotes", "control_mode", "prompt_style", "review_seconds",
+                    "lua_enabled", "lua_libraries", "lua_timeout", "lua_budget" }) do
                     chat.settings[key] = app.settings[key]
                 end
                 chat.settings.order, chat.settings.reverse = app.settings.order, app.settings.reverse
@@ -1213,6 +1252,7 @@ local function on_menu(app, id)
     elseif id == menu.stop then
         if chat.agent.running and not chat.agent.cancelled then
             chat.stop_tick = native.now_ms()
+            retire_approval(chat)
             log.write(app.settings, "stopping", chat.session)
             refresh(chat, t("stopping"))
             native.ui_enable(chat.window.stop, false)
@@ -1411,6 +1451,7 @@ function M.quit(app, confirmed)
         local chat = tab.chat
         if chat then
             if chat.cancel_probe then chat.cancel_probe() end
+            retire_approval(chat)
             question.close(chat)
             motion.stop(chat.window)
             if chat.agent.running then loop.cancel(chat.agent) end

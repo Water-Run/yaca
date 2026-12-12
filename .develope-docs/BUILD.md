@@ -87,6 +87,7 @@ build/host/comments.exe --summary-only --inventory build/coverage.txt
 build/host/lua.exe test/run.lua
 build/host/lua.exe test/protected.lua build/out/yaca.exe
 build/host/lua.exe test/review.lua build/out/yaca.exe
+build/host/lua.exe test/inline.lua build/out/yaca.exe
 build/host/lua.exe test/stop.lua build/out/yaca.exe
 build/host/lua.exe test/window.lua build/out/yaca.exe
 build/host/lua.exe test/tasks.lua build/out/yaca.exe
@@ -105,7 +106,8 @@ build/host/lua.exe test/shells.lua
 
 | 脚本 | 核对范围 |
 |---|---|
-| `test/review.lua` | 模型判断的允许、拒绝、歧义、过期、半截回复、工具调用和删除回退 |
+| `test/review.lua` | 模型判断的允许、拒绝、歧义、过期、半截回复、工具调用、停止、查看详情和删除回退 |
+| `test/inline.lua` | 双语审批栏的命中、设置、时限、缩放和标签切换。断开显示的 2008 跨进程取图失败时明确记为跳过，另核对程序内 `review line pixels` 与实时时间文字 |
 | `test/stop.lua` | 嵌套 PowerShell 的停止延迟、停止日志和 XML 结果 |
 | `test/protected.lua` | 当前用户保护、拒绝明文、提示泄露检查、重启后取消、错误密码和重试。解锁成功后原消息只发送一次，核对配置及日志 |
 | `test/window.lua` | 归档重建、远程设置、提权、工作树、服务预设、九类设置、数值越界、时间轴、草稿和托盘 |
@@ -200,8 +202,8 @@ schtasks /Delete /TN yacaui /F
 把同一个 32 位 exe 复制到独立目录，在主窗口选择一个空工作目录，从服务预设中选择模型，或在自定义连接中填写协议、
 接口地址和模型 ID。设置 Std 权限。两种协议分别创建新对话，执行以下两轮：
 
-1. 要求模型用 `write` 创建 `proof.txt`，内容为 `YACA_OK`。核对确认框里的文件名和
-   内容，允许一次。模型答复后，检查文件恰为 7 字节。
+1. 要求模型用 `write` 创建 `proof.txt`，内容为 `YACA_OK`。在对话内选择详情，
+   核对文件名和内容，返回对话后允许一次。检查文件恰为 7 字节。
 2. 在工作目录的 `input.txt` 写入随机标记。消息中只给文件名，要求模型用 `read`
    读取并回答标记。核对最终回复，退出后检查 `__yaca__/CONTEXT/` 中的 XML 会话，
    确认两次工具结果的 ID 都与相应调用匹配。

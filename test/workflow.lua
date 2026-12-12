@@ -149,7 +149,7 @@ f.case("RDP alias, additional instructions and user denial", function(root, data
     local second, question = f.request()
     assert(question.messages[#question.messages].content:find("LAB_RULE", 1, true))
     f.answer(second, f.stream("openai", nil, { { "rdp", { target = "lab" }, "rdp2" } }))
-    f.click(f.control(nil, nil, "Approval needed"), "Deny")
+    f.click(f.control(main, nil, "Approval needed"), "Deny")
     local final, answer = f.request()
     assert(answer.messages[#answer.messages].content:find("denied", 1, true))
     f.answer(final, f.stream("openai", "RDP_DENIED"))

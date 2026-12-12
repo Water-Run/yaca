@@ -65,7 +65,7 @@ end
 local function section(name)
     if name == "theme" or name == "text_scale" or name == "animate" or name == "high_contrast" or
         name:match("^prefer_") or name:match("^light_") then return "appearance" end
-    if name == "prompt_style" or name == "mode_order" then return "modes" end
+    if name == "prompt_style" or name == "mode_order" or name == "review_seconds" then return "modes" end
     if name == "order" or name == "prefix" or name == "reverse" then return "priorities" end
     if name == "shell_order" then return "shells" end
     if name == "profiles" then return "connections" end

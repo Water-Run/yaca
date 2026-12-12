@@ -148,6 +148,18 @@ void yaca_open_events(lua_State *L);
  */
 void yaca_open_ui(lua_State *L);
 
+/* Retry a blank application self-test frame through the window's native print handler.
+ * @param window HWND Self-test window or private fixture owned by the test caller.
+ * @param memory HDC Destination device context with its bitmap selected.
+ * @param pixels const_BYTE* DIB backing storage owned by the caller.
+ * @param width int Image width in pixels.
+ * @param height int Image height in pixels.
+ * @param channels int Bytes per pixel in the DIB, three or four.
+ * @return int result Nonzero when the middle of the image contains more than a single flat color.
+ * @effect Flushes GDI and retries only a blank frame, without changing window activation.
+ */
+int yaca_check_capture(HWND window, HDC memory, const BYTE *pixels, int width, int height, int channels);
+
 /* @struct yaca_menu_colors Per-window menu colors and metrics supplied by the UI thread.
  * @field font HFONT Shared user interface font.
  * @field dpi int Pixels per inch for this window.

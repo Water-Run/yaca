@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-12
+Date: 2026-12-13
 File: stop.lua
 Description: Time Stop during a private, finite cmd to Windows PowerShell wait. The fixture approves only its own loopback request and never uses a saved connection or real conversation.
 ]]
@@ -27,7 +27,7 @@ f.case("Stop during nested PowerShell", function(root, data)
     f.answer(peer, f.stream("openai", nil, { { "exec", { command = command, timeout = 600 } } }))
     local review = f.request()
     f.answer(review, f.stream("openai", "ASK"))
-    f.click(f.control(nil, nil, "Approval needed"), "Allow")
+    f.click(f.control(main, nil, "Approval needed"), "Allow")
     -- The file belongs to the disposable workspace and can only be written by the child.
     --@param none Captures the private directory.
     --@return boolean True after Windows PowerShell begins the test.

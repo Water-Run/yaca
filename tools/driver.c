@@ -241,7 +241,8 @@ static int reachable(HWND window, POINT point)
  *   Highlighted returns the selection endpoints. Bounds returns the four screen edges.
  *   Point checks or clicks an unobscured client point and returns success as an integer.
  *   Children returns a table of direct visible window identifiers. Class returns a control class.
- *   Option reads a bounded fixture combo caption. Focus reports keyboard focus in the target thread.
+ *   Option reads a bounded fixture combo caption. Expanded checks its native popup state.
+ *   Focus reports keyboard focus in the target thread.
  * @effect Exercises only the child frame and measures synchronized pointer, CPU and GDI work.
  * @ownership Releases temporary text buffers.
  * @error Raises for stale controls, unrecognized actions or hung windows.
@@ -382,6 +383,7 @@ static int operate(lua_State *L)
   else if (!strcmp(action, "trees")) result = send_control(window, 0x1105, 0, 0);
   else if (!strcmp(action, "selection")) result = send_control(window, LB_GETCURSEL, 0, 0) + 1;
   else if (!strcmp(action, "choices")) result = send_control(window, CB_GETCOUNT, 0, 0);
+  else if (!strcmp(action, "expanded")) result = send_control(window, CB_GETDROPPEDSTATE, 0, 0);
   else if (!strcmp(action, "option")) {
     WCHAR kind[32], caption[1024] = {0};
     luaL_argcheck(L, GetClassNameW(window, kind, 32) && !lstrcmpiW(kind, L"ComboBox"), 1, "expected a combo");
@@ -657,7 +659,8 @@ static int capture(lua_State *L)
   DWORD *pixels = NULL;
   HBITMAP bitmap = CreateDIBSection(screen, &info, DIB_RGB_COLORS, (void **)&pixels, NULL, 0);
   HGDIOBJ old = bitmap && dc ? SelectObject(dc, bitmap) : NULL;
-  BOOL ok = old && PrintWindow(window, dc, 0) && GdiFlush();
+  if (old) PrintWindow(window, dc, 0);
+  BOOL ok = old && yaca_check_capture(window, dc, (const BYTE *)pixels, w, h, 4);
   if (ok) {
     unsigned char *line = rgb;
     for (int y = 0; y < h; ++y) {

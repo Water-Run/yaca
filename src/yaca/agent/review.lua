@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-12
+Date: 2026-12-13
 File: review.lua
 Description: Independent, time-bounded review of a single proposed action. The reviewer cannot execute tools, extend its deadline or grant a permission for another operation.
 ]]
@@ -10,7 +10,7 @@ local config = require("yaca.config")
 local model = require("yaca.model")
 local sched = require("yaca.sched")
 local util = require("yaca.util")
-local M = { timeout = 15000 }
+local M = {}
 
 local policy = [[You review one proposed Windows operation for the user. You have no tools.
 Output exactly ALLOW, DENY or ASK, with no other text. Judge the actual arguments and paths.
@@ -54,16 +54,18 @@ end
 -- Review a visible, pending action without sharing tool history, project instructions or cancellation handles.
 --@param agent table Owner of the pending permission request.
 --@param request table Fixed identity, scope, tool description and normalized parameters.
---@param report function Receives checking and seconds remaining, or a final verdict.
---@return function Idempotent cancellation for closing the dialog or taking over manually.
+--@param report function Receives the phase, remaining whole seconds and remaining thousandths, or a final verdict.
+--@return function Idempotent cancellation when a request is retired or the user takes over.
 --@effect Starts at most one separate model request. A deadline, failure or human action retires the review.
 function M.start(agent, request, report)
     local started = native.now_ms()
+    local duration = (config.number("review_seconds", tostring(agent.settings.review_seconds)) or config.REVIEW_SECONDS) * 1000
+    local cadence = (agent.settings.animate == false or agent.settings.high_contrast) and 1000 or 40
     local retired, timer, http_id
     -- Calculate the remaining duration from the wall clock tick counter, including wraparound.
     --@param none Captures the initial tick.
     --@return integer Milliseconds left, at most zero after expiry.
-    local function left() return M.timeout - ((native.now_ms() - started) & 0xffffffff) end
+    local function left() return duration - ((native.now_ms() - started) & 0xffffffff) end
     -- Disarm both sources of late results, without touching the chat's main request.
     --@param none Captures this review's timer and transport.
     --@return nil No return value.
@@ -85,7 +87,7 @@ function M.start(agent, request, report)
         if agent.pending_question ~= request.key or agent.cancelled or agent.steered then return end
         report(verdict)
     end
-    -- Update the dialog from elapsed time without accumulating timer drift.
+    -- Update the conversation strip from elapsed time without accumulating timer drift.
     --@param none Uses this request's independent deadline.
     --@return nil No return value.
     --@effect Replaces its one-shot timer or returns control to the user.
@@ -93,8 +95,8 @@ function M.start(agent, request, report)
         if retired then return end
         local ms = left()
         if ms <= 0 then finish("timeout") return end
-        report("checking", (ms + 999) // 1000)
-        timer = sched.after(math.min(ms, 1000), countdown)
+        report("checking", (ms + 999) // 1000, math.max(1, ms * 1000 // duration))
+        if not retired then timer = sched.after(math.min(ms, cadence), countdown) end
     end
     -- Remember the review connection separately from the active task.
     --@param id integer Native HTTP operation id.
@@ -133,7 +135,7 @@ function M.start(agent, request, report)
         countdown()
         sched.spawn(run, failed)
     end
-    report("checking", 15)
+    report("checking", duration // 1000, 1000)
     timer = sched.after(1, begin)
     return cancel
 end

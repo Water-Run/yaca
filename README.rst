@@ -431,7 +431,7 @@ then send the following request in the main window.
    Save the diagnosis as summary.txt in this folder.
 
 .. image:: docs/images/en/approval.png
-   :alt: The proposed file name, workspace and full text of summary.txt
+   :alt: Proposed write to summary.txt with a countdown in the chat
    :align: center
 
 You can allow or deny the write during the countdown. It proceeds as
@@ -511,12 +511,16 @@ and cannot grant tools. Return to the chat and click **U**. Choose
 
 **Model review** sends the task, folder, tool and arguments to the same
 model in a separate request. This may incur a charge. The review cannot
-call tools. Approval runs the action once. A refusal skips it. If the
-answer is unclear or takes over 15 seconds, you decide instead.
+call tools. The remaining time appears in the chat. If the answer is
+unclear or the time expires, you decide. Under **Settings > Permission
+modes**, set **Review timeout** to 3 through 120 seconds. The default
+is 15 seconds. A change applies to the next review.
 
-In an approval dialog, **Allow** covers only the displayed action.
-**Deny** or closing the dialog skips it. Repeating an action three or
-more times in succession requires individual confirmation.
+The action appears above the input area. **Details** shows the folder,
+targets and full arguments. Opening it stops automatic review. Close
+the details and choose **Allow** to run the action once or **Deny** to
+skip it. Repeating an action three or more times in succession requires
+individual confirmation.
 
 5.3 Windows account permissions
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

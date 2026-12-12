@@ -77,11 +77,11 @@ local function reference(settings)
             { "Ctrl+B", "navigation" }, { "Ctrl+M", "reader" }, { "Ctrl+,", "connections" },
             { "F2", "rename_chat" }, { "Ctrl+S", "save_binding" }, { "Ctrl+W", "close_tab" }, { "Ctrl+Tab", "next_tab" }, { "Ctrl+Shift+Tab", "previous_tab" },
             { "Ctrl+Shift+PgUp", "tab_left" }, { "Ctrl+Shift+PgDn", "tab_right" },
-            { "Ctrl+1…8 / 9", "key_tab" }, { "Alt+F4", "key_close" } },
+            { "Ctrl+1…8 / Ctrl+9", "key_tab" }, { "Alt+F4", "key_close" } },
         { t("priorities"), { "Ctrl+L", "key_editor" }, { enter, "key_send", 1 }, { "Ctrl+Enter", "key_send", 2 },
             { "Alt+Enter", "key_send", 3 }, { newline, "key_newline" }, { "Ctrl+J", "btw" },
             { "Ctrl+Shift+C", "copy" }, { "Esc", "stop" }, { "Up / Down / Tab", "key_completion" },
-            { "Ctrl+Up / Down", "key_order" }, { "Ctrl+F / F3", "key_find" },
+            { "Ctrl+Up / Ctrl+Down", "key_order" }, { "Ctrl+F / F3", "key_find" },
             { "Ctrl+Z,X,C,V,A", "key_edit" }, { "F1", "guide_title" }, { "Ctrl+F1", "shortcuts" } },
     }
     return groups

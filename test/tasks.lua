@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-12
+Date: 2026-12-13
 File: tasks.lua
 Description: Verify overlapping model requests, side questions, approval routing and independent editor state using a real private GUI, two protocols and synthetic loopback replies.
 ]]
@@ -77,7 +77,7 @@ f.case("Concurrent tabs, deferred approval, XML, history, overflow", function(ro
     local assessment, assessment_body = f.request()
     assert(not assessment_body.tools and #assessment_body.messages == 2)
     f.answer(assessment, f.stream("openai", "ASK"))
-    click(f.control(nil, nil, "Approval needed"), "Deny")
+    click(f.control(main, nil, "Approval needed"), "Deny")
     local tail, result = f.request()
     verify(result, "FIRST", true)
     f.answer(tail, f.stream("openai", "FIRST_DONE"))

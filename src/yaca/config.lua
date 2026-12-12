@@ -19,7 +19,9 @@ local appearance = require("yaca.ui.appearance")
 
 local M = { shell_defaults = { "pwsh", "powershell", "cmd" }, styles = { "Codewhale", "DSH", "OpenCode" } }
 
+M.REVIEW_SECONDS = 15
 M.LIMITS = { context_window = { 4096, 10000000 }, max_tokens = { 0, 1000000 }, timeout = { 10, 3600 },
+    review_seconds = control.bounds.review_seconds,
     recent_limit = { 1, 100 }, log_size = { 1, 1024 }, lua_timeout = { 1, 1800 }, lua_budget = { 1, 1000 },
     port = { 1, 65535 } }
 
@@ -230,6 +232,7 @@ local function read_settings(data_dir, document, source)
         user_rules = profiles.matrix("user", rules),
         user_prompt = (ini.get(document, "Permission.User", "SystemPrompt") or ""):gsub("%%0A", "\n"):gsub("%%25", "%%"),
         max_steps = integer(document, "Agent", "MaxSteps", 80, 1, 1000),
+        review_seconds = integer(document, "Agent", "ReviewSeconds", M.REVIEW_SECONDS, table.unpack(M.LIMITS.review_seconds)),
         workspace = util.trim(ini.get(document, "Agent", "Workspace") or ""),
         proxy = util.trim(ini.get(document, "Network", "ProxyUrl") or ""),
         timeout = integer(document, "Network", "TimeoutSeconds", 300, table.unpack(M.LIMITS.timeout)),
@@ -334,6 +337,7 @@ function M.save(settings, fill, preferences_only)
         for _, key in ipairs(profiles.axes) do ini.set(document, "Permission.User", key, settings.user_rules[key]) end
         ini.set(document, "Permission.User", "SystemPrompt", (util.lf(settings.user_prompt):gsub("%%", "%%25"):gsub("\n", "%%0A")))
         ini.set(document, "Agent", "MaxSteps", settings.max_steps)
+        ini.set(document, "Agent", "ReviewSeconds", settings.review_seconds or M.REVIEW_SECONDS)
         ini.set(document, "Agent", "Workspace", settings.workspace)
         ini.set(document, "Network", "ProxyUrl", settings.proxy)
         ini.set(document, "Network", "TimeoutSeconds", settings.timeout)

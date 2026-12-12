@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-12
+Date: 2026-12-13
 File: loop.lua
 Description: The agent loop. One user message starts a turn in a coroutine: call the model, stream its reply, check permission for each tool call, run the tool, feed results back and repeat until the model answers without tools, the step limit is reached or the user stops it.
 ]]
@@ -86,10 +86,11 @@ end
 --@param agent table Agent state.
 --@param call table Tool call with id, name and arguments (JSON text).
 --@param context table Tool context.
+--@param result table Pending tool result to annotate with the historical decision for this action.
 --@return string Result text for the model.
 --@return boolean True when the call failed or was refused.
---@effect Runs the tool, which may change files or start processes.
-local function run_call(agent, call, context)
+--@effect Records a completed review for display only and runs permitted tools, which may change files or start processes.
+local function run_call(agent, call, context, result)
     local tool = tools.get(call.name)
     if not tool then return "Unknown tool: " .. tostring(call.name), true end
     if (call.name == "pwsh" or call.name == "powershell") and not context.shells[call.name] then
@@ -148,7 +149,8 @@ local function run_call(agent, call, context)
             arguments = call.arguments, paths = paths })
         if agent.cancelled or agent.steered then return "Stopped by the user before the action ran.", true end
         if answer ~= "allow" and answer ~= "review_allow" then
-            agent.ui.on_tool(call, description, "denied")
+            result.decision = answer == "review_deny" and answer or "deny"
+            agent.ui.on_tool(call, description, "denied", result.decision)
             if answer == "review_deny" then return "Independent review denied this operation. Do not retry or route around the refusal.", true end
             return "The user denied this action. Do not retry it; ask or choose another way.", true
         end
@@ -159,12 +161,13 @@ local function run_call(agent, call, context)
             agent.ui.on_tool(call, description, "denied")
             return "Permissions or target changed during review. The action was not run.", true
         end
+        result.decision = answer
     end
     if (call.name == "ssh" or desktop) and context.ssh ~= agent.settings.remotes then
         return "Remote connection changed before dispatch.", true
     end
     if call.name == "lua" and agent.settings.lua_enabled == false then return "Lua tool disabled.", true end
-    agent.ui.on_tool(call, description, "running")
+    agent.ui.on_tool(call, description, "running", result.decision)
     return tool.run(context, args)
 end
 
@@ -196,12 +199,12 @@ local function dispatch(agent, context, calls, results)
         if agent.cancelled or agent.steered then
             result.content = "Skipped before execution because the user interrupted the turn."
         else
-            local ok, text, failed = pcall(run_call, agent, call, context)
+            local ok, text, failed = pcall(run_call, agent, call, context, result)
             if not ok then text, failed = "Tool error: " .. tostring(text), true end
             result.content = util.clip_middle(util.valid_utf8(text), tools.RESULT_LIMIT)
             result.is_error = failed or nil
             if not save(agent) then return end
-            agent.ui.on_tool_result(call, result.content, failed)
+            agent.ui.on_tool_result(call, result.content, failed, result.decision)
         end
     end
     if agent.cancelled or agent.steered then save(agent) end

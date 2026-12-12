@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-12
+Date: 2026-12-13
 File: manual_screens.lua
 Description: Capture bilingual documentation from the verified Win32 program with synthetic conversations, a private loopback server and a fresh local workspace. No real key or model request is involved.
 ]]
@@ -179,9 +179,9 @@ local function illustrate(root, data)
     f.click(main, t("send"))
     local write = f.request()
     f.answer(write, f.stream("openai", nil, { { "write", { path = "summary.txt", content = text.summary }, "write_log" } }))
-    local approval = f.control(nil, nil, t("approval_title"))
+    local approval = f.control(main, nil, t("approval_title"))
     local assess = f.request()
-    shot("approval", approval)
+    shot("approval", main)
     f.answer(assess, f.stream("openai", "ASK"))
     f.click(approval, t("deny"))
     local denial = f.request()

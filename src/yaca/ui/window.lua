@@ -232,7 +232,7 @@ function M.create(tab, handlers)
     --@effect Shows a compact action without moving the surrounding text.
     kit.on(self.transcript, "scroll", function(event)
         self.detached = event.number == 1
-        native.ui_show(self.latest, self.detached and not self.welcome)
+        native.ui_show(self.latest, self.detached and not self.welcome and not self.suppress_latest)
     end)
     -- Resume automatic scrolling at the last visible paragraph.
     --@param event table Activation of the arrow by keyboard or pointer.
@@ -274,9 +274,10 @@ function M.create(tab, handlers)
     --@effect Refreshes suggestions without moving the editor caret.
     function self.suggest(hide)
         local draft = native.ui_text(self.input)
-        self.matches = hide and {} or commands.match(draft, self.prefix)
+        self.matches = (hide or self.approval) and {} or commands.match(draft, self.prefix)
         local token = draft:match("^%S+") or ""
         local matched = commands.parse(draft, self.prefix) or #self.matches > 0
+        if self.approval then native.ui_enable(self.send, not not matched) end
         native.ui_flag(self.input, #self.matches, matched and #token or 0)
         native.ui_show(self.completion, #self.matches > 0)
         if #self.matches > 0 then
@@ -415,13 +416,22 @@ local function arrange(self)
     place(self.change, action_left, head_y + 5, 126, 36)
     place(self.resume, action_left - 130, head_y + 6, 120, 34)
     native.ui_show(self.resume, self.resumable == true)
-    local show = self.welcome
+    local show = self.welcome and not self.approval
     native.ui_show(self.transcript, not show)
     for _, id in ipairs({ self.greeting, self.intro }) do native.ui_show(id, show) end
     native.ui_show(self.setup, show and self.needs_setup)
-    place(self.transcript, left, g.header + 8, g.width, g.top - g.header - 16)
-    place(self.latest, (width - 34) // 2, g.top - 45, 34, 31)
-    native.ui_show(self.latest, self.detached == true and not show)
+    local edge = g.top
+    if self.approval then
+        local strip = math.min(134, math.max(100, g.top - g.header - 70))
+        edge = g.top - strip - 7
+        self.approval.layout(g.width, strip)
+        place(self.approval.id, left, edge, g.width, strip)
+    end
+    local visible = edge - g.header - 16
+    place(self.transcript, left, g.header + 8, g.width, math.max(1, visible))
+    place(self.latest, (width - 34) // 2, edge - 45, 34, 31)
+    self.suppress_latest = visible < 40
+    native.ui_show(self.latest, self.detached == true and not show and not self.suppress_latest)
     local w = math.min(890, g.width)
     local x = (left + right - w) // 2
     if not show then
@@ -478,11 +488,10 @@ local function arrange(self)
     native.ui_show(self.stop, self.busy == true)
     place(self.stop, start + 4, g.actions + 3, compact and 56 or 78, 34)
     start = start + gap + 7
-    local effort_w = compact and 69 or 92
+    local effort_w = compact and 79 or 92
     if g.width < 505 and self.busy then
         native.ui_show(self.check, false)
         start = start - 31
-        effort_w = 60
     else native.ui_show(self.check, true) end
     local model_right = send_x - effort_w - 12
     local combo_w = math.max(48, math.min(220, model_right - start - 32))
@@ -771,27 +780,35 @@ end
 --@param name string Tool name.
 --@param description string Human description; only its first line is shown.
 --@param state string "running" or "denied".
+--@param decision string|nil One-time human or model verdict, retained for the timeline only.
 --@return nil No return value.
 --@effect Changes the transcript.
-function M.tool_line(self, name, description, state)
+function M.tool_line(self, name, description, state, decision)
     if self.stream then M.end_reply(self, table.concat(self.stream.text)) end
     local first = util.lf((util.truncate(description, 200))):match("^[^\n]*") or ""
     if first:sub(1, #name + 1) == name .. " " then first = first:sub(#name + 2) end
-    local suffix = state == "denied" and ("  [" .. t("denied") .. "]") or ""
+    local verdict = decision == "deny" and "denied" or decision == "allow" and "permitted" or decision
+        or (state == "denied" and "denied")
     if not self.replaying then native.ui_chat(self.transcript, "begin") end
     M.append(self, "\194\187 " .. name .. "  ", { bold = true, color = M.COLORS.tool })
-    M.append(self, first .. suffix .. "\n", { mono = true, color = state == "denied" and ink.orange or ink.sky, scale = 94 })
+    if verdict then M.append(self, t(verdict) .. "  ", { color = state == "denied" and ink.orange or ink.green, scale = 93 }) end
+    M.append(self, first .. "\n", { mono = true, color = state == "denied" and ink.muted or ink.sky, scale = 94 })
     if not self.replaying then native.ui_chat(self.transcript, "end") end
 end
+
+
 
 -- Show the head of a tool result.
 --@param self table Window object.
 --@param text string Result text.
 --@param failed boolean True when the call failed.
+--@param decision string|nil Previously displayed verdict for this particular result.
 --@return nil No return value.
 --@effect Changes the transcript.
-function M.tool_result(self, text, failed)
-    if failed and text == "The user denied this action. Do not retry it; ask or choose another way." then
+function M.tool_result(self, text, failed, decision)
+    if failed and (text == "The user denied this action. Do not retry it; ask or choose another way."
+        or text == "Independent review denied this operation. Do not retry or route around the refusal.") then
+        if decision == "deny" or decision == "review_deny" then return end
         text = t("tool_declined")
     end
     local lines = util.lines(util.lf(text))
@@ -842,6 +859,7 @@ function M.render_conversation(self, messages)
     self.replaying = {}
     M.truncate(self, 0)
     self.stream = nil
+    local proposed = {}
     for _, message in ipairs(messages) do
         if message.role == "user" then
             M.user_message(self, message.content, message.delivery)
@@ -850,11 +868,13 @@ function M.render_conversation(self, messages)
                 M.speaker(self, "assistant")
                 M.append_markdown(self, message.content)
             end
-            for _, call in ipairs(message.tool_calls or {}) do
-                M.tool_line(self, call.name, util.truncate(call.arguments, 200), "running")
-            end
+            proposed = {}
+            for _, call in ipairs(message.tool_calls or {}) do proposed[call.id] = call end
         elseif message.role == "tool" then
-            M.tool_result(self, message.content, message.is_error)
+            local call = proposed[message.tool_call_id]
+            local refused = message.decision == "deny" or message.decision == "review_deny"
+            if call then M.tool_line(self, call.name, call.arguments, refused and "denied" or "running", message.decision) end
+            M.tool_result(self, message.content, message.is_error, message.decision)
         end
         if #self.replaying >= 1024 then
             M.append_runs(self, self.replaying)

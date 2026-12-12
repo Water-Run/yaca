@@ -97,7 +97,10 @@ typedef struct ui_span {
  * @field kind int One of the ui_kind values.
  * @field min_width int Minimum top-level width or fixed child form width in pixels.
  * @field min_height int Minimum top-level height or fixed child form height in pixels.
- * @field flag int Test status, split drag state or editor completion flag.
+ * @field flag int Test status, split drag state, remaining review time in thousandths or completion count.
+ * @field approval int Conversation-owned authorization panel with a thin time indicator.
+ * @field dropping int Combo navigation in progress, negative after native cancellation.
+ * @field selection int Last committed one-based combo selection, zero for no selection.
  * @field density int Logical list row height.
  * @field picture HBITMAP Optional decoded illustration owned by this control.
  * @field tip HWND Shared tooltip owned by a top-level frame, borrowed by registered controls.
@@ -166,7 +169,7 @@ typedef struct ui_handle {
   int kind;
   int min_width;
   int min_height;
-  int flag, density;
+  int flag, density, approval, dropping, selection;
   HBITMAP picture;
   HWND tip;
   WCHAR *hint;
@@ -412,6 +415,19 @@ static void paint_window(const ui_handle *handle, HDC dc)
     fill_area(dc, &part, palette(GRAY10, COLOR_WINDOW));
     part.top = part.bottom - scale(1);
     fill_area(dc, &part, palette(GRAY30, COLOR_WINDOWTEXT));
+  }
+  if (handle->approval) {
+    part = area;
+    part.bottom = max(1, scale(3));
+    fill_area(dc, &part, palette(GRAY20, COLOR_3DSHADOW));
+    if (handle->flag > 0) {
+      part.right = MulDiv(area.right, min(1000, handle->flag), 1000);
+      fill_area(dc, &part, palette(BLUE, COLOR_HIGHLIGHT));
+    } else if (handle->flag < 0) {
+      part.right = min(area.right, scale(44));
+      fill_area(dc, &part, palette(BLUE, COLOR_HIGHLIGHT));
+    }
+    outline(dc, area, palette(GRAY30, COLOR_WINDOWTEXT), 1);
   }
   if (handle->rule > 0) {
     part = area;
@@ -3000,6 +3016,26 @@ static LRESULT CALLBACK top_proc(HWND window, UINT message, WPARAM wparam, LPARA
     int code = HIWORD(wparam);
     if (lparam != 0) {
       if (control >= UI_MAX_HANDLES || g_handles[control].window != (HWND)lparam) return 0;
+      ui_handle *choice = g_handles + control;
+      if (choice->kind == UI_COMBO) {
+        if (code == CBN_DROPDOWN) choice->dropping = 1;
+        if (code == CBN_SELENDCANCEL && choice->dropping) choice->dropping = -1;
+        if (code == CBN_CLOSEUP || code == CBN_SELCHANGE) {
+          /* Windows reports intermediate arrow-key choices as changes,
+           * sometimes also after CLOSEUP. Only publish a final index. */
+          if (code == CBN_SELCHANGE && choice->dropping) return 0;
+          if (choice->dropping < 0)
+            SendMessageW(choice->window, CB_SETCURSEL, (WPARAM)(choice->selection - 1), 0);
+          choice->dropping = 0;
+          int value = (int)SendMessageW(choice->window, CB_GETCURSEL, 0, 0) + 1;
+          if (choice->selection != value) {
+            choice->selection = value;
+            yaca_event_push("ui", control, "select", 0, NULL, 0);
+          }
+          InvalidateRect(choice->window, NULL, FALSE);
+          return 0;
+        }
+      }
       if (g_handles[id].kind == UI_FORM && (code == EN_SETFOCUS || code == CBN_SETFOCUS || code == LBN_SETFOCUS || code == BN_SETFOCUS))
         reveal_field(window, (HWND)lparam);
       if (code == EN_SETFOCUS || code == EN_KILLFOCUS) {
@@ -3917,6 +3953,7 @@ static int l_ui_create(lua_State *L)
   g_handles[id].radio = kind == UI_CHECK && option_flag(L, "radio");
   g_handles[id].pose.mouth = g_handles[id].pose.companion = 1;
   g_handles[id].rail = option_flag(L, "rail");
+  g_handles[id].approval = kind == UI_PAGE && option_flag(L, "approval");
   g_handles[id].muted = option_flag(L, "muted");
   g_handles[id].danger = option_flag(L, "danger");
   if (kind == UI_BUTTON) {
@@ -4719,7 +4756,9 @@ static int fill_items(lua_State *L)
     free(text);
     lua_pop(L, 1);
   }
-  SendMessageW(handle->window, list ? LB_SETCURSEL : CB_SETCURSEL, (WPARAM)(luaL_optinteger(L, 3, 1) - 1), 0);
+  LRESULT result = SendMessageW(handle->window, list ? LB_SETCURSEL : CB_SETCURSEL,
+      (WPARAM)(luaL_optinteger(L, 3, 1) - 1), 0);
+  if (!list) handle->selection = (int)result + 1;
   return 0;
 }
 
@@ -4828,8 +4867,14 @@ static int l_ui_index(lua_State *L)
     return 1;
   }
   if (!lua_isnoneornil(L, 2)) {
-    SendMessageW(handle->window, handle->kind == UI_LIST ? LB_SETCURSEL : CB_SETCURSEL, (WPARAM)(luaL_checkinteger(L, 2) - 1), 0);
+    LRESULT index = SendMessageW(handle->window, handle->kind == UI_LIST ? LB_SETCURSEL : CB_SETCURSEL,
+        (WPARAM)(luaL_checkinteger(L, 2) - 1), 0);
+    if (handle->kind == UI_COMBO) handle->selection = (int)index + 1;
     return 0;
+  }
+  if (handle->kind == UI_COMBO && handle->dropping) {
+    lua_pushinteger(L, handle->selection);
+    return 1;
   }
   lua_pushinteger(L, (lua_Integer)SendMessageW(handle->window, handle->kind == UI_LIST ? LB_GETCURSEL : CB_GETCURSEL, 0, 0) + 1);
   return 1;
@@ -5673,7 +5718,7 @@ static int l_ui_fold(lua_State *L)
   return 1;
 }
 
-/* Lua: ui_flag(id, value) changes a connection light or editor completion mode.
+/* Lua: ui_flag(id, value) changes the state of a light, field, navigation item or review indicator.
  * @param L lua_State* Control id and display state, zero to clear.
  * @return int result No values.
  * @effect Repaints only the changed control.
@@ -5689,6 +5734,13 @@ static int l_ui_flag(lua_State *L)
     yaca_fx_start(handle->window, YACA_SELECT, handle->flag == 1 ? 256 : 0, flag == 1 ? 256 : 0, 155, 0, NULL, NULL);
   handle->flag = flag;
   handle->density = density;
+  if (handle->approval) {
+    RECT band;
+    GetClientRect(handle->window, &band);
+    band.bottom = max(1, scale(3));
+    InvalidateRect(handle->window, &band, FALSE);
+    return 0;
+  }
   if (handle->kind == UI_EDIT || handle->kind == UI_LABEL) handle->danger = flag != 0;
   if (handle->kind == UI_EDIT && !IsRectEmpty(&handle->field))
     InvalidateRect(GetParent(handle->window), &handle->field, FALSE);
@@ -5745,6 +5797,40 @@ static int write_bmp(const WCHAR *path, const BYTE *pixels, int width, int heigh
  */
 typedef BOOL (WINAPI *capture_window_fn)(HWND window, HDC dc, UINT flags);
 
+/* Detect blank frames returned as successful PrintWindow calls in a disconnected desktop session.
+ * @param window HWND Self-test or private test-process window.
+ * @param memory HDC Device context retaining the caller's DIB selection.
+ * @param pixels const_BYTE* DIB storage in either top-down or bottom-up row order.
+ * @param width int Bitmap width in pixels.
+ * @param height int Bitmap height in pixels.
+ * @param channels int Three BGR bytes and an optional unused high byte.
+ * @return int result Nonzero if either paint produced content below the caption.
+ * @effect Requests a second native paint only on an empty surface. Does not alter the desktop.
+ */
+int yaca_check_capture(HWND window, HDC memory, const BYTE *pixels, int width, int height, int channels)
+{
+  if (!pixels || width <= 0 || height <= 0 || (channels != 3 && channels != 4)) return 0;
+  const size_t stride = ((size_t)width * channels + 3) & ~(size_t)3;
+  /* An RDP session can return only an application icon on an empty frame.
+   * Ignore the outer bands in either orientation before accepting a paint. */
+  const int margin = height / 8;
+  for (int attempt = 0; attempt < 2; ++attempt) {
+    if (!GdiFlush()) return 0;
+    const BYTE *sample = pixels + (size_t)margin * stride;
+    for (int y = margin; y < height - margin; ++y) {
+      const BYTE *p = pixels + (size_t)y * stride;
+      for (int x = 0; x < width; ++x, p += channels)
+        if (p[0] != sample[0] || p[1] != sample[1] || p[2] != sample[2]) return 1;
+    }
+    if (attempt) break;
+    DWORD_PTR ignored;
+    if (!SendMessageTimeoutW(window, WM_PRINT, (WPARAM)memory,
+          PRF_CLIENT | PRF_ERASEBKGND | PRF_NONCLIENT | PRF_CHILDREN,
+          SMTO_ABORTIFHUNG, 3000, &ignored)) return 0;
+  }
+  return 0;
+}
+
 /* Lua: ui_capture(id, path) renders a window into a BMP file, for automated visual checks.
  * @param L lua_State* Lua state holding the window id and destination path.
  * @return int result 1 on success (true), 2 on failure (nil, message).
@@ -5792,7 +5878,11 @@ static int l_ui_capture(lua_State *L)
     ReleaseDC(handle->window, window_dc);
     if (!rendered) goto cleanup;
   }
-  if (!GdiFlush()) goto failed;
+  if (!yaca_check_capture(handle->window, memory, pixels, width, height, 3)) {
+    code = ERROR_INVALID_DATA;
+    operation = "empty application capture";
+    goto cleanup;
+  }
   operation = "write capture";
   if (!write_bmp(path, pixels, width, height)) goto failed;
   operation = NULL;

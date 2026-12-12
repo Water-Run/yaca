@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-12
+Date: 2026-12-13
 File: context.lua
 Description: Versioned YacaContext XML. Original messages form the durable facts. The model view stores a summary and references to the retained messages. Older terminal documents are read as import sources only.
 ]]
@@ -69,6 +69,8 @@ function M.header(head)
     return metadata(xml.parse(head:sub(1, stop - 1) .. "</Header></YacaContext>"))
 end
 
+local outcomes = { allow = true, deny = true, review_allow = true, review_deny = true }
+
 -- Encode one complete message and its tool relationships as explicit XML fields.
 --@param message table User, assistant or tool message.
 --@param seq integer One-based position in the full transcript.
@@ -76,6 +78,9 @@ end
 --@error Propagates XML conversion errors.
 local function message_xml(message, seq)
     local delivery = message.delivery and (' delivery="' .. message.delivery .. '"') or ""
+    if message.role == "tool" and outcomes[message.decision] then
+        delivery = ' decision="' .. message.decision .. '"'
+    end
     local out = { string.format('    <Message seq="%d" role="%s"%s>', seq, message.role, delivery),
         leaf("Content", message.content or "") }
     for _, call in ipairs(message.tool_calls or {}) do
@@ -148,6 +153,7 @@ local function message_from(item, index)
         "invalid delivery mode")
     local message = { role = role, content = child(item, "Content").value, delivery = delivery }
     if role == "tool" then
+        if outcomes[item.attrs.decision] then message.decision = item.attrs.decision end
         message.tool_call_id = child(item, "CallId").value
         message.name = child(item, "Tool").value
         local failed = child(item, "Failed").value

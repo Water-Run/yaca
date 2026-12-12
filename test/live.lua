@@ -82,23 +82,23 @@ local function turn(main, data, text, tool, token)
     submit(main, text)
     repeat
         assert(not f.wait(120), "application exited")
-        local dialog = f.find(0, "YacaWindow", "Approval needed")
+        local dialog = f.find(main, "YacaWindow", "Approval needed")
         local stop = f.find(main, "Button", "Stop")
         if dialog or not stop or op(stop, "enabled") ~= 1 then
             local item = sessions.list(data)[1]
             local chat = item and sessions.load(data, item.id)
             if dialog and reviewing then
                 -- Wait for the independent review without pressing either approval button.
-                --@param none Observes the active test dialog.
+                --@param none Observes the active chat strip.
                 --@return boolean Whether the reviewer has finished the decision.
                 --@error Stops on a manual fallback, leaving the proposed action unapproved.
                 f.until_ready(function()
-                    if not f.find(0, "YacaWindow", "Approval needed") then return true end
+                    if not f.find(main, "YacaWindow", "Approval needed") then return true end
                     assert(not f.find(dialog, "Static", "Review inconclusive. Confirm this action."), "manual fallback")
                     assert(not f.find(dialog, "Static", "Review timed out. Confirm this action."), "review timeout")
                     return false
                 end, "automatic review")
-                print("review dialog resolved without manual input")
+                print("inline review resolved without manual input")
             elseif dialog then
                 local allowed = chat and not approved and permitted(chat, tool)
                 f.click(dialog, allowed and "Allow" or "Deny")

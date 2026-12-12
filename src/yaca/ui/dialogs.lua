@@ -2,7 +2,7 @@
 Author: WaterRun
 Date: 2026-12-13
 File: dialogs.lua
-Description: The application's dialogs: model and connection settings with a live connection test, the tool approval prompt, the searchable conversation picker and a shortcut guide.
+Description: Application property pages, model and connection settings with a live connection test, the searchable conversation picker and standalone settings dialogs.
 ]]
 
 local native = require("yaca.native")
@@ -667,74 +667,7 @@ function M.settings(owner, settings, on_saved, navigate)
     return form
 end
 
--- Review a proposed tool action, its consequences and the scope of any lasting permission.
---@param owner integer Main window handle.
---@param request table Approval kind, reason, description, tool name and workspace.
---@param on_answer function Called once with the manual decision or the separate review verdict.
---@return integer Dialog handle.
---@return function Idempotent completion callback.
---@return function Updates the countdown or hands the pending action to the user.
---@effect Creates a modal dialog with denial focused by default.
-function M.approval(owner, request, on_answer)
-    local dialog = kit.create("dialog", owner, { text = t("approval_title"), width = 600, height = 394 })
-    native.ui_frame(dialog, 0, kit.px(330))
-    local heading = t("approval_kind_" .. request.kind) .. "  (" .. request.tool .. ")"
-    child(dialog, "label", { text = heading, heading = true }, 24, 12, 552, 29)
-    child(dialog, "label", { text = t("reason_" .. request.reason), muted = true }, 24, 43, 552, 22)
-    child(dialog, "label", { text = request.workspace, ellipsis = true, small = true }, 24, 66, 552, 21)
-    local preview = child(dialog, "rich", {}, 24, 91, 552, 184)
-    local ink = require("yaca.ui.ink")
-    native.ui_reading(preview, true)
-    for _, line in ipairs(util.lines(util.lf(request.description))) do
-        for _, part in ipairs(ink.line(line, false, true, request.tool)) do
-            native.ui_rich_append(preview, part.text, part.style)
-        end
-    end
-    native.ui_reading(preview, false, 0)
-    child(dialog, "label", { text = t((request.kind == "exec" or request.kind == "lua") and "scope_note" or "approve_once"),
-        muted = true, small = true }, 24, 286, 552, 40)
-    local allow = child(dialog, "button", { text = t("allow") }, 358, 345, 104, 34)
-    local deny = child(dialog, "button", { text = t("deny"), primary = true }, 472, 345, 104, 34)
-    local status = child(dialog, "label", { muted = true, small = true }, 20, 341, 330, 44)
-    local answered = false
-    -- Show the deadline or explain why this action now needs explicit confirmation.
-    --@param phase string Current independent review state.
-    --@param seconds integer|nil Remaining seconds while checking.
-    --@return nil No return value.
-    --@effect Changes only the footer and never changes the default denial action.
-    local function progress(phase, seconds)
-        if answered then return end
-        native.ui_text(status, phase == "checking" and t("review_checking", seconds)
-            or t(phase == "timeout" and "review_timeout" or "review_manual"))
-    end
-    -- Close before resuming the agent so that a second approval can open immediately.
-    --@param answer string User choice or model verdict for this action only.
-    --@return nil No return value.
-    --@effect Destroys the dialog and forwards the decision at most once.
-    local function finish(answer)
-        if answered then return end
-        answered = true
-        kit.close_modal(dialog)
-        on_answer(answer)
-    end
-    -- Approve the single operation.
-    --@param event table Button click.
-    --@return nil No return value.
-    --@effect Completes the dialog and resumes the waiting turn.
-    kit.on(allow, "click", function(event) finish("allow") end)
-    -- Decline the operation on Cancel, close or a default dialog action.
-    --@param event table Button or window notification.
-    --@return nil No return value.
-    --@effect Closes this prompt and reports a denial.
-    local function decline(event) finish("deny") end
-    kit.on(deny, "click", decline)
-    kit.on(dialog, "close", decline)
-    kit.on(dialog, "cancel", decline)
-    kit.on(dialog, "ok", decline)
-    kit.show_modal(dialog, owner)
-    native.ui_focus(deny)
-    return dialog, finish, progress
-end
+
 
 -- Manage a complete or marked conversation catalog without loading message bodies.
 --@param owner table Detail page.
@@ -1467,21 +1400,31 @@ function M.modes(owner, settings, saved)
     local style = kit.radios(form, config.styles, index_of(config.styles, settings.prompt_style))
     local text = kit.create("multiline", form, { text = settings.user_prompt:gsub("\n", "\r\n") })
     local note = kit.create("label", form, { text = t("scope_note"), small = true, muted = true })
+    local time_label = kit.create("label", form, { text = t("review_seconds"), tip = t("review_tip") })
+    local seconds = kit.create("edit", form, { text = tostring(settings.review_seconds), tip = t("review_tip") })
+    local range = kit.create("label", form, { text = t("review_range"), small = true, muted = true, tip = t("review_tip") })
+    kit.number(form, seconds, "review_seconds", t("review_seconds"), config.REVIEW_SECONDS)
     -- Assign the flexible bottom area to the User instructions.
     --@param w integer Logical width.
     --@param h integer Logical height.
     --@return nil No return value.
     --@effect Keeps the rule matrix beside the mode order.
     kit.reflow(form, function(w, h)
-        local x, y, span = kit.group(form, 1, t("default_behavior"), 12, 6, w - 24, 127)
+        local extra = w < 810 and 39 or 0
+        native.ui_extent(form, 516 + extra)
+        local x, y, span = kit.group(form, 1, t("default_behavior"), 12, 6, w - 24, 127 + extra)
         local split = math.min(330, (w - 36) * 39 // 100)
         kit.place(label, x, y + 6, 165, 24)
         kit.place(default, x + 170, y, 163, 178)
+        local tx, ty = x + (extra > 0 and 0 or math.max(356, span // 2)), y + (extra > 0 and 103 or 0)
+        kit.place(time_label, tx, ty + 6, 165, 23)
+        kit.place(seconds, tx + 170, ty, 125, 30)
+        kit.place(range, tx + 305, ty + 6, 74, 23)
         kit.place(style_label, x, y + 41, 165, 24)
         kit.radio_row(style, x + 170, y + 37, span - 170, 137)
         kit.place(confirm, x, y + 70, span, 25)
-        local mx, my, mw = kit.group(form, 2, t("mode_order"), 12, 142, split, 212)
-        local rx, ry, rw = kit.group(form, 3, t("user_rules"), split + 24, 142, w - split - 36, 212)
+        local mx, my, mw = kit.group(form, 2, t("mode_order"), 12, 142 + extra, split, 212)
+        local rx, ry, rw = kit.group(form, 3, t("user_rules"), split + 24, 142 + extra, w - split - 36, 212)
         kit.place(modes, mx, my, mw, 136)
         kit.place(up, mx, my + 144, (mw - 6) // 2, 28)
         kit.place(down, mx + (mw + 6) // 2, my + 144, (mw - 6) // 2, 28)
@@ -1490,7 +1433,7 @@ function M.modes(owner, settings, saved)
             kit.place(labels[axis], rx, ry + 6 + (i - 1) * 35, caption - 3, 24)
             kit.place(fields[axis], rx + caption, ry + (i - 1) * 35, math.min(248, rw - caption), 160)
         end
-        x, y, span = kit.group(form, 4, t("user_prompt"), 12, 363, w - 24, h - 375)
+        x, y, span = kit.group(form, 4, t("user_prompt"), 12, 363 + extra, w - 24, h - 375 - extra)
         kit.place(text, x, y, span, h - y - 73)
         kit.place(note, x, h - 61, span, 44)
     end)
@@ -1533,6 +1476,7 @@ function M.modes(owner, settings, saved)
     --@effect Attaches the current policy to the live harness after a successful write.
     local function apply(event)
         local changes = { default_mode = permission.order[native.ui_index(default)], user_rules = {},
+            review_seconds = config.number("review_seconds", native.ui_text(seconds)),
             prompt_style = config.styles[kit.radio_index(style)], confirm_yolo = native.ui_checked(confirm),
             user_prompt = util.lf(native.ui_text(text)) }
         if changes.confirm_yolo and changes.default_mode == "yolo" and settings.default_mode ~= "yolo"
@@ -1542,8 +1486,10 @@ function M.modes(owner, settings, saved)
         end
         for axis, field in pairs(fields) do changes.user_rules[axis] = permission.choices[native.ui_index(field)] end
         local ok, err = config.change(settings, changes)
-        owner.invalid = not ok
-        native.ui_text(note, ok and t("scope_note") or tostring(err))
+        owner.invalid = not ok or not changes.review_seconds
+        native.ui_flag(range, changes.review_seconds and 0 or 1)
+        native.ui_flag(note, owner.invalid and 1 or 0)
+        native.ui_text(note, ok and t(changes.review_seconds and "scope_note" or "review_invalid") or tostring(err))
         if ok then saved() end
     end
     kit.on(up, "click", move)
@@ -1559,6 +1505,11 @@ function M.modes(owner, settings, saved)
     --@return nil No return value.
     --@effect Coalesces the current property page's text notifications.
     kit.on(text, "change", function(event) kit.edited(owner, apply) end)
+    -- Validate a settled timeout independently of active reviews.
+    --@param event table Seconds field change, including its step or reset buttons.
+    --@return nil No return value.
+    --@effect Writes a valid time limit for the next review through the property page transaction.
+    kit.on(seconds, "change", function(event) kit.edited(owner, apply) end)
     display(1)
     kit.show_modal(form, owner)
     native.ui_focus(default)
