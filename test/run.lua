@@ -1179,6 +1179,7 @@ test("four permission modes", function()
     equal(loaded.user_rules.Delete, "deny")
 end)
 
+assert(loadfile("test/desktop.lua"))(test, equal, scratch)
 assert(loadfile("test/agent_loop.lua"))(test, equal, scratch)
 
 print(string.format("tests: %d passed, %d failed", passed, failed))

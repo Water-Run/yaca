@@ -152,6 +152,8 @@ local function read_settings(data_dir, document, source)
     local language = (ini.get(document, "Interface", "Language") or "auto"):lower()
     if language ~= "zh" and language ~= "en" then language = "auto" end
     local theme = (ini.get(document, "Interface", "Theme") or "time"):lower()
+    local rotation = ini.get(document, "Log", "Rotation")
+    if rotation ~= "hourly" and rotation ~= "size" then rotation = "daily" end
     if theme ~= "light" and theme ~= "dark" then theme = "time" end
     local light_start, light_end = appearance.schedule(ini.get(document, "Interface", "LightStart") or appearance.default_start,
         ini.get(document, "Interface", "LightEnd") or appearance.default_end)
@@ -164,6 +166,11 @@ local function read_settings(data_dir, document, source)
             fingerprint = ini.get(document, "SSH", "HostKey") or "",
             key = ini.get(document, "SSH", "PrivateKey") or "" },
         automatic = ini.get(document, "Updates", "Automatic") ~= "0",
+        logging = ini.get(document, "Log", "Enabled") ~= "0",
+        log_mode = rotation,
+        log_size = integer(document, "Log", "SizeMB", 4, 1, 1024),
+        backup = ini.get(document, "Backup", "Enabled") == "1",
+        backup_dir = ini.get(document, "Backup", "Directory") or "C:\\YACABAK",
         prefix = M.prefix(ini.get(document, "Input", "CommandPrefix")),
         confirm_yolo = ini.get(document, "Agent", "ConfirmYolo") ~= "0",
         tray = ini.get(document, "Interface", "MinimizeToTray") == "1",
@@ -219,6 +226,11 @@ function M.save(settings, fill, preferences_only)
     ini.set(document, "Updates", "Latest", settings.latest or "")
     if not preferences_only then
         ini.set(document, "Yaca", "Format", "1")
+        ini.set(document, "Log", "Enabled", settings.logging == false and "0" or "1")
+        ini.set(document, "Log", "Rotation", settings.log_mode or "daily")
+        ini.set(document, "Log", "SizeMB", settings.log_size or 4)
+        ini.set(document, "Backup", "Enabled", settings.backup and "1" or "0")
+        ini.set(document, "Backup", "Directory", settings.backup_dir or "C:\\YACABAK")
         local ssh = settings.ssh
         ini.set(document, "SSH", "Alias", ssh.alias)
         ini.set(document, "SSH", "Host", ssh.host)
@@ -358,7 +370,8 @@ local function validate(bytes)
     if document.invalid then return nil, "line " .. document.invalid end
     local format = ini.get(document, "Yaca", "Format")
     if format and format ~= "1" then return nil, "unsupported format" end
-    local known = { Model = true, Agent = true, Interface = true, Input = true, SSH = true, Updates = true, Network = true }
+    local known = { Model = true, Agent = true, Interface = true, Input = true, SSH = true, Updates = true,
+        Network = true, Backup = true, Log = true }
     local recognized = format or #document.order == 1
     for _, name in ipairs(document.order) do
         if name:match("^Model%.") or (name:match("^Permission%.") and name ~= "Permission.User") then return nil, "legacy profiles" end
@@ -384,9 +397,12 @@ function M.load(data_dir)
     local conflicts, extra, known, source, doc, why = {}, {}, false
     for _, item in ipairs(entries) do
         local name = item.name:lower()
-        if name == "config.ini" or name == "context" or name == "archive" or name == "sessions" then
+        if name == "config.ini" or name == "context" or name == "archive" or name == "sessions" or name == "log" then
             if item.reparse then return nil, "Unexpected link: " .. item.name end
-            if name == "config.ini" then
+            if name == "log" then
+                if not item.dir then return nil, "LOG must be a directory" end
+                known = true
+            elseif name == "config.ini" then
                 known = true
                 if not item.dir then
                     local truncated

@@ -1,0 +1,232 @@
+--[[
+Author: WaterRun
+Date: 2026-12-12
+File: desktop.lua
+Description: Offline desktop preference, command, provider, release catalog, append-only log and background XML mirror tests, using only disposable folders and the Lua host.
+]]
+
+local test, equal, scratch = ...
+local native = require("yaca.native")
+local util = require("yaca.util")
+local config = require("yaca.config")
+local sessions = require("yaca.sessions")
+local commands = require("yaca.commands")
+local catalog = require("yaca.providers.catalog")
+local navigation = require("yaca.ui.navigation")
+local updates = require("yaca.updates")
+local backup = require("yaca.backup")
+local log = require("yaca.log")
+local sched = require("yaca.sched")
+local json = require("yaca.json")
+local openai = require("yaca.providers.openai")
+
+-- Allocate a distinct directory per fixture without depending on a real installation.
+--@param name string Test prefix.
+--@return string Absolute path in the test staging directory.
+local function temp(name)
+    return util.join(scratch, name .. "-" .. util.hex(native.random_bytes(6)))
+end
+
+-- Check each command prefix and keep partial ordinary text out of local dispatch.
+--@param none No arguments.
+--@return nil No return value.
+--@error Raises on command capture or a completion mismatch.
+test("local editor command prefixes", function()
+    for _, prefix in ipairs(config.symbols) do
+        local tag, body = commands.parse(prefix .. "ask why?", prefix)
+        equal(tag, "ask")
+        equal(body, "why?")
+        equal(commands.parse(prefix .. "readonly", prefix), "readonly")
+        equal(commands.parse(prefix .. "new project", prefix), nil)
+        equal(commands.match(prefix .. "reado", prefix)[1], "readonly")
+        equal(#commands.match(prefix .. "ask ", prefix), 0)
+    end
+    equal(commands.parse("/btw question", "."), "ask")
+    equal(commands.parse("./src", "."), nil)
+    equal(commands.parse(".ask x", "/"), nil)
+end)
+
+-- Keep custom services unchanged and scope dialect fields to recognized origins.
+--@param none No arguments.
+--@return nil No return value.
+--@error Raises if a host is rewritten unexpectedly or if profile selection leaks credentials.
+test("provider defaults and dialects", function()
+    local expected = { "DeepSeek", "MiMo", "GPT", "Claude", "Gemini", "Grok", "MiniMax", "GLM", "Qwen", "Kimi" }
+    for i, title in ipairs(expected) do
+        local row = catalog.defaults(i)
+        equal(catalog.rows[i].title, title)
+        equal(catalog.index(row), i)
+        equal(row.api_key, "")
+        equal(config.missing(row), "missing_key")
+    end
+    local profile = catalog.defaults(1)
+    profile.endpoint, profile.api_key, profile.timeout = "https://api.deepseek.com/", "fixture", 30
+    local req = config.model(profile)
+    equal(req.endpoint, "https://api.deepseek.com/chat/completions")
+    equal(json.decode(openai.build(req, "", {}, {}).body).thinking.type, "disabled")
+    local custom = "https://api.deepseek.com.example/v1"
+    equal(catalog.resolve(custom, "openai"), custom)
+    equal(catalog.resolve("https://api.deepseek.com/private", "openai"), "https://api.deepseek.com/private")
+    local gpt = catalog.defaults(3)
+    gpt.timeout, gpt.max_tokens = 20, 192
+    local body = json.decode(openai.build(config.model(gpt), "", {}, {}).body)
+    equal(body.max_completion_tokens, 192)
+    equal(body.max_tokens, nil)
+    local gemini = catalog.defaults(5)
+    gemini.timeout = 30
+    local msg = { role = "assistant", content = "", tool_calls = {
+        { id = "1", name = "read", arguments = "{}", signature = "verified" } } }
+    local wire = json.decode(openai.build(config.model(gemini), "", { msg }, {}).body)
+    equal(wire.messages[2].tool_calls[1].extra_content.google.thought_signature, "verified")
+    wire = json.decode(openai.build(req, "", { msg }, {}).body)
+    equal(wire.messages[2].tool_calls[1].extra_content, nil)
+end)
+
+-- Reject unpublished entries while allowing previews in the informational list.
+--@param none No arguments.
+--@return nil No return value.
+--@error Raises if a draft or malformed tag is displayed.
+test("release listing", function()
+    local rows = assert(updates.parse_list({ status = 200, body = json.encode({
+        { draft = false, prerelease = true, tag_name = "v1.0.0-preview.1", published_at = "2026-10-10T00:00:00Z" },
+        { draft = true, prerelease = false, tag_name = "v3.0.0" },
+        { draft = false, prerelease = false, tag_name = "https://invalid" },
+        { draft = false, prerelease = false, tag_name = "v1.1.0" } }) }))
+    equal(#rows, 2)
+    equal(rows[1].date, "2026-10-10")
+    assert(rows[1].preview and not rows[2].preview)
+    equal(updates.parse_list({ status = 404 }), nil)
+end)
+
+-- Exercise all fold masks and persisted marks without rewriting a conversation.
+--@param none No arguments.
+--@return nil No return value.
+--@effect Writes a disposable INI file.
+--@error Raises on lost defaults, section collisions or oversize geometry.
+test("navigation fold and preference round trip", function()
+    local settings = assert(config.load(temp("nav")))
+    local hash = sessions.hash("C\\Logs\\first")
+    equal(settings.tray, false)
+    equal(settings.confirm_yolo, true)
+    assert(config.change(settings, { tray = true, confirm_yolo = false, recent_limit = 23,
+        prefix = "?", marked = { [hash] = true }, collapsed = 5 }))
+    local after = assert(config.load(settings.data_dir))
+    assert(after.marked[hash] and after.tray and not after.confirm_yolo)
+    equal(after.recent_limit, 23)
+    equal(after.prefix, "?")
+    equal(after.collapsed, 5)
+    for mask = 0, 7 do
+        after.collapsed = mask
+        for _, h in ipairs({ 254, 318, 450, 660, 998 }) do
+            local sizes = navigation.stack(after, h, 50, 60)
+            assert(sizes[1] + sizes[2] + sizes[3] + 98 <= h)
+            for i = 1, 3 do
+                if mask & (1 << (i - 1)) ~= 0 then equal(sizes[i], 0) end
+            end
+        end
+    end
+end)
+
+-- Verify append-only rotation and exclusion of prompts and credentials.
+--@param none No arguments.
+--@return nil No return value.
+--@effect Creates only small test logs and a one-megabyte boundary fixture.
+--@error Raises if a previous log is rewritten, a disabled log is created or a private value appears.
+test("append only text log", function()
+    local settings = assert(config.load(temp("journal")))
+    local when = os.time({ year = 2026, month = 12, day = 12, hour = 9, min = 2 })
+    settings.api_key = "sample-credential"
+    assert(settings.logging and settings.log_mode == "daily")
+    assert(log.write(settings, "start", nil, nil, when))
+    local daily = settings.log_current
+    local first = assert(native.fs_read(daily))
+    assert(log.write(settings, "submitted", "C\\private", nil, when + 60))
+    local second = assert(native.fs_read(daily))
+    equal(second:sub(1, #first), first)
+    assert(#second > #first and not second:find("private") and not second:find("credential"))
+    assert(not log.write(settings, "untrusted message"))
+    assert(log.write(settings, "exit", nil, nil, when + 86400))
+    assert(settings.log_current ~= daily)
+    settings.log_mode = "hourly"
+    assert(log.write(settings, "start", nil, nil, when))
+    local hourly = settings.log_current
+    assert(log.write(settings, "exit", nil, nil, when + 3600))
+    assert(settings.log_current ~= hourly)
+    settings.log_mode, settings.log_size = "size", 1
+    assert(log.write(settings, "start"))
+    local old = settings.log_current
+    assert(native.fs_append(old, string.rep("x", 1024 * 1024 - native.fs_stat(old).size)))
+    assert(log.write(settings, "completed"))
+    assert(settings.log_current ~= old and native.fs_stat(old).size == 1024 * 1024)
+    local current = settings.log_current
+    local size = native.fs_stat(current).size
+    settings.logging = false
+    assert(log.write(settings, "start"))
+    equal(native.fs_stat(current).size, size)
+end)
+
+-- Inspect, refresh and invalidate a portable backup using the real background worker.
+--@param none No arguments.
+--@return nil No return value.
+--@effect Compares local synthetic XML files byte for byte, writing only beneath test-scratch.
+--@error Raises if an incomplete copy appears, if an older file is destroyed or if the worker stalls.
+test("XML synchronization and isolation", function()
+    local settings = assert(config.load(temp("portable")))
+    assert(not settings.backup)
+    equal(settings.backup_dir, "C:\\YACABAK")
+    local session = sessions.new("C:\\测试")
+    session.messages = { { role = "user", content = "one" } }
+    assert(sessions.save(settings.data_dir, session))
+    local app = { settings = settings, catalog = sessions.list(settings.data_dir) }
+    equal(backup.status(app, app.catalog[1]), "off")
+    settings.backup, settings.backup_dir = true, temp("backup")
+    assert(not backup.destination("..\\invalid", settings.data_dir))
+    assert(not backup.destination(settings.data_dir, settings.data_dir))
+    assert(backup.root(settings, "one") ~= backup.root(settings, "two"))
+    local other = { backup_dir = settings.backup_dir, data_dir = "C:\\other" }
+    assert(backup.root(settings, "one") ~= backup.root(other, "one"))
+    native.events_set_handler(sched.dispatch)
+    -- End the test event loop on a terminal status.
+    --@param none Captures the test catalog.
+    --@return nil No return value.
+    --@effect Exits only after the current comparison is complete.
+    app.backup_changed = function()
+        if backup.status(app, app.catalog[1]) ~= "busy" then native.ui_quit(0) end
+    end
+    -- Await a single worker and validate its status.
+    --@param state string Expected terminal state.
+    --@return nil No return value.
+    --@effect Pumps the real Win32 message queue.
+    --@error Raises on a timeout or state mismatch.
+    local function expect(state)
+        -- Bound this test even if a worker fails to post a completion.
+        --@param none No arguments.
+        --@return nil No return value.
+        --@effect Ends the native message loop with a timeout.
+        local cancel = sched.after(6000, function() native.ui_quit(1) end)
+        native.ui_run()
+        cancel()
+        local actual, err = backup.status(app, app.catalog[1])
+        equal(actual, state, "backup " .. tostring(err))
+    end
+    backup.configure(app)
+    expect("missing")
+    backup.request(app, app.catalog, true)
+    expect("synced")
+    local path = util.join(app.backups.root, "CONTEXT\\" .. session.id .. ".xml")
+    local before = assert(native.fs_read(path))
+    equal(before, native.fs_read(assert(sessions.path(settings.data_dir, session.id))))
+    assert(not native.fs_stat(util.join(app.backups.root, "config.ini")))
+    session.messages[1].content = "two, changed"
+    assert(sessions.save(settings.data_dir, session))
+    app.catalog = sessions.list(settings.data_dir)
+    equal(backup.status(app, app.catalog[1]), "stale")
+    backup.request(app, app.catalog, false)
+    expect("stale")
+    equal(native.fs_read(path), before)
+    backup.request(app, app.catalog, true)
+    expect("synced")
+    equal(native.fs_read(path), native.fs_read(assert(sessions.path(settings.data_dir, session.id))))
+    backup.stop(app)
+    equal(backup.status(app, app.catalog[1]), "off")
+end)

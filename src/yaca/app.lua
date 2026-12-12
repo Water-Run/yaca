@@ -29,6 +29,9 @@ local catalog = require("yaca.providers.catalog")
 local http = require("yaca.http")
 local navigation = require("yaca.ui.navigation")
 local help = require("yaca.ui.help")
+local storage = require("yaca.ui.storage")
+local backup = require("yaca.backup")
+local log = require("yaca.log")
 
 local t = i18n.t
 local M = {}
@@ -209,6 +212,7 @@ local function test_model(chat)
     --@effect Refreshes the lamp and message for the target of this test.
     local function changed(state)
         if chat.closed then return end
+        if state.elapsed then log.write(chat.host.settings, state.flag == 3 and "probe_failed" or "probe_ok", nil, state.elapsed) end
         chat.testing = state.flag == 4 and key or nil
         chat.test_progress = state
         local active = chat.connections[chat.choice_index] or chat.settings
@@ -292,6 +296,7 @@ local function review(chat)
     --@effect Releases the modal review and wakes the associated task.
     local function answer(answer)
         chat.pending_approval = nil
+        log.write(chat.host.settings, answer, chat.session.id)
         refresh(chat, t("thinking"))
         loop.answer(chat.agent, request.key, answer)
     end
@@ -314,6 +319,7 @@ local function agent_ui(app)
             if view.stream then window.notice(view, t("redirected")) end
             if #app.session.messages == 1 then window.truncate(view, 0) end
             window.user_message(view, text, delivery)
+            log.write(app.host.settings, "submitted", app.session.id)
             navigation.refresh(app.host)
         end,
         -- Restore any unsent guidance and queued tasks to the draft after a stop or failed turn.
@@ -398,8 +404,12 @@ local function agent_ui(app)
             if not busy and app.tab.selected and not app.question then native.ui_focus(view.input) end
             if not busy then
                 navigation.refresh(app.host)
-                local page = tabs.find(app.host.tabs, "history")
-                if page and page.selected and page.body then kit.dispatch({ id = page.body, type = "reload" }) end
+                log.write(app.host.settings, app.failed and "failed" or app.agent.cancelled and "stopped" or "completed", app.session.id)
+                if app.host.backups then
+                    for _, item in ipairs(app.host.catalog) do
+                        if item.id == app.session.id then backup.request(app.host, { item }, true) break end
+                    end
+                end
             end
         end,
         -- Update token usage in the status bar.
@@ -413,6 +423,7 @@ local function agent_ui(app)
         --@return nil No return value.
         ask = function(request)
             app.deferred = request
+            log.write(app.host.settings, "permission", app.session.id)
             if app.host.minimized then tray(app.host, t("waiting_approval")) end
             motion.react(view, 0, 2)
             refresh(app, t("waiting_approval"))
@@ -866,6 +877,29 @@ local function on_menu(app, id)
         local tab = utility(app, "priorities", t("priorities"), "settings", false)
         if tab then dialogs.priorities(tab, app.settings, saved, id == menu.modes)
         else deck.active.order_focus(id == menu.modes) end
+    elseif id == menu.storage then
+        local tab = utility(app, "storage", t("storage"), "disk", true)
+        if tab then
+            -- Choose an existing folder without changing the workspace of any conversation.
+            --@param none Captures the storage page.
+            --@return nil No return value.
+            --@effect Reuses a private folder browser until a path is confirmed.
+            local function pick()
+                local chooser = utility(app, "backup_folder", t("backup_folder"), "folder", false)
+                if chooser then
+                    -- Only update an editor that is still alive when the directory is chosen.
+                    --@param path string Chosen backup directory.
+                    --@return nil No return value.
+                    --@effect Updates the destination in the active storage document.
+                    local function chosen(path)
+                        local target = tabs.find(deck, "storage")
+                        if target then target.destination(path) tabs.select(target) end
+                    end
+                    navigation.open(chooser, app, app.workspace, chosen)
+                end
+            end
+            storage.show(tab, app, pick)
+        end
     elseif id == menu.updates then
         local tab = utility(app, "updates", t("updates"), "info", false)
         if tab then dialogs.updates(tab, app.updates) end
@@ -997,7 +1031,11 @@ function M.quit(app, confirmed)
         end
     end
     if pending and not confirmed and native.ui_message(app.root, t("app_title"), t("exit_pending"), "yesno") ~= "yes" then return end
+    if app.backups and not confirmed and (app.backups.active_copy or #app.backups.writes > 0)
+        and native.ui_message(app.root, t("storage"), t("backup_exit"), "yesno") ~= "yes" then return end
     app.quitting = true
+    backup.stop(app)
+    log.write(app.settings, "exit")
     if app.check_folder then app.check_folder() end
     app.nav.browser.close()
     appearance.stop(app)
@@ -1047,6 +1085,7 @@ function M.start(argv)
         return nil
     end
     i18n.choose(settings.language, language)
+    log.write(settings, "start")
     native.events_set_handler(on_event)
     local app = { settings = settings, profiles = config.profiles(settings), workspace = initial_workspace(argv, settings) }
     appearance.apply(app)
@@ -1171,6 +1210,7 @@ function M.start(argv)
         local ok, err = sessions.delete(settings.data_dir, item.id)
         if not ok then native.ui_message(app.root, t("delete"), tostring(err), "error") return end
         if chat then discard(chat) end
+        log.write(settings, "deleted", item.id)
         navigation.mark(app, item, true)
         navigation.refresh(app)
     end
@@ -1178,6 +1218,17 @@ function M.start(argv)
     app.nav = navigation.dock(app, window.MENU)
     app.tabs.dock = app.nav
     navigation.refresh(app)
+    -- Repaint backup states in the open catalogs only.
+    --@param none Uses the current frame.
+    --@return nil No return value.
+    --@effect Refreshes statuses from memory without additional disk I/O.
+    app.backup_changed = function() navigation.paint(app) end
+    -- Open backup preferences from the conversation context menu.
+    --@param none Uses the current frame.
+    --@return nil No return value.
+    --@effect Selects the shared storage document.
+    app.storage = function() app.menu(window.MENU.storage) end
+    backup.configure(app)
     tray(app)
     -- Keep animations and foreground approvals suspended while minimized.
     --@param event table Minimize or restore notification.

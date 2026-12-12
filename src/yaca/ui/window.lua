@@ -119,6 +119,7 @@ function M.shell(handlers)
         } },
         { text = t("menu_settings"), items = {
             { id = M.MENU.options, text = t("options") .. "..." },
+            { id = M.MENU.storage, text = t("storage") },
             { id = M.MENU.connections, text = t("connections") .. "..." },
             { id = M.MENU.ssh, text = "SSH..." },
             { id = M.MENU.model, text = t("menu_model") .. "\tCtrl+," },

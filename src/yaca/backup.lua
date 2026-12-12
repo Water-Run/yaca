@@ -1,0 +1,174 @@
+--[[
+Author: WaterRun
+Date: 2026-12-12
+File: backup.lua
+Description: Optional XML-only backup mirror. A single Lua queue prioritizes requested writes over background comparisons. Stale callbacks cannot update another destination.
+]]
+
+local native = require("yaca.native")
+local sched = require("yaca.sched")
+local sessions = require("yaca.sessions")
+local util = require("yaca.util")
+local log = require("yaca.log")
+local M = {}
+
+-- Validate a backup root without a synchronous drive or network probe.
+--@param value string Entered destination.
+--@param data string Portable data directory to keep out of the backup mirror.
+--@return string|nil Canonical absolute destination or nil on unsafe or incomplete input.
+function M.destination(value, data)
+    local path = util.trim(value)
+    if not util.is_absolute(path) or path:find('[%c"<>|*?]') or path:sub(1, 4) == "\\\\.\\" then return nil end
+    path = util.canonical(path)
+    if not sessions.mirror(path) or util.is_within(path, data) then return nil end
+    return path
+end
+
+-- Derive a stable, collision-resistant namespace per machine and actual portable source directory.
+--@param settings table Validated backup preferences and data folder.
+--@param computer string Windows computer name.
+--@return string Absolute folder containing just this instance's XML mirror.
+function M.root(settings, computer)
+    local identity = computer:lower() .. "\0" .. util.canonical(settings.data_dir):lower()
+    local name = "yaca-" .. util.hex(native.sha256(identity)):sub(1, 24)
+    return util.join(settings.backup_dir, name)
+end
+
+-- Convert an absolute path to a Unicode extended-length path without accepting device aliases.
+--@param path string Validated file name.
+--@return string Path for the background Windows file API.
+local function extended(path)
+    if path:sub(1, 4) == "\\\\?\\" then return path end
+    if path:sub(1, 2) == "\\\\" then return "\\\\?\\UNC\\" .. path:sub(3) end
+    return "\\\\?\\" .. path
+end
+
+-- Return the display state, checking that the local XML still has the compared revision.
+--@param app table Application and queue.
+--@param item table Catalog entry including last-write FILETIME and byte count.
+--@return string Backup status.
+--@return integer|nil Last Windows error, if any.
+function M.status(app, item)
+    local queue = app.backups
+    if not queue then return "off" end
+    local record = queue.records[item.id]
+    if not record then return "missing" end
+    if record.state == "synced" and (record.stamp ~= item.stamp or record.size ~= item.size) then return "stale" end
+    return record.state, record.code
+end
+
+-- Retire a queue after a directory change, on disable or at shutdown.
+--@param app table Current application.
+--@return nil No return value.
+--@effect Cancels future work and detaches the previous worker's event listener.
+function M.stop(app)
+    local queue = app.backups
+    if not queue then return end
+    app.backups = nil
+    if queue.refresh then queue.refresh() end
+    if queue.timer then queue.timer() end
+    if queue.id then sched.off("backup", queue.id) native.fs_cancel_backup(queue.id) end
+end
+
+-- Coalesce multiple small-file completions so list repaints do not dominate startup.
+--@param app table Application controller.
+--@param queue table Queue owning the pending redraw.
+--@return nil No return value.
+--@effect Updates visible rows once per burst and only while this queue remains current.
+local function repaint(app, queue)
+    if queue.refresh then return end
+    -- Paint completed status changes together.
+    --@param none Captures the original queue.
+    --@return nil No return value.
+    --@effect Releases the scheduled callback and updates any open backup view.
+    queue.refresh = sched.after(140, function()
+        queue.refresh = nil
+        if app.backups == queue then app.backup_changed() end
+    end)
+end
+
+-- Run one comparison or synchronization. The worker holds no Lua state or GUI handles.
+--@param app table Application.
+--@param queue table Serialized worker queue.
+--@return nil No return value.
+--@effect Gives each worker a bounded UI deadline. Older jobs cannot publish newer row state.
+local function next_job(app, queue)
+    if app.backups ~= queue or queue.id then return end
+    local job
+    repeat
+        job = table.remove(queue.writes) or table.remove(queue.checks)
+    until not job or queue.records[job.item.id] == job
+    if not job then return end
+    local item = job.item
+    local relative = "CONTEXT\\" .. item.id .. ".xml"
+    local id = native.fs_backup(extended(util.join(app.settings.data_dir, relative)),
+        extended(util.join(queue.root, relative)), job.copy)
+    queue.id, queue.active_copy = id, job.copy
+    -- Publish one terminal result, leaving regular conversation storage independent of the backup.
+    --@param event table Worker status and optional Win32 error.
+    --@return nil No return value.
+    --@effect Retires this event sink and starts the next request.
+    local function finish(event)
+        if app.backups ~= queue then return end
+        if id then sched.off("backup", id) end
+        if queue.timer then queue.timer() end
+        queue.id, queue.timer, queue.active_copy = nil, nil, false
+        job.state, job.code = event.type, event.number
+        if job.copy then log.write(app.settings, event.type == "failed" and "backup_failed" or event.type, item.id, job.code) end
+        repaint(app, queue)
+        next_job(app, queue)
+    end
+    if id then sched.on("backup", id, finish) end
+    -- Prevent a disconnected destination from holding the queue indefinitely.
+    --@param none Uses the isolated background job id.
+    --@return nil No return value.
+    --@effect Requests cancellation, displays a Windows timeout and lets other work proceed.
+    queue.timer = sched.after(id and 30000 or 15, function()
+        queue.timer = nil
+        if id then native.fs_cancel_backup(id) end
+        finish({ type = "failed", number = id and 1460 or 170 })
+    end)
+end
+
+-- Schedule a catalog subset or one explicit conversation; no arbitrary files are accepted.
+--@param app table Application with optional mirror enabled.
+--@param list table Trusted XML catalog entries.
+--@param copy boolean True to publish changed or missing files.
+--@return nil No return value.
+--@effect Coalesces duplicate requests for the same revision and schedules background work.
+function M.request(app, list, copy)
+    local queue = app.backups
+    if not queue then return end
+    for i = #list, 1, -1 do
+        local item = list[i]
+        local last = queue.records[item.id]
+        local pending = last and last.state == "busy" and last.stamp == item.stamp and (last.copy or not copy)
+        if not pending and sessions.location(item.id) then
+            local job = { item = item, stamp = item.stamp, size = item.size, copy = copy, state = "busy" }
+            local jobs = copy and queue.writes or queue.checks
+            queue.records[item.id] = job
+            jobs[#jobs + 1] = job
+        end
+    end
+    next_job(app, queue)
+    repaint(app, queue)
+end
+
+-- Activate the configured backup location. Startup checks existing copies without creating any files.
+--@param app table Application after loading its portable preferences and XML index.
+--@return nil No return value.
+--@effect Replaces the queue only when the destination changed and validates existing backups asynchronously.
+function M.configure(app)
+    local settings = app.settings
+    local enabled = settings.backup and M.destination(settings.backup_dir, settings.data_dir)
+    local root = enabled and M.root(settings, native.sys_info().computer)
+    if (app.backups and app.backups.root) == root then return end
+    M.stop(app)
+    if root then
+        app.backups = { root = root, records = {}, checks = {}, writes = {} }
+        M.request(app, app.catalog, false)
+    end
+    app.backup_changed()
+end
+
+return M

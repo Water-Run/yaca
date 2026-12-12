@@ -11,6 +11,8 @@ local kit = require("yaca.ui.kit")
 local sessions = require("yaca.sessions")
 local util = require("yaca.util")
 local config = require("yaca.config")
+local backup = require("yaca.backup")
+local log = require("yaca.log")
 local t = require("yaca.i18n").t
 local M = {}
 
@@ -64,10 +66,13 @@ end
 --@return integer Native signal color for the status label.
 function M.row(app, item, compact)
     local state, color = M.activity(app, item)
-    local stamp = os.date(compact and "%m-%d %H:%M" or "%Y-%m-%d %H:%M", item.updated)
+    local today = os.date("%Y-%m-%d", item.updated) == os.date("%Y-%m-%d")
+    local stamp = os.date(compact and (today and "%H:%M" or "%m-%d %H:%M") or "%Y-%m-%d %H:%M:%S", item.updated)
     local title = item.title ~= "" and item.title or t("untitled")
     local text = util.truncate(title:gsub("%c", " "), 330) .. "\n" .. t("status_" .. state) .. "\t"
         .. stamp .. "   " .. util.format_size(item.size)
+    local status = backup.status(app, item)
+    text = text .. "   " .. t((compact and "backup_short_" or "backup_") .. status)
     if not compact then text = text .. "    " .. util.truncate(item.workspace, 395) end
     return text, color
 end
@@ -129,6 +134,7 @@ function M.mark(app, item, remove)
     else return end
     local ok, err = config.change(app.settings, { marked = marks })
     if not ok then native.ui_message(app.root, t("marked"), tostring(err), "error") return end
+    log.write(app.settings, marks[hash] and "marked" or "unmarked", item.id)
     M.refresh(app, not remove)
 end
 
@@ -156,7 +162,8 @@ function M.context(app, item, event)
     if not item then return end
     local labels = { t("open"), t(app.settings.marked[item.hash] and "unmark" or "mark"), "",
         t("show_xml"), t("locate_xml"), t("visit_folder"), "", t("copy_title"), t("copy"),
-        t("copy_path"), t("copy_folder"), t("copy_ref"), "", t("delete") }
+        t("copy_path"), t("copy_folder"), t("copy_ref"), "", t("delete"), "",
+        t(app.backups and "backup_now" or "storage") }
     local choice = native.ui_popup(event.id, labels, event.data ~= "key")
     if choice == 1 then app.open(item.id)
     elseif choice == 2 then M.mark(app, item)
@@ -168,7 +175,10 @@ function M.context(app, item, event)
     elseif choice == 9 then app.copy_reply(item)
     elseif choice == 11 then external(app, item.workspace, "copy")
     elseif choice == 12 then external(app, item.hash, "copy")
-    elseif choice == 14 then app.remove(item) end
+    elseif choice == 14 then app.remove(item)
+    elseif choice == 16 then
+        if app.backups then backup.request(app, { item }, true) else app.storage() end
+    end
 end
 
 -- Show a directory menu without touching the selected drive until the user chooses an action.
@@ -368,9 +378,10 @@ end
 --@param tab table Independent workspace document.
 --@param app table Application containing the verified folder selection action.
 --@param initial string Initial workspace.
+--@param pick function|nil Optional destination handler for a private directory picker.
 --@return nil No return value.
 --@effect Starts asynchronous navigation and creates a chat only after the user chooses a directory.
-function M.open(tab, app, initial)
+function M.open(tab, app, initial, pick)
     local form = kit.form(tab, { text = t("folders"), resize = true })
     local address = kit.create("edit", form)
     local go = kit.create("button", form, { text = t("go") })
@@ -441,7 +452,9 @@ function M.open(tab, app, initial)
     --@return nil No return value.
     --@effect Applies the chosen path, preserving all open conversations.
     kit.on(choose, "click", function(event)
-        if selected and selected == native.ui_text(address) then app.choose(selected, tab) end
+        if selected and selected == native.ui_text(address) then
+            if pick then browser.close() pick(selected) kit.close_modal(form) else app.choose(selected, tab) end
+        end
     end)
     kit.on(go, "click", visit)
     kit.on(form, "ok", visit)

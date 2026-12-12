@@ -849,7 +849,7 @@ function M.options(owner, settings, navigate, saved)
         { "appearance", "appearance", "settings" }, { "priorities", "priorities", "chat" },
         { "modes", "mode_order", "panel" }, { "permissions", "permissions", "shield" },
         { "admin", "win_rights", "uac" }, { "updates", "updates_short", "info" },
-        { "shortcuts", "shortcuts", "keyboard" }, { "help", "guide_title", "info" } }
+        { "storage", "storage", "disk" } }
     child(dialog, "label", { text = t("related"), strong = true }, 14, 16, 166, 24)
     for i, item in ipairs(targets) do
         local button = child(dialog, "button", { text = t(item[2]), flat = true, left = true,

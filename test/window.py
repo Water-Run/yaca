@@ -404,7 +404,7 @@ def exercise(proc, data):
     find(proc, main, u"Edit")
     text(editor, u"")
     assert ui.PostMessageW(main, 273, 1302, None)
-    guide = find(proc, title=u"User guide")
+    guide = find(proc, title=u"Getting started")
     assert send(find(proc, guide, u"ListBox"), 0x18B) >= 12
     click(proc, guide, u"Keyboard shortcuts")
     find(proc, title=u"Keyboard shortcuts")
