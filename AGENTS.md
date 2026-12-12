@@ -8,7 +8,7 @@
   合法的注释语法。
 - 所有具名、局部、嵌套和匿名函数、回调、方法、元方法及元表、结构体、函数原型必须完整注释。
   参数和返回值逐项标明，测试、脚本和辅助代码同样适用，不允许遗漏或占位注释。
-- 注释覆盖检查（`tools/check_code_comments.py`）与人工语义 Review 都是验收要求；
+- 注释覆盖检查（`lua55 tools/build.lua audit` 后运行 `build/host/comments.exe`）与人工语义 Review 都是验收要求；
   尚未完成时在 `.develope-docs/STATUS.md` 如实记录。
 - 改动后至少运行构建（`lua55 tools/build.lua`）、单元测试（`build/host/lua.exe test/run.lua`）
   和注释检查。涉及界面或原生层时，在目标系统上跑对应的 `--selftest-*`。
@@ -47,7 +47,7 @@
 - 中文里行内标记前后要有空格或标点（全角标点可以），紧挨汉字不会被识别。
 - 外部链接较长时用命名引用，目标集中写在段落之后。
 - 发行包内三份文档改名为 `.txt`、换成 CRLF，互链随之改写，由
-  `tools/package_release.py` 完成。仓库里只维护 `.rst`。
+  `tools/package_release.lua` 完成。仓库里只维护 `.rst`。
 - 改完用 docutils 渲染检查，不得有警告，方法见 BUILD.md。
 - Logo 是根目录的 `logo.svg`，只用圆。不做深色模式等变体，软件本身没有。
 - 只写当前版本。不写变更记录、开发过程和未来计划。日志在 git 里。

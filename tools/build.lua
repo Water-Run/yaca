@@ -47,9 +47,9 @@ local CFLAGS = {
 -- Only the console test host uses the preload hook. LuaInstaller registers the static GUI module.
 local SYSTEM_LIBRARIES = { "ws2_32", "ole32", "uuid", "gdi32", "comctl32", "comdlg32" }
 local LINK_EXTRA = {
-    "-DluaL_openselectedlibs=yaca_openlibs", OBJ .. "/native/preload.o",
+    "-DluaL_openselectedlibs=yaca_openlibs", OBJ .. "/native/preload.o", OBJ .. "/native/driver.o",
     PREFIX .. "/lib/libyaca.a", PREFIX .. "/lib/liblua.a",
-    "-mwindows", "-static", "-static-libgcc", "-Wl,--gc-sections",
+    "-static", "-static-libgcc", "-Wl,--gc-sections", "-lz",
 }
 for _, name in ipairs(SYSTEM_LIBRARIES) do LINK_EXTRA[#LINK_EXTRA + 1] = "-l" .. name end
 
@@ -303,6 +303,32 @@ local function c_files(directory)
     return names
 end
 
+-- Compile the development-only comment checker against pinned native grammar sources.
+--@param lua_dir string Verified Lua sources.
+--@return nil No return value.
+--@effect Extracts the three parser archives and links a standalone audit executable.
+--@error Fails if the regular build has not yet produced the Lua library or a digest does not match.
+local function build_auditor(lua_dir)
+    local inputs = {
+        { "tree-sitter", "tree-sitter", "0.25.10", "ad5040537537012b16ef6e1210a572b927c7cdc2b99d1ee88d44a7dcdc3ff44c" },
+        { "tree-sitter-grammars", "tree-sitter-lua", "0.5.0", "cf01b93f4b61b96a6d27942cf28eeda4cbce7d503c3bef773a8930b3d778a2d9" },
+        { "tree-sitter", "tree-sitter-c", "0.24.2", "2eeb4db31f8fa0865e45488503d13403923bcb485a1bdb637abff8c42dd97364" },
+    }
+    local roots = {}
+    for i, input in ipairs(inputs) do
+        local org, name, version, digest = table.unpack(input)
+        local entry = { url = "https://codeload.github.com/" .. org .. "/" .. name .. "/tar.gz/refs/tags/v" .. version,
+            directory = name .. "-" .. version, file = name .. "-v" .. version .. ".tar.gz", sha256 = digest }
+        roots[i] = extract(entry, fetch(entry))
+    end
+    local core = roots[1] .. "/lib"
+    mkdir(BUILD .. "/host")
+    run({ GCC, "-std=gnu11", "-O1", "-static", "-I" .. core .. "/include", "-I" .. core .. "/src",
+        "-I" .. lua_dir .. "/src", "tools/syntax.c", core .. "/src/lib.c", roots[2] .. "/src/parser.c",
+        roots[2] .. "/src/scanner.c", roots[3] .. "/src/parser.c", PREFIX .. "/lib/liblua.a",
+        "-o", BUILD .. "/host/comments.exe" }, "build comment checker")
+end
+
 -- Compile a set of C sources to objects, skipping objects that already exist.
 --@param sources table Absolute source paths.
 --@param out_directory string Directory receiving the objects.
@@ -486,7 +512,7 @@ local function build_library(lua_dir, tls_dir, pem, markdown, expat, ssh)
         objects[#objects + 1] = object
     end
     archive("libyaca.a", objects)
-    compile({ ROOT .. "/tools/preload.c" }, OBJ .. "/native", includes, flags)
+    compile({ ROOT .. "/tools/preload.c", ROOT .. "/tools/driver.c" }, OBJ .. "/native", includes, flags)
 end
 
 -- Link a 32-bit console interpreter from the same static library, used to run luainstaller and tests.
@@ -500,9 +526,7 @@ local function build_host_lua(lua_dir)
     for _, flag in ipairs(CFLAGS) do arguments[#arguments + 1] = flag end
     arguments[#arguments + 1] = "-I" .. lua_dir .. "/src"
     arguments[#arguments + 1] = lua_dir .. "/src/lua.c"
-    for _, flag in ipairs(LINK_EXTRA) do
-        if flag ~= "-mwindows" then arguments[#arguments + 1] = flag end
-    end
+    for _, flag in ipairs(LINK_EXTRA) do arguments[#arguments + 1] = flag end
     arguments[#arguments + 1] = "-Wl,--export-all-symbols"
     arguments[#arguments + 1] = "-o"
     arguments[#arguments + 1] = exe
@@ -581,6 +605,7 @@ local function main()
         local version = read_file(ROOT .. "/README.rst"):match("^yaca (%d+%.%d+%.%d+)[\r\n]")
         for _, path in ipairs({ SRC, OBJ, PREFIX, GEN, BUILD .. "/tools" }) do rmtree(path) end
         remove_product(BUILD .. "/host/lua.exe")
+        remove_product(BUILD .. "/host/comments.exe")
         remove_product(BUILD .. "/preview/yaca.exe")
         remove_product(BUILD .. "/preview/imports.txt")
         remove_product(OUT .. "/yaca.exe")
@@ -597,6 +622,7 @@ local function main()
     if machine ~= "i686-w64-mingw32" then die("compiler targets " .. machine .. ", need i686-w64-mingw32") end
     mkdir(CACHE)
     local lua_dir = extract(deps.lua, fetch(deps.lua))
+    if arg[1] == "audit" then build_auditor(lua_dir) return end
     local tls_dir = extract(deps.mbedtls, fetch(deps.mbedtls))
     local pem = fetch(deps.cacert)
     local markdown = extract(deps.md4c, fetch(deps.md4c))
@@ -611,6 +637,7 @@ local function main()
     end
     build_library(lua_dir, tls_dir, pem, markdown, expat, ssh)
     local host_lua = build_host_lua(lua_dir)
+    if arg[1] == "host" then return end
     local exe = package(luainstaller, host_lua)
     run({ STRIP, "--strip-all", exe }, "strip")
     local imports = audit(exe)

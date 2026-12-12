@@ -1,0 +1,430 @@
+/*
+Author: WaterRun
+Date: 2026-12-12
+File: driver.c
+Description: Test-host-only Win32 bridge for disposable yaca builds. Drives only the child started here and listens only on an ephemeral IPv4 loopback address. Not linked into the GUI.
+*/
+
+#include "yaca.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <zlib.h>
+#include <richedit.h>
+
+static HANDLE child;
+static DWORD pid;
+static SOCKET listener = INVALID_SOCKET;
+static SOCKET peers[8];
+static int sockets_ready;
+
+/* Stop and release the still-owned test child, never an arbitrary process.
+ * @param none No arguments.
+ * @return void result No return value.
+ * @effect Terminates a timed-out test and waits for file handles to be released.
+ */
+static void release_child(void)
+{
+  if (child) {
+    if (WaitForSingleObject(child, 0) == WAIT_TIMEOUT) {
+      TerminateProcess(child, 64);
+      WaitForSingleObject(child, 5000);
+    }
+    CloseHandle(child);
+    child = NULL;
+    pid = 0;
+  }
+}
+
+/* Launch the test copy with a quoted executable and application arguments.
+ * @param L lua_State* Full path to yaca.exe, working directory and argument string.
+ * @return int result One child process id.
+ * @ownership Retains only the process handle until cleanup or the next test.
+ * @effect Starts one application without a shell.
+ * @error Raises on invalid parameters, concurrent use or startup failure.
+ */
+static int start(lua_State *L)
+{
+  luaL_argcheck(L, !child, 1, "a test instance is already running");
+  const char *file = luaL_checkstring(L, 1);
+  const char *args = luaL_checkstring(L, 3);
+  luaL_argcheck(L, strlen(file) >= 8 && !lstrcmpiA(file + strlen(file) - 8, "yaca.exe"), 1, "expected staged yaca.exe");
+  lua_pushfstring(L, "\"%s\" %s", file, args);
+  WCHAR *cwd;
+  WCHAR *command = yaca_check_wide_pair(L, -1, 2, &cwd);
+  STARTUPINFOW si;
+  PROCESS_INFORMATION process;
+  ZeroMemory(&si, sizeof(si));
+  si.cb = sizeof(si);
+  BOOL ok = CreateProcessW(NULL, command, NULL, NULL, FALSE, 0, NULL, cwd, &si, &process);
+  DWORD error = GetLastError();
+  free(command);
+  free(cwd);
+  if (!ok) return luaL_error(L, "test launch failed %d", (int)error);
+  child = process.hProcess;
+  pid = process.dwProcessId;
+  CloseHandle(process.hThread);
+  lua_pushinteger(L, pid);
+  return 1;
+}
+
+/* Wait briefly for the owned application or sleep between test assertions.
+ * @param L lua_State* Timeout in milliseconds.
+ * @return int result Exit code or nil while still running.
+ * @effect Waits for at most one minute and releases a finished child handle.
+ * @error Raises for a malformed timeout.
+ */
+static int wait_child(lua_State *L)
+{
+  DWORD wait = (DWORD)luaL_checkinteger(L, 1);
+  luaL_argcheck(L, wait <= 60000, 1, "timeout out of range");
+  if (!child) { Sleep(wait); return 0; }
+  if (WaitForSingleObject(child, wait) != WAIT_OBJECT_0) return 0;
+  DWORD code = 1;
+  GetExitCodeProcess(child, &code);
+  release_child();
+  lua_pushinteger(L, code);
+  return 1;
+}
+
+/* Test whether a native window belongs to the child, including on the noninteractive SSH desktop.
+ * @param window HWND Possible child window.
+ * @return int result Nonzero only for an owned window in a live test process.
+ */
+static int owned(HWND window)
+{
+  DWORD owner = 0;
+  return child && WaitForSingleObject(child, 0) == WAIT_TIMEOUT && GetWindowThreadProcessId(window, &owner) && owner == pid;
+}
+
+/* Find a visible control, skipping all hidden subtrees and unrelated applications.
+ * @param parent HWND Parent handle or NULL for desktop windows.
+ * @param kind const_WCHAR* Requested class.
+ * @param title const_WCHAR* Exact caption or NULL.
+ * @param remaining int* One-based occurrence within this subtree.
+ * @return HWND result Owned matching handle or NULL.
+ */
+static HWND locate(HWND parent, const WCHAR *kind, const WCHAR *title, int *remaining)
+{
+  HWND candidate = NULL;
+  while ((candidate = FindWindowExW(parent, candidate, kind, title))) {
+    if (owned(candidate) && (GetWindowLongW(candidate, GWL_STYLE) & WS_VISIBLE) && !--*remaining) return candidate;
+  }
+  candidate = NULL;
+  while ((candidate = FindWindowExW(parent, candidate, L"YacaWindow", NULL))) {
+    if (!owned(candidate) || !(GetWindowLongW(candidate, GWL_STYLE) & WS_VISIBLE)) continue;
+    HWND nested = locate(candidate, kind, title, remaining);
+    if (nested) return nested;
+  }
+  return NULL;
+}
+
+/* Look up a child window by its real class and caption.
+ * @param L lua_State* Parent or zero, class, optional caption and one-based match number.
+ * @return int result One numeric window handle or nil when unavailable.
+ * @ownership Releases both temporary UTF-16 strings.
+ * @error Raises on non-string search arguments or an invalid occurrence.
+ */
+static int find_control(lua_State *L)
+{
+  HWND parent = (HWND)(INT_PTR)luaL_checkinteger(L, 1);
+  int which = (int)luaL_optinteger(L, 4, 1);
+  luaL_argcheck(L, which > 0, 4, "expected occurrence");
+  if (parent && !owned(parent)) return 0;
+  WCHAR *title = NULL;
+  WCHAR *kind = lua_isnoneornil(L, 3) ? yaca_check_wide(L, 2) : yaca_check_wide_pair(L, 2, 3, &title);
+  HWND match = locate(parent, kind, title, &which);
+  free(kind);
+  free(title);
+  if (!match) return 0;
+  lua_pushinteger(L, (lua_Integer)(INT_PTR)match);
+  return 1;
+}
+
+/* Exchange one bounded message with a test-owned control.
+ * @param window HWND Window belonging to the test process.
+ * @param message UINT Control message.
+ * @param w WPARAM First message parameter.
+ * @param l LPARAM Second message parameter.
+ * @return LRESULT result Native message result, or -1 on timeout.
+ * @effect Waits at most three seconds for a reply.
+ */
+static LRESULT send_control(HWND window, UINT message, WPARAM w, LPARAM l)
+{
+  DWORD_PTR out = 0;
+  return SendMessageTimeoutW(window, message, w, l, SMTO_ABORTIFHUNG, 3000, &out) ? (LRESULT)out : -1;
+}
+
+/* Exercise a fixed set of control operations without system-wide keyboard or pointer input.
+ * @param L lua_State* Owned handle, action and optional numeric or text argument.
+ * @return int result One string, boolean or number, or no value for an action.
+ * @effect Posts test commands to the owned frame and reads Win32 control state.
+ * @ownership Releases temporary text buffers.
+ * @error Raises for stale controls, unrecognized actions or hung windows.
+ */
+static int operate(lua_State *L)
+{
+  HWND window = (HWND)(INT_PTR)luaL_checkinteger(L, 1);
+  const char *action = luaL_checkstring(L, 2);
+  if (!strcmp(action, "exists")) { lua_pushboolean(L, owned(window)); return 1; }
+  luaL_argcheck(L, owned(window), 1, "control no longer belongs to the test");
+  int arg = (int)lua_tointeger(L, 3);
+  LRESULT result = 0;
+  if (!strcmp(action, "text")) {
+    if (lua_type(L, 3) == LUA_TSTRING) {
+      WCHAR *value = yaca_check_wide(L, 3);
+      result = send_control(window, WM_SETTEXT, 0, (LPARAM)value);
+      free(value);
+      if (result <= 0) return luaL_error(L, "text replacement failed");
+      if (GetWindowLongW(window, GWL_STYLE) & ES_MULTILINE)
+        PostMessageW(GetParent(window), WM_COMMAND, MAKEWPARAM(GetDlgCtrlID(window), EN_CHANGE), (LPARAM)window);
+      return 0;
+    }
+    WCHAR buffer[8192];
+    result = send_control(window, WM_GETTEXT, 8192, (LPARAM)buffer);
+    if (result < 0) return luaL_error(L, "text query failed");
+    yaca_push_wide(L, buffer, (int)result);
+    return 1;
+  }
+  if (!strcmp(action, "click")) result = PostMessageW(window, BM_CLICK, 0, 0);
+  else if (!strcmp(action, "close")) result = PostMessageW(window, WM_CLOSE, 0, 0);
+  else if (!strcmp(action, "menu")) result = PostMessageW(window, WM_COMMAND, arg, 0);
+  else if (!strcmp(action, "enabled")) result = IsWindowEnabled(window);
+  else if (!strcmp(action, "menu_state")) result = GetMenuState(GetMenu(window), arg, MF_BYCOMMAND);
+  else if (!strcmp(action, "visible")) result = !!(GetWindowLongW(window, GWL_STYLE) & WS_VISIBLE);
+  else if (!strcmp(action, "minimized")) result = IsIconic(window);
+  else if (!strcmp(action, "minimize")) result = PostMessageW(window, WM_SYSCOMMAND, SC_MINIMIZE, 0);
+  else if (!strcmp(action, "restore")) result = PostMessageW(window, WM_SYSCOMMAND, SC_RESTORE, 0);
+  else if (!strcmp(action, "tray")) result = PostMessageW(window, WM_APP + 23, 1, WM_LBUTTONUP);
+  else if (!strcmp(action, "resize")) result = MoveWindow(window, 10, 10, arg, (int)luaL_checkinteger(L, 4), TRUE);
+  else if (!strcmp(action, "checked")) result = send_control(window, BM_GETCHECK, 0, 0);
+  else if (!strcmp(action, "masked")) result = send_control(window, EM_GETPASSWORDCHAR, 0, 0);
+  else if (!strcmp(action, "count")) result = send_control(window, LB_GETCOUNT, 0, 0);
+  else if (!strcmp(action, "trees")) result = send_control(window, 0x1105, 0, 0);
+  else if (!strcmp(action, "selection")) result = send_control(window, LB_GETCURSEL, 0, 0) + 1;
+  else if (!strcmp(action, "choices")) result = send_control(window, CB_GETCOUNT, 0, 0);
+  else if (!strcmp(action, "index")) result = send_control(window, CB_GETCURSEL, 0, 0) + 1;
+  else if (!strcmp(action, "first_line")) result = send_control(window, EM_GETFIRSTVISIBLELINE, 0, 0);
+  else if (!strcmp(action, "scroll")) result = send_control(window, EM_LINESCROLL, 0, arg);
+  else if (!strcmp(action, "key")) result = PostMessageW(window, WM_KEYDOWN, arg, 0);
+  else if (!strcmp(action, "choose") || !strcmp(action, "row")) {
+    int combo = action[0] == 'c';
+    if (send_control(window, combo ? CB_SETCURSEL : LB_SETCURSEL, arg - 1, 0) < 0)
+      return luaL_error(L, "invalid selection %d", arg);
+    result = PostMessageW(GetParent(window), WM_COMMAND,
+        MAKEWPARAM(GetDlgCtrlID(window), combo ? CBN_SELCHANGE : LBN_SELCHANGE), (LPARAM)window);
+  } else if (!strcmp(action, "drag")) {
+    int row = (int)send_control(window, LB_GETITEMHEIGHT, 0, 0);
+    int from = row * (arg - 1) + row / 2;
+    int to = row * ((int)luaL_checkinteger(L, 4) - 1) + row / 2;
+    PostMessageW(window, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(25, from));
+    PostMessageW(window, WM_MOUSEMOVE, MK_LBUTTON, MAKELPARAM(25, to));
+    result = PostMessageW(window, WM_LBUTTONUP, 0, MAKELPARAM(25, to));
+  } else return luaL_error(L, "unknown test operation %s", action);
+  lua_pushinteger(L, (lua_Integer)result);
+  return 1;
+}
+
+/* Start a private HTTP fixture listener on IPv4 loopback only.
+ * @param L lua_State* Optional test port or zero for an ephemeral port.
+ * @return int result Bound port number.
+ * @effect Reserves the fixture listener until cleanup.
+ * @error Raises on an unavailable port or Winsock initialization failure.
+ */
+static int listen_local(lua_State *L)
+{
+  WSADATA data;
+  if (!sockets_ready) {
+    if (WSAStartup(MAKEWORD(2, 2), &data)) return luaL_error(L, "Winsock");
+    sockets_ready = 1;
+    for (int i = 0; i < 8; ++i) peers[i] = INVALID_SOCKET;
+  }
+  if (listener != INVALID_SOCKET) return luaL_error(L, "listener in use");
+  listener = socket(AF_INET, SOCK_STREAM, 0);
+  struct sockaddr_in addr;
+  memset(&addr, 0, sizeof(addr));
+  addr.sin_family = AF_INET;
+  addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  addr.sin_port = htons((u_short)luaL_optinteger(L, 1, 0));
+  int size = sizeof(addr);
+  if (bind(listener, (struct sockaddr *)&addr, size) || listen(listener, 6) ||
+      getsockname(listener, (struct sockaddr *)&addr, &size)) return luaL_error(L, "loopback bind %d", WSAGetLastError());
+  lua_pushinteger(L, ntohs(addr.sin_port));
+  return 1;
+}
+
+/* Accept one bounded HTTP request from a test child.
+ * @param L lua_State* Timeout in milliseconds.
+ * @return int result Peer slot, HTTP headers and body, or no values when no peer arrived.
+ * @effect Reads up to 2 MiB, using finite timeouts.
+ * @ownership Retains the accepted socket until reply or fixture teardown. Lua owns the receive buffer.
+ * @error Raises on truncated input, an oversized request or excessive simultaneous test peers.
+ */
+static int request(lua_State *L)
+{
+  int ms = (int)luaL_optinteger(L, 1, 8000);
+  fd_set readset;
+  FD_ZERO(&readset);
+  FD_SET(listener, &readset);
+  struct timeval wait = {ms / 1000, (ms % 1000) * 1000};
+  if (select(0, &readset, NULL, NULL, &wait) <= 0) return 0;
+  int slot = 0;
+  while (slot < 8 && peers[slot] != INVALID_SOCKET) ++slot;
+  if (slot >= 8) return luaL_error(L, "all test peers busy");
+  SOCKET client = accept(listener, NULL, NULL);
+  if (client == INVALID_SOCKET) return luaL_error(L, "accept failed");
+  peers[slot] = client;
+  DWORD timeout = 8000;
+  setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, (const char *)&timeout, sizeof(timeout));
+  setsockopt(client, SOL_SOCKET, SO_SNDTIMEO, (const char *)&timeout, sizeof(timeout));
+  const int cap = 2 * 1024 * 1024;
+  char *bytes = lua_newuserdatauv(L, cap + 1, 0);
+  int size = 0, header = 0, length = 0;
+  while (!header || size < header + length) {
+    int n = recv(client, bytes + size, cap - size, 0);
+    if (n <= 0) return luaL_error(L, "truncated HTTP fixture request");
+    size += n;
+    bytes[size] = 0;
+    if (!header) {
+      char *end = strstr(bytes, "\r\n\r\n");
+      if (end) {
+        header = (int)(end - bytes) + 4;
+        for (char *p = bytes; p && p < end; p = strchr(p + 1, '\n'))
+          if (!strnicmp(p + 1, "Content-Length:", 15)) length = atoi(p + 16);
+        if (length < 0 || length > cap - header) return luaL_error(L, "invalid fixture request size");
+      }
+    }
+  }
+  lua_pushinteger(L, slot + 1);
+  lua_pushlstring(L, bytes, header);
+  lua_pushlstring(L, bytes + header, length);
+  return 3;
+}
+
+/* Send a scripted response or partial stream to one test client.
+ * @param L lua_State* Peer slot, response bytes and optional keep-open flag.
+ * @return int result True on success, false when a cancelled client has gone away.
+ * @effect Transmits only the fixture's caller-supplied bytes to the accepted loopback socket.
+ * @ownership Closes the socket after the final fragment.
+ * @error Raises for an unknown slot or non-string response.
+ */
+static int respond(lua_State *L)
+{
+  int i = (int)luaL_checkinteger(L, 1) - 1;
+  luaL_argcheck(L, i >= 0 && i < 8 && peers[i] != INVALID_SOCKET, 1, "unknown test peer");
+  size_t n;
+  const char *body = luaL_checklstring(L, 2, &n);
+  while (n) {
+    int sent = send(peers[i], body, (int)n, 0);
+    if (sent <= 0) break;
+    body += sent;
+    n -= sent;
+  }
+  if (!lua_toboolean(L, 3)) { closesocket(peers[i]); peers[i] = INVALID_SOCKET; }
+  lua_pushboolean(L, n == 0);
+  return 1;
+}
+
+/* Encode a raw byte string for a PNG using the console host's static zlib.
+ * @param L lua_State* Raw scanlines or a chunk name and payload, plus optional checksum flag.
+ * @return int result Compressed bytes or integer CRC-32.
+ * @error Raises when input is too large or compression fails.
+ */
+static int deflate_data(lua_State *L)
+{
+  size_t len;
+  const unsigned char *input = (const unsigned char *)luaL_checklstring(L, 1, &len);
+  if (lua_toboolean(L, 2)) { lua_pushinteger(L, crc32(0, input, len)); return 1; }
+  uLongf bound = compressBound(len);
+  unsigned char *out = lua_newuserdatauv(L, bound, 0);
+  if (compress2(out, &bound, input, len, 9) != Z_OK) return luaL_error(L, "compression failed");
+  lua_pushlstring(L, (const char *)out, bound);
+  return 1;
+}
+
+/* Capture one owned window with PrintWindow in top-down RGB scanlines.
+ * @param L lua_State* Test window handle.
+ * @return int result Pixel width, height and PNG-ready RGB rows with filter byte zero.
+ * @ownership Deletes the capture bitmap, releases both DCs and transfers a copied string to Lua.
+ * @effect Requests a synchronous paint of the specified private program window.
+ * @error Raises for an unrelated window, an invalid rectangle or failed capture.
+ */
+static int capture(lua_State *L)
+{
+  HWND window = (HWND)(INT_PTR)luaL_checkinteger(L, 1);
+  luaL_argcheck(L, owned(window), 1, "expected child window");
+  RECT bounds;
+  GetWindowRect(window, &bounds);
+  int w = bounds.right - bounds.left, h = bounds.bottom - bounds.top;
+  if (w <= 0 || h <= 0 || w > 5000 || h > 5000) return luaL_error(L, "invalid window size");
+  unsigned char *rgb = lua_newuserdatauv(L, (3 * w + 1) * h, 0);
+  BITMAPINFO info;
+  ZeroMemory(&info, sizeof(info));
+  info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+  info.bmiHeader.biWidth = w;
+  info.bmiHeader.biHeight = -h;
+  info.bmiHeader.biPlanes = 1;
+  info.bmiHeader.biBitCount = 32;
+  HDC screen = GetDC(NULL);
+  HDC dc = CreateCompatibleDC(screen);
+  DWORD *pixels = NULL;
+  HBITMAP bitmap = CreateDIBSection(screen, &info, DIB_RGB_COLORS, (void **)&pixels, NULL, 0);
+  HGDIOBJ old = bitmap && dc ? SelectObject(dc, bitmap) : NULL;
+  BOOL ok = old && PrintWindow(window, dc, 0) && GdiFlush();
+  if (ok) {
+    unsigned char *line = rgb;
+    for (int y = 0; y < h; ++y) {
+      *line++ = 0;
+      for (int x = 0; x < w; ++x) {
+        DWORD pixel = *pixels++;
+        *line++ = pixel >> 16;
+        *line++ = pixel >> 8;
+        *line++ = pixel;
+      }
+    }
+  }
+  if (old) SelectObject(dc, old);
+  if (bitmap) DeleteObject(bitmap);
+  if (dc) DeleteDC(dc);
+  if (screen) ReleaseDC(NULL, screen);
+  if (!ok) return luaL_error(L, "window capture failed");
+  lua_pushinteger(L, w);
+  lua_pushinteger(L, h);
+  lua_pushlstring(L, (const char *)rgb, (3 * w + 1) * h);
+  return 3;
+}
+
+/* Retire test-owned sockets and the fixture child after normal completion or a failed assertion.
+ * @param L lua_State* Unused Lua stack.
+ * @return int result No values.
+ * @effect Waits for child termination and releases Winsock resources.
+ */
+static int finish(lua_State *L)
+{
+  (void)L;
+  release_child();
+  if (sockets_ready) {
+    for (int i = 0; i < 8; ++i) if (peers[i] != INVALID_SOCKET) closesocket(peers[i]);
+    if (listener != INVALID_SOCKET) closesocket(listener);
+    listener = INVALID_SOCKET;
+    WSACleanup();
+    sockets_ready = 0;
+  }
+  return 0;
+}
+
+/* Register the private GUI and loopback driver in the development host.
+ * @param L lua_State* Lua module stack.
+ * @return int result One test module table, absent from the distributable.
+ * @effect Publishes only restricted operations on a child launched by this driver.
+ */
+int luaopen_yaca_test(lua_State *L)
+{
+  static const luaL_Reg methods[] = {
+    {"start", start}, {"wait", wait_child}, {"find", find_control}, {"op", operate}, {"finish", finish},
+    {"listen", listen_local}, {"request", request}, {"respond", respond}, {"capture", capture},
+    {"deflate", deflate_data}, {NULL, NULL}
+  };
+  luaL_newlib(L, methods);
+  return 1;
+}
