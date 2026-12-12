@@ -108,7 +108,7 @@ end
 --@param predicate function Returns a truthy value on completion.
 --@param description string Failure message on timeout.
 --@return any Predicate result on success.
---@effect Waits in short intervals for at most ten seconds.
+--@effect Polls in short intervals with a 25-second deadline, allowing slower target machines to finish drawing.
 --@error Raises if the test child exits or the condition remains unmet.
 function M.until_ready(predicate, description)
     local start = native.now_ms()
