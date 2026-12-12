@@ -517,12 +517,14 @@ you may need to undo.
 Windows version. Commands run in the background without interactive
 input. Avoid programs that wait for a password or a response to a prompt.
 
-In **Permission modes**, **Offer and prefer PowerShell or pwsh when
-available**
-is on by default. yaca offers the installed tools, preferring
-``pwsh.exe``, then ``powershell.exe``. The regular ``cmd.exe`` tool is
-still available. Turning the option off hides the dedicated tools.
-Installed programs can still be called explicitly from a command.
+Choose **Settings > Command shells**. The default order is pwsh,
+Windows PowerShell, then CMD. Drag entries or select one and use the
+move buttons. Only available shells are offered. Turning off the two
+PowerShell tools does not restrict programs launched through CMD.
+
+.. image:: docs/images/en/shells.png
+   :alt: Shell priority, availability and executable location
+   :align: center
 
 On systems with ``where``, ask yaca to run these commands separately to
 find the two executables.
@@ -550,14 +552,27 @@ Older releases may support a different set of commands and parameters.
 
 The ``lua`` tool uses the built-in Lua 5.5.1 interpreter for calculations,
 text processing and file operations. Lua shares the Shell permission
-with commands. In **Std** mode, review the full script in the approval
-dialog before it runs.
+with commands. You can disable the Lua tool for the model separately.
+The interpreter works on machines without PowerShell.
 
-6.4 Built-in SSH
-~~~~~~~~~~~~~~~~
+Choose **Settings > Lua**. Open a script or type code and check its
+syntax. Verify the working folder and click **Run**. Output appears
+below the editor. You can set time and instruction limits and click
+**Stop** to interrupt the separate script process.
 
-Choose **Settings > SSH connection**. Enter the address, port and user
-name for one host. Give the host a short alias such as
+.. image:: docs/images/en/lua.png
+   :alt: Checking a Lua script that reads the backup log
+   :align: center
+
+   **Caution**  Manual scripts run with your Windows account rights
+   without model approval. Review the code and run only trusted scripts.
+
+6.4 Remote connections
+~~~~~~~~~~~~~~~~~~~~~~
+
+Choose **Settings > Remote connections**. Click **Add** and select SSH
+or RDP. Each entry can have a note. For SSH, enter the host, port and
+user name. Give the connection a short alias such as
 ``backup-01``. Use letters, digits, periods, hyphens or underscores.
 
 Verify the host key fingerprint with the server administrator and enter
@@ -567,7 +582,7 @@ disconnects before sending authentication material.
 For password authentication, leave the key path blank. For RSA, enter
 the absolute path to the PEM private key. Passwords and passphrases
 last only until exit. Enter them again after changing the target or
-user. Clear the host to disable SSH.
+user. Removing a profile does not change the remote computer.
 
 .. image:: docs/images/en/ssh.png
    :alt: SSH host, fingerprint, private key and temporary password fields
@@ -585,6 +600,27 @@ You do not need a separate ``ssh.exe``.
 
    **Caution**  Remote output is sent to the model and saved in the
    conversation. A remote command may keep running after disconnection.
+
+For RDP, enter the alias, host and port and click **Remote Desktop**.
+The Windows client (``mstsc.exe``) handles sign-in. RDP profiles, notes
+and passwords are excluded from the model's tool list.
+
+6.5 Code editor
+~~~~~~~~~~~~~~~
+
+Choose **File > Code editor**. Enter code or open a UTF-8 or local ANSI
+text file of up to 2 MB. Common script and source formats support basic
+highlighting. Large files use less highlighting. Press ``Ctrl+S`` to save.
+If another program has changed the file, use **Save as** and compare
+the two copies.
+
+6.6 Git repository
+~~~~~~~~~~~~~~~~~~
+
+Choose **File > Git repository**, check the path and click **Refresh**.
+You can read the branch, commit IDs and up to 100 first-parent commits
+in a local SHA-1 repository without installing Git. This read-only view
+does not commit, push or synchronize with remote services.
 
 
 7. Conversations and tasks
@@ -735,16 +771,16 @@ effect immediately.
    :alt: Light and dark settings, time interval and animation
    :align: center
 
-**High contrast** increases contrast for text and borders. **Text size**
-adjusts reading and conversation text. **Compact layout** gives more
-room to the conversation by reducing header and editor spacing.
+**High contrast** increases contrast for text and borders. Drag the
+**Text size** slider to choose 80% to 150%. By default, yaca prefers
+sans-serif fonts for text and monospace fonts for code. It falls back
+to available system fonts when needed.
 
 The satellite orbits once at startup. The icon responds to typing
 and incoming replies. Its usual blue briefly changes to orange for
 approval, red for errors or gray for a missing connection. Clear
 **Enable animations** to stop transitions on tabs, fields, navigation
-and scrolling as well as the icon. Clear **Animate the mascot** to stop
-only the icon. High contrast and Windows animation preferences take
+and scrolling as well as the icon. High contrast and Windows settings take
 precedence. Window frames, menus and scroll bars follow Windows settings.
 
 In a conversation, tools appear in purple, paths in blue and timestamps
@@ -833,8 +869,7 @@ For a workspace at ``C:\Logs``, the XML files are in
 ``CONTEXT\UNC\server\share``. Preserve the filenames and folder structure.
 Keep the ``.yaca-workspace`` markers so that folders added by hand
 remain visible in the tree even before their first conversation.
-yaca can read the main messages and tool results of a ``0.1.0`` chat.
-Continuing it creates a new file. Each XML file is limited to 32 MiB.
+Each XML file is limited to 32 MiB.
 Start a new conversation as you approach the limit. Compacting the
 model context preserves the original messages.
 
@@ -978,8 +1013,16 @@ to check the version and stage ``build\release\v1.0.0\yaca.exe``.
 See ``.develope-docs\BUILD.md`` in the source tree for details.
 
 
-12. License
------------
+12. License and credits
+-----------------------
+
+The application and build use Lua, LuaInstaller, MinGW-w64, Mbed TLS,
+Mozilla CA, libssh2, Expat, MD4C and zlib.
+
+Codewhale, DeepSeek Harness, OpenCode, Pi, Claude Code and OpenAI Codex
+informed the prompt styles and agent loop. Windows Common Controls and
+IBM Carbon informed the interface. Service and GitHub marks belong to
+their respective owners. Choose **Help > Credits** for offline notices.
 
 yaca is free software distributed under the GNU General Public License
 version 3. See `LICENSE <LICENSE>`__ for the full text and

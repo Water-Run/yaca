@@ -10,6 +10,25 @@ local native = require("yaca.native")
 -- LuaInstaller supplies UTF-8 arguments directly for the GUI subsystem.
 local argv = arg
 
+-- Redirectable commands expose a small public summary without opening model connections.
+if argv[1] == "--version" or argv[1] == "--help" or argv[1] == "--status" then
+    local control = require("yaca.agent.control")
+    local version = require("yaca.app").VERSION
+    if argv[1] == "--help" then
+        io.write("yaca.exe [WORKSPACE] | --version | --status | --page NAME\n",
+            "general appearance models permissions input remote storage shells lua editor git help shortcuts credits about history workspaces\n")
+    elseif argv[1] == "--version" then io.write("yaca ", version, " x86\n")
+    else
+        local config = require("yaca.config")
+        local settings = config.load(config.data_dir())
+        if not settings or control.mode(settings.control_mode) == "off" then os.exit(1) end
+        io.write("yaca ", version, " x86\n", native.lua_release, "\naccess=", settings.control_mode,
+            "\nstyle=", settings.prompt_style, "\nlua_tool=", tostring(settings.lua_enabled), "\n")
+    end
+    io.flush()
+    os.exit(0)
+end
+
 -- A script worker consumes a complete bounded snapshot. Never open a model, dialog or configuration here.
 if argv[1] == "--lua-stdio" then
     local source = io.stdin:read(2097153) or ""

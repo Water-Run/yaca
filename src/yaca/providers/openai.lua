@@ -23,8 +23,7 @@ local function wire_messages(system, messages, provider, scope)
             out[#out + 1] = { role = "user", content = message.content }
         elseif message.role == "assistant" then
             local item = { role = "assistant", content = message.content ~= "" and message.content or json.null }
-            if scope and scope == message.continuation_key and message.continuation
-                and (provider.title == "DeepSeek" or #(message.tool_calls or {}) > 0) then
+            if scope and scope == message.continuation_key and message.continuation then
                 item.reasoning_content = message.continuation
             end
             if message.tool_calls and #message.tool_calls > 0 then

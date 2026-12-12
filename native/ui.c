@@ -99,6 +99,7 @@ typedef struct ui_span {
  * @field picture HBITMAP Optional decoded illustration owned by this control.
  * @field tip HWND Optional tooltip for a compact control.
  * @field hint WCHAR* Retained tooltip text.
+ * @field detail WCHAR* Optional secondary caption for a service preset.
  * @field peer int Other half of a tab header for the shared hover surface.
  * @field tab int Button role in the strip: caption, close or command.
  * @field form HWND Optional settings form managed by a page viewport.
@@ -148,6 +149,7 @@ typedef struct ui_handle {
   HBITMAP picture;
   HWND tip;
   WCHAR *hint;
+  WCHAR *detail;
   int peer;
   int tab, sizing, strip, iconic;
   int paused, chat, code;
@@ -196,7 +198,7 @@ static int g_lookup[256];
 static int g_ui_ready;
 static int g_dpi = 96;
 static int g_system_dpi = 96, prefer_sans = 1, prefer_mono = 1;
-static HICON provider_icons[10];
+static HICON provider_icons[24];
 
 /* Reapply typography, scroll metrics and outstanding page bounds at a new scale.
  * @param dpi int Physical pixels per inch requested by the current monitor.
@@ -603,13 +605,14 @@ static COLORREF signal_color(int flag)
  */
 static void provider_icon(HDC dc, int id, RECT *rect)
 {
-  if (id < 201 || id > 210) return;
-  int size = scale(20);
-  int slot = id - 201;
+  if (id < 201 || id > 212) return;
+  int large = rect->bottom - rect->top >= scale(50);
+  int size = scale(large ? 30 : 20);
+  int slot = id - 201 + (large ? 12 : 0);
   if (!provider_icons[slot]) provider_icons[slot] = LoadImageW(GetModuleHandleW(NULL), MAKEINTRESOURCEW(id), IMAGE_ICON, size, size, LR_SHARED);
   HICON icon = provider_icons[slot];
   if (icon) DrawIconEx(dc, rect->left, (rect->top + rect->bottom - size) / 2, icon, size, size, 0, NULL, DI_NORMAL);
-  rect->left += scale(27);
+  rect->left += scale(large ? 43 : 27);
 }
 
 /* Draw the round test indicator next to its textual status.
@@ -775,7 +778,16 @@ static void paint_button(const ui_handle *handle, const DRAWITEMSTRUCT *item)
   }
   ink = palette(ink, disabled ? COLOR_GRAYTEXT : solid ? COLOR_HIGHLIGHTTEXT : COLOR_WINDOWTEXT);
   fill_area(dc, &rect, palette(face, solid ? COLOR_HIGHLIGHT : COLOR_WINDOW));
-  if (border || g_contrast) outline(dc, rect, g_contrast ? ink : yaca_fx_color(GRAY30, BLUE, hover), scale(1));
+  if (border || g_contrast) outline(dc, rect, g_contrast ? ink : yaca_fx_color(GRAY30, BLUE, hover), max(1, scale(1)));
+  if (!g_contrast && (border || solid) && !disabled) {
+    RECT gleam = rect;
+    InflateRect(&gleam, -1, -1);
+    gleam.bottom = gleam.top + 1;
+    fill_area(dc, &gleam, yaca_fx_color(face, pressed ? INK : PAPER, pressed ? 24 : 38));
+    RECT lower = rect;
+    lower.top = lower.bottom - 1;
+    fill_area(dc, &lower, yaca_fx_color(face, solid ? RGB(0,0,72) : GRAY70, solid ? 134 : 94));
+  }
   SelectObject(dc, tile ? g_font_strong : g_font_ui);
   SetBkMode(dc, TRANSPARENT);
   SetTextColor(dc, ink);
@@ -839,14 +851,33 @@ static void paint_button(const ui_handle *handle, const DRAWITEMSTRUCT *item)
     return;
   }
   if (!strcmp(handle->symbol, "provider")) {
-    rect.left += scale(11);
+    int large = handle->detail && rect.bottom - rect.top >= scale(50);
+    if (hover && !g_contrast) {
+      RECT bar = rect;
+      bar.right = bar.left + scale(3);
+      fill_area(dc, &bar, yaca_fx_color(face, BLUE, hover));
+    }
+    rect.left += scale(large ? 15 : 11);
     if (handle->flag) provider_icon(dc, handle->flag, &rect);
     else {
       draw_symbol(dc, "settings", rect.left + scale(2), (rect.bottom - scale(16)) / 2, ink);
       rect.left += scale(27);
     }
-    draw_symbol(dc, "next", rect.right - scale(22), (rect.bottom - scale(16)) / 2, palette(GRAY60, COLOR_WINDOWTEXT));
-    rect.right -= scale(24);
+    draw_symbol(dc, "next", rect.right - scale(27) + MulDiv(hover, scale(3), 256),
+                (rect.bottom - scale(16)) / 2, palette(yaca_fx_color(GRAY60, BLUE, hover), COLOR_WINDOWTEXT));
+    rect.right -= scale(32);
+    if (large) {
+      RECT detail = rect;
+      int mid = (rect.top + rect.bottom) / 2;
+      detail.top = mid + scale(1);
+      detail.bottom = mid + scale(20);
+      SelectObject(dc, g_font_small);
+      SetTextColor(dc, palette(GRAY70, COLOR_WINDOWTEXT));
+      DrawTextW(dc, handle->detail, -1, &detail, DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX);
+      rect.top = mid - scale(20);
+      rect.bottom = mid;
+      SelectObject(dc, g_font_strong);
+    }
     SetTextColor(dc, palette(INK, COLOR_WINDOWTEXT));
     DrawTextW(dc, text, -1, &rect, DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX);
     return;
@@ -2645,6 +2676,9 @@ static int l_ui_create(lua_State *L)
       lua_getfield(L, 3, "symbol");
       if (lua_isstring(L, -1)) strncpy(g_handles[id].symbol, lua_tostring(L, -1), sizeof(g_handles[id].symbol) - 1);
       lua_pop(L, 1);
+      lua_getfield(L, 3, "detail");
+      if (lua_isstring(L, -1)) g_handles[id].detail = yaca_check_wide(L, -1);
+      lua_pop(L, 1);
     }
     g_button_proc = (WNDPROC)GetWindowLongPtrW(window, GWLP_WNDPROC);
     ui_handle *button = g_handles + id;
@@ -2758,6 +2792,7 @@ static int l_ui_destroy(lua_State *L)
       if (g_handles[index].peer) g_handles[g_handles[index].peer].peer = 0;
       if (g_handles[index].tip) DestroyWindow(g_handles[index].tip);
       free(g_handles[index].hint);
+      free(g_handles[index].detail);
       free(g_handles[index].groups);
       if (g_handles[index].picture) DeleteObject(g_handles[index].picture);
       if (g_handles[index].kind == UI_LOGO) yaca_release_mark();
@@ -3207,7 +3242,7 @@ static int l_ui_copy(lua_State *L)
 
 /* Lua: ui_book(id, width, labels?, selection?) sizes a native tab strip with its real row count.
  * @param L lua_State* Selector handle, logical page width, optional captions and one-based active index.
- * @return int result Logical top edge available for the active property page.
+ * @return int result Logical page top, native row count and the one-row width in logical units.
  * @effect Sets labels once, changes the selection on navigation, then measures wrapped rows.
  * @error Rejects invalid selector handles, captions or dimensions.
  */
@@ -3235,15 +3270,20 @@ static int l_ui_book(lua_State *L)
   RECT view;
   GetClientRect(window, &view);
   if (view.right != width) SetWindowPos(window, NULL, scale(10), scale(9), width, max(1, view.bottom), SWP_NOZORDER | SWP_NOACTIVATE);
-  int bottom = 0, count = TabCtrl_GetItemCount(window);
+  int bottom = 0, ideal = scale(28), count = TabCtrl_GetItemCount(window);
   for (int i = 0; i < count; ++i) {
     RECT item;
-    if (TabCtrl_GetItemRect(window, i, &item)) bottom = max(bottom, item.bottom);
+    if (TabCtrl_GetItemRect(window, i, &item)) {
+      bottom = max(bottom, item.bottom);
+      ideal += item.right - item.left;
+    }
   }
   bottom = max(scale(28), bottom + scale(3));
   if (view.bottom != bottom) SetWindowPos(window, NULL, scale(10), scale(9), width, bottom, SWP_NOZORDER | SWP_NOACTIVATE);
   lua_pushinteger(L, MulDiv(bottom, 96, g_dpi) + 9);
-  return 1;
+  lua_pushinteger(L, TabCtrl_GetRowCount(window));
+  lua_pushinteger(L, MulDiv(ideal, 96, g_dpi));
+  return 3;
 }
 
 /* Lua: ui_group(form, slot, caption, x, y, w, h) defines a passive Win32 property group.
@@ -4024,7 +4064,7 @@ static int l_ui_inline(lua_State *L)
   int id = (int)luaL_checkinteger(L, 2);
   int width = (int)luaL_checkinteger(L, 3);
   luaL_argcheck(L, handle->kind == UI_RICH, 1, "expected RichEdit");
-  luaL_argcheck(L, (id >= 401 && id <= 418) || (id >= 501 && id <= 518), 2, "unknown illustration");
+  luaL_argcheck(L, (id >= 401 && id <= 420) || (id >= 501 && id <= 520), 2, "unknown illustration");
   HWND window = handle->window;
   LONG start = rich_length(window);
   CHARRANGE tail = {start, start};
@@ -4048,7 +4088,7 @@ static int l_ui_picture(lua_State *L)
 {
   ui_handle *handle = check_handle(L, 1);
   int id = (int)luaL_checkinteger(L, 2);
-  luaL_argcheck(L, !id || (id >= 401 && id <= 418) || (id >= 501 && id <= 518), 2, "unknown illustration");
+  luaL_argcheck(L, !id || (id >= 401 && id <= 420) || (id >= 501 && id <= 520), 2, "unknown illustration");
   HBITMAP next = id ? yaca_picture(id) : NULL;
   if (handle->picture) DeleteObject(handle->picture);
   handle->picture = next;
@@ -4065,7 +4105,8 @@ static int l_ui_picture(lua_State *L)
 static int l_ui_manual(lua_State *L)
 {
   HMODULE module = GetModuleHandleW(NULL);
-  HRSRC found = FindResourceW(module, MAKEINTRESOURCEW(lua_toboolean(L, 1) ? 104 : 103), RT_RCDATA);
+  int resource = lua_toboolean(L, 2) ? 101 : lua_toboolean(L, 1) ? 104 : 103;
+  HRSRC found = FindResourceW(module, MAKEINTRESOURCEW(resource), RT_RCDATA);
   HGLOBAL loaded = found ? LoadResource(module, found) : NULL;
   const char *data = loaded ? LockResource(loaded) : NULL;
   lua_pushlstring(L, data ? data : "", data ? SizeofResource(module, found) : 0);

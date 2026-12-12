@@ -71,7 +71,16 @@ local function illustrate(root, data)
     --@error Propagates rendering or PNG errors.
     local function shot(name, window)
         f.wait(320)
-        png.write(util.join(directory, name .. ".png"), f.wire.capture(window or main))
+        local w, h, pixels = f.wire.capture(window or main)
+        local samples = 0
+        for y = 8, h - 8, 16 do
+            for x = 8, w - 8, 16 do
+                local i = (y - 1) * (w * 3 + 1) + 2 + (x - 1) * 3
+                if pixels:sub(i, i + 2) ~= "\0\0\0" then samples = samples + 1 end
+            end
+        end
+        assert(samples > w * h // 512, "blank capture on a disconnected desktop: " .. name)
+        png.write(util.join(directory, name .. ".png"), w, h, pixels)
     end
     -- Activate an integral settings section and check it belongs to the common settings window.
     --@param command integer Main menu command.
@@ -98,14 +107,25 @@ local function illustrate(root, data)
     shot("priorities")
     show(1210, "ssh_title")
     shot("ssh")
-    local picker = show(1020, "add_model")
+    show(1211, "shells_title")
+    shot("shells")
+    local interpreter = show(1212, "lua_title")
+    local code = f.find(interpreter, "RICHEDIT50W") or f.control(interpreter, "RichEdit20W")
+    f.op(code, "text", "local text = assert(fs.read('backup.log', 65536))\r\nfor line in text:gmatch('[^\\r\\n]+') do\r\n    if line:find('ERROR') then print(line) end\r\nend")
+    f.click(interpreter, t("lua_check"))
+    shot("lua")
+    f.op(code, "text", "")
+    f.wait(350)
+    f.click(show(1209, "connections"), t("add_connection"))
+    local picker = f.control(main, nil, t("add_model"))
     shot("providers")
     f.click(picker, "DeepSeek")
     local profile = f.control(nil, nil, t("settings_title"))
     assert(not f.find(profile, "Static", t("endpoint")))
     shot("connection")
     f.close(main, general)
-    local primary = show(1201, "settings_title")
+    f.click(show(1209, "connections"), t("edit_connection"))
+    local primary = f.control(main, nil, t("settings_title"))
     f.click(primary, t("test"))
     local peer, request = f.request()
     assert(not request.tools and request.messages[#request.messages].content == "ping")
@@ -169,7 +189,7 @@ local function illustrate(root, data)
     assert(not native.fs_stat(util.join(workspace, "summary.txt")))
     local theme = show(1205, "appearance")
     shot("appearance")
-    f.op(f.control(theme, "ComboBox"), "choose", 3)
+    f.click(theme, t("dark"))
     f.wait(200)
     f.click(main, text.inspect)
     shot("dark")
@@ -180,7 +200,7 @@ local function illustrate(root, data)
     local updates = show(1303, "updates")
     local releases = f.control(updates, "ListBox")
     local start = native.now_ms()
-    while f.op(releases, "count") < 2 and (native.now_ms() - start) & 0xffffffff < 15000 do f.wait(100) end
+    while f.op(releases, "count") < 2 and (native.now_ms() - start) & 0xffffffff < 23000 do f.wait(100) end
     shot("updates")
     f.op(main, "close")
     f.exit(0)
@@ -195,7 +215,7 @@ local function run()
     assert(native.fs_write(sample, log, true))
     for _, language in ipairs({ "zh", "en" }) do
         i18n.choose(language, 0)
-        f.case("Manual " .. language .. " (18 figures)", illustrate)
+        f.case("Manual " .. language .. " (20 figures)", illustrate)
     end
 end
 

@@ -25,11 +25,11 @@ M.MENU = {
     new = 1001, open = 1002, workspace = 1003, data = 1004, exit = 1005, close_tab = 1006, document = 1007,
     previous = 1008, next = 1009, focus = 1010, modes = 1011, priorities = 1012,
     stop = 1101, compact = 1102, resume = 1103, copy = 1104, btw = 1105, preview = 1106,
-    model = 1201, standard = 1202, readonly = 1203, permissions = 1204, appearance = 1205, options = 1206, yolo = 1207, user = 1208, connections = 1209, ssh = 1210,
-    about = 1301, help = 1302, updates = 1303, shortcuts = 1304,
+    standard = 1202, readonly = 1203, permissions = 1204, appearance = 1205, options = 1206, yolo = 1207, user = 1208, connections = 1209, ssh = 1210,
+    about = 1301, help = 1302, updates = 1303, shortcuts = 1304, credits = 1305,
     toggle = 1013, more = 1014, check = 1015, admin = 1016,
     marked = 1017, mark = 1018, storage = 1019,
-    add_model = 1020, add_workspace = 1021, shells = 1211, lua = 1212, editor = 1022, git = 1023,
+    add_workspace = 1021, shells = 1211, lua = 1212, editor = 1022, git = 1023,
 }
 
 M.COLORS = {
@@ -62,7 +62,7 @@ local function navigation(self)
     self.hero = kit.create("logo", root)
     self.greeting = kit.create("label", root, { title = true, center = true })
     self.intro = kit.create("label", root, { muted = true, center = true })
-    self.setup = action(self, M.MENU.model, { text = t("connect"), primary = true, symbol = "arrow" })
+    self.setup = action(self, M.MENU.connections, { text = t("connect"), primary = true, symbol = "arrow" })
     self.recent_open = action(self, M.MENU.open, { text = t("recent"), symbol = "running", section = true })
     self.folder_open = action(self, M.MENU.workspace, { text = t("folders"), symbol = "folder", section = true })
     self.recent_list = kit.create("list", root)
@@ -148,9 +148,7 @@ function M.shell(handlers)
         { text = t("menu_settings"), items = {
             { id = M.MENU.options, text = t("general") },
             { id = M.MENU.appearance, text = t("menu_appearance") },
-            { id = M.MENU.add_model, text = t("add_model") .. "..." },
-            { id = M.MENU.model, text = t("menu_model") .. "\tCtrl+," },
-            { id = M.MENU.connections, text = t("connections") },
+            { id = M.MENU.connections, text = t("menu_model") .. "\tCtrl+," },
             { id = M.MENU.ssh, text = t("ssh_title") },
             { id = M.MENU.shells, text = t("shells_title") },
             { id = M.MENU.lua, text = t("lua_title") },
@@ -165,6 +163,7 @@ function M.shell(handlers)
             { id = M.MENU.help, text = t("menu_guide") .. "\tF1" },
             { id = M.MENU.shortcuts, text = t("shortcuts") .. "\tCtrl+F1" },
             { id = M.MENU.updates, text = t("menu_updates") },
+            { id = M.MENU.credits, text = t("credits") },
             { id = M.MENU.about, text = t("menu_about") },
         } },
     })
@@ -184,7 +183,7 @@ function M.shell(handlers)
     --@effect Focuses the editor or dispatches a menu command.
     kit.on(root, "shortcut", function(event)
         local commands = { [27] = M.MENU.stop, [112] = M.MENU.help, [624] = M.MENU.shortcuts, [66] = M.MENU.toggle,
-            [68] = M.MENU.mark, [188] = M.MENU.model,
+            [68] = M.MENU.mark, [188] = M.MENU.connections,
             [84] = M.MENU.new, [87] = M.MENU.close_tab, [76] = M.MENU.focus,
             [9] = M.MENU.next, [265] = M.MENU.previous, [74] = M.MENU.btw, [77] = M.MENU.document, [78] = M.MENU.new, [79] = M.MENU.open, [335] = M.MENU.workspace, [323] = M.MENU.copy }
         if event.number >= 49 and event.number <= 57 then handlers.select(event.number - 48)

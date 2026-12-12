@@ -56,14 +56,22 @@ local function child(dialog, kind, options, x, y, width, height)
     return id
 end
 
+-- Select a localized service name without using it to identify a saved account.
+--@param service table|nil Catalog entry, or nil for user-supplied endpoints.
+--@return string Label in the active interface language.
+local function service_name(service)
+    if not service then return t("custom_service") end
+    return i18n.language == "zh" and service.zh or service.title
+end
+
 -- Display service logos only while choosing the type of a new profile.
 --@param owner table New-model tab.
 --@param choose function Receives the selected catalog index.
 --@return nil No return value.
 --@effect Creates accessible buttons without reading any saved key or making a request.
 function M.providers(owner, choose)
-    local form = kit.form(owner, { text = t("add_model"), resize = true, min_width = 356, min_height = 390 })
-    local hint = kit.create("label", form, { text = t("service_hint"), muted = true })
+    local form = kit.form(owner, { text = t("add_model"), resize = true, min_width = 420, min_height = 420 })
+    local title = kit.create("label", form, { text = t("service_step"), heading = true })
     local buttons = {}
     local back = kit.create("button", form, { text = t("connections"), symbol = "prev", left = true, flat = true })
     -- Return to the list while keeping the selected category on the native tab strip.
@@ -73,7 +81,9 @@ function M.providers(owner, choose)
     kit.on(back, "click", function(event) choose(nil) end)
     for index = 1, catalog.custom do
         local item = catalog.rows[index]
-        local id = kit.create("button", form, { text = item and item.title or t("custom_service"), symbol = "provider" })
+        local id = kit.create("button", form, { text = service_name(item), symbol = "provider",
+            detail = item and (item.example or item.model:lower()) or t("custom_guide") })
+        native.ui_tip(id, item and (t("model_defaults") .. "  " .. item.model) or t("custom_guide"))
         native.ui_flag(id, item and 200 + index or 0)
         buttons[index] = id
         -- Open only the chosen service with a fresh, empty key.
@@ -82,22 +92,22 @@ function M.providers(owner, choose)
         --@effect Replaces the chooser with an independent editor.
         kit.on(id, "click", function(event) choose(index) end)
     end
-    -- Center a compact service grid and preserve a usable target size on a narrow screen.
+    -- Fit the two provider columns and the final custom option below the navigation header.
     --@param w integer Form width.
     --@param h integer Form height.
     --@return nil No return value.
     --@effect Positions the heading and service buttons together.
     kit.reflow(form, function(w, h)
-        local columns = w >= 824 and 4 or w >= 540 and 3 or 2
-        local n = (#buttons + columns - 1) // columns
-        local step = w >= 540 and 52 or 42
-        kit.place(back, 12, 6, 190, 30)
-        local x, y, width = kit.group(form, 1, t("select_service"), 12, 42, w - 24, 75 + n * step)
-        kit.place(hint, x, y, width, 36)
-        for i, id in ipairs(buttons) do
-            local cell = (width + 8) // columns
-            kit.place(id, x + (i - 1) % columns * cell, y + 36 + (i - 1) // columns * step, cell - 8, step - 6)
+        local rows = (#catalog.rows + 1) // 2
+        local step = math.max(37, math.min(80, (h - 61) // (rows + 1)))
+        local x, width = 17, w - 34
+        kit.place(title, x, 9, width - 207, 30)
+        kit.place(back, w - 216, 8, 200, 30)
+        local cell = (width + 10) // 2
+        for i = 1, #buttons - 1 do
+            kit.place(buttons[i], x + (i - 1) % 2 * cell, 50 + (i - 1) // 2 * step, cell - 10, step - 7)
         end
+        kit.place(buttons[#buttons], x, 54 + rows * step, width, step - 6)
     end)
     kit.show_modal(form, owner)
     native.ui_focus(buttons[1])
@@ -114,7 +124,8 @@ function M.settings(owner, settings, on_saved, navigate)
     local provider = settings.preset or catalog.index(settings)
     local service = catalog.rows[provider]
     local form = kit.form(owner, { text = t("settings_title"), resize = true, min_width = 464, min_height = service and 554 or 594 })
-    local heading = kit.create("label", form, { text = service and service.title or t("custom_service"), heading = true })
+    local heading = kit.create("label", form, { text = (settings.new and t("account_step") .. "   ·   " or "") ..
+        service_name(service), heading = true, end_ellipsis = true })
     local list = kit.create("button", form, { text = t("connections"), symbol = "next", flat = true })
     local labels, inputs = {}, {}
     -- Add one aligned property with its accessible label.
@@ -157,7 +168,7 @@ function M.settings(owner, settings, on_saved, navigate)
     local level_labels = {}
     for i, level in ipairs(levels) do level_labels[i] = t("effort_" .. level) end
     local effort = kit.create("combo", form)
-    local effort_label = kit.create("label", form, { text = t("effort") })
+    local effort_label = kit.create("label", form, { text = t("effort_default_label") })
     kit.items(effort, level_labels, index_of(levels, settings.effort))
     native.ui_enable(effort, #levels > 1)
     local key = property("key", "api_key", "edit", { text = locked and "" or settings.api_key, password = true })
@@ -184,8 +195,8 @@ function M.settings(owner, settings, on_saved, navigate)
         local height = 105 + rows * 36 + (stacked and 57 or 0)
         local x, y, body = kit.group(form, 1, t("model_access_group"), 12, 44, w - 24, height)
         local caption = body >= 550 and 146 or 113
-        kit.place(heading, 14, 10, w - 208, 28)
-        kit.place(list, w - 191, 7, 176, 30)
+        kit.place(heading, 14, 10, w - 234, 28)
+        kit.place(list, w - 215, 7, 200, 30)
         for _, id in ipairs({ "protocol", "endpoint", "model", "name", "storage", "key" }) do
             if inputs[id] then
                 local show = id ~= "name" or not service or custom_name == true
@@ -194,12 +205,12 @@ function M.settings(owner, settings, on_saved, navigate)
                 if show then
                     kit.place(labels[id], x, y + 6, caption - 4, 24)
                     if id == "storage" then
-                        local ex = stacked and x or x + body - 231
+                        local ex = stacked and x or x + body - 279
                         local ey = stacked and y + 36 or y
-                        kit.place(effort_label, ex, ey + 6, stacked and caption or 98, 22)
-                        kit.place(effort, stacked and x + caption or ex + 100, ey, stacked and body - caption or 131, 220)
+                        kit.place(effort_label, ex, ey + 6, stacked and caption or 145, 22)
+                        kit.place(effort, stacked and x + caption or ex + 148, ey, stacked and body - caption or 131, 220)
                     end
-                    kit.place(inputs[id], x + caption, y, body - caption - (id == "storage" and not stacked and 243 or id == "key" and (locked and 240 or method == "password" and 196 or 78) or 0),
+                    kit.place(inputs[id], x + caption, y, body - caption - (id == "storage" and not stacked and 291 or id == "key" and (locked and 240 or method == "password" and 196 or 78) or 0),
                         (id == "protocol" or id == "model" or id == "storage") and 220 or 31)
                     if id == "key" then
                         native.ui_show(protect, locked or method == "password")
@@ -250,6 +261,7 @@ function M.settings(owner, settings, on_saved, navigate)
         local selected_protocol = service and (service.protocol or "openai") or PROTOCOLS[native.ui_index(protocol)]
         local url = service and settings.endpoint or native.ui_text(endpoint)
         local candidate = { protocol = selected_protocol, endpoint = catalog.resolve(url, selected_protocol),
+            variant = service and service.variant or "",
             effort = levels[native.ui_index(effort)] or "default",
             model = model and ids[native.ui_index(model)] or util.trim(native.ui_text(name)),
             api_key = util.trim(native.ui_text(key)), proxy = util.trim(native.ui_text(proxy)), protected_key = "", key_hint = "" }
@@ -337,7 +349,16 @@ function M.settings(owner, settings, on_saved, navigate)
         --@return nil No return value.
         --@effect Shows manual entry only on the explicit Other choice and validates current fields.
         kit.on(model, "select", function(event)
-            custom_name = not ids[native.ui_index(model)]
+            local chosen = ids[native.ui_index(model)]
+            custom_name = not chosen
+            if service.title == "Poe" then
+                local row = { endpoint = settings.endpoint, protocol = settings.protocol, model = chosen }
+                local mapped = catalog.map_effort(row, levels[native.ui_index(effort)] or settings.effort)
+                levels, level_labels = catalog.efforts(row), {}
+                for i, level in ipairs(levels) do level_labels[i] = t("effort_" .. level) end
+                kit.items(effort, level_labels, index_of(levels, mapped))
+                native.ui_enable(effort, #levels > 1)
+            end
             layout(width, height)
             if custom_name then native.ui_focus(name) end
             apply()
@@ -661,8 +682,7 @@ end
 function M.appearance(owner, settings, on_saved)
     local form = kit.form(owner, { text = t("appearance"), resize = true, min_width = 454, min_height = 468 })
     local mode_label = kit.create("label", form, { text = t("mode") })
-    local mode = kit.create("combo", form)
-    kit.items(mode, { t("time"), t("light"), t("dark") }, index_of(appearance.modes, settings.theme))
+    local mode = kit.radios(form, { t("time"), t("light"), t("dark") }, index_of(appearance.modes, settings.theme))
     local start_label = kit.create("label", form, { text = t("light_start") })
     local end_label = kit.create("label", form, { text = t("light_end") })
     local start = kit.create("edit", form, { mono = true })
@@ -698,7 +718,7 @@ function M.appearance(owner, settings, on_saved)
         local half = (span - 20) // 2
         local right = x + half + 20
         kit.place(mode_label, x, y + 6, 131, 22)
-        kit.place(mode, x + 138, y, math.min(232, span - 138), 164)
+        kit.radio_row(mode, x + 138, y + 2, span - 138, 116)
         kit.place(start_label, x, y + 40, half, 21)
         kit.place(end_label, right, y + 40, half, 21)
         kit.place(start, x, y + 64, math.min(half, 216), 29)
@@ -726,6 +746,7 @@ function M.appearance(owner, settings, on_saved)
     --@return nil No return value.
     --@effect Preserves an incomplete schedule while reformatting valid values.
     local function reload(event)
+        for i, id in ipairs(mode) do native.ui_checked(id, appearance.modes[i] == settings.theme) end
         if not owner.invalid then
             native.ui_text(start, appearance.clock(appearance.minutes(settings.light_start), settings.clock12))
             native.ui_text(finish, appearance.clock(appearance.minutes(settings.light_end), settings.clock12))
@@ -739,7 +760,7 @@ function M.appearance(owner, settings, on_saved)
     --@return nil No return value.
     --@effect Restarts the scheduled palette only when the appearance changes.
     local function changed(event)
-        local theme = appearance.modes[native.ui_index(mode)]
+        local theme = appearance.modes[kit.radio_index(mode)]
         native.ui_enable(start, theme == "time")
         native.ui_enable(finish, theme == "time")
         local from, until_time = appearance.schedule(native.ui_text(start), native.ui_text(finish))
@@ -757,7 +778,7 @@ function M.appearance(owner, settings, on_saved)
         on_saved()
     end
     kit.on(form, "reload", reload)
-    kit.on(mode, "select", changed)
+    for _, id in ipairs(mode) do kit.on(id, "click", changed) end
     -- Show the exact thumb position immediately and commit one preference change after the drag.
     --@param event table Native trackbar change, including keyboard steps.
     --@return nil No return value.
@@ -773,7 +794,7 @@ function M.appearance(owner, settings, on_saved)
     reload()
     kit.show_modal(form, owner)
     motion.set(owner.mark, "welcome")
-    native.ui_focus(mode)
+    native.ui_focus(mode[kit.radio_index(mode)])
     return form
 end
 
@@ -786,16 +807,18 @@ end
 --@effect Updates connection priority without requiring a second confirmation after each edit.
 function M.connections(owner, app, edit, publish)
     local title = t("connections")
-    local dialog = kit.form(owner, { text = title, resize = true, min_width = 454, min_height = 368 })
+    local dialog = kit.form(owner, { text = title, resize = true, min_width = 476, min_height = 451 })
     local empty = kit.create("label", dialog, { text = t("connection_empty"), muted = true })
     local hint = kit.create("label", dialog, { text = t("order_hint"), muted = true })
     local list = kit.create("list", dialog, { reorder = true, row_height = 35 })
     local note = kit.create("label", dialog, { text = t("connections_hint"), muted = true, small = true })
+    local summary = kit.create("label", dialog, { strong = true, end_ellipsis = true })
+    local limits = kit.create("label", dialog, { muted = true, small = true })
     local detail = kit.create("label", dialog, { muted = true, end_ellipsis = true })
     local check = kit.create("button", dialog, { text = t("test"), symbol = "light", flat = true })
     local up = kit.create("button", dialog, { text = t("move_up") })
     local down = kit.create("button", dialog, { text = t("move_down") })
-    local add = kit.create("button", dialog, { text = t("add_connection"), primary = true })
+    local add = kit.create("button", dialog, { text = t("add_connection"), symbol = "plus", primary = true })
     local modify = kit.create("button", dialog, { text = t("edit_connection") })
     local remove = kit.create("button", dialog, { text = t("delete"), danger = true })
     local cancel_probe, running, dots, selected
@@ -808,14 +831,15 @@ function M.connections(owner, app, edit, publish)
     local function arrange(w, h)
         local count = #app.profiles
         last_width, last_height, last_count = w, h, count
-        local bottom = math.min(h, math.max(371, 187 + count * 35))
-        local x, y, span = kit.group(dialog, 1, title, 12, 6, w - 24, count == 0 and 103 or bottom - 19)
+        local bottom = h - 135
+        local x, y, span = kit.group(dialog, 1, title, 12, 6, w - 24, count == 0 and 103 or bottom - 16)
         local edge = x + span - 112
-        for _, control in ipairs({ hint, list, modify, remove, up, down, note, check, detail }) do
+        for _, control in ipairs({ hint, list, modify, remove, up, down, note, check, detail, summary, limits }) do
             native.ui_show(control, count > 0)
         end
         native.ui_show(empty, count == 0)
         if count == 0 then
+            native.ui_group(dialog, 2, "", 0, 0, 0, 0)
             kit.place(empty, x, y + 8, span - 128, 55)
             kit.place(add, edge, y + 2, 112, 30)
             return
@@ -826,10 +850,13 @@ function M.connections(owner, app, edit, publish)
         kit.place(remove, edge, y + 102, 112, 30)
         kit.place(up, edge, y + 154, 112, 30)
         kit.place(down, edge, y + 190, 112, 30)
-        kit.place(list, x, y + 30, span - 124, bottom - 174)
-        kit.place(note, x, bottom - 97, span, 33)
-        kit.place(check, x, bottom - 63, 30, 30)
-        kit.place(detail, x + 36, bottom - 58, span - 36, 26)
+        kit.place(list, x, y + 30, span - 124, bottom - y - 96)
+        kit.place(note, x, bottom - 56, span, 38)
+        x, y, span = kit.group(dialog, 2, t("selected_connection"), 12, bottom, w - 24, 124)
+        kit.place(summary, x, y, span, 23)
+        kit.place(limits, x, y + 26, span, 36)
+        kit.place(check, x, y + 58, 30, 30)
+        kit.place(detail, x + 36, y + 63, span - 36, 25)
     end
     kit.reflow(dialog, arrange)
     -- Keep a pending probe local while allowing a completed test to be reused by any view.
@@ -854,7 +881,10 @@ function M.connections(owner, app, edit, publish)
         native.ui_enable(remove, selected ~= nil)
         local state = selected and status(selected) or { text = t("test"), flag = 0 }
         probe.paint(check, state)
-        native.ui_text(detail, state.detail or "")
+        native.ui_text(summary, selected and (service_name(catalog.rows[catalog.index(selected)]) .. "     " .. selected.model) or "")
+        native.ui_text(limits, selected and t("connection_summary", selected.context_window,
+            t("effort_" .. catalog.effort(selected)), selected.timeout) or "")
+        native.ui_text(detail, state.detail or t("probe_hint"))
         native.ui_enable(check, selected ~= nil and not running)
     end
     -- Refresh available names, icons and latency without disclosing credential values or URL queries.
@@ -866,7 +896,7 @@ function M.connections(owner, app, edit, publish)
         for i, item in ipairs(app.profiles) do
             local result, brand = status(item), catalog.index(item)
             icons[i] = (brand < catalog.custom and 200 + brand or 0) + result.flag * 65536
-            local label = (catalog.rows[brand] and catalog.rows[brand].title or t("custom_service")) .. "     " .. item.model
+            local label = service_name(catalog.rows[brand]) .. "     " .. item.model
             rows[i] = i .. "     " .. util.truncate(label, 320) .. "\t" .. (result.flag > 0 and result.text or "")
             if selected == item then index = i end
         end
@@ -973,15 +1003,10 @@ end
 --@return nil No return value.
 --@effect Updates only general settings, leaving model and permission drafts untouched.
 function M.options(owner, settings, saved)
-    local form = kit.form(owner, { text = t("general"), resize = true, min_width = 452, min_height = 515 })
-    local language, languages = settings.language, {}
-    for i, text in ipairs({ t("language_auto"), "简体中文", "English" }) do
-        languages[i] = kit.create("check", form, { text = text, radio = true, first = i == 1 })
-        native.ui_checked(languages[i], LANGUAGES[i] == language)
-    end
+    local form = kit.form(owner, { text = t("general"), resize = true, min_width = 510, min_height = 614 })
+    local languages = kit.radios(form, { t("language_auto"), "简体中文", "English" }, index_of(LANGUAGES, settings.language))
     local clock_label = kit.create("label", form, { text = t("time_format") })
-    local clock = kit.create("combo", form)
-    kit.items(clock, { t("hours_24"), t("hours_12") }, settings.clock12 and 2 or 1)
+    local clock = kit.radios(form, { t("hours_24"), t("hours_12") }, settings.clock12 and 2 or 1)
     local date_label = kit.create("label", form, { text = t("date_format") })
     local date = kit.create("combo", form)
     kit.items(date, { "yyyy-MM-dd", "yyyy/MM/dd", "dd/MM/yyyy", "MM/dd/yyyy" }, settings.date_style)
@@ -1005,6 +1030,9 @@ function M.options(owner, settings, saved)
         if not ok then native.ui_message(form, t("data_files"), tostring(err), "error") end
     end)
     local count_label = kit.create("label", form, { text = t("recent_limit") })
+    local app_modes = require("yaca.agent.control").modes
+    local access = kit.radios(form, { t("app_off"), t("app_read"), t("app_control") }, index_of(app_modes, settings.control_mode))
+    local access_hint = kit.create("label", form, { text = t("app_access_note"), muted = true, small = true })
     local count = kit.create("edit", form, { text = tostring(settings.recent_limit) })
     local note = kit.create("label", form, { text = t("recent_hint"), small = true, muted = true })
     -- Arrange conventional property groups on a common left edge. Wrap options on small screens.
@@ -1014,36 +1042,40 @@ function M.options(owner, settings, saved)
     --@effect Keeps controls near their captions and preserves a readable width for long paths.
     kit.reflow(form, function(w, h)
         local page = w - 24
-        local wide = w >= 760
+        local wide = w >= 824
         local x, y, span = kit.group(form, 1, t("language") .. " *", 12, 6, page, 88)
-        local unit = math.min(187, span // 3)
-        for i, button in ipairs(languages) do kit.place(button, x + (i - 1) * unit, y, unit - 3, 25) end
+        kit.radio_row(languages, x, y, span, 184)
         kit.place(restart, x, y + 30, span, 26)
-        local col = math.min(150, span // 3)
+        local col = 122
         local half = (span - 22) // 2
-        local right = x + half + 22
+        local right = x + math.max(446, half + 22)
+        local remaining = x + span - right
         x, y, span = kit.group(form, 2, t("dates"), 12, 103, page, 110)
         kit.place(clock_label, x, y + 5, col, 21)
-        kit.place(clock, x + col, y, math.min(205, (wide and half or span) - col), 150)
-        local dx, dy = wide and right or x, wide and y or y + 39
+        kit.place(clock[1], x + col, y + 2, 122, 25)
+        kit.place(clock[2], x + col + 128, y + 2, math.min(194, span - col - 128), 25)
+        local dx, dy = wide and right or x, wide and y or y + 38
         kit.place(date_label, dx, dy + 5, col, 21)
-        kit.place(date, dx + col, dy, math.min(205, (wide and half or span) - col), 180)
-        native.ui_show(sample, wide)
-        kit.place(sample, x + col, y + 43, span - col, 23)
+        kit.place(date, dx + col, dy, wide and math.min(188, remaining - col) or 142, 180)
+        local sx = wide and x + col or x + col + 152
+        kit.place(sample, sx, y + 43, x + span - sx, 23)
         local offset = wide and -25 or 0
         x, y, span = kit.group(form, 3, t("window_options"), 12, 222, page, 90 + offset)
         kit.place(tray, x, y, wide and half or span, 25)
-        kit.place(startup, wide and right or x, wide and y or y + 28, wide and half or span, 25)
+        kit.place(startup, wide and right or x, wide and y or y + 28, wide and remaining or span, 25)
         x, y, span = kit.group(form, 4, t("navigation"), 12, 321 + offset, page, 108)
         kit.place(sidebar, x, y, wide and half or span, 26)
         local rx, ry = wide and right or x, wide and y or y + 35
-        kit.place(count_label, rx, ry + 6, col, 23)
-        kit.place(count, rx + col, ry, 83, 30)
-        kit.place(note, wide and x or rx + col + 94, wide and y + 42 or ry + 5,
-            wide and span or span - col - 94, 38)
+        kit.place(count_label, rx, ry + 6, 148, 23)
+        kit.place(count, rx + 152, ry, 75, 30)
+        kit.place(note, wide and x or rx + 237, wide and y + 38 or ry,
+            wide and span or span - 237, 38)
         x, y, span = kit.group(form, 5, t("data_files"), 12, 438 + offset, page, 65)
         kit.place(directory, x, y + 4, span - 184, 22)
         kit.place(open_data, x + span - 176, y - 4, 176, 29)
+        x, y, span = kit.group(form, 6, t("app_access"), 12, 513 + offset, page, 96)
+        kit.radio_row(access, x, y, span, 142)
+        kit.place(access_hint, x, y + 30, span, 37)
     end)
     -- Persist independent general choices and reject an out-of-range recent count.
     --@param event table|nil Direct selection or completed typing.
@@ -1051,27 +1083,19 @@ function M.options(owner, settings, saved)
     --@effect Updates navigation visibility and tray behavior without changing the active chat.
     local function apply(event)
         local n = config.number("recent_limit", native.ui_text(count))
-        local ok, err = config.change(settings, { recent_limit = n, language = language,
-            date_style = native.ui_index(date), clock12 = native.ui_index(clock) == 2,
+        local ok, err = config.change(settings, { recent_limit = n, language = LANGUAGES[kit.radio_index(languages)],
+            control_mode = app_modes[kit.radio_index(access)],
+            date_style = native.ui_index(date), clock12 = kit.radio_index(clock) == 2,
             tray = native.ui_checked(tray), automatic = native.ui_checked(startup), sidebar = native.ui_checked(sidebar) })
         native.ui_text(sample, appearance.stamp(settings, os.time()))
         owner.invalid = not ok or not n
         native.ui_text(note, ok and t(n and "recent_hint" or "bad_count") or tostring(err))
         if ok then saved() end
     end
-    for i, button in ipairs(languages) do
-        -- Select one explicit program language while indicating the restart boundary.
-        --@param event table Language choice.
-        --@return nil No return value.
-        --@effect Persists the selected language without changing the Windows language.
-        kit.on(button, "click", function(event)
-            language = LANGUAGES[i]
-            apply(event)
-            for j, id in ipairs(languages) do native.ui_checked(id, LANGUAGES[j] == settings.language) end
-        end)
+    for _, choices in ipairs({ languages, clock, access }) do
+        for _, button in ipairs(choices) do kit.on(button, "click", apply) end
     end
     native.ui_text(sample, appearance.stamp(settings, os.time()))
-    kit.on(clock, "select", apply)
     kit.on(date, "select", apply)
     kit.on(tray, "click", apply)
     kit.on(startup, "click", apply)
@@ -1090,7 +1114,7 @@ function M.options(owner, settings, saved)
         native.ui_checked(startup, settings.automatic)
     end)
     kit.show_modal(form, owner)
-    native.ui_focus(languages[index_of(LANGUAGES, language)])
+    native.ui_focus(languages[kit.radio_index(languages)])
 end
 
 -- Place one list of three send priorities, keyboard inversion and command prefix under Input.
@@ -1188,8 +1212,7 @@ function M.modes(owner, settings, saved)
             index_of(permission.choices, settings.user_rules[axis]))
     end
     local style_label = kit.create("label", form, { text = t("prompt_style") })
-    local style = kit.create("combo", form)
-    kit.items(style, config.styles, index_of(config.styles, settings.prompt_style))
+    local style = kit.radios(form, config.styles, index_of(config.styles, settings.prompt_style))
     local text = kit.create("multiline", form, { text = settings.user_prompt:gsub("\n", "\r\n") })
     local note = kit.create("label", form, { text = t("scope_note"), small = true, muted = true })
     -- Assign the flexible bottom area to the User instructions.
@@ -1203,7 +1226,7 @@ function M.modes(owner, settings, saved)
         kit.place(label, x, y + 6, 165, 24)
         kit.place(default, x + 170, y, 163, 178)
         kit.place(style_label, x, y + 41, 165, 24)
-        kit.place(style, x + 170, y + 35, 163, 155)
+        kit.radio_row(style, x + 170, y + 37, span - 170, 137)
         kit.place(confirm, x, y + 70, span, 25)
         local mx, my, mw = kit.group(form, 2, t("mode_order"), 12, 142, split, 212)
         local rx, ry, rw = kit.group(form, 3, t("user_rules"), split + 24, 142, w - split - 36, 212)
@@ -1258,7 +1281,7 @@ function M.modes(owner, settings, saved)
     --@effect Attaches the current policy to the live harness after a successful write.
     local function apply(event)
         local changes = { default_mode = permission.order[native.ui_index(default)], user_rules = {},
-            prompt_style = config.styles[native.ui_index(style)], confirm_yolo = native.ui_checked(confirm),
+            prompt_style = config.styles[kit.radio_index(style)], confirm_yolo = native.ui_checked(confirm),
             user_prompt = util.lf(native.ui_text(text)) }
         if changes.confirm_yolo and changes.default_mode == "yolo" and settings.default_mode ~= "yolo"
             and native.ui_message(form, "Yolo", t("default_confirm"), "yesno") ~= "yes" then
@@ -1277,7 +1300,7 @@ function M.modes(owner, settings, saved)
     kit.on(modes, "reorder", move)
     kit.on(default, "select", apply)
     kit.on(confirm, "click", apply)
-    kit.on(style, "select", apply)
+    for _, id in ipairs(style) do kit.on(id, "click", apply) end
     for _, field in pairs(fields) do kit.on(field, "select", apply) end
     -- Persist only the settled prompt or the final edit on navigation.
     --@param event table Multiline edit.
@@ -1458,7 +1481,7 @@ function M.about(owner, version, directory, navigate, animate)
     local caption = kit.create("label", form, { text = t("about_data"), muted = true, small = true, center = true })
     local folder = kit.create("label", form, { text = directory, ellipsis = true, center = true })
     local actions = { { "project", "github_link", "github" }, { "issues", "issues_link", "chat" },
-        { "data", "open_data", "folder" }, { "updates", "updates", "update" } }
+        { "data", "open_data", "folder" }, { "updates", "updates", "update" }, { "credits", "credits", "info" } }
     local buttons = {}
     for i, action in ipairs(actions) do
         local id = kit.create("button", form, { text = t(action[2]), symbol = action[3], left = true, flat = true })
@@ -1481,7 +1504,7 @@ function M.about(owner, version, directory, navigate, animate)
     kit.reflow(form, function(w, h)
         local diameter = math.max(64, math.min(174, (h - 264) * 2 // 5))
         local gap = math.min(32, math.max(8, (h - diameter - 228) // 5))
-        local x, y, span = kit.block(w, h, 602, diameter + 227 + gap * 3)
+        local x, y, span = kit.block(w, h, 602, diameter + 266 + gap * 3)
         kit.place(mark, (w - diameter) // 2, y, diameter, diameter)
         y = y + diameter + gap
         kit.place(title, x, y, span, 34)
@@ -1493,7 +1516,8 @@ function M.about(owner, version, directory, navigate, animate)
         kit.place(folder, x, y + 21, span, 24)
         local cell = math.min(216, (span - 8) // 2)
         for i, button in ipairs(buttons) do
-            kit.place(button, w // 2 - cell - 4 + ((i - 1) % 2) * (cell + 8), y + 42 + gap + ((i - 1) // 2) * 39, cell, 34)
+            kit.place(button, w // 2 - cell - 4 + ((i - 1) % 2) * (cell + 8), y + 42 + gap + ((i - 1) // 2) * 39,
+                i == 5 and 2 * cell + 8 or cell, 34)
         end
     end)
     kit.show_modal(form, owner)

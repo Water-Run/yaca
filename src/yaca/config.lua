@@ -11,12 +11,13 @@ local secret = require("yaca.secret")
 local ini = require("yaca.ini")
 local profiles = require("yaca.agent.permission")
 local remote = require("yaca.remote")
+local control = require("yaca.agent.control")
 local http = require("yaca.http")
 local util = require("yaca.util")
 local fsx = require("yaca.fsx")
 local appearance = require("yaca.ui.appearance")
 
-local M = { shell_defaults = { "pwsh", "powershell", "cmd" }, styles = { "OpenCode", "DSH", "Codewhale" } }
+local M = { shell_defaults = { "pwsh", "powershell", "cmd" }, styles = { "Codewhale", "DSH", "OpenCode" } }
 
 M.LIMITS = { context_window = { 4096, 10000000 }, max_tokens = { 0, 1000000 }, timeout = { 10, 3600 },
     recent_limit = { 1, 100 }, log_size = { 1, 1024 }, lua_timeout = { 1, 1800 }, lua_budget = { 1, 1000 } }
@@ -75,7 +76,7 @@ local function integer(document, section, key, default, minimum, maximum)
 end
 
 M.connection_fields = { protocol = "Protocol", endpoint = "Endpoint", model = "Name", api_key = "ApiKey", effort = "Effort",
-    protected_key = "ProtectedKey", key_hint = "KeyHint",
+    protected_key = "ProtectedKey", key_hint = "KeyHint", variant = "Variant",
     max_tokens = "MaxTokens", context_window = "ContextWindow", timeout = "TimeoutSeconds", proxy = "ProxyUrl" }
 
 -- Copy only fields belonging to one connection. No other private preference enters a model row.
@@ -85,6 +86,7 @@ function M.connection(source)
     local row = {}
     for key in pairs(M.connection_fields) do row[key] = source[key] end
     row.effort = row.effort or "default"
+    row.variant = row.variant or ""
     row.protected_key, row.key_hint = row.protected_key or "", row.key_hint or ""
     if row.protected_key ~= "" then row.api_key = "" end
     return row
@@ -159,7 +161,7 @@ local function read_settings(data_dir, document, source)
     local language = (ini.get(document, "Interface", "Language") or "auto"):lower()
     local remotes = remote.read(document)
     local style = ini.get(document, "Agent", "PromptStyle")
-    if style ~= "DSH" and style ~= "Codewhale" then style = "OpenCode" end
+    if style ~= "DSH" and style ~= "OpenCode" then style = "Codewhale" end
     if language ~= "zh" and language ~= "en" then language = "auto" end
     local theme = (ini.get(document, "Interface", "Theme") or "time"):lower()
     local rotation = ini.get(document, "Log", "Rotation")
@@ -172,6 +174,7 @@ local function read_settings(data_dir, document, source)
         source = source,
         remotes = remotes,
         prompt_style = style,
+        control_mode = control.mode(ini.get(document, "Agent", "ApplicationAccess")),
         shell_order = M.order(ini.get(document, "Agent", "ShellOrder"), M.shell_defaults),
         lua_enabled = ini.get(document, "Lua", "OfferTool") ~= "0",
         lua_timeout = integer(document, "Lua", "TimeoutSeconds", 30, 1, 1800),
@@ -204,6 +207,7 @@ local function read_settings(data_dir, document, source)
         data_dir = data_dir,
         document = document,
         protocol = protocol,
+        variant = ini.get(document, "Model", "Variant") or "",
         effort = ini.get(document, "Model", "Effort") or "default",
         endpoint = util.trim(ini.get(document, "Model", "Endpoint") or ""),
         model = util.trim(ini.get(document, "Model", "Name") or ""),
@@ -249,12 +253,16 @@ function M.save(settings, fill, preferences_only)
         ini.set(document, "Backup", "Enabled", settings.backup and "1" or "0")
         ini.set(document, "Backup", "Directory", settings.backup_dir or "C:\\YACABAK")
         remote.write(document, settings.remotes or {})
-        ini.set(document, "Agent", "PromptStyle", settings.prompt_style or "OpenCode")
+        ini.set(document, "Agent", "PromptStyle", settings.prompt_style or "Codewhale")
+        ini.set(document, "Agent", "ApplicationAccess", control.mode(settings.control_mode))
         ini.set(document, "Agent", "ShellOrder", table.concat(settings.shell_order or M.shell_defaults, ","))
         ini.set(document, "Lua", "OfferTool", settings.lua_enabled == false and "0" or "1")
         ini.set(document, "Lua", "TimeoutSeconds", settings.lua_timeout or 30)
         ini.set(document, "Lua", "InstructionMillions", settings.lua_budget or 200)
         ini.set(document, "Model", "Protocol", settings.protocol)
+        if (settings.variant or "") ~= "" or ini.get(document, "Model", "Variant") then
+            ini.set(document, "Model", "Variant", settings.variant or "")
+        end
         if settings.effort ~= "default" or ini.get(document, "Model", "Effort") then
             ini.set(document, "Model", "Effort", settings.effort or "default")
         end
@@ -278,7 +286,7 @@ function M.save(settings, fill, preferences_only)
             for key, field in pairs(M.connection_fields) do
                 local section, value = "Connection." .. index, row[key] or ""
                 if key == "api_key" and (row.protected_key or "") ~= "" then value = "" end
-                if value ~= "" or (key ~= "protected_key" and key ~= "key_hint") or ini.get(document, section, field) then
+                if value ~= "" or (key ~= "protected_key" and key ~= "key_hint" and key ~= "variant") or ini.get(document, section, field) then
                     ini.set(document, section, field, value)
                 end
             end
@@ -384,7 +392,7 @@ end
 function M.publish(settings, rows, edited, replacement)
     local values = {}
     for i, row in ipairs(rows) do values[i] = M.connection(row == edited and replacement or row) end
-    local patch = values[1] or { protocol = "openai", endpoint = "", model = "", api_key = "", effort = "default",
+    local patch = values[1] or { protocol = "openai", endpoint = "", model = "", api_key = "", effort = "default", variant = "",
         timeout = 300, max_tokens = 0, context_window = 128000, proxy = "", protected_key = "", key_hint = "" }
     patch.alternatives = {}
     for i = 2, #values do patch.alternatives[i - 1] = values[i] end
@@ -546,6 +554,7 @@ end
 function M.model(settings)
     return {
         protocol = settings.protocol,
+        variant = settings.variant,
         endpoint = catalog.resolve(settings.endpoint, settings.protocol),
         name = settings.model,
         api_key = assert(secret.peek(settings), "API key is locked"),

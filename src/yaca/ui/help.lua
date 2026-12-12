@@ -16,7 +16,7 @@ local t = i18n.t
 local M = {}
 local illustrations = { "main", "start", "updates", "connection", "connections", "workspace", "question",
     "approval", "settings", "ssh", "priorities", "history", "markdown", "appearance", "dark", "storage",
-    "general", "providers" }
+    "general", "providers", "shells", "lua" }
 
 -- Convert the numbered sections of the bundled manual to Markdown, keeping images in source order.
 --@param text string Release manual source in UTF-8.
@@ -74,7 +74,7 @@ local function reference(settings)
     if settings.reverse then enter, newline = newline, enter end
     local groups = {
         { t("navigation"), { "Ctrl+N / Ctrl+T", "new" }, { "Ctrl+D", "key_mark" }, { "Ctrl+O", "history" }, { "Ctrl+Shift+O", "folders" },
-            { "Ctrl+B", "navigation" }, { "Ctrl+M", "reader" }, { "Ctrl+,", "settings_title" },
+            { "Ctrl+B", "navigation" }, { "Ctrl+M", "reader" }, { "Ctrl+,", "connections" },
             { "Ctrl+W", "close_tab" }, { "Ctrl+Tab", "next_tab" }, { "Ctrl+Shift+Tab", "previous_tab" },
             { "Ctrl+1…8 / 9", "key_tab" }, { "Alt+F4", "key_close" } },
         { t("priorities"), { "Ctrl+L", "key_editor" }, { enter, "key_send", 1 }, { "Ctrl+Enter", "key_send", 2 },

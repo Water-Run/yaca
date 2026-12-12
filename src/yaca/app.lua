@@ -24,6 +24,7 @@ local appearance = require("yaca.ui.appearance")
 local motion = require("yaca.ui.motion")
 local permission = require("yaca.agent.permission")
 local reviewer = require("yaca.agent.review")
+local control = require("yaca.agent.control")
 local commands = require("yaca.commands")
 local probe = require("yaca.probe")
 local catalog = require("yaca.providers.catalog")
@@ -144,7 +145,7 @@ local function models(chat)
     kit.items(view.model, labels, index, images)
     view.levels = catalog.efforts(active)
     local names, selected = {}, 1
-    local chosen = chat.effort_profile == active and chat.effort or active.effort
+    local chosen = catalog.map_effort(active, chat.session.effort)
     for i, level in ipairs(view.levels) do
         names[i] = t("effort_" .. level)
         if level == chosen then selected = i end
@@ -178,7 +179,7 @@ local function ready(chat)
     local app = chat.host
     if native.ui_message(app.root, t("connection_required"), t(failure) .. "\n\n" .. t(not editor and #app.profiles == 0 and "new_model_prompt" or "offer_model"), "okcancel") == "ok" then
         if editor then tabs.select(editor.parent) editor.parent.show_section(editor)
-        else app.menu(window.MENU.model) end
+        else app.menu(window.MENU.connections) end
     end
     return false
 end
@@ -192,7 +193,7 @@ local function choose_model(chat, index)
     local selected = chat.connections[index]
     if not selected then
         native.ui_index(chat.window.model, chat.choice_index)
-        chat.host.menu(#chat.connections == 0 and window.MENU.model or window.MENU.connections)
+        chat.host.menu(window.MENU.connections)
         return
     end
     if index == chat.choice_index then return end
@@ -205,6 +206,7 @@ local function choose_model(chat, index)
     models(chat)
     if not chat.agent.running then
         for key, value in pairs(config.connection(selected)) do chat.settings[key] = value end
+        chat.settings.effort = catalog.map_effort(selected, chat.session.effort)
         native.ui_text(chat.window.status, t("changed_model", selected.model))
     else native.ui_text(chat.window.status, t("queued_model", selected.model)) end
 end
@@ -258,7 +260,7 @@ local function sync(chat)
     end
     local chosen = models(chat)
     for key, value in pairs(config.connection(chosen)) do chat.settings[key] = value end
-    if chat.effort_profile == chosen then chat.settings.effort = chat.effort end
+    chat.settings.effort = catalog.map_effort(chosen, chat.session.effort)
     if chat.window.prefix ~= chat.settings.prefix then
         chat.window.prefix = chat.settings.prefix
         chat.window.suggest()
@@ -353,6 +355,39 @@ end
 local function agent_ui(app)
     local view = app.window
     return {
+        -- Expose only one tab's public status and allowlisted local UI commands.
+        --@param action string Validated tool operation.
+        --@param value string|nil Named page or requested display state.
+        --@return string Public answer or concise diagnostic.
+        --@return boolean True when blocked or unavailable.
+        --@effect Rechecks both live policies before acting. Never sends messages, requests elevation or returns credentials.
+        control = function(action, value)
+            local host, settings = app.host, app.settings
+            if app.closed or host.quitting or not control.capability(settings, action, value) then
+                return "Application control denied.", true
+            end
+            if action == "help" then return control.help(settings), false end
+            if action == "status" then
+                return table.concat({ "yaca " .. M.VERSION, native.lua_release, "mode=" .. settings.permission,
+                    "model=" .. settings.model, "effort=" .. (settings.effort or "default"),
+                    "theme=" .. host.settings.theme, "navigation=" .. tostring(host.settings.sidebar),
+                    "access=" .. settings.control_mode }, "\n"), false
+            end
+            if not app.tab.selected or host.minimized then return "This conversation is not in the foreground.", true end
+            if action == "theme" then
+                local ok, err = config.change(host.settings, { theme = value })
+                if not ok then return tostring(err), true end
+                appearance.apply(host)
+            elseif action == "navigation" then
+                if host.settings.sidebar ~= (value == "on") then host.menu(window.MENU.toggle) end
+            elseif action == "mark" then
+                local marked = host.settings.marked[sessions.hash(app.session.id)]
+                if (not not marked) ~= (value == "on") then host.menu(window.MENU.mark) end
+            elseif action == "new_chat" then host.menu(window.MENU.new)
+            elseif action == "open" then host.menu(window.MENU[control.pages[value]])
+            else return "Unsupported action.", true end
+            return "Applied yaca " .. action .. " " .. (value or ""), false
+        end,
         -- Display a user instruction only after its Context generation has been committed.
         --@param text string Saved user content.
         --@param delivery string|nil Delivery choice for a follow-up sent while busy.
@@ -528,9 +563,19 @@ local function use_session(app, session)
         --@effect Uses the override for the next request without editing the shared connection.
         effort = function(index)
             if not tab.selected or chat.agent.running then return end
-            chat.effort_profile = chat.connections[chat.choice_index]
-            chat.effort = chat.window.levels[index] or "default"
-            chat.settings.effort = chat.effort
+            local previous = session.effort
+            session.effort = chat.window.levels[index] or "default"
+            if #session.messages > 0 then
+                local ok, err = sessions.save(app.settings.data_dir, session)
+                if not ok then
+                    session.effort = previous
+                    models(chat)
+                    native.ui_message(app.root, t("effort"), tostring(err), "error")
+                    return
+                end
+                navigation.refresh(app)
+            end
+            chat.settings.effort = session.effort
         end,
         -- Visit a recent document or folder in its own page.
         --@param folder boolean True for a folder row.
@@ -799,7 +844,7 @@ local function apply_settings(app)
             if chat.agent.running then
                 chat.settings.user_rules, chat.settings.user_prompt = app.settings.user_rules, app.settings.user_prompt
                 chat.settings.prefer_shell = app.settings.prefer_shell
-                for _, key in ipairs({ "shell_order", "remotes", "prompt_style", "lua_enabled", "lua_timeout", "lua_budget" }) do
+                for _, key in ipairs({ "shell_order", "remotes", "control_mode", "prompt_style", "lua_enabled", "lua_timeout", "lua_budget" }) do
                     chat.settings[key] = app.settings[key]
                 end
                 chat.settings.order, chat.settings.reverse = app.settings.order, app.settings.reverse
@@ -848,10 +893,10 @@ local function on_menu(app, id)
         menu_state(app)
     elseif id == menu.more then
         local actions = { "new", "open", "marked", "workspace", "add_workspace", "options",
-            "document", "help", "shortcuts", "updates", "about" }
+            "editor", "document", "git", "help", "shortcuts", "updates", "about" }
         local key = native.ui_popup(deck.more, { t("new"), t("history"), t("marked"), t("folders"), t("workspace_new"),
-            t("options"), t("reader"), t("guide_title"), t("shortcuts"), t("updates"), t("about_short") }, false,
-            { "chat", "search", "mark", "folder", "plus", "settings", "file", "home", "keyboard", "update", "info" },
+            t("options"), t("editor_title"), t("reader"), t("git_title"), t("guide_title"), t("shortcuts"), t("updates"), t("about_short") }, false,
+            { "chat", "search", "mark", "folder", "plus", "settings", "file", "file", "folder", "home", "keyboard", "update", "info" },
             7, t("more_pages"))
         if actions[key] then navigate(actions[key]) end
     elseif id == menu.admin then M.restart(app, chat)
@@ -894,7 +939,7 @@ local function on_menu(app, id)
     elseif id == menu.options then
         local tab = utility(app, "options", t("general"), "settings", true)
         if tab then dialogs.options(tab, app.settings, saved) end
-    elseif id == menu.model or id == menu.connections or id == menu.add_model then
+    elseif id == menu.connections then
         -- Open one model editor per live record. An incomplete new record never replaces an existing model.
         --@param row table|nil Selected profile, nil to start a new one.
         --@return nil No return value.
@@ -904,7 +949,7 @@ local function on_menu(app, id)
                 local picker = utility(app, "add_model", t("add_model"), "model", false)
                 if picker then
                     -- Allocate the selected service only after a direct click on its logo.
-                    --@param index integer Catalog entry, including the custom server.
+                    --@param index integer|nil Catalog entry including custom, or nil to return to the list.
                     --@return nil No return value.
                     --@effect Closes the chooser and opens a new identity without inheriting any secrets.
                     dialogs.providers(picker, function(index)
@@ -940,29 +985,25 @@ local function on_menu(app, id)
             end
             dialogs.settings(tab, row, apply, navigate)
         end
-        if id == menu.add_model then edit(nil)
-        elseif id == menu.model then edit(app.profiles[1])
-        else
-            local tab = utility(app, "connections", t("connections"), "model", false)
-            if tab then
-                -- Remove the deleted connection's editor only after confirmed deletion has succeeded.
-                --@param rows table New order of the remaining records.
-                --@param removed table|nil Record the user chose to delete.
-                --@return boolean|nil True after successful persistence.
-                --@return string|nil Error diagnostic.
-                --@effect Preserves other tabs, updates the shared order and removes stale credential fields.
-                local function order(rows, removed)
-                    local page = removed and preferences.find(app, removed)
-                    local ok, err = config.publish(app.settings, rows)
-                    if not ok then return nil, err end
-                    app.profiles = rows
-                    if removed then secret.forget(removed) end
-                    if page then kit.dispatch({ id = page.body, type = "close" }) end
-                    saved()
-                    return true
-                end
-                dialogs.connections(tab, app, edit, order)
+        local tab = utility(app, "connections", t("connections"), "model", false)
+        if tab then
+            -- Remove the deleted connection's editor only after confirmed deletion has succeeded.
+            --@param rows table New order of the remaining records.
+            --@param removed table|nil Record the user chose to delete.
+            --@return boolean|nil True after successful persistence.
+            --@return string|nil Error diagnostic.
+            --@effect Preserves other tabs, updates the shared order and removes stale credential fields.
+            local function order(rows, removed)
+                local page = removed and preferences.find(app, removed)
+                local ok, err = config.publish(app.settings, rows)
+                if not ok then return nil, err end
+                app.profiles = rows
+                if removed then secret.forget(removed) end
+                if page then kit.dispatch({ id = page.body, type = "close" }) end
+                saved()
+                return true
             end
+            dialogs.connections(tab, app, edit, order)
         end
     elseif id == menu.ssh then
         local tab = utility(app, "ssh", t("ssh_title"), "monitor", true)
@@ -1018,6 +1059,9 @@ local function on_menu(app, id)
                 saved()
             end)
         end
+    elseif id == menu.credits then
+        local tab = utility(app, "credits", t("credits"), "info", false)
+        if tab then reader.show(tab, t("credits"), require("yaca.credits").text()) end
     elseif id == menu.about then
         local tab = utility(app, "about", t("about_short"), "info", false)
         if tab then dialogs.about(tab, M.VERSION, app.settings.data_dir, navigate, app.settings.animate) end
@@ -1208,6 +1252,9 @@ function M.start(argv)
     local language = native.sys_info().ui_language
     i18n.choose("auto", language)
     local settings, reason, conflicts = config.load(data_dir)
+    if argv[1] == "--page" and (not settings or settings.control_mode ~= "control" or not control.pages[argv[2]]) then
+        return nil
+    end
     if conflicts then
         local prompt = t("recover_body", data_dir, reason)
         if argv[1] == "--selftest" or native.ui_message(0, t("recover_title"), prompt, "yesno") ~= "yes" then return nil end
@@ -1221,7 +1268,8 @@ function M.start(argv)
     i18n.choose(settings.language, language)
     log.write(settings, "start")
     native.events_set_handler(on_event)
-    local app = { settings = settings, profiles = config.profiles(settings), workspace = initial_workspace(argv, settings) }
+    local app = { settings = settings, profiles = config.profiles(settings),
+        workspace = initial_workspace(argv[1] == "--page" and {} or argv, settings) }
     appearance.apply(app)
     -- Route menu and keyboard commands through a single active frame.
     --@param id integer Registered command id.
@@ -1537,6 +1585,10 @@ function M.start(argv)
     if not app.tabs.active then use_session(app, sessions.new(app.workspace)) end
     native.ui_show(app.root, true)
     native.ui_focus(app.tabs.active.chat.window.input)
+    if argv[1] == "--page" and settings.control_mode == "control" then
+        local target = control.pages[argv[2]]
+        if target then app.menu(window.MENU[target]) end
+    end
     if argv[1] ~= "--selftest" then updates.schedule(app.updates) end
     local extension = (argv[1] or ""):lower():match("%.([%a]+)$")
     if extension == "md" or extension == "markdown" or extension == "mdown" then

@@ -252,6 +252,42 @@ function M.group(form, slot, title, x, y, width, height)
     return x + 14, y + 27, width - 28
 end
 
+-- Start a separate native radio group so arrow keys cannot change an adjacent preference.
+--@param form integer Parent property page.
+--@param captions table Translated labels in preference order.
+--@param selected integer One-based initial selection.
+--@return table Ordered radio button identifiers.
+--@effect Creates adjacent BS_AUTORADIOBUTTON controls with a new WS_GROUP boundary.
+function M.radios(form, captions, selected)
+    local items = {}
+    for i, text in ipairs(captions) do
+        items[i] = M.create("check", form, { text = text, radio = true, first = i == 1 })
+        native.ui_checked(items[i], i == selected)
+    end
+    return items
+end
+
+-- Resolve the checked option after a mouse click or keyboard change.
+--@param items table Radio button identifiers in display order.
+--@return integer Selected one-based position, defaulting to the first option during initialization.
+function M.radio_index(items)
+    for i, id in ipairs(items) do if native.ui_checked(id) then return i end end
+    return 1
+end
+
+-- Keep a short choice group together rather than stretching it across the entire page.
+--@param items table Radio button identifiers in display order.
+--@param x integer Left edge in logical pixels.
+--@param y integer Top edge in logical pixels.
+--@param available integer Width available to the whole group.
+--@param maximum integer Preferred maximum width of each choice.
+--@return nil No return value.
+--@effect Aligns the group to the property page's label baseline.
+function M.radio_row(items, x, y, available, maximum)
+    local step = math.min(maximum, available // #items)
+    for i, id in ipairs(items) do M.place(id, x + (i - 1) * step, y, step - 3, 25) end
+end
+
 -- Center a short informational document inside a growing page.
 --@param w integer Available logical width.
 --@param h integer Available logical height.

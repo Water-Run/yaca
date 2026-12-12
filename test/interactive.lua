@@ -33,7 +33,7 @@ local function run()
     out:flush()
     arg = { executable, "figures-" .. id, "C:\\YacaSample" }
     dofile("test/manual_screens.lua")
-    out:write("Manual: 18 pictures per language PASS\r\n")
+    out:write("Manual: 20 pictures per language PASS\r\n")
 end
 
 local ok, message = xpcall(run, debug.traceback)

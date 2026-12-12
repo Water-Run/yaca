@@ -2,7 +2,7 @@
 Author: WaterRun
 Date: 2026-12-12
 File: preferences.lua
-Description: Native multiline category tabs inside a single Settings document. Each property page owns its controls, validation state, focus and pending edits.
+Description: Native single-row categories with measured short labels and a narrow-screen selector. Property pages own their controls, validation state, focus and pending edits.
 ]]
 
 local kit = require("yaca.ui.kit")
@@ -42,6 +42,27 @@ local function create(tab, app, menu)
         labels[i], positions[category[1]] = t(category[2]), i
     end
     local book = kit.create("book", form)
+    local chooser = kit.create("combo", form)
+    local category_label = kit.create("label", form, { text = t("category"), strong = true })
+    local previous = kit.create("button", form, { text = t("prev_tab"), tab = 3, symbol = "prev" })
+    local following = kit.create("button", form, { text = t("next_tab"), tab = 3, symbol = "next" })
+    local compact = t("category_short")
+    local short = {}
+    for name in compact:gmatch("[^|]+") do short[#short + 1] = name end
+    local current_labels, measured, dpi, category_index, full_width
+    kit.items(chooser, labels, 1)
+    -- Switch by index without changing the actual category ordering.
+    --@param event table Selection or arrow command in a compact window.
+    --@return nil No return value.
+    --@effect Routes all narrow-screen commands to the same native property page.
+    local function switch(event)
+        local i = event.id == chooser and native.ui_index(chooser)
+            or (category_index - 1 + (event.id == previous and -1 or 1)) % #labels + 1
+        if M.categories[i] then app.menu(menu[M.categories[i][1]]) end
+    end
+    kit.on(chooser, "select", switch)
+    kit.on(previous, "click", switch)
+    kit.on(following, "click", switch)
     -- Dispatch native mouse and keyboard selection through the existing shared settings routes.
     --@param event table One-based category index.
     --@return nil No return value.
@@ -55,9 +76,34 @@ local function create(tab, app, menu)
     --@return nil No return value.
     --@effect Moves only the active section.
     function tab.place_section()
-        local selected = tab.current and (positions[tab.current.key] or positions.connections)
-        local top = native.ui_book(book, tab.w, labels, selected)
-        labels = nil
+        local selected = tab.current and (positions[tab.current.key] or positions.connections) or 1
+        category_index = selected
+        local scale = kit.px(96)
+        local top, rows
+        if measured ~= tab.w or dpi ~= scale then
+            if dpi ~= scale then full_width = nil end
+            measured, dpi = tab.w, scale
+            local desired = full_width and tab.w < full_width and #short == #labels and short or labels
+            local ideal
+            top, rows, ideal = native.ui_book(book, tab.w, current_labels ~= desired and desired or nil, selected)
+            current_labels = desired
+            if desired == labels then full_width = ideal end
+            if rows > 1 and desired == labels and #short == #labels then
+                current_labels = short
+                top, rows = native.ui_book(book, tab.w, short, selected)
+            end
+            tab.narrow = rows > 1
+            native.ui_show(book, not tab.narrow)
+            for _, id in ipairs({ chooser, category_label, previous, following }) do native.ui_show(id, tab.narrow) end
+        else top = native.ui_book(book, tab.w, nil, selected) end
+        if tab.narrow then
+            native.ui_index(chooser, selected)
+            kit.place(category_label, 13, 14, 95, 24)
+            kit.place(chooser, 110, 8, math.max(100, tab.w - 202), 350)
+            kit.place(previous, tab.w - 84, 8, 33, 31)
+            kit.place(following, tab.w - 47, 8, 33, 31)
+            top = 47
+        end
         if tab.current then kit.place(tab.current.page, 8, top, tab.w - 16, math.max(1, tab.h - top - 6)) end
     end
     -- Fit categories and the active page to the available size.

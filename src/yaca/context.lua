@@ -101,7 +101,8 @@ function M.encode(session, name, generation, updated)
         "  <Header>" .. leaf("Name", name) .. leaf("Title", session.title or "")
            .. leaf("CreatedAt", os.date(time_format, session.created))
            .. leaf("UpdatedAt", os.date(time_format, updated)) .. leaf("State", status) .. "</Header>",
-        string.format('  <Session input="%d" output="%d"%s/>', session.usage.input, session.usage.output,
+        string.format('  <Session input="%d" output="%d" effort="%s"%s/>', session.usage.input, session.usage.output,
+            session.effort and session.effort:match("^[a-z]+$") or "default",
             session.last_input and (' lastInput="' .. session.last_input .. '"') or ""),
         "  <Facts>" }
     local indices = {}
@@ -171,6 +172,7 @@ function M.decode(bytes)
     local root = type(bytes) == "table" and bytes or xml.parse(bytes)
     local session = metadata(root)
     local options = child(root, "Session").attrs
+    session.effort = options.effort
     local facts, view = child(root, "Facts").children, child(root, "ModelView").children
     session.usage = { input = count(options.input), output = count(options.output) }
     if options.lastInput then session.last_input = count(options.lastInput) end

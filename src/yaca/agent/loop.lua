@@ -17,6 +17,7 @@ local prompt = require("yaca.agent.prompt")
 local tools = require("yaca.agent.tools")
 local ssh = require("yaca.agent.ssh")
 local permission = require("yaca.agent.permission")
+local control = require("yaca.agent.control")
 local compact = require("yaca.agent.compact")
 
 local M = {}
@@ -47,6 +48,7 @@ local function tool_context(agent)
     return {
         workspace = util.canonical(agent.session.workspace),
         isolated_lua = true,
+        control = agent.ui.control,
         ssh = agent.settings.remotes,
         -- Tell a long-running tool that the user pressed Stop.
         --@param none No arguments.
@@ -94,6 +96,11 @@ local function run_call(agent, call, context)
     end
     local args, err = tools.arguments(tool, call.arguments)
     if not args then return "Invalid arguments: " .. err, true end
+    local kind = tool.kind
+    if call.name == "yaca" then
+        kind = control.capability(agent.settings, args.action, args.value)
+        if not kind or not context.control then return "Application control unavailable or denied.", true end
+    end
     if call.name == "lua" and agent.settings.lua_enabled == false then return "Lua tool disabled.", true end
     if call.name == "ssh" and (not ssh.target(context.ssh, args.target)
         or context.ssh ~= agent.settings.remotes) then
@@ -102,7 +109,7 @@ local function run_call(agent, call, context)
     local ok_paths, paths = pcall(tool.paths, context, args)
     if not ok_paths then return "Invalid arguments: " .. tostring(paths), true end
     local description = tool.describe(context, args)
-    local decision, reason = permission.decide(agent.settings.permission, tool.kind, paths, context.workspace, agent.settings.user_rules, call.name)
+    local decision, reason = permission.decide(agent.settings.permission, kind, paths, context.workspace, agent.settings.user_rules, call.name)
     -- Count equivalent calls across steps. Repeated actions require review even in an unattended mode.
     local signature = tool.name .. "\n" .. json.encode(args)
     context.repeats = signature == context.signature and context.repeats + 1 or 1
@@ -116,7 +123,7 @@ local function run_call(agent, call, context)
     end
     if decision == "ask" or decision == "review" then
         local mode, rules = agent.settings.permission, agent.settings.user_rules
-        local answer = ask(agent, { tool = tool.name, kind = tool.kind, description = description,
+        local answer = ask(agent, { tool = tool.name, kind = kind, description = description,
             reason = reason, workspace = context.workspace, automatic = decision == "review",
             arguments = call.arguments, paths = paths })
         if agent.cancelled or agent.steered then return "Stopped by the user before the action ran.", true end
@@ -125,7 +132,7 @@ local function run_call(agent, call, context)
             if answer == "review_deny" then return "Independent review denied this operation. Do not retry or route around the refusal.", true end
             return "The user denied this action. Do not retry it; ask or choose another way.", true
         end
-        local current, why = permission.decide(agent.settings.permission, tool.kind, paths,
+        local current, why = permission.decide(agent.settings.permission, kind, paths,
             context.workspace, agent.settings.user_rules, call.name)
         if current == "deny" or mode ~= agent.settings.permission or rules ~= agent.settings.user_rules
             or (answer == "review_allow" and (decision ~= "review" or current ~= decision or reason ~= why)) then
@@ -209,6 +216,7 @@ end
 local function contract(agent, context)
     local settings = agent.settings
     if context.mode == settings.permission and context.user_rules == settings.user_rules
+        and context.control_mode == settings.control_mode
         and context.ssh == settings.remotes and context.shell_order == settings.shell_order
         and context.lua_enabled == settings.lua_enabled and context.lua_budget == settings.lua_budget
         and context.lua_timeout == settings.lua_timeout and context.prompt_style == settings.prompt_style
@@ -218,6 +226,7 @@ local function contract(agent, context)
     context.ssh, context.shell_order = settings.remotes, settings.shell_order
     context.lua_enabled, context.lua_budget, context.lua_timeout = settings.lua_enabled, settings.lua_budget, settings.lua_timeout
     context.prompt_style = settings.prompt_style
+    context.control_mode = settings.control_mode
     context.mode = settings.permission
     local rules = permission.matrix(context.mode, settings.user_rules)
     context.shells = tools.shells(settings.prefer_shell == true and rules.Shell ~= "deny")
@@ -480,6 +489,7 @@ end
 --@effect Saves the user's message before contacting the model and starts the turn coroutine.
 function M.submit(agent, text)
     if agent.running then return false end
+    if not agent.session.effort then agent.session.effort = agent.settings.effort or "default" end
     if not append_user(agent, text) then return false end
     start(agent, turn)
     return true

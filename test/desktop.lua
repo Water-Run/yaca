@@ -51,7 +51,9 @@ end)
 --@return nil No return value.
 --@error Raises if a host is rewritten unexpectedly or if profile selection leaks credentials.
 test("provider defaults and dialects", function()
-    local expected = { "DeepSeek", "MiMo", "GPT", "Claude", "Gemini", "Grok", "MiniMax", "GLM", "Qwen", "Kimi" }
+    local expected = { "DeepSeek", "MiMo", "GPT", "Claude", "Gemini", "Grok", "MiniMax", "GLM", "Qwen", "Kimi",
+        "Poe", "Alibaba Cloud Bailian" }
+    equal(#catalog.rows, #expected)
     for i, title in ipairs(expected) do
         local row = catalog.defaults(i)
         equal(catalog.rows[i].title, title)
@@ -63,7 +65,8 @@ test("provider defaults and dialects", function()
     profile.endpoint, profile.api_key, profile.timeout = "https://api.deepseek.com/", "fixture", 30
     local req = config.model(profile)
     equal(req.endpoint, "https://api.deepseek.com/chat/completions")
-    equal(json.decode(openai.build(req, "", {}, {}).body).thinking.type, "disabled")
+    equal(json.decode(openai.build(req, "", {}, {}).body).thinking.type, "enabled")
+    equal(json.decode(openai.build(req, "", {}, {}).body).reasoning_effort, "high")
     local custom = "https://api.deepseek.com.example/v1"
     equal(catalog.resolve(custom, "openai"), custom)
     equal(catalog.resolve("https://api.deepseek.com/private", "openai"), "https://api.deepseek.com/private")
@@ -104,6 +107,101 @@ test("reasoning effort and portable profiles", function()
     equal(json.decode(openai.build(config.model(ds), "", {}, {}).body).thinking.type, "disabled")
     ds.effort = "unknown"
     equal(catalog.effort(ds), "default")
+end)
+
+-- Exercise two services sharing the Beijing URL and per-bot wire parameters on Poe.
+--@param none Uses isolated profile records without network calls.
+--@return nil No return value.
+--@effect Writes a list, switches the first connection, and reads both INI sections back.
+--@error Raises if presentation strings enter API requests or gateway settings leak across accounts.
+test("Poe and Bailian service identity and request fields", function()
+    local settings = assert(config.load(temp("gateways")))
+    local qwen, poe, bailian = catalog.defaults(9), catalog.defaults(11), catalog.defaults(12)
+    for _, row in ipairs({ qwen, poe, bailian }) do row.timeout, row.proxy = 30, "" end
+    equal(qwen.endpoint, bailian.endpoint)
+    equal(catalog.defaults(1).model, "deepseek-flash")
+    equal(catalog.defaults(4).model, "claude-opus-5-5")
+    equal(catalog.defaults(5).model, "gemini-4-neon")
+    equal(poe.endpoint, "https://api.poe.com/v1/chat/completions")
+    assert(config.publish(settings, { bailian, qwen, poe }))
+    local loaded = assert(config.load(settings.data_dir))
+    equal(catalog.index(config.model(loaded)), 12)
+    equal(catalog.index(loaded.alternatives[1]), 9)
+    equal(catalog.index(loaded.alternatives[2]), 11)
+    local body = json.decode(openai.build(config.model(loaded), "", {}, {}).body)
+    equal(body.enable_thinking, nil)
+    equal(body.reasoning_effort, nil)
+    assert(config.publish(loaded, { qwen, bailian }))
+    loaded = assert(config.load(settings.data_dir))
+    equal(catalog.index(loaded), 9)
+    equal(catalog.index(loaded.alternatives[1]), 12)
+    for _, pair in ipairs({ { "claude-sonnet-5.5", "effort" }, { "gemini-3.8-flash", "thinking_level" },
+        { "grok-4.7", "reasoning_effort" } }) do
+        poe.model = pair[1]
+        body = json.decode(openai.build(config.model(poe), "", {}, {}).body)
+        equal(body[pair[2]], "high")
+    end
+    poe.model = "another-bot"
+    equal(catalog.effort(poe), "default")
+    bailian.endpoint = "https://example.invalid/v1/chat/completions"
+    equal(catalog.index(bailian), catalog.custom)
+end)
+
+-- Verify that the stored reasoning choice remains specific to its XML across model changes.
+--@param none Creates synthetic chats in a temporary workspace.
+--@return nil No return value.
+--@effect Saves and reloads two independent conversations.
+--@error Raises if one chat inherits the other's preference or a model gets an unsupported level.
+test("per-conversation reasoning level", function()
+    local data = assert(config.load(temp("levels"))).data_dir
+    local a, b = sessions.new(scratch), sessions.new(scratch)
+    a.effort, b.effort = "xhigh", "low"
+    for _, chat in ipairs({ a, b }) do
+        chat.title, chat.messages = "level", { { role = "user", content = "fixture" } }
+        assert(sessions.save(data, chat))
+        equal(assert(sessions.load(data, chat.id)).effort, chat.effort)
+    end
+    equal(catalog.map_effort(catalog.defaults(1), a.effort), "max")
+    equal(catalog.map_effort(catalog.defaults(2), a.effort), "on")
+    equal(catalog.map_effort(catalog.defaults(4), a.effort), "xhigh")
+    equal(catalog.map_effort(catalog.defaults(4), b.effort), "low")
+end)
+
+-- Match advertised application actions to the effective conversation policy.
+--@param none Uses in-memory tool schemas and a disposable default configuration.
+--@return nil No return value.
+--@effect Writes and reloads the application access setting.
+--@error Raises on unlisted privileged actions, implicit escalation or unsafe fallback.
+test("application tool and conversation permissions", function()
+    local tool, control = require("yaca.agent.tools"), require("yaca.agent.control")
+    local s = assert(config.load(temp("access")))
+    equal(s.control_mode, "control")
+    equal(s.prompt_style, "Codewhale")
+    equal(control.capability(s, "status"), "read")
+    equal(control.capability(s, "theme", "light"), "write")
+    equal(control.capability(s, "open", "admin"), nil)
+    equal(control.capability(s, "permission", "yolo"), nil)
+    equal(control.capability(s, "navigation", "arbitrary"), nil)
+    equal(control.mode("unexpected"), "off")
+    for _, mode in ipairs({ "off", "readonly", "control" }) do
+        assert(config.change(s, { control_mode = mode }))
+        equal(assert(config.load(s.data_dir)).control_mode, mode)
+        for _, profile in ipairs({ "standard", "readonly", "yolo" }) do
+            s.permission = profile
+            local actions
+            for _, item in ipairs(tool.definitions(profile, s.user_rules, {}, {}, s)) do
+                if item.name == "yaca" then actions = item.parameters.properties.action.enum end
+            end
+            if mode == "off" then equal(actions, nil)
+            elseif mode == "readonly" or profile == "readonly" then
+                equal(table.concat(actions, ","), "status,help")
+                equal(control.capability(s, "new_chat"), nil)
+            else
+                equal(#actions, 7)
+                equal(control.capability(s, "open", "models"), "write")
+            end
+        end
+    end
 end)
 
 -- Check the review protocol, user-only task boundary and ambiguity fallback without model access.
@@ -168,7 +266,7 @@ test("legacy interpreter fallback and style", function()
     local prompt = require("yaca.agent.prompt")
     local permissions = require("yaca.agent.permission")
     local settings = assert(config.load(temp("shells")))
-    equal(settings.prompt_style, "OpenCode")
+    equal(settings.prompt_style, "Codewhale")
     equal(table.concat(settings.shell_order, ","), "pwsh,powershell,cmd")
     assert(settings.prefer_sans and settings.prefer_mono and settings.lua_enabled)
     local names = {}

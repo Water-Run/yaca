@@ -23,6 +23,8 @@ Description: Application icon, provider marks, both illustrated manuals, manifes
 208 ICON "../third_party/brands/glm.ico"
 209 ICON "../third_party/brands/qwen.ico"
 210 ICON "../third_party/brands/kimi.ico"
+211 ICON "../third_party/brands/poe.ico"
+212 ICON "../third_party/brands/bailian.ico"
 401 RCDATA "../docs/images/zh/main.png"
 402 RCDATA "../docs/images/zh/start.png"
 403 RCDATA "../docs/images/zh/updates.png"
@@ -41,6 +43,8 @@ Description: Application icon, provider marks, both illustrated manuals, manifes
 416 RCDATA "../docs/images/zh/storage.png"
 417 RCDATA "../docs/images/zh/general.png"
 418 RCDATA "../docs/images/zh/providers.png"
+419 RCDATA "../docs/images/zh/shells.png"
+420 RCDATA "../docs/images/zh/lua.png"
 501 RCDATA "../docs/images/en/main.png"
 502 RCDATA "../docs/images/en/start.png"
 503 RCDATA "../docs/images/en/updates.png"
@@ -59,6 +63,8 @@ Description: Application icon, provider marks, both illustrated manuals, manifes
 516 RCDATA "../docs/images/en/storage.png"
 517 RCDATA "../docs/images/en/general.png"
 518 RCDATA "../docs/images/en/providers.png"
+519 RCDATA "../docs/images/en/shells.png"
+520 RCDATA "../docs/images/en/lua.png"
 
 VS_VERSION_INFO VERSIONINFO
 FILEVERSION     1,0,0,0

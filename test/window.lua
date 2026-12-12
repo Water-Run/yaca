@@ -218,8 +218,13 @@ f.case("Provider menu, nine live categories, time, drafts and tray", function(ro
     assert(op(editor, "text") == draft)
     click(main, "Send")
     answer("Model required", 1)
+    local landing = page("Model connections")
+    assert(not f.find(main, "Button", "DeepSeek"))
+    click(landing, "Add")
     local pick = page("Add model")
-    for _, name in ipairs({ "DeepSeek", "MiMo", "GPT", "Claude", "Gemini", "Grok", "MiniMax", "GLM", "Qwen", "Kimi", "Custom" }) do
+    assert(not f.find(pick, "Static", "Use Windows protection on this PC or password encryption for a USB drive."))
+    for _, name in ipairs({ "DeepSeek", "MiMo", "GPT", "Claude", "Gemini", "Grok", "MiniMax", "GLM", "Qwen", "Kimi",
+        "Poe", "Alibaba Cloud Bailian", "Custom" }) do
         button(pick, name)
     end
     click(pick, "DeepSeek")
@@ -228,7 +233,7 @@ f.case("Provider menu, nine live categories, time, drafts and tray", function(ro
     assert(op(field(edit), "masked") ~= 0, "preset exposed address or unmasked key")
     assert(not f.find(edit, "Button", "Claude"))
     assert(not f.find(edit, "Static", "Endpoint"))
-    menu(main, 1020)
+    click(menu(main, 1209, "Model connections"), "Add")
     click(page("Add model"), "Custom")
     edit = page("Model and connection")
     local fields = {}
@@ -250,7 +255,13 @@ f.case("Provider menu, nine live categories, time, drafts and tray", function(ro
     button(general, "简体中文")
     button(general, "English")
     op(field(general), "text", "7")
-    op(field(general, 1, "ComboBox"), "choose", 2)
+    click(general, "12-hour clock (AM / PM)")
+    assert(op(button(general, "24-hour clock"), "checked") == 0)
+    assert(op(button(general, "English"), "checked") == 1)
+    click(general, "Read only")
+    assert(op(button(general, "Control"), "checked") == 0)
+    assert(op(button(general, "12-hour clock (AM / PM)"), "checked") == 1)
+    op(field(general, 1, "ComboBox"), "choose", 3)
     click(general, "Minimize to the notification area")
     local book = field(settings, 1, "SysTabControl32")
     assert(op(book, "categories") == 9)
@@ -279,9 +290,8 @@ f.case("Provider menu, nine live categories, time, drafts and tray", function(ro
     op(finish, "text", "06:30 AM")
     click(appearance, "High contrast")
     click(appearance, "Prefer monospace for code")
-    local palette = field(appearance, 1, "ComboBox")
-    for _, index in ipairs({ 2, 3 }) do
-        op(palette, "choose", index)
+    for _, label in ipairs({ "Light", "Dark" }) do
+        click(appearance, label)
         wait(150)
         assert(op(start, "enabled") == 0)
     end
@@ -303,7 +313,7 @@ f.case("Provider menu, nine live categories, time, drafts and tray", function(ro
     assert(op(field(modes, 1, "ListBox"), "count") == 4)
     click(modes, "Move down")
     op(field(modes, 1, "ComboBox"), "choose", 2)
-    op(field(modes, 7, "ComboBox"), "choose", 2)
+    click(modes, "DSH")
     op(field(modes), "text", "Keep these instructions when changing tabs")
     op(book, "property", 3)
     local connections = page("Model connections")
@@ -357,6 +367,7 @@ f.case("Provider menu, nine live categories, time, drafts and tray", function(ro
     assert(prefs.model == "second model" and prefs.alternatives[1].model == "fixture" and prefs.alternatives[1].context_window == 8192)
     assert(not prefs.source:find("temporary", 1, true))
     assert(prefs.prompt_style == "DSH")
+    assert(prefs.control_mode == "readonly" and prefs.date_style == 3)
     assert(prefs.default_mode == "readonly", "default: " .. prefs.default_mode)
     assert(prefs.mode_order[1] == "readonly", "mode order: " .. table.concat(prefs.mode_order, ","))
     assert(prefs.reverse, "Enter inversion")

@@ -12,6 +12,7 @@ local fsx = require("yaca.fsx")
 local sched = require("yaca.sched")
 local permission = require("yaca.agent.permission")
 local ssh = require("yaca.agent.ssh")
+local control = require("yaca.agent.control")
 
 local M = {}
 
@@ -797,7 +798,33 @@ M.ssh = {
     run = ssh.run,
 }
 
-M.ORDER = { "list", "read", "search", "write", "edit", "rename", "delete", "pwsh", "powershell", "exec", "lua", "ssh" }
+M.yaca = {
+    name = "yaca", kind = "read",
+    description = "Inspect or control Yaca using only the actions offered for this conversation.",
+    parameters = schema({ action = { type = "string" }, value = { type = "string" } }, { "action" }),
+    -- Application actions do not accept paths.
+    --@param context table Current tab.
+    --@param args table Validated action.
+    --@return table Empty file target list.
+    paths = function(context, args) return {} end,
+    -- Present the exact operation in the one-action approval dialog.
+    --@param context table Current tab.
+    --@param args table Whitelisted operation.
+    --@return string Concise action and value.
+    describe = function(context, args) return "yaca " .. args.action .. " " .. (args.value or "") end,
+    -- Invoke the originating UI controller, which checks live permissions again.
+    --@param context table Current chat and optional control callback.
+    --@param args table Validated action and optional value.
+    --@return string Operation result or diagnostic.
+    --@return boolean True on rejection or failure.
+    --@effect May navigate within Yaca or change one of the exposed display properties.
+    run = function(context, args)
+        if not context.control then return "Application control unavailable.", true end
+        return context.control(args.action, args.value)
+    end,
+}
+
+M.ORDER = { "list", "read", "search", "write", "edit", "rename", "delete", "pwsh", "powershell", "exec", "lua", "ssh", "yaca" }
 
 -- Return the tool definitions sent to the model.
 --@param mode string|boolean Permission key or compatibility flag for the read-only profile.
@@ -821,7 +848,14 @@ function M.definitions(mode, user, shells, remote, settings)
         local available = (name ~= "pwsh" and name ~= "powershell") or (shells and shells[name])
         if name == "ssh" then available = #aliases > 0 end
         if name == "lua" and settings and settings.lua_enabled == false then available = false end
-        if available and permission.rule(matrix, tool.kind, name) ~= "deny" then
+        if name == "yaca" then
+            local actions = control.actions(settings)
+            if #actions > 0 then
+                result[#result + 1] = { name = name, description = control.help(settings),
+                    parameters = schema({ action = { type = "string", enum = json.array(actions) },
+                        value = { type = "string" } }, { "action" }) }
+            end
+        elseif available and permission.rule(matrix, tool.kind, name) ~= "deny" then
             local description = tool.description
             if name == "ssh" then description = description .. " Target aliases: " .. table.concat(aliases, ", ") end
             result[#result + 1] = { name = tool.name, description = description, parameters = tool.parameters }

@@ -134,6 +134,9 @@ function M.guidance(context, info)
     end
     if enabled.exec then notes[#notes + 1] = "exec uses cmd.exe. Quote paths containing spaces and check exit status. Do not assume Unix utilities, a persistent current directory, or an interactive desktop." end
     if enabled.ssh then notes[#notes + 1] = "SSH runs on the configured remote alias only. Establish the remote OS and directory separately. Keep local and remote evidence distinct. Never put credentials into a command." end
+    if enabled.yaca then
+        notes[#notes + 1] = "You are running inside Yaca. Call the yaca tool with action=status or action=help when offered to understand this chat. Never read its config.ini or other chats for this purpose. Do not change your own permission policy. Only perform a UI change when the user requested it."
+    end
     return table.concat(notes, "\n")
 end
 
@@ -145,7 +148,7 @@ function M.build(context)
     local system, info = M.system_line()
     local admin = native.sys_admin()
     local lines = {
-        ROLE, "", styles[context.prompt_style] or styles.OpenCode, "", "Current Windows session",
+        ROLE, "", styles[context.prompt_style] or styles.Codewhale, "", "Current Windows session",
         "System: " .. system .. " / yaca x86",
         "Computer: " .. info.computer .. ", account: " .. info.user,
         "Token: " .. (admin == nil and "unknown" or admin and "administrator enabled" or "not elevated"),

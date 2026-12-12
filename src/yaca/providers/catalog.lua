@@ -9,43 +9,50 @@ local native = require("yaca.native")
 local util = require("yaca.util")
 local M = {}
 
--- The order matches icon resources 201 through 210. Users may edit every example model.
+-- The order matches icon resources 201 through 212. Users may edit every example model.
 M.rows = {
-    { title = "DeepSeek", model = "deepseek-flash", context = 1000000, base = "https://api.deepseek.com",
+    { title = "DeepSeek", example = "deepseek-v4.1-flash", model = "deepseek-flash", context = 1000000, base = "https://api.deepseek.com",
         path = "/chat/completions", alternate = "/v1", simple = true },
     { title = "MiMo", model = "mimo-v2.6-pro", context = 1000000, base = "https://api.xiaomimimo.com",
         path = "/v1/chat/completions", simple = true },
-    { title = "GPT", model = "gpt-5.4-mini", context = 400000, base = "https://api.openai.com",
+    { title = "GPT", model = "gpt-6.3-astra", context = 1050000, base = "https://api.openai.com",
         path = "/v1/chat/completions", completion_limit = true },
-    { title = "Claude", model = "claude-sonnet-5-5", context = 1000000, base = "https://api.anthropic.com",
+    { title = "Claude", example = "claude-opus-5.5", model = "claude-opus-5-5", context = 1000000, base = "https://api.anthropic.com",
         path = "/v1/messages", protocol = "anthropic" },
-    { title = "Gemini", model = "gemini-3.6-flash", context = 1000000, base = "https://generativelanguage.googleapis.com",
+    { title = "Gemini", model = "gemini-4-neon", context = 1000000, base = "https://generativelanguage.googleapis.com",
         path = "/v1beta/openai/chat/completions", alternate = "/v1beta", signed = true },
-    { title = "Grok", model = "grok-4.3", context = 1000000, base = "https://api.x.ai",
+    { title = "Grok", model = "grok-4.7", context = 500000, base = "https://api.x.ai",
         path = "/v1/chat/completions" },
-    { title = "MiniMax", model = "MiniMax-M3", context = 1000000, base = "https://api.minimax.cn",
+    { title = "MiniMax", model = "MiniMax-M4", context = 1000000, base = "https://api.minimax.cn",
         path = "/v1/chat/completions", simple = true },
-    { title = "GLM", model = "glm-5", context = 200000, base = "https://open.bigmodel.cn",
+    { title = "GLM", model = "glm-5.4", context = 200000, base = "https://open.bigmodel.cn",
         path = "/api/paas/v4/chat/completions", simple = true },
-    { title = "Qwen", model = "qwen-plus", context = 128000, base = "https://dashscope.aliyuncs.com",
+    { title = "Qwen", model = "qwen4-max", context = 1000000, base = "https://dashscope.aliyuncs.com",
         path = "/compatible-mode/v1/chat/completions" },
     { title = "Kimi", model = "kimi-k3.1-pro", context = 1000000, base = "https://api.moonshot.cn",
         path = "/v1/chat/completions" },
+    { title = "Poe", model = "claude-sonnet-5.5", context = 1000000, base = "https://api.poe.com",
+        path = "/v1/chat/completions" },
+    { title = "Alibaba Cloud Bailian", zh = "阿里云百炼", model = "deepseek-v4.1-flash-1017",
+        context = 1000000, base = "https://dashscope.aliyuncs.com", path = "/compatible-mode/v1/chat/completions",
+        gateway = true, variant = "bailian" },
 }
 M.custom = #M.rows + 1
 
 -- Only advertised chat models are listed. Legacy, account-specific and future model ids remain selectable.
 local other_models = {
-    { "deepseek-v4-pro", "deepseek-v4-flash" },
-    { "mimo-v2.6-flash", "mimo-v2.6-pro-ultraspeed" },
-    { "gpt-5.4", "gpt-5.4-nano", "gpt-5.2" },
-    { "claude-opus-5-5", "claude-haiku-5-5", "claude-opus-4-8" },
-    { "gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-flash-latest" },
-    { "grok-4.6", "grok-4.7" },
-    { "MiniMax-M2.7", "MiniMax-M2.7-highspeed" },
-    { "glm-5.1", "glm-4.7", "glm-4.7-flash" },
-    { "qwen-flash", "qwen-max" },
-    { "kimi-k3.1-pro-highspeed", "kimi-k3" },
+    { "deepseek-v4-pro" },
+    { "mimo-v2.6-pro-ultraspeed", "mimo-v2.6-flash" },
+    { "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-luna" },
+    { "claude-fable-5-2", "claude-sonnet-5-5", "claude-haiku-5-5" },
+    { "gemini-3.8-flash", "gemini-3.5-flash-lite" },
+    { "grok-4.6" },
+    { "MiniMax-M3.1-Flash" },
+    { "glm-5.3-flash" },
+    { "qwen3.7-plus", "qwen3.8-flash" },
+    { "kimi-k3.1-pro-highspeed" },
+    { "gemini-3.8-flash", "grok-4.7" },
+    { "deepseek-v4-pro-0813", "qwen4-max", "glm-5.4", "kimi-k3.1-pro", "MiniMax/MiniMax-M4", "mimo-v2.6-pro-ultraspeed" },
 }
 
 -- Build a per-editor choice list. Never replace a previously configured id during catalog updates.
@@ -91,6 +98,8 @@ end
 --@return integer One-based catalog index.
 function M.index(settings)
     local _, i = M.resolve(settings.endpoint, settings.protocol or "openai")
+    -- The Beijing DashScope route is shared. A variant can only refine a matching route.
+    if i == 9 and settings.variant == "bailian" then return 12 end
     return i
 end
 
@@ -112,9 +121,9 @@ function M.continuation_key(model)
     local provider = M.rows[M.index(model)]
     if not provider then return nil end
     local effort = M.effort(model)
-    if provider.title ~= "Kimi" and not (provider.title == "DeepSeek" and effort ~= "off" and effort ~= "default") then
-        return nil
-    end
+    local always = provider.title == "Kimi" or provider.title == "MiniMax"
+    if not always and not ((provider.simple or provider.title == "Qwen") and effort ~= "off"
+        and effort ~= "default") then return nil end
     return native.sha256(table.concat({ provider.title, model.endpoint, model.name or "", model.api_key or "" }, "\0"))
 end
 
@@ -123,7 +132,9 @@ end
 --@return table Fresh form values.
 function M.defaults(index)
     local row = M.rows[index]
-    return { protocol = row and row.protocol or "openai", endpoint = row and row.base .. row.path or "",
+    local effort = (not row or row.gateway) and "default" or (index == 2 or index == 8) and "on" or "high"
+    return { protocol = row and row.protocol or "openai", endpoint = row and row.base .. row.path or "", effort = effort,
+        variant = row and row.variant or "",
         model = row and row.model or "", context_window = row and row.context or 128000, api_key = "", max_tokens = 0 }
 end
 
@@ -133,11 +144,43 @@ end
 function M.efforts(row)
     local index = M.index(row)
     if index == 1 then return { "default", "off", "low", "high", "max" } end
-    if index == 4 or row.protocol == "anthropic" then return { "default", "low", "medium", "high" } end
-    if index == 3 then return { "default", "low", "medium", "high", "xhigh" } end
+    if index == 4 or index == 3 then return { "default", "low", "medium", "high", "xhigh", "max" } end
+    if index == 6 then return { "default", "low", "medium", "high", "xhigh" } end
+    if index == 7 then return { "default", "low", "medium", "high" } end
+    if index == 9 then return { "default", "low", "high", "xhigh" } end
+    if index == 10 then return { "default", "low", "high", "max" } end
+    if index == 11 then
+        local name = row.model or row.name
+        if name == "claude-sonnet-5.5" then return { "default", "low", "medium", "high", "xhigh", "max" } end
+        if name == "grok-4.7" then return { "default", "low", "medium", "high", "xhigh" } end
+        if name == "gemini-3.8-flash" then return { "default", "low", "medium", "high" } end
+    end
     if index == 2 or index == 8 then return { "default", "off", "on" } end
-    if index == M.custom or index == 5 then return { "default", "low", "medium", "high" } end
+    if index == 5 then return { "default", "low", "medium", "high" } end
+    if index == M.custom then return { "default", "low", "medium", "high" } end
     return { "default" }
+end
+
+-- Preserve a chat's preferred intensity across providers with different grade names.
+--@param row table Selected connection.
+--@param choice string|nil Conversation preference. A blank chat inherits the connection default.
+--@return string Supported protocol value without mutating the original preference.
+function M.map_effort(row, choice)
+    local levels = M.efforts(row)
+    choice = choice or row.effort or "default"
+    local valid = {}
+    for _, level in ipairs(levels) do valid[level] = true end
+    if valid[choice] then return choice end
+    if choice == "xhigh" or choice == "max" then
+        if valid.xhigh then return "xhigh" end
+        if valid.max then return "max" end
+    end
+    if choice == "off" then return "default" end
+    if choice == "low" or choice == "medium" or choice == "high" or choice == "on"
+        or choice == "xhigh" or choice == "max" then
+        return valid.high and "high" or valid.on and "on" or "default"
+    end
+    return "default"
 end
 
 -- Treat obsolete or malformed stored values as the protocol default.
@@ -163,7 +206,19 @@ function M.adapt(body, model)
     if row.completion_limit and body.max_tokens then
         body.max_completion_tokens, body.max_tokens = body.max_tokens, nil
     end
+    if row.title == "Poe" then
+        if effort == "default" then return end
+        local key = model.name == "claude-sonnet-5.5" and "effort"
+            or model.name == "gemini-3.8-flash" and "thinking_level" or "reasoning_effort"
+        body[key] = effort
+        return
+    end
+    if row.title == "MiniMax" and (model.name == "MiniMax-M4" or model.name == "MiniMax-M3.1-Flash") then
+        if effort ~= "default" then body.thinking = { enabled = true, effort = effort } end
+        return
+    end
     if effort ~= "default" then
+        if row.title == "Qwen" then body.enable_thinking = true end
         if row.simple then body.thinking = { type = effort == "off" and "disabled" or "enabled" } end
         if effort ~= "off" and effort ~= "on" then body.reasoning_effort = effort end
     elseif row.simple and (row.title ~= "MiniMax" or model.name == "MiniMax-M3") then

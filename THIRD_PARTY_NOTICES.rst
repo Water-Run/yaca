@@ -55,7 +55,8 @@ and compressed relinking materials. zlib is copyright 1995-2026
 Jean-loup Gailly and Mark Adler.
 
 The connection presets identify DeepSeek, Xiaomi MiMo, OpenAI GPT,
-Anthropic Claude, Google Gemini, Grok, MiniMax, GLM, Qwen and Kimi.
+Anthropic Claude, Google Gemini, Grok, MiniMax, GLM, Qwen, Kimi, Poe
+and Alibaba Cloud Bailian.
 The service names and icons belong to their respective owners.
 Their use here identifies the service associated with each preset.
 The GitHub mark identifies links to the project on GitHub and belongs
