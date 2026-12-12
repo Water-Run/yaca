@@ -1,11 +1,12 @@
 --[[
 Author: WaterRun
-Date: 2026-12-12
+Date: 2026-12-13
 File: model.lua
 Description: Runs one streamed model call for either protocol: builds the request, feeds the SSE stream to the protocol adapter, forwards live deltas and returns the final reply or a readable error.
 ]]
 
 local http = require("yaca.http")
+local util = require("yaca.util")
 local openai = require("yaca.providers.openai")
 local anthropic = require("yaca.providers.anthropic")
 
@@ -33,6 +34,30 @@ local function retry_delay(response)
     return nil
 end
 
+-- Keep reflected credentials and control bytes out of diagnostics, before applying the length limit.
+--@param model table Active request settings. The secret is compared in memory only.
+--@param text any Provider or transport failure.
+--@return string Short UTF-8 error safe to show in a status line.
+local function diagnostic(model, text)
+    local message = tostring(text or "Model request failed.")
+    local key = model.api_key
+    if type(key) == "string" and key ~= "" and message:find(key, 1, true) then
+        message = message:gsub(util.escape_pattern(key), "[redacted]")
+    end
+    message = message:gsub("[Bb]earer%s+[^%s,;]+", "Bearer [redacted]")
+        :gsub("%f[%a]sk%-[%w_%-]+", "[redacted]")
+    message = util.valid_utf8(message:sub(1, 1024)):gsub("%c", " ")
+    return (util.truncate(util.trim(message), 600))
+end
+
+-- Validate optional usage independently from reply parsing so a bad count cannot corrupt saved XML.
+--@param value any Provider token count, possibly absent or malformed.
+--@return integer|nil Portable count or nil if unusable.
+local function tokens(value)
+    local n = math.tointeger(value)
+    if n and n >= 0 and n <= 2147483647 then return n end
+end
+
 -- Perform one streamed completion from inside a scheduled coroutine.
 --@param model table Model settings: protocol, endpoint, name, api_key, max_tokens, proxy, timeout_ms.
 --@param system string System prompt.
@@ -57,11 +82,29 @@ function M.complete(model, system, messages, tools, hooks)
     --@param event_name string SSE event name.
     --@param data string SSE data payload.
     --@return nil No return value.
-    local feed = http.sse_parser(function(event_name, data)
+    local events = http.sse_parser(function(event_name, data)
         if stream_error then return end
         local ok, err = pcall(adapter.feed, state, event_name, data, emit)
         if ok then stream_error = err else stream_error = "Invalid model event: " .. tostring(err) end
     end)
+    local mode, prefix, chunks = nil, "", {}
+    local bom = "\239\187\191"
+    -- Some compatible services ignore stream=true. Classify the first payload without a second request.
+    --@param bytes string Next successful HTTP body fragment.
+    --@return nil No return value.
+    --@effect Buffers only a split signature or a non-streaming response. SSE is consumed immediately.
+    local function feed(bytes)
+        if stream_error then return end
+        if not mode then
+            bytes, prefix = prefix .. bytes, ""
+            if #bytes < 3 and bytes == bom:sub(1, #bytes) then prefix = bytes return end
+            if bytes:sub(1, 3) == bom then bytes = bytes:sub(4) end
+            local first = bytes:match("^%s*(%S)")
+            if not first then return end
+            mode = first == "{" and "json" or "sse"
+        end
+        if mode == "json" then chunks[#chunks + 1] = bytes else events(bytes) end
+    end
     local response, err, partial = http.request({
         url = request.url,
         method = "POST",
@@ -69,7 +112,7 @@ function M.complete(model, system, messages, tools, hooks)
         body = request.body,
         proxy = model.proxy,
         timeout_ms = model.timeout_ms,
-        max_bytes = hooks.max_bytes,
+        max_bytes = hooks.max_bytes or 32 * 1024 * 1024,
         on_start = hooks.on_start,
         on_data = feed,
     })
@@ -77,19 +120,29 @@ function M.complete(model, system, messages, tools, hooks)
         if err == "cancelled" then return nil, "cancelled" end
         local status = partial and partial.status or 0
         if status ~= 0 and status ~= 200 then
-            return nil, string.format("HTTP %d: %s", status, adapter.error_message(partial.body) or err),
+            return nil, string.format("HTTP %d: %s", status, diagnostic(model, adapter.error_message(partial.body) or err)),
                 retry_delay(partial)
         end
-        return nil, err
+        return nil, diagnostic(model, err)
     end
     if response.status < 200 or response.status >= 300 then
-        local message = adapter.error_message(response.body) or response.body:sub(1, 300)
-        return nil, string.format("HTTP %d: %s", response.status, message), retry_delay(response)
+        local message = adapter.error_message(response.body) or response.body
+        return nil, string.format("HTTP %d: %s", response.status, diagnostic(model, message)), retry_delay(response)
     end
-    feed("\n\n")
-    if stream_error then return nil, stream_error end
+    if mode == "json" then
+        local ok, issue = pcall(adapter.single, state, table.concat(chunks), emit)
+        if ok then stream_error = issue else stream_error = "Invalid model response." end
+    else events("\n\n") end
+    if stream_error then return nil, diagnostic(model, stream_error) end
     if hooks.require_finish and (not state.stop_reason or not state.done) then return nil, "Incomplete review." end
-    return adapter.finish(state)
+    local reply, reason = adapter.finish(state)
+    if not reply then return nil, diagnostic(model, reason) end
+    if #reply.tool_calls == 0 and not reply.text:find("%S") then
+        return nil, reply.stop_reason == "max_tokens" and "The output limit was reached before any answer."
+            or "The model returned an empty reply."
+    end
+    reply.usage.input, reply.usage.output = tokens(reply.usage.input), tokens(reply.usage.output)
+    return reply
 end
 
 return M

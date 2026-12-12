@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-12
+Date: 2026-12-13
 File: http.lua
 Description: HTTP requests from scheduled coroutines over the native worker-thread client, plus URL/proxy parsing and an incremental Server-Sent Events parser for streamed model replies.
 ]]
@@ -155,27 +155,48 @@ end
 --@param on_event function Called as on_event(event_name, data) for each complete event.
 --@return function Feed function taking the next chunk of bytes.
 function M.sse_parser(on_event)
-    local buffer, event_name, data_lines = "", nil, {}
-    -- Consume bytes and emit every event completed by them.
-    --@param chunk string Next bytes of the stream.
+    local parts, data_lines, event_name, first, cr = {}, {}, nil, true, false
+    -- Consume one complete field without deleting prefixes from a large shared buffer.
+    --@param line string One logical line with its delimiter removed.
     --@return nil No return value.
+    --@effect Publishes an event on a blank line and resets the per-event fields.
+    local function accept(line)
+        if first then first = false line = line:gsub("^\239\187\191", "") end
+        if line == "" then
+            if #data_lines > 0 then
+                on_event(event_name and event_name ~= "" and event_name or "message", table.concat(data_lines, "\n"))
+            end
+            event_name, data_lines = nil, {}
+        elseif line:sub(1, 1) ~= ":" then
+            local field, value = line:match("^([^:]*):? ?(.*)$")
+            if field == "event" then event_name = value
+            elseif field == "data" then data_lines[#data_lines + 1] = value end
+        end
+    end
+    -- Honor CR, LF and split CRLF delimiters, joining each fragmented line only once.
+    --@param chunk string Bytes received from the HTTP worker.
+    --@return nil No return value.
+    --@effect Retains an unfinished suffix and forwards all complete records.
     local function feed(chunk)
-        buffer = buffer .. chunk
-        while true do
-            local stop = buffer:find("\n", 1, true)
-            if not stop then break end
-            local line = buffer:sub(1, stop - 1):gsub("\r$", "")
-            buffer = buffer:sub(stop + 1)
-            if line == "" then
-                if #data_lines > 0 then on_event(event_name or "message", table.concat(data_lines, "\n")) end
-                event_name, data_lines = nil, {}
-            elseif line:sub(1, 1) ~= ":" then
-                local field, value = line:match("^([^:]*):?%s?(.*)$")
-                if field == "event" then
-                    event_name = value
-                elseif field == "data" then
-                    data_lines[#data_lines + 1] = value
-                end
+        if chunk == "" then return end
+        local pos = cr and chunk:byte(1) == 10 and 2 or 1
+        cr = false
+        while pos <= #chunk do
+            local stop = chunk:find("[\r\n]", pos)
+            if not stop then
+                parts[#parts + 1] = chunk:sub(pos)
+                break
+            end
+            local line = chunk:sub(pos, stop - 1)
+            if #parts > 0 then
+                parts[#parts + 1] = line
+                line, parts = table.concat(parts), {}
+            end
+            accept(line)
+            pos = stop + 1
+            if chunk:byte(stop) == 13 then
+                if chunk:byte(pos) == 10 then pos = pos + 1
+                elseif pos > #chunk then cr = true end
             end
         end
     end

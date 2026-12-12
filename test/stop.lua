@@ -42,6 +42,7 @@ f.case("Stop during nested PowerShell", function(root, data)
     f.op(main, "close")
     f.exit(0)
     local saved = assert(sessions.load(data, sessions.list(data)[1].id))
+    assert(saved.state == "stopped", "stopped action should remain distinct from an interrupted or failed request")
     local last = saved.messages[#saved.messages]
     assert(last.role == "tool" and last.content:find("[stopped by the user]", 1, true))
     local lines = {}

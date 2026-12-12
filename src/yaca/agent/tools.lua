@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-12
+Date: 2026-12-13
 File: tools.lua
 Description: The agent's tools (list, read, search, write, edit, rename, delete, exec, lua): JSON schemas sent to the model, the paths each call touches for permission checks, a human description for approval prompts, and the implementations.
 ]]
@@ -14,6 +14,9 @@ local permission = require("yaca.agent.permission")
 local ssh = require("yaca.agent.ssh")
 local connections = require("yaca.remote")
 local control = require("yaca.agent.control")
+local documents = require("yaca.agent.documents")
+local codec = require("yaca.text")
+local encoding_field = { type = "string", description = "Optional file encoding for unsigned input. Auto, UTF-8, UTF-8 BOM, UTF-16 LE, UTF-16 BE, ANSI, GBK or Big5. Signed files retain their format." }
 
 local M = {}
 
@@ -59,6 +62,9 @@ function M.arguments(tool, encoded)
                 if value == allowed then found = true end
             end
             if not found then return nil, name .. " must be one of: " .. table.concat(field.enum, ", ") end
+        elseif name == "encoding" and field == encoding_field then
+            local _, diagnostic = codec.name(value)
+            if diagnostic then return nil, diagnostic end
         elseif field.type == "string" and value:find("\0", 1, true) then
             return nil, name .. " cannot contain NUL."
         end
@@ -172,7 +178,7 @@ M.list = {
     run = function(context, args)
         local root = resolve(context, args.path)
         local depth = math.max(1, math.min(3, math.tointeger(args.depth) or 1))
-        local lines, count = {}, 0
+        local lines, count, tick = {}, 0, native.now_ms()
         -- Append one directory level, recursing while depth remains.
         --@param directory string Absolute directory.
         --@param prefix string Indentation for this level.
@@ -184,6 +190,11 @@ M.list = {
             if not entries then return false, err end
             table.sort(entries, fsx.by_name)
             for _, entry in ipairs(entries) do
+                if coroutine.isyieldable() and ((native.now_ms() - tick) & 0xffffffff) >= 24 then
+                    sched.tick()
+                    tick = native.now_ms()
+                end
+                if context.cancelled and context.cancelled() then return false, "cancelled" end
                 count = count + 1
                 if count > 1500 then
                     lines[#lines + 1] = prefix .. "... (listing cut off)"
@@ -192,8 +203,14 @@ M.list = {
                 local date = os.date("%Y-%m-%d %H:%M", entry.mtime)
                 if entry.dir then
                     lines[#lines + 1] = string.format("%s%s\\    %s", prefix, entry.name, date)
-                    if level < depth and not entry.reparse and not fsx.SKIP_DIRECTORIES[entry.name] then
-                        walk(util.join(directory, entry.name), prefix .. "  ", level + 1)
+                    if level < depth and not entry.reparse and not fsx.SKIP_DIRECTORIES[entry.name:lower()] then
+                        local path = util.join(directory, entry.name)
+                        if not context.data_dir or not util.is_within(path, context.data_dir) then
+                            local ok, why = walk(path, prefix .. "  ", level + 1)
+                            if not ok and why == "cancelled" then return false, why end
+                            if not ok then lines[#lines + 1] = prefix .. "  [unreadable folder]" end
+                            if count > 1500 then return true end
+                        end
                     end
                 else
                     lines[#lines + 1] = string.format("%s%s    %s    %s", prefix, entry.name, util.format_size(entry.size), date)
@@ -213,6 +230,7 @@ M.read = {
     kind = "read",
     description = "Read numbered lines of a text file. Follow the suggested offset to continue. Long lines show the first 2000 bytes.",
     parameters = schema({
+        encoding = encoding_field,
         path = { type = "string", description = "File, relative to the workspace or absolute." },
         offset = { type = "integer", description = "First line to return, 1-based. Default 1." },
         limit = { type = "integer", description = "Maximum number of lines. Default 400." },
@@ -269,7 +287,7 @@ M.read = {
             end
             return not context.cancelled()
         end
-        local last, more = fsx.read_lines(path, stat.size, offset, collect, checkpoint)
+        local last, more = fsx.read_lines(path, stat.size, offset, collect, checkpoint, args.encoding)
         if not last then return "Cannot read " .. path .. ": " .. util.valid_utf8(more), true end
         if #out == 0 then return string.format("%s has %d lines; offset %d is past the end.", path, last, offset), true end
         local footer = more and string.format("\n[lines %d-%d; continue with offset %d]", offset, last, last + 1)
@@ -281,8 +299,9 @@ M.read = {
 M.search = {
     name = "search",
     kind = "read",
-    description = "Search files under a folder. mode \"content\" (default) finds lines containing the text (case-insensitive); mode \"name\" finds files whose name matches a wildcard like *.log. Set lua_pattern to true to treat query as a Lua pattern.",
+    description = "Search by content in text files up to 2 MiB or find names with mode=name and a wildcard such as *.log. Plain queries ignore ASCII case. Use lua_pattern only for Lua patterns. Check skipped counts before relying on a negative result.",
     parameters = schema({
+        encoding = encoding_field,
         query = { type = "string", description = "Text, wildcard (name mode) or Lua pattern to look for." },
         path = { type = "string", description = "Folder to search. Default: the workspace." },
         mode = { type = "string", enum = json.array({ "content", "name" }), description = "content or name. Default content." },
@@ -315,56 +334,82 @@ M.search = {
         local stat = fsx.stat(root)
         if not stat or not stat.dir then return "Not a folder: " .. root, true end
         local name_mode = args.mode == "name"
-        local filter = type(args.glob) == "string" and args.glob ~= "" and util.glob_pattern(args.glob) or nil
-        local needle = args.lua_pattern and query or util.escape_pattern(query:lower())
-        local name_pattern = name_mode and (args.lua_pattern and query or util.glob_pattern(query)) or nil
-        local results, files = {}, 0
+        local filter = type(args.glob) == "string" and args.glob ~= "" and args.glob:lower() or nil
+        local needle = args.lua_pattern and query or query:lower()
+        local name_pattern = name_mode and query:lower()
+        local results, skipped, interrupted = {}, 0, false
+        local _, invalid = codec.name(args.encoding)
+        if invalid then return invalid, true end
+        local tick = native.now_ms()
+        -- Yield on wall time, including during a long single file or a tree of empty directories.
+        --@param none Uses the current tool cancellation callback and captured tick.
+        --@return boolean False when the parent task stopped during enumeration or matching.
+        --@effect Suspends only the owning coroutine and records cancellation for the final report.
+        local function checkpoint()
+            if coroutine.isyieldable() and ((native.now_ms() - tick) & 0xffffffff) >= 24 then
+                sched.tick()
+                tick = native.now_ms()
+            end
+            interrupted = context.cancelled and context.cancelled() or false
+            return not interrupted
+        end
         -- Check one file against the search and stop after enough matches.
         --@param path string Absolute file path.
         --@param entry table Directory entry with name and size.
         --@return boolean False on cancellation or at the match limit, true to keep walking.
         --@error Raises for an invalid Lua pattern; the enclosing search returns the message.
         local function visit(path, entry)
-            if context.cancelled() then return false end
+            if not checkpoint() then return false end
             local name = entry.name:lower()
-            if filter and not name:find(filter) then return true end
+            if filter and not util.glob_match(name, filter) then return true end
             if name_mode then
-                if name:find(name_pattern) then
+                if args.lua_pattern and entry.name:find(query) or not args.lua_pattern and util.glob_match(name, name_pattern) then
                     results[#results + 1] = string.format("%s    %s", display(context, path), util.format_size(entry.size))
                 end
             elseif entry.size <= 2 * 1024 * 1024 then
-                files = files + 1
-                if files % 40 == 0 then sched.tick() end
-                local text, _, binary = fsx.read_text(path)
-                if text and not binary then
+                local text, truncated, binary = fsx.read_text(path, 2 * 1024 * 1024, args.encoding)
+                if text and not binary and not truncated then
                     local number = 0
                     for line in (text .. "\n"):gmatch("(.-)\n") do
                         number = number + 1
+                        if number % 512 == 0 and not checkpoint() then return false end
                         local haystack = args.lua_pattern and line or line:lower()
-                        local ok, found = pcall(string.find, haystack, needle)
+                        local ok, found = pcall(string.find, haystack, needle, 1, not args.lua_pattern)
                         if not ok then error("invalid Lua pattern: " .. tostring(found)) end
                         if found then
-                            results[#results + 1] = string.format("%s:%d: %s", display(context, path), number, util.truncate(util.trim(line), 300))
+                            local first = found > 220 and (utf8.offset(line, 0, found - 80) or 1) or 1
+                            local excerpt, clipped = util.truncate(line:sub(first, first + 303), 300)
+                            local before = first > 1 and "… " or ""
+                            local after = (clipped or first + #excerpt <= #line) and " …" or ""
+                            results[#results + 1] = string.format("%s:%d: %s%s%s", display(context, path), number,
+                                before, util.trim(excerpt), after)
                             if #results >= 300 then return false end
                         end
                     end
-                end
-            end
+                else skipped = skipped + 1 end
+            else skipped = skipped + 1 end
             return #results < 300
         end
-        local ok, err = pcall(fsx.walk, root, visit, sched.tick)
-        if not ok then return tostring(err), true end
-        if #results == 0 then return "No matches.", false end
-        local suffix = #results >= 300 and "\n[stopped after 300 matches; narrow the search]" or ""
-        return table.concat(results, "\n") .. suffix, false
+        if not checkpoint() then return "Search cancelled.", true end
+        local ok, result, directories = pcall(fsx.walk, root, visit, checkpoint, context.data_dir)
+        if not ok then return tostring(result), true end
+        if interrupted then return "Search cancelled.", true end
+        local text = #results > 0 and table.concat(results, "\n") or "No matches."
+        if skipped > 0 or directories > 0 then
+            text = text .. string.format("\n[partial search: skipped %d large, binary or unreadable files and %d unreadable directories]",
+                skipped, directories)
+        end
+        if #results >= 300 then text = text .. "\n[stopped after 300 matches; narrow the search]" end
+        return text, false
     end,
 }
 
 M.write = {
     name = "write",
     kind = "write",
-    description = "Create a file or replace its whole content. Parent folders are created. Use edit for small changes to existing files.",
+    description = "Create or replace a text file, preserving its encoding and line-ending style. Use edit for small changes.",
     parameters = schema({
+        encoding = encoding_field,
         path = { type = "string", description = "File, relative to the workspace or absolute." },
         content = { type = "string", description = "Complete new file content." },
     }, { "path", "content" }),
@@ -385,7 +430,7 @@ M.write = {
         local verb = fsx.stat(path) and "overwrite " or "create "
         return verb .. display(context, path) .. " (" .. util.format_size(#content) .. ")\n\n" .. content
     end,
-    -- Write the file, keeping CRLF line ends when the existing file uses them.
+    -- Write the text with a checked encoding and the existing file's line-ending convention.
     --@param context table Tool context.
     --@param args table Call arguments.
     --@return string Confirmation or error.
@@ -393,14 +438,9 @@ M.write = {
     --@effect Creates missing parent directories and atomically replaces the target file.
     run = function(context, args)
         local path = resolve(context, args.path)
-        local content = tostring(args.content or "")
-        local existing = native.fs_read(path, 65536)
-        if existing and existing:find("\r\n", 1, true) then content = util.lf(content):gsub("\n", "\r\n") end
-        local ok, err = fsx.mkdirs(util.dirname(path))
-        if not ok then return "Cannot create folder for " .. path .. ": " .. tostring(err), true end
-        ok, err = native.fs_write(path, content)
-        if not ok then return "Cannot write " .. path .. ": " .. tostring(err), true end
-        return "Wrote " .. display(context, path) .. " (" .. util.format_size(#content) .. ").", false
+        local size, err = documents.publish(path, args, context.cancelled)
+        if not size then return "Cannot write " .. path .. ": " .. tostring(err), true end
+        return "Wrote " .. display(context, path) .. " (" .. util.format_size(size) .. ").", false
     end,
 }
 
@@ -409,6 +449,7 @@ M.edit = {
     kind = "write",
     description = "Replace exact text in a file. old must match the file exactly once (include surrounding lines to make it unique) unless all is true.",
     parameters = schema({
+        encoding = encoding_field,
         path = { type = "string", description = "File, relative to the workspace or absolute." },
         old = { type = "string", description = "Exact text to replace." },
         new = { type = "string", description = "Replacement text." },
@@ -438,39 +479,10 @@ M.edit = {
     --@effect Replaces the file only after a successful match.
     run = function(context, args)
         local path = resolve(context, args.path)
-        local bytes, err = native.fs_read(path)
-        if not bytes then return "Cannot read " .. path .. ": " .. tostring(err), true end
-        local crlf = bytes:find("\r\n", 1, true) ~= nil
-        local text = util.lf(bytes)
-        local old, new = util.lf(tostring(args.old or "")), util.lf(tostring(args.new or ""))
-        if old == "" then return "old must not be empty", true end
-        local count, position = 0, 1
-        while true do
-            local found = text:find(old, position, true)
-            if not found then break end
-            count = count + 1
-            position = found + #old
-        end
-        if count == 0 then return "old text not found in " .. display(context, path) .. ". Read the file again and copy the text exactly.", true end
-        if count > 1 and not args.all then
-            return string.format("old text occurs %d times; add surrounding lines to make it unique or set all to true.", count), true
-        end
-        local pieces, cursor = {}, 1
-        while true do
-            local found = text:find(old, cursor, true)
-            if not found then break end
-            pieces[#pieces + 1] = text:sub(cursor, found - 1)
-            pieces[#pieces + 1] = new
-            cursor = found + #old
-            if not args.all then break end
-        end
-        pieces[#pieces + 1] = text:sub(cursor)
-        local result = table.concat(pieces)
-        if crlf then result = result:gsub("\n", "\r\n") end
-        local ok, write_err = native.fs_write(path, result)
-        if not ok then return "Cannot write " .. path .. ": " .. tostring(write_err), true end
-        return string.format("Edited %s (%d replacement%s).", display(context, path), args.all and count or 1,
-            (args.all and count or 1) == 1 and "" or "s"), false
+        local size, count = documents.publish(path, args, context.cancelled)
+        if not size then return "Cannot edit " .. display(context, path) .. ": " .. tostring(count), true end
+        return string.format("Edited %s (%d replacement%s).", display(context, path), count,
+            count == 1 and "" or "s"), false
     end,
 }
 
@@ -865,7 +877,7 @@ M.yaca = {
     --@param args table Validated action.
     --@return table Empty file target list.
     paths = function(context, args) return {} end,
-    -- Present the exact operation in the one-action approval dialog.
+    -- Present the exact operation in the conversation's approval strip.
     --@param context table Current tab.
     --@param args table Whitelisted operation.
     --@return string Concise action and value.

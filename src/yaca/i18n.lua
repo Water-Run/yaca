@@ -366,6 +366,12 @@ local STRINGS = {
         missing_model = "尚未设置模型名称或接口地址。",
         bad_address = "模型接口地址格式有误。",
         check_address = "请核对接口路径和模型名称。可以在“模型与连接”中选择服务预设并测试。",
+        check_auth = "请核对所选渠道、密钥和账号的模型权限。",
+        check_limit = "服务限制了请求频率或用量。请稍后重试并检查账号额度。",
+        check_stream = "服务未返回完整答复。请检查网络、接口地址和协议。",
+        check_tokens = "模型在答复前已达到输出上限。请调高最大输出后再继续。",
+        previous_error = "上次请求未完成。请检查模型连接，然后点击“继续任务”。",
+        previous_stopped = "上次任务已停止。可点击“继续任务”接着处理。",
         missing_key = "此服务需要 API Key。",
         offer_model = "现在检查模型连接吗？输入的内容会保留。",
         offer_busy = "此对话仍有任务在运行。切换到该对话吗？",
@@ -1088,6 +1094,12 @@ local STRINGS = {
         missing_model = "The model name or endpoint is missing.",
         bad_address = "The model endpoint is invalid.",
         check_address = "Check the endpoint path and model name. Try a preset in Model and connection.",
+        check_auth = "Check the service, API key and account access to this model.",
+        check_limit = "The service limited the request. Check your quota and retry later.",
+        check_stream = "Check the network connection, endpoint and protocol.",
+        check_tokens = "Raise the maximum output before resuming the task.",
+        previous_error = "The previous request did not finish. Check the connection and choose Resume task.",
+        previous_stopped = "The previous task was stopped. Choose Resume task to continue.",
         missing_key = "This service requires an API key.",
         offer_model = "Check the connection now? Your draft will be kept.",
         offer_busy = "This task is still running. Switch to that chat?",
@@ -1489,6 +1501,23 @@ function M.t(key, ...)
         elseif key == "relocate_confirm" and third == 1 then text = text:gsub("chats", "chat") end
     end
     if select("#", ...) > 0 then return string.format(text, ...) end
+    return text
+end
+
+-- Add one actionable local hint to a sanitized transport or provider message.
+--@param message string Failure returned to the chat, connection probe or side question.
+--@return string Localized diagnostic retaining the server status and safe detail.
+function M.failure(message)
+    local text = tostring(message)
+    local status = tonumber(text:match("^HTTP (%d%d%d)"))
+    local hint
+    if status == 401 or status == 403 then hint = "check_auth"
+    elseif status == 404 then hint = "check_address"
+    elseif status == 429 then hint = "check_limit"
+    elseif text:find("output limit", 1, true) then hint = "check_tokens"
+    elseif text:find("Model stream", 1, true) or text:find("empty reply", 1, true)
+        or text:find("Incomplete Messages", 1, true) or text:find("Invalid model event", 1, true) then hint = "check_stream" end
+    if hint then return text .. "  " .. M.t(hint) end
     return text
 end
 

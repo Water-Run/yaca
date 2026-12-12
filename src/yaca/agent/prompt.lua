@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-12
+Date: 2026-12-13
 File: prompt.lua
 Description: Builds the agent's system prompt: role and working rules, live facts about the Windows machine and workspace, and project instructions from AGENTS.md, CLAUDE.md or YACA.md.
 ]]
@@ -117,7 +117,9 @@ function M.guidance(context, info)
     if info.major < 6 or (info.major == 6 and info.minor <= 1) then
         notes[#notes + 1] = "Legacy Windows: do not assume modern switches, service cmdlets, UTF-8 console output or modern system TLS. The application's own HTTPS transport is independent of external programs."
     end
-    if enabled.read then notes[#notes + 1] = "Use read with offset and limit for long text. An excerpt or truncated result cannot establish that a file contains no other matches." end
+    if enabled.read then
+        notes[#notes + 1] = "Use read with offset and limit for long text. Search skips content over 2 MiB. Check skipped file counts before concluding that no result exists. File tools honor Unicode signatures. For ambiguous legacy text specify encoding GBK, Big5 or ANSI consistently for read, search and edit."
+    end
     if enabled.edit then notes[#notes + 1] = "For existing files use precise edit replacements after reading the relevant content. Avoid a full rewrite unless the task calls for it." end
     if enabled.lua then
         if context.lua_libraries ~= false then

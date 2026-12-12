@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-12
+Date: 2026-12-13
 File: openai.lua
 Description: OpenAI Chat Completions protocol adapter: maps yaca messages and tools to the wire format and folds streamed chunks into text, reasoning and tool calls. Works with most OpenAI-compatible services and local servers.
 ]]
@@ -95,6 +95,7 @@ function M.feed(state, event_name, data, emit)
         state.done = true
         return nil
     end
+    if state.done then return "Unexpected data after completion." end
     local chunk, err = json.decode(data)
     if not json.is_object(chunk) then return err or "Invalid Chat Completions event." end
     if type(chunk.error) == "table" then return tostring(chunk.error.message or data) end
@@ -104,6 +105,7 @@ function M.feed(state, event_name, data, emit)
     end
     local choice = type(chunk.choices) == "table" and chunk.choices[1] or nil
     if type(choice) ~= "table" then return nil end
+    if state.stop_reason then return "Unexpected choice after the finish reason." end
     local delta = type(choice.delta) == "table" and choice.delta or {}
     local content = json.value(delta.content)
     if type(content) == "string" and content ~= "" then
@@ -119,7 +121,7 @@ function M.feed(state, event_name, data, emit)
         for _, part in ipairs(delta.tool_calls) do
             if not json.is_object(part) then return "Invalid streamed tool call." end
             local position = math.tointeger(json.value(part.index) or 0)
-            if not position or position < 0 then return "Invalid streamed tool index." end
+            if not position or position < 0 or position >= 1024 then return "Invalid streamed tool index." end
             local index = position + 1
             local call = state.calls[index]
             if not call then
@@ -146,6 +148,33 @@ function M.feed(state, event_name, data, emit)
     return nil
 end
 
+-- Convert a complete Chat Completions object to the same final event used by a streamed reply.
+--@param state table Fresh adapter state with the current connection identity.
+--@param body string Complete UTF-8 JSON response.
+--@param emit function Callback for the same deltas as a streamed request.
+--@return string|nil Diagnostic for an error or a partial response, otherwise nil.
+--@effect Fills the current response state once. No request is retried.
+function M.single(state, body, emit)
+    local chunk, err = json.decode(body)
+    if not json.is_object(chunk) then return err or "Invalid Chat Completions response." end
+    if json.value(chunk.error) then return M.error_message(body) or "Chat Completions request failed." end
+    local choice = type(chunk.choices) == "table" and chunk.choices[1]
+    local message = type(choice) == "table" and choice.message
+    if not json.is_object(message) or message.role ~= "assistant" or type(choice.finish_reason) ~= "string" then
+        return "Incomplete Chat Completions response."
+    end
+    if type(message.tool_calls) == "table" then
+        for i, call in ipairs(message.tool_calls) do
+            if not json.is_object(call) then return "Invalid tool call." end
+            call.index = i - 1
+        end
+    end
+    choice.delta, choice.message = message, nil
+    local problem = M.feed(state, "message", json.encode(chunk), emit)
+    if not problem then state.done = true end
+    return problem
+end
+
 -- Produce the final reply from the stream state.
 --@param state table Stream state after the last event.
 --@return table|nil Reply with text, completed tool calls, stop reason and usage, or nil on truncation.
@@ -158,6 +187,10 @@ function M.finish(state)
         return { text = table.concat(state.text), tool_calls = {}, stop_reason = "max_tokens", usage = state.usage }
     end
     if state.stop_reason == "content_filter" then return nil, "Model response was filtered." end
+    if state.stop_reason == "insufficient_system_resource" then return nil, "Model service ran out of resources." end
+    if state.stop_reason == "aborted" then return nil, "Model service aborted the response." end
+    if state.stop_reason and state.stop_reason ~= "stop" and state.stop_reason ~= "tool_calls"
+        and state.stop_reason ~= "function_call" then return nil, "Unrecognized completion reason." end
     local calls = {}
     for index = 1, state.call_count or #state.calls do
         local call = state.calls[index]
@@ -168,7 +201,9 @@ function M.finish(state)
             arguments = table.concat(call.arguments), signature = call.signature,
         }
     end
-    if state.stop_reason == "tool_calls" and #calls == 0 then return nil, "Missing streamed tool calls." end
+    local expects_calls = state.stop_reason == "tool_calls" or state.stop_reason == "function_call"
+    if expects_calls and #calls == 0 then return nil, "Missing streamed tool calls." end
+    if not expects_calls and #calls > 0 then return nil, "Tool call did not finish normally." end
     local reason = state.stop_reason
     if reason == "stop" then reason = "end"
     elseif reason == "tool_calls" or reason == "function_call" then reason = "tool_use"

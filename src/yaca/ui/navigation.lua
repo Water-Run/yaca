@@ -70,7 +70,8 @@ function M.activity(app, item)
             if native.ui_text(chat.window.input) ~= "" then return "draft", 4 end
         end
     end
-    if item.state == "unreadable" then return item.state, 3 end
+    if item.state == "unreadable" or item.state == "error" then return item.state, 3 end
+    if item.state == "stopped" then return item.state, 2 end
     if item.state == "done" then return item.state, 1 end
     if item.state == "paused" then return item.state, 2 end
     return "saved", 0

@@ -17,6 +17,8 @@ local json = require("yaca.json")
 local endpoint = "https://api.deepseek.com/chat/completions"
 local reviewing = arg[2] == "review"
 local managing = arg[2] == "manage"
+local encoded = arg[2] == "encoding"
+local recalling = arg[2] == "recall"
 local op = f.op
 
 -- Copy just the protected credential for this one fixed HTTPS origin into the disposable profile.
@@ -33,7 +35,8 @@ local function configure(data)
         "\r\nProtectedKey=" .. protected .. "\r\nEffort=high\r\nMaxTokens=2048\r\n[Agent]\r\nDefaultMode=User\r\n" ..
         "MaxSteps=" .. (managing and "11" or "7") .. "\r\nApplicationAccess=" .. (reviewing and "readonly" or "control") ..
         "\r\n[Permission.User]\r\nRead=allow\r\nWrite=" .. (reviewing and "review" or "confirm") ..
-        "\r\nShell=" .. ((reviewing or managing) and "deny" or "confirm") .. "\r\nOutsideWorkspace=deny\r\nDelete=deny\r\n")
+        "\r\nShell=" .. ((reviewing or managing or encoded or recalling) and "deny" or "confirm") ..
+        "\r\nOutsideWorkspace=deny\r\nDelete=deny\r\n")
 end
 
 -- Send one local command or one bounded task via the normal input and button.
@@ -59,6 +62,10 @@ local function permitted(chat, tool)
             if #calls ~= 1 or calls[1].name ~= tool then return false end
             local a = json.decode(calls[1].arguments)
             if type(a) ~= "table" then return false end
+            if encoded then
+                return tool == "edit" and a.path == "诊断.ini" and a.old == "状态=待检查"
+                    and a.new == "状态=已核对" and not a.all
+            end
             if tool == "lua" then return a.code == "print(6 * 7)" or a.code == "print(6*7)" end
             if tool == "exec" then return a.command == "echo YACA_CMD_OK" and (not a.cwd or a.cwd == ".") end
             if tool == "write" then return a.path == "result.txt" and a.content == "YACA_OK" end
@@ -73,7 +80,7 @@ end
 --@param main integer Test window.
 --@param data string Private profile directory.
 --@param text string Synthetic task.
---@param tool string Tool whose successful output must be present in this turn.
+--@param tool string Expected tool name, or "memory" to forbid all tool results in this turn.
 --@param token string Literal marker expected in the final answer.
 --@return table Durable conversation with validated task and answer.
 --@effect Sends the test prompt to the fixed endpoint and approves one exact fixture action at most.
@@ -102,7 +109,8 @@ local function turn(main, data, text, tool, token)
                 print("inline review resolved without manual input")
             elseif dialog then
                 local allowed = chat and not approved and permitted(chat, tool)
-                f.click(dialog, allowed and "Allow" or "Deny")
+                assert(op(f.control(dialog, "Button", allowed and "Allow" or "Deny"), "point", 1) == 1)
+                f.wait(180)
                 assert(allowed, "unexpected tool arguments denied")
                 approved = true
             elseif chat then
@@ -122,6 +130,7 @@ local function turn(main, data, text, tool, token)
                 print(tool, "calls", count, "input", chat.usage.input, "output", chat.usage.output,
                     "elapsed_ms", (native.now_ms() - start) & 0xffffffff)
                 io.stdout:flush()
+                if tool == "memory" then found = count == 0 end
                 if not found or answer.role ~= "assistant" then
                     local rich = f.find(main, "RICHEDIT50W") or f.find(main, "RichEdit20W")
                     local view = rich and op(rich, "text") or ""
@@ -193,6 +202,47 @@ local function manage(main, data)
     error("live UI management timeout")
 end
 
+-- Recall a random file value from the summary and another from its protected tail after a full restart.
+--@param main integer Main window with a fresh synthetic conversation.
+--@param root string Installation directory for both launches.
+--@param work string Generated workspace containing only test files.
+--@param data string Disposable configuration and chat directory.
+--@param marker string First random file value, absent from all user prompts.
+--@return integer Window of the reopened application.
+--@effect Consumes model quota and reads back the original and compacted views of the same XML file.
+--@error Rejects missing facts, a repeated tool run, a changed session identity or the wrong recovered identifiers.
+local function recall(main, root, work, data, marker)
+    local second = "SECOND_" .. util.hex(native.random_bytes(5))
+    assert(native.fs_write(work .. "\\next.txt", second, true))
+    submit(main, "/readonly")
+    local first = turn(main, data, "Read input.txt exactly once. Remember its entire case-sensitive " ..
+        "identifier for the final report and repeat it now. Use only read.", "read", marker)
+    local last = turn(main, data, "Read next.txt once. Remember this second identifier too. " ..
+        "Return only this second value. No other tools.", "read", second)
+    assert(first.hash == last.hash and #first.messages == 4 and #last.messages == 8)
+    local start = native.now_ms()
+    submit(main, "/compact")
+    f.expect(main, "Context compacted.")
+    local compacted = assert(sessions.load(data, last.id))
+    assert(compacted.messages[1].summary and compacted.messages[1].content:find(marker, 1, true),
+        "summary dropped the first file identifier")
+    assert(#compacted.facts == 8 and #compacted.messages == 6 and compacted.messages[5] == compacted.facts[7])
+    print("Compacted", #compacted.facts, #compacted.messages, "elapsed_ms", (native.now_ms() - start) & 0xffffffff)
+    op(main, "close")
+    f.exit(0)
+    f.start(root, work)
+    main = f.control(nil, nil, "New chat  -  yaca")
+    op(f.control(f.control(main, nil, "Navigation"), "ListBox"), "row", 1)
+    f.expect(main, second)
+    local saved = turn(main, data, "From memory only, return both file identifiers exactly as recorded, " ..
+        "in the original order. Do not use any tools.", "memory", marker)
+    local reply = saved.messages[#saved.messages].content
+    assert(saved.hash == first.hash and #saved.facts == 10 and #saved.messages == 8)
+    assert(reply:find(second, 1, true) and reply:find(marker, 1, true) < reply:find(second, 1, true))
+    print("Restart, summary, retained tool result and exact recall without replay PASS")
+    return main
+end
+
 -- Drive multiple turns, a local rename and an isolated side question through the actual executable.
 --@param root string Private copy of the program and its data.
 --@param data string Directory for the disposable connection, logs and XML.
@@ -214,6 +264,35 @@ f.case("DeepSeek live desktop", function(root, data)
         return
     end
     local main = f.control(nil, nil, "New chat  -  yaca")
+    if recalling then
+        main = recall(main, root, work, data, marker)
+        op(main, "close")
+        f.exit(0)
+        return
+    end
+    if encoded then
+        local codec = require("yaca.text")
+        local path = work .. "\\诊断.ini"
+        local original = "[任务]\r\n编号=" .. marker .. "\n状态=待检查\r\n保留=中文\r"
+        assert(native.fs_write(path, assert(codec.encode(original, "UTF-16 LE")), true))
+        local saved = turn(main, data, "只处理当前目录的 诊断.ini。先用 read，随后只调用一次 edit，" ..
+            "使用相对路径 诊断.ini，old 为 状态=待检查，new 为 状态=已核对。" ..
+            "用 read 再次核对结果，最终答复文件中的完整编号。不得使用其他工具。", "edit", marker)
+        local expected = original:gsub("待检查", "已核对")
+        assert(native.fs_read(path) == codec.encode(expected, "UTF-16 LE"), "unrelated bytes changed")
+        local actions = {}
+        for _, item in ipairs(saved.messages) do
+            if item.role == "tool" then
+                assert(not item.is_error and (item.name == "read" or item.name == "edit" and item.decision == "allow"))
+                actions[#actions + 1] = item.name
+            end
+        end
+        assert(table.concat(actions, ",") == "read,edit,read", "expected independent readback")
+        print("UTF-16 LE Chinese path, mixed endings and independent readback PASS")
+        op(main, "close")
+        f.exit(0)
+        return
+    end
     if reviewing then
         local record = "incident=" .. marker .. "\r\nstate=pending\r\n"
         local path = work .. "\\记录.txt"

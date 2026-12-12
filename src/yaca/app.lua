@@ -287,6 +287,7 @@ local function refresh(app, state)
     local configured = not config.missing(app.settings)
     if state then app.state = state end
     if app.agent.running then state = app.state or t("thinking")
+    elseif session.state == "error" or session.state == "stopped" then state = t("status_" .. session.state)
     elseif updates.newer(app.host.settings.latest, M.VERSION) then state = t("update_available", app.host.settings.latest)
     else state = t(configured and "ready" or "not_configured") end
     local usage = session.usage.input + session.usage.output > 0
@@ -496,8 +497,7 @@ local function agent_ui(app)
         on_error = function(text)
             app.failed = true
             motion.react(view, 0, 1)
-            if tostring(text):find("HTTP 404", 1, true) then text = tostring(text) .. "\n" .. t("check_address") end
-            window.notice(view, t("error", tostring(text)), true)
+            window.notice(view, t("error", i18n.failure(text)), true)
         end,
         -- Switch between busy and idle.
         --@param busy boolean True while a turn runs.
@@ -668,6 +668,9 @@ local function use_session(app, session)
         window.welcome(chat.window, config.missing(chat.settings) ~= nil)
     else
         window.render_conversation(chat.window, session.facts or session.messages)
+        if session.state == "error" or session.state == "stopped" then
+            window.notice(chat.window, t("previous_" .. session.state), session.state == "error")
+        end
     end
     tabs.select(tab)
     if #session.messages > 0 then native.ui_chat(chat.window.transcript, "tail") end

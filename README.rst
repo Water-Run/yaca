@@ -597,9 +597,16 @@ Tool                         Purpose
 ``rename``, ``delete``       Rename, move or delete files and empty folders.
 ===========================  ===============================================
 
-If a search misses a large log, name the file and ask yaca to read it
-from a particular line. Back up the original before approving a change
-you may need to undo.
+Content searches report skipped large, binary or unreadable files.
+To examine a large log, name it and ask yaca to start at a particular
+line. A byte order mark identifies UTF-8 or UTF-16. For an unsigned
+Chinese file, you can specify GBK or Big5 in the request.
+
+The text tools preserve the original encoding. An edit keeps line
+endings outside the replacement. If the new text cannot be represented
+in the original encoding, the change is refused. In-memory edits and
+overwrites of existing files are limited to 32 MiB. Back up the original
+before approving a change you may need to undo.
 
 6.2 Command Prompt and PowerShell
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -794,9 +801,10 @@ The status line shows the number of pending messages. Once a message
 enters the conversation, the action appears beside **You**. For a
 separate question, see section 4.3.
 
-Click **Stop** or press ``Esc`` to stop the task. Pending messages
-return to the editor. Completed changes remain in effect. On older
-systems, other processes started by a command may still be running.
+Click **Stop** or press ``Esc`` to stop the task. If you stop a task or
+the request fails, unsent messages return to the editor. The chat list
+retains the outcome when you reopen yaca. Completed changes remain in
+effect. On older systems, child processes may still be running.
 
 7.2 Find and resume a conversation
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

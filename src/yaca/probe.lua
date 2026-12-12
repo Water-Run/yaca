@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-12
+Date: 2026-12-13
 File: probe.lua
 Description: Shared, explicit model connection checks. Send a synthetic ping without tools or chat data and measure the entire streamed response with the monotonic clock.
 ]]
@@ -58,7 +58,7 @@ function M.run(settings, changed)
         state.elapsed = elapsed
         state.flag = reply and (elapsed <= 1500 and 1 or 2) or 3
         state.text = reply and (elapsed .. " ms") or t("probe_failed")
-        state.detail = reply and t("probe_ok", elapsed) or t("test_failed", tostring(err))
+        state.detail = reply and t("probe_ok", elapsed) or t("test_failed", require("yaca.i18n").failure(err))
         results[key] = state
         changed(state)
     end

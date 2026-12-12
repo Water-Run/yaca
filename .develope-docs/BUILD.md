@@ -100,6 +100,16 @@ build/host/lua.exe test/large_context.lua
 build/host/lua.exe test/shells.lua
 ```
 
+`test/document_tools.lua` 由单元入口调用，覆盖中文目录、UTF-16 跨块分页、混合行尾、
+查询结果范围、取消和失败后原件不变。真实模型检查可给 `test/live.lua` 传入
+第二参数 `encoding`，读取、改写和复读合成文件，最后按字节比较。传入 `recall`
+时会从临时文件读取两个随机值，压缩上下文，重启程序，检查恢复后能否在无工具
+调用的情况下复述这两个值。
+
+`test/protocol_cases.lua` 由单元入口检查分包、异常终止、凭据回显和非流式响应。
+`build/host/lua.exe test/gateways.lua build/out/yaca.exe` 在隔离目录测试两种
+协议中止后的重开、继续、工具结果配对和出错时尚未发送的草稿。服务仅使用本地回环。
+
 `test/run.lua` 覆盖接口报文、XML、路径、INI、URL、SSE、模型请求与流式解析、
 权限、Markdown、文件工具、保护密钥、备份和会话存储。程序在真实原生模块上运行。
 `test/agent_loop.lua` 用预设回复检查审批、停止、补充指示、继续任务、重复调用、

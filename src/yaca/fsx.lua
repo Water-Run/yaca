@@ -1,12 +1,13 @@
 --[[
 Author: WaterRun
-Date: 2026-12-12
+Date: 2026-12-13
 File: fsx.lua
 Description: File system conveniences over yaca.native: recursive directory creation, text reads with encoding repair and cooperative recursive walks for search.
 ]]
 
 local native = require("yaca.native")
 local util = require("yaca.util")
+local codec = require("yaca.text")
 
 local M = {}
 
@@ -79,12 +80,20 @@ end
 -- Read a file as UTF-8 text, converting legacy ANSI text when it is not valid UTF-8.
 --@param path string Absolute file path.
 --@param limit integer|nil Maximum number of bytes to read.
+--@param encoding string|nil Explicit text format for an unsigned full document.
 --@return string|nil Text with LF line ends, or nil on failure.
 --@return boolean|string Truncated flag on success, error message on failure.
 --@return boolean|nil True when the file looks binary.
-function M.read_text(path, limit)
+function M.read_text(path, limit, encoding)
     local bytes, truncated = native.fs_read(path, limit)
     if not bytes then return nil, truncated end
+    if not truncated then
+        local preferred, err = codec.name(encoding)
+        if err then return nil, err end
+        local text = codec.decode(bytes, codec.signature(bytes) or preferred)
+        if text then return util.lf(text), false, false end
+        if preferred or codec.signature(bytes) then return "", false, true end
+    end
     if bytes:sub(1, 2) == "\255\254" or bytes:sub(1, 2) == "\254\255" then
         local source = bytes:sub(3)
         if truncated then source = source:sub(1, #source - #source % 2) end
@@ -106,15 +115,18 @@ end
 --@param offset integer First requested line, starting at one.
 --@param visit function Receives the line number and a UTF-8 preview, returning false when full.
 --@param checkpoint function Returns false on cancellation and may yield between blocks.
+--@param encoding string|nil Optional encoding hint for unsigned logs. A file signature takes precedence.
 --@return integer|nil Last accepted or skipped line number; nil on failure.
 --@return boolean|string True when more lines remain, false at EOF or an error message on failure.
 --@effect Reads a single file handle in bounded blocks and closes it on every exit.
 --@error Propagates callback failures after closing the reader.
-function M.read_lines(path, size, offset, visit, checkpoint)
+function M.read_lines(path, size, offset, visit, checkpoint, encoding)
+    local preferred, unsupported = codec.name(encoding)
+    if unsupported then return nil, unsupported end
     local file <close>, err = native.fs_open_read(path)
     if not file then return nil, err end
     local remaining, number, prefix = size, 0, ""
-    local after_cr, pending = false, false
+    local after_cr, pending, carry, wide, failure = false, false, "", false, nil
     -- Complete one logical line, keeping its preview in the result only if space remains.
     --@param none Uses the current prefix and line counter.
     --@return boolean True when scanning should continue.
@@ -122,7 +134,16 @@ function M.read_lines(path, size, offset, visit, checkpoint)
     local function finish()
         local next_line = number + 1
         if next_line >= offset then
-            local text, clipped = util.truncate(decode(prefix, #prefix > 2000), 2000)
+            local value
+            if preferred and not wide then
+                local format = preferred == "UTF-8 BOM" and "UTF-8" or preferred
+                for bytes = #prefix, math.max(0, #prefix - (#prefix > 2000 and 3 or 0)), -1 do
+                    value = codec.decode(prefix:sub(1, bytes), format)
+                    if value then break end
+                end
+                if not value then failure = "Line " .. next_line .. " is not valid " .. format return false end
+            else value = decode(prefix, #prefix > 2000) end
+            local text, clipped = util.truncate(value, 2000)
             if not visit(next_line, text .. (clipped and " [...]" or "")) then return false end
         end
         number, prefix, pending = next_line, "", false
@@ -132,11 +153,28 @@ function M.read_lines(path, size, offset, visit, checkpoint)
         if remaining < size and not checkpoint() then return nil, "cancelled" end
         local block, reason = file:read(math.min(65536, remaining))
         if reason then return nil, util.valid_utf8(reason) end
-        if not block then break end
+        if not block or #block == 0 then return nil, "File changed while it was being read." end
         local first = remaining == size
         remaining = remaining - #block
-        if block:find("\0", 1, true) then return nil, "looks like a binary file" end
-        if first then block = block:gsub("^\239\187\191", "") end
+        if first then
+            local signed, skip = codec.signature(block)
+            preferred = signed or preferred
+            wide = preferred == "UTF-16 LE" or preferred == "UTF-16 BE"
+            block = block:sub(skip + 1)
+        end
+        if wide then
+            block, carry = carry .. block, ""
+            local length = #block - #block % 2
+            local big = preferred == "UTF-16 BE"
+            if length >= 2 then
+                local high = block:byte(big and length - 1 or length)
+                if high >= 0xD8 and high <= 0xDB then length = length - 2 end
+            end
+            carry = block:sub(length + 1)
+            if remaining == 0 and carry ~= "" then return nil, "Incomplete " .. preferred .. " character at EOF." end
+            block = native.text_utf16(block:sub(1, length), false, big)
+            if not block then return nil, "Invalid " .. preferred .. " text." end
+        elseif block:find("\0", 1, true) then return nil, "looks like a binary file" end
         local pos = 1
         while pos <= #block do
             if after_cr and block:byte(pos) == 10 then pos = pos + 1 end
@@ -149,12 +187,18 @@ function M.read_lines(path, size, offset, visit, checkpoint)
                 prefix = prefix .. block:sub(pos, math.min(last, pos + 2003 - #prefix))
             end
             if not stop then break end
-            if not finish() then return number, true end
+            if not finish() then
+                if failure then return nil, failure end
+                return number, true
+            end
             after_cr, pos = block:byte(stop) == 13, stop + 1
         end
     end
     if pending or number == 0 then
-        if not finish() then return number, true end
+        if not finish() then
+            if failure then return nil, failure end
+            return number, true
+        end
     end
     return number, false
 end
@@ -162,31 +206,36 @@ end
 -- Walk readable directories depth-first, skipping configured directory names and reparse points.
 --@param root string Absolute directory to start from.
 --@param visit function Called as visit(path, entry); returning false stops the walk.
---@param yield function|nil Called every few hundred entries so long walks keep the UI responsive.
+--@param yield function|nil Called periodically. Returning false cancels the remaining walk.
+--@param excluded string|nil Application-owned data folder omitted from a workspace scan.
 --@return integer Number of files visited.
+--@return integer Count of directories that could not be enumerated.
 --@effect Reads directories; may yield the running coroutine through the supplied function.
-function M.walk(root, visit, yield)
-    local stack, count, seen = { util.normalize(root) }, 0, 0
+function M.walk(root, visit, yield, excluded)
+    local stack, count, seen, skipped = { util.normalize(root) }, 0, 0, 0
     while #stack > 0 do
         local directory = table.remove(stack)
-        local entries = native.fs_list(directory) or {}
+        local entries = native.fs_list(directory)
+        if not entries then entries, skipped = {}, skipped + 1 end
         table.sort(entries, M.by_name)
         for index = #entries, 1, -1 do
             local entry = entries[index]
             local path = util.join(directory, entry.name)
             seen = seen + 1
-            if yield and seen % 300 == 0 then yield() end
+            if yield and seen % 256 == 0 and yield() == false then return count, skipped end
             if not entry.reparse then
                 if entry.dir then
-                    if not M.SKIP_DIRECTORIES[entry.name] then stack[#stack + 1] = path end
+                    if not M.SKIP_DIRECTORIES[entry.name:lower()] and not (excluded and util.is_within(path, excluded)) then
+                        stack[#stack + 1] = path
+                    end
                 else
                     count = count + 1
-                    if visit(path, entry) == false then return count end
+                    if visit(path, entry) == false then return count, skipped end
                 end
             end
         end
     end
-    return count
+    return count, skipped
 end
 
 return M

@@ -105,6 +105,7 @@ function M.encode(session, name, generation, updated)
     local facts, view = session.facts or session.messages, session.messages
     local last = facts[#facts]
     local status = last and last.role == "assistant" and "done" or "paused"
+    if status == "paused" and (session.state == "error" or session.state == "stopped") then status = session.state end
     local time_format = "!%Y-%m-%dT%H:%M:%SZ"
     local out = { '<?xml version="1.0" encoding="UTF-8"?>',
         string.format('<YacaContext schemaVersion="%s" generation="%d">', M.VERSION, generation),

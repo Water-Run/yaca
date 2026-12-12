@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-10
+Date: 2026-12-13
 File: util.lua
 Description: Pure string and Windows path helpers shared by the agent, tools and user interface. No I/O.
 ]]
@@ -11,7 +11,10 @@ local M = {}
 --@param text string Input text.
 --@return string Trimmed text.
 function M.trim(text)
-    return (text:gsub("^%s+", ""):gsub("%s+$", ""))
+    local first = text:find("%S")
+    if not first then return "" end
+    local last = text:find("%s", #text) and text:match("^.*()%S") or #text
+    return first == 1 and last == #text and text or text:sub(first, last)
 end
 
 -- Normalize CRLF and lone CR line ends to LF.
@@ -177,6 +180,31 @@ end
 function M.glob_pattern(glob)
     local pattern = M.escape_pattern(glob:lower()):gsub("%%%*", ".*"):gsub("%%%?", ".")
     return "^" .. pattern .. "$"
+end
+
+-- Compare a lowercased file name to a lowercased wildcard, counting one scalar per question mark.
+--@param name string Valid UTF-8 single-component name.
+--@param glob string Literal text with optional star and question-mark wildcards.
+--@return boolean True when the whole file name matches.
+function M.glob_match(name, glob)
+    local at, pattern, fallback, retry = 1, 1
+    while at <= #name do
+        local byte = glob:byte(pattern)
+        if byte == 42 then
+            pattern = pattern + 1
+            if pattern > #glob then return true end
+            fallback, retry = pattern, at
+        elseif byte == 63 then
+            at, pattern = utf8.offset(name, 2, at) or #name + 1, pattern + 1
+        elseif byte == name:byte(at) then
+            at, pattern = at + 1, pattern + 1
+        elseif fallback then
+            retry = utf8.offset(name, 2, retry) or #name + 1
+            at, pattern = retry, fallback
+        else return false end
+    end
+    while glob:byte(pattern) == 42 do pattern = pattern + 1 end
+    return pattern > #glob
 end
 
 -- Format a byte count for people.

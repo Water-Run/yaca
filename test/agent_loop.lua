@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-12
+Date: 2026-12-13
 File: agent_loop.lua
 Description: Drives the actual agent scheduler, permission checks and on-disk sessions against deterministic model decisions, including interrupted and redirected turns.
 ]]
@@ -385,6 +385,48 @@ test("guide and queue", function()
     equal(saved.messages[6].content, "third")
     equal(saved.messages[6].delivery, "queue")
     assert(not agent.running and #agent.ui.errors == 0)
+end)
+
+-- A file created or modified during user review is no longer the operation the user saw.
+--@param none Uses the ordinary asynchronous decision and scratch files.
+--@return nil No return value.
+--@effect Changes the proposed target between the modal-free prompt and the answer.
+--@error Rejects a stale write, a stale deletion or a dropped result.
+test("changed target during approval", function()
+    local path = util.join(root, "pending.txt")
+    local agent = fixture()
+    decisions, requests = { reply(call("a", "write", '{"path":"pending.txt","content":"proposed"}'),
+        call("b", "delete", '{"path":"pending.txt"}')), reply() }, {}
+    assert(loop.submit(agent, "review each operation"))
+    assert(native.fs_write(path, "external", true))
+    loop.answer(agent, agent.pending_question, "allow")
+    equal(native.fs_read(path), "external")
+    assert(native.fs_write(path, "external again"))
+    loop.answer(agent, agent.pending_question, "allow")
+    equal(native.fs_read(path), "external again")
+    assert(not agent.running and #agent.ui.approvals == 2)
+    for i = 3, 4 do
+        local msg = agent.session.messages[i]
+        assert(msg.is_error and msg.content:find("changed", 1, true))
+    end
+end)
+
+-- Agent file tools cannot accidentally include their own settings in a broad workspace operation.
+--@param none Uses a synthetic installation nested under the fixture workspace.
+--@return nil No return value.
+--@effect Writes a generated marker and proposes only local fixture reads.
+--@error Rejects disclosure through direct access or recursive search.
+test("portable data is outside direct agent file operations", function()
+    local agent = fixture()
+    assert(native.fs_write(util.join(data, "internal.ini"), "FIXTURE_NOT_FOR_MODEL"))
+    decisions, requests = { reply(call("a", "read", '{"path":"data/internal.ini"}'),
+        call("b", "search", '{"path":".","glob":"*.ini","query":"FIXTURE_NOT_FOR_MODEL"}')), reply() }, {}
+    assert(loop.submit(agent, "inspect workspace"))
+    assert(agent.session.messages[3].is_error)
+    for i = 3, 4 do
+        local msg = agent.session.messages[i]
+        assert(not msg.content:find("FIXTURE_NOT_FOR_MODEL", 1, true))
+    end
 end)
 
 model.complete = original

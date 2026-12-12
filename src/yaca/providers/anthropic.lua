@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-12
+Date: 2026-12-13
 File: anthropic.lua
 Description: Anthropic Messages protocol adapter: maps yaca messages and tools to content blocks (merging consecutive same-role turns as the API requires) and folds streamed events into text, thinking and tool calls.
 ]]
@@ -103,6 +103,8 @@ function M.feed(state, event_name, data, emit)
     local event, decode_err = json.decode(data)
     if not json.is_object(event) then return decode_err or "Invalid Messages event." end
     local kind = event.type or event_name
+    if state.done and kind ~= "ping" then return "Unexpected data after message_stop." end
+    if state.stop_reason and kind:match("^content_block_") then return "Content arrived after the stop reason." end
     if kind == "error" then
         local err = type(event.error) == "table" and event.error or {}
         return tostring(err.message or data)
@@ -124,6 +126,7 @@ function M.feed(state, event_name, data, emit)
         local index = (math.tointeger(json.value(event.index)) or 0) + 1
         local delta = type(event.delta) == "table" and event.delta or {}
         local block = state.blocks[index]
+        if block and block.closed then return "Content arrived after the end of a Messages block." end
         if delta.type == "text_delta" and type(delta.text) == "string" then
             state.text[#state.text + 1] = delta.text
             emit({ type = "text", text = delta.text })
@@ -135,13 +138,49 @@ function M.feed(state, event_name, data, emit)
             end
             block.json[#block.json + 1] = delta.partial_json
         end
+    elseif kind == "content_block_stop" then
+        local index = math.tointeger(json.value(event.index) or 0)
+        local block = index and state.blocks[index + 1]
+        if block then block.closed = true end
     elseif kind == "message_delta" then
         local delta = type(event.delta) == "table" and event.delta or {}
+        if state.stop_reason and type(delta.stop_reason) == "string" and delta.stop_reason ~= state.stop_reason then
+            return "Conflicting Messages stop reasons."
+        end
         if type(delta.stop_reason) == "string" then state.stop_reason = delta.stop_reason end
         if type(event.usage) == "table" then state.usage.output = math.tointeger(event.usage.output_tokens) end
     elseif kind == "message_stop" then
         state.done = true
     end
+    return nil
+end
+
+-- Accept a complete Messages object without giving incomplete input a synthetic stop reason.
+--@param state table Fresh Messages state.
+--@param body string One UTF-8 JSON envelope.
+--@param emit function Live text, thought and tool callback shared with the normal adapter.
+--@return string|nil Diagnostic for an invalid or failed message, otherwise nil.
+--@effect Emits the completed blocks and supplies usage to the normal finalizer.
+function M.single(state, body, emit)
+    local item, err = json.decode(body)
+    if not json.is_object(item) then return err or "Invalid Messages response." end
+    if json.value(item.error) then return M.error_message(body) or "Messages request failed." end
+    if item.type ~= "message" or item.role ~= "assistant" or type(item.content) ~= "table"
+        or type(item.stop_reason) ~= "string" then return "Incomplete Messages response." end
+    for _, block in ipairs(item.content) do
+        if not json.is_object(block) then return "Invalid Messages content." end
+        if block.type == "text" and type(block.text) == "string" then
+            state.text[#state.text + 1] = block.text
+            emit({ type = "text", text = block.text })
+        elseif block.type == "tool_use" then
+            if not json.is_object(block.input) then return "Invalid Messages tool input." end
+            state.blocks[#state.blocks + 1] = { type = "tool_use", id = block.id, name = block.name,
+                input = block.input, json = {}, closed = true }
+        end
+    end
+    local usage = type(item.usage) == "table" and item.usage or {}
+    state.usage.input, state.usage.output = usage.input_tokens, usage.output_tokens
+    state.stop_reason, state.done = item.stop_reason, true
     return nil
 end
 
@@ -157,6 +196,8 @@ function M.finish(state)
         return { text = table.concat(state.text), tool_calls = {}, stop_reason = "max_tokens", usage = state.usage }
     end
     if state.stop_reason == "refusal" then return nil, "Model refused the request." end
+    if state.stop_reason and state.stop_reason ~= "end_turn" and state.stop_reason ~= "stop_sequence"
+        and state.stop_reason ~= "tool_use" then return nil, "Incomplete Messages response." end
     local calls = {}
     for index = 1, #state.blocks do
         local block = state.blocks[index]
@@ -168,6 +209,7 @@ function M.finish(state)
     end
     local reason = state.stop_reason
     if reason == "tool_use" and #calls == 0 then return nil, "Missing Messages tool calls." end
+    if reason ~= "tool_use" and #calls > 0 then return nil, "Messages tool call did not finish normally." end
     if reason == "end_turn" or reason == "stop_sequence" then reason = "end" end
     if #calls > 0 then reason = "tool_use" end
     return { text = table.concat(state.text), tool_calls = calls, stop_reason = reason or "end", usage = state.usage }

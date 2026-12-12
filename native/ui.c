@@ -103,7 +103,7 @@ typedef struct ui_span {
  * @field selection int Last committed one-based combo selection, zero for no selection.
  * @field density int Logical list row height.
  * @field picture HBITMAP Optional decoded illustration owned by this control.
- * @field figures LONG[20] Active character offsets of the guide's embedded objects in this RichEdit.
+ * @field figures LONG* Owned offsets allocated only for an illustrated document.
  * @field figure_count int Number of valid offsets in the current chapter.
  * @field tip HWND Shared tooltip owned by a top-level frame, borrowed by registered controls.
  * @field hint WCHAR* Retained tooltip text.
@@ -173,7 +173,7 @@ typedef struct ui_handle {
   int min_height;
   int flag, density, approval, dropping, selection;
   HBITMAP picture;
-  LONG figures[20];
+  LONG *figures;
   int figure_count;
   HWND tip;
   WCHAR *hint;
@@ -4182,6 +4182,7 @@ static int l_ui_destroy(lua_State *L)
       if (!strcmp(g_handles[index].symbol, "provider")) provider_sheet = 1;
       free(g_handles[index].detail);
       free(g_handles[index].groups);
+      free(g_handles[index].figures);
       if (g_handles[index].picture) DeleteObject(g_handles[index].picture);
       if (g_handles[index].kind == UI_LOGO) yaca_release_mark();
       free(g_handles[index].spans);
@@ -5689,6 +5690,7 @@ static int l_ui_reading(lua_State *L)
  * @param L lua_State* RichEdit handle, embedded resource id and available physical width.
  * @return int result One zero-based character position on success, nil when images are unavailable.
  * @effect Enables mouse notifications for the illustrated document and advances the selection.
+ * @ownership The guide control holds its optional offset array until the page is destroyed.
  * @error Rejects non-document controls and unknown resource identifiers.
  */
 static int l_ui_inline(lua_State *L)
@@ -5702,7 +5704,8 @@ static int l_ui_inline(lua_State *L)
   LONG start = rich_length(window);
   CHARRANGE tail = {start, start};
   SendMessageW(window, EM_EXSETSEL, 0, (LPARAM)&tail);
-  if (handle->figure_count < (int)(sizeof(handle->figures) / sizeof(handle->figures[0])) &&
+  if (!handle->figures) handle->figures = (LONG *)calloc(20, sizeof(LONG));
+  if (handle->figures && handle->figure_count < 20 &&
       yaca_inline_picture(window, id, width, g_dpi) && rich_length(window) > start) {
     handle->figures[handle->figure_count++] = start;
     DWORD mask = (DWORD)SendMessageW(window, EM_GETEVENTMASK, 0, 0);

@@ -48,6 +48,7 @@ end
 local function tool_context(agent)
     return {
         workspace = util.canonical(agent.session.workspace),
+        data_dir = agent.settings.data_dir and util.canonical(agent.settings.data_dir),
         isolated_lua = true,
         control = agent.ui.control,
         ssh = agent.settings.remotes,
@@ -80,6 +81,28 @@ local function ask(agent, request)
     local answer = sched.wait(request.key)
     agent.pending_question = nil
     return answer or "deny"
+end
+
+-- Check only metadata until a proposed direct file operation has been authorized.
+--@param paths table Resolved file or directory names for this single action.
+--@return function Probe returning false if a destination was created, removed, replaced or updated.
+--@effect Reads file attributes without opening the document or exposing its contents.
+local function watch_targets(paths)
+    local observed = {}
+    for i, path in ipairs(paths) do observed[i] = native.fs_stat(path) or false end
+    -- Compare the current metadata with the proposal, including the full Windows write timestamp.
+    --@param none Uses the original path order, including both names of a move.
+    --@return boolean True if every metadata record still matches.
+    --@effect Reads only the target attributes after the decision.
+    return function()
+        for i, path in ipairs(paths) do
+            local before, now = observed[i], native.fs_stat(path)
+            if not before ~= not now then return false end
+            if before and (before.size ~= now.size or before.dir ~= now.dir or before.reparse ~= now.reparse
+                or before.stamp ~= now.stamp) then return false end
+        end
+        return true
+    end
 end
 
 -- Execute one tool call, asking for approval when the policy requires it.
@@ -117,6 +140,15 @@ local function run_call(agent, call, context, result)
     end
     local ok_paths, paths = pcall(tool.paths, context, args)
     if not ok_paths then return "Invalid arguments: " .. tostring(paths), true end
+    if context.data_dir and (kind == "read" or kind == "write") then
+        for _, path in ipairs(paths) do
+            if util.is_within(path, context.data_dir) or
+                (kind == "write" and util.is_within(context.data_dir, path)) then
+                return "Yaca's private data folder is reserved for the application. Use the yaca tool for public settings.", true
+            end
+        end
+    end
+    local unchanged = kind == "write" and #paths > 0 and watch_targets(paths)
     local description = tool.describe(context, args)
     local decision, reason = permission.decide(agent.settings.permission, kind, paths, context.workspace, agent.settings.user_rules, call.name)
     if desktop and decision ~= "deny" and (desktop.prompt or "") ~= "" then
@@ -158,6 +190,7 @@ local function run_call(agent, call, context, result)
         local current, why = permission.decide(agent.settings.permission, kind, paths,
             context.workspace, agent.settings.user_rules, call.name)
         if current == "deny" or mode ~= agent.settings.permission or rules ~= agent.settings.user_rules
+            or (unchanged and not unchanged())
             or (answer == "review_allow" and (decision ~= "review" or current ~= decision or reason ~= why)) then
             agent.ui.on_tool(call, description, "denied")
             return "Permissions or target changed during review. The action was not run.", true
@@ -183,6 +216,7 @@ end
 local function save(agent)
     local ok, err = sessions.save(agent.settings.data_dir, agent.session)
     if not ok then
+        agent.save_failed = true
         if agent.running then agent.cancelled = true end
         agent.ui.on_error("Could not save the conversation: " .. tostring(err))
     end
@@ -299,16 +333,21 @@ end
 --@effect Rolls the in-memory append back when another writer has changed the file.
 local function append_user(agent, text, delivery)
     local session = agent.session
-    local previous = session.title
+    local previous, previous_state = session.title, session.state
+    session.state = nil
     local item = { role = "user", content = text, delivery = delivery }
     session.messages[#session.messages + 1] = item
     if session.facts then session.facts[#session.facts + 1] = item end
-    if session.title == "" then session.title = util.truncate(util.trim(text:gsub("%s+", " ")), 60) end
+    if session.title == "" then
+        local name = sessions.stem(text)
+        local cut = utf8.offset(name, 65)
+        session.title = cut and name:sub(1, cut - 1) or name
+    end
     if save(agent) then
         if agent.ui.on_submitted then agent.ui.on_submitted(text, delivery) end
         return true
     end
-    session.title, session.messages[#session.messages] = previous, nil
+    session.title, session.state, session.messages[#session.messages] = previous, previous_state, nil
     if session.facts then session.facts[#session.facts] = nil end
     return false
 end
@@ -353,12 +392,16 @@ local function turn(agent, hooks)
         if not guide(agent) then return end
         local reply, err = complete(agent, model_settings, context, hooks)
         if not reply then
-            if not hooks.cancelled() then agent.ui.on_error(err) end
+            if not hooks.cancelled() then
+                agent.failed = true
+                agent.ui.on_error(err)
+            end
             return
         end
         local first = #session.messages + 1
         local results, invalid = history.append(session.messages, reply)
         if not results then
+            agent.failed = true
             agent.ui.on_error(invalid)
             return
         end
@@ -379,7 +422,10 @@ local function turn(agent, hooks)
         end
         dispatch(agent, context, reply.tool_calls, results)
         if hooks.cancelled() then return end
-        if step == settings.max_steps then agent.ui.on_notice("max_steps") end
+        if step == settings.max_steps then
+            agent.limited = true
+            agent.ui.on_notice("max_steps")
+        end
     end
 end
 
@@ -406,6 +452,8 @@ end
 --@effect Sets the busy state, runs the operation and clears all pending handles on exit.
 local function start(agent, operation)
     agent.running, agent.cancelled, agent.steered = true, false, false
+    agent.failed, agent.limited, agent.save_failed = false, false, false
+    if operation == turn then agent.session.state = nil end
     agent.accepts_input = operation == turn
     agent.ui.on_busy(true)
     local hooks = {
@@ -434,6 +482,13 @@ local function start(agent, operation)
     --@effect Releases pending operation references and reports the final status to the UI.
     local function finish(message)
         agent.running, agent.accepts_input = false, false
+        local last = agent.session.messages[#agent.session.messages]
+        if operation == turn and not agent.save_failed and last and last.role ~= "assistant"
+            and (message or agent.failed or agent.cancelled) then
+            -- Retain only the outcome class. A provider's diagnostics never enter the saved transcript.
+            agent.session.state = agent.cancelled and "stopped" or "error"
+            save(agent)
+        end
         if agent.ui.on_return then agent.ui.on_return(agent.guides, agent.queue) end
         agent.guides, agent.queue = {}, {}
         agent.http_id, agent.canceller, agent.pending_question, agent.retry = nil, nil, nil, nil
@@ -450,7 +505,7 @@ local function start(agent, operation)
         repeat
             agent.steered = false
             operation(agent, hooks)
-            if not agent.cancelled and not agent.steered and operation == turn then
+            if not agent.cancelled and not agent.failed and not agent.limited and not agent.steered and operation == turn then
                 if #agent.guides > 0 then
                     agent.steered = guide(agent)
                 elseif #agent.queue > 0 then
@@ -466,7 +521,7 @@ end
 
 -- Tell whether a new user message can redirect the turn at the next tool boundary.
 --@param agent table Agent controlling the conversation.
---@return boolean False for idle, stopping, manual compaction or a modal approval.
+--@return boolean False for idle, stopping, manual compaction or a pending approval.
 function M.can_steer(agent)
     return agent.accepts_input == true and not agent.cancelled and not agent.pending_question
 end

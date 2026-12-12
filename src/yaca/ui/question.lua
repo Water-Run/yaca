@@ -234,7 +234,7 @@ local function ask(app, view, supplied)
         clear_stream(view)
         view.active, entry.parts = false, nil
         entry.answer = answer
-        if not answer then entry.error = t("error", t(err or "btw_empty")) end
+        if not answer then entry.error = t("error", require("yaca.i18n").failure(t(err or "btw_empty"))) end
         entry.status = t(truncated and "max_tokens" or answer and "btw_done" or "btw_failed")
         display(view, view.index, true)
     end

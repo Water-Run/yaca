@@ -1,6 +1,6 @@
 /*
 Author: WaterRun
-Date: 2026-12-12
+Date: 2026-12-13
 File: fs.c
 Description: UTF-8 file system and system information functions built on wide-character Win32 APIs, so non-ASCII paths work on every supported Windows version.
 */
@@ -407,7 +407,7 @@ static int l_fs_list(lua_State *L)
 
 /* Lua: fs_stat(path) describes a file or directory.
  * @param L lua_State* Lua state holding the path.
- * @return int result 1 on success (dir, reparse, size and mtime), 2 on failure (nil, message).
+ * @return int result 1 on success (dir, reparse, size, mtime and full-resolution write stamp), 2 on failure (nil, message).
  */
 static int l_fs_stat(lua_State *L)
 {
@@ -419,7 +419,9 @@ static int l_fs_stat(lua_State *L)
   if (!ok) return yaca_push_win_error(L, "stat", GetLastError());
   size.LowPart = data.nFileSizeLow;
   size.HighPart = data.nFileSizeHigh;
-  lua_createtable(L, 0, 4);
+  lua_createtable(L, 0, 5);
+  lua_pushlstring(L, (const char *)&data.ftLastWriteTime, sizeof(FILETIME));
+  lua_setfield(L, -2, "stamp");
   lua_pushboolean(L, (data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0);
   lua_setfield(L, -2, "dir");
   lua_pushboolean(L, (data.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0);
