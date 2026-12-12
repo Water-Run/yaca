@@ -30,6 +30,8 @@ local navigation = require("yaca.ui.navigation")
 local help = require("yaca.ui.help")
 local storage = require("yaca.ui.storage")
 local preferences = require("yaca.ui.preferences")
+local keys = require("yaca.ui.keys")
+local secret = require("yaca.secret")
 local backup = require("yaca.backup")
 local log = require("yaca.log")
 
@@ -205,6 +207,14 @@ local function test_model(chat)
     if chat.testing then return end
     local selected = chat.connections[chat.choice_index] or chat.settings
     if config.missing(selected) then ready(chat) return end
+    -- Resume only the selected chat's probe after verifying its credential.
+    --@param none Uses the original profile identity.
+    --@return nil No return value.
+    --@effect Issues no request if the original selection changed.
+    local function retry()
+        if not chat.closed and chat.connections[chat.choice_index] == selected then test_model(chat) end
+    end
+    if not keys.ready(chat.host.root, selected, retry) then return end
     local key = catalog.key(selected, true)
     -- Ignore results from an older selection without touching a hidden or destroyed editor.
     --@param state table Connection status.
@@ -797,6 +807,7 @@ local function on_menu(app, id)
     elseif id == menu.admin then M.restart(app, chat)
     elseif id == menu.add_workspace then app.add_workspace(selected.chat)
     elseif id == menu.workspace then
+        navigation.refresh(app)
         local path = app.requested_folder or (chat and chat.session.workspace or app.workspace)
         local wanted = app.requested_folder
         app.requested_folder = nil
@@ -887,6 +898,7 @@ local function on_menu(app, id)
                     local ok, err = config.publish(app.settings, rows)
                     if not ok then return nil, err end
                     app.profiles = rows
+                    if removed then secret.forget(removed) end
                     if page then kit.dispatch({ id = page.body, type = "close" }) end
                     saved()
                     return true
@@ -966,8 +978,20 @@ local function on_menu(app, id)
         if id == menu.stop then close_tab(selected) end
     elseif id == menu.stop then loop.cancel(chat.agent)
     elseif id == menu.check then test_model(chat)
-    elseif id == menu.btw then
-        if ready(chat) then question.open(chat, "") end
+    elseif id == menu.btw or id == menu.resume or id == menu.compact then
+        if not ready(chat) then return end
+        if id ~= menu.btw and chat.agent.running then native.ui_message(owner, t("app_title"), t("busy"), "info") return end
+        -- Keep authenticated actions bound to the selected conversation.
+        --@param none Uses the active command and tab.
+        --@return nil No return value.
+        --@effect Resumes a side question, compaction or continuation only after authorization.
+        local function run()
+            if chat.closed or not chat.tab.selected then return end
+            if id == menu.btw then question.open(chat, "")
+            elseif id == menu.compact then loop.compact_now(chat.agent)
+            else remember_workspace(app, chat.session.workspace) loop.resume(chat.agent) end
+        end
+        if keys.ready(owner, chat.settings, run) then run() end
     elseif id == menu.copy or id == menu.preview then
         local text = last_reply(chat.session.facts or chat.session.messages)
         if not text then return end
@@ -990,10 +1014,6 @@ local function on_menu(app, id)
         refresh(chat)
     elseif chat.agent.running then native.ui_message(owner, t("app_title"), t("busy"), "info")
 
-    elseif id == menu.resume or id == menu.compact then
-        if not ready(chat) then return
-        elseif id == menu.compact then loop.compact_now(chat.agent)
-        else remember_workspace(app, chat.session.workspace) loop.resume(chat.agent) end
     end
 end
 
@@ -1032,6 +1052,20 @@ local function on_submit(app, chat, text, priority)
         return true
     end
     if not ready(chat) then return false end
+    -- Preserve the complete draft while a password is requested and prevent replay in another tab.
+    --@param none Uses the original text and priority.
+    --@return nil No return value.
+    --@effect Clears input only if the authenticated action was accepted.
+    local function resume()
+        if chat.closed or not chat.tab.selected then return end
+        local input = chat.window.input
+        if util.trim(util.lf(native.ui_text(input))) ~= text then return end
+        if on_submit(app, chat, text, priority) then
+            native.ui_text(input, "")
+            chat.window.suggest(true)
+        end
+    end
+    if not keys.ready(app.root, chat.settings, resume) then return false end
     if command == "ask" then return question.open(chat, body) end
     if chat.agent.running then
         if not loop.can_steer(chat.agent) then return false end

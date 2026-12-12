@@ -56,6 +56,8 @@ for _, name in ipairs(SYSTEM_LIBRARIES) do LINK_EXTRA[#LINK_EXTRA + 1] = "-l" ..
 -- Imports that do not exist on Windows XP SP3 or pull a CRT that XP lacks.
 local BANNED_IMPORTS = {
     "bcrypt", "BCrypt", "InitializeCriticalSectionEx", "SRWLock", "ConditionVariable",
+    "CreateWellKnownSid", "ConvertSidToStringSidA", "ConvertStringSecurityDescriptorToSecurityDescriptorA",
+    "getaddrinfo", "freeaddrinfo", "PrintWindow", "CryptProtectData", "CryptUnprotectData",
     "InitOnce", "GetTickCount64", "CancelIoEx", "CancelSynchronousIo",
     "GetFileInformationByHandleEx", "SetFileInformationByHandle", "CreateSymbolicLink",
     "GetFinalPathNameByHandle", "FlsAlloc", "FlsGetValue", "FlsSetValue", "FlsFree",
@@ -234,6 +236,54 @@ local function fetch(entry)
     return path
 end
 
+-- Apply the Windows 2000 link baseline only to a private copy of the verified generator.
+--@param checkout string Unmodified checkout of the latest qualified release.
+--@param entry table Expected release identity.
+--@return string Build-local generator root.
+--@effect Exports the pinned sources with Git and changes only the x86 subsystem and optional export APIs.
+--@error Fails when expected source anchors change so a new release cannot silently skip adaptation.
+local function legacy_target(checkout, entry)
+    local root = SRC .. "/" .. entry.directory .. "-w2k"
+    local archive = OBJ .. "/generator.tar"
+    mkdir(OBJ)
+    mkdir(root)
+    run({ "git", "-C", checkout, "archive", "--format=tar", "-o", archive, entry.commit }, "export LuaInstaller")
+    run({ (os.getenv("SystemRoot") or "C:/Windows") .. "/System32/tar.exe", "-xf", archive, "-C", root },
+        "unpack verified LuaInstaller")
+    -- Replace one known generator fragment, rejecting an ambiguous future template.
+    --@param text string Original source.
+    --@param before string Literal release-specific fragment.
+    --@param after string Compatible replacement.
+    --@return string Updated generator source.
+    --@error Rejects missing or duplicated anchors.
+    local function replace(text, before, after)
+        local a, b = text:find(before, 1, true)
+        assert(a, "LuaInstaller template changed: " .. before)
+        assert(not text:find(before, b + 1, true), "ambiguous generator input")
+        return text:sub(1, a - 1) .. after .. text:sub(b + 1)
+    end
+    local toolchain = root .. "/src/toolchain.lua"
+    local flags = replace(read_file(toolchain), 'x86 = { major = "5", minor = "1", msvc = "5.01" }',
+        'x86 = { major = "5", minor = "0", msvc = "5.00" }')
+    flags = replace(flags, '"-Wl,--major-subsystem-version,"', '"-Wl,--gc-sections,--major-os-version,5,--minor-os-version,0,--major-subsystem-version,"')
+    write_file(toolchain, flags)
+    local onefile = root .. "/src/onefile.lua"
+    local stub = read_file(onefile)
+    local loader = { '    HMODULE security_api = GetModuleHandleW(L"advapi32.dll");' }
+    for _, symbol in ipairs({ "CreateWellKnownSid", "ConvertSidToStringSidA", "ConvertStringSecurityDescriptorToSecurityDescriptorA" }) do
+        stub = replace(stub, "!" .. symbol .. "(", "!optional_" .. symbol .. "(")
+        loader[#loader + 1] = '    __typeof__(&' .. symbol .. ') optional_' .. symbol .. ' = (__typeof__(&'
+            .. symbol .. '))(void *)GetProcAddress(security_api, "' .. symbol .. '");'
+        loader[#loader + 1] = '    if (!optional_' .. symbol .. ') return -1;'
+    end
+    local start = "static int luai_harden_private_handle(HANDLE handle) {"
+    stub = replace(stub, start, start .. "\n" .. table.concat(loader, "\n"))
+    stub = replace(stub, "if (!SetFilePointerEx(handle, start, NULL, FILE_BEGIN)) return -1;",
+        "if (SetFilePointer(handle, start.LowPart, NULL, FILE_BEGIN) != 0) return -1;")
+    write_file(onefile, stub)
+    return root
+end
+
 -- Clone the pinned luainstaller release into the cache and check its commit.
 --@param none No arguments.
 --@return string Path of the luainstaller checkout.
@@ -255,7 +305,7 @@ local function fetch_luainstaller()
     end
     local head = capture('git -C "' .. path .. '" rev-parse HEAD'):gsub("%s+", "")
     if head ~= entry.commit then die("luainstaller commit " .. head .. " is not the pinned " .. entry.commit) end
-    return path
+    return legacy_target(path, entry)
 end
 
 -- Extract a verified archive into build/src unless it is already there.
@@ -488,8 +538,19 @@ local function build_library(lua_dir, tls_dir, pem, markdown, expat, ssh)
         write_file(PREFIX .. "/include/" .. header, read_file(lua_dir .. "/src/" .. header))
     end
     archive("liblua.a", compile(lua_sources, OBJ .. "/lua", { lua_dir .. "/src" }, {}))
-    -- Rebuild small first-party objects on every invocation, including the host preload hook.
-    rmtree(OBJ .. "/native")
+    -- Cache a byte-exact dependency snapshot. Include generated geometry and all local headers.
+    local fingerprint = { identity, deps.expat.sha256, deps.md4c.sha256, deps.libssh2.sha256, deps.libssh2.patch_sha256 }
+    for _, path in ipairs({ ROOT .. "/native/yaca.h", ROOT .. "/native/expat_config.h", GEN .. "/mark.inc",
+        GEN .. "/github.inc", ROOT .. "/tools/driver.c", ROOT .. "/tools/preload.c" }) do
+        fingerprint[#fingerprint + 1] = read_file(path)
+    end
+    for _, path in ipairs(native_sources) do fingerprint[#fingerprint + 1] = read_file(path) end
+    local native_stamp = OBJ .. "/native-inputs"
+    local snapshot = table.concat(fingerprint, "\0")
+    if not exists(native_stamp) or read_file(native_stamp) ~= snapshot then
+        rmtree(OBJ .. "/native")
+        write_file(native_stamp, snapshot)
+    end
     local includes = { lua_dir .. "/src", tls_dir .. "/include", markdown .. "/src", expat .. "/lib", ssh .. "/include", ROOT .. "/native", GEN }
     local flags = { "-Wall", "-Wextra", "-Wno-unused-parameter", "-DXML_STATIC" }
     local objects = compile(native_sources, OBJ .. "/native", includes, flags)
@@ -583,15 +644,15 @@ local function audit(exe)
     if subsystem ~= "00000002" then die("subsystem is " .. tostring(subsystem) .. ", expected 2 (Windows GUI)") end
     local major = dump:match("MajorSubsystemVersion%s+(%d+)")
     local minor = dump:match("MinorSubsystemVersion%s+(%d+)")
-    if major ~= "5" or minor ~= "1" then die("subsystem version is " .. tostring(major) .. "." .. tostring(minor)) end
+    if major ~= "5" or minor ~= "0" then die("subsystem version is " .. tostring(major) .. "." .. tostring(minor)) end
     if not dump:find("DLL Name: ", 1, true) then die("missing DLL import table") end
     for dll in dump:gmatch("DLL Name: ([^%s]+)") do
         if not ALLOWED_DLLS[dll:lower()] then die("unexpected DLL import: " .. dll) end
     end
     for _, banned in ipairs(BANNED_IMPORTS) do
-        if dump:find(banned, 1, true) then die("post-XP import found: " .. banned) end
+        if dump:find(banned, 1, true) then die("incompatible static import found: " .. banned) end
     end
-    say("audit", "PE32 GUI 5.1, imports limited to system DLLs present on XP")
+    say("audit", "PE32 GUI " .. major .. "." .. minor .. ", system imports checked")
     return dump
 end
 
@@ -631,7 +692,7 @@ local function main()
     local luainstaller
     if PREVIEW then
         if not arg[2] or not exists(arg[2] .. "/bin/luai.lua") then die("preview needs a LuaInstaller checkout") end
-        luainstaller = arg[2]:gsub("\\", "/")
+        luainstaller = legacy_target(arg[2]:gsub("\\", "/"), { directory = "luainstaller-preview", commit = "HEAD" })
     else
         luainstaller = fetch_luainstaller()
     end

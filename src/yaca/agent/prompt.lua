@@ -32,11 +32,11 @@ Operating rules
 function M.windows_name(info)
     local version = info.major .. "." .. info.minor
     local desktop = {
-        ["5.1"] = "Windows XP", ["5.2"] = "Windows XP x64", ["6.0"] = "Windows Vista",
+        ["5.0"] = "Windows 2000", ["5.1"] = "Windows XP", ["5.2"] = "Windows XP x64", ["6.0"] = "Windows Vista",
         ["6.1"] = "Windows 7", ["6.2"] = "Windows 8", ["6.3"] = "Windows 8.1",
     }
     local server = {
-        ["5.2"] = "Windows Server 2003", ["6.0"] = "Windows Server 2008", ["6.1"] = "Windows Server 2008 R2",
+        ["5.0"] = "Windows 2000 Server", ["5.2"] = "Windows Server 2003", ["6.0"] = "Windows Server 2008", ["6.1"] = "Windows Server 2008 R2",
         ["6.2"] = "Windows Server 2012", ["6.3"] = "Windows Server 2012 R2",
     }
     if info.major == 10 then

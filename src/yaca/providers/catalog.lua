@@ -101,7 +101,8 @@ end
 function M.key(settings, credentials)
     local endpoint = M.resolve(settings.endpoint, settings.protocol)
     return native.sha256(table.concat({ settings.protocol or "", endpoint, settings.model or "",
-        credentials and settings.api_key or "", credentials and settings.proxy or "" }, "\0"))
+        credentials and settings.api_key or "", credentials and settings.protected_key or "",
+        credentials and settings.proxy or "" }, "\0"))
 end
 
 -- Supply editable defaults for a provider without reusing another service's key.

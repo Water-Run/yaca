@@ -317,6 +317,11 @@ static int conn_line(http_conn *conn, size_t *line_end)
 static int conn_connect(http_conn *conn, const char *host, int port)
 {
   struct addrinfo hints, *list = NULL, *item;
+  HMODULE winsock = GetModuleHandleW(L"ws2_32.dll");
+  LPFN_GETADDRINFO lookup = (LPFN_GETADDRINFO)(void *)GetProcAddress(winsock, "getaddrinfo");
+  LPFN_FREEADDRINFO release = (LPFN_FREEADDRINFO)(void *)GetProcAddress(winsock, "freeaddrinfo");
+  struct sockaddr_in addresses[16];
+  struct addrinfo records[16];
   char service[16];
   int status, last_error = 0;
   memset(&hints, 0, sizeof(hints));
@@ -324,7 +329,30 @@ static int conn_connect(http_conn *conn, const char *host, int port)
   hints.ai_socktype = SOCK_STREAM;
   hints.ai_protocol = IPPROTO_TCP;
   snprintf(service, sizeof(service), "%d", port);
-  status = getaddrinfo(host, service, &hints, &list);
+  if (lookup && release) status = lookup(host, service, &hints, &list);
+  else {
+    /* Windows 2000 supplies IPv4 gethostbyname. Copy its thread-local result before connecting. */
+    release = NULL;
+    struct hostent *entry = gethostbyname(host);
+    status = entry ? WSAHOST_NOT_FOUND : WSAGetLastError();
+    if (entry && entry->h_addrtype == AF_INET && entry->h_length == 4) {
+      memset(records, 0, sizeof(records));
+      memset(addresses, 0, sizeof(addresses));
+      for (int i = 0; i < 16 && entry->h_addr_list[i]; ++i) {
+        addresses[i].sin_family = AF_INET;
+        addresses[i].sin_port = htons((u_short)port);
+        memcpy(&addresses[i].sin_addr, entry->h_addr_list[i], 4);
+        records[i].ai_family = AF_INET;
+        records[i].ai_socktype = SOCK_STREAM;
+        records[i].ai_protocol = IPPROTO_TCP;
+        records[i].ai_addr = (struct sockaddr *)&addresses[i];
+        records[i].ai_addrlen = sizeof(addresses[i]);
+        if (i) records[i - 1].ai_next = &records[i];
+        list = records;
+        status = 0;
+      }
+    }
+  }
   if (status != 0) {
     if (conn->job->cancelled) return conn_fail(conn, "cancelled", 0);
     snprintf(conn->error, sizeof(conn->error), "cannot resolve %s (error %d)", host, status);
@@ -353,13 +381,13 @@ static int conn_connect(http_conn *conn, const char *host, int port)
         last_error = WSAGetLastError();
     }
     if (last_error == 0) {
-        freeaddrinfo(list);
+        if (release) release(list);
         return 0;
     }
     conn->socket = INVALID_SOCKET;
     closesocket(handle);
   }
-  freeaddrinfo(list);
+  if (release) release(list);
   return conn_fail(conn, "cannot connect", last_error);
 }
 

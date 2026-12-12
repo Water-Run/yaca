@@ -3328,6 +3328,15 @@ static int write_bmp(const WCHAR *path, const BYTE *pixels, int width, int heigh
   return CloseHandle(file);
 }
 
+/* Optional XP window renderer. Older desktops use a direct device context transfer.
+ * @param window HWND Application window to paint.
+ * @param dc HDC Destination bitmap device context.
+ * @param flags UINT Requested painting options.
+ * @return BOOL result True after a successful render.
+ * @effect Requests a copy of the client and non-client areas.
+ */
+typedef BOOL (WINAPI *capture_window_fn)(HWND window, HDC dc, UINT flags);
+
 /* Lua: ui_capture(id, path) renders a window into a BMP file, for automated visual checks.
  * @param L lua_State* Lua state holding the window id and destination path.
  * @return int result 1 on success (true), 2 on failure (nil, message).
@@ -3365,7 +3374,8 @@ static int l_ui_capture(lua_State *L)
   if (bitmap == NULL || pixels == NULL) goto failed;
   previous = SelectObject(memory, bitmap);
   if (previous == NULL || previous == HGDI_ERROR) goto failed;
-  rendered = PrintWindow(handle->window, memory, 0);
+  capture_window_fn capture = (capture_window_fn)(void *)GetProcAddress(GetModuleHandleW(L"user32.dll"), "PrintWindow");
+  rendered = capture && capture(handle->window, memory, 0);
   if (!rendered) {
     HDC window_dc = GetWindowDC(handle->window);
     if (window_dc == NULL) goto failed;

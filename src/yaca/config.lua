@@ -7,6 +7,7 @@ Description: Locates the portable data folder next to yaca.exe and loads or save
 
 local native = require("yaca.native")
 local catalog = require("yaca.providers.catalog")
+local secret = require("yaca.secret")
 local ini = require("yaca.ini")
 local profiles = require("yaca.agent.permission")
 local http = require("yaca.http")
@@ -73,6 +74,7 @@ local function integer(document, section, key, default, minimum, maximum)
 end
 
 M.connection_fields = { protocol = "Protocol", endpoint = "Endpoint", model = "Name", api_key = "ApiKey",
+    protected_key = "ProtectedKey", key_hint = "KeyHint",
     max_tokens = "MaxTokens", context_window = "ContextWindow", timeout = "TimeoutSeconds", proxy = "ProxyUrl" }
 
 -- Copy only fields belonging to one connection. No other private preference enters a model row.
@@ -81,6 +83,8 @@ M.connection_fields = { protocol = "Protocol", endpoint = "Endpoint", model = "N
 function M.connection(source)
     local row = {}
     for key in pairs(M.connection_fields) do row[key] = source[key] end
+    row.protected_key, row.key_hint = row.protected_key or "", row.key_hint or ""
+    if row.protected_key ~= "" then row.api_key = "" end
     return row
 end
 
@@ -97,6 +101,7 @@ local function alternatives(document)
         row.max_tokens = M.number("max_tokens", row.max_tokens) or 0
         row.timeout = M.number("timeout", row.timeout) or 300
         if row.protocol ~= "anthropic" then row.protocol = "openai" end
+        if row.protected_key ~= "" then row.api_key = "" end
         list[#list + 1] = row
     end
     return list
@@ -194,7 +199,9 @@ local function read_settings(data_dir, document, source)
         protocol = protocol,
         endpoint = util.trim(ini.get(document, "Model", "Endpoint") or ""),
         model = util.trim(ini.get(document, "Model", "Name") or ""),
-        api_key = util.trim(ini.get(document, "Model", "ApiKey") or ""),
+        api_key = (ini.get(document, "Model", "ProtectedKey") or "") == "" and util.trim(ini.get(document, "Model", "ApiKey") or "") or "",
+        protected_key = ini.get(document, "Model", "ProtectedKey") or "",
+        key_hint = ini.get(document, "Model", "KeyHint") or "",
         max_tokens = integer(document, "Model", "MaxTokens", 0, table.unpack(M.LIMITS.max_tokens)),
         context_window = integer(document, "Model", "ContextWindow", 128000, table.unpack(M.LIMITS.context_window)),
         permission = permission,
@@ -243,7 +250,14 @@ function M.save(settings, fill, preferences_only)
         ini.set(document, "Model", "Protocol", settings.protocol)
         ini.set(document, "Model", "Endpoint", settings.endpoint)
         ini.set(document, "Model", "Name", settings.model)
-        ini.set(document, "Model", "ApiKey", settings.api_key)
+        local protected = settings.protected_key or ""
+        ini.set(document, "Model", "ApiKey", protected ~= "" and "" or settings.api_key)
+        if protected ~= "" or ini.get(document, "Model", "ProtectedKey") then
+            ini.set(document, "Model", "ProtectedKey", protected)
+        end
+        if (settings.key_hint or "") ~= "" or ini.get(document, "Model", "KeyHint") then
+            ini.set(document, "Model", "KeyHint", settings.key_hint or "")
+        end
         ini.set(document, "Model", "MaxTokens", settings.max_tokens)
         ini.set(document, "Model", "ContextWindow", settings.context_window)
         local others = settings.alternatives or {}
@@ -252,7 +266,11 @@ function M.save(settings, fill, preferences_only)
         for index = 2, math.max(1 + #others, previous_count) do
             local row = others[index - 1] or {}
             for key, field in pairs(M.connection_fields) do
-                ini.set(document, "Connection." .. index, field, row[key] or "")
+                local section, value = "Connection." .. index, row[key] or ""
+                if key == "api_key" and (row.protected_key or "") ~= "" then value = "" end
+                if value ~= "" or (key ~= "protected_key" and key ~= "key_hint") or ini.get(document, section, field) then
+                    ini.set(document, section, field, value)
+                end
             end
         end
         ini.set(document, "Agent", "ModeOrder", table.concat(settings.mode_order or profiles.order, ","))
@@ -356,12 +374,13 @@ function M.publish(settings, rows, edited, replacement)
     local values = {}
     for i, row in ipairs(rows) do values[i] = M.connection(row == edited and replacement or row) end
     local patch = values[1] or { protocol = "openai", endpoint = "", model = "", api_key = "",
-        timeout = 300, max_tokens = 0, context_window = 128000, proxy = "" }
+        timeout = 300, max_tokens = 0, context_window = 128000, proxy = "", protected_key = "", key_hint = "" }
     patch.alternatives = {}
     for i = 2, #values do patch.alternatives[i - 1] = values[i] end
     local ok, err = M.change(settings, patch)
     if not ok then return nil, err end
     if edited then
+        if edited.protected_key ~= replacement.protected_key then secret.forget(edited) end
         for field in pairs(M.connection_fields) do edited[field] = replacement[field] end
     end
     return true
@@ -497,7 +516,9 @@ end
 function M.missing(settings)
     if not M.is_configured(settings) then return "missing_model" end
     if not http.parse_url(settings.endpoint) then return "bad_address" end
-    if catalog.index(settings) ~= catalog.custom and (settings.api_key or "") == "" then return "missing_key" end
+    if secret.mode(settings) == "invalid" then return "key_invalid" end
+    if catalog.index(settings) ~= catalog.custom and (settings.api_key or "") == "" and
+        (settings.protected_key or "") == "" then return "missing_key" end
 end
 
 -- Tell whether the model connection is filled in.
@@ -510,12 +531,13 @@ end
 -- Derive the model call settings used by yaca.model.
 --@param settings table Settings table.
 --@return table Model settings with protocol, endpoint, name, api_key, max_tokens, proxy and timeout_ms.
+--@error Rejects use of an unopened protected record, including unknown formats.
 function M.model(settings)
     return {
         protocol = settings.protocol,
         endpoint = catalog.resolve(settings.endpoint, settings.protocol),
         name = settings.model,
-        api_key = settings.api_key,
+        api_key = assert(secret.peek(settings), "API key is locked"),
         max_tokens = settings.max_tokens,
         proxy = http.parse_proxy(settings.proxy),
         timeout_ms = settings.timeout * 1000,

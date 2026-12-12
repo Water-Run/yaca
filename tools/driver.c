@@ -17,6 +17,27 @@ static DWORD pid;
 static SOCKET listener = INVALID_SOCKET;
 static SOCKET peers[8];
 static int sockets_ready;
+static WCHAR desktop_name[64];
+static HDESK private_desktop;
+
+/* Set the checkout directory for a scheduler-launched test and isolate its GUI from the user's desktop.
+ * @param L lua_State* Absolute test checkout path, before native event windows exist.
+ * @return int result No return values.
+ * @effect Creates a separate desktop without switching the visible session to it.
+ * @ownership The test process retains its desktop until termination.
+ * @error Raises if directory setup, desktop allocation or binding fails.
+ */
+static int isolate(lua_State *L)
+{
+  WCHAR *path = yaca_check_wide(L, 1);
+  BOOL ok = SetCurrentDirectoryW(path);
+  free(path);
+  if (!ok || private_desktop || child) return luaL_error(L, "invalid test desktop initialization");
+  wsprintfW(desktop_name, L"YacaFixture%08lx%08lx", GetCurrentProcessId(), GetTickCount());
+  private_desktop = CreateDesktopW(desktop_name, NULL, NULL, 0, GENERIC_ALL, NULL);
+  if (!private_desktop || !SetThreadDesktop(private_desktop)) return luaL_error(L, "test desktop unavailable");
+  return 0;
+}
 
 /* Stop and release the still-owned test child, never an arbitrary process.
  * @param none No arguments.
@@ -56,6 +77,7 @@ static int start(lua_State *L)
   PROCESS_INFORMATION process;
   ZeroMemory(&si, sizeof(si));
   si.cb = sizeof(si);
+  if (private_desktop) si.lpDesktop = desktop_name;
   BOOL ok = CreateProcessW(NULL, command, NULL, NULL, FALSE, 0, NULL, cwd, &si, &process);
   DWORD error = GetLastError();
   free(command);
@@ -217,9 +239,11 @@ static int operate(lua_State *L)
     int row = (int)send_control(window, LB_GETITEMHEIGHT, 0, 0);
     int from = row * (arg - 1) + row / 2;
     int to = row * ((int)luaL_checkinteger(L, 4) - 1) + row / 2;
-    PostMessageW(window, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(25, from));
-    PostMessageW(window, WM_MOUSEMOVE, MK_LBUTTON, MAKELPARAM(25, to));
-    result = PostMessageW(window, WM_LBUTTONUP, 0, MAKELPARAM(25, to));
+    send_control(window, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(25, from));
+    Sleep(80);
+    send_control(window, WM_MOUSEMOVE, MK_LBUTTON, MAKELPARAM(25, to));
+    Sleep(80);
+    result = send_control(window, WM_LBUTTONUP, 0, MAKELPARAM(25, to));
   } else return luaL_error(L, "unknown test operation %s", action);
   lua_pushinteger(L, (lua_Integer)result);
   return 1;
@@ -413,6 +437,13 @@ static int finish(lua_State *L)
   return 0;
 }
 
+/* Opt the private automation host into physical coordinates when supported.
+ * @param none No arguments.
+ * @return BOOL result True after DPI virtualization is disabled.
+ * @effect Aligns mouse message coordinates with the manifest-aware target process.
+ */
+typedef BOOL (WINAPI *test_dpi_fn)(void);
+
 /* Register the private GUI and loopback driver in the development host.
  * @param L lua_State* Lua module stack.
  * @return int result One test module table, absent from the distributable.
@@ -420,7 +451,10 @@ static int finish(lua_State *L)
  */
 int luaopen_yaca_test(lua_State *L)
 {
+  test_dpi_fn aware = (test_dpi_fn)(void *)GetProcAddress(GetModuleHandleW(L"user32.dll"), "SetProcessDPIAware");
+  if (aware) aware();
   static const luaL_Reg methods[] = {
+    {"isolate", isolate},
     {"start", start}, {"wait", wait_child}, {"find", find_control}, {"op", operate}, {"finish", finish},
     {"listen", listen_local}, {"request", request}, {"respond", respond}, {"capture", capture},
     {"deflate", deflate_data}, {NULL, NULL}

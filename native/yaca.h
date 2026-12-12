@@ -21,6 +21,7 @@ Description: Shared declarations for the yaca native layer: UTF-8/UTF-16 helpers
 #define _UNICODE
 #endif
 
+#define INCL_WINSOCK_API_TYPEDEFS 1
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <windows.h>
@@ -210,6 +211,12 @@ void yaca_open_navigation(lua_State *L);
  * @return void result Adds the copy, comparison and cancellation API.
  */
 void yaca_open_backup(lua_State *L);
+
+/* Register per-user and password-based API key protection.
+ * @param L lua_State* Stack ending with the native module.
+ * @return void result Registers the key protection functions.
+ */
+void yaca_open_secret(lua_State *L);
 
 /* Registers the UTF-8 file system and system information functions into the module table.
  * @param L lua_State* Lua state whose top value is the module table.

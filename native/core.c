@@ -9,6 +9,7 @@ Description: Implements text conversion helpers, the thread-safe event queue tha
 
 #include <stdlib.h>
 #include <string.h>
+#include "mbedtls/platform_util.h"
 
 /* @struct yaca_event One queued event waiting for delivery to Lua on the UI thread.
  * @field next struct_yaca_event* Next event in FIFO order, or NULL at the tail.
@@ -379,6 +380,7 @@ void yaca_events_dispatch(void)
     if (event->data != NULL) {
       lua_pushlstring(L, event->data, event->size);
       lua_setfield(L, -2, "data");
+      if (!strcmp(event->source, "secret")) mbedtls_platform_zeroize(event->data, event->size);
     }
     free(event->data);
     free(event);
@@ -550,6 +552,7 @@ int luaopen_yaca_native(lua_State *L)
   yaca_open_fs(L);
   yaca_open_navigation(L);
   yaca_open_backup(L);
+  yaca_open_secret(L);
   yaca_open_proc(L);
   yaca_open_net(L);
   lua_pushliteral(L, "yaca.native 1");

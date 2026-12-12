@@ -58,7 +58,9 @@ static int l_fs_read(lua_State *L)
                      NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
   free(path);
   if (file == INVALID_HANDLE_VALUE) return yaca_push_win_error(L, "open", GetLastError());
-  if (!GetFileSizeEx(file, &size)) {
+  SetLastError(ERROR_SUCCESS);
+  size.LowPart = GetFileSize(file, (DWORD *)&size.HighPart);
+  if (size.LowPart == INVALID_FILE_SIZE && GetLastError() != ERROR_SUCCESS) {
     DWORD code = GetLastError();
     CloseHandle(file);
     return yaca_push_win_error(L, "stat", code);

@@ -10,6 +10,8 @@ local kit = require("yaca.ui.kit")
 local i18n = require("yaca.i18n")
 local http = require("yaca.http")
 local probe = require("yaca.probe")
+local secret = require("yaca.secret")
+local keys = require("yaca.ui.keys")
 local catalog = require("yaca.providers.catalog")
 local motion = require("yaca.ui.motion")
 local config = require("yaca.config")
@@ -107,7 +109,7 @@ end
 function M.settings(owner, settings, on_saved, navigate)
     local provider = settings.preset or catalog.index(settings)
     local service = catalog.rows[provider]
-    local form = kit.form(owner, { text = t("settings_title"), resize = true, min_width = 465, min_height = service and 365 or 442 })
+    local form = kit.form(owner, { text = t("settings_title"), resize = true, min_width = 484, min_height = service and 484 or 534 })
     local heading = kit.create("label", form, { text = service and service.title or t("custom_service"), heading = true })
     local list = kit.create("button", form, { text = t("connections"), symbol = "next", flat = true })
     local labels, inputs = {}, {}
@@ -138,9 +140,21 @@ function M.settings(owner, settings, on_saved, navigate)
         endpoint = property("endpoint", "endpoint", "edit", { text = settings.endpoint })
         name = property("name", "model_name", "edit", { text = settings.model })
     end
-    local key = property("key", "api_key", "edit", { text = settings.api_key, password = true })
+    local available = secret.windows_available()
+    local locked, replacing = secret.mode(settings) ~= "plain", false
+    local method = secret.mode(settings)
+    if settings.new or not locked and (settings.api_key or "") == "" then method = available and "windows" or "password" end
+    local methods = (available or method == "windows") and { "windows", "password", "plain" } or { "password", "plain" }
+    local names = {}
+    for i, id in ipairs(methods) do names[i] = t("key_" .. id) end
+    local storage = property("storage", "key_storage", "combo")
+    native.ui_items(storage, names, index_of(methods, method))
+    local key = property("key", "api_key", "edit", { text = locked and "" or settings.api_key, password = true })
+    local protect = kit.create("button", form, { text = t("key_set") })
+    local replace = kit.create("button", form, { text = t("key_replace") })
+    local advice = kit.create("label", form, { text = t("key_choices"), small = true, muted = true })
     local reveal = kit.create("check", form, { text = t("show_key") })
-    local privacy = kit.create("label", form, { text = t("key_hint_private"), muted = true, small = true })
+    local privacy = kit.create("label", form, { muted = true, small = true })
     local section = kit.create("label", form, { text = t("network_options"), strong = true })
     local fields = { { "context_window", "context_window" }, { "max_tokens", "max_output" }, { "timeout", "timeout" } }
     for _, f in ipairs(fields) do property(f[1], f[2], "edit", { text = tostring(settings[f[1]]) }) end
@@ -156,26 +170,39 @@ function M.settings(owner, settings, on_saved, navigate)
     local function layout(w, h)
         width, height = w, h
         local body = math.min(688, w - 32)
-        local x, y = (w - body) // 2, math.max(8, (h - (service and (custom_name and 384 or 346) or 422)) // 2)
+        local x, y = (w - body) // 2, math.max(8, (h - (service and (custom_name and 465 or 427) or 503)) // 2)
         local caption = body >= 550 and 146 or 124
         kit.place(heading, x, y, body - 192, 30)
         kit.place(list, x + body - 184, y, 184, 30)
         y = y + 44
-        for _, id in ipairs({ "protocol", "endpoint", "model", "name", "key" }) do
+        for _, id in ipairs({ "protocol", "endpoint", "model", "name", "storage", "key" }) do
             if inputs[id] then
                 local show = id ~= "name" or not service or custom_name == true
                 native.ui_show(inputs[id], show)
                 native.ui_show(labels[id], show and not (id == "name" and service))
                 if show then
                     kit.place(labels[id], x, y + 6, caption - 4, 24)
-                    kit.place(inputs[id], x + caption, y, body - caption - (id == "key" and 78 or 0),
-                        (id == "protocol" or id == "model") and 220 or 31)
-                    if id == "key" then kit.place(reveal, x + body - 72, y, 72, 30) end
+                    kit.place(inputs[id], x + caption, y, body - caption - (id == "key" and (locked and 240 or method == "password" and 196 or 78) or 0),
+                        (id == "protocol" or id == "model" or id == "storage") and 220 or 31)
+                    if id == "key" then
+                        native.ui_show(protect, locked or method == "password")
+                        native.ui_show(replace, locked)
+                        native.ui_show(reveal, not locked)
+                        native.ui_enable(key, not locked and not busy)
+                        native.ui_enable(storage, not locked and not busy)
+                        native.ui_text(protect, t(locked and "key_unlock" or secret.mode(settings) == "password" and "key_redo" or "key_set"))
+                        kit.place(reveal, x + body - 72, y, 72, 30)
+                        kit.place(protect, x + body - (locked and 234 or 190), y, 112, 31)
+                        kit.place(replace, x + body - 116, y, 116, 31)
+                    end
                     y = y + 38
                 end
             end
         end
-        kit.place(privacy, x, y, body, 34)
+        native.ui_text(privacy, t(method == "password" and "key_portable" or method == "windows" and "key_local" or "key_warning"))
+        kit.place(advice, x, y + 2, body, 23)
+        kit.place(privacy, x, y + 26, body, 38)
+        y = y + 30
         kit.place(section, x, y + 39, body, 23)
         local col = (body + 10) // 3
         for i, f in ipairs(fields) do
@@ -207,10 +234,14 @@ function M.settings(owner, settings, on_saved, navigate)
         local url = service and settings.endpoint or native.ui_text(endpoint)
         local candidate = { protocol = selected_protocol, endpoint = catalog.resolve(url, selected_protocol),
             model = model and ids[native.ui_index(model)] or util.trim(native.ui_text(name)),
-            api_key = util.trim(native.ui_text(key)), proxy = util.trim(native.ui_text(proxy)) }
+            api_key = util.trim(native.ui_text(key)), proxy = util.trim(native.ui_text(proxy)), protected_key = "", key_hint = "" }
         local host = origin(candidate.endpoint)
         if not host then return nil, t("bad_address") end
-        if authority and authority ~= host and candidate.api_key ~= "" and candidate.api_key == settings.api_key then
+        if locked then
+            if authority ~= host then return nil, t("new_key") end
+            candidate.protected_key, candidate.key_hint = settings.protected_key, settings.key_hint
+        elseif replacing and candidate.api_key == "" then return nil, t("missing_key") end
+        if authority and authority ~= host and candidate.api_key ~= "" and candidate.api_key == secret.peek(settings) then
             authority = host
             native.ui_text(key, "")
             return nil, t("new_key")
@@ -235,24 +266,41 @@ function M.settings(owner, settings, on_saved, navigate)
         busy = state.flag == 4
         for _, control in pairs(inputs) do native.ui_enable(control, not busy) end
         native.ui_enable(reveal, not busy)
+        native.ui_enable(storage, not busy and not locked)
+        native.ui_enable(key, not busy and not locked)
+        native.ui_enable(protect, not busy)
+        native.ui_enable(replace, not busy)
         probe.paint(test, state)
-        native.ui_text(result, error_text or state.detail or t(service and "model_access" or "live"))
+        native.ui_text(result, error_text or state.detail or t(locked and "key_locked" or service and "model_access" or "live"))
     end
-    -- Persist one complete, validated record immediately.
-    --@param none Uses the latest editor contents.
-    --@return table|nil Connection ready for an explicit check.
-    --@effect Updates the current profile only when all values can be committed.
+    -- Publish a valid record without ever sending a protected value through a plaintext field.
+    --@param row table Complete candidate.
+    --@return table|nil Persisted record.
+    --@effect Writes the selected storage representation and refreshes live settings.
+    local function commit(row)
+        local ok, err = on_saved(row)
+        owner.invalid = not ok
+        if not ok then display({ text = t("test"), flag = 0 }, tostring(err)) return end
+        display(probe.get(row))
+        return row
+    end
+    -- Apply the selected storage mode. A new password requires explicit entry before any write.
+    --@param none Reads the complete form.
+    --@return table|nil Published profile ready for a connection test.
+    --@effect Retains the previous credential on failed validation or protection, never downgrading silently.
     local function apply()
         if busy then return end
         local row, reason = collect()
-        if row then
-            local ok, err = on_saved(row)
-            if not ok then row, reason = nil, tostring(err) end
+        if row and row.api_key ~= "" and method ~= "plain" then
+            if method == secret.mode(settings) and row.api_key == secret.peek(settings) then
+                row.api_key, row.protected_key, row.key_hint = "", settings.protected_key, settings.key_hint
+            elseif method == "windows" then
+                if not secret.windows(row, row.api_key) then row, reason = nil, t("key_failed") end
+            else row, reason = nil, t("key_set_first") end
         end
-        owner.invalid = not row
-        if row then display(probe.get(row))
-        else display({ text = t("test"), flag = 0 }, t("not_applied", reason)) end
-        return row
+        if row then return commit(row) end
+        owner.invalid = true
+        display({ text = t("test"), flag = 0 }, t("not_applied", reason))
     end
     -- Coalesce typing without committing a stale connection test result.
     --@param event table Edit notification.
@@ -276,6 +324,66 @@ function M.settings(owner, settings, on_saved, navigate)
             apply()
         end)
     else kit.on(protocol, "select", changed) end
+    -- Switch storage only after deliberate plaintext confirmation. A locked key must be opened first.
+    --@param event table Selection change.
+    --@return nil No return value.
+    --@effect Changes guidance and applies valid records or waits for password entry.
+    kit.on(storage, "select", function(event)
+        local next_method = methods[native.ui_index(storage)]
+        if next_method == "plain" and method ~= "plain" and
+            native.ui_message(owner.root, t("key_storage"), t("key_confirm_plain"), "yesno") ~= "yes" then
+            native.ui_index(storage, index_of(methods, method))
+            return
+        end
+        method = next_method
+        layout(width, height)
+        if native.ui_text(key) ~= "" then apply() end
+    end)
+    -- Restore a verified key into the masked field, or protect a new value with a password.
+    --@param event table Unlock or set password action.
+    --@return nil No return value.
+    --@effect Opens a protected prompt, retaining unsaved text on failure or cancel.
+    kit.on(protect, "click", function(event)
+        if locked then
+            -- Load the secret for explicit editing only after successful authentication.
+            --@param none Uses this profile's verified in-memory value.
+            --@return nil No return value.
+            --@effect Enables the masked editor without revealing its contents.
+            local function unlock()
+                locked = false
+                native.ui_text(key, secret.peek(settings))
+                layout(width, height)
+                display(probe.get(settings))
+                native.ui_focus(key)
+            end
+            if keys.ready(owner.root, settings, unlock) then unlock() end
+            return
+        end
+        kit.flush(owner)
+        local row, reason = collect()
+        if not row or row.api_key == "" then native.ui_text(result, reason or t("missing_key")) return end
+        row.key_hint = settings.key_hint or ""
+        -- The worker has replaced the raw key in this private candidate before publication.
+        --@param none Uses the authenticated candidate.
+        --@return nil No return value.
+        --@effect Updates the sealed profile and enables a later password change.
+        keys.dialog(owner.root, row, row.api_key, function()
+            if commit(row) then layout(width, height) end
+        end)
+    end)
+    -- Allow the user to replace an unavailable device-bound key without requesting the old account.
+    --@param event table Replace action.
+    --@return nil No return value.
+    --@effect Starts an empty masked edit. A valid replacement is required before this profile can be updated.
+    kit.on(replace, "click", function(event)
+        locked, replacing = false, true
+        method = secret.windows_available() and "windows" or "password"
+        native.ui_index(storage, index_of(methods, method))
+        native.ui_text(key, "")
+        layout(width, height)
+        display({ flag = 0, text = t("test") }, t("missing_key"))
+        native.ui_focus(key)
+    end)
     -- Toggle the current key's mask.
     --@param event table Check box click.
     --@return nil No return value.
@@ -289,7 +397,13 @@ function M.settings(owner, settings, on_saved, navigate)
         if busy then return end
         kit.flush(owner)
         local row = apply()
-        if row then cancel_probe = probe.run(row, display) end
+        if not row then return end
+        -- Probe only the authenticated version of the current snapshot.
+        --@param none Captures the validated record.
+        --@return nil No return value.
+        --@effect Starts a synthetic ping and tracks its cancellation.
+        local function begin() cancel_probe = probe.run(row, display) end
+        if keys.ready(owner.root, row, begin) then begin() end
     end)
     -- Open the connection ordering page.
     --@param event table Button click.
@@ -375,6 +489,7 @@ end
 --@return integer Native form id.
 --@effect Registers storage, clipboard, search and navigation actions for the selected record.
 function M.open_session(owner, app, marked)
+    navigation.refresh(app)
     local list = marked and app.marked or app.catalog
     local dialog = kit.form(owner, { text = t(marked and "marked" or "open_title"), width = 600, height = 442, resize = true })
     local label = child(dialog, "label", { text = t("search_label"), strong = true }, 24, 16, 552, 22)
@@ -750,6 +865,12 @@ function M.connections(owner, app, edit, publish)
         if running or not selected then return end
         local reason = config.missing(selected)
         if reason then native.ui_message(dialog, title, t(reason), "info") return end
+        -- Retry exactly this row after authentication; the modal dialog prevents reselection.
+        --@param none Uses the original button and settings section.
+        --@return nil No return value.
+        --@effect Restarts the user-requested probe only on a successful unlock.
+        local function retry() kit.dispatch({ id = check, type = "click" }) end
+        if not keys.ready(owner.root, selected, retry) then return end
         local key = catalog.key(selected, true)
         -- Attach pending status to the original connection after any subsequent reorder.
         --@param state table Result from the test service.

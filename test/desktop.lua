@@ -334,3 +334,78 @@ test("clock and preset round trips", function()
         assert(#names >= 3 and names[pos] == "original-id" and names[1] == entry.model)
     end
 end)
+
+-- Exercise the actual portable key worker and optional DPAPI without reading any user credentials.
+--@param none No arguments.
+--@return nil No return value.
+--@effect Uses a synthetic API key, a temporary INI and the current account's local protection API.
+--@error Raises on plaintext persistence, tamper acceptance, accidental network use or a failed recovery.
+test("protected connection records", function()
+    local secret = require("yaca.secret")
+    local settings = assert(config.load(temp("keys")))
+    local row = catalog.defaults(1)
+    row.proxy, row.timeout = "", 30
+    local fixture = "synthetic-key-only"
+    row.api_key = fixture
+    assert(config.publish(settings, { row }))
+    row.key_hint = "example note"
+    native.events_set_handler(sched.dispatch)
+    -- Run an isolated worker until it reports an authenticated result or times out.
+    --@param profile table Connection to encrypt or decrypt.
+    --@param pass string Dummy password.
+    --@param value string|nil Synthetic key for encryption or nil to attempt decryption.
+    --@return boolean True only for a successful completion.
+    --@effect Runs the scheduler with a bounded native timer.
+    --@error Raises when a worker fails to start or complete.
+    local function derive(profile, pass, value)
+        local outcome
+        -- End the waiting loop with the worker result.
+        --@param ok boolean Authentication status.
+        --@return nil No return value.
+        --@effect Releases the test event loop.
+        local function done(ok) outcome = ok native.ui_quit(0) end
+        local detach = assert(secret.password(profile, pass, value, done))
+        -- Bound the test on older systems.
+        --@param none No arguments.
+        --@return nil No return value.
+        --@effect Ends the loop if the worker failed to deliver an event.
+        local cancel = sched.after(60000, function() native.ui_quit(1) end)
+        native.ui_run()
+        cancel()
+        detach()
+        assert(outcome ~= nil, "key worker timeout")
+        return outcome
+    end
+    local password = "local test phrase"
+    assert(derive(row, password, fixture))
+    assert(config.publish(settings, { row }))
+    local loaded = assert(config.load(settings.data_dir))
+    assert(not loaded.source:find(password, 1, true) and not loaded.source:find(fixture, 1, true))
+    equal(loaded.key_hint, row.key_hint)
+    secret.forget(row)
+    assert(not pcall(config.model, loaded))
+    assert(not derive(loaded, "wrong", nil) and not secret.peek(loaded))
+    assert(derive(loaded, password, nil))
+    equal(config.model(loaded).api_key, fixture)
+    local tampered = config.connection(loaded)
+    tampered.endpoint = "https://example.invalid/v1"
+    assert(not secret.peek(tampered) and not derive(tampered, password, nil))
+    tampered = config.connection(loaded)
+    local last = tampered.protected_key:sub(-1)
+    tampered.protected_key = tampered.protected_key:sub(1, -2) .. (last == "0" and "1" or "0")
+    assert(not derive(tampered, password, nil))
+    if secret.windows_available() then
+        local windows = config.connection(row)
+        assert(secret.windows(windows, fixture))
+        assert(config.publish(loaded, { row, windows }))
+        secret.forget(windows)
+        local again = assert(config.load(settings.data_dir))
+        local second = again.alternatives[1]
+        assert(not again.source:find(fixture, 1, true))
+        equal(secret.mode(second), "windows")
+        assert(secret.windows(second))
+        equal(config.model(second).api_key, fixture)
+        assert(config.publish(again, { second, row }))
+        assert(not native.fs_read(again.path):find(fixture, 1, true))
+    end
+end)
