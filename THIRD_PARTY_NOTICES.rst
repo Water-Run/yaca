@@ -38,7 +38,7 @@ Component                    Purpose                 License
 `Mbed TLS`_ 3.6.7            HTTPS connections       Apache License 2.0
 `Mozilla CA list`_           Trusted certificates    Mozilla Public License
                                                      2.0
-`luainstaller`_ 1.8.5        Application launcher    GNU Lesser General
+`luainstaller`_ 1.9.0        Application launcher    GNU Lesser General
                                                      Public License v3.0
 `MinGW-w64`_                 Windows startup code    ZPL 2.1
 libgcc, GCC 16               Compiler runtime        GCC Runtime Library
@@ -62,7 +62,7 @@ to GitHub, Inc.
 .. _MD4C: https://github.com/mity/md4c/tree/v0.6.0
 .. _Mbed TLS: https://github.com/Mbed-TLS/mbedtls/tree/mbedtls-3.6.7
 .. _Mozilla CA list: https://curl.se/docs/caextract.html
-.. _luainstaller: https://github.com/Water-Run/luainstaller/tree/v1.8.5
+.. _luainstaller: https://github.com/Water-Run/luainstaller/tree/v1.9.0
 .. _MinGW-w64: https://www.mingw-w64.org/
 
 

@@ -37,13 +37,13 @@ lua55 tools/build.lua clean    # 清理构建产物，保留下载缓存和便�
    `build/prefix/lib/liblua.a`。原生模块、Mbed TLS、libssh2、Expat、MD4C 和 CA 证书
    单独归档为 `build/prefix/lib/libyaca.a`。
 4. 用这两个静态库和 `tools/preload.c` 链接 32 位控制台解释器 `build/host/lua.exe`。
-5. 编译资源，生成编译器包装，用 luainstaller 打包 `src/main.lua`（`--file-mode no-extract`）。
+5. 通过 LuaInstaller 的静态模块、GUI、UTF-8 参数、资源和系统库接口打包 `src/main.lua`（`--file-mode no-extract`）。
 6. 在 `build/obj/package/` 内 strip 并审计 PE。审计通过后安装到 `build/out/`，
    写入 `imports.txt`。打包或审计失败时可以继续使用之前的 exe。
 
 ## luainstaller 1.9 联调
 
-常规构建和 `dist` 只使用锁定的 1.8.5。要验证本地的 1.9 源码，单独运行：
+常规构建和 `dist` 以最新正式版 1.9.0 为基线。每次构建核对 GitHub 最新正式标签，发现新版本先验证来源，再同步依赖锁和第三方声明。离线沿用已验证的缓存。要验证本地检出，单独运行下列命令。
 
 ```sh
 lua55 tools/build.lua preview D:/Coding/luainstaller

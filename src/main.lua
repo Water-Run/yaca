@@ -7,8 +7,8 @@ Description: Entry point of yaca.exe. Starts the window application, or one of t
 
 local native = require("yaca.native")
 
--- Only the legacy preload hook needs a wide command-line fallback.
-local argv = native.sys_args and native.sys_args() or arg
+-- LuaInstaller supplies UTF-8 arguments directly for the GUI subsystem.
+local argv = arg
 
 -- Dispatch to the application or a self-test according to the command line.
 --@param none Uses the enclosing argv table.
