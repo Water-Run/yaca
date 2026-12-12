@@ -74,7 +74,7 @@ local function message_xml(message, seq)
         leaf("Content", message.content or "") }
     for _, call in ipairs(message.tool_calls or {}) do
         out[#out + 1] = "<Call>" .. leaf("Id", call.id) .. leaf("Name", call.name)
-            .. parameters.write(call.arguments) .. "</Call>"
+            .. parameters.write(call.arguments) .. (call.signature and leaf("Signature", call.signature) or "") .. "</Call>"
     end
     if message.role == "tool" then
         out[#out + 1] = leaf("CallId", message.tool_call_id) .. leaf("Tool", message.name or "")
@@ -148,8 +148,9 @@ local function message_from(item, index)
         if node.name == "Call" then
             assert(role == "assistant", "tool calls outside assistant reply")
             local calls = message.tool_calls or {}
+            local signature = child(node, "Signature", true)
             calls[#calls + 1] = { id = child(node, "Id").value, name = child(node, "Name").value,
-                arguments = parameters.read(child(node, "Arguments")) }
+                arguments = parameters.read(child(node, "Arguments")), signature = signature and signature.value }
             message.tool_calls = calls
         elseif node.name ~= "Content" then
             assert(role == "tool" and (node.name == "CallId" or node.name == "Tool" or node.name == "Failed"),

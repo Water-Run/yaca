@@ -6,14 +6,16 @@ Description: OpenAI Chat Completions protocol adapter: maps yaca messages and to
 ]]
 
 local json = require("yaca.json")
+local catalog = require("yaca.providers.catalog")
 
 local M = {}
 
 -- Convert yaca conversation messages to Chat Completions messages.
 --@param system string System prompt.
 --@param messages table yaca messages (user, assistant with tool_calls, tool).
+--@param provider table|nil Official dialect selected by the endpoint.
 --@return table Wire messages.
-local function wire_messages(system, messages)
+local function wire_messages(system, messages, provider)
     local out = { { role = "system", content = system } }
     for _, message in ipairs(messages) do
         if message.role == "user" then
@@ -21,11 +23,16 @@ local function wire_messages(system, messages)
         elseif message.role == "assistant" then
             local item = { role = "assistant", content = message.content ~= "" and message.content or json.null }
             if message.tool_calls and #message.tool_calls > 0 then
+                if provider and provider.title == "Kimi" and message.continuation then
+                    item.reasoning_content = message.continuation
+                end
                 item.tool_calls = json.array()
                 for _, call in ipairs(message.tool_calls) do
                     item.tool_calls[#item.tool_calls + 1] = {
                         id = call.id,
                         type = "function",
+                        extra_content = provider and provider.signed and call.signature
+                            and { google = { thought_signature = call.signature } } or nil,
                         ["function"] = { name = call.name, arguments = call.arguments },
                     }
                 end
@@ -47,7 +54,7 @@ end
 function M.build(model, system, messages, tools)
     local body = {
         model = model.name,
-        messages = wire_messages(system, messages),
+        messages = wire_messages(system, messages, catalog.rows[catalog.index(model)]),
         stream = true,
         stream_options = { include_usage = true },
     }
@@ -61,6 +68,7 @@ function M.build(model, system, messages, tools)
         end
     end
     if model.max_tokens and model.max_tokens > 0 then body.max_tokens = model.max_tokens end
+    catalog.adapt(body, model)
     local headers = { { "Content-Type", "application/json" }, { "Accept", "text/event-stream" } }
     if model.api_key and model.api_key ~= "" then headers[#headers + 1] = { "Authorization", "Bearer " .. model.api_key } end
     return { url = model.endpoint, headers = headers, body = json.encode(body) }
@@ -70,7 +78,7 @@ end
 --@param none No arguments.
 --@return table Empty stream state.
 function M.new_state()
-    return { text = {}, calls = {}, stop_reason = nil, usage = {}, done = false }
+    return { text = {}, continuation = {}, calls = {}, stop_reason = nil, usage = {}, done = false }
 end
 
 -- Fold one Server-Sent Event into the stream state.
@@ -101,7 +109,10 @@ function M.feed(state, event_name, data, emit)
         emit({ type = "text", text = content })
     end
     local reasoning = json.value(delta.reasoning_content) or json.value(delta.reasoning)
-    if type(reasoning) == "string" and reasoning ~= "" then emit({ type = "reasoning", text = reasoning }) end
+    if type(reasoning) == "string" and reasoning ~= "" then
+        if state.keep_continuation then state.continuation[#state.continuation + 1] = reasoning end
+        emit({ type = "reasoning", text = reasoning })
+    end
     if type(delta.tool_calls) == "table" then
         for _, part in ipairs(delta.tool_calls) do
             if not json.is_object(part) then return "Invalid streamed tool call." end
@@ -118,6 +129,8 @@ function M.feed(state, event_name, data, emit)
                 if call.id ~= "" and call.id ~= part.id then return "Conflicting streamed tool ids." end
                 call.id = part.id
             end
+            local google = type(part.extra_content) == "table" and part.extra_content.google
+            if type(google) == "table" and type(google.thought_signature) == "string" then call.signature = google.thought_signature end
             local fn = type(part["function"]) == "table" and part["function"] or {}
             if type(json.value(fn.name)) == "string" and fn.name ~= "" then
                 call.name = call.name .. fn.name
@@ -150,7 +163,7 @@ function M.finish(state)
         calls[#calls + 1] = {
             id = call.id ~= "" and call.id or ("call_" .. index),
             name = call.name,
-            arguments = table.concat(call.arguments),
+            arguments = table.concat(call.arguments), signature = call.signature,
         }
     end
     if state.stop_reason == "tool_calls" and #calls == 0 then return nil, "Missing streamed tool calls." end
@@ -159,7 +172,8 @@ function M.finish(state)
     elseif reason == "tool_calls" or reason == "function_call" then reason = "tool_use"
     end
     if #calls > 0 then reason = "tool_use" end
-    return { text = table.concat(state.text), tool_calls = calls, stop_reason = reason or "end", usage = state.usage }
+    return { text = table.concat(state.text), tool_calls = calls, stop_reason = reason or "end", usage = state.usage,
+        continuation = state.keep_continuation and #calls > 0 and table.concat(state.continuation) or nil }
 end
 
 -- Extract a readable message from an error response body.

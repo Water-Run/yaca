@@ -48,6 +48,9 @@ function M.complete(model, system, messages, tools, hooks)
     if not adapter then return nil, "unknown protocol: " .. tostring(model.protocol) end
     local request = adapter.build(model, system, messages, tools)
     local state = adapter.new_state()
+    local catalog = require("yaca.providers.catalog")
+    local provider = catalog.rows[catalog.index(model)]
+    state.keep_continuation = provider ~= nil and provider.title == "Kimi"
     local stream_error
     local emit = hooks.on_event or ignore
     -- Forward one parsed SSE event to the adapter and remember the first stream error.

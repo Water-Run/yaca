@@ -49,6 +49,11 @@ The Mbed TLS entropy source is adapted for Windows XP. The certificate
 bundle is the Mozilla root list dated 2026-08-13, distributed by the
 curl project.
 
+The connection presets identify DeepSeek, Xiaomi MiMo, OpenAI GPT,
+Anthropic Claude, Google Gemini, Grok, MiniMax, GLM, Qwen and Kimi.
+The service names and icons belong to their respective owners.
+Their use here identifies the service associated with each preset.
+
 .. _Lua: https://www.lua.org/
 .. _libssh2: https://libssh2.org/
 .. _Expat: https://github.com/libexpat/libexpat/tree/R_2_11_0
