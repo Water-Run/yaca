@@ -95,6 +95,17 @@ local function message_xml(message, seq)
     return table.concat(out) .. "</Message>"
 end
 
+-- Classify the last durable message in the original history, independently of any model summary.
+--@param session table A complete in-memory generation with optional interruption information.
+--@return string Shared status for the catalog, live application tool and XML header.
+function M.status(session)
+    local history = session.facts or session.messages
+    local last = history[#history]
+    if last and last.role == "assistant" then return last.truncated and "truncated" or "done" end
+    if session.state == "error" or session.state == "stopped" then return session.state end
+    return "paused"
+end
+
 -- Serialize a complete generation, storing a compact view as references rather than duplicating facts.
 --@param session table In-memory conversation.
 --@param name string Filename stem of the target context.
@@ -104,10 +115,7 @@ end
 --@error Raises for malformed messages, detached model-view entries or excessive document size.
 function M.encode(session, name, generation, updated)
     local facts, view = session.facts or session.messages, session.messages
-    local last = facts[#facts]
-    local status = last and last.role == "assistant" and "done" or "paused"
-    if status == "done" and last.truncated then status = "truncated" end
-    if status == "paused" and (session.state == "error" or session.state == "stopped") then status = session.state end
+    local status = M.status(session)
     local time_format = "!%Y-%m-%dT%H:%M:%SZ"
     local out = { '<?xml version="1.0" encoding="UTF-8"?>',
         string.format('<YacaContext schemaVersion="%s" generation="%d">', M.VERSION, generation),

@@ -210,12 +210,12 @@ end
 
 -- Build one conversation, including its own editor, transcript and welcome controls.
 --@param tab table Native document descriptor.
---@param handlers table Controller callbacks submit(text, priority) and menu(id).
+--@param handlers table Submission, menu, model, effort, recent item and optional draft activity callbacks.
 --@return table Persistent per-document view.
 --@effect Creates page children and routes user messages only to this document.
 function M.create(tab, handlers)
     local root = tab.page
-    local self = { window = tab.root, page = root, handlers = handlers, welcome = true }
+    local self = { window = tab.root, page = root, handlers = handlers, welcome = true, has_draft = false }
     navigation(self)
     self.title = kit.create("label", root, { heading = true, end_ellipsis = true })
     self.workspace_path = kit.create("label", root, { ellipsis = true, muted = true })
@@ -275,6 +275,11 @@ function M.create(tab, handlers)
     --@effect Refreshes suggestions without moving the editor caret.
     function self.suggest(hide)
         local draft = native.ui_text(self.input)
+        local present = draft ~= ""
+        if self.has_draft ~= present then
+            self.has_draft = present
+            if handlers.draft then handlers.draft() end
+        end
         self.matches = (hide or self.approval) and {} or commands.suggest(draft, self.prefix, tab.chat)
         self.picked, self.match_draft = false, #self.matches > 0 and draft or nil
         local matched = commands.parse(draft, self.prefix) or #self.matches > 0
@@ -378,8 +383,8 @@ function M.create(tab, handlers)
             end
         end
         if text ~= "" and handlers.submit(text, event.type == "submit" and event.number or 1) then
-            self.suggest(true)
             native.ui_text(self.input, "")
+            self.suggest(true)
         end
         if text == "" then native.ui_focus(self.input) end
     end

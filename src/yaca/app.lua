@@ -447,6 +447,7 @@ local function agent_ui(app)
                 or commands.reserved(guides[1], view.prefix)) then guides[1] = "/" .. guides[1] end
             if draft ~= "" then guides[#guides + 1] = draft end
             native.ui_text(view.input, table.concat(guides, "\r\n\r\n"))
+            view.suggest(true)
         end,
         -- Show streamed reply text.
         --@param text string Delta.
@@ -600,6 +601,15 @@ local function use_session(app, session)
         --@effect Routes the foreground action to the shared controller.
         menu = function(command)
             if tab.selected then app.menu(command) end
+        end,
+        -- Update only cached labels when a draft starts or clears, including a local command from another page.
+        --@param none Reads the owning chat's persisted identity.
+        --@return nil No return value.
+        --@effect Refreshes the lists and the existing tree without rescanning the workspace.
+        draft = function()
+            if not chat.closed and chat.agent and #session.messages > 0 and not chat.agent.running then
+                navigation.paint(app)
+            end
         end,
         -- Switch only this page's connection.
         --@param index integer Selected connection.
@@ -1437,7 +1447,7 @@ local function on_submit(app, chat, text, priority)
             local page = app.tabs.active
             if not page or not page.search_field or page.key ~= command then return false end
             native.ui_text(page.search_field, body)
-            native.ui_focus(page.search_field)
+            native.ui_focus(page.search_field, true)
         elseif command == "effort" then
             if body == "" then native.ui_text(chat.window.status, table.concat(chat.window.levels, " / ")) return true end
             if chat.agent.running or not chat.connections[chat.choice_index] then return invalid() end

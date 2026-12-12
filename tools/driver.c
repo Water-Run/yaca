@@ -241,7 +241,7 @@ static int reachable(HWND window, POINT point)
  *   Highlighted returns the selection endpoints. Bounds returns the four screen edges.
  *   Point checks or clicks an unobscured client point and returns success as an integer.
  *   Children returns a table of direct visible window identifiers. Class returns a control class.
- *   Option reads a bounded fixture combo caption. Expanded checks its native popup state.
+ *   Option reads a bounded fixture list or combo caption. Expanded checks a combo's native popup state.
  *   Focus reports keyboard focus in the target thread.
  * @effect Exercises only the child frame and measures synchronized pointer, CPU and GDI work.
  * @ownership Releases temporary text buffers.
@@ -385,11 +385,13 @@ static int operate(lua_State *L)
   else if (!strcmp(action, "choices")) result = send_control(window, CB_GETCOUNT, 0, 0);
   else if (!strcmp(action, "expanded")) result = send_control(window, CB_GETDROPPEDSTATE, 0, 0);
   else if (!strcmp(action, "option")) {
-    WCHAR kind[32], caption[1024] = {0};
-    luaL_argcheck(L, GetClassNameW(window, kind, 32) && !lstrcmpiW(kind, L"ComboBox"), 1, "expected a combo");
-    LRESULT length = send_control(window, CB_GETLBTEXTLEN, arg - 1, 0);
-    if (length < 0 || length >= 1024) return luaL_error(L, "invalid fixture option");
-    LRESULT got = send_control(window, CB_GETLBTEXT, arg - 1, (LPARAM)caption);
+    WCHAR kind[32], caption[4096] = {0};
+    luaL_argcheck(L, GetClassNameW(window, kind, 32), 1, "missing class name");
+    const int list = !lstrcmpiW(kind, L"ListBox");
+    luaL_argcheck(L, list || !lstrcmpiW(kind, L"ComboBox"), 1, "expected a list or combo");
+    LRESULT length = send_control(window, list ? LB_GETTEXTLEN : CB_GETLBTEXTLEN, arg - 1, 0);
+    if (length < 0 || length >= 4096) return luaL_error(L, "invalid fixture option");
+    LRESULT got = send_control(window, list ? LB_GETTEXT : CB_GETLBTEXT, arg - 1, (LPARAM)caption);
     if (got < 0 || got > length) return luaL_error(L, "fixture caption unavailable");
     yaca_push_wide(L, caption, (int)got);
     return 1;

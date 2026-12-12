@@ -4422,7 +4422,10 @@ static int l_ui_text(lua_State *L)
           !wcscmp(previous, text)) { free(text); return 0; }
     }
     SetWindowTextW(handle->window, text);
-    if (handle->kind == UI_INPUT) SendMessageW(handle->window, EM_SETSEL, -1, -1);
+    if (handle->kind == UI_INPUT) {
+      int end = GetWindowTextLengthW(handle->window);
+      SendMessageW(handle->window, EM_SETSEL, end, end);
+    }
     free(text);
     return 0;
   } else {
@@ -4554,14 +4557,19 @@ static int l_ui_show(lua_State *L)
   return 0;
 }
 
-/* Lua: ui_focus(id) moves keyboard focus to a control.
- * @param L lua_State* Lua state holding the handle id.
+/* Lua: ui_focus(id, end?) moves keyboard focus to a control.
+ * @param L lua_State* Handle id and optional true to put the caret after a prefilled edit value.
  * @return int result 0 values.
- * @effect Changes keyboard focus.
+ * @effect Changes keyboard focus and optionally collapses the edit selection at its end.
  */
 static int l_ui_focus(lua_State *L)
 {
-  SetFocus(check_handle(L, 1)->window);
+  ui_handle *handle = check_handle(L, 1);
+  SetFocus(handle->window);
+  if (handle->kind == UI_EDIT && lua_toboolean(L, 2)) {
+    int end = GetWindowTextLengthW(handle->window);
+    SendMessageW(handle->window, EM_SETSEL, end, end);
+  }
   return 0;
 }
 

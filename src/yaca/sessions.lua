@@ -415,6 +415,7 @@ function M.save(data_dir, session, requested)
     session.id, session.updated = id, now
     session.title, session.name, session.hash = util.basename(id), util.basename(id), ref
     session.generation, session.revision = generation, revision
+    session.state = context.status(session)
     catalog[prior], catalog[path] = nil, nil
     return true
 end

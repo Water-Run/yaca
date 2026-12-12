@@ -153,6 +153,7 @@ test("agent checkpoint cancel and resume", function()
     equal(#reopened.ui.approvals, 0)
     equal(#reopened.ui.errors, 0)
     equal(#reopened.session.messages, 6)
+    equal(reopened.session.state, "done", "a live application query should see the same outcome as the catalog")
     assert(not loop.resume(reopened))
     equal(native.fs_read(path), "one")
 end)
@@ -191,6 +192,38 @@ test("agent duplicate call ids", function()
     equal(#agent.ui.approvals, 0)
     equal(#agent.session.messages, 1)
     assert(agent.ui.errors[1]:find("duplicate"))
+end)
+
+-- A step limit applies to a completed action even if other messages arrived during the request.
+--@param none Uses a deterministic file listing and two unsent synthetic messages.
+--@return nil No return value.
+--@effect Commits a single completed tool result and continues it from disk after explicit resume.
+--@error Rejects a lost pending message, automatic follow-up or duplicated call.
+test("agent step limit keeps pending messages", function()
+    local agent = fixture()
+    agent.settings.max_steps = 1
+    local task = reply(call("one", "list", "{}"))
+    task.wait = "test-step-limit"
+    decisions, requests = { task, reply() }, {}
+    local returned
+    -- Capture messages before the agent releases its pending lists.
+    --@param guides table Unsent guidance in arrival order.
+    --@param queue table Later tasks that must still await the user.
+    --@return nil No return value.
+    --@effect Stores the first available item from each list for this assertion.
+    agent.ui.on_return = function(guides, queue)
+        returned = { guides[1], queue[1] }
+    end
+    assert(loop.submit(agent, "check"))
+    assert(loop.steer(agent, "guidance", "guide") and loop.steer(agent, "another task", "queue"))
+    assert(sched.wake(task.wait))
+    equal(#requests, 1)
+    assert(returned[1] == "guidance" and returned[2] == "another task" and not agent.running)
+    local saved = assert(sessions.load(data, agent.session.id))
+    assert(saved.state == "paused" and saved.messages[3].role == "tool" and not saved.messages[3].is_error)
+    local reopened = fixture(saved)
+    assert(loop.resume(reopened) and #requests == 2)
+    assert(requests[2].role == "tool" and #reopened.session.messages == 4)
 end)
 
 -- Equivalent arguments count across separate assistant steps.

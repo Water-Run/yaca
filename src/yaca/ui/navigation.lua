@@ -67,7 +67,7 @@ function M.activity(app, item)
             if chat.failed then return "error", 3 end
             if chat.agent and chat.agent.cancelled then return "stopped", 2 end
             if chat.agent and chat.agent.running then return "running", 4 end
-            if native.ui_text(chat.window.input) ~= "" then return "draft", 4 end
+            if chat.window.has_draft then return "draft", 4 end
         end
     end
     if item.state == "unreadable" or item.state == "error" then return item.state, 3 end
