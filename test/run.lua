@@ -802,63 +802,13 @@ test("deep Context mirror", function()
     assert(sessions.delete(data, session.id))
 end)
 
--- Read the exact minimal fixture from legacy-tui and continue without rewriting the source.
+-- Refuse a terminal-era record without attempting to reinterpret its actions or settings.
 --@param none No arguments.
 --@return nil No return value.
---@effect Writes two XML files to an isolated mirror under the scratch folder.
---@error Raises if the original is replaced or the old prompt, permission or model is inherited.
-test("terminal Context import", function()
-    local data = util.join(scratch, "legacy-" .. util.hex(native.random_bytes(4)))
-    local id = "C\\Logs\\Untitled Conversation [0A1B]"
-    local file = util.join(data, "CONTEXT\\" .. id .. ".xml")
-    assert(fsx.mkdirs(util.dirname(file)))
-    local bytes = [=[<?xml version="1.0" encoding="UTF-8"?>
-<YacaContext schemaVersion="0.1.0" generation="1">
-  <Header>
-    <Name>Untitled Conversation [0A1B]</Name>
-    <CreatedAt>2026-08-29T00:00:00Z</CreatedAt>
-    <UpdatedAt>2026-08-29T00:00:01Z</UpdatedAt>
-    <AutoRenameDisabled>false</AutoRenameDisabled>
-    <NamingWaterline>0</NamingWaterline>
-    <AutoNameBaseline>0</AutoNameBaseline>
-  </Header>
-  <Session>
-    <CurrentModel name="Local" snapshotDigest="sha256:model-snapshot"/>
-    <CurrentPermission name="Std" snapshotDigest="sha256:permission-snapshot"/>
-    <DoubleCheckOverride>inherit</DoubleCheckOverride>
-    <DoubleCheckGoalOverride mode="inherit"/>
-    <ContextPrompt></ContextPrompt>
-  </Session>
-  <Facts>
-    <Event seq="1" type="turn_started" at="2026-08-29T00:00:00Z" turnId="turn-1">
-      <Field name="kind">main</Field>
-      <Field name="configGeneration">sha256:config-generation</Field>
-      <Field name="modelSnapshot">sha256:model-snapshot</Field>
-      <Field name="permissionSnapshot">sha256:permission-snapshot</Field>
-      <Field name="promptSnapshot">sha256:prompt-snapshot</Field>
-      <Field name="toolRegistrySnapshot">sha256:tool-registry</Field>
-    </Event>
-    <Event seq="2" type="user_message" at="2026-08-29T00:00:01Z" turnId="turn-1">
-      <Field name="messageId">message-1</Field>
-      <Field name="text">hello</Field>
-      <Field name="source">main</Field>
-    </Event>
-  </Facts>
-  <ModelView>
-    <ActiveManifest digest="sha256:view-manifest" firstEventSeq="1" lastEventSeq="2"/>
-  </ModelView>
-</YacaContext>
-]=]
-    assert(native.fs_write(file, bytes))
-    local session = assert(sessions.load(data, id))
-    assert(session.imported and not session.permission and not session.model)
-    equal(session.messages[1].content, "hello")
-    equal(session.workspace, "C:\\Logs")
-    session.messages[2] = { role = "user", content = "continue" }
-    assert(sessions.save(data, session))
-    assert(not session.imported and session.id ~= id)
-    equal(native.fs_read(file), bytes)
-    equal(#sessions.list(data), 2)
+--@error Raises if an unsupported schema is accepted.
+test("reject obsolete context schema", function()
+    local old = '<YacaContext schemaVersion="0.1.0" generation="1"><Header/></YacaContext>'
+    assert(not pcall(require("yaca.context").decode, old))
 end)
 
 -- Exercise first launch, missing options and explicit archival without losing a valid sibling.
@@ -878,7 +828,7 @@ test("portable directory recovery", function()
     equal(native.fs_read(util.join(archive, "foreign.txt")), "foreign")
     local first = assert(config.load(root))
     assert(first.automatic and native.fs_stat(util.join(root, "CONTEXT")).dir)
-    equal(ini.get(first.document, "Yaca", "Format"), "1")
+    equal(ini.get(first.document, "Yaca", "Format"), "2")
     equal(ini.get(first.document, "Interface", "LightStart"), "07:15")
     local text = "; user comment\r\n[Model]\r\nName=chosen\r\nPrivate=kept\r\n"
     assert(native.fs_write(first.path, text))
@@ -896,7 +846,7 @@ test("portable directory recovery", function()
     local backup = assert(config.archive(root, incompatible))
     equal(native.fs_read(util.join(backup, "config.ini")), old)
     assert(config.load(root))
-    for _, invalid in ipairs({ "[Yaca]\r\nFormat=2", "[Model]\nName=a\nName=b", "bad", "\255" }) do
+    for _, invalid in ipairs({ "[Yaca]\r\nFormat=1", "[Model]\nName=a\nName=b", "bad", "\255" }) do
         assert(native.fs_write(first.path, invalid))
         assert(not config.load(root))
         equal(native.fs_read(first.path), invalid)

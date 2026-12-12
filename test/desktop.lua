@@ -158,6 +158,98 @@ test("DeepSeek continuation isolation", function()
     equal(sent(tools), nil)
 end)
 
+-- Exercise a portable, shell-poor Windows environment and check active style isolation.
+--@param none No arguments.
+--@return nil No return value.
+--@effect Reopens synthetic INI settings to verify a drag order, tool toggles and custom prompt.
+--@error Rejects accidental tool exposure, private instructions in other modes or an incorrect provider order.
+test("legacy interpreter fallback and style", function()
+    local tools = require("yaca.agent.tools")
+    local prompt = require("yaca.agent.prompt")
+    local permissions = require("yaca.agent.permission")
+    local settings = assert(config.load(temp("shells")))
+    equal(settings.prompt_style, "OpenCode")
+    equal(table.concat(settings.shell_order, ","), "pwsh,powershell,cmd")
+    assert(settings.prefer_sans and settings.prefer_mono and settings.lua_enabled)
+    local names = {}
+    local definitions = tools.definitions("standard", nil, {}, nil, settings)
+    for _, tool in ipairs(definitions) do names[tool.name] = true end
+    assert(names.exec and names.lua and not names.pwsh and not names.powershell)
+    local text = prompt.guidance({ definitions = definitions }, { major = 5, minor = 1 })
+    assert(text:find("Prefer built-in Lua", 1, true) and text:find(native.lua_release, 1, true))
+    assert(config.change(settings, { prompt_style = "DSH", lua_enabled = false, user_prompt = "custom-only",
+        shell_order = { "cmd", "powershell", "pwsh" } }))
+    local saved = assert(config.load(settings.data_dir))
+    equal(saved.prompt_style, "DSH")
+    local commands = {}
+    for _, tool in ipairs(tools.definitions("standard", nil, { pwsh = true, powershell = true }, {}, saved)) do
+        assert(tool.name ~= "lua")
+        if tool.name == "exec" or tool.name == "pwsh" or tool.name == "powershell" then commands[#commands + 1] = tool.name end
+    end
+    equal(table.concat(commands, ","), "exec,powershell,pwsh")
+    assert(not permissions.prompt(saved):find("custom-only", 1, true))
+    saved.permission = "user"
+    assert(permissions.prompt(saved):find("custom-only", 1, true))
+end)
+
+-- Keep RDP profiles and local notes out of the model-facing SSH tool.
+--@param none No arguments.
+--@return nil No return value.
+--@effect Serializes two SSH entries and a desktop target into an isolated INI.
+--@error Rejects stale secrets, ambiguous aliases, leaked descriptions or an invalid RDP authority.
+test("independent remote targets", function()
+    local remote = require("yaca.remote")
+    local ssh = require("yaca.agent.ssh")
+    local rows = {}
+    for i, kind in ipairs({ "ssh", "rdp", "ssh" }) do
+        local target = remote.blank(kind)
+        target.alias, target.host, target.note = "test-" .. i, "localhost", "local note " .. i
+        if kind == "ssh" then
+            target.user, target.fingerprint, target.secret = "demo", "SHA256:" .. string.rep("A", 43), "dummy-secret"
+        end
+        assert(not remote.issue(rows, 0, target))
+        rows[i] = target
+    end
+    equal(ssh.target(rows, "test-3"), rows[3])
+    assert(not ssh.target(rows, "test-2") and not remote.host("name /admin"))
+    local list = require("yaca.agent.tools").definitions("standard", {}, {}, rows)
+    local description = list[#list].description
+    assert(description:find("test-1", 1, true) and description:find("test-3", 1, true))
+    assert(not description:find("test-2", 1, true) and not description:find("local note", 1, true))
+    local settings = assert(config.load(temp("remote")))
+    assert(config.change(settings, { remotes = rows }))
+    local loaded = assert(config.load(settings.data_dir))
+    equal(#loaded.remotes, 3)
+    equal(loaded.remotes[2].note, "local note 2")
+    assert(not loaded.source:find("dummy-secret", 1, true))
+    rows[3].alias = "TEST-1"
+    assert(not ssh.target(rows, "test-1"))
+    equal(remote.issue(rows, 3, rows[3]), "alias_duplicate")
+end)
+
+-- Confirm that opening and saving text preserves a BOM and detects concurrent changes.
+--@param none No arguments.
+--@return nil No return value.
+--@effect Writes one disposable text file and simulates a concurrent save.
+--@error Rejects silent replacement, invalid syntax colors or a broken Git delta.
+test("source editor and Git data", function()
+    local source = require("yaca.ui.source")
+    local file = temp("code") .. ".lua"
+    local bytes = "\239\187\191local k = 2\r\n"
+    assert(native.fs_write(file, bytes))
+    local doc = assert(source.decode(bytes))
+    doc.path = file
+    local written = assert(source.write(doc, file, "local k = 3\n"))
+    equal(native.fs_read(file), "\239\187\191local k = 3\r\n")
+    assert(#source.tokens("local k = 2 -- note", "lua") > 1)
+    assert(native.fs_write(file, "external"))
+    assert(not source.write(written, file, "overwrite"))
+    equal(native.fs_read(file), "external")
+    local git = require("yaca.git")
+    equal(git.delta("abc", "\3\4\144\3\1d"), "abcd")
+    assert(not pcall(git.delta, "abc", "\3\4\144\7"))
+end)
+
 -- Check hierarchy derivation and Markdown illustration placement without consulting physical drives.
 --@param none No arguments.
 --@return nil No return value.

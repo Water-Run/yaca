@@ -2,7 +2,7 @@
 Author: WaterRun
 Date: 2026-12-12
 File: ssh.lua
-Description: A single, user-configured SSH target. The model supplies only the visible alias and command. The local credential and verified host key never become tool arguments.
+Description: Resolve configured SSH targets by unique alias. User notes, RDP records, host pins and local authentication material never become model arguments.
 ]]
 
 local native = require("yaca.native")
@@ -24,7 +24,8 @@ end
 --@param target table|nil Local endpoint with alias, host, port, user, key path and fingerprint.
 --@return boolean True for a configured, pinned endpoint.
 function M.valid(target)
-    return target ~= nil and #target.alias <= 48 and target.alias:match("^[%w_.%-]+$") ~= nil
+    return target ~= nil and (not target.kind or target.kind == "ssh") and target.alias ~= nil
+        and #target.alias <= 48 and target.alias:match("^[%w_.%-]+$") ~= nil
         and target.host ~= "" and #target.host <= 255 and not target.host:find("[%s%c/\\@]")
         and target.user ~= "" and not target.user:find("[%c]") and target.port ~= nil
         and target.port > 0 and target.port <= 65535 and math.type(target.port) == "integer"
@@ -38,6 +39,36 @@ function M.ready(target)
     return M.valid(target) and (target.key ~= "" or (target.secret or "") ~= "")
 end
 
+-- Resolve a unique, ready SSH endpoint, refusing ambiguous aliases even in a hand-edited INI.
+--@param rows table|nil Ordered remote records or a legacy SSH target.
+--@param alias string Requested alias.
+--@return table|nil Matching endpoint. RDP and unavailable records are never eligible.
+function M.target(rows, alias)
+    if not rows or not alias then return nil end
+    if rows.alias then rows = { rows } end
+    local found
+    for _, row in ipairs(rows) do
+        if row.alias:lower() == alias:lower() then
+            if found then return nil end
+            found = row
+        end
+    end
+    if M.ready(found) then return found end
+end
+
+-- List only the ready, unambiguous aliases that may be presented to the model.
+--@param rows table|nil Configured remote connection catalog.
+--@return table Public SSH aliases, in configuration order.
+function M.aliases(rows)
+    if not rows then return {} end
+    if rows.alias then rows = { rows } end
+    local names = {}
+    for _, row in ipairs(rows) do
+        if M.target(rows, row.alias) == row then names[#names + 1] = row.alias end
+    end
+    return names
+end
+
 -- Check the requested alias and start a single, noninteractive SSH exec channel.
 --@param context table Current task, with SSH settings and a cancellation registrar.
 --@param args table Alias, command and optional time limit validated against the tool schema.
@@ -45,8 +76,8 @@ end
 --@return boolean True on error or nonzero remote exit.
 --@effect Reads a local key if configured, opens one pinned connection and waits through the scheduler.
 function M.run(context, args)
-    local target = context.ssh
-    if not M.ready(target) or target.alias ~= args.target then return "SSH target unavailable.", true end
+    local target = M.target(context.ssh, args.target)
+    if not target then return "SSH target unavailable.", true end
     if not args.command:find("%S") or args.command:find("%z") then return "Invalid SSH command.", true end
     local key
     if target.key ~= "" then

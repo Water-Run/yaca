@@ -1,0 +1,104 @@
+--[[
+Author: WaterRun
+Date: 2026-12-12
+File: studio.lua
+Description: Desktop runtime regressions with a private workspace, local script source, no model configuration and no interactive remote connections.
+]]
+
+package.path = "src/?.lua;" .. package.path
+local f = require("test.fixture")
+local native = require("yaca.native")
+local config = require("yaca.config")
+local op = f.op
+
+-- Find either native generation of RichEdit in the active page.
+--@param form integer Visible page.
+--@param index integer One-based index of the source or output control.
+--@return integer Test control handle.
+--@error Fails on a missing control.
+local function rich(form, index)
+    -- Either version may appear first during form creation.
+    --@param none Captures the page and desired editor index.
+    --@return integer|nil The requested child as soon as it is visible.
+    local function lookup()
+        return f.find(form, "RICHEDIT50W", nil, index) or f.find(form, "RichEdit20W", nil, index)
+    end
+    return f.until_ready(lookup, "editor " .. index)
+end
+
+-- Run the exact visible script and accept just this test-owned confirmation.
+--@param form integer Lua settings page.
+--@param code string Synthetic Lua input.
+--@return nil No return value.
+--@effect Starts the disposable worker without shell or model input.
+--@error Fails if an unexpected prompt was shown.
+local function run(form, code)
+    op(rich(form, 1), "text", code)
+    f.click(form, "Run")
+    local dialog = f.control(nil, "#32770", "Lua")
+    op(dialog, "menu", 6)
+end
+
+-- Verify the visible result of a completed worker or a syntax check.
+--@param output integer Read-only text control.
+--@param value string Literal expected output.
+--@return nil No return value.
+--@error Raises if the result does not reach the intended property page.
+local function expect(output, value)
+    -- Observe this fixture's output and nothing else on the desktop.
+    --@param none Captures the output handle and requested fragment.
+    --@return boolean True once the expected fragment is visible.
+    f.until_ready(function() return op(output, "text"):find(value, 1, true) ~= nil end, "Lua output " .. value)
+end
+
+-- The manual interpreter is independent of model availability and can be interrupted.
+--@param root string Isolated workspace.
+--@param data string Private INI and Context root.
+--@return nil No return value.
+--@effect Checks both transport sizes, the manual stop path and per-machine shell priority persistence.
+--@error Rejects script replay, leaked temporary input, a lost setting or a missing output.
+f.case("Integrated Lua, editor and shell preferences", function(root, data)
+    f.configure(data)
+    f.start(root, root)
+    local main = f.control(nil, nil, "New chat  -  yaca")
+    local shells = f.menu(main, 1211, "Command shells")
+    local priority = f.control(shells, "ListBox")
+    assert(op(priority, "count") == 3)
+    f.click(shells, "Move down")
+    assert(config.load(data).shell_order[1] == "powershell")
+    local form = f.menu(main, 1212, "Lua")
+    f.click(form, "Offer the built-in Lua tool to the model")
+    -- Await the desktop's atomic configuration write before testing the independent editor.
+    --@param none Uses only the temporary profile.
+    --@return boolean True when model access to the interpreter is disabled.
+    f.until_ready(function() return not config.load(data).lua_enabled end, "disable Lua tool")
+    local editor, output = rich(form, 1), rich(form, 2)
+    op(editor, "text", "local a = 1")
+    f.click(form, "Check syntax")
+    expect(output, "Syntax check passed.")
+    run(form, "print('本机 Lua', 37 + 5)")
+    expect(output, "本机 Lua\t42")
+    run(form, "--" .. string.rep(" ", 69000) .. "\nprint('large script', _VERSION)")
+    expect(output, "large script\tLua 5.5")
+    run(form, "while true do end")
+    local stop = f.control(form, "Button", "Stop")
+    -- Verify the worker actually started before its cancellation.
+    --@param none Captures this page's Stop button.
+    --@return boolean True once execution owns a cancellation hook.
+    f.until_ready(function() return op(stop, "enabled") == 1 end, "manual worker")
+    op(stop, "click")
+    expect(output, "cancelled")
+    for _, entry in ipairs(native.fs_list(data)) do assert(not entry.name:match("lua%-.*%.tmp$")) end
+    op(editor, "text", "")
+    f.wait(410)
+    local page = f.menu(main, 1022, "Code editor")
+    local buffer = rich(page, 1)
+    op(buffer, "text", "local data = 'test' -- comment")
+    f.wait(450)
+    assert(op(buffer, "text") == "local data = 'test' -- comment")
+    op(buffer, "text", "")
+    f.wait(450)
+    f.menu(main, 1023, "Git repository")
+    op(main, "close")
+    f.exit(0)
+end)

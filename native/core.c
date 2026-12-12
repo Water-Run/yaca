@@ -9,6 +9,7 @@ Description: Implements text conversion helpers, the thread-safe event queue tha
 
 #include <stdlib.h>
 #include <string.h>
+#include <zlib.h>
 #include "mbedtls/platform_util.h"
 
 /* @struct yaca_event One queued event waiting for delivery to Lua on the UI thread.
@@ -492,6 +493,43 @@ static int l_text_decode(lua_State *L)
   return 1;
 }
 
+/* Convert edited Unicode text to the current ANSI code page. The caller checks an exact round trip.
+ * @param L lua_State* UTF-8 editor text.
+ * @return int result One byte string or nil when the conversion is unavailable.
+ * @ownership Releases the UTF-16 conversion. Temporary output belongs to Lua.
+ * @error Raises for invalid Unicode input.
+ */
+static int l_text_ansi(lua_State *L)
+{
+  WCHAR *text = yaca_check_wide(L, 1);
+  int bytes = WideCharToMultiByte(CP_ACP, 0, text, -1, NULL, 0, NULL, NULL);
+  char *output = bytes > 0 ? lua_newuserdatauv(L, bytes, 0) : NULL;
+  if (output && WideCharToMultiByte(CP_ACP, 0, text, -1, output, bytes, NULL, NULL) == bytes)
+    lua_pushlstring(L, output, bytes - 1);
+  else lua_pushnil(L);
+  free(text);
+  return 1;
+}
+
+/* Decode a bounded zlib stream from a loose object or the start of a packed Git entry.
+ * @param L lua_State* Compressed bytes and maximum uncompressed size.
+ * @return int result One uncompressed byte string or nil for a damaged, incomplete or oversized object.
+ * @ownership The bounded scratch buffer is managed by Lua.
+ * @error Rejects input or output bounds above four MiB.
+ */
+static int l_inflate(lua_State *L)
+{
+  size_t length;
+  const unsigned char *bytes = (const unsigned char *)luaL_checklstring(L, 1, &length);
+  lua_Integer limit = luaL_checkinteger(L, 2);
+  luaL_argcheck(L, length <= 4194304 && limit > 0 && limit <= 4194304, 2, "invalid object size");
+  uLongf count = (uLongf)limit;
+  unsigned char *buffer = lua_newuserdatauv(L, count, 0);
+  if (uncompress(buffer, &count, bytes, (uLong)length) == Z_OK) lua_pushlstring(L, (char *)buffer, count);
+  else lua_pushnil(L);
+  return 1;
+}
+
 /* Lua: now_ms() returns the low 32 bits of the system uptime in milliseconds.
  * @param L lua_State* Lua state receiving the value.
  * @return int result 1 value: milliseconds since system start (wraps after 49.7 days).
@@ -532,6 +570,8 @@ static const luaL_Reg core_functions[] = {
   {"timer_start", l_timer_start},
   {"timer_stop", l_timer_stop},
   {"text_decode", l_text_decode},
+  {"text_ansi", l_text_ansi},
+  {"inflate", l_inflate},
   {"now_ms", l_now_ms},
   {"random_bytes", l_random_bytes},
   {NULL, NULL}

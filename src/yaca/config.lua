@@ -10,15 +10,16 @@ local catalog = require("yaca.providers.catalog")
 local secret = require("yaca.secret")
 local ini = require("yaca.ini")
 local profiles = require("yaca.agent.permission")
+local remote = require("yaca.remote")
 local http = require("yaca.http")
 local util = require("yaca.util")
 local fsx = require("yaca.fsx")
 local appearance = require("yaca.ui.appearance")
 
-local M = {}
+local M = { shell_defaults = { "pwsh", "powershell", "cmd" }, styles = { "OpenCode", "DSH", "Codewhale" } }
 
 M.LIMITS = { context_window = { 4096, 10000000 }, max_tokens = { 0, 1000000 }, timeout = { 10, 3600 },
-    recent_limit = { 1, 100 }, log_size = { 1, 1024 } }
+    recent_limit = { 1, 100 }, log_size = { 1, 1024 }, lua_timeout = { 1, 1800 }, lua_budget = { 1, 1000 } }
 
 -- Parse an explicit decimal value using the bounds shared by settings and the INI reader.
 --@param key string Numeric model or network setting.
@@ -150,12 +151,15 @@ local function read_settings(data_dir, document, source)
     local path = util.join(data_dir, "config.ini")
     local protocol = (ini.get(document, "Model", "Protocol") or "openai"):lower()
     if protocol ~= "anthropic" then protocol = "openai" end
-    local permission = profiles.mode(ini.get(document, "Agent", "DefaultMode") or ini.get(document, "Agent", "Permission"))
+    local permission = profiles.mode(ini.get(document, "Agent", "DefaultMode"))
     local rules = {}
     for _, key in ipairs(profiles.axes) do
         rules[key] = (ini.get(document, "Permission.User", key) or (key == "Read" and "allow" or "confirm")):lower()
     end
     local language = (ini.get(document, "Interface", "Language") or "auto"):lower()
+    local remotes = remote.read(document)
+    local style = ini.get(document, "Agent", "PromptStyle")
+    if style ~= "DSH" and style ~= "Codewhale" then style = "OpenCode" end
     if language ~= "zh" and language ~= "en" then language = "auto" end
     local theme = (ini.get(document, "Interface", "Theme") or "time"):lower()
     local rotation = ini.get(document, "Log", "Rotation")
@@ -166,11 +170,12 @@ local function read_settings(data_dir, document, source)
     return {
         path = path,
         source = source,
-        ssh = { alias = ini.get(document, "SSH", "Alias") or "server",
-            host = ini.get(document, "SSH", "Host") or "", user = ini.get(document, "SSH", "User") or "",
-            port = integer(document, "SSH", "Port", 22, 1, 65535),
-            fingerprint = ini.get(document, "SSH", "HostKey") or "",
-            key = ini.get(document, "SSH", "PrivateKey") or "" },
+        remotes = remotes,
+        prompt_style = style,
+        shell_order = M.order(ini.get(document, "Agent", "ShellOrder"), M.shell_defaults),
+        lua_enabled = ini.get(document, "Lua", "OfferTool") ~= "0",
+        lua_timeout = integer(document, "Lua", "TimeoutSeconds", 30, 1, 1800),
+        lua_budget = integer(document, "Lua", "InstructionMillions", 200, 1, 1000),
         automatic = ini.get(document, "Updates", "Automatic") ~= "0",
         logging = ini.get(document, "Log", "Enabled") ~= "0",
         log_mode = rotation,
@@ -194,7 +199,8 @@ local function read_settings(data_dir, document, source)
         clock12 = ini.get(document, "Interface", "Clock") == "12",
         date_style = integer(document, "Interface", "DateStyle", 1, 1, 4),
         high_contrast = ini.get(document, "Interface", "HighContrast") == "1",
-        compact = ini.get(document, "Interface", "Compact") == "1",
+        prefer_sans = ini.get(document, "Interface", "PreferSans") ~= "0",
+        prefer_mono = ini.get(document, "Interface", "PreferMono") ~= "0",
         data_dir = data_dir,
         document = document,
         protocol = protocol,
@@ -222,7 +228,6 @@ local function read_settings(data_dir, document, source)
         light_start = light_start or appearance.default_start,
         light_end = light_end or appearance.default_end,
         animate = ini.get(document, "Interface", "Animate") ~= "0",
-        animations = (ini.get(document, "Interface", "Animations") or ini.get(document, "Interface", "Animate")) ~= "0",
     }
 end
 
@@ -237,19 +242,18 @@ function M.save(settings, fill, preferences_only)
     local document = settings.document and ini.parse(ini.serialize(settings.document)) or ini.new()
     ini.set(document, "Updates", "Automatic", settings.automatic == false and "0" or "1")
     if not preferences_only then
-        ini.set(document, "Yaca", "Format", "1")
+        ini.set(document, "Yaca", "Format", "2")
         ini.set(document, "Log", "Enabled", settings.logging == false and "0" or "1")
         ini.set(document, "Log", "Rotation", settings.log_mode or "daily")
         ini.set(document, "Log", "SizeMB", settings.log_size or 4)
         ini.set(document, "Backup", "Enabled", settings.backup and "1" or "0")
         ini.set(document, "Backup", "Directory", settings.backup_dir or "C:\\YACABAK")
-        local ssh = settings.ssh
-        ini.set(document, "SSH", "Alias", ssh.alias)
-        ini.set(document, "SSH", "Host", ssh.host)
-        ini.set(document, "SSH", "Port", ssh.port)
-        ini.set(document, "SSH", "User", ssh.user)
-        ini.set(document, "SSH", "HostKey", ssh.fingerprint)
-        ini.set(document, "SSH", "PrivateKey", ssh.key)
+        remote.write(document, settings.remotes or {})
+        ini.set(document, "Agent", "PromptStyle", settings.prompt_style or "OpenCode")
+        ini.set(document, "Agent", "ShellOrder", table.concat(settings.shell_order or M.shell_defaults, ","))
+        ini.set(document, "Lua", "OfferTool", settings.lua_enabled == false and "0" or "1")
+        ini.set(document, "Lua", "TimeoutSeconds", settings.lua_timeout or 30)
+        ini.set(document, "Lua", "InstructionMillions", settings.lua_budget or 200)
         ini.set(document, "Model", "Protocol", settings.protocol)
         if settings.effort ~= "default" or ini.get(document, "Model", "Effort") then
             ini.set(document, "Model", "Effort", settings.effort or "default")
@@ -314,12 +318,12 @@ function M.save(settings, fill, preferences_only)
         ini.set(document, "Interface", "LightStart", settings.light_start or appearance.default_start)
         ini.set(document, "Interface", "LightEnd", settings.light_end or appearance.default_end)
         ini.set(document, "Interface", "Animate", settings.animate == false and "0" or "1")
-        ini.set(document, "Interface", "Animations", settings.animations == false and "0" or "1")
         ini.set(document, "Interface", "TextScale", settings.text_scale or 100)
         ini.set(document, "Interface", "Clock", settings.clock12 and 12 or 24)
         ini.set(document, "Interface", "DateStyle", settings.date_style or 1)
         ini.set(document, "Interface", "HighContrast", settings.high_contrast and "1" or "0")
-        ini.set(document, "Interface", "Compact", settings.compact and "1" or "0")
+        ini.set(document, "Interface", "PreferSans", settings.prefer_sans == false and "0" or "1")
+        ini.set(document, "Interface", "PreferMono", settings.prefer_mono == false and "0" or "1")
     end
     local source = settings.source
     local bytes = source and source ~= "" and ini.merge(source, document, fill) or ini.serialize(document, M.HEADER)
@@ -402,12 +406,12 @@ local function validate(bytes)
     local document = ini.parse(bytes)
     if document.invalid then return nil, "line " .. document.invalid end
     local format = ini.get(document, "Yaca", "Format")
-    if format and format ~= "1" then return nil, "unsupported format" end
-    local known = { Model = true, Agent = true, Interface = true, Input = true, SSH = true, Updates = true,
-        Network = true, Backup = true, Log = true }
+    if format and format ~= "2" then return nil, "unsupported format" end
+    local known = { Model = true, Agent = true, Interface = true, Input = true, Updates = true,
+        Network = true, Backup = true, Log = true, Remote = true, Lua = true }
     local recognized = format or #document.order == 1
     for _, name in ipairs(document.order) do
-        if name:match("^Model%.") or (name:match("^Permission%.") and name ~= "Permission.User") then return nil, "legacy profiles" end
+        if name == "SSH" or name:match("^Model%.") or (name:match("^Permission%.") and name ~= "Permission.User") then return nil, "legacy profiles" end
         if known[name] or name == "Permission.User" then recognized = true end
     end
     if not recognized then return nil, "unrecognized sections" end

@@ -98,9 +98,9 @@ end
 function M.changed(tab)
     M.flush(tab)
     for _, section in pairs(tab.sections or {}) do
-        if section.invalid then return true end
+        if section.invalid or section.dirty or section.running then return true end
     end
-    return tab.invalid == true
+    return tab.invalid == true or tab.dirty == true or tab.running == true
 end
 
 -- Test a saved focus target after the user has switched pages.

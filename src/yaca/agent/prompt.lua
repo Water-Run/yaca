@@ -11,6 +11,11 @@ local fsx = require("yaca.fsx")
 local permission = require("yaca.agent.permission")
 
 local M = {}
+local styles = {
+    OpenCode = "OpenCode approach: read the immediate context, follow project conventions, make focused edits and run the closest available checks. Keep progress concise and report file paths and verification results.",
+    DSH = "DSH approach: keep a stable task objective across steps. Use native tool calls, gather evidence in small bounded batches, interpret every returned result, then choose the next action. Carry over unresolved work and distinguish completed, failed and cancelled calls.",
+    Codewhale = "Codewhale approach: establish a short plan and checkpoints for nontrivial work. Keep independent investigations separate, inspect the working tree before and after edits, and close with a compact record of changes, tests and remaining risks.",
+}
 
 M.INSTRUCTION_FILES = { "AGENTS.md", "CLAUDE.md", "YACA.md" }
 M.INSTRUCTION_LIMIT = 32768
@@ -100,9 +105,10 @@ end
 --@param info table Actual Windows version and process architecture.
 --@return string Compact environment-specific tool guidance.
 function M.guidance(context, info)
-    local names, enabled = {}, {}
+    local names, enabled, shells = {}, {}, {}
     for _, tool in ipairs(context.definitions or {}) do
         names[#names + 1], enabled[tool.name] = tool.name, true
+        if tool.name == "pwsh" or tool.name == "powershell" or tool.name == "exec" then shells[#shells + 1] = tool.name end
     end
     local notes = { "Available now: " .. (#names == 0 and "no tools" or table.concat(names, ", ")) }
     if info.wow64 then
@@ -114,11 +120,16 @@ function M.guidance(context, info)
     if enabled.read then notes[#notes + 1] = "Use read with offset and limit for long text. An excerpt or truncated result cannot establish that a file contains no other matches." end
     if enabled.edit then notes[#notes + 1] = "For existing files use precise edit replacements after reading the relevant content. Avoid a full rewrite unless the task calls for it." end
     if enabled.lua then
+        notes[#notes + 1] = "An integrated Lua interpreter is already available as the lua tool. Use the tool directly, never invoke lua.exe via the shell. Budget: " .. (context.lua_budget or 200) .. " million instructions, " .. (context.lua_timeout or 30) .. " seconds."
+        if not enabled.pwsh or info.major < 6 or (info.major == 6 and info.minor <= 1) then
+            notes[#notes + 1] = "Prefer built-in Lua to modern shell syntax for local log analysis, filtering and aggregation. For example, read a bounded prefix with local s = assert(fs.read('backup.log', 65536)), then count matches with string.gmatch. Do not assume modern PowerShell or other runtimes exist."
+        end
         notes[#notes + 1] = "The lua tool embeds " .. native.lua_release .. " in this process. Prefer it for bounded calculations, text parsing and grouping log records without installing Python, Lua or modules. Each call has a fresh environment and an instruction budget. Return or print a compact result."
         notes[#notes + 1] = "Use fs.stat, fs.list, fs.read and fs.write with UTF-8 Windows paths. Relative paths use this workspace. For standard io and os calls use the absolute workspace variable. Lua has real account rights. Avoid blocking I/O and avoid loading large files into RAM."
     end
+    if #shells > 0 then notes[#notes + 1] = "Prefer " .. shells[1] .. " for shell tasks. Available shell order: " .. table.concat(shells, ", ") .. ". Use exec for CMD syntax only." end
     if enabled.pwsh or enabled.powershell then
-        notes[#notes + 1] = "Prefer " .. (enabled.pwsh and "pwsh" or "powershell") .. " when a command is needed. Check the installed version first. Windows PowerShell 1.0 may lack $PSVersionTable; $Host.Version works there. Use explicit parameters and noninteractive syntax."
+        notes[#notes + 1] = "Check the installed version first. Windows PowerShell 1.0 may lack $PSVersionTable; $Host.Version works there. Use explicit parameters and noninteractive syntax."
         notes[#notes + 1] = "Use the PowerShell tool directly. On 1.0, use explicit comparisons and Where-Object script blocks. Avoid -in, -notin, Get-CimInstance, Get-Content -Tail, JSON cmdlets and newer pipeline syntax. Use the built-in file tools for encoding-sensitive logs."
     end
     if enabled.exec then notes[#notes + 1] = "exec uses cmd.exe. Quote paths containing spaces and check exit status. Do not assume Unix utilities, a persistent current directory, or an interactive desktop." end
@@ -134,7 +145,7 @@ function M.build(context)
     local system, info = M.system_line()
     local admin = native.sys_admin()
     local lines = {
-        ROLE, "", "Current Windows session",
+        ROLE, "", styles[context.prompt_style] or styles.OpenCode, "", "Current Windows session",
         "System: " .. system .. " / yaca x86",
         "Computer: " .. info.computer .. ", account: " .. info.user,
         "Token: " .. (admin == nil and "unknown" or admin and "administrator enabled" or "not elevated"),

@@ -97,13 +97,80 @@ static DWORD WINAPI proc_reader(LPVOID parameter)
   return 0;
 }
 
-/* Lua: proc_start(command_line, cwd) starts a hidden child with merged output events.
- * @param L lua_State* Lua state holding the full command line and working directory.
+/* @struct script_input Single-use pipe owned by a script sender thread.
+ * @field pipe HANDLE Non-inheritable write end.
+ * @field bytes DWORD Valid source length.
+ * @field data char[] Owned UTF-8 source bytes copied from the Lua state.
+ */
+typedef struct script_input {
+  HANDLE pipe;
+  DWORD bytes;
+  char data[];
+} script_input;
+
+/* Transfer an editor snapshot to a private worker without a disk file or command-line quoting.
+ * @param parameter LPVOID Owned script_input allocated by the UI thread.
+ * @return DWORD result Zero after EOF or child cancellation.
+ * @ownership Closes the writer and releases the source copy even after a broken pipe.
+ */
+static DWORD WINAPI send_script(LPVOID parameter)
+{
+  script_input *input = parameter;
+  yaca_write_all(input->pipe, input->data, input->bytes);
+  CloseHandle(input->pipe);
+  free(input);
+  return 0;
+}
+
+/* Prepare a private, seekable input on older systems or for larger scripts. Never publish a usable pathname.
+ * @param inherit SECURITY_ATTRIBUTES* Inheritable anonymous child handle attributes.
+ * @param input const_char* UTF-8 source snapshot.
+ * @param size DWORD Source byte count, already limited to 2 MiB.
+ * @return HANDLE result Temporary file handle positioned at byte zero, or INVALID_HANDLE_VALUE on failure.
+ * @ownership The inherited file disappears after the last handle closes, including on process termination.
+ * @effect Refuses reparse points in the data root and never replaces an existing file.
+ */
+static HANDLE script_file(SECURITY_ATTRIBUTES *inherit, const char *input, DWORD size)
+{
+  WCHAR path[32768], *tail;
+  DWORD n = GetModuleFileNameW(NULL, path, 32768);
+  if (!n || n >= 32650 || !(tail = wcsrchr(path, L'\\'))) {
+    SetLastError(ERROR_FILENAME_EXCED_RANGE);
+    return INVALID_HANDLE_VALUE;
+  }
+  wcscpy(tail, L"\\__yaca__");
+  DWORD attrs = GetFileAttributesW(path);
+  if (attrs == INVALID_FILE_ATTRIBUTES || !(attrs & FILE_ATTRIBUTE_DIRECTORY) || (attrs & FILE_ATTRIBUTE_REPARSE_POINT)) {
+    SetLastError(ERROR_PATH_NOT_FOUND);
+    return INVALID_HANDLE_VALUE;
+  }
+  tail = path + wcslen(path);
+  static LONG sequence;
+  wsprintfW(tail, L"\\lua-%08lx-%08lx-%08lx.tmp", GetCurrentProcessId(), GetTickCount(), InterlockedIncrement(&sequence));
+  HANDLE file = CreateFileW(path, GENERIC_READ | GENERIC_WRITE | DELETE, 0, inherit, CREATE_NEW,
+                            FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE, NULL);
+  if (file == INVALID_HANDLE_VALUE) return file;
+  if (!yaca_write_all(file, input, size) || SetFilePointer(file, 0, NULL, FILE_BEGIN) != 0) {
+    DWORD code = GetLastError();
+    CloseHandle(file);
+    SetLastError(code);
+    return INVALID_HANDLE_VALUE;
+  }
+  return file;
+}
+
+/* Lua: proc_start(command_line, cwd, source?) starts a hidden child with merged output events.
+ * @param L lua_State* Full command line, working directory and optional bounded Lua source for the child.
  * @return int result 1 on success (yaca process id), 2 on failure (nil, message).
- * @effect Starts a process and a reader thread.
+ * @effect Starts a process, a reader thread and, for scripts, a bounded asynchronous input writer.
+ * @error Raises on an oversized source or invalid arguments.
  */
 static int l_proc_start(lua_State *L)
 {
+  size_t input_bytes = 0;
+  const char *input = luaL_optlstring(L, 3, NULL, &input_bytes);
+  luaL_argcheck(L, input_bytes <= 2 * 1024 * 1024, 3, "script exceeds 2 MiB");
+  HANDLE sender = NULL;
   WCHAR *directory;
   WCHAR *command = yaca_check_wide_pair(L, 1, 2, &directory);
   SECURITY_ATTRIBUTES inherit;
@@ -127,8 +194,18 @@ static int l_proc_start(lua_State *L)
   }
   null_input = INVALID_HANDLE_VALUE;
   if (SetHandleInformation(read_end, HANDLE_FLAG_INHERIT, 0)) {
-    null_input = CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, &inherit,
-                             OPEN_EXISTING, 0, NULL);
+    if (input) {
+      HANDLE reader = NULL;
+      if (input_bytes <= 65536 && CreatePipe(&reader, &sender, &inherit, 0)) {
+        if (SetHandleInformation(sender, HANDLE_FLAG_INHERIT, 0)) null_input = reader;
+        else { CloseHandle(reader); CloseHandle(sender); sender = NULL; }
+      }
+      if (null_input == INVALID_HANDLE_VALUE) {
+        sender = NULL;
+        null_input = script_file(&inherit, input, (DWORD)input_bytes);
+      }
+    } else null_input = CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, &inherit,
+                                     OPEN_EXISTING, 0, NULL);
   }
   if (null_input == INVALID_HANDLE_VALUE) {
     code = GetLastError();
@@ -153,6 +230,7 @@ static int l_proc_start(lua_State *L)
     CloseHandle(read_end);
     CloseHandle(write_end);
     CloseHandle(null_input);
+    if (sender) CloseHandle(sender);
     free(command);
     free(directory);
     return yaca_push_win_error(L, "start process", code);
@@ -161,6 +239,27 @@ static int l_proc_start(lua_State *L)
   free(directory);
   CloseHandle(write_end);
   CloseHandle(null_input);
+  if (sender) {
+    script_input *pending = malloc(sizeof(*pending) + input_bytes);
+    HANDLE writer = NULL;
+    if (pending) {
+      pending->pipe = sender;
+      pending->bytes = (DWORD)input_bytes;
+      memcpy(pending->data, input, input_bytes);
+      writer = CreateThread(NULL, 0, send_script, pending, 0, NULL);
+    }
+    if (!writer) {
+      code = pending ? GetLastError() : ERROR_OUTOFMEMORY;
+      free(pending);
+      CloseHandle(sender);
+      CloseHandle(read_end);
+      TerminateProcess(info.hProcess, 1);
+      CloseHandle(info.hThread);
+      CloseHandle(info.hProcess);
+      return yaca_push_win_error(L, "script input", code);
+    }
+    CloseHandle(writer);
+  }
   job = CreateJobObjectW(NULL, NULL);
   if (job != NULL && !AssignProcessToJobObject(job, info.hProcess)) {
     CloseHandle(job);

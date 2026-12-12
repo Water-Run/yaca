@@ -669,23 +669,24 @@ function M.appearance(owner, settings, on_saved)
     local finish = kit.create("edit", form, { mono = true })
     local hint = kit.create("label", form, { muted = true, small = true })
     local size_label = kit.create("label", form, { text = t("reading_size") })
-    local size = kit.create("combo", form)
-    local steps = { 85, 100, 110, 125, 150 }
-    kit.items(size, { "85%", "100%", "110%", "125%", "150%" }, index_of(steps, settings.text_scale))
+    local size = kit.create("slider", form, { value = settings.text_scale })
+    local amount = kit.create("label", form, { text = settings.text_scale .. "%", right = true })
+    native.ui_tip(size, t("reading_size"))
     local contrast = kit.create("check", form, { text = t("contrast") })
-    local compact = kit.create("check", form, { text = t("compact_ui") })
-    local animate = kit.create("check", form, { text = t("animate") })
-    local effects = kit.create("check", form, { text = t("animations") })
-    native.ui_checked(effects, settings.animations ~= false)
-    native.ui_tip(effects, t("animation_hint"))
+    local sans = kit.create("check", form, { text = t("prefer_sans") })
+    local mono = kit.create("check", form, { text = t("prefer_mono") })
+    local animate = kit.create("check", form, { text = t("animations") })
+    native.ui_tip(animate, t("animation_hint"))
     local note = kit.create("label", form, { text = t("theme_hint"), small = true, muted = true })
     local preview = kit.create("rich", form)
     owner.mark = { hero = kit.create("logo", form), shown = true, reduced = not settings.animate }
     native.ui_checked(contrast, settings.high_contrast)
-    native.ui_checked(compact, settings.compact)
+    native.ui_checked(sans, settings.prefer_sans)
+    native.ui_checked(mono, settings.prefer_mono)
     native.ui_checked(animate, settings.animate)
     native.ui_rich_append(preview, "yaca\r", { bold = true, color = { 0x112b91, 0xa7bdff } })
     native.ui_rich_append(preview, t("preview_text"), {})
+    native.ui_rich_append(preview, "\nlocal t = os.date('%H:%M')", { mono = true, color = { 0x196b44, 0x78ceac } })
     native.ui_rich_top(preview)
     -- Fit the visual sample below the controls without allocating a separate window.
     --@param w integer Logical width.
@@ -705,11 +706,13 @@ function M.appearance(owner, settings, on_saved)
         kit.place(hint, x, y + 102, span, 38)
         x, y, span = kit.group(form, 2, t("display_options"), 12, 187, w - 24, 156)
         kit.place(size_label, x, y + 6, 131, 23)
-        kit.place(size, x + 138, y, math.min(180, span - 138), 194)
+        local slider_w = math.min(370, span - 201)
+        kit.place(size, x + 138, y - 2, slider_w, 33)
+        kit.place(amount, x + 144 + slider_w, y + 6, 51, 23)
         kit.place(contrast, x, y + 40, half, 24)
-        kit.place(compact, right, y + 40, half, 24)
-        kit.place(effects, x, y + 69, half, 24)
-        kit.place(animate, right, y + 69, half, 24)
+        kit.place(animate, right, y + 40, half, 24)
+        kit.place(sans, x, y + 69, half, 24)
+        kit.place(mono, right, y + 69, half, 24)
         kit.place(note, x, y + 96, span, 30)
         local available = math.min(h - 360, 216)
         x, y, span = kit.group(form, 3, t("preview_group"), 12, 352, w - 24, available)
@@ -730,7 +733,6 @@ function M.appearance(owner, settings, on_saved)
         end
         native.ui_enable(start, settings.theme == "time")
         native.ui_enable(finish, settings.theme == "time")
-        native.ui_enable(animate, settings.animations ~= false)
     end
     -- Validate the interval before updating the display.
     --@param event table Native control notification.
@@ -743,10 +745,9 @@ function M.appearance(owner, settings, on_saved)
         local from, until_time = appearance.schedule(native.ui_text(start), native.ui_text(finish))
         owner.invalid = theme == "time" and not from
         native.ui_text(hint, t(owner.invalid and "bad_hours" or settings.clock12 and "hours_hint_12" or "hours_hint"))
-        native.ui_enable(animate, native.ui_checked(effects))
-        local changes = { theme = theme, animate = native.ui_checked(animate), animations = native.ui_checked(effects),
-            compact = native.ui_checked(compact),
-            text_scale = steps[native.ui_index(size)], high_contrast = native.ui_checked(contrast),
+        local changes = { theme = theme, animate = native.ui_checked(animate),
+            prefer_sans = native.ui_checked(sans), prefer_mono = native.ui_checked(mono),
+            text_scale = native.ui_index(size), high_contrast = native.ui_checked(contrast),
             light_start = from, light_end = until_time }
         local different = false
         for key, value in pairs(changes) do if settings[key] ~= value then different = true end end
@@ -757,84 +758,23 @@ function M.appearance(owner, settings, on_saved)
     end
     kit.on(form, "reload", reload)
     kit.on(mode, "select", changed)
-    kit.on(size, "select", changed)
+    -- Show the exact thumb position immediately and commit one preference change after the drag.
+    --@param event table Native trackbar change, including keyboard steps.
+    --@return nil No return value.
+    --@effect Updates only the live text preview while the user is dragging.
+    kit.on(size, "select", function(event)
+        local scale = native.ui_index(size)
+        native.ui_text(amount, scale .. "%")
+        native.ui_zoom(preview, scale)
+        kit.edited(owner, changed)
+    end)
     for _, control in ipairs({ start, finish }) do kit.on(control, "change", changed) end
-    for _, control in ipairs({ contrast, compact, animate, effects }) do kit.on(control, "click", changed) end
+    for _, control in ipairs({ contrast, sans, mono, animate }) do kit.on(control, "click", changed) end
     reload()
     kit.show_modal(form, owner)
     motion.set(owner.mark, "welcome")
     native.ui_focus(mode)
     return form
-end
-
--- Configure a pinned SSH target. Only a complete validated record can replace the previous one.
---@param owner table SSH tab.
---@param settings table Current portable preferences.
---@param saved function Applies the new target to idle conversations.
---@return integer Form handle.
---@effect Persists public fields only. The password remains local to this process.
-function M.ssh(owner, settings, saved)
-    local ssh = require("yaca.agent.ssh")
-    local dialog = kit.form(owner, { text = t("ssh_title"), resize = true, min_width = 450, min_height = 435 })
-    local edits, labels = {}, {}
-    local order = { "alias", "host", "port", "user", "fingerprint", "key", "secret" }
-    for _, name in ipairs(order) do
-        labels[name] = kit.create("label", dialog, { text = t(name == "fingerprint" and "ssh_pin" or "ssh_" .. name) })
-        edits[name] = kit.create("edit", dialog, { text = tostring(settings.ssh[name] or ""), password = name == "secret" })
-    end
-    local hint = kit.create("label", dialog, { text = t("ssh_hint"), muted = true, small = true })
-    -- Keep trust and authentication separate from host selection. Reserve the full field for the fingerprint.
-    --@param w integer Logical page width.
-    --@param h integer Logical page height.
-    --@return nil No return value.
-    --@effect Resizes the active editor without rereading credentials.
-    kit.reflow(dialog, function(w, h)
-        local x, y, span = kit.group(dialog, 1, t("server_settings"), 12, 6, w - 24, 186)
-        local label = math.min(158, span // 3)
-        for i, name in ipairs(order) do
-            if i == 5 then x, y, span = kit.group(dialog, 2, t("authentication"), 12, 201, w - 24, 222) end
-            kit.place(labels[name], x, y + 6, label - 5, 23)
-            local field_width = name == "port" and 100 or span - label
-            kit.place(edits[name], x + label, y, field_width, 30)
-            y = y + 37
-        end
-        kit.place(hint, x, y + 5, span, 72)
-    end)
-    -- Validate the host fingerprint and port before changing a connection.
-    --@param none Reads all fields in this editor.
-    --@return nil No return value.
-    --@effect Keeps invalid data in the editor and prevents use of a password with a different endpoint.
-    local function apply()
-        local target = {}
-        for key, edit in pairs(edits) do target[key] = util.trim(native.ui_text(edit)) end
-        target.secret = native.ui_text(edits.secret)
-        target.port = math.tointeger(tonumber(target.port) or 0)
-        if target.host == "" then
-            target = { alias = "server", host = "", port = 22, user = "", key = "", fingerprint = "" }
-        elseif not ssh.valid(target) then
-            owner.invalid = true
-            native.ui_text(hint, t("ssh_invalid"))
-            return
-        end
-        local ok, err = config.change(settings, { ssh = target })
-        owner.invalid = not ok
-        native.ui_text(hint, ok and t("ssh_hint") or tostring(err))
-        if ok then saved() end
-    end
-    -- Forget any previously entered SSH password when the account or key changes.
-    --@param event table Edit notification.
-    --@return nil No return value.
-    --@effect Schedules validation after a short typing pause.
-    local function change(event)
-        if event.id ~= edits.secret and event.id ~= edits.alias and native.ui_text(edits.secret) ~= "" then
-            native.ui_text(edits.secret, "")
-        end
-        kit.edited(owner, apply)
-    end
-    for _, edit in pairs(edits) do kit.on(edit, "change", change) end
-    kit.show_modal(dialog, owner)
-    native.ui_focus(edits.host)
-    return dialog
 end
 
 -- Show all live connections and offer immediate reordering, editing and independent checks.
@@ -1224,7 +1164,7 @@ function M.priorities(owner, settings, saved)
     native.ui_focus(list)
 end
 
--- Group default mode, confirmation, mode order, User rules and allowed shell discovery.
+-- Group default mode, confirmation, mode order, User rules and the working style.
 --@param owner table Permission preferences.
 --@param settings table Portable preferences.
 --@param saved function Publishes changes to idle pages and the running permission guard.
@@ -1236,9 +1176,7 @@ function M.modes(owner, settings, saved)
     local default = kit.create("combo", form)
     kit.items(default, permission.labels, index_of(permission.order, settings.default_mode))
     local confirm = kit.create("check", form, { text = t("confirm_yolo") })
-    local shells = kit.create("check", form, { text = t("prefer_shell") })
     native.ui_checked(confirm, settings.confirm_yolo)
-    native.ui_checked(shells, settings.prefer_shell)
     local modes = kit.create("list", form, { reorder = true, row_height = 34 })
     local up = kit.create("button", form, { text = t("move_up") })
     local down = kit.create("button", form, { text = t("move_down") })
@@ -1249,6 +1187,9 @@ function M.modes(owner, settings, saved)
         kit.items(fields[axis], { t("permitted"), t("prompt_each"), t("blocked"), t("auto_review") },
             index_of(permission.choices, settings.user_rules[axis]))
     end
+    local style_label = kit.create("label", form, { text = t("prompt_style") })
+    local style = kit.create("combo", form)
+    kit.items(style, config.styles, index_of(config.styles, settings.prompt_style))
     local text = kit.create("multiline", form, { text = settings.user_prompt:gsub("\n", "\r\n") })
     local note = kit.create("label", form, { text = t("scope_note"), small = true, muted = true })
     -- Assign the flexible bottom area to the User instructions.
@@ -1261,8 +1202,9 @@ function M.modes(owner, settings, saved)
         local split = math.min(330, (w - 36) * 39 // 100)
         kit.place(label, x, y + 6, 165, 24)
         kit.place(default, x + 170, y, 163, 178)
-        kit.place(confirm, x, y + 36, span, 25)
-        kit.place(shells, x, y + 63, span, 25)
+        kit.place(style_label, x, y + 41, 165, 24)
+        kit.place(style, x + 170, y + 35, 163, 155)
+        kit.place(confirm, x, y + 70, span, 25)
         local mx, my, mw = kit.group(form, 2, t("mode_order"), 12, 142, split, 212)
         local rx, ry, rw = kit.group(form, 3, t("user_rules"), split + 24, 142, w - split - 36, 212)
         kit.place(modes, mx, my, mw, 136)
@@ -1271,7 +1213,7 @@ function M.modes(owner, settings, saved)
         local caption = math.min(158, rw * 43 // 100)
         for i, axis in ipairs(permission.axes) do
             kit.place(labels[axis], rx, ry + 6 + (i - 1) * 35, caption - 3, 24)
-            kit.place(fields[axis], rx + caption, ry + (i - 1) * 35, rw - caption, 160)
+            kit.place(fields[axis], rx + caption, ry + (i - 1) * 35, math.min(248, rw - caption), 160)
         end
         x, y, span = kit.group(form, 4, t("user_prompt"), 12, 363, w - 24, h - 375)
         kit.place(text, x, y, span, h - y - 73)
@@ -1316,7 +1258,7 @@ function M.modes(owner, settings, saved)
     --@effect Attaches the current policy to the live harness after a successful write.
     local function apply(event)
         local changes = { default_mode = permission.order[native.ui_index(default)], user_rules = {},
-            prefer_shell = native.ui_checked(shells), confirm_yolo = native.ui_checked(confirm),
+            prompt_style = config.styles[native.ui_index(style)], confirm_yolo = native.ui_checked(confirm),
             user_prompt = util.lf(native.ui_text(text)) }
         if changes.confirm_yolo and changes.default_mode == "yolo" and settings.default_mode ~= "yolo"
             and native.ui_message(form, "Yolo", t("default_confirm"), "yesno") ~= "yes" then
@@ -1335,7 +1277,7 @@ function M.modes(owner, settings, saved)
     kit.on(modes, "reorder", move)
     kit.on(default, "select", apply)
     kit.on(confirm, "click", apply)
-    kit.on(shells, "click", apply)
+    kit.on(style, "select", apply)
     for _, field in pairs(fields) do kit.on(field, "select", apply) end
     -- Persist only the settled prompt or the final edit on navigation.
     --@param event table Multiline edit.

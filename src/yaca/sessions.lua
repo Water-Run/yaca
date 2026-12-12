@@ -318,7 +318,7 @@ function M.relocate(directory, workspace, expected, destination)
     return retire_workspace(directory, workspace, expected, destination)
 end
 
--- Save one complete XML generation. Imported history and explicitly rebound workspaces fork on write.
+-- Save one complete XML generation. A changed workspace forks on write.
 --@param data_dir string Absolute portable data directory.
 --@param session table In-memory session with its last published revision fingerprint.
 --@return boolean|nil True on successful publication.
@@ -328,7 +328,7 @@ function M.save(data_dir, session)
     if #session.messages == 0 then return true end
     local id = session.id
     local parent = M.location(id)
-    local fork = session.imported or not parent or M.mirror(parent) ~= M.mirror(session.workspace)
+    local fork = not parent or M.mirror(parent) ~= M.mirror(session.workspace)
     if fork then id = address(session.workspace) end
     local path, err = resolve(data_dir, id, true)
     if not path then return nil, err end
@@ -360,7 +360,7 @@ function M.save(data_dir, session)
     local function guarded() return native.fs_locked(path .. ".yaca-lock", publish) end
     local saved, reason = native.fs_locked(util.join(physical(data_dir), "CONTEXT\\.workspace-lock"), guarded)
     if not saved then return nil, reason end
-    session.id, session.updated, session.imported = id, now, nil
+    session.id, session.updated = id, now
     session.generation, session.revision = generation, revision
     catalog[path] = nil
     return true

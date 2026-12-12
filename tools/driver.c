@@ -233,6 +233,10 @@ static int operate(lua_State *L)
   } else if (!strcmp(action, "scrollbar")) result = send_control(window, WM_VSCROLL, arg, 0);
   else if (!strcmp(action, "property")) result = send_control(window, TCM_SETCURFOCUS, arg - 1, 0);
   else if (!strcmp(action, "categories")) result = send_control(window, TCM_GETITEMCOUNT, 0, 0);
+  else if (!strcmp(action, "slider")) {
+    send_control(window, TBM_SETPOS, TRUE, arg);
+    result = PostMessageW(GetParent(window), WM_HSCROLL, TB_ENDTRACK, (LPARAM)window);
+  }
   else if (!strcmp(action, "click")) result = PostMessageW(window, BM_CLICK, 0, 0);
   else if (!strcmp(action, "close")) result = PostMessageW(window, WM_CLOSE, 0, 0);
   else if (!strcmp(action, "menu")) result = PostMessageW(window, WM_COMMAND, arg, 0);

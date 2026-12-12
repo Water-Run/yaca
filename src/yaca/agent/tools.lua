@@ -94,12 +94,13 @@ end
 --@param command_line string Full command line for CreateProcess.
 --@param directory string Working directory.
 --@param timeout_seconds integer Time limit after which the process tree is killed.
+--@param source string|nil Private source to send via the worker's standard input.
 --@return string Output text decoded to UTF-8.
 --@return integer|nil Exit code, or nil when the process could not start.
 --@return string|nil "timeout", "cancelled" or a start error.
 --@effect Starts processes and yields until they exit.
-local function run_process(context, command_line, directory, timeout_seconds)
-    local id, err = native.proc_start(command_line, directory)
+local function run_process(context, command_line, directory, timeout_seconds, source)
+    local id, err = native.proc_start(command_line, directory, source)
     if not id then return "", nil, err end
     local chunks, size, timed_out = {}, 0, false
     -- Keep process output up to a generous cap and wake the tool when the process exits.
@@ -683,6 +684,21 @@ local function workspace_fs(context, operation)
     end
 end
 
+-- Run the editor or an approved model script in a second copy of this executable.
+--@param context table Verified working directory, cancellation hook, timeout and instruction budget.
+--@param source string UTF-8 Lua source. Never placed on disk or in command arguments.
+--@return string Standard output or an error diagnostic.
+--@return boolean True on failure, cancellation or timeout.
+--@effect Starts a separate Lua process and waits through the scheduler. File I/O uses the selected workspace.
+function M.script(context, source)
+    local budget = math.min(1000, math.max(1, math.tointeger(context.lua_budget) or 200))
+    local timeout = math.min(1800, math.max(1, math.tointeger(context.lua_timeout) or 30))
+    local command = '"' .. assert(native.fs_exe_path()) .. '" --lua-stdio ' .. budget
+    local text, code, reason = run_process(context, command, context.workspace, timeout, source)
+    if reason then return text .. "\n[" .. reason .. "]", true end
+    return text, code ~= 0
+end
+
 M.lua = {
     name = "lua",
     kind = "lua",
@@ -711,6 +727,7 @@ M.lua = {
     --@return boolean True when the code failed.
     --@effect Runs the approved code with file and process access under the current account.
     run = function(context, args)
+        if context.isolated_lua then return M.script(context, args.code) end
         local output = {}
         local environment = {}
         for _, name in ipairs({ "assert", "error", "ipairs", "next", "pairs", "pcall", "select", "tonumber",
@@ -720,6 +737,7 @@ M.lua = {
         environment.string, environment.table, environment.math = string, table, math
         environment.utf8, environment.os, environment.io = utf8, os, io
         environment.workspace = context.workspace
+        environment._VERSION = _VERSION
         environment.fs = {
             read = workspace_fs(context, native.fs_read),
             write = workspace_fs(context, native.fs_write),
@@ -737,13 +755,14 @@ M.lua = {
         local chunk, err = load(tostring(args.code or ""), "=lua", "t", environment)
         if not chunk then return "Syntax error: " .. tostring(err), true end
         local thread = coroutine.create(chunk)
+        local millions = math.min(1000, math.max(1, math.tointeger(context.lua_budget) or 200))
         -- Abort code that runs too long so the window stays responsive.
         --@param none No arguments.
         --@return nil Does not return normally once the budget is spent.
         --@error Raises inside the approved Lua coroutine to stop it when the instruction budget expires.
         debug.sethook(thread, function()
-            error("stopped: the code used its instruction budget (about 200 million steps)", 0)
-        end, "", 200000000)
+            error("stopped: the code used its instruction budget (" .. millions .. " million steps)", 0)
+        end, "", millions * 1000000)
         local results = table.pack(coroutine.resume(thread))
         local text = table.concat(output, "\n")
         if not results[1] then return util.clip_middle(text .. (text ~= "" and "\n" or "") .. "Error: " .. tostring(results[2]), M.RESULT_LIMIT), true end
@@ -772,7 +791,7 @@ M.ssh = {
     --@param args table Validated SSH command.
     --@return string Approval text.
     describe = function(context, args)
-        local remote = context.ssh
+        local remote = assert(ssh.target(context.ssh, args.target))
         return remote.user .. "@" .. remote.host .. ":" .. remote.port .. "\n\n" .. args.command
     end,
     run = ssh.run,
@@ -785,17 +804,26 @@ M.ORDER = { "list", "read", "search", "write", "edit", "rename", "delete", "pwsh
 --@param user table|nil User-defined rules.
 --@param shells table|nil Executables discovered for this turn.
 --@param remote table|nil Pinned SSH destination, never copied into a model request.
+--@param settings table|nil Live Lua availability and shell priority preferences.
 --@return table Array of {name, description, parameters}.
-function M.definitions(mode, user, shells, remote)
+function M.definitions(mode, user, shells, remote, settings)
     local matrix = permission.matrix(type(mode) == "string" and mode or mode and "readonly" or "standard", user)
-    local result = {}
+    local result, aliases = {}, ssh.aliases(remote)
+    local order = settings and settings.shell_order
+    local next_shell = 0
     for _, name in ipairs(M.ORDER) do
+        local name = name
+        if order and (name == "exec" or name == "pwsh" or name == "powershell") then
+            next_shell = next_shell + 1
+            name = order[next_shell] == "cmd" and "exec" or order[next_shell]
+        end
         local tool = M[name]
         local available = (name ~= "pwsh" and name ~= "powershell") or (shells and shells[name])
-        if name == "ssh" then available = ssh.ready(remote) end
+        if name == "ssh" then available = #aliases > 0 end
+        if name == "lua" and settings and settings.lua_enabled == false then available = false end
         if available and permission.rule(matrix, tool.kind, name) ~= "deny" then
             local description = tool.description
-            if name == "ssh" then description = description .. " Target alias: " .. remote.alias end
+            if name == "ssh" then description = description .. " Target aliases: " .. table.concat(aliases, ", ") end
             result[#result + 1] = { name = tool.name, description = description, parameters = tool.parameters }
         end
     end

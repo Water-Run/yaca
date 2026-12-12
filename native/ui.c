@@ -11,6 +11,7 @@ Description: Win32 UI binding, including DPI-scaled drawing for native buttons a
 #include <commctrl.h>
 #include <commdlg.h>
 #include <richedit.h>
+#include <tom.h>
 #include <shellapi.h>
 #include <shlobj.h>
 #include <stdio.h>
@@ -19,6 +20,9 @@ Description: Win32 UI binding, including DPI-scaled drawing for native buttons a
 
 #define UI_MAX_HANDLES 1024
 #define UI_FIRST_ID 100
+#ifndef WM_DPICHANGED
+#define WM_DPICHANGED 0x02E0
+#endif
 
 /* @enum ui_kind Control categories that need kind-specific behaviour.
  * @field UI_WINDOW int Resizable top-level main window.
@@ -36,6 +40,7 @@ Description: Win32 UI binding, including DPI-scaled drawing for native buttons a
  * @field UI_LIST int Single-selection history list with title and detail rows.
  * @field UI_TREE int Lazy workspace tree view.
  * @field UI_BOOK int Native multiline property selector.
+ * @field UI_SLIDER int Native horizontal text scale trackbar.
  * @field UI_LOGO int Static application icon drawn at the view's requested size.
  */
 typedef enum ui_kind {
@@ -54,6 +59,7 @@ typedef enum ui_kind {
   UI_LIST,
   UI_TREE,
   UI_BOOK,
+  UI_SLIDER,
   UI_LOGO
 } ui_kind;
 
@@ -71,10 +77,12 @@ typedef struct property_group {
  * @field last LONG Exclusive UTF-16 position.
  * @field color int[2] Foreground RGB on light and dark surfaces, -1 for normal text.
  * @field back int[2] Background RGB on light and dark surfaces, -1 for the control background.
+ * @field mono int This run uses the preferred fixed-width family.
  */
 typedef struct ui_span {
   LONG first, last;
   int color[2], back[2];
+  int mono;
 } ui_span;
 
 /* @struct ui_handle Registry entry mapping a Lua handle id to its window.
@@ -98,6 +106,7 @@ typedef struct ui_span {
  * @field iconic int Last reported minimize state of the main window.
  * @field paused int Chat reader has scrolled away from the live end.
  * @field chat int The RichEdit belongs to a conversation with a follow control.
+ * @field code int Editable plain-source document with application-managed syntax colors.
  * @field saved_scroll POINT Pixel offset before a batched transcript edit.
  * @field saved_range CHARRANGE Text selection before a batched transcript edit.
  * @field strip int Height of the document tab strip on the outer frame.
@@ -141,7 +150,7 @@ typedef struct ui_handle {
   WCHAR *hint;
   int peer;
   int tab, sizing, strip, iconic;
-  int paused, chat;
+  int paused, chat, code;
   POINT saved_scroll;
   CHARRANGE saved_range;
   HWND form;
@@ -186,6 +195,15 @@ static layout_scope *g_arranging;
 static int g_lookup[256];
 static int g_ui_ready;
 static int g_dpi = 96;
+static int g_system_dpi = 96, prefer_sans = 1, prefer_mono = 1;
+static HICON provider_icons[10];
+
+/* Reapply typography, scroll metrics and outstanding page bounds at a new scale.
+ * @param dpi int Physical pixels per inch requested by the current monitor.
+ * @return void result No return value.
+ * @effect Replaces the shared fonts only after all live children have switched to the new set.
+ */
+static void refresh_metrics(int dpi);
 static HFONT g_font_ui;
 static HFONT g_font_mono;
 static LOGFONTW g_logfont_ui;
@@ -587,10 +605,9 @@ static void provider_icon(HDC dc, int id, RECT *rect)
 {
   if (id < 201 || id > 210) return;
   int size = scale(20);
-  static HICON shared[10];
   int slot = id - 201;
-  if (!shared[slot]) shared[slot] = LoadImageW(GetModuleHandleW(NULL), MAKEINTRESOURCEW(id), IMAGE_ICON, size, size, LR_SHARED);
-  HICON icon = shared[slot];
+  if (!provider_icons[slot]) provider_icons[slot] = LoadImageW(GetModuleHandleW(NULL), MAKEINTRESOURCEW(id), IMAGE_ICON, size, size, LR_SHARED);
+  HICON icon = provider_icons[slot];
   if (icon) DrawIconEx(dc, rect->left, (rect->top + rect->bottom - size) / 2, icon, size, size, 0, NULL, DI_NORMAL);
   rect->left += scale(27);
 }
@@ -1293,7 +1310,7 @@ static int font_exists(const WCHAR *face)
 /* Creates the shared control and conversation fonts from the system message or icon title font.
  * @param none No arguments.
  * @return void result Initializes body, secondary, heading and fixed-width fonts and contrast mode.
- * @ownership Fonts are shared by controls for the lifetime of the process.
+ * @ownership The current font generation is shared until a scale or font preference change.
  */
 static void create_fonts(void)
 {
@@ -1301,7 +1318,7 @@ static void create_fonts(void)
   LOGFONTW mono, face;
   HIGHCONTRASTW contrast;
   ANIMATIONINFO motion = { sizeof(motion), 1 };
-  static const WCHAR *mono_faces[] = {L"IBM Plex Mono", L"Consolas", L"Lucida Console", L"Courier New"};
+  static const WCHAR *mono_faces[] = {L"Cascadia Mono", L"Consolas", L"IBM Plex Mono", L"Lucida Console", L"Courier New"};
   size_t index;
   memset(&metrics, 0, sizeof(metrics));
   /* WINVER=0x0501 selects the layout ending at lfMessageFont, also accepted on later systems. */
@@ -1318,7 +1335,14 @@ static void create_fonts(void)
                && (contrast.dwFlags & HCF_HIGHCONTRASTON);
   g_system_motion = !g_contrast && SystemParametersInfoW(SPI_GETANIMATION, sizeof(motion), &motion, 0) && motion.iMinAnimate;
   g_motion = g_system_motion;
-  if (font_exists(L"IBM Plex Sans")) wcscpy(g_logfont_ui.lfFaceName, L"IBM Plex Sans");
+  if (prefer_sans) {
+    if (PRIMARYLANGID(GetUserDefaultUILanguage()) == LANG_CHINESE && font_exists(L"Microsoft YaHei UI"))
+      wcscpy(g_logfont_ui.lfFaceName, L"Microsoft YaHei UI");
+    else if (font_exists(L"Segoe UI")) wcscpy(g_logfont_ui.lfFaceName, L"Segoe UI");
+    else if (font_exists(L"Microsoft YaHei")) wcscpy(g_logfont_ui.lfFaceName, L"Microsoft YaHei");
+    else if (font_exists(L"Tahoma")) wcscpy(g_logfont_ui.lfFaceName, L"Tahoma");
+  }
+  g_logfont_ui.lfHeight = MulDiv(g_logfont_ui.lfHeight, g_dpi, g_system_dpi);
   g_logfont_ui.lfHeight = -max(scale(13), min(scale(14), abs(g_logfont_ui.lfHeight)));
   g_font_ui = CreateFontIndirectW(&g_logfont_ui);
   face = g_logfont_ui;
@@ -1341,7 +1365,8 @@ static void create_fonts(void)
     }
   }
   mono = g_logfont_ui;
-  mono.lfPitchAndFamily = FIXED_PITCH | FF_MODERN;
+  if (!prefer_mono) wcscpy(g_mono_face, g_logfont_ui.lfFaceName);
+  else mono.lfPitchAndFamily = FIXED_PITCH | FF_MODERN;
   wcscpy(mono.lfFaceName, g_mono_face);
   g_font_mono = CreateFontIndirectW(&mono);
 }
@@ -1841,7 +1866,7 @@ static int edit_command(HWND owner, int command, int perform)
   DWORD first = 0, last = 0;
   SendMessageW(target, EM_GETSEL, (WPARAM)&first, (LPARAM)&last);
   LONG style = GetWindowLongW(target, GWL_STYLE);
-  int writable = !(style & ES_READONLY) && kind != UI_RICH;
+  int writable = !(style & ES_READONLY) && (kind != UI_RICH || g_handles[id].code);
   int copy = last > first && !(style & ES_PASSWORD);
   int enabled = 0;
   UINT action = 0;
@@ -2007,6 +2032,11 @@ static LRESULT CALLBACK top_proc(HWND window, UINT message, WPARAM wparam, LPARA
     return 0;
   }
   case WM_HSCROLL: case WM_VSCROLL:
+    if (lparam && g_handles[handle_id((HWND)lparam)].kind == UI_SLIDER) {
+      int slider = handle_id((HWND)lparam);
+      yaca_event_push("ui", slider, "select", SendMessageW((HWND)lparam, TBM_GETPOS, 0, 0), NULL, 0);
+      return 0;
+    }
     if (id && g_handles[id].form && !lparam) {
       scroll_form(&g_handles[id], message == WM_HSCROLL ? SB_HORZ : SB_VERT, LOWORD(wparam), 0);
       return 0;
@@ -2016,6 +2046,16 @@ static LRESULT CALLBACK top_proc(HWND window, UINT message, WPARAM wparam, LPARA
     if (id && g_handles[id].form) {
       int axis = LOWORD(wparam) & MK_SHIFT ? SB_HORZ : SB_VERT;
       scroll_form(&g_handles[id], axis, -1, -MulDiv((short)HIWORD(wparam), scale(52), WHEEL_DELTA));
+      return 0;
+    }
+    break;
+  case WM_DPICHANGED:
+    if (id && lparam && (g_handles[id].kind == UI_WINDOW || g_handles[id].kind == UI_DIALOG)) {
+      RECT target = *(RECT *)lparam;
+      int dpi = LOWORD(wparam);
+      if (g_handles[id].kind == UI_WINDOW && dpi != g_dpi && dpi >= 72 && dpi <= 768) refresh_metrics(dpi);
+      SetWindowPos(window, NULL, target.left, target.top, target.right - target.left, target.bottom - target.top,
+                   SWP_NOZORDER | SWP_NOACTIVATE);
       return 0;
     }
     break;
@@ -2156,6 +2196,7 @@ static int l_ui_init(lua_State *L)
     g_dpi = GetDeviceCaps(screen, LOGPIXELSY);
     ReleaseDC(NULL, screen);
     if (g_dpi <= 0) g_dpi = 96;
+    g_system_dpi = g_dpi;
     controls.dwSize = sizeof(controls);
     controls.dwICC = ICC_BAR_CLASSES | ICC_STANDARD_CLASSES | ICC_TREEVIEW_CLASSES | ICC_TAB_CLASSES;
     if (!InitCommonControlsEx(&controls)) {
@@ -2309,10 +2350,10 @@ static void rich_colors(CHARFORMAT2W *format, const ui_span *span)
  */
 static void remember_colors(ui_handle *handle, const ui_span *run)
 {
-  if (run->first >= run->last || (run->color[0] < 0 && run->back[0] < 0)) return;
+  if (run->first >= run->last || (!run->mono && run->color[0] < 0 && run->back[0] < 0)) return;
   if (handle->used) {
     ui_span *span = &handle->spans[handle->used - 1];
-    if (span->last == run->first && !memcmp(span->color, run->color, sizeof(span->color)) &&
+    if (span->last == run->first && span->mono == run->mono && !memcmp(span->color, run->color, sizeof(span->color)) &&
         !memcmp(span->back, run->back, sizeof(span->back))) {
       span->last = run->last;
       return;
@@ -2353,6 +2394,8 @@ static void recolor(ui_handle *handle)
     ZeroMemory(&format, sizeof(format));
     format.cbSize = sizeof(format);
     rich_colors(&format, span);
+    format.dwMask |= CFM_FACE;
+    wcsncpy(format.szFaceName, span && span->mono ? g_mono_face : g_logfont_ui.lfFaceName, LF_FACESIZE - 1);
     SendMessageW(window, EM_EXSETSEL, 0, (LPARAM)&range);
     SendMessageW(window, EM_SETCHARFORMAT, SCF_SELECTION, (LPARAM)&format);
   }
@@ -2372,6 +2415,13 @@ static int l_ui_theme(lua_State *L)
   int dark = lua_toboolean(L, 1) && !g_contrast;
   int contrast = lua_toboolean(L, 2);
   int zoom = (int)luaL_optinteger(L, 3, 100);
+  int sans = lua_isnoneornil(L, 5) || lua_toboolean(L, 5);
+  int mono = lua_isnoneornil(L, 6) || lua_toboolean(L, 6);
+  if (sans != prefer_sans || mono != prefer_mono) {
+    prefer_sans = sans;
+    prefer_mono = mono;
+    refresh_metrics(g_dpi);
+  }
   g_motion = g_system_motion && !contrast && (lua_isnoneornil(L, 4) || lua_toboolean(L, 4));
   yaca_fx_enable(g_motion);
   if (g_dark != dark || g_strong_contrast != contrast || g_text_scale != zoom) {
@@ -2384,7 +2434,8 @@ static int l_ui_theme(lua_State *L)
       if (handle->kind == UI_WINDOW || handle->kind == UI_DIALOG) caption_theme(handle->window);
       if (handle->standard) SendMessageW(handle->window, BM_SETSTYLE, dark ? BS_OWNERDRAW : BS_PUSHBUTTON, FALSE);
       if (handle->kind == UI_RICH) {
-        recolor(handle);
+        if (handle->code) yaca_event_push("ui", index, "restyle", 0, NULL, 0);
+        else recolor(handle);
         SendMessageW(handle->window, EM_SETZOOM, g_text_scale, 100);
       }
       if (handle->kind == UI_TREE) {
@@ -2434,6 +2485,7 @@ static int l_ui_create(lua_State *L)
   else if (strcmp(kind_name, "list") == 0) kind = UI_LIST;
   else if (strcmp(kind_name, "tree") == 0) kind = UI_TREE;
   else if (strcmp(kind_name, "book") == 0) kind = UI_BOOK;
+  else if (strcmp(kind_name, "slider") == 0) kind = UI_SLIDER;
   else if (strcmp(kind_name, "logo") == 0) kind = UI_LOGO;
   else return luaL_argerror(L, 1, "unknown control kind");
   if (kind != UI_WINDOW && kind != UI_DIALOG && parent == NULL) return luaL_argerror(L, 2, "controls need a parent");
@@ -2519,6 +2571,10 @@ static int l_ui_create(lua_State *L)
     class_name = WC_TABCONTROLW;
     style |= WS_TABSTOP | TCS_MULTILINE | TCS_RAGGEDRIGHT | WS_CLIPSIBLINGS;
     break;
+  case UI_SLIDER:
+    class_name = TRACKBAR_CLASSW;
+    style |= WS_TABSTOP | TBS_HORZ | TBS_AUTOTICKS;
+    break;
   case UI_LIST:
     class_name = L"LISTBOX";
     style |= WS_TABSTOP | WS_VSCROLL | LBS_NOTIFY | LBS_HASSTRINGS | LBS_OWNERDRAWFIXED | LBS_NOINTEGRALHEIGHT;
@@ -2541,7 +2597,8 @@ static int l_ui_create(lua_State *L)
     break;
   case UI_RICH:
     class_name = g_rich_class;
-    style |= WS_CLIPSIBLINGS | WS_TABSTOP | WS_VSCROLL | ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | ES_NOHIDESEL;
+    style |= WS_CLIPSIBLINGS | WS_TABSTOP | WS_VSCROLL | ES_MULTILINE | ES_AUTOVSCROLL | ES_NOHIDESEL;
+    style |= option_flag(L, "code") ? WS_HSCROLL | ES_AUTOHSCROLL : ES_READONLY;
     break;
   case UI_COMBO:
     class_name = L"COMBOBOX";
@@ -2601,6 +2658,12 @@ static int l_ui_create(lua_State *L)
                option_flag(L, "title") ? g_font_title : option_flag(L, "strong") ? g_font_strong :
                option_flag(L, "small") ? g_font_small : g_font_ui;
   SendMessageW(window, WM_SETFONT, (WPARAM)(font ? font : g_font_ui), TRUE);
+  if (kind == UI_SLIDER) {
+    SendMessageW(window, TBM_SETRANGE, FALSE, MAKELPARAM(80, 150));
+    SendMessageW(window, TBM_SETTICFREQ, 10, 0);
+    SendMessageW(window, TBM_SETPAGESIZE, 0, 5);
+    SendMessageW(window, TBM_SETPOS, TRUE, option_int(L, "value", 100));
+  }
   if (kind == UI_BOOK) {
     SendMessageW(window, CCM_SETUNICODEFORMAT, TRUE, 0);
     TabCtrl_SetPadding(window, scale(13), scale(6));
@@ -2639,12 +2702,17 @@ static int l_ui_create(lua_State *L)
   }
   if (kind == UI_RICH) {
     CHARFORMAT2W format;
+    g_handles[id].code = option_flag(L, "code");
+    if (g_handles[id].code) {
+      SendMessageW(window, EM_SETEVENTMASK, 0, ENM_CHANGE);
+      SendMessageW(window, EM_SETUNDOLIMIT, 200, 0);
+    }
     if (option_flag(L, "chat")) {
       g_handles[id].chat = 1;
       g_transcript_proc = (WNDPROC)GetWindowLongPtrW(window, GWLP_WNDPROC);
       SetWindowLongPtrW(window, GWLP_WNDPROC, (LONG_PTR)transcript_proc);
     }
-    SendMessageW(window, EM_EXLIMITTEXT, 0, 0x7ffffffe);
+    SendMessageW(window, EM_EXLIMITTEXT, 0, g_handles[id].code ? 2097152 : 0x7ffffffe);
     SendMessageW(window, EM_SETBKGNDCOLOR, 0, (LPARAM)palette(CANVAS, COLOR_WINDOW));
     SendMessageW(window, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELONG(scale(3), scale(3)));
     memset(&format, 0, sizeof(format));
@@ -2769,6 +2837,64 @@ static void place_control(ui_handle *handle, RECT box)
     if (g_arranging->count == 128) commit_layout(g_arranging);
     g_arranging->moves[g_arranging->count++] = move;
   } else if (!yaca_place_siblings(&move, 1)) handle->placed = 0;
+}
+
+/* Rescale all controls on a monitor transition, including hidden settings forms and tooltips.
+ * @param dpi int New physical DPI, or current DPI when the user changes a font preference.
+ * @return void result No return value.
+ * @effect Preserves control identities, content and focus. Queues layout only after all metrics agree.
+ * @ownership Retires the old font generation after replacing every borrowed font.
+ */
+static void refresh_metrics(int dpi)
+{
+  int old = g_dpi;
+  int previous_motion = g_motion;
+  HFONT before[] = {g_font_ui, g_font_small, g_font_strong, g_font_heading, g_font_title, g_font_mono};
+  g_dpi = dpi;
+  create_fonts();
+  g_motion = previous_motion && g_system_motion;
+  HFONT after[] = {g_font_ui, g_font_small, g_font_strong, g_font_heading, g_font_title, g_font_mono};
+  yaca_surface_reset();
+  memset(provider_icons, 0, sizeof(provider_icons));
+  for (int i = UI_FIRST_ID; i < UI_MAX_HANDLES; ++i) {
+    ui_handle *h = g_handles + i;
+    HWND window = h->window;
+    if (!window) continue;
+    HFONT current = (HFONT)SendMessageW(window, WM_GETFONT, 0, 0);
+    if (h->kind != UI_RICH) {
+      for (int j = 0; j < 6; ++j) {
+        if (current && current == before[j]) {
+          SendMessageW(window, WM_SETFONT, (WPARAM)after[j], FALSE);
+          break;
+        }
+      }
+    } else if (h->code) yaca_event_push("ui", i, "restyle", 0, NULL, 0);
+    else recolor(h);
+    if (dpi != old) {
+      h->min_width = MulDiv(h->min_width, dpi, old);
+      h->min_height = MulDiv(h->min_height, dpi, old);
+      if (h->kind == UI_TREE) {
+        TreeView_SetItemHeight(window, scale(24));
+        TreeView_SetIndent(window, scale(17));
+      } else if (h->kind == UI_COMBO) {
+        SendMessageW(window, CB_SETITEMHEIGHT, (WPARAM)-1, scale(28));
+        SendMessageW(window, CB_SETITEMHEIGHT, 0, scale(30));
+      } else if (h->kind == UI_LIST) {
+        SendMessageW(window, LB_SETITEMHEIGHT, 0, scale(h->density ? h->density : h->reorder ? 40 : 46));
+      } else if (h->kind == UI_BOOK) TabCtrl_SetPadding(window, scale(13), scale(6));
+      if (h->placed) {
+        RECT box = h->requested;
+        RECT next = { MulDiv(box.left, dpi, old), MulDiv(box.top, dpi, old),
+                      MulDiv(box.right, dpi, old), MulDiv(box.bottom, dpi, old) };
+        h->placed = 0;
+        place_control(h, next);
+      }
+    }
+    if (h->kind == UI_WINDOW || h->kind == UI_PAGE || h->kind == UI_FORM || h->kind == UI_DIALOG)
+      yaca_event_push("ui", i, "resize", 0, NULL, 0);
+    InvalidateRect(window, NULL, TRUE);
+  }
+  for (int i = 0; i < 6; ++i) if (before[i]) DeleteObject(before[i]);
 }
 
 /* Lua: ui_move(id, x, y, width, height, logical) positions a control using shared scale-rounded edges.
@@ -3207,7 +3333,22 @@ static int l_ui_items(lua_State *L)
   return 0;
 }
 
-/* Lua: ui_index(id, index?) sets or returns the 1-based selection of a combo box or history list.
+/* Lua: ui_zoom(id, value) previews a new reading size on one sample without full document layout.
+ * @param L lua_State* Sample RichEdit and percentage.
+ * @return int result No values.
+ * @effect Updates the sample's zoom ratio only.
+ * @error Rejects unsupported ranges and handles.
+ */
+static int l_ui_zoom(lua_State *L)
+{
+  ui_handle *h = check_handle(L, 1);
+  int size = (int)luaL_checkinteger(L, 2);
+  luaL_argcheck(L, h->kind == UI_RICH && size >= 80 && size <= 150, 2, "invalid size");
+  SendMessageW(h->window, EM_SETZOOM, size, 100);
+  return 0;
+}
+
+/* Lua: ui_index(id, index?) sets or returns a 1-based selection or an exact slider value.
  * @param L lua_State* Lua state holding the control id and optional index (zero clears selection).
  * @return int result 0 values when setting, 1 value (index, 0 for none) when reading.
  * @effect Changes the selected list item when an index is supplied.
@@ -3216,6 +3357,14 @@ static int l_ui_items(lua_State *L)
 static int l_ui_index(lua_State *L)
 {
   ui_handle *handle = check_handle(L, 1);
+  if (handle->kind == UI_SLIDER) {
+    if (!lua_isnoneornil(L, 2)) {
+      SendMessageW(handle->window, TBM_SETPOS, TRUE, (LPARAM)luaL_checkinteger(L, 2));
+      return 0;
+    }
+    lua_pushinteger(L, SendMessageW(handle->window, TBM_GETPOS, 0, 0));
+    return 1;
+  }
   if (!lua_isnoneornil(L, 2)) {
     SendMessageW(handle->window, handle->kind == UI_LIST ? LB_SETCURSEL : CB_SETCURSEL, (WPARAM)(luaL_checkinteger(L, 2) - 1), 0);
     return 0;
@@ -3362,6 +3511,7 @@ static int l_ui_rich_append(lua_State *L)
   range.cpMax = rich_length(handle->window);
   run.first = start;
   run.last = range.cpMax;
+  run.mono = option_flag(L, "mono");
   remember_colors(handle, &run);
   SendMessageW(handle->window, EM_EXSETSEL, 0, (LPARAM)&range);
   memset(&paragraph, 0, sizeof(paragraph));
@@ -3436,8 +3586,8 @@ static int l_ui_rich_top(lua_State *L)
   return 0;
 }
 
-/* Lua: ui_markdown_file(owner) uses the built-in Windows file picker without changing directory.
- * @param L lua_State* Stack with a valid owner window and localized dialog title.
+/* Lua: ui_markdown_file(owner, title, kind) opens an existing document or confirms a save destination.
+ * @param L lua_State* Valid owner window, localized dialog title and optional lua, source or save mode.
  * @return int result Selected absolute path, nil on cancel, or nil and a dialog diagnostic.
  * @effect Opens a file picker restricted to existing documents. No file is opened here.
  * @ownership The caption and path buffer are released before returning.
@@ -3456,7 +3606,12 @@ static int l_ui_markdown_file(lua_State *L)
   open.nMaxFile = 32768;
   open.lpstrFilter = L"Markdown (*.md, *.markdown, *.mdown)\0*.md;*.markdown;*.mdown\0*.*\0*.*\0";
   open.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_HIDEREADONLY | OFN_NOCHANGEDIR | OFN_EXPLORER;
-  BOOL ok = GetOpenFileNameW(&open);
+  const char *kind = luaL_optstring(L, 3, "markdown");
+  int save = !strcmp(kind, "save");
+  if (!strcmp(kind, "lua")) open.lpstrFilter = L"Lua (*.lua)\0*.lua\0*.*\0*.*\0";
+  if (!strcmp(kind, "source") || save) open.lpstrFilter = L"*.*\0*.*\0Lua (*.lua)\0*.lua\0";
+  if (save) open.Flags = (open.Flags & ~OFN_FILEMUSTEXIST) | OFN_OVERWRITEPROMPT | OFN_NOREADONLYRETURN;
+  BOOL ok = save ? GetSaveFileNameW(&open) : GetOpenFileNameW(&open);
   DWORD error = ok ? 0 : CommDlgExtendedError();
   free(title);
   if (ok) yaca_push_wide(L, path, -1);
@@ -3468,6 +3623,110 @@ static int l_ui_markdown_file(lua_State *L)
     }
   }
   return 1;
+}
+
+/* Lua: ui_rdp(host, port) opens the user's Windows Remote Desktop client without a shell.
+ * @param L lua_State* Verified host and port. No password, username or configuration file is accepted.
+ * @return int result True or nil and the Windows startup diagnostic.
+ * @effect Opens an interactive client only for an explicit button click.
+ * @ownership Closes both process handles immediately.
+ * @error Rejects invalid addresses or ports.
+ */
+static int l_ui_rdp(lua_State *L)
+{
+  const char *host = luaL_checkstring(L, 1);
+  int port = (int)luaL_checkinteger(L, 2);
+  luaL_argcheck(L, *host && strlen(host) <= 255 && port > 0 && port < 65536 &&
+                strspn(host, "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz.-_:[]") == strlen(host),
+                1, "invalid Remote Desktop target");
+  WCHAR program[MAX_PATH], command[1024];
+  UINT n = GetSystemDirectoryW(program, MAX_PATH);
+  if (!n || n > MAX_PATH - 12) return yaca_push_win_error(L, "mstsc.exe", ERROR_PATH_NOT_FOUND);
+  wcscat(program, L"\\mstsc.exe");
+  WCHAR *target = yaca_check_wide(L, 1);
+  wsprintfW(command, L"\"%s\" /v:%s:%d", program, target, port);
+  free(target);
+  STARTUPINFOW start = {0};
+  PROCESS_INFORMATION process;
+  start.cb = sizeof(start);
+  if (!CreateProcessW(program, command, NULL, NULL, FALSE, 0, NULL, NULL, &start, &process))
+    return yaca_push_win_error(L, "mstsc.exe", GetLastError());
+  CloseHandle(process.hThread);
+  CloseHandle(process.hProcess);
+  lua_pushboolean(L, 1);
+  return 1;
+}
+
+/* Lua: ui_tokens(id, spans) replaces only text attributes without rewriting the user's document.
+ * @param L lua_State* Editable RichEdit and bounded UTF-16 token spans with day and night RGB values.
+ * @return int result No values.
+ * @effect Suspends undo recording during decoration. Restores selection, scroll position and change mask.
+ * @ownership Releases both COM interfaces on every normal or unsupported path.
+ * @error Rejects stale handles and malformed span lists before entering the paint operation.
+ */
+static int l_ui_tokens(lua_State *L)
+{
+  ui_handle *handle = check_handle(L, 1);
+  luaL_argcheck(L, handle->code, 1, "expected code editor");
+  luaL_checktype(L, 2, LUA_TTABLE);
+  int count = min(8192, (int)lua_rawlen(L, 2));
+  for (int i = 1; i <= count; ++i) {
+    lua_rawgeti(L, 2, i);
+    luaL_checktype(L, -1, LUA_TTABLE);
+    lua_pop(L, 1);
+  }
+  HWND window = handle->window;
+  IUnknown *ole = NULL;
+  ITextDocument *doc = NULL;
+  static const GUID document = {0x8cc497c0,0xa1df,0x11ce,{0x80,0x98,0,0xaa,0,0x47,0xbe,0x5d}};
+  if (SendMessageW(window, EM_GETOLEINTERFACE, 0, (LPARAM)&ole) && ole) {
+    ole->lpVtbl->QueryInterface(ole, &document, (void **)&doc);
+    ole->lpVtbl->Release(ole);
+  }
+  LONG undo = 0;
+  if (!doc) return 0;
+  if (FAILED(doc->lpVtbl->Undo(doc, tomSuspend, &undo))) { doc->lpVtbl->Release(doc); return 0; }
+  CHARRANGE selection, range = {0, -1};
+  POINT position = {0};
+  DWORD mask = (DWORD)SendMessageW(window, EM_SETEVENTMASK, 0, 0);
+  SendMessageW(window, EM_EXGETSEL, 0, (LPARAM)&selection);
+  SendMessageW(window, EM_GETSCROLLPOS, 0, (LPARAM)&position);
+  SendMessageW(window, WM_SETREDRAW, FALSE, 0);
+  SendMessageW(window, EM_SETBKGNDCOLOR, 0, palette(CANVAS, COLOR_WINDOW));
+  CHARFORMAT2W format = {0};
+  format.cbSize = sizeof(format);
+  format.dwMask = CFM_FACE | CFM_COLOR | CFM_BOLD | CFM_ITALIC | CFM_UNDERLINE | CFM_BACKCOLOR;
+  format.crTextColor = palette(INK, COLOR_WINDOWTEXT);
+  format.dwEffects = CFE_AUTOBACKCOLOR;
+  wcsncpy(format.szFaceName, g_mono_face, LF_FACESIZE - 1);
+  SendMessageW(window, EM_EXSETSEL, 0, (LPARAM)&range);
+  SendMessageW(window, EM_SETCHARFORMAT, SCF_SELECTION, (LPARAM)&format);
+  format.dwMask = CFM_COLOR | CFM_BOLD | CFM_ITALIC;
+  for (int i = 1; i <= count && !g_contrast; ++i) {
+    int values[6];
+    lua_rawgeti(L, 2, i);
+    for (int n = 0; n < 6; ++n) {
+      lua_rawgeti(L, -1, n + 1);
+      values[n] = (int)lua_tointeger(L, -1);
+      lua_pop(L, 1);
+    }
+    lua_pop(L, 1);
+    range.cpMin = values[0];
+    range.cpMax = values[1];
+    int color = values[g_dark ? 3 : 2];
+    format.crTextColor = RGB(color >> 16, color >> 8, color);
+    format.dwEffects = (values[4] ? CFE_BOLD : 0) | (values[5] ? CFE_ITALIC : 0);
+    SendMessageW(window, EM_EXSETSEL, 0, (LPARAM)&range);
+    SendMessageW(window, EM_SETCHARFORMAT, SCF_SELECTION, (LPARAM)&format);
+  }
+  SendMessageW(window, EM_EXSETSEL, 0, (LPARAM)&selection);
+  SendMessageW(window, EM_SETSCROLLPOS, 0, (LPARAM)&position);
+  doc->lpVtbl->Undo(doc, tomResume, &undo);
+  doc->lpVtbl->Release(doc);
+  SendMessageW(window, EM_SETEVENTMASK, 0, mask);
+  SendMessageW(window, WM_SETREDRAW, TRUE, 0);
+  InvalidateRect(window, NULL, FALSE);
+  return 0;
 }
 
 /* Lua: ui_rich_length(id) returns the transcript length in RichEdit character positions.
@@ -4087,6 +4346,15 @@ static int l_ui_run(lua_State *L)
         continue;
       }
       if (!dialog && message.message == WM_KEYDOWN && !g_handles[child].composing) {
+        if (g_handles[child].code && GetKeyState(VK_CONTROL) < 0 && message.wParam == 'S') {
+          if (!(message.lParam & (1L << 30))) yaca_event_push("ui", child, "save", 0, NULL, 0);
+          continue;
+        }
+        if (g_handles[child].code && message.wParam == VK_TAB &&
+            GetKeyState(VK_CONTROL) >= 0 && GetKeyState(VK_SHIFT) >= 0) {
+          SendMessageW(message.hwnd, EM_REPLACESEL, TRUE, (LPARAM)L"\t");
+          continue;
+        }
         if (message.wParam == VK_RETURN && (g_handles[child].kind == UI_EDIT || g_handles[child].kind == UI_LIST)) {
           int form = handle_id(GetParent(message.hwnd));
           if (form && g_handles[form].kind == UI_FORM) {
@@ -4161,6 +4429,7 @@ static const luaL_Reg ui_functions[] = {
   {"ui_book", l_ui_book},
   {"ui_group", l_ui_group},
   {"ui_index", l_ui_index},
+  {"ui_zoom", l_ui_zoom},
   {"ui_checked", l_ui_checked},
   {"ui_reverse", l_ui_reverse},
   {"ui_rich_append", l_ui_rich_append},
@@ -4178,6 +4447,8 @@ static const luaL_Reg ui_functions[] = {
   {"ui_fold", l_ui_fold},
   {"ui_popup", l_ui_popup},
   {"ui_file", l_ui_file},
+  {"ui_rdp", l_ui_rdp},
+  {"ui_tokens", l_ui_tokens},
   {"ui_tray", l_ui_tray},
   {"ui_manual", l_ui_manual},
   {"ui_picture", l_ui_picture},

@@ -29,7 +29,7 @@ M.MENU = {
     about = 1301, help = 1302, updates = 1303, shortcuts = 1304,
     toggle = 1013, more = 1014, check = 1015, admin = 1016,
     marked = 1017, mark = 1018, storage = 1019,
-    add_model = 1020, add_workspace = 1021,
+    add_model = 1020, add_workspace = 1021, shells = 1211, lua = 1212, editor = 1022, git = 1023,
 }
 
 M.COLORS = {
@@ -100,6 +100,8 @@ function M.shell(handlers)
             { id = M.MENU.marked, text = t("marked") },
             { separator = true },
             { id = M.MENU.document, text = t("menu_document") .. "\tCtrl+M" },
+            { id = M.MENU.editor, text = t("editor_title") },
+            { id = M.MENU.git, text = t("git_title") },
             { id = M.MENU.workspace, text = t("menu_workspace") .. "\tCtrl+Shift+O" },
             { id = M.MENU.add_workspace, text = t("workspace_new") .. "..." },
             { id = M.MENU.data, text = t("menu_data") },
@@ -150,6 +152,8 @@ function M.shell(handlers)
             { id = M.MENU.model, text = t("menu_model") .. "\tCtrl+," },
             { id = M.MENU.connections, text = t("connections") },
             { id = M.MENU.ssh, text = t("ssh_title") },
+            { id = M.MENU.shells, text = t("shells_title") },
+            { id = M.MENU.lua, text = t("lua_title") },
             { separator = true },
             { id = M.MENU.modes, text = t("permission_modes") },
             { id = M.MENU.priorities, text = t("send_options") },
@@ -350,7 +354,7 @@ local function arrange(self)
     if width < 50 or height < 50 then return end
     local dpi = kit.px(96)
     width, height = (width * 96) // dpi, (height * 96) // dpi
-    local g = layout.measure(width, height, self.needs_setup, self.compact)
+    local g = layout.measure(width, height, self.needs_setup, height < 550 or width < 630)
     local left, right = g.left, g.right
     local px = kit.px
     native.ui_frame(self.page, 0, px(g.header), px(left), px(g.top), px(right), px(g.bottom))

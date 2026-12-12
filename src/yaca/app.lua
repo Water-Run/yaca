@@ -264,9 +264,8 @@ local function sync(chat)
         chat.window.suggest()
     end
     native.ui_reverse(chat.window.input, chat.settings.reverse)
-    chat.window.reduced = not chat.settings.animate or not chat.settings.animations or chat.settings.high_contrast
-    chat.window.effects = chat.settings.animations and not chat.settings.high_contrast
-    chat.window.compact = chat.settings.compact
+    chat.window.reduced = not chat.settings.animate or chat.settings.high_contrast
+    chat.window.effects = not chat.window.reduced
 end
 
 -- Update tab title and status for a chat, including a background approval or finished answer.
@@ -574,7 +573,6 @@ local function use_session(app, session)
         window.welcome(chat.window, config.missing(chat.settings) ~= nil)
     else
         window.render_conversation(chat.window, session.facts or session.messages)
-        if session.imported then window.notice(chat.window, t("imported")) end
     end
     tabs.select(tab)
     return chat
@@ -790,7 +788,7 @@ local function apply_settings(app)
     tabs.layout(app.tabs)
     for _, item in ipairs(app.tabs.items) do
         local chat = item.chat
-        local reduced = not app.settings.animate or not app.settings.animations or app.settings.high_contrast
+        local reduced = not app.settings.animate or app.settings.high_contrast
         if item.mark and item.mark.reduced ~= reduced then
             item.mark.reduced = reduced
             motion.stop(item.mark)
@@ -801,6 +799,9 @@ local function apply_settings(app)
             if chat.agent.running then
                 chat.settings.user_rules, chat.settings.user_prompt = app.settings.user_rules, app.settings.user_prompt
                 chat.settings.prefer_shell = app.settings.prefer_shell
+                for _, key in ipairs({ "shell_order", "remotes", "prompt_style", "lua_enabled", "lua_timeout", "lua_budget" }) do
+                    chat.settings[key] = app.settings[key]
+                end
                 chat.settings.order, chat.settings.reverse = app.settings.order, app.settings.reverse
                 chat.settings.mode_order, chat.settings.prefix, view.prefix = app.settings.mode_order, app.settings.prefix, app.settings.prefix
                 native.ui_reverse(view.input, app.settings.reverse)
@@ -809,7 +810,7 @@ local function apply_settings(app)
                 if view.welcome then window.welcome(view, config.missing(chat.settings) ~= nil) end
             end
             view.reduced = reduced
-            view.effects = app.settings.animations and not app.settings.high_contrast
+            view.effects = not reduced
             if view.shown then
                 motion.stop(view)
                 motion.set(view, view.welcome and "welcome" or view.busy and "waiting" or "idle")
@@ -871,6 +872,13 @@ local function on_menu(app, id)
     elseif id == menu.data then
         local ok, err = native.ui_file(owner, app.settings.data_dir, "folder")
         if not ok then native.ui_message(owner, t("about_data"), tostring(err), "error") end
+    elseif id == menu.editor then
+        local tab = utility(app, "editor", t("editor_title"), "file", true)
+        if tab then require("yaca.ui.source").show(tab) end
+    elseif id == menu.git then
+        local path = chat and chat.session.workspace or app.workspace
+        local tab = utility(app, "git:" .. path:lower(), t("git_title"), "folder", false)
+        if tab then require("yaca.ui.git").show(tab, path) end
     elseif id == menu.document then
         -- Keep a local document isolated from any conversation, even when the model is streaming.
         --@param path string Selected file path.
@@ -958,7 +966,14 @@ local function on_menu(app, id)
         end
     elseif id == menu.ssh then
         local tab = utility(app, "ssh", t("ssh_title"), "monitor", true)
-        if tab then dialogs.ssh(tab, app.settings, saved) end
+        if tab then require("yaca.ui.remote").show(tab, app.settings, saved) end
+    elseif id == menu.lua or id == menu.shells then
+        local script = id == menu.lua
+        local tab = utility(app, script and "lua" or "shells", t(script and "lua_title" or "shells_title"), "file", true)
+        if tab then
+            local runtime = require("yaca.ui.runtime")
+            if script then runtime.lua(tab, app, saved) else runtime.shells(tab, app.settings, saved) end
+        end
     elseif id == menu.modes then
         local tab = utility(app, "modes", t("permission_modes"), "shield", true)
         if tab then dialogs.modes(tab, app.settings, saved) end
@@ -1151,6 +1166,8 @@ function M.quit(app, confirmed)
     if app.backups and not confirmed and (app.backups.active_copy or #app.backups.writes > 0)
         and native.ui_message(app.root, t("storage"), t("backup_exit"), "yesno") ~= "yes" then return end
     app.quitting = true
+    local interpreter = preferences.find(app, "lua")
+    if interpreter and interpreter.cancel then interpreter.cancel() end
     backup.stop(app)
     log.write(app.settings, "exit")
     if app.check_folder then app.check_folder() end

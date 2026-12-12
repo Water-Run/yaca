@@ -10,6 +10,18 @@ local native = require("yaca.native")
 -- LuaInstaller supplies UTF-8 arguments directly for the GUI subsystem.
 local argv = arg
 
+-- A script worker consumes a complete bounded snapshot. Never open a model, dialog or configuration here.
+if argv[1] == "--lua-stdio" then
+    local source = io.stdin:read(2097153) or ""
+    if #source > 2097152 or source:find("%z") then os.exit(2) end
+    local budget = math.tointeger(tonumber(argv[2]) or 200)
+    local ok, output, failed = pcall(require("yaca.agent.tools").lua.run,
+        { workspace = native.fs_cwd(), lua_budget = budget }, { code = source })
+    io.stdout:write(tostring(output))
+    io.stdout:flush()
+    os.exit(ok and not failed and 0 or 1)
+end
+
 -- Dispatch to the application or a self-test according to the command line.
 --@param none Uses the enclosing argv table.
 --@return integer Process exit code.

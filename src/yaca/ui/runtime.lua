@@ -1,0 +1,258 @@
+--[[
+Author: WaterRun
+Date: 2026-12-12
+File: runtime.lua
+Description: Interpreter preferences and a manual Lua console. A task in the editor runs from the displayed snapshot and holds no connection to the model or an agent session.
+]]
+
+local native = require("yaca.native")
+local config = require("yaca.config")
+local tools = require("yaca.agent.tools")
+local kit = require("yaca.ui.kit")
+local source = require("yaca.ui.source")
+local util = require("yaca.util")
+local sched = require("yaca.sched")
+local t = require("yaca.i18n").t
+local M = {}
+
+-- Show available shell providers and their order, including missing entries for portable use.
+--@param owner table Shell settings page.
+--@param settings table Portable settings.
+--@param saved function Controller notification for committed changes.
+--@return nil No return value.
+--@effect Resolves interpreter paths once per visit and stores order only, never machine-specific paths.
+function M.shells(owner, settings, saved)
+    local form = kit.form(owner, { text = t("shells_title"), resize = true, min_width = 438, min_height = 315 })
+    local offer = kit.create("check", form, { text = t("prefer_shell") })
+    local hint = kit.create("label", form, { text = t("shell_hint"), muted = true })
+    local list = kit.create("list", form, { reorder = true, row_height = 36 })
+    local up = kit.create("button", form, { text = t("move_up") })
+    local down = kit.create("button", form, { text = t("move_down") })
+    local path = kit.create("label", form, { muted = true, ellipsis = true })
+    local names = { pwsh = "pwsh", powershell = "Windows PowerShell", cmd = "CMD" }
+    local installed = tools.shells(true)
+    installed.cmd = native.env_get("ComSpec") or "cmd.exe"
+    -- Display the selected installation without changing the order.
+    --@param event table|nil List selection event.
+    --@return nil No return value.
+    --@effect Changes path and action availability only.
+    local function selected(event)
+        local index = native.ui_index(list)
+        local name = settings.shell_order[index]
+        native.ui_text(path, installed[name] or t("shell_no"))
+        native.ui_enable(up, index > 1)
+        native.ui_enable(down, index > 0 and index < 3)
+    end
+    -- Rebuild the three rows using the last committed priority order.
+    --@param index integer Selection to retain.
+    --@return nil No return value.
+    --@effect Updates availability without starting a shell.
+    local function draw(index)
+        local rows = {}
+        for i, key in ipairs(settings.shell_order) do
+            local status = not installed[key] and "shell_no" or (key == "cmd" or settings.prefer_shell) and "shell_installed" or "blocked"
+            rows[i] = i .. "    " .. names[key] .. "\t" .. t(status)
+        end
+        kit.items(list, rows, index)
+        native.ui_checked(offer, settings.prefer_shell)
+        selected()
+    end
+    -- Apply a drag, keyboard reorder or availability toggle.
+    --@param event table Activation or reorder data.
+    --@return nil No return value.
+    --@effect Publishes a complete permutation to the agent after successful persistence.
+    local function apply(event)
+        local order = { table.unpack(settings.shell_order) }
+        local first = native.ui_index(list)
+        local last = first + (event.id == up and -1 or event.id == down and 1 or 0)
+        if event.type == "reorder" then first, last = event.number // 65536, event.number % 65536 end
+        if not order[first] or not order[last] then return end
+        table.insert(order, last, table.remove(order, first))
+        local ok, err = config.change(settings, { shell_order = order, prefer_shell = native.ui_checked(offer) })
+        if ok then saved() else native.ui_message(form, t("shells_title"), tostring(err), "error") end
+        draw(ok and last or first)
+    end
+    -- Arrange the interpreter priority and its controls in a single fieldset.
+    --@param w integer Logical width.
+    --@param h integer Logical height.
+    --@return nil No return value.
+    --@effect Keeps the list and its buttons aligned on small screens.
+    kit.reflow(form, function(w, h)
+        local x, y, span = kit.group(form, 1, t("shell_priority"), 12, 6, w - 24, 287)
+        kit.place(offer, x, y, span, 26)
+        kit.place(hint, x, y + 32, span, 43)
+        kit.place(list, x, y + 80, span - 111, 108)
+        kit.place(up, x + span - 102, y + 80, 102, 30)
+        kit.place(down, x + span - 102, y + 118, 102, 30)
+        kit.place(path, x, y + 204, span, 30)
+    end)
+    kit.on(list, "select", selected)
+    kit.on(list, "reorder", apply)
+    for _, button in ipairs({ up, down, offer }) do kit.on(button, "click", apply) end
+    draw(1)
+    kit.show_modal(form, owner)
+    native.ui_focus(list)
+end
+
+-- Provide a manual Lua script editor independent of chat permissions and network connections.
+--@param owner table Lua page descriptor.
+--@param app table Application whose active workspace is the initial script folder.
+--@param saved function Controller notification for interpreter setting changes.
+--@return nil No return value.
+--@effect Checks syntax locally, runs only after confirmation and cancels the process when the page is retired.
+function M.lua(owner, app, saved)
+    local settings = app.settings
+    local form = kit.form(owner, { text = t("lua_title"), resize = true, min_width = 480, min_height = 500 })
+    local enabled = kit.create("check", form, { text = t("lua_enable") })
+    native.ui_checked(enabled, settings.lua_enabled)
+    local budget_label = kit.create("label", form, { text = t("lua_limit") })
+    local budget = kit.create("edit", form, { text = tostring(settings.lua_budget) })
+    local timeout_label = kit.create("label", form, { text = t("timeout") })
+    local timeout = kit.create("edit", form, { text = tostring(settings.lua_timeout) })
+    local directory_label = kit.create("label", form, { text = t("lua_cwd") })
+    local directory = kit.create("edit", form, { text = app.workspace })
+    local hint = kit.create("label", form, { text = t("lua_hint"), small = true, muted = true })
+    local open = kit.create("button", form, { text = t("lua_open") })
+    local save = kit.create("button", form, { text = t("lua_save") })
+    local syntax = kit.create("button", form, { text = t("lua_check") })
+    local run = kit.create("button", form, { text = t("lua_run"), primary = true })
+    local stop = kit.create("button", form, { text = t("stop"), danger = true })
+    local buffer = source.buffer(owner, form, "lua")
+    local output = kit.create("rich", form)
+    local closed = false
+    -- Replace only the result pane without inserting output in a chat, log or prompt.
+    --@param text string Syntax, error, output or cancellation message.
+    --@return nil No return value.
+    --@effect Displays plain output with no Markdown interpretation.
+    local function show(text)
+        if closed then return end
+        native.ui_reading(output, true)
+        native.ui_rich_truncate(output, 0)
+        native.ui_rich_append(output, util.lf(text):gsub("%z", "?"), { mono = true })
+        native.ui_reading(output, false, 0)
+    end
+    -- Apply valid limits without changing a running worker's settings.
+    --@param event table|nil Change notification.
+    --@return nil No return value.
+    --@effect Persists the selected limits and refreshes the available tools.
+    local function commit(event)
+        local n = config.number("lua_budget", native.ui_text(budget))
+        local seconds = config.number("lua_timeout", native.ui_text(timeout))
+        owner.invalid = not n or not seconds
+        if owner.invalid then native.ui_text(hint, t("lua_bad")) return end
+        local ok, err = config.change(settings, { lua_enabled = native.ui_checked(enabled), lua_timeout = seconds, lua_budget = n })
+        owner.invalid = not ok
+        native.ui_text(hint, ok and t("lua_hint") or tostring(err))
+        if ok then saved() end
+    end
+    -- Coalesce numeric input before writing the INI.
+    --@param event table Native text edit.
+    --@return nil No return value.
+    --@effect Replaces the previous delayed commit.
+    local function edit(event) kit.edited(owner, commit) end
+    -- Bind process cancellation only to this page.
+    --@param cancel function|nil Current worker's cancel function.
+    --@return nil No return value.
+    --@effect Installs or clears the stop action.
+    local function cancellation(cancel) owner.cancel = cancel end
+    -- Keep editor and controls consistent throughout a worker's lifetime.
+    --@param value boolean True while running.
+    --@return nil No return value.
+    --@effect Changes availability and marks the activity for exit confirmation.
+    local function busy(value)
+        owner.running = value
+        if closed then return end
+        for _, id in ipairs({ open, syntax, run, directory, buffer.edit }) do native.ui_enable(id, not value) end
+        native.ui_enable(stop, value)
+    end
+    -- Validate the exact editor snapshot before offering to run it.
+    --@param event table Check or run button click.
+    --@return nil No return value.
+    --@effect Runs a confirmed snapshot as a separate worker, without invoking any Windows shell.
+    local function execute(event)
+        if owner.running then return end
+        kit.flush(owner)
+        local text = buffer.text()
+        if not text:find("%S") then show(t("lua_empty")) return end
+        local chunk, diagnostic = load(text, "=Lua", "t", {})
+        if not chunk then show(tostring(diagnostic)) return end
+        if event.id == syntax then show(t("lua_ok")) return end
+        if owner.invalid then show(t("lua_bad")) return end
+        local path = util.trim(native.ui_text(directory))
+        if not util.is_absolute(path) then show(t("absolute_path")) return end
+        if native.ui_message(app.root, t("lua_title"), t("lua_trust", path), "yesno") ~= "yes" then return end
+        local context = { workspace = path, lua_budget = settings.lua_budget, lua_timeout = settings.lua_timeout,
+            set_canceller = cancellation }
+        busy(true)
+        show(t("lua_running"))
+        -- Await the private process and handle errors without leaving disabled fields.
+        --@param none Captures source and working directory by value.
+        --@return nil No return value.
+        --@effect Publishes the final result only if this page is still alive.
+        sched.spawn(function()
+            local ok, result = pcall(tools.script, context, text)
+            busy(false)
+            show(ok and result ~= "" and result or not ok and tostring(result) or t("lua_done"))
+        end)
+    end
+    kit.on(budget, "change", edit)
+    kit.on(timeout, "change", edit)
+    kit.on(enabled, "click", commit)
+    kit.on(run, "click", execute)
+    kit.on(syntax, "click", execute)
+    -- Open a source file for inspection only.
+    --@param event table Button click.
+    --@return nil No return value.
+    --@effect Replaces the editor after any required discard prompt.
+    kit.on(open, "click", function(event) buffer.open(false) end)
+    -- Save the current script separately from application settings.
+    --@param event table Button click.
+    --@return nil No return value.
+    --@effect Opens the native save dialog.
+    kit.on(save, "click", function(event) buffer.save(true) end)
+    -- Cancel only the active manual script.
+    --@param event table Button click.
+    --@return nil No return value.
+    --@effect Requests termination of the worker.
+    kit.on(stop, "click", function(event) if owner.cancel then owner.cancel() end end)
+    -- Release callbacks before retiring the interpreter page.
+    --@param event table Confirmed close.
+    --@return nil No return value.
+    --@effect Stops pending analysis and cancels a worker if present.
+    kit.on(form, "close", function(event)
+        closed = true
+        buffer.close()
+        if owner.cancel then owner.cancel() end
+        kit.close_modal(form)
+    end)
+    -- Keep both editor and result visible, allocating extra height to the script.
+    --@param w integer Logical page width.
+    --@param h integer Logical page height.
+    --@return nil No return value.
+    --@effect Positions settings, script controls and output without a fixed-height editor.
+    kit.reflow(form, function(w, h)
+        local x, y, span = kit.group(form, 1, t("lua_environment") .. "    " .. native.lua_release, 12, 6, w - 24, 151)
+        kit.place(enabled, x, y, span, 24)
+        kit.place(budget_label, x, y + 36, 138, 22)
+        kit.place(budget, x + 142, y + 30, 64, 29)
+        kit.place(timeout_label, x + 220, y + 36, 125, 22)
+        kit.place(timeout, x + 351, y + 30, 66, 29)
+        kit.place(hint, x, y + 69, span, 45)
+        local output_h = math.max(105, (h - 250) // 3)
+        local bottom = h - output_h - 20
+        x, y, span = kit.group(form, 2, t("lua_code"), 12, 165, w - 24, bottom - 165)
+        kit.place(directory_label, x, y + 5, 108, 24)
+        kit.place(directory, x + 112, y, span - 112, 29)
+        local step = math.min(119, (span + 5) // 5)
+        for i, id in ipairs({ open, save, syntax, run, stop }) do kit.place(id, x + (i - 1) * step, y + 36, step - 5, 29) end
+        kit.place(buffer.edit, x, y + 75, span, bottom - y - 108)
+        kit.place(buffer.status, x, bottom - 26, span, 20)
+        x, y, span = kit.group(form, 3, t("lua_output"), 12, bottom + 8, w - 24, output_h)
+        kit.place(output, x, y, span, output_h - 38)
+    end)
+    busy(false)
+    kit.show_modal(form, owner)
+    native.ui_focus(buffer.edit)
+end
+
+return M

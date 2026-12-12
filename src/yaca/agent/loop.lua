@@ -46,7 +46,8 @@ end
 local function tool_context(agent)
     return {
         workspace = util.canonical(agent.session.workspace),
-        ssh = agent.settings.ssh,
+        isolated_lua = true,
+        ssh = agent.settings.remotes,
         -- Tell a long-running tool that the user pressed Stop.
         --@param none No arguments.
         --@return boolean True after cancel.
@@ -93,7 +94,9 @@ local function run_call(agent, call, context)
     end
     local args, err = tools.arguments(tool, call.arguments)
     if not args then return "Invalid arguments: " .. err, true end
-    if call.name == "ssh" and (not ssh.ready(context.ssh) or args.target ~= context.ssh.alias) then
+    if call.name == "lua" and agent.settings.lua_enabled == false then return "Lua tool disabled.", true end
+    if call.name == "ssh" and (not ssh.target(context.ssh, args.target)
+        or context.ssh ~= agent.settings.remotes) then
         return "SSH target unavailable.", true
     end
     local ok_paths, paths = pcall(tool.paths, context, args)
@@ -130,6 +133,10 @@ local function run_call(agent, call, context)
             return "Permissions or target changed during review. The action was not run.", true
         end
     end
+    if call.name == "ssh" and context.ssh ~= agent.settings.remotes then
+        return "Remote connection changed before dispatch.", true
+    end
+    if call.name == "lua" and agent.settings.lua_enabled == false then return "Lua tool disabled.", true end
     agent.ui.on_tool(call, description, "running")
     return tool.run(context, args)
 end
@@ -202,15 +209,22 @@ end
 local function contract(agent, context)
     local settings = agent.settings
     if context.mode == settings.permission and context.user_rules == settings.user_rules
+        and context.ssh == settings.remotes and context.shell_order == settings.shell_order
+        and context.lua_enabled == settings.lua_enabled and context.lua_budget == settings.lua_budget
+        and context.lua_timeout == settings.lua_timeout and context.prompt_style == settings.prompt_style
         and context.user_prompt == settings.user_prompt and context.prefer_shell == settings.prefer_shell then return end
     context.user_rules, context.user_prompt = settings.user_rules, settings.user_prompt
     context.prefer_shell = settings.prefer_shell
+    context.ssh, context.shell_order = settings.remotes, settings.shell_order
+    context.lua_enabled, context.lua_budget, context.lua_timeout = settings.lua_enabled, settings.lua_budget, settings.lua_timeout
+    context.prompt_style = settings.prompt_style
     context.mode = settings.permission
     local rules = permission.matrix(context.mode, settings.user_rules)
     context.shells = tools.shells(settings.prefer_shell == true and rules.Shell ~= "deny")
-    context.definitions = tools.definitions(context.mode, settings.user_rules, context.shells, context.ssh)
+    context.definitions = tools.definitions(context.mode, settings.user_rules, context.shells, context.ssh, settings)
     context.system = prompt.build({ workspace = context.workspace, data_dir = settings.data_dir,
         permission = context.mode, user_rules = settings.user_rules, user_prompt = settings.user_prompt,
+        prompt_style = settings.prompt_style, lua_budget = settings.lua_budget, lua_timeout = settings.lua_timeout,
         definitions = context.definitions })
     context.overhead = math.floor((#context.system + #json.encode(json.array(context.definitions))) / 3)
 end

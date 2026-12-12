@@ -43,7 +43,7 @@ end
 --@error Rejects unsupported versions and missing or invalid metadata.
 local function metadata(root)
     local version = root.attrs.schemaVersion
-    assert(root.name == "YacaContext" and (version == M.VERSION or version == "0.1.0"), "unsupported Context schema")
+    assert(root.name == "YacaContext" and version == M.VERSION, "unsupported Context schema")
     local hdr = child(root, "Header")
     local title = child(hdr, "Title", true)
     local state = child(hdr, "State", true)
@@ -52,7 +52,7 @@ local function metadata(root)
     assert(generation > 0 and name ~= "", "invalid Context header")
     return { name = name, title = title and title.value or name, generation = generation,
         created = seconds(child(hdr, "CreatedAt").value), updated = seconds(child(hdr, "UpdatedAt").value),
-        imported = version == "0.1.0", state = state and state.value }
+        state = state and state.value }
 end
 
 -- Parse only the bounded header portion of a Context for the conversation list.
@@ -163,39 +163,6 @@ local function message_from(item, index)
     return message
 end
 
--- Import the main text and tool evidence from a 0.1.0 terminal event stream.
---@param events table Sequence of parsed legacy Event elements.
---@return table Dialogue for review and continuation in a new file.
---@error Rejects unordered events, duplicate fields and missing message bodies.
-local function terminal(events)
-    local messages, purposes, tools = {}, {}, {}
-    for seq, event in ipairs(events) do
-        assert(event.name == "Event" and count(event.attrs.seq) == seq, "invalid terminal event sequence")
-        local fields, kind = {}, event.attrs.type
-        for _, field in ipairs(event.children) do
-            local key = field.attrs.name
-            assert(field.name == "Field" and key and fields[key] == nil, "invalid terminal field")
-            fields[key] = field.value
-        end
-        if kind == "model_request" then
-            purposes[fields.requestId] = fields.purpose
-        elseif kind == "user_message" and fields.source ~= "ask" then
-            messages[#messages + 1] = { role = "user", content = assert(fields.text, "missing user text") }
-        elseif kind == "model_message" and fields.role == "assistant" and fields.status == "complete"
-            and purposes[fields.requestId] == "main" then
-            messages[#messages + 1] = { role = "assistant", content = assert(fields.body, "missing reply") }
-        elseif kind == "tool_call" then
-            tools[fields.toolCallId] = fields.name
-        elseif kind == "tool_result" and tools[fields.toolCallId] then
-            -- Legacy calls have different capabilities and identifiers. Preserve their evidence as inert text.
-            messages[#messages + 1] = { role = "assistant",
-                content = "[" .. tools[fields.toolCallId] .. "]\n" .. assert(fields.body, "missing tool result") }
-        end
-    end
-    assert(#messages > 0, "no readable terminal messages")
-    return messages
-end
-
 -- Read a stored conversation, separating full facts from any compressed model view.
 --@param bytes string|table Complete UTF-8 XML or a streamed document root.
 --@return table Conversation without a workspace or permanent identifier.
@@ -205,11 +172,6 @@ function M.decode(bytes)
     local session = metadata(root)
     local options = child(root, "Session").attrs
     local facts, view = child(root, "Facts").children, child(root, "ModelView").children
-    session.usage = { input = 0, output = 0 }
-    if session.imported then
-        session.messages = terminal(facts)
-        return session
-    end
     session.usage = { input = count(options.input), output = count(options.output) }
     if options.lastInput then session.last_input = count(options.lastInput) end
     local messages = {}

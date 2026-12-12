@@ -16,7 +16,7 @@ M.categories = {
     { "options", "general", "settings" }, { "appearance", "appearance", "home" },
     { "connections", "connections", "model" }, { "modes", "permission_modes", "shield" },
     { "priorities", "send_options", "keyboard" }, { "ssh", "ssh_title", "monitor" },
-    { "storage", "storage", "disk" },
+    { "storage", "storage", "disk" }, { "shells", "shells_title", "monitor" }, { "lua", "lua_title", "file" },
 }
 
 -- Return the embedded page, if it has already been opened.
@@ -86,7 +86,7 @@ local function create(tab, app, menu)
         tab.place_section()
         native.ui_show(page.page, true)
         if page.mark then
-            page.mark.reduced = not app.settings.animate or not app.settings.animations or app.settings.high_contrast
+            page.mark.reduced = not app.settings.animate or app.settings.high_contrast
             page.mark.shown = true
             motion.set(page.mark, "idle")
         end
