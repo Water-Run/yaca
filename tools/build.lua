@@ -656,7 +656,7 @@ local function main()
     local size = #read_file(OUT .. "/yaca.exe")
     say("done", OUT .. "/yaca.exe", string.format("%.1f KiB", size / 1024), "sha256=" .. sha256(OUT .. "/yaca.exe"))
     if arg[1] == "dist" then
-        run({ "python", "tools/package_release.py" }, "stage x86 program and release notes")
+        run({ host_lua, "tools/package_release.lua" }, "stage x86 program and release notes")
     end
 end
 

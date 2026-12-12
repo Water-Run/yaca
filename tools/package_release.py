@@ -2,14 +2,12 @@
 # Author: WaterRun
 # Date: 2026-12-12
 # File: package_release.py
-# Description: Stage a single audited Win32 release asset and its GitHub description. The optional offline manual is built separately and is never uploaded as a program asset.
+# Description: Render the optional offline manuals. Delegate legacy staging invocations to the Lua build host.
 
 import argparse
-import hashlib
+import subprocess
 import re
 import shutil
-import struct
-import tempfile
 from pathlib import Path
 
 
@@ -29,79 +27,6 @@ def document_bytes(path):
     for source, shipped in DOCUMENTS.items():
         text = text.replace(source, shipped)
     return text.replace("\r\n", "\n").replace("\n", "\r\n").encode("utf-8")
-
-
-# Read the version from a README title line of the form "yaca x.y.z".
-#@param path Path README in reStructuredText.
-#@return str|None Version, or None when the first line has another form.
-#@error Propagates I/O and UTF-8 decoding failures.
-def readme_version(path):
-    with path.open(encoding="utf-8") as readme:
-        title = readme.readline().rstrip("\r\n")
-    match = re.fullmatch(r"yaca ([0-9]+\.[0-9]+\.[0-9]+)", title)
-    return match.group(1) if match else None
-
-
-# Reject a release whose embedded identifiers disagree with the user-visible version.
-#@param root Path Source checkout.
-#@return str Stable three-part version, without the Git tag prefix.
-#@effect Reads version fields in both guides, component notices, resources and the application.
-#@error Raises ValueError on an inconsistent version or unsupported numeric component.
-def check_version(root):
-    version = readme_version(root / "README.rst")
-    if not version or readme_version(root / "README-zh.rst") != version:
-        raise ValueError("Missing or inconsistent README version")
-    if any(int(n) > 65535 or str(int(n)) != n for n in version.split(".")):
-        raise ValueError("Version components must be canonical 16-bit decimal numbers")
-    number = version.replace(".", ",") + ",0"
-    checks = {
-        "THIRD_PARTY_NOTICES.rst": ["yaca " + version + ": Third-Party Notices"],
-        "src/yaca/app.lua": ['M.VERSION = "' + version + '"'],
-        "src/yaca/http.lua": ['M.USER_AGENT = "yaca/' + version + '"'],
-        "native/yaca.manifest": ['name="WaterRun.yaca" version="' + version + '.0"'],
-        "native/yaca.rc": ["FILEVERSION " + number, "PRODUCTVERSION " + number,
-                           '"FileVersion", "' + version + '"', '"ProductVersion", "' + version + '"'],
-    }
-    for filename, markers in checks.items():
-        text = " ".join((root / filename).read_text(encoding="utf-8").split())
-        if any(marker not in text for marker in markers):
-            raise ValueError("Version mismatch in " + filename)
-    return version
-
-
-# Validate the PE type again and produce the stable GitHub asset plus a separate draft release body.
-#@param root Path Repository root with an audited build/out/yaca.exe.
-#@return Path Versioned directory's sole distributable file.
-#@effect Stages temporary files before replacing the candidate and release text, preserving user folders.
-#@error Raises on mismatched versions, malformed PE headers, unexpected assets or failed I/O.
-def package_release(root):
-    tag = "v" + check_version(root)
-    exe = (root / "build/out/yaca.exe").read_bytes()
-    pe = struct.unpack_from("<I", exe, 60)[0]
-    if (exe[:2] != b"MZ" or exe[pe:pe+6] != b"PE\0\0\x4c\x01" or
-            struct.unpack_from("<H", exe, pe + 24)[0] != 0x10B or
-            struct.unpack_from("<H", exe, pe + 24 + 68)[0] != 2):
-        raise ValueError("Expected a 32-bit Intel Windows GUI executable")
-    destination = root / "build/release" / tag
-    destination.mkdir(parents=True, exist_ok=True)
-    if any(entry.name != "yaca.exe" for entry in destination.iterdir()):
-        raise ValueError("Use a clean release directory. Only yaca.exe may be staged.")
-    digest = hashlib.sha256(exe).hexdigest()
-    home = "https://github.com/Water-Run/yaca/blob/" + tag + "/"
-    notes = (f"# yaca {tag[1:]}\n\nWindows XP SP3 – Windows 11 · x86 (32-bit) · Portable\n\n"
-             "下载 **yaca.exe**。升级前退出程序，备份并保留同目录下的 `__yaca__` 文件夹。\n\n"
-             "Download **yaca.exe**. To upgrade, close yaca, back up the `__yaca__` folder "
-             "and keep it beside the replacement program.\n\n"
-             f"[简体中文]({home}README-zh.rst) · [English]({home}README.rst) · "
-             f"[Notices]({home}THIRD_PARTY_NOTICES.rst) · [GPL-3.0]({home}LICENSE)\n\n"
-             f"Artifact: yaca.exe  \nBytes: {len(exe)}  \nSHA-256: {digest}\n")
-    with tempfile.TemporaryDirectory(dir=destination.parent) as temp:
-        program, body = Path(temp) / "yaca.exe", Path(temp) / (tag + ".md")
-        program.write_bytes(exe)
-        body.write_bytes(notes.encode("utf-8"))
-        program.replace(destination / program.name)
-        body.replace(destination.parent / body.name)
-    return destination / "yaca.exe"
 
 
 # Render offline bilingual HTML plus CRLF plain text without adding files to the public release.
@@ -151,4 +76,7 @@ if __name__ == "__main__":
     parser.add_argument("--manual", action="store_true", help="make a separate illustrated reading copy")
     args = parser.parse_args()
     repository = Path(__file__).resolve().parents[1]
-    print(manual(repository) if args.manual else package_release(repository))
+    if args.manual:
+        print(manual(repository))
+    else:
+        subprocess.check_call([str(repository / "build/host/lua.exe"), "tools/package_release.lua"], cwd=str(repository))
