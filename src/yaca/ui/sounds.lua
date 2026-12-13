@@ -20,11 +20,12 @@ local M = {}
 --@effect Writes the configuration whenever a switch or the volume changes.
 function M.show(owner, app, saved)
     local settings = app.settings
-    local form = kit.form(owner, { text = t("sounds_title"), resize = true, min_width = 560, min_height = 532 })
+    local form = kit.form(owner, { text = t("sounds_title"), resize = true, min_width = 560, min_height = 552 })
     local enabled = kit.create("check", form, { text = t("sound_enabled") })
     local note = kit.create("label", form, { small = true, muted = true })
     local volume_label = kit.create("label", form, { text = t("sound_volume") })
-    local volume = kit.create("slider", form, { value = settings.sound_volume or 70, min = 0, max = 100, step = 10 })
+    local volume = kit.create("slider", form, { value = settings.sound_volume or 70, min = 0, max = 100, step = 10,
+        default = 70 })
     local amount = kit.create("label", form, { right = true })
     local groups, rows = {}, {}
     for g, group in ipairs(sound.groups) do
@@ -85,15 +86,15 @@ function M.show(owner, app, saved)
     --@return nil No return value.
     --@effect Positions every control of the page.
     kit.reflow(form, function(w, h)
-        local x, y, span = kit.group(form, 1, t("sounds_title"), 12, 6, w - 24, 124)
+        local x, y, span = kit.group(form, 1, t("sounds_title"), 12, 6, w - 24, 144)
         kit.place(enabled, x, y + 2, span, 24)
-        kit.place(note, x + 28, y + 28, span - 28, 22)
-        kit.place(volume_label, x, y + 60, 131, 23)
+        kit.place(note, x + 28, y + 28, span - 28, 40)
+        kit.place(volume_label, x, y + 80, 131, 23)
         local slider_w = math.min(320, span - 201)
-        kit.place(volume, x + 138, y + 52, slider_w, 33)
-        kit.place(amount, x + 144 + slider_w, y + 60, 51, 23)
+        kit.place(volume, x + 138, y + 72, slider_w, 33)
+        kit.place(amount, x + 144 + slider_w, y + 80, 51, 23)
         local column = (w - 36) // 2
-        local tops = { 142, 142 }
+        local tops = { 162, 162 }
         for g, group in ipairs(groups) do
             local side = g <= 2 and 1 or 2
             local height = 30 + #group.rows * 34

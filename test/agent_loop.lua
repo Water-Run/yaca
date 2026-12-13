@@ -387,7 +387,10 @@ test("live profile boundary", function()
     assert(sched.wake(first.wait))
     equal(#agent.ui.approvals, 0)
     assert(agent.session.messages[3].is_error)
-    equal(requests[1].tools, 9)
+    -- Installed PowerShell editions are always offered in the standard profile.
+    local installed = 0
+    for _ in pairs(tools.shells(true)) do installed = installed + 1 end
+    equal(requests[1].tools, 9 + installed)
     equal(requests[2].tools, 3)
     assert(requests[1].system:find("Std:", 1, true) and requests[2].system:find("Readonly:", 1, true))
     assert(not native.fs_stat(util.join(root, "forbidden.txt")))

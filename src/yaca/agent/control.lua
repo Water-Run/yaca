@@ -125,7 +125,7 @@ function M.help(settings)
         "Chats have independent workspaces, drafts, permissions and reasoning. Never approve tools, change permission rules or request credentials.",
     }
     if M.capability(settings, "status") then
-        info[#info + 1] = "Read status for the requesting chat, view for the displayed page and tabs for tab positions. Use commands for local shortcuts or find_chat with a title fragment for IDs."
+        info[#info + 1] = "Read status for the requesting chat, view for the displayed page and tabs for tab positions. view also lists open dialogs and message boxes, the transcript's painting state and recent interface errors; check it after any action. Use commands for local shortcuts or find_chat with a title fragment for IDs."
     end
     if M.capability(settings, "new_chat") then
         info[#info + 1] = "Read the relevant list first. Positions start at 1. select_tab/close_tab use tabs, select_model uses models, open_chat uses recent, open_marked uses marked, workspace uses workspaces. open_id accepts an ID from find_chat."

@@ -118,8 +118,23 @@ function M.ui(app_module, directory)
     --@effect Writes captures of the main view, dialogs and side question with one report.
     --@error Raises if capture fails or the transcript has no characters.
     local function script()
+        local issues, seen = {}, {}
+        -- Collect controls whose caption, wrapped label or position does not fit at the current size.
+        --@param where string Page and window size being checked.
+        --@return nil No return value.
+        --@effect Adds each new defect to the report list.
+        local function audit(where)
+            for _, item in ipairs(native.ui_audit(app.root)) do
+                local key = where:match("^[^@]*") .. "|" .. item.kind .. "|" .. item.text
+                if not seen[key] then
+                    seen[key] = true
+                    issues[#issues + 1] = where .. ": " .. item.kind .. " '" .. item.text .. "' in " .. item.owner
+                end
+            end
+        end
         pause(1400)
         capture(view.window, "welcome.bmp")
+        audit("welcome")
         window.truncate(view, 0)
         local now = os.time()
         window.set_context(view, { title = "检查磁盘空间", workspace = app.tabs.active.chat.session.workspace,
@@ -158,6 +173,7 @@ function M.ui(app_module, directory)
         window.set_status(view, t("ready"), "gpt-test", t("tokens", "1.2k", "300"), false)
         pause(1200)
         capture(view.window, "main.bmp")
+        audit("main")
         -- Visit one shell document using the same action as the user.
         --@param command integer Shell menu id.
         --@param filename string Output bitmap.
@@ -193,6 +209,7 @@ function M.ui(app_module, directory)
                 report[#report + 1] = "both guides: all 40 pictures decoded"
             end
             capture(app.root, filename)
+            audit(filename)
             app.menu(menu.close_tab)
         end
         page(menu.options, "options.bmp")
@@ -223,6 +240,24 @@ function M.ui(app_module, directory)
         page(menu.updates, "updates.bmp")
         page(menu.permissions, "permissions.bmp")
         page(menu.ssh, "ssh.bmp")
+        page(menu.sounds, "sounds.bmp")
+        page(menu.lua, "lua.bmp")
+        page(menu.credits, "credits.bmp")
+        page(menu.notices, "notices.bmp")
+        -- Repeat the settings pages on the small screens such hardware commonly had.
+        for _, size in ipairs({ { 1024, 768 }, { 800, 600 } }) do
+            native.ui_move(app.root, 0, 0, size[1], size[2], true)
+            pause(250)
+            for _, key in ipairs({ "options", "connections", "modes", "appearance", "sounds", "priorities", "ssh",
+                "shells", "lua", "storage", "help", "workspace", "about" }) do
+                app.menu(menu[key])
+                pause(260)
+                audit(key .. "@" .. size[1] .. "x" .. size[2])
+                app.menu(menu.close_tab)
+            end
+        end
+        report[#report + 1] = "layout issues " .. #issues
+        for _, line in ipairs(issues) do report[#report + 1] = "layout " .. line end
         local sample = SAMPLE .. "\n\n**Bold** · *italic* · ~~done~~ · ==review==\n\n"
             .. "| Tool | Result |\n|:---|---:|\n| read | OK |\n\n"
             .. "```log\n08:30:00 INFO Connected\n08:30:01 WARN Slow\n08:30:03 ERROR Failed\n08:30:04 PASS Retried\n```"
@@ -241,6 +276,7 @@ function M.ui(app_module, directory)
         local length = native.ui_rich_length(view.transcript)
         report[#report + 1] = "transcript_chars=" .. length
         assert(length > 0, "empty transcript")
+        assert(#issues == 0, #issues .. " layout issues; see the layout lines above")
         report[#report + 1] = "result=PASS"
         finish_report(util.join(directory, "report.txt"), report, 0)
     end

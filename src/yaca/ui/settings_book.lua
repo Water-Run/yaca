@@ -57,7 +57,7 @@ local groups = {
             "比较风格时应保持模型、任务和权限相同。更改这里不会提供缺少的命令解释器或新账号。", "Use the same task, model and permissions when comparing styles. This choice does not supply missing programs or accounts." },
         { "ApplicationAccess", "control", "readonly", "控制模型是否可以查询或操作 yaca 本身。off 关闭，readonly 限于查询，control 提供允许的界面操作。", "off disables the application tool. readonly allows queries. control enables the permitted interface actions.",
             "先要求报告当前标签。再让模型解释拟议的操作。若只想核对状态，用查询级别即可。各类操作仍受权限规则限制。", "Ask for the current tab, then ask for an explanation of any proposed action. Query access is sufficient for inspection. Permission rules still apply." },
-        { "ReviewSeconds", "15", "30", "一次独立判断的等待时间，范围 3 至 120 秒。", "Time allowed for one independent review, from 3 to 120 seconds.",
+        { "ReviewSeconds", "36", "60", "一次独立判断的等待时间，范围 3 至 120 秒。", "Time allowed for one independent review, from 3 to 120 seconds.",
             "它与模型连接超时不同。若判断常因时间不足而需要人工处理，先查服务延迟，再调整等待时间。", "This differs from the model connection timeout. Check service latency before allowing more time for repeated manual fallbacks." },
         { "MaxSteps", "80", "40", "限制一次任务循环的模型请求轮数。一个答复可以提出几个操作。", "Limit model steps in a task loop. A single reply can propose several operations.",
             "任务总在相同位置停下时，先查最后几个工具结果。对于找不到文件、权限拒绝等情况，增加轮数通常不能解决原因。", "If the task stalls at the same point, read the last tool results. Increasing the limit rarely fixes a missing file or a denied operation." },

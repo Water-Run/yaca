@@ -6,6 +6,7 @@ Description: Execute typed Yaca actions on live documents and settings without s
 ]]
 
 local native = require("yaca.native")
+local util = require("yaca.util")
 local config = require("yaca.config")
 local catalog = require("yaca.providers.catalog")
 local control = require("yaca.agent.control")
@@ -116,6 +117,18 @@ local function current_view(host)
     if tab.chat then
         rows[#rows + 1] = "activity=" .. navigation.activity(host, tab.chat.session)
         rows[#rows + 1] = "following=" .. (tab.chat.window.detached and "off" or "on")
+        rows[#rows + 1] = "transcript=" .. native.ui_painting(tab.chat.window.transcript)
+    end
+    -- Report everything a user would see on top of the frame, so nothing visible goes unnoticed.
+    for i, item in ipairs(native.ui_dialogs(host.root)) do
+        local text = item.text ~= "" and (": " .. util.truncate(item.text:gsub("%s+", " "), 300)) or ""
+        rows[#rows + 1] = "dialog." .. i .. "=" .. item.kind .. " " .. item.title .. text
+    end
+    local errors = host.errors or {}
+    rows[#rows + 1] = "errors=" .. #errors
+    if #errors > 0 then
+        local last = errors[#errors]
+        rows[#rows + 1] = "last_error=" .. os.date("%H:%M:%S", last.at) .. " " .. util.truncate((last.text:match("^[^\n]*") or ""), 300)
     end
     return table.concat(rows, "\n")
 end

@@ -166,8 +166,8 @@ function M.action_bar(frame, viewport, result, cancel, save, test)
         native.ui_frame(frame, 0, M.px(top))
         local check_width = test and math.min(162, x - 24) or 0
         if test then M.place(test, 12, row, check_width, 32) end
-        if wrap then M.place(result, 12, top + 5, w - 24, 36)
-        else
+        if result and wrap then M.place(result, 12, top + 5, w - 24, 36)
+        elseif result then
             local left = test and check_width + 24 or 12
             M.place(result, left, top + 9, x - left - 10, 38)
         end

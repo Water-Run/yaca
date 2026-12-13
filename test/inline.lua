@@ -72,7 +72,7 @@ for _, language in ipairs({ "en", "zh" }) do
         local main = f.control(nil, nil, t("new") .. "  -  yaca")
         local dpi = op(main, "dpi")
         local page = f.menu(main, 1011, t("permission_modes"))
-        local field = f.control(page, "Edit", "15")
+        local field = f.control(page, "Edit", "36")
         -- Observe a real persisted change instead of guessing the write latency on an older host.
         --@param wanted integer Expected value after the edit debounce.
         --@return nil No return value.
@@ -92,12 +92,12 @@ for _, language in ipairs({ "en", "zh" }) do
             op(field, "text", value)
             f.control(page, "Static", t("review_invalid"))
             f.wait(275)
-            assert(config.load(data).review_seconds == 15)
+            assert(config.load(data).review_seconds == 36)
         end
         op(field, "text", "120")
         persisted(120)
-        f.click(page, t("reset_value", t("review_seconds"), 15))
-        persisted(15)
+        f.click(page, t("reset_value", t("review_seconds"), 36))
+        persisted(36)
         op(field, "text", "12")
         persisted(12)
         shot(main, language .. "-setting")

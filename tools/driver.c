@@ -545,7 +545,8 @@ static int operate(lua_State *L)
     lua_pushinteger(L, selected);
     return 2;
   } else if (!strcmp(action, "hover") || !strcmp(action, "leave")) {
-    result = send_control(window, action[0] == 'h' ? WM_MOUSEMOVE : WM_MOUSELEAVE, 0, MAKELPARAM(8, 8));
+    result = send_control(window, action[0] == 'h' ? WM_MOUSEMOVE : WM_MOUSELEAVE, 0,
+        MAKELPARAM((int)luaL_optinteger(L, 4, 8), (int)luaL_optinteger(L, 5, 8)));
   } else if (!strcmp(action, "bookmark")) {
     RECT rect;
     GetClientRect(window, &rect);

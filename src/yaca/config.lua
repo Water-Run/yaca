@@ -20,7 +20,7 @@ local sound = require("yaca.sound")
 
 local M = { shell_defaults = { "pwsh", "powershell", "cmd" }, styles = control.options.prompt_style }
 
-M.REVIEW_SECONDS = 15
+M.REVIEW_SECONDS = 36
 M.LIMITS = { context_window = { 4096, 10000000 }, max_tokens = { 0, 1000000 }, timeout = { 10, 3600 },
     review_seconds = control.bounds.review_seconds,
     recent_limit = { 1, 100 }, log_size = { 1, 1024 }, lua_timeout = { 1, 1800 }, lua_budget = { 1, 1000 },
@@ -238,7 +238,6 @@ local function read_settings(data_dir, document, source)
         default_mode = permission,
         mode_order = M.order(ini.get(document, "Agent", "ModeOrder"), profiles.order),
         alternatives = alternatives(document),
-        prefer_shell = ini.get(document, "Agent", "PreferPowerShell") ~= "0",
         user_rules = profiles.matrix("user", rules),
         user_prompt = (ini.get(document, "Permission.User", "SystemPrompt") or ""):gsub("%%0A", "\n"):gsub("%%25", "%%"),
         max_steps = integer(document, "Agent", "MaxSteps", 80, 1, 1000),
@@ -253,7 +252,9 @@ local function read_settings(data_dir, document, source)
         animate = ini.get(document, "Interface", "Animate") ~= "0",
     }
     for _, event in ipairs(sound.events) do
-        settings["sound_" .. event] = ini.get(document, "Sound", sound.key(event)) ~= "0"
+        local value = ini.get(document, "Sound", sound.key(event))
+        if value == nil then settings["sound_" .. event] = not sound.quiet[event]
+        else settings["sound_" .. event] = value ~= "0" end
     end
     return settings
 end
@@ -353,7 +354,6 @@ function M.save(settings, fill, preferences_only)
         end
         ini.set(document, "Input", "ReverseEnter", settings.reverse and "1" or "0")
         ini.set(document, "Input", "Priority", table.concat(settings.order, ","))
-        ini.set(document, "Agent", "PreferPowerShell", settings.prefer_shell == false and "0" or "1")
         for _, key in ipairs(profiles.axes) do ini.set(document, "Permission.User", key, settings.user_rules[key]) end
         ini.set(document, "Permission.User", "SystemPrompt", (util.lf(settings.user_prompt):gsub("%%", "%%25"):gsub("\n", "%%0A")))
         ini.set(document, "Agent", "MaxSteps", settings.max_steps)

@@ -1211,12 +1211,10 @@ test("four permission modes", function()
     local data = util.join(scratch, "modes-" .. util.hex(native.random_bytes(4)))
     local settings = assert(config.load(data))
     settings.user_rules, settings.user_prompt, settings.default_mode = rules, "a%0A\nb", "user"
-    settings.prefer_shell = false
     assert(config.save(settings))
     local loaded = assert(config.load(data))
     equal(loaded.user_prompt, settings.user_prompt)
     equal(loaded.permission, "user")
-    assert(not loaded.prefer_shell)
     equal(loaded.user_rules.Shell, "confirm")
     equal(loaded.user_rules.Delete, "deny")
 end)

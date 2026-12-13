@@ -61,7 +61,7 @@ local function check(root, data)
             assert(status == 0 and code == 0 and reference:find("/rename", 1, true) and not reference:find("/move", 1, true))
             local item = json.decode(output)
             assert(item.platform == "x86" and item.access == mode and item.style == "Codewhale")
-            assert(item.connections == 1 and item.review_seconds == 15 and item.prefix == "/")
+            assert(item.connections == 1 and item.review_seconds == 36 and item.prefix == "/")
             assert((#item.pages > 0) == (mode == "control"))
             assert((table.concat(item.actions, ","):find("move_tab", 1, true) ~= nil) == (mode == "control"))
         end

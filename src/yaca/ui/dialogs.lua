@@ -254,9 +254,10 @@ function M.settings(owner, settings, on_saved, navigate)
         native.ui_enable(clear_filter, false)
     end
     local seal
-    local test = kit.create("button", frame, { symbol = "light", text = t("test") })
-    local result = kit.create("label", frame, { small = true, muted = true, rail = true })
-    kit.action_bar(frame, viewport, result, cancel_button, save_button, test)
+    -- Testing belongs to the key it checks: a lamp link under the key field, its outcome beside it.
+    local test = kit.create("button", form, { symbol = "light", text = t("test"), tab = 4 })
+    local result = kit.create("label", form, { small = true, muted = true, end_ellipsis = true })
+    kit.action_bar(frame, viewport, nil, cancel_button, save_button, nil)
     local busy, cancel_probe, width, height
     -- Align credentials above optional connection tuning. Never create hidden credentials for another service.
     --@param w integer Logical width.
@@ -270,7 +271,7 @@ function M.settings(owner, settings, on_saved, navigate)
         if region then rows = rows + (space and selected_region > 1 and 2 or 1) end
         local creating = not locked and method == "password"
         if creating then rows = rows + (stacked and 3 or 2) end
-        local height = 94 + rows * 36 + (stacked and 61 or 0)
+        local height = 122 + rows * 36 + (stacked and 61 or 0)
         native.ui_extent(form, height + 198)
         local x, y, body = kit.group(form, 1, t("model_access_group"), 12, 44, w - 24, height)
         local caption = body >= 550 and 146 or 113
@@ -316,6 +317,12 @@ function M.settings(owner, settings, on_saved, navigate)
                         kit.place(replace, x + body - 116, y, 116, 31)
                     end
                     y = y + (id == "storage" and stacked and 72 or 36)
+                    if id == "key" then
+                        local link = 150
+                        kit.place(result, x + caption, y, body - caption - link - 8, 24)
+                        kit.place(test, x + body - link, y, link, 24)
+                        y = y + 28
+                    end
                 end
             end
         end
@@ -1831,17 +1838,28 @@ end
 --@return integer Embedded page content handle.
 --@effect Displays the local path and allows explicit navigation to the folder or updates.
 function M.about(owner, version, directory, navigate, animate)
-    local form = kit.form(owner, { text = t("about_short"), resize = true, min_width = 432, min_height = 358 })
+    local form = kit.form(owner, { text = t("about_short"), resize = true, min_width = 432, min_height = 420 })
     local mark = kit.create("logo", form)
     owner.mark = { hero = mark, shown = true, reduced = not animate }
     local title = kit.create("label", form, { text = "yaca " .. version, title = true, center = true })
     local name = kit.create("label", form, { text = "Yet Another Coding Agent", strong = true, center = true })
-    local runtime = kit.create("label", form, { text = native.packed_at and t("packed_at",
-        os.date("%Y-%m-%d %H:%M:%S", native.packed_at), native.lua_release) or t("unpacked", native.lua_release),
-        muted = true, center = true })
-    local copyright = kit.create("label", form, { text = t("about_license"), muted = true, center = true })
-    local caption = kit.create("label", form, { text = t("about_data"), muted = true, small = true, center = true })
-    local folder = kit.create("label", form, { text = directory, ellipsis = true, center = true })
+    -- One fact per row: a muted name on the left, the value beside it.
+    local line, info = require("yaca.agent.prompt").system_line()
+    local system = line:gsub(", %d+%-bit Windows$", "") .. "  ·  " .. t(info.wow64 and "about_os64" or "about_os32")
+    local facts = {
+        { t("about_version"), version },
+        { t("about_build"), native.packed_at and os.date("%Y-%m-%d %H:%M", native.packed_at) .. "  ·  luainstaller"
+            or t("about_source") },
+        { t("about_runtime"), native.lua_release .. "  ·  " .. t("about_x86") },
+        { t("about_system"), system },
+        { t("about_license_name"), "GNU GPL 3.0  ·  © 2026 WaterRun" },
+        { t("about_data"), directory },
+    }
+    local rows = {}
+    for i, fact in ipairs(facts) do
+        rows[i] = { kit.create("label", form, { text = fact[1], muted = true, right = true }),
+            kit.create("label", form, { text = fact[2], ellipsis = i == #facts, end_ellipsis = i ~= #facts, tip = fact[2] }) }
+    end
     local actions = { { "project", "github_link", "github" }, { "issues", "issues_link", "chat" },
         { "data", "open_data", "folder" }, { "config", "open_config", "file" },
         { "updates", "updates", "update" }, { "credits", "credits", "info" } }
@@ -1865,22 +1883,23 @@ function M.about(owner, version, directory, navigate, animate)
     --@return nil No return value.
     --@effect Keeps the data path and paired actions visible even on a small desktop.
     kit.reflow(form, function(w, h)
-        local diameter = math.max(64, math.min(174, (h - 264) * 2 // 5))
-        local gap = math.min(32, math.max(8, (h - diameter - 228) // 5))
-        local x, y, span = kit.block(w, h, 602, diameter + 266 + gap * 3)
+        local diameter = math.max(56, math.min(150, (h - 400) * 2 // 5))
+        local gap = math.min(28, math.max(8, (h - diameter - 380) // 5))
+        local x, y, span = kit.block(w, h, 620, diameter + 64 + #rows * 26 + 3 * 39 + gap * 3)
         kit.place(mark, (w - diameter) // 2, y, diameter, diameter)
         y = y + diameter + gap
         kit.place(title, x, y, span, 34)
-        kit.place(name, x, y + 38, span, 24)
-        kit.place(runtime, x, y + 64, span, 24)
-        kit.place(copyright, x, y + 89, span, 24)
-        y = y + 111 + gap
-        kit.place(caption, x, y, span, 18)
-        kit.place(folder, x, y + 21, span, 24)
-        local cell = math.min(216, (span - 8) // 2)
+        kit.place(name, x, y + 36, span, 24)
+        y = y + 64 + gap
+        local key = math.min(150, span // 3)
+        for i, row in ipairs(rows) do
+            kit.place(row[1], x, y + (i - 1) * 26, key, 24)
+            kit.place(row[2], x + key + 14, y + (i - 1) * 26, span - key - 14, 24)
+        end
+        y = y + #rows * 26 + gap
+        local cell = math.min(280, (span - 8) // 2)
         for i, button in ipairs(buttons) do
-            kit.place(button, w // 2 - cell - 4 + ((i - 1) % 2) * (cell + 8), y + 42 + gap + ((i - 1) // 2) * 39,
-                cell, 34)
+            kit.place(button, w // 2 - cell - 4 + ((i - 1) % 2) * (cell + 8), y + ((i - 1) // 2) * 39, cell, 34)
         end
     end)
     kit.show_modal(form, owner)

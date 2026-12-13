@@ -91,7 +91,7 @@ function M.show(app, kind, location, begin)
     --@return nil No return value.
     --@effect Publishes the visible prompt as Unicode clipboard text.
     kit.on(copy, "click", function(event)
-        native.ui_text(copy, t(native.ui_copy(form, body) and "copied" or "copy_failed"))
+        native.ui_text(note, t(native.ui_copy(form, body) and "prompt_copied" or "copy_failed"))
     end)
     -- Start a new conversation only from the labelled action.
     --@param event table Explicit create or create-and-send activation.

@@ -289,9 +289,8 @@ local function contract(agent, context)
         and context.lua_enabled == settings.lua_enabled and context.lua_budget == settings.lua_budget
         and context.lua_libraries == settings.lua_libraries
         and context.lua_timeout == settings.lua_timeout and context.prompt_style == settings.prompt_style
-        and context.user_prompt == settings.user_prompt and context.prefer_shell == settings.prefer_shell then return end
+        and context.user_prompt == settings.user_prompt then return end
     context.user_rules, context.user_prompt = settings.user_rules, settings.user_prompt
-    context.prefer_shell = settings.prefer_shell
     context.ssh, context.shell_order = settings.remotes, settings.shell_order
     context.lua_enabled, context.lua_budget, context.lua_timeout = settings.lua_enabled, settings.lua_budget, settings.lua_timeout
     context.lua_libraries = settings.lua_libraries
@@ -299,7 +298,7 @@ local function contract(agent, context)
     context.control_mode = settings.control_mode
     context.mode = settings.permission
     local rules = permission.matrix(context.mode, settings.user_rules)
-    context.shells = tools.shells(settings.prefer_shell == true and rules.Shell ~= "deny")
+    context.shells = tools.shells(rules.Shell ~= "deny")
     context.definitions = tools.definitions(context.mode, settings.user_rules, context.shells, context.ssh, settings)
     context.system = prompt.build({ workspace = context.workspace, data_dir = settings.data_dir,
         permission = context.mode, user_rules = settings.user_rules, user_prompt = settings.user_prompt,

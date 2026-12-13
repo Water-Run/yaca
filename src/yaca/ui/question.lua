@@ -378,7 +378,7 @@ local function create(app)
         local entry = view.records[view.index]
         if not entry or not entry.answer or view.active then return end
         local copied = native.ui_copy(dialog, (util.lf(entry.answer):gsub("\n", "\r\n")))
-        native.ui_text(view.status, t(copied and "copied" or "copy_failed"))
+        native.ui_text(view.status, t(copied and "answer_copied" or "copy_failed"))
     end)
     update(view, t("btw_ready"))
     return view

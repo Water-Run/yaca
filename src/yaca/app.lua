@@ -177,7 +177,6 @@ end
 local function tray_menu(app)
     if not app.settings.tray or kit.modal() then return end
     local items = { t("restore"), t("new"), t("history"), t("marked"), t("folders"), "" }
-    local icons = { "home", "plus", "search", "mark", "folder", "" }
     local actions = { [2] = "new", [3] = "open", [4] = "marked", [5] = "workspace" }
     local sessions_by_item, used = {}, {}
     for group, list in ipairs({ app.marked, app.recent }) do
@@ -186,20 +185,20 @@ local function tray_menu(app)
             if not used[row.id] then
                 local name = row.title ~= "" and row.title or t("untitled")
                 items[#items + 1] = util.truncate(name:gsub("%c", " "), 54)
-                icons[#items] = group == 1 and "mark" or "chat"
                 sessions_by_item[#items], used[row.id] = row.id, true
                 added = added + 1
                 if added == 4 then break end
             end
         end
     end
-    if #items > 6 then items[#items + 1], icons[#icons + 1] = "", "" end
-    for _, row in ipairs({ { "connections", "connections", "settings" }, { "options", "options", "settings" },
-        { "help", "guide_title", "info" }, { "exit", "exit_short", "close" } }) do
+    if #items > 6 then items[#items + 1] = "" end
+    for _, row in ipairs({ { "connections", "connections" }, { "options", "options" },
+        { "help", "guide_title" }, { "exit", "exit_short" } }) do
         items[#items + 1] = t(row[2])
-        actions[#items], icons[#items] = row[1], row[3]
+        actions[#items] = row[1]
     end
-    local choice = native.ui_popup(app.root, items, true, icons, 0, nil, true)
+    -- The notification area uses the system's own menu, like other programs there.
+    local choice = native.ui_popup(app.root, items, true, nil, 0, nil, true)
     if sessions_by_item[choice] then app.open(sessions_by_item[choice])
     elseif actions[choice] then app.menu(window.MENU[actions[choice]]) end
 end
@@ -1008,12 +1007,24 @@ local function leave(tab)
     if chat.question then question.visible(chat, false) end
 end
 
+-- Show the navigation and settings commands as pressed while their panels are open.
+--@param app table Outer application.
+--@return nil No return value.
+--@effect Repaints the two strip buttons only.
+local function strip_state(app)
+    local deck = app.tabs
+    if not deck then return end
+    native.ui_tab(deck.toggle, app.settings.sidebar == true, "panel")
+    native.ui_tab(deck.settings, deck.active ~= nil and deck.active.key == "options", "settings")
+end
+
 -- Resume the selected document and refresh its menu state.
 --@param app table Outer application.
 --@param tab table Newly selected page.
 --@return nil No return value.
 --@effect Repaints only the appropriate controls and presents any pending approval for this chat.
 local function enter(app, tab)
+    strip_state(app)
     local chat = tab.chat
     if not chat then
         if tab.mark then tab.mark.shown = true motion.set(tab.mark, tab.mark.activity or "idle") end
@@ -1082,7 +1093,6 @@ local function apply_settings(app)
             local view = chat.window
             if chat.agent.running then
                 chat.settings.user_rules, chat.settings.user_prompt = app.settings.user_rules, app.settings.user_prompt
-                chat.settings.prefer_shell = app.settings.prefer_shell
                 for _, key in ipairs({ "shell_order", "remotes", "control_mode", "prompt_style", "review_seconds",
                     "lua_enabled", "lua_libraries", "lua_timeout", "lua_budget" }) do
                     chat.settings[key] = app.settings[key]
@@ -1171,6 +1181,7 @@ local function on_menu(app, id)
         app.save_nav()
         app.reflow()
         menu_state(app)
+        strip_state(app)
     elseif id == menu.more then
         local actions = { "new", "open", "marked", "workspace", "add_workspace", "options",
             "editor", "document", "git", "help", "shortcuts", "updates", "about" }
@@ -1668,16 +1679,29 @@ function M.quit(app, confirmed)
     native.ui_quit(0)
 end
 
--- Route every native event to the scheduler or the window handlers.
+-- Recent interface errors, newest last, readable through the application tool's view.
+local recent_errors, error_settings = {}, nil
+
+-- Deliver one native event to the window handlers or the scheduler.
 --@param event table Native event.
 --@return nil No return value.
 --@effect Runs handlers and coroutines.
+local function deliver(event)
+    if event.source == "ui" then kit.dispatch(event) else sched.dispatch(event) end
+end
+
+-- Route every native event, keeping a record of any failure before the native layer reports it.
+--@param event table Native event.
+--@return nil No return value.
+--@effect Runs handlers and coroutines; on failure stores the traceback and writes a ui_error log entry.
+--@error Re-raises the failure so the user still sees it.
 local function on_event(event)
-    if event.source == "ui" then
-        kit.dispatch(event)
-    else
-        sched.dispatch(event)
-    end
+    local ok, err = xpcall(deliver, debug.traceback, event)
+    if ok then return end
+    recent_errors[#recent_errors + 1] = { at = os.time(), text = tostring(err) }
+    if #recent_errors > 5 then table.remove(recent_errors, 1) end
+    if error_settings then pcall(log.write, error_settings, "ui_error") end
+    error(err, 0)
 end
 
 -- Create the application and its main window.
@@ -1713,8 +1737,10 @@ function M.start(argv)
     settings.startup = { language = settings.language, text_scale = settings.text_scale, prefer_sans = settings.prefer_sans,
         prefer_mono = settings.prefer_mono, sound_enabled = settings.sound_enabled }
     log.write(settings, "start")
+    error_settings = settings
     native.events_set_handler(on_event)
     local app = { settings = settings, profiles = config.profiles(settings), updated = apply_settings, models = models,
+        errors = recent_errors,
         workspace = initial_workspace(argv[1] == "--page" and {} or argv, settings) }
     appearance.apply(app)
     -- Route menu and keyboard commands through a single active frame.

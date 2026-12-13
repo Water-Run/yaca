@@ -18,7 +18,7 @@ local groups = {
         { "status", nil, "确认发起对话", "Identify the originating chat",
           "核对发出要求的工作目录、模式和模型。一个任务执行期间，即使转到另一个标签，发起对话仍是原来的一段。", "Check the originating workspace, mode and model. Switching to another tab while a job runs leaves its origin unchanged.", "view" },
         { "view", nil, "当前可见内容", "Inspect the displayed page",
-          "可查看当前页种类、所在位置和可用的导航动作。不要根据标签标题猜测当前处在设置的哪一步。", "Read the document type, its position and the available navigation operations. A tab title alone may not identify an individual settings section.", "tabs" },
+          "可查看当前页种类、所在位置和可用的导航动作，以及打开的对话框、消息框、正文是否在绘制和最近的界面错误。不要根据标签标题猜测当前处在设置的哪一步。", "Read the document type, its position and the available navigation operations, together with open dialogs and message boxes, whether the transcript is painting and recent interface errors. A tab title alone may not identify an individual settings section.", "tabs" },
         { "settings", nil, "核对公开选项", "Check public preferences",
           "这里列出可以公开查询的值。带 restart_required 的项目已经记录，仍须重启。密钥不在结果中。", "Read the public settings. Entries marked restart_required are saved and awaiting a restart. Credentials are omitted.", "settings" },
         { "commands", nil, "查阅本地命令", "List local commands",

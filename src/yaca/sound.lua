@@ -2,7 +2,7 @@
 Author: WaterRun
 Date: 2026-12-13
 File: sound.lua
-Description: Notification cues in four groups: tasks, actions, conversation and application. The master switch takes effect after a restart; the volume and every event apply at once and are on by default. Cues are synthesized by the native layer, so no audio file ships with the program.
+Description: Notification cues in four groups: tasks, actions, conversation and application. The master switch takes effect after a restart; the volume and every event apply at once. Events that report a result or need attention are on by default; frequent confirmations are off. Cues are synthesized by the native layer, so no audio file ships with the program.
 ]]
 
 local native = require("yaca.native")
@@ -15,6 +15,8 @@ local M = {
         { "sound_group_app", { "update", "connection_ok", "connection_failed", "copied", "backup" } },
     },
     events = {},
+    -- Frequent confirmations that would sound on almost every action stay off until chosen.
+    quiet = { sent = true, reply = true, answer = true, compacted = true, copied = true },
 }
 for _, group in ipairs(M.groups) do
     for _, event in ipairs(group[2]) do M.events[#M.events + 1] = event end

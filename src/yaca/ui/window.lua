@@ -59,6 +59,20 @@ local function action(self, command, options)
     return id
 end
 
+-- Apply one compound transcript edit with painting suspended, resuming it even when the edit fails.
+-- An unmatched suspension would leave the transcript unpainted, showing whatever page was there before.
+--@param self table Chat view owning the transcript.
+--@param body function Edit to run; it receives no arguments.
+--@return nil No return value.
+--@effect Suspends and resumes transcript painting around the edit.
+--@error Re-raises the edit's error, with its traceback, after painting has resumed.
+local function batch(self, body)
+    native.ui_chat(self.transcript, "begin")
+    local ok, err = xpcall(body, debug.traceback)
+    native.ui_chat(self.transcript, "end")
+    if not ok then error(err, 0) end
+end
+
 -- Build the welcome area of a fresh tab.
 --@param self table Per-conversation view.
 --@return nil No return value.
@@ -240,6 +254,22 @@ function M.create(tab, handlers)
     native.ui_show(self.latest, false)
     native.ui_flag(self.latest, 1)
     native.ui_tip(self.latest, t("follow_latest"))
+    -- A quiet copy action appears on the code block under the pointer.
+    self.codes = {}
+    self.copy_code = kit.create("button", root, { text = t("copy_code"), symbol = "copy", tab = 4, rail = true })
+    native.ui_tip(self.copy_code, t("copy_code_tip"))
+    native.ui_code_button(self.transcript, self.copy_code)
+    -- Copy the original source of the code block the button is shown on.
+    --@param event table Button click.
+    --@return nil No return value.
+    --@effect Writes the block's text to the clipboard and reports the result in the status line.
+    kit.on(self.copy_code, "click", function(event)
+        local block = self.codes[native.ui_code_hot(self.transcript)]
+        if not block then return end
+        local ok = native.ui_copy(self.window, (util.lf(block.text):gsub("\n", "\r\n")))
+        native.ui_text(self.status, t(ok and "code_copied" or "copy_failed"))
+        if ok then require("yaca.sound").play("copied") end
+    end)
     -- The transcript alone decides whether the reader has scrolled to an earlier message.
     --@param event table One when detached from the bottom, zero on return.
     --@return nil No return value.
@@ -729,6 +759,10 @@ function M.truncate(self, position)
         if #blocks == 0 then self.blocks = nil end
     end
     for offset in pairs(self.pictures or {}) do if offset >= position then self.pictures[offset] = nil end end
+    local codes = self.codes
+    if codes then
+        while #codes > 0 and codes[#codes].first >= position do codes[#codes] = nil end
+    end
     if self.welcome then
         self.welcome = false
         motion.set(self, "idle")
@@ -825,6 +859,7 @@ function M.append_runs(self, runs, first, last)
             i = i + 1
         elseif runs[i].fence then
             local block = runs[i]
+            local first = native.ui_rich_length(self.transcript)
             if native.ui_rich_runs(self.transcript, block.fence, "code") then
                 self.pending_newlines = nil
             else
@@ -833,6 +868,11 @@ function M.append_runs(self, runs, first, last)
                 M.append_runs(self, block.fence)
                 self.reformatting = prior
                 self.pending_newlines = "\n"
+            end
+            local last = native.ui_rich_length(self.transcript)
+            if self.codes and last > first then
+                self.codes[#self.codes + 1] = { first = first, text = block.text }
+                native.ui_code_block(self.transcript, first, last)
             end
             i = i + 1
         elseif runs[i].grid then
@@ -879,9 +919,11 @@ function M.append_markdown(self, text)
         table.move(runs, 1, #runs, #self.replaying + 1, self.replaying)
         return
     end
-    native.ui_chat(self.transcript, "begin")
-    M.append_runs(self, runs)
-    native.ui_chat(self.transcript, "end")
+    -- Append the rendered Markdown runs.
+    --@param none Captures the surrounding view and values.
+    --@return nil No return value.
+    --@effect Extends the transcript.
+    batch(self, function() M.append_runs(self, runs) end)
 end
 
 -- Start a new message block with a speaker label.
@@ -958,9 +1000,11 @@ function M.user_message(self, text, delivery, pictures, item)
         local part = { photo = image, rail = ink.rail }
         if self.replaying then self.replaying[#self.replaying + 1] = part
         else
-            native.ui_chat(self.transcript, "begin")
-            M.append_runs(self, { part })
-            native.ui_chat(self.transcript, "end")
+            -- Append one part of the user's message.
+            --@param none Captures the surrounding view and values.
+            --@return nil No return value.
+            --@effect Extends the transcript.
+            batch(self, function() M.append_runs(self, { part }) end)
         end
     end
     M.append(self, text .. "\n", { rail = ink.rail })
@@ -1024,12 +1068,16 @@ function M.stream_delta(self, kind, text)
     if stream.mode ~= kind then M.flush_stream(self) end
     if stream.mode == "reasoning" and kind == "text" then
         seal_reasoning(self)
-        native.ui_chat(self.transcript, "begin")
-        M.truncate(self, stream.start)
-        self.pending_newlines = stream.lead
-        if stream.thought then M.append_runs(self, { { thought = stream.thought } }) end
-        if #stream.text > 0 then M.append(self, util.lf(table.concat(stream.text))) end
-        native.ui_chat(self.transcript, "end")
+        -- Replace the folded reasoning with the answer that follows it.
+        --@param none Captures the surrounding view and values.
+        --@return nil No return value.
+        --@effect Rewrites the end of the transcript.
+        batch(self, function()
+            M.truncate(self, stream.start)
+            self.pending_newlines = stream.lead
+            if stream.thought then M.append_runs(self, { { thought = stream.thought } }) end
+            if #stream.text > 0 then M.append(self, util.lf(table.concat(stream.text))) end
+        end)
     end
     if kind == "reasoning" then stream.reasoning[#stream.reasoning + 1] = text end
     stream.mode = kind
@@ -1083,12 +1131,18 @@ function M.end_reply(self, text, reply)
     self.first_event = nil
     local runs = text ~= "" and markdown.render(util.lf(text)) or {}
     if self.stream.thought then table.insert(runs, 1, { thought = self.stream.thought }) end
-    native.ui_chat(self.transcript, "begin")
-    M.truncate(self, self.stream.start)
-    self.pending_newlines = self.stream.lead
-    M.append_runs(self, runs)
-    native.ui_chat(self.transcript, "end")
+    local stream = self.stream
+    -- Replace the raw streamed text with the rendered reply.
+    --@param none Captures the finished stream and its rendered runs.
+    --@return nil No return value.
+    --@effect Rewrites the end of the transcript.
+    local ok, err = pcall(batch, self, function()
+        M.truncate(self, stream.start)
+        self.pending_newlines = stream.lead
+        M.append_runs(self, runs)
+    end)
     self.stream = nil
+    if not ok then error(err, 0) end
     timeline.sync(self)
 end
 
@@ -1227,12 +1281,17 @@ end
 --@effect Changes the transcript and remembers where the pending line starts.
 function M.tool_line(self, call, state, decision)
     if self.stream then M.end_reply(self, table.concat(self.stream.text)) end
-    native.ui_chat(self.transcript, "begin")
-    reply_block(self)
-    local pending = self.pending_newlines
-    local start = native.ui_rich_length(self.transcript)
-    step_line(self, call, state == "denied" and "denied" or "running", decision)
-    native.ui_chat(self.transcript, "end")
+    local pending, start
+    -- Write the running step line and remember where it starts.
+    --@param none Captures the surrounding view and values.
+    --@return nil No return value.
+    --@effect Extends the transcript and sets the step anchors.
+    batch(self, function()
+        reply_block(self)
+        pending = self.pending_newlines
+        start = native.ui_rich_length(self.transcript)
+        step_line(self, call, state == "denied" and "denied" or "running", decision)
+    end)
     self.step = { call = call, state = state, decision = decision, start = start, pending = pending,
         after = native.ui_rich_length(self.transcript), tick = native.now_ms() }
     timeline.sync(self)
@@ -1254,18 +1313,22 @@ function M.tool_result(self, call, text, failed, decision, record)
     decision = decision or own and step.decision or nil
     local state = outcome(failed, decision, own and step.state or nil)
     local elapsed = record and record.elapsed or own and ((native.now_ms() - step.tick) & 0xffffffff) or nil
-    native.ui_chat(self.transcript, "begin")
-    if own and native.ui_rich_length(self.transcript) == step.after then
-        M.truncate(self, step.start)
-        self.pending_newlines = step.pending
-        step_line(self, call, state, decision, elapsed)
-    else
-        -- Something else was written below the running line, so the outcome gets a line of its own.
-        reply_block(self)
-        step_line(self, call, state, decision, elapsed)
-    end
-    step_preview(self, text, state)
-    native.ui_chat(self.transcript, "end")
+    -- Rewrite the step with its outcome and a short preview.
+    --@param none Captures the surrounding view and values.
+    --@return nil No return value.
+    --@effect Rewrites or extends the transcript.
+    batch(self, function()
+        if own and native.ui_rich_length(self.transcript) == step.after then
+            M.truncate(self, step.start)
+            self.pending_newlines = step.pending
+            step_line(self, call, state, decision, elapsed)
+        else
+            -- Something else was written below the running line, so the outcome gets a line of its own.
+            reply_block(self)
+            step_line(self, call, state, decision, elapsed)
+        end
+        step_preview(self, text, state)
+    end)
     timeline.sync(self)
 end
 
@@ -1324,43 +1387,49 @@ end
 --@return nil No return value.
 --@effect Replaces the transcript.
 function M.render_conversation(self, messages)
-    native.ui_chat(self.transcript, "begin")
-    self.replaying = {}
-    M.truncate(self, 0)
-    self.stream = nil
-    local proposed = {}
-    for _, message in ipairs(messages) do
-        if message.role == "user" then
-            M.user_message(self, message.content, message.delivery, message.images, message)
-        elseif message.role == "assistant" then
-            if message.content ~= "" or message.tool_calls and #message.tool_calls > 0 then
-                if message.content ~= "" and self.last_role == "assistant" and self.after_step then
-                    M.append(self, " \n", { scale = 45 })
+    -- A failed replay must never leave the transcript frozen or later messages captured.
+    -- Replay every saved message into an empty transcript.
+    --@param none Captures the surrounding view and values.
+    --@return nil No return value.
+    --@effect Replaces the transcript.
+    local ok, err = pcall(batch, self, function()
+        self.replaying = {}
+        M.truncate(self, 0)
+        self.stream = nil
+        local proposed = {}
+        for _, message in ipairs(messages) do
+            if message.role == "user" then
+                M.user_message(self, message.content, message.delivery, message.images, message)
+            elseif message.role == "assistant" then
+                if message.content ~= "" or message.tool_calls and #message.tool_calls > 0 then
+                    if message.content ~= "" and self.last_role == "assistant" and self.after_step then
+                        M.append(self, " \n", { scale = 45 })
+                    end
+                    absorb(reply_block(self, message.at), message.content, message.metrics, message.model)
                 end
-                absorb(reply_block(self, message.at), message.content, message.metrics, message.model)
+                if message.content ~= "" then
+                    self.after_step = nil
+                    M.append_markdown(self, message.content)
+                end
+                if message.truncated then M.notice(self, t("max_tokens")) end
+                proposed = {}
+                for _, call in ipairs(message.tool_calls or {}) do proposed[call.id] = call end
+            elseif message.role == "tool" then
+                local call = proposed[message.tool_call_id] or { name = message.name or "", arguments = "" }
+                local state = outcome(message.is_error, message.decision)
+                step_line(self, call, state, message.decision, message.elapsed)
+                step_preview(self, message.content, state)
             end
-            if message.content ~= "" then
-                self.after_step = nil
-                M.append_markdown(self, message.content)
+            if #self.replaying >= 1024 then
+                M.append_runs(self, self.replaying)
+                self.replaying = {}
             end
-            if message.truncated then M.notice(self, t("max_tokens")) end
-            proposed = {}
-            for _, call in ipairs(message.tool_calls or {}) do proposed[call.id] = call end
-        elseif message.role == "tool" then
-            local call = proposed[message.tool_call_id] or { name = message.name or "", arguments = "" }
-            local state = outcome(message.is_error, message.decision)
-            step_line(self, call, state, message.decision, message.elapsed)
-            step_preview(self, message.content, state)
         end
-        if #self.replaying >= 1024 then
-            M.append_runs(self, self.replaying)
-            self.replaying = {}
-        end
-    end
-    M.append_runs(self, self.replaying)
+        M.append_runs(self, self.replaying)
+    end)
     self.replaying = nil
-    native.ui_chat(self.transcript, "end")
     timeline.sync(self)
+    if not ok then error(err, 0) end
 end
 
 return M

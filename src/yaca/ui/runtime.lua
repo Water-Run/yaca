@@ -24,7 +24,6 @@ local M = {}
 function M.shells(owner, app, saved)
     local settings = app.settings
     local form = kit.form(owner, { text = t("shells_title"), resize = true, min_width = 438, min_height = 478 })
-    local offer = kit.create("check", form, { text = t("prefer_shell") })
     local hint = kit.create("label", form, { text = t("shell_hint"), muted = true })
     local list = kit.create("list", form, { reorder = true, row_height = 36 })
     local up = kit.create("button", form, { text = t("move_up") })
@@ -53,14 +52,13 @@ function M.shells(owner, app, saved)
     local function draw(index)
         local rows = {}
         for i, key in ipairs(settings.shell_order) do
-            local status = not installed[key] and "shell_no" or (key == "cmd" or settings.prefer_shell) and "shell_installed" or "blocked"
+            local status = installed[key] and "shell_installed" or "shell_no"
             rows[i] = i .. "    " .. names[key] .. "\t" .. t(status)
         end
         kit.items(list, rows, index)
-        native.ui_checked(offer, settings.prefer_shell)
         selected()
     end
-    -- Apply a drag, keyboard reorder or availability toggle.
+    -- Apply a drag or keyboard reorder.
     --@param event table Activation or reorder data.
     --@return nil No return value.
     --@effect Publishes a complete permutation to the agent after successful persistence.
@@ -71,7 +69,7 @@ function M.shells(owner, app, saved)
         if event.type == "reorder" then first, last = event.number // 65536, event.number % 65536 end
         if not order[first] or not order[last] then return end
         table.insert(order, last, table.remove(order, first))
-        local ok, err = config.change(settings, { shell_order = order, prefer_shell = native.ui_checked(offer) })
+        local ok, err = config.change(settings, { shell_order = order })
         if ok then saved() else native.ui_message(form, t("shells_title"), tostring(err), "error") end
         draw(ok and last or first)
     end
@@ -81,18 +79,17 @@ function M.shells(owner, app, saved)
     --@return nil No return value.
     --@effect Keeps the list and its buttons aligned on small screens.
     kit.reflow(form, function(w, h)
-        local x, y, span = kit.group(form, 1, t("shell_priority"), 12, 6, w - 24, 250)
-        kit.place(offer, x, y, span, 26)
-        kit.place(hint, x, y + 32, span, 43)
-        kit.place(list, x, y + 80, span - 111, 108)
-        kit.place(up, x + span - 102, y + 80, 102, 30)
-        kit.place(down, x + span - 102, y + 118, 102, 30)
-        kit.place(path, x, y + 192, span, 24)
+        local x, y, span = kit.group(form, 1, t("shell_priority"), 12, 6, w - 24, 218)
+        kit.place(hint, x, y, span, 43)
+        kit.place(list, x, y + 48, span - 111, 108)
+        kit.place(up, x + span - 102, y + 48, 102, 30)
+        kit.place(down, x + span - 102, y + 86, 102, 30)
+        kit.place(path, x, y + 160, span, 24)
         terminal.layout(w, math.max(h, 478))
     end)
     kit.on(list, "select", selected)
     kit.on(list, "reorder", apply)
-    for _, button in ipairs({ up, down, offer }) do kit.on(button, "click", apply) end
+    for _, button in ipairs({ up, down }) do kit.on(button, "click", apply) end
     -- Close all manual terminals only after the standard pending-work check.
     --@param event table Confirmed settings close.
     --@return nil No return value.

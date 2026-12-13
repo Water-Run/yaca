@@ -146,6 +146,19 @@ typedef struct ui_head {
  * @field code int Editable plain-source document with application-managed syntax colors.
  * @field saved_scroll POINT Pixel offset before a batched transcript edit.
  * @field saved_range CHARRANGE Text selection before a batched transcript edit.
+ * @field batch int Depth of nested transcript batches; painting resumes when it returns to zero.
+ * @field batch_held int Whether the outermost transcript batch suspended painting.
+ * @field reading_held int Whether a document load suspended painting.
+ * @field reset_value int Value a slider returns to on double-click.
+ * @field clipped int Set during painting when a caption did not fit and was shortened.
+ * @field codes LONG* Character ranges of code blocks, as first and end pairs in document order.
+ * @field code_count int Number of registered code blocks.
+ * @field code_capacity int Allocated pairs in codes.
+ * @field code_button int Handle id of the copy button shown on the block under the pointer.
+ * @field code_hot int One-based code block under the pointer, zero when none.
+ * @field last_click DWORD Message time of a slider's previous button press, zero after a double-click.
+ * @field click_x int Horizontal client position of that press.
+ * @field click_y int Vertical client position of that press.
  * @field strip int Height of the document tab strip on the outer frame.
  * @field rule int Vertical position of the heading separator, zero to omit it.
  * @field composer RECT Input frame bounds relative to the main client area.
@@ -216,6 +229,12 @@ typedef struct ui_handle {
   LONG saved_line;
   POINT saved_scroll;
   CHARRANGE saved_range;
+  int batch, batch_held, reading_held;
+  int reset_value, clipped;
+  LONG *codes;
+  int code_count, code_capacity, code_button, code_hot;
+  DWORD last_click;
+  int click_x, click_y;
   HWND form;
   int rule;
   RECT composer;
@@ -287,6 +306,12 @@ static void recolor(ui_handle *handle, int faces);
  * @return LONG result Character count usable with EM_EXSETSEL.
  */
 static LONG rich_length(HWND window);
+
+/* Keep the end of a document at or below the bottom of its view after a line scroll.
+ * @param window HWND Read-only document or transcript.
+ * @return void result No return value.
+ */
+static void clamp_end(HWND window);
 
 /* Width in logical pixels of the chat transcript's left margin, which holds the message rules. */
 #define RAIL_GUTTER 16
@@ -526,6 +551,61 @@ static void paint_window(const ui_handle *handle, HDC dc)
   RestoreDC(dc, saved);
 }
 
+static ui_handle *g_painting;
+
+/* Draw a control caption and note on the control being painted whether it had to be shortened.
+ * A command, a choice or a heading should never lose words; ui_audit reports any that do.
+ * @param dc HDC Target with the caption font selected.
+ * @param text LPCWSTR Caption.
+ * @param length int Character count, or -1 for a terminated string.
+ * @param rect RECT* Available box.
+ * @param format UINT DrawText flags, including an ellipsis style.
+ * @return int result DrawText's height result.
+ * @effect Paints the caption and may set clipped on the current control.
+ */
+static int draw_caption(HDC dc, LPCWSTR text, int length, RECT *rect, UINT format)
+{
+  if (g_painting && text && text[0]) {
+    if (format & DT_SINGLELINE) {
+      SIZE size;
+      int count = length < 0 ? lstrlenW(text) : length;
+      if (GetTextExtentPoint32W(dc, text, count, &size) && size.cx > rect->right - rect->left + 1) g_painting->clipped = 1;
+    } else {
+      /* Wrapped text is shortened only when its lines need more height than the box. */
+      RECT need = *rect;
+      DrawTextW(dc, text, length, &need, (format & ~(DT_END_ELLIPSIS | DT_PATH_ELLIPSIS | DT_WORD_ELLIPSIS)) | DT_CALCRECT);
+      if (need.bottom - need.top > rect->bottom - rect->top + 1) g_painting->clipped = 1;
+    }
+  }
+  return DrawTextW(dc, text, length, rect, format);
+}
+
+/* Suspend painting of a window that is actually shown.
+ * WM_SETREDRAW works by toggling the WS_VISIBLE style bit, so suspending and resuming a hidden
+ * window would quietly mark it visible and let it cover the page in front of it. Every bulk
+ * update goes through this pair instead of sending the message directly.
+ * @param window HWND Control about to change in bulk.
+ * @return int result Nonzero when painting was suspended and must be resumed with redraw_release.
+ * @effect Suspends painting only for a window whose own style is visible.
+ */
+static int redraw_hold(HWND window)
+{
+  if (!(GetWindowLongW(window, GWL_STYLE) & WS_VISIBLE)) return 0;
+  SendMessageW(window, WM_SETREDRAW, FALSE, 0);
+  return 1;
+}
+
+/* Resume painting suspended by redraw_hold, leaving a window that was hidden untouched.
+ * @param window HWND Same window passed to redraw_hold.
+ * @param held int Result of redraw_hold.
+ * @return void result No return value.
+ * @effect Restores painting; the caller invalidates the changed area.
+ */
+static void redraw_release(HWND window, int held)
+{
+  if (held) SendMessageW(window, WM_SETREDRAW, TRUE, 0);
+}
+
 /* Draw a compact line icon without relying on a particular symbol font.
  * @param dc HDC Device context with a saved outer state.
  * @param name const_char* ASCII icon name supplied by the view.
@@ -654,17 +734,19 @@ static void paint_tab(const ui_handle *handle, const DRAWITEMSTRUCT *item)
   HDC dc = item->hDC;
   RECT rect = item->rcItem, line = rect;
   int active = handle->primary && handle->tab != 3;
+  /* A strip command whose panel is open stays tinted with an accent icon. */
+  int on = handle->primary && handle->tab == 3;
   int disabled = !!(item->itemState & ODS_DISABLED);
   int hot = !disabled && (handle->hot || (handle->peer && g_handles[handle->peer].hot) || (item->itemState & ODS_SELECTED));
   int edge = scale(1);
   int h = rect.bottom - rect.top;
   const ui_handle *title = handle->tab == 2 && handle->peer ? &g_handles[handle->peer] : handle;
   int hover = disabled ? 0 : yaca_fx_value(title->window, YACA_HOVER, hot ? 256 : 0);
-  COLORREF face = yaca_fx_color(active ? CANVAS : GRAY10, HOVER, hover);
-  COLORREF ink = palette(active ? BLUE : hot ? INK : GRAY70, active ? COLOR_HIGHLIGHTTEXT : COLOR_WINDOWTEXT);
+  COLORREF face = on ? HOVER : yaca_fx_color(active ? CANVAS : GRAY10, HOVER, hover);
+  COLORREF ink = palette(active || on ? BLUE : hot ? INK : GRAY70, active || on ? COLOR_HIGHLIGHTTEXT : COLOR_WINDOWTEXT);
   if (disabled) ink = palette(GRAY50, COLOR_GRAYTEXT);
   WCHAR text[512];
-  fill_area(dc, &rect, palette(face, active ? COLOR_HIGHLIGHT : COLOR_WINDOW));
+  fill_area(dc, &rect, palette(face, active || on ? COLOR_HIGHLIGHT : COLOR_WINDOW));
   if (active) {
     line.bottom = line.top + scale(3);
     if (handle->tab == 1) {
@@ -674,7 +756,8 @@ static void paint_tab(const ui_handle *handle, const DRAWITEMSTRUCT *item)
     fill_area(dc, &line, ink);
   } else if (handle->tab == 3) {
     /* Standalone icon actions sit on a band or over text, not in the tab strip: no baseline rule. */
-    if (hover && !g_contrast) outline(dc, rect, yaca_fx_color(face, GRAY30, hover), 1);
+    if (on && !g_contrast) outline(dc, rect, yaca_fx_color(HOVER, BLUE, 96), 1);
+    else if (hover && !g_contrast) outline(dc, rect, yaca_fx_color(face, GRAY30, hover), 1);
   } else {
     line.top = line.bottom - edge;
     fill_area(dc, &line, palette(GRAY30, COLOR_WINDOWTEXT));
@@ -713,7 +796,7 @@ static void paint_tab(const ui_handle *handle, const DRAWITEMSTRUCT *item)
   SetTextColor(dc, ink);
   SetBkMode(dc, TRANSPARENT);
   SelectObject(dc, active ? g_font_strong : g_font_ui);
-  DrawTextW(dc, text, -1, &rect, DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX);
+  draw_caption(dc, text, -1, &rect, DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX);
 }
 
 /* Draw a quiet inline action: a small icon and a caption in secondary ink, accent on hover.
@@ -734,13 +817,28 @@ static void paint_link(const ui_handle *handle, const DRAWITEMSTRUCT *item)
   int length = GetWindowTextW(item->hwndItem, text, 64);
   /* The shared glyph atlas holds one size, so inline actions use the standard 16 px icons. */
   int icon = scale(16);
-  fill_area(dc, &rect, palette(CANVAS, COLOR_WINDOW));
+  fill_area(dc, &rect, palette(handle->rail ? GRAY10 : CANVAS, COLOR_WINDOW));
+  if (!strcmp(handle->symbol, "light")) {
+    /* A test link carries its state lamp; the caption takes the state's color until pointed at. */
+    int state = disabled && handle->flag != 4 ? 0 : handle->flag;
+    SIZE extent;
+    SelectObject(dc, g_font_small ? g_font_small : g_font_ui);
+    SetBkMode(dc, TRANSPARENT);
+    /* Right-aligned, so the lamp and caption end under the field's trailing button. */
+    if (GetTextExtentPoint32W(dc, text, length, &extent))
+      rect.left = max(rect.left + scale(3), rect.right - scale(3) - scale(15) - extent.cx);
+    connection_light(dc, &rect, state);
+    if (hover && state != 4) SetTextColor(dc, palette(yaca_fx_color(state ? signal_color(state) : GRAY50, BLUE, hover), COLOR_WINDOWTEXT));
+    draw_caption(dc, text, length, &rect, DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX);
+    if (!disabled && (item->itemState & ODS_FOCUS) && !(item->itemState & ODS_NOFOCUSRECT)) DrawFocusRect(dc, &item->rcItem);
+    return;
+  }
   if (handle->symbol[0]) draw_symbol(dc, handle->symbol, rect.left + scale(3), (rect.bottom + rect.top - icon) / 2, ink);
   rect.left += scale(3) + (handle->symbol[0] ? icon + scale(4) : 0);
   SelectObject(dc, g_font_small ? g_font_small : g_font_ui);
   SetTextColor(dc, ink);
   SetBkMode(dc, TRANSPARENT);
-  DrawTextW(dc, text, length, &rect, DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX);
+  draw_caption(dc, text, length, &rect, DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX);
   if (!disabled && (item->itemState & ODS_FOCUS) && !(item->itemState & ODS_NOFOCUSRECT)) {
     RECT focus = item->rcItem;
     DrawFocusRect(dc, &focus);
@@ -980,7 +1078,7 @@ static void paint_button(const ui_handle *handle, const DRAWITEMSTRUCT *item)
       rect.left = scale(34);
       SetTextColor(dc, color);
       SelectObject(dc, handle->primary ? g_font_strong : g_font_ui);
-      DrawTextW(dc, text, -1, &rect, DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX);
+      draw_caption(dc, text, -1, &rect, DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX);
     }
     return;
   }
@@ -1001,7 +1099,7 @@ static void paint_button(const ui_handle *handle, const DRAWITEMSTRUCT *item)
     SetTextColor(dc, palette(handle->hot ? BLUE : INK, COLOR_WINDOWTEXT));
     rect.left += scale(34);
     rect.right -= scale(handle->flag ? 4 : 27);
-    DrawTextW(dc, text, -1, &rect, DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
+    draw_caption(dc, text, -1, &rect, DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
     return;
   }
   if (!strcmp(handle->symbol, "divider")) {
@@ -1024,7 +1122,7 @@ static void paint_button(const ui_handle *handle, const DRAWITEMSTRUCT *item)
     if (label) {
       rect.right -= scale(7);
       SetTextColor(dc, ink);
-      DrawTextW(dc, text, -1, &rect, DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX);
+      draw_caption(dc, text, -1, &rect, DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX);
     }
     return;
   }
@@ -1051,13 +1149,13 @@ static void paint_button(const ui_handle *handle, const DRAWITEMSTRUCT *item)
       detail.bottom = mid + scale(20);
       SelectObject(dc, g_font_small);
       SetTextColor(dc, palette(GRAY70, COLOR_WINDOWTEXT));
-      DrawTextW(dc, handle->detail, -1, &detail, DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX);
+      draw_caption(dc, handle->detail, -1, &detail, DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX);
       rect.top = mid - scale(20);
       rect.bottom = mid;
       SelectObject(dc, g_font_strong);
     }
     SetTextColor(dc, palette(INK, COLOR_WINDOWTEXT));
-    DrawTextW(dc, text, -1, &rect, DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX);
+    draw_caption(dc, text, -1, &rect, DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX);
     return;
   }
   rect.left += scale(!handle->symbol[0] ? 8 : handle->align_left && !handle->rail ? 10 : 16);
@@ -1069,7 +1167,7 @@ static void paint_button(const ui_handle *handle, const DRAWITEMSTRUCT *item)
     label.right -= scale(16);
     draw_symbol(dc, handle->symbol, rect.left, rect.top + scale(16), palette(BLUE, COLOR_WINDOWTEXT));
     draw_symbol(dc, "arrow", rect.right - scale(16), rect.bottom - scale(28), ink);
-    DrawTextW(dc, text, -1, &label, DT_WORDBREAK | DT_NOPREFIX | DT_END_ELLIPSIS);
+    draw_caption(dc, text, -1, &label, DT_WORDBREAK | DT_NOPREFIX | DT_END_ELLIPSIS);
     return;
   }
   if (handle->symbol[0]) {
@@ -1080,7 +1178,7 @@ static void paint_button(const ui_handle *handle, const DRAWITEMSTRUCT *item)
     if (left) rect.left += scale(28);
     else rect.right -= scale(24);
   }
-  DrawTextW(dc, text, -1, &rect, DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS
+  draw_caption(dc, text, -1, &rect, DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS
             | (handle->symbol[0] ? DT_LEFT : DT_CENTER));
 }
 
@@ -1741,6 +1839,11 @@ static LRESULT paint_item(const DRAWITEMSTRUCT *item)
   if (!handle->picture && handle->kind != UI_LOGO)
     local.hDC = yaca_surface_begin(target, item->rcItem);
   item = &local;
+  /* Commands, links and strip actions must show their whole caption. Document tabs, list rows
+     and choices with user-supplied values may shorten theirs and are not audited. */
+  handle->clipped = 0;
+  g_painting = handle->tab == 1 || handle->tab == 2 || handle->kind == UI_COMBO || handle->kind == UI_LIST ||
+      handle->reorder || handle->density || handle->picture ? NULL : handle;
   saved = SaveDC(item->hDC);
   if (!saved) {
     yaca_surface_end(target, item->hDC, item->rcItem);
@@ -1779,6 +1882,7 @@ static LRESULT paint_item(const DRAWITEMSTRUCT *item)
   } else {
     paint_button(handle, item);
   }
+  g_painting = NULL;
   if ((item->itemState & ODS_FOCUS) && !(item->itemState & ODS_NOFOCUSRECT)) {
     RECT focus = item->rcItem;
     if (g_contrast) DrawFocusRect(item->hDC, &focus);
@@ -2058,10 +2162,26 @@ static LRESULT CALLBACK scale_proc(HWND window, UINT message, WPARAM wparam, LPA
     if (message == WM_PAINT) EndPaint(window, &ps);
     return 0;
   }
-  if (message == WM_LBUTTONDBLCLK && IsWindowEnabled(window)) {
-    SendMessageW(window, TBM_SETPOS, TRUE, 100);
-    yaca_event_push("ui", handle_id(window), "select", 100, NULL, 0);
-    return 0;
+  /* Recognise a double-click from the press times as well, because the trackbar class may not
+     ask for WM_LBUTTONDBLCLK. A double-click returns the slider to its default value. */
+  if ((message == WM_LBUTTONDOWN || message == WM_LBUTTONDBLCLK) && IsWindowEnabled(window)) {
+    int id = handle_id(window);
+    ui_handle *h = &g_handles[id];
+    DWORD now = (DWORD)GetMessageTime();
+    int x = (short)LOWORD(lparam), y = (short)HIWORD(lparam);
+    int twice = message == WM_LBUTTONDBLCLK || (h->last_click && now - h->last_click <= GetDoubleClickTime() &&
+        abs(x - h->click_x) <= GetSystemMetrics(SM_CXDOUBLECLK) && abs(y - h->click_y) <= GetSystemMetrics(SM_CYDOUBLECLK));
+    if (twice) {
+      h->last_click = 0;
+      if (GetCapture() == window) ReleaseCapture();
+      SendMessageW(window, TBM_SETPOS, TRUE, h->reset_value);
+      InvalidateRect(window, NULL, FALSE);
+      yaca_event_push("ui", id, "select", h->reset_value, NULL, 0);
+      return 0;
+    }
+    h->last_click = now ? now : 1;
+    h->click_x = x;
+    h->click_y = y;
   }
   if (message == WM_NCDESTROY) RemovePropW(window, L"YacaScaleProc");
   LRESULT result = CallWindowProcW(original, window, message, wparam, lparam);
@@ -2255,7 +2375,9 @@ static LRESULT CALLBACK button_proc(HWND window, UINT message, WPARAM wparam, LP
  */
 static void paint_choice(HWND window, HDC dc)
 {
-  const ui_handle *handle = &g_handles[handle_id(window)];
+  ui_handle *handle = &g_handles[handle_id(window)];
+  handle->clipped = 0;
+  g_painting = handle->kind == UI_CHECK ? handle : NULL;
   RECT rect, box;
   WCHAR text[256];
   int saved = SaveDC(dc);
@@ -2308,7 +2430,8 @@ static void paint_choice(HWND window, HDC dc)
     LRESULT slot = SendMessageW(window, CB_GETCURSEL, 0, 0);
     if (slot >= 0) provider_icon(dc, (int)SendMessageW(window, CB_GETITEMDATA, slot, 0) & 0xffff, &rect);
   }
-  DrawTextW(dc, text, -1, &rect, DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+  draw_caption(dc, text, -1, &rect, DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+  g_painting = NULL;
   RestoreDC(dc, saved);
 }
 
@@ -2820,17 +2943,13 @@ static LRESULT paint_page_action(const DRAWITEMSTRUCT *item)
   area.right -= scale(12);
   DrawTextW(dc, row->label, -1, &area, DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
   area.right += scale(12);
-  /* Windows draws the native arrow after WM_DRAWITEM. Provide contrast for a
-     dark system glyph without drawing a second arrow beneath it. */
-  if (submenu && g_dark && !g_contrast && !hot && GetRValue(GetSysColor(COLOR_MENUTEXT)) < 120) {
-    int x = area.right - scale(9), y = (area.top + area.bottom) / 2;
-    int radius = scale(6);
-    SelectObject(dc, GetStockObject(DC_BRUSH));
-    SelectObject(dc, GetStockObject(NULL_PEN));
-    SetDCBrushColor(dc, GRAY60);
-    Ellipse(dc, x - radius, y - radius, x + radius + 1, y + radius + 1);
-  }
+  /* The cascade carries the same line chevron as the tab strip, in the caption's color. */
+  if (submenu)
+    draw_symbol(dc, "next", area.right - scale(24), (area.top + area.bottom - scale(16)) / 2,
+                disabled ? ink : palette(hot ? BLUE : GRAY70, hot ? COLOR_HIGHLIGHTTEXT : COLOR_WINDOWTEXT));
   RestoreDC(dc, saved);
+  /* Windows paints its own submenu arrow into this DC after WM_DRAWITEM; clip it out. */
+  if (submenu) ExcludeClipRect(dc, item->rcItem.left, item->rcItem.top, item->rcItem.right, item->rcItem.bottom);
   return TRUE;
 }
 
@@ -3437,7 +3556,7 @@ static void restore_view(HWND window, const POINT *position, LONG line)
   if (!scaled) SendMessageW(window, EM_SETSCROLLPOS, 0, (LPARAM)&target);
   if (line >= 0) {
     LONG current = (LONG)SendMessageW(window, EM_GETFIRSTVISIBLELINE, 0, 0);
-    if (current != line) SendMessageW(window, EM_LINESCROLL, 0, line - current);
+    if (current != line) { SendMessageW(window, EM_LINESCROLL, 0, line - current); if (line > current) clamp_end(window); }
   }
 }
 
@@ -3467,6 +3586,23 @@ static void track_reader(int id, int direction)
   }
 }
 
+/* Keep the end of a document at or below the bottom of its view.
+ * EM_LINESCROLL lets RichEdit move the last line up to the top edge while the scroll bar already
+ * reads "at the end", which shows an empty page. Any such overshoot returns to the real end.
+ * @param window HWND Read-only document or transcript.
+ * @return void result No return value.
+ * @effect Scrolls to the bottom only when the text ends above the lower edge and earlier text is hidden.
+ */
+static void clamp_end(HWND window)
+{
+  RECT area;
+  LONG length = rich_length(window);
+  if (length <= 0 || !GetClientRect(window, &area) || SendMessageW(window, EM_GETFIRSTVISIBLELINE, 0, 0) <= 0) return;
+  POINTL end = {0, 0};
+  SendMessageW(window, EM_POSFROMCHAR, (WPARAM)&end, length);
+  if (end.y < area.bottom - scale(40)) SendMessageW(window, WM_VSCROLL, SB_BOTTOM, 0);
+}
+
 /* Scroll by the system's configured number of lines. Native delayed wheel motion otherwise
  * competes with the next streaming insert, and may continue after the user stops the wheel.
  * @param view ui_handle* Read-only document receiving a vertical wheel gesture.
@@ -3489,6 +3625,7 @@ static int document_wheel(ui_handle *view, int delta)
   int move = -(view->wheel / WHEEL_DELTA);
   view->wheel %= WHEEL_DELTA;
   if (move) SendMessageW(view->window, EM_LINESCROLL, 0, move);
+  if (move > 0) clamp_end(view->window);
   return move;
 }
 
@@ -3751,6 +3888,55 @@ static void show_actions(ui_handle *view, int action, LONG head, LONG end)
   }
 }
 
+/* Hide a transcript's code copy button.
+ * @param view ui_handle* Transcript with a code copy button.
+ * @return void result No return value.
+ * @effect Hides the button and stops its leave timer.
+ */
+static void hide_code(ui_handle *view)
+{
+  if (!view->code_button || !view->code_hot) return;
+  KillTimer(view->window, 0x59a3);
+  view->code_hot = 0;
+  ShowWindow(g_handles[view->code_button].window, SW_HIDE);
+}
+
+/* Offer a copy action on the code block under the pointer, at the block's top right corner.
+ * @param view ui_handle* Transcript with registered code blocks.
+ * @param pt POINTL Pointer position in client coordinates.
+ * @return void result No return value.
+ * @effect Shows, moves or hides the copy button. The button stays above the document only.
+ */
+static void code_hover(ui_handle *view, POINTL pt)
+{
+  HWND w = view->window;
+  LONG at = (LONG)SendMessageW(w, EM_CHARFROMPOS, 0, (LPARAM)&pt);
+  int found = 0;
+  for (int i = 0; i < view->code_count && !found; ++i)
+    if (at >= view->codes[2 * i] && at < view->codes[2 * i + 1]) found = i + 1;
+  if (found) {
+    LONG top = line_top(w, view->codes[2 * (found - 1)]);
+    LONG bottom = line_bottom(w, view->codes[2 * (found - 1) + 1] - 1);
+    if (pt.y < top || pt.y > bottom) found = 0;
+  }
+  if (!found) { hide_code(view); return; }
+  if (found == view->code_hot) return;
+  RECT box;
+  GetClientRect(w, &box);
+  HWND button = g_handles[view->code_button].window;
+  int width = action_width(button), height = scale(22);
+  LONG top = max(0, line_top(w, view->codes[2 * (found - 1)]));
+  if (top + height > box.bottom) { hide_code(view); return; }
+  TRACKMOUSEEVENT leave = {sizeof(leave), TME_LEAVE, w, 0};
+  TrackMouseEvent(&leave);
+  view->code_hot = found;
+  POINT point = {box.right - width - scale(14), top + scale(3)};
+  MapWindowPoints(w, GetParent(w), &point, 1);
+  HWND above = GetWindow(w, GW_HWNDPREV);
+  while (above && above == button) above = GetWindow(above, GW_HWNDPREV);
+  SetWindowPos(button, above ? above : HWND_TOP, point.x, point.y, width, height, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+}
+
 /* Re-evaluate hover after the document moved under a stationary pointer.
  * @param view ui_handle* Conversation transcript with a toolbar.
  * @return void result No return value.
@@ -3869,6 +4055,21 @@ static int l_ui_actions(lua_State *L)
 static LRESULT CALLBACK transcript_proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
 {
   int id = handle_id(window);
+  if (id && g_handles[id].code_button) {
+    ui_handle *view = g_handles + id;
+    if (message == WM_MOUSEMOVE) {
+      POINTL pt = {(short)LOWORD(lparam), (short)HIWORD(lparam)};
+      code_hover(view, pt);
+    } else if (message == WM_MOUSELEAVE && view->code_hot) {
+      /* The pointer leaves the document when it moves onto the copy button itself. */
+      SetTimer(window, 0x59a3, 240, NULL);
+    } else if (message == WM_TIMER && wparam == 0x59a3) {
+      POINT cursor;
+      GetCursorPos(&cursor);
+      if (WindowFromPoint(cursor) != g_handles[view->code_button].window) hide_code(view);
+      return 0;
+    } else if (message == WM_VSCROLL || message == WM_MOUSEWHEEL || message == WM_SIZE) hide_code(view);
+  }
   if (id && g_handles[id].copy_button) {
     ui_handle *view = g_handles + id;
     if (message == WM_MOUSEMOVE || message == WM_LBUTTONDOWN) {
@@ -3925,7 +4126,7 @@ static LRESULT CALLBACK transcript_proc(HWND window, UINT message, WPARAM wparam
     else if (at >= 0) {
       LONG line = (LONG)SendMessageW(window, EM_EXLINEFROMCHAR, 0, at);
       LONG now = (LONG)SendMessageW(window, EM_GETFIRSTVISIBLELINE, 0, 0);
-      if (line >= 0 && now != line) SendMessageW(window, EM_LINESCROLL, 0, line - now);
+      if (line >= 0 && now != line) { SendMessageW(window, EM_LINESCROLL, 0, line - now); if (line > now) clamp_end(window); }
     }
     view->sizing = 0;
     return resized;
@@ -4526,7 +4727,7 @@ static void zoom_view(ui_handle *h, int base)
   } else if (at >= 0) {
     LONG line = (LONG)SendMessageW(window, EM_EXLINEFROMCHAR, 0, at);
     LONG now = (LONG)SendMessageW(window, EM_GETFIRSTVISIBLELINE, 0, 0);
-    if (line >= 0 && line != now) SendMessageW(window, EM_LINESCROLL, 0, line - now);
+    if (line >= 0 && line != now) { SendMessageW(window, EM_LINESCROLL, 0, line - now); if (line > now) clamp_end(window); }
   }
 }
 
@@ -4840,6 +5041,7 @@ static int l_ui_create(lua_State *L)
     SendMessageW(window, TBM_SETTICFREQ, 10, 0);
     SendMessageW(window, TBM_SETPAGESIZE, 0, option_int(L, "step", 5));
     SendMessageW(window, TBM_SETPOS, TRUE, option_int(L, "value", 100));
+    g_handles[id].reset_value = option_int(L, "default", 100);
   }
   if (kind == UI_BOOK) {
     SendMessageW(window, CCM_SETUNICODEFORMAT, TRUE, 0);
@@ -4985,6 +5187,7 @@ static int l_ui_destroy(lua_State *L)
       if (g_handles[index].kind == UI_LOGO) yaca_release_mark();
       free(g_handles[index].spans);
       free(g_handles[index].heads);
+      free(g_handles[index].codes);
       memset(&g_handles[index], 0, sizeof(ui_handle));
     }
   }
@@ -5634,12 +5837,12 @@ static int l_ui_items(lua_State *L)
   int old = list ? (int)SendMessageW(window, LB_GETCURSEL, 0, 0) : -1;
   lua_pushcfunction(L, fill_items);
   lua_insert(L, 1);
-  SendMessageW(window, WM_SETREDRAW, FALSE, 0);
+  int held = redraw_hold(window);
   int result = lua_pcall(L, count, 0, 0);
   if (list && first >= 0 && ((GetWindowLongW(window, GWL_STYLE) & LBS_EXTENDEDSEL) ||
       old == (int)SendMessageW(window, LB_GETCURSEL, 0, 0)))
     SendMessageW(window, LB_SETTOPINDEX, first, 0);
-  SendMessageW(window, WM_SETREDRAW, TRUE, 0);
+  redraw_release(window, held);
   InvalidateRect(window, NULL, !handle->history);
   if (result != LUA_OK) return lua_error(L);
   return 0;
@@ -5992,7 +6195,7 @@ static int l_ui_rich_append(lua_State *L)
   CHARRANGE range, selection;
   LONG start, first = -1;
   ui_span run;
-  int at_bottom = 0, percent, base_twips, offscreen = 0;
+  int at_bottom = 0, percent, base_twips, offscreen = 0, held = 0;
   RECT area = {0};
   WCHAR *cursor;
   if (wide == NULL) return luaL_argerror(L, 2, "expected valid UTF-8 text");
@@ -6018,7 +6221,7 @@ static int l_ui_rich_append(lua_State *L)
       SendMessageW(handle->window, EM_POSFROMCHAR, (WPARAM)&end_point, rich_length(handle->window));
       offscreen = end_point.y > area.bottom + scale(64);
     }
-    SendMessageW(handle->window, WM_SETREDRAW, FALSE, 0);
+    held = redraw_hold(handle->window);
   }
   start = rich_length(handle->window);
   range.cpMin = range.cpMax = start;
@@ -6080,7 +6283,7 @@ static int l_ui_rich_append(lua_State *L)
   }
   if (!at_bottom) restore_view(handle->window, &position, first);
   else follow_bottom(handle);
-  SendMessageW(handle->window, WM_SETREDRAW, TRUE, 0);
+  redraw_release(handle->window, held);
   if (offscreen) {
     RECT after;
     POINT anchor;
@@ -6108,17 +6311,21 @@ static int l_ui_chat(lua_State *L)
   const char *op = luaL_checkstring(L, 2);
   luaL_argcheck(L, handle->kind == UI_RICH, 1, "expected RichEdit");
   if (!strcmp(op, "begin")) {
+    /* Batches nest: only the outermost one saves the view and suspends painting. */
+    if (handle->batch++) return 0;
     SendMessageW(window, EM_EXGETSEL, 0, (LPARAM)&handle->saved_range);
     handle->saved_line = remember_view(window, &handle->saved_scroll);
     handle->flag = 1;
-    SendMessageW(window, WM_SETREDRAW, FALSE, 0);
+    handle->batch_held = redraw_hold(window);
   } else if (!strcmp(op, "end")) {
+    if (!handle->batch || --handle->batch) return 0;
     int selection = handle->saved_range.cpMin != handle->saved_range.cpMax;
     if (selection) SendMessageW(window, EM_EXSETSEL, 0, (LPARAM)&handle->saved_range);
     if (selection || handle->paused) restore_view(window, &handle->saved_scroll, handle->saved_line);
     else follow_bottom(handle);
     handle->flag = 0;
-    SendMessageW(window, WM_SETREDRAW, TRUE, 0);
+    redraw_release(window, handle->batch_held);
+    handle->batch_held = 0;
     InvalidateRect(window, NULL, FALSE);
   } else if (!strcmp(op, "tail") || !strcmp(op, "follow")) {
     if (handle->paused) yaca_event_push("ui", (int)lua_tointeger(L, 1), "scroll", 0, NULL, 0);
@@ -6258,7 +6465,7 @@ static int l_ui_tokens(lua_State *L)
   DWORD mask = (DWORD)SendMessageW(window, EM_SETEVENTMASK, 0, 0);
   SendMessageW(window, EM_EXGETSEL, 0, (LPARAM)&selection);
   LONG first_line = remember_view(window, &position);
-  SendMessageW(window, WM_SETREDRAW, FALSE, 0);
+  int held = redraw_hold(window);
   SendMessageW(window, EM_SETBKGNDCOLOR, 0, palette(CANVAS, COLOR_WINDOW));
   CHARFORMAT2W format = {0};
   format.cbSize = sizeof(format);
@@ -6290,7 +6497,7 @@ static int l_ui_tokens(lua_State *L)
   doc->lpVtbl->Undo(doc, tomResume, &undo);
   doc->lpVtbl->Release(doc);
   SendMessageW(window, EM_SETEVENTMASK, 0, mask);
-  SendMessageW(window, WM_SETREDRAW, TRUE, 0);
+  redraw_release(window, held);
   restore_view(window, &position, first_line);
   InvalidateRect(window, NULL, FALSE);
   return 0;
@@ -6325,17 +6532,22 @@ static int l_ui_rich_truncate(lua_State *L)
   if (handle->used && handle->spans[handle->used - 1].last > range.cpMin)
     handle->spans[handle->used - 1].last = range.cpMin;
   while (handle->head_count && handle->heads[handle->head_count - 1].first >= range.cpMin) --handle->head_count;
+  while (handle->code_count && handle->codes[2 * (handle->code_count - 1)] >= range.cpMin) --handle->code_count;
+  if (handle->code_hot > handle->code_count) {
+    handle->code_hot = 0;
+    if (handle->code_button) ShowWindow(g_handles[handle->code_button].window, SW_HIDE);
+  }
   if (!handle->head_count) handle->stamps = 0;
   if (!handle->used) handle->rails = 0;
   SendMessageW(handle->window, EM_EXGETSEL, 0, (LPARAM)&selection);
   LONG first = remember_view(handle->window, &position);
-  if (!handle->flag) SendMessageW(handle->window, WM_SETREDRAW, FALSE, 0);
+  int held = handle->flag ? 0 : redraw_hold(handle->window);
   SendMessageW(handle->window, EM_EXSETSEL, 0, (LPARAM)&range);
   SendMessageW(handle->window, EM_REPLACESEL, FALSE, (LPARAM)L"");
   if (handle->flag) return 0;
   if (selection.cpMin != selection.cpMax && selection.cpMax <= range.cpMin)
     SendMessageW(handle->window, EM_EXSETSEL, 0, (LPARAM)&selection);
-  SendMessageW(handle->window, WM_SETREDRAW, TRUE, 0);
+  redraw_release(handle->window, held);
   restore_view(handle->window, &position, first);
   InvalidateRect(handle->window, NULL, TRUE);
   return 0;
@@ -6552,6 +6764,240 @@ static int l_ui_tree(lua_State *L)
   return 0;
 }
 
+/* @struct dialog_scan Collects this thread's open top-level windows for ui_dialogs.
+ * @field L lua_State* State whose top holds the result array.
+ * @field count int Entries written so far.
+ * @field main HWND Application frame, which is not reported.
+ * @field text WCHAR[1024] Text gathered from the current dialog's static children.
+ * @field used int Characters stored in text.
+ */
+typedef struct dialog_scan {
+  lua_State *L;
+  int count;
+  HWND main;
+  WCHAR text[1024];
+  int used;
+} dialog_scan;
+
+/* Gather the visible caption of one static child of a standard dialog, such as a message box body.
+ * @param child HWND Child window of the dialog.
+ * @param data LPARAM Pointer to the active dialog_scan.
+ * @return BOOL result TRUE to continue enumerating.
+ * @effect Appends the child's text, separated by spaces, until the buffer is full.
+ */
+static BOOL CALLBACK dialog_text(HWND child, LPARAM data)
+{
+  dialog_scan *scan = (dialog_scan *)data;
+  WCHAR name[32];
+  if (!IsWindowVisible(child) || !GetClassNameW(child, name, 32) || lstrcmpiW(name, L"Static")) return TRUE;
+  int room = (int)(sizeof(scan->text) / sizeof(WCHAR)) - scan->used - 2;
+  if (room <= 0) return FALSE;
+  if (scan->used) scan->text[scan->used++] = L' ';
+  int got = GetWindowTextW(child, scan->text + scan->used, room);
+  scan->used += got > 0 ? got : 0;
+  scan->text[scan->used] = 0;
+  return TRUE;
+}
+
+/* Report one visible top-level window of this thread: a message box, a modal form or another popup.
+ * @param window HWND Top-level window owned by the UI thread.
+ * @param data LPARAM Pointer to the active dialog_scan.
+ * @return BOOL result TRUE to continue enumerating.
+ * @effect Appends {title, text, kind} to the result array. Menus, hints and the frame are skipped.
+ */
+static BOOL CALLBACK dialog_window(HWND window, LPARAM data)
+{
+  dialog_scan *scan = (dialog_scan *)data;
+  WCHAR name[64], title[256];
+  if (window == scan->main || !IsWindowVisible(window) || !GetClassNameW(window, name, 64)) return TRUE;
+  int message = !lstrcmpW(name, L"#32770");
+  if (!message && !(GetWindowLongW(window, GWL_STYLE) & WS_CAPTION)) return TRUE;
+  GetWindowTextW(window, title, 256);
+  scan->used = 0;
+  scan->text[0] = 0;
+  if (message) EnumChildWindows(window, dialog_text, data);
+  lua_createtable(scan->L, 0, 3);
+  yaca_push_wide(scan->L, title, -1);
+  lua_setfield(scan->L, -2, "title");
+  yaca_push_wide(scan->L, scan->text, scan->used);
+  lua_setfield(scan->L, -2, "text");
+  lua_pushstring(scan->L, message ? "message" : IsWindowEnabled(scan->main) ? "window" : "modal");
+  lua_setfield(scan->L, -2, "kind");
+  lua_rawseti(scan->L, -2, ++scan->count);
+  return TRUE;
+}
+
+/* @struct audit_scan Collects layout defects for ui_audit.
+ * @field L lua_State* State whose top holds the result array.
+ * @field count int Entries written so far.
+ */
+typedef struct audit_scan {
+  lua_State *L;
+  int count;
+} audit_scan;
+
+/* Append one layout defect to the audit result.
+ * @param scan audit_scan* Active scan.
+ * @param window HWND Offending control.
+ * @param kind const_char* caption, label or outside.
+ * @return void result No return value.
+ * @effect Pushes {kind, text, owner} into the result array.
+ */
+static void audit_report(audit_scan *scan, HWND window, const char *kind)
+{
+  WCHAR text[256], owner[128];
+  GetWindowTextW(window, text, 256);
+  owner[0] = 0;
+  HWND form = GetParent(window);
+  while (form && !GetWindowTextW(form, owner, 128)) form = GetParent(form);
+  lua_createtable(scan->L, 0, 3);
+  lua_pushstring(scan->L, kind);
+  lua_setfield(scan->L, -2, "kind");
+  yaca_push_wide(scan->L, text, -1);
+  lua_setfield(scan->L, -2, "text");
+  yaca_push_wide(scan->L, owner, -1);
+  lua_setfield(scan->L, -2, "owner");
+  lua_rawseti(scan->L, -2, ++scan->count);
+}
+
+/* Check one visible control for a shortened caption, a cut-off label or a horizontal overflow.
+ * @param window HWND Descendant of the audited frame.
+ * @param data LPARAM Pointer to the active audit_scan.
+ * @return BOOL result TRUE to continue enumerating.
+ * @effect Reports each defect once.
+ */
+static BOOL CALLBACK audit_control(HWND window, LPARAM data)
+{
+  audit_scan *scan = (audit_scan *)data;
+  int id = handle_id(window);
+  if (!id || !IsWindowVisible(window)) return TRUE;
+  ui_handle *h = &g_handles[id];
+  RECT box, parent_box;
+  GetClientRect(window, &box);
+  if (h->clipped) { audit_report(scan, window, "caption"); return TRUE; }
+  LONG style = GetWindowLongW(window, GWL_STYLE);
+  if (h->kind == UI_LABEL && !(style & (SS_ENDELLIPSIS | SS_PATHELLIPSIS | SS_WORDELLIPSIS)) && box.right > 0) {
+    WCHAR text[1024];
+    int length = GetWindowTextW(window, text, 1024);
+    HDC dc = length > 0 ? GetDC(window) : NULL;
+    if (dc) {
+      HGDIOBJ previous = SelectObject(dc, (HFONT)SendMessageW(window, WM_GETFONT, 0, 0));
+      RECT need = {0, 0, box.right, 0};
+      DrawTextW(dc, text, length, &need, DT_CALCRECT | DT_WORDBREAK | DT_NOPREFIX | DT_EDITCONTROL);
+      SelectObject(dc, previous);
+      ReleaseDC(window, dc);
+      if (need.bottom > box.bottom + 1 || need.right > box.right + 1) { audit_report(scan, window, "label"); return TRUE; }
+    }
+  }
+  HWND parent = GetParent(window);
+  if (parent && !(GetWindowLongW(parent, GWL_STYLE) & WS_HSCROLL) && GetClientRect(parent, &parent_box)) {
+    RECT on_parent;
+    GetWindowRect(window, &on_parent);
+    MapWindowPoints(NULL, parent, (POINT *)&on_parent, 2);
+    if (on_parent.right > parent_box.right + 1 && h->kind != UI_RICH && h->kind != UI_WINDOW) audit_report(scan, window, "outside");
+  }
+  return TRUE;
+}
+
+/* Lua: ui_audit(frame) reports visible controls whose text or position does not fit.
+ * @param L lua_State* Application frame or form handle.
+ * @return int result One array of {kind, text, owner}: caption (a shortened command or choice),
+ *                    label (wrapped text cut off) or outside (beyond the right edge of its parent).
+ * @effect Repaints the frame synchronously so every caption is measured with its current size.
+ * @error Raises for an invalid handle.
+ */
+static int l_ui_audit(lua_State *L)
+{
+  HWND root = check_handle(L, 1)->window;
+  RedrawWindow(root, NULL, NULL, RDW_INVALIDATE | RDW_UPDATENOW | RDW_ALLCHILDREN);
+  audit_scan scan = {L, 0};
+  lua_newtable(L);
+  EnumChildWindows(root, audit_control, (LPARAM)&scan);
+  return 1;
+}
+
+/* Lua: ui_dialogs(frame) lists what a user sees on top of the application: message boxes and other windows.
+ * @param L lua_State* Application frame handle, excluded from the result.
+ * @return int result One array of {title, text, kind} tables, kind being message, modal or window.
+ * @effect Reads window state only; nothing is activated or closed.
+ * @error Raises for an invalid frame handle.
+ */
+static int l_ui_dialogs(lua_State *L)
+{
+  dialog_scan scan;
+  ZeroMemory(&scan, sizeof(scan));
+  scan.L = L;
+  scan.main = check_handle(L, 1)->window;
+  lua_newtable(L);
+  EnumThreadWindows(GetCurrentThreadId(), dialog_window, (LPARAM)&scan);
+  return 1;
+}
+
+/* Lua: ui_painting(id) reports whether a transcript is actually on screen and painting.
+ * @param L lua_State* RichEdit handle.
+ * @return int result One string: painting, suspended (inside a batch) or hidden.
+ * @effect Reads state only.
+ * @error Raises for an invalid handle.
+ */
+static int l_ui_painting(lua_State *L)
+{
+  ui_handle *handle = check_handle(L, 1);
+  if (handle->batch) lua_pushliteral(L, "suspended");
+  else if (!IsWindowVisible(handle->window)) lua_pushliteral(L, "hidden");
+  else lua_pushliteral(L, "painting");
+  return 1;
+}
+
+/* Lua: ui_code_block(id, first, last) registers one code block's character range in a transcript.
+ * @param L lua_State* Transcript handle, first character and end position.
+ * @return int result No values.
+ * @effect Extends the transcript's code block list; truncation trims it again.
+ * @error Raises for an invalid handle, a reversed range or memory exhaustion.
+ */
+static int l_ui_code_block(lua_State *L)
+{
+  ui_handle *handle = check_handle(L, 1);
+  LONG first = (LONG)luaL_checkinteger(L, 2), last = (LONG)luaL_checkinteger(L, 3);
+  luaL_argcheck(L, last > first && first >= 0, 3, "empty code block");
+  if (handle->code_count == handle->code_capacity) {
+    int capacity = handle->code_capacity ? handle->code_capacity * 2 : 16;
+    LONG *grown = realloc(handle->codes, (size_t)capacity * 2 * sizeof(LONG));
+    if (!grown) return luaL_error(L, "out of memory");
+    handle->codes = grown;
+    handle->code_capacity = capacity;
+  }
+  handle->codes[2 * handle->code_count] = first;
+  handle->codes[2 * handle->code_count + 1] = last;
+  ++handle->code_count;
+  return 0;
+}
+
+/* Lua: ui_code_button(id, button) assigns the copy button offered on code blocks of a transcript.
+ * @param L lua_State* Transcript and button handles.
+ * @return int result No values.
+ * @effect Hides the button until the pointer rests on a code block.
+ * @error Raises for invalid handles.
+ */
+static int l_ui_code_button(lua_State *L)
+{
+  ui_handle *handle = check_handle(L, 1);
+  int button = handle_id(check_handle(L, 2)->window);
+  handle->code_button = button;
+  ShowWindow(g_handles[button].window, SW_HIDE);
+  return 0;
+}
+
+/* Lua: ui_code_hot(id) reports the code block whose copy button is shown.
+ * @param L lua_State* Transcript handle.
+ * @return int result One-based block number, or zero.
+ * @error Raises for an invalid handle.
+ */
+static int l_ui_code_hot(lua_State *L)
+{
+  lua_pushinteger(L, check_handle(L, 1)->code_hot);
+  return 1;
+}
+
 /* Lua: ui_tip(button, text) sets a native hint without occupying space in the toolbar.
  * @param L lua_State* Button handle and one UTF-8 line.
  * @return int result No values.
@@ -6614,14 +7060,15 @@ static int l_ui_reading(lua_State *L)
     SendMessageW(window, EM_EXGETSEL, 0, (LPARAM)&handle->saved_range);
     handle->saved_line = remember_view(window, &handle->saved_scroll);
     handle->flag = 1;
-    SendMessageW(window, WM_SETREDRAW, FALSE, 0);
+    if (!handle->reading_held) handle->reading_held = redraw_hold(window) + 1;
   } else {
     int preserve = lua_isnoneornil(L, 3);
     LONG line = (LONG)luaL_optinteger(L, 3, handle->saved_line);
     if (preserve) SendMessageW(window, EM_EXSETSEL, 0, (LPARAM)&handle->saved_range);
     else SendMessageW(window, EM_SETSEL, 0, 0);
     handle->flag = 0;
-    SendMessageW(window, WM_SETREDRAW, TRUE, 0);
+    redraw_release(window, handle->reading_held == 2);
+    handle->reading_held = 0;
     POINT top = {0, 0};
     restore_view(window, preserve ? &handle->saved_scroll : &top, line);
     RedrawWindow(window, NULL, NULL, RDW_FRAME | RDW_INVALIDATE | RDW_NOERASE);
@@ -7345,6 +7792,12 @@ static const luaL_Reg ui_functions[] = {
   {"ui_paste_image", l_ui_paste_image},
   {"ui_insert_path", l_ui_insert_path},
   {"ui_tip", l_ui_tip},
+  {"ui_dialogs", l_ui_dialogs},
+  {"ui_code_block", l_ui_code_block},
+  {"ui_code_button", l_ui_code_button},
+  {"ui_code_hot", l_ui_code_hot},
+  {"ui_audit", l_ui_audit},
+  {"ui_painting", l_ui_painting},
   {"ui_capture", l_ui_capture},
   {"ui_run", l_ui_run},
   {"ui_quit", l_ui_quit},

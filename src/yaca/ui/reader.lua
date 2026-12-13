@@ -153,7 +153,7 @@ function M.show(owner, title, source, options)
     --@effect Writes Unicode text to the clipboard on request.
     local function copy_source(event)
         local copied = native.ui_copy(dialog, (source:gsub("\n", "\r\n")))
-        native.ui_text(status, t(copied and "copied" or "copy_failed"))
+        native.ui_text(status, t(copied and "source_copied" or "copy_failed"))
     end
     if copy then kit.on(copy, "click", copy_source) end
     kit.on(dialog, "resize", layout)

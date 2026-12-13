@@ -14,7 +14,7 @@ local names = { start = true, exit = true, submitted = true, completed = true, s
     permission = true, allow = true, deny = true, marked = true, unmarked = true, deleted = true,
     review_manual = true, review_allow = true, review_deny = true, stopping = true, relocated = true, renamed = true,
     synced = true, backup_failed = true, stale = true, probe_ok = true, probe_failed = true,
-    update_ok = true, update_failed = true, enabled = true, disabled = true }
+    update_ok = true, update_failed = true, enabled = true, disabled = true, ui_error = true }
 
 -- Resolve the portable log location and reject a redirected directory.
 --@param settings table Active preferences.
