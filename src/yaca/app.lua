@@ -1650,6 +1650,7 @@ function M.quit(app, confirmed)
     local console = preferences.find(app, "shells")
     if console and console.cancel then console.cancel() end
     backup.stop(app)
+    require("yaca.sshd").shutdown()
     log.write(app.settings, "exit")
     if app.check_folder then app.check_folder() end
     app.nav.browser.close()

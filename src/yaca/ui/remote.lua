@@ -1,14 +1,15 @@
 --[[
 Author: WaterRun
-Date: 2026-12-13
+Date: 2026-12-14
 File: remote.lua
-Description: Native property editor for named SSH and Remote Desktop profiles. Keeps local credentials independent and validates the saved destination before an interactive launch.
+Description: Native property editor for named SSH and Remote Desktop profiles, plus the controls of the temporary SSH server. Keeps local credentials independent and validates the saved destination before an interactive launch.
 ]]
 
 local native = require("yaca.native")
 local config = require("yaca.config")
 local remote = require("yaca.remote")
 local ssh = require("yaca.agent.ssh")
+local sshd = require("yaca.sshd")
 local kit = require("yaca.ui.kit")
 local util = require("yaca.util")
 local t = require("yaca.i18n").t
@@ -17,16 +18,18 @@ local fields = { "alias", "host", "port", "user", "fingerprint", "key", "secret"
 local targets = { alias_bad = "alias", alias_duplicate = "alias", port_bad = "port", ssh_host_bad = "host",
     ssh_user_bad = "user", ssh_pin_bad = "fingerprint", ssh_key_bad = "key", rdp_bad = "host",
     remote_prompt_long = "prompt" }
+-- Logical height reserved below the profile editor for the temporary SSH server group.
+local SERVER_HEIGHT = 272
 
--- Open one remote profile editor with a shared list and separate protocol-specific fields.
+-- Open one remote profile editor with a shared list and separate protocol-specific fields, and the temporary SSH server group.
 --@param owner table Settings section.
 --@param settings table Portable configuration and process-local secrets.
 --@param saved function Callback notifying the active tool contract after an accepted change.
 --@return nil No return value.
---@effect Updates public connection properties and per-connection credentials without opening any network channel.
+--@effect Updates public connection properties and per-connection credentials without opening any outgoing connection. Starts or stops the local SSH listener only on an explicit click.
 function M.show(owner, settings, saved)
     local form, frame, viewport = kit.action_form(owner, { text = t("ssh_title"), resize = true,
-        min_width = 606, min_height = 580 })
+        min_width = 606, min_height = 580 + SERVER_HEIGHT })
     local list = kit.create("list", form, { row_height = 30 })
     local empty = kit.create("label", form, { text = t("remote_empty"), muted = true, small = true })
     local add = kit.create("button", form, { text = t("add_connection") })
@@ -51,13 +54,30 @@ function M.show(owner, settings, saved)
     end
     kit.items(protocol, { "SSH", "RDP" }, 1)
     kit.number(form, edits.port, "port", t("ssh_port"), 22)
-    -- Keep a compact target list visible beside the detail and authentication groups.
+    local server, server_labels = {}, {}
+    for _, field in ipairs({ "port", "user", "password", "fingerprint" }) do
+        local key = field == "password" and "sshd_password" or field == "fingerprint" and "sshd_fingerprint" or "ssh_" .. field
+        server_labels[field] = kit.create("label", form, { text = t(key) })
+        server[field] = kit.create("edit", form, { password = field == "password", eye = field == "password",
+            readonly = field == "fingerprint", mono = field == "fingerprint", tip = t(key) })
+    end
+    local generate = kit.create("button", form, { text = t("sshd_generate"), tip = t("sshd_generate_tip") })
+    local toggle = kit.create("button", form, { text = t("sshd_start") })
+    local lamp = kit.create("button", form, { symbol = "light", text = t("sshd_stopped") })
+    local server_note = kit.create("label", form, { text = t("sshd_note"), small = true, muted = true })
+    native.ui_text(server.port, tostring(settings.sshd_port or sshd.DEFAULT_PORT))
+    native.ui_text(server.user, (settings.sshd_user or "") ~= "" and settings.sshd_user or sshd.default_user())
+    native.ui_text(server.password, sshd.password)
+    kit.number(form, server.port, "port", t("ssh_port"), sshd.DEFAULT_PORT)
+    -- Keep a compact target list visible beside the detail and authentication groups, with the server group below.
     --@param w integer Logical width.
     --@param h integer Logical height.
     --@return nil No return value.
     --@effect Hides unused credential fields completely for RDP.
     local function layout(w, h)
         width, height = w, h
+        local base = h - SERVER_HEIGHT
+        h = base + 4
         local side = math.max(164, math.min(326, w * 30 // 100))
         local x, y, span = kit.group(form, 1, t("remote_profiles"), 12, 6, side, h - 18)
         kit.place(add, x, y, (span - 6) // 2, 29)
@@ -93,6 +113,22 @@ function M.show(owner, settings, saved)
         kit.place(labels.prompt, x, top, span, 23)
         kit.place(edits.prompt, x, top + 25, span, h - top - 38)
         native.ui_text(hint, t(shell and "ssh_hint" or "rdp_info"))
+        x, y, span = kit.group(form, 4, t("sshd_group"), 12, base, w - 24, SERVER_HEIGHT - 12)
+        col = math.min(150, span * 27 // 100)
+        local field_width = math.min(span - col, 320)
+        local secret_width = math.min(span - col - 104, 320)
+        for i, field in ipairs({ "port", "user", "password" }) do
+            kit.place(server_labels[field], x, y + (i - 1) * 36 + 5, col - 4, 24)
+        end
+        kit.place(server.port, x + col, y, 148, 29)
+        kit.place(server.user, x + col, y + 36, field_width, 29)
+        kit.place(server.password, x + col, y + 72, secret_width, 29)
+        kit.place(generate, x + col + secret_width + 8, y + 72, 96, 29)
+        kit.place(toggle, x, y + 110, col - 12, 30)
+        kit.place(lamp, x + col, y + 110, math.min(span - col, 420), 30)
+        kit.place(server_labels.fingerprint, x, y + 151, col - 4, 24)
+        kit.place(server.fingerprint, x + col, y + 146, span - col, 29)
+        kit.place(server_note, x, y + 184, span, 44)
     end
     kit.reflow(form, layout)
     -- Present only names and notes in the list. Never materialize a password in the captions.
@@ -258,7 +294,108 @@ function M.show(owner, settings, saved)
         if row.prompt ~= "" and native.ui_message(owner.root, row.alias, row.prompt, "okcancel") ~= "ok" then return end
         if not remote.connect(row) then native.ui_message(owner.root, t("ssh_title"), t("rdp_missing"), "error") end
     end)
+    local failure
+    -- Show the listener state with its lamp, lock the server fields while it runs and show the host key fingerprint.
+    --@param none Uses the native server status and the last start failure.
+    --@return nil No return value.
+    --@effect Updates captions, enabled states and the fingerprint without changing the server.
+    local function server_refresh()
+        local state = sshd.status()
+        local flag, text = 0, t("sshd_stopped")
+        if state.running then
+            flag = state.sessions > 0 and 4 or 1
+            text = state.sessions > 0 and t("sshd_sessions", state.sessions, state.port) or t("sshd_listening", state.port)
+        elseif failure or state.last_error ~= "" then
+            flag, text = 3, failure or t("sshd_failed", state.last_error)
+        end
+        native.ui_flag(lamp, flag)
+        native.ui_text(lamp, text)
+        native.ui_tip(lamp, state.note ~= "" and text .. "  ·  " .. state.note or text)
+        native.ui_text(toggle, t(state.running and "sshd_stop" or "sshd_start"))
+        -- The running password stays revealable so it can be read out; editing waits for Stop.
+        for _, id in ipairs({ server.port, server.user, server.password, generate }) do
+            kit.enable(id, not state.running, toggle, id == server.password)
+        end
+        native.ui_text(server.fingerprint, sshd.fingerprint(settings) or t("sshd_key_pending"))
+    end
+    -- Report an invalid server field next to the lamp and move the caret there.
+    --@param text string Localized problem.
+    --@param field integer Edit control to correct.
+    --@return nil No return value.
+    --@effect Leaves the server stopped.
+    local function refuse(text, field)
+        failure = text
+        server_refresh()
+        native.ui_focus(field)
+    end
+    -- Start with the entered port and account, or stop and disconnect every client.
+    --@param event table Start or Stop click.
+    --@return nil No return value.
+    --@effect Saves Port and User in [SSHServer], never the password, then starts or stops the native listener.
+    kit.on(toggle, "click", function(event)
+        failure = nil
+        if sshd.status().running then
+            sshd.stop()
+            server_refresh()
+            return
+        end
+        local port = config.number("port", native.ui_text(server.port))
+        local user = util.trim(native.ui_text(server.user))
+        local password = native.ui_text(server.password)
+        if not port then
+            refuse(t("port_bad"), server.port)
+            return
+        end
+        if user == "" or user:find("%c") then
+            refuse(t("sshd_user_bad"), server.user)
+            return
+        end
+        if password == "" then
+            password = sshd.generate()
+            native.ui_text(server.password, password)
+            kit.mask(server.password, true)
+        end
+        if port ~= settings.sshd_port or user ~= settings.sshd_user then
+            config.change(settings, { sshd_port = port, sshd_user = user })
+        end
+        local ok, err = sshd.start(settings, port, user, password)
+        if not ok then failure = t("sshd_failed", tostring(err)) end
+        server_refresh()
+    end)
+    -- Replace the password with a random one and reveal it so it can be passed on.
+    --@param event table Generate click.
+    --@return nil No return value.
+    --@effect Changes only the password field.
+    kit.on(generate, "click", function(event)
+        native.ui_text(server.password, sshd.generate())
+        kit.mask(server.password, true)
+        native.ui_focus(server.password)
+    end)
+    -- Re-read the server state on request.
+    --@param event table Lamp click.
+    --@return nil No return value.
+    --@effect Updates the status line.
+    kit.on(lamp, "click", function(event) server_refresh() end)
+    -- Refresh after a connection, sign-in, rejected password or disconnect.
+    --@param event table Native "sshd" event.
+    --@return nil No return value.
+    --@effect Updates the status line while this page exists.
+    sshd.watch(function(event) server_refresh() end)
+    -- Refresh the server state when the section is shown again.
+    --@param event table Section activation.
+    --@return nil No return value.
+    --@effect Updates the status line.
+    kit.on(form, "reload", function(event) server_refresh() end)
+    -- Detach the server listener before the page is destroyed. The server keeps running.
+    --@param event table Confirmed settings close.
+    --@return nil No return value.
+    --@effect Removes the event sink and closes this section.
+    kit.on(form, "close", function(event)
+        sshd.watch(nil)
+        kit.close_modal(form)
+    end)
     bind(#settings.remotes > 0 and 1 or 0)
+    server_refresh()
     kit.show_modal(form, owner)
     native.ui_focus(edits.alias)
 end

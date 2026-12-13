@@ -521,6 +521,12 @@ void yaca_open_sound(lua_State *L);
  */
 void yaca_open_net(lua_State *L);
 
+/* Registers the temporary SSH server functions into the module table on top of the stack.
+ * @param L lua_State* Lua state whose top value is the module table.
+ * @return void result Adds functions to the table in place.
+ */
+void yaca_open_sshd(lua_State *L);
+
 /* Opens the yaca.native module with every subsystem registered.
  * @param L lua_State* Lua state requiring the module.
  * @return int result Always 1: the module table.

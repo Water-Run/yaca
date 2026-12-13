@@ -550,12 +550,13 @@ end
 --@param id integer Native control being updated.
 --@param enabled boolean True while the whole field can be edited.
 --@param fallback integer|nil Live keyboard target when disabling the currently focused button.
+--@param reveal boolean|nil Keep a password's reveal button usable while the field itself is locked.
 --@return nil No return value.
 --@effect Moves focus before Windows drops it, then updates the control and related buttons.
-function M.enable(id, enabled, fallback)
+function M.enable(id, enabled, fallback, reveal)
     if not enabled and fallback and native.ui_focus_id() == id then native.ui_focus(fallback) end
     native.ui_enable(id, enabled)
-    if eyes[id] then native.ui_enable(eyes[id].button, enabled) end
+    if eyes[id] then native.ui_enable(eyes[id].button, enabled or reveal == true) end
     if numbers[id] then
         native.ui_enable(numbers[id].spin, enabled)
         native.ui_enable(numbers[id].reset, enabled)
