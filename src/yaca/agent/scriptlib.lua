@@ -2,13 +2,265 @@
 Author: WaterRun
 Date: 2026-12-14
 File: scriptlib.lua
-Description: Bundled libraries behind the lua tool's private require: workspace-bound SQLite, LPeg and re, CSV, timestamps, bounded dumps, XML, Base64 and the text, INI, JSON, path, hash and zlib helpers. No search path or DLL is involved.
+Description: Bundled libraries behind the lua tool's private require: workspace-bound SQLite, LPeg and re, PCRE2 regex, CSV, timestamps, bounded dumps, XML, YAML, TOML, diff, glob, fmt, archives, PE files, URLs, versions, UUIDs, read-only Windows inspection, DNS and TCP checks, Base64 and the text, INI, JSON, path, hash and zlib helpers. Larger modules live in yaca.agent.scriptlib.* and load on first use. No search path or DLL is involved.
 ]]
 
 local native = require("yaca.native")
 local util = require("yaca.util")
 
 local M = {}
+
+-- Text, URL and version helpers ---------------------------------------------------------------------
+
+local CODEPAGES = { shift_jis = 932, sjis = 932, ["euc-kr"] = 949, gb2312 = 936, gb18030 = 54936, ["koi8-r"] = 20866,
+    ["koi8-u"] = 21866, ["euc-jp"] = 20932, latin1 = 28591, ["utf-7"] = 65000, ["us-ascii"] = 20127 }
+
+-- Find the Windows code page for a legacy encoding name or number.
+--@param encoding any Number, or a name such as cp932, windows-1252, iso-8859-2, shift_jis or koi8-r.
+--@return integer|nil Code page, nil when the name is not recognized.
+local function codepage(encoding)
+    if math.type(encoding) == "integer" then return encoding end
+    if type(encoding) ~= "string" then return nil end
+    local name = encoding:lower():gsub("_", "-")
+    if CODEPAGES[name] or CODEPAGES[name:gsub("%-", "_")] then return CODEPAGES[name] or CODEPAGES[name:gsub("%-", "_")] end
+    local number = name:match("^cp%-?(%d+)$") or name:match("^windows%-(%d+)$") or name:match("^ibm%-?(%d+)$")
+    if number then return tonumber(number) end
+    local part = name:match("^iso%-?8859%-(%d+)$")
+    return part and 28590 + tonumber(part) or nil
+end
+
+-- Report or convert line endings.
+--@param text string Text to inspect or convert.
+--@param style string|nil "lf", "crlf" or "cr" to convert; nil to detect.
+--@return string Converted text, or "crlf", "lf", "cr", "mixed" or "none" when detecting.
+--@error Raises for an unknown style.
+local function text_eol(text, style)
+    if style == nil then
+        local _, crlf = text:gsub("\r\n", "")
+        local _, lf = text:gsub("\n", "")
+        local _, cr = text:gsub("\r", "")
+        lf, cr = lf - crlf, cr - crlf
+        local kinds = (crlf > 0 and 1 or 0) + (lf > 0 and 1 or 0) + (cr > 0 and 1 or 0)
+        if kinds == 0 then return "none" end
+        if kinds > 1 then return "mixed" end
+        return crlf > 0 and "crlf" or lf > 0 and "lf" or "cr"
+    end
+    local ending = ({ lf = "\n", crlf = "\r\n", cr = "\r" })[tostring(style):lower()]
+    if not ending then error('text.eol style must be "lf", "crlf" or "cr"', 2) end
+    local normal = text:gsub("\r\n", "\n"):gsub("\r", "\n")
+    return (normal:gsub("\n", ending))
+end
+
+-- Percent-encode one byte.
+--@param char string One byte.
+--@return string %XX escape.
+local function percent(char)
+    return string.format("%%%02X", char:byte())
+end
+
+-- Decode one %XX escape.
+--@param digits string Two hexadecimal digits.
+--@return string The byte.
+local function unpercent(digits)
+    return string.char(tonumber(digits, 16))
+end
+
+-- Percent-encode text for a URL component, keeping only unreserved characters.
+--@param text string Raw text.
+--@return string Encoded text.
+local function url_encode(text)
+    return (tostring(text):gsub("[^%w%-%._~]", percent))
+end
+
+-- Decode percent escapes, optionally treating plus signs as spaces as forms do.
+--@param text string Encoded text.
+--@param plus boolean|nil True to turn "+" into a space.
+--@return string Decoded text.
+local function url_decode(text, plus)
+    text = tostring(text)
+    if plus then text = text:gsub("%+", " ") end
+    return (text:gsub("%%(%x%x)", unpercent))
+end
+
+-- Split a URL into its parts.
+--@param text string URL such as https://user:pw@host:8443/a/b?x=1#top.
+--@return table {scheme, user, password, host, port, path, query, fragment}; absent parts are nil, port is a number,
+-- user and password are decoded, an IPv6 host has no brackets.
+local function url_parse(text)
+    local result, rest = {}, tostring(text)
+    local hash = rest:find("#", 1, true)
+    if hash then result.fragment, rest = rest:sub(hash + 1), rest:sub(1, hash - 1) end
+    local mark = rest:find("?", 1, true)
+    if mark then result.query, rest = rest:sub(mark + 1), rest:sub(1, mark - 1) end
+    local scheme, after = rest:match("^(%a[%w+.%-]*):(.*)$")
+    if scheme then result.scheme, rest = scheme:lower(), after end
+    if rest:sub(1, 2) == "//" then
+        local authority, path = rest:match("^//([^/]*)(.*)$")
+        rest = path
+        local userinfo, hostport = authority:match("^(.*)@(.*)$")
+        if userinfo then
+            local user, password = userinfo:match("^([^:]*):(.*)$")
+            result.user = url_decode(user or userinfo)
+            result.password = password and url_decode(password)
+        else
+            hostport = authority
+        end
+        local host, port = hostport:match("^%[(.-)%]:?(%d*)$")
+        if not host then host, port = hostport:match("^([^:]*):?(%d*)$") end
+        result.host, result.port = host, tonumber(port)
+    end
+    result.path = rest
+    return result
+end
+
+-- Encode a table as form data.
+--@param fields table Keys and values; a list value repeats its key.
+--@return string Text such as "a=1&b=x%20y" with sorted keys.
+local function url_form(fields)
+    local keys, out = {}, {}
+    for name in pairs(fields) do keys[#keys + 1] = tostring(name) end
+    table.sort(keys)
+    for _, name in ipairs(keys) do
+        local value = fields[name]
+        if value == nil then value = fields[tonumber(name)] end
+        if type(value) == "table" then
+            for _, item in ipairs(value) do out[#out + 1] = url_encode(name) .. "=" .. url_encode(item) end
+        else
+            out[#out + 1] = url_encode(name) .. "=" .. url_encode(value)
+        end
+    end
+    return table.concat(out, "&")
+end
+
+-- Parse a query string.
+--@param text string Query such as "a=1&b=2&b=3", with or without a leading "?".
+--@return table Decoded values by name; a repeated name gives a list.
+local function url_query(text)
+    local result = {}
+    for pair in tostring(text):gsub("^%?", ""):gmatch("[^&;]+") do
+        local name, value = pair:match("^([^=]*)=?(.*)$")
+        name, value = url_decode(name, true), url_decode(value, true)
+        local old = result[name]
+        if old == nil then result[name] = value
+        elseif type(old) == "table" then old[#old + 1] = value
+        else result[name] = { old, value } end
+    end
+    return result
+end
+
+-- Join URL parts.
+--@param parts table Fields as returned by url.parse; query may be a string or a table of form fields.
+--@return string URL text.
+local function url_build(parts)
+    local out = {}
+    if parts.scheme then out[#out + 1] = parts.scheme .. ":" end
+    if parts.host then
+        out[#out + 1] = "//"
+        if parts.user then
+            out[#out + 1] = url_encode(parts.user) .. (parts.password and ":" .. url_encode(parts.password) or "") .. "@"
+        end
+        out[#out + 1] = parts.host:find(":", 1, true) and "[" .. parts.host .. "]" or parts.host
+        if parts.port then out[#out + 1] = ":" .. parts.port end
+    end
+    out[#out + 1] = parts.path or ""
+    if parts.query then out[#out + 1] = "?" .. (type(parts.query) == "table" and url_form(parts.query) or parts.query) end
+    if parts.fragment then out[#out + 1] = "#" .. parts.fragment end
+    return table.concat(out)
+end
+
+-- Compare two version fragments in natural order: digit runs by value, other characters by byte, digits before letters.
+--@param a string First fragment.
+--@param b string Second fragment.
+--@return integer -1, 0 or 1.
+local function natural(a, b)
+    local ia, ib = 1, 1
+    while ia <= #a and ib <= #b do
+        local da, db = a:match("^%d+", ia), b:match("^%d+", ib)
+        if da and db then
+            local na, nb = da:gsub("^0+", ""), db:gsub("^0+", "")
+            if #na ~= #nb then return #na < #nb and -1 or 1 end
+            if na ~= nb then return na < nb and -1 or 1 end
+            ia, ib = ia + #da, ib + #db
+        elseif da or db then
+            return da and -1 or 1
+        else
+            local ca, cb = a:sub(ia, ia):lower(), b:sub(ib, ib):lower()
+            if ca ~= cb then return ca < cb and -1 or 1 end
+            ia, ib = ia + 1, ib + 1
+        end
+    end
+    if ia <= #a then return 1 end
+    if ib <= #b then return -1 end
+    return 0
+end
+
+-- Compare two version strings: dotted numbers (1.2.10 > 1.2.9, 1.0 == 1.0.0), Windows build numbers and
+-- semantic versions where a pre-release (1.0.0-rc.1) sorts before the release. A leading "v" and
+-- build metadata after "+" are ignored.
+--@param a string|number First version.
+--@param b string|number Second version.
+--@return integer -1 when a is older, 0 when equal, 1 when newer.
+local function version_compare(a, b)
+    -- Split a version into release fields and pre-release identifiers.
+    --@param text string|number Version text.
+    --@return table Release fields.
+    --@return table|nil Pre-release identifiers.
+    local function parts(text)
+        text = tostring(text):gsub("^%s*[vV]", ""):gsub("%+.*$", ""):gsub("%s+$", "")
+        local release, pre = text:match("^([^%-]*)%-(.*)$")
+        release = release or text
+        local fields, identifiers = {}, nil
+        for field in release:gmatch("[^%._]+") do fields[#fields + 1] = field end
+        if pre and pre ~= "" then
+            identifiers = {}
+            for identifier in pre:gmatch("[^%.]+") do identifiers[#identifiers + 1] = identifier end
+        end
+        return fields, identifiers
+    end
+    local fa, pa = parts(a)
+    local fb, pb = parts(b)
+    for index = 1, math.max(#fa, #fb) do
+        local order = natural(fa[index] or "0", fb[index] or "0")
+        if order ~= 0 then return order end
+    end
+    if not pa or not pb then return pa and -1 or pb and 1 or 0 end
+    for index = 1, math.max(#pa, #pb) do
+        local x, y = pa[index], pb[index]
+        if x == nil or y == nil then return x == nil and -1 or 1 end
+        local nx, ny = x:find("^%d+$"), y:find("^%d+$")
+        local order = (nx and not ny) and -1 or (ny and not nx) and 1 or natural(x, y)
+        if order ~= 0 then return order end
+    end
+    return 0
+end
+
+-- Sort version strings in place.
+--@param list table Versions.
+--@param descending boolean|nil True for newest first.
+--@return table The same list.
+local function version_sort(list, descending)
+    -- Order two versions.
+    --@param a string First version.
+    --@param b string Second version.
+    --@return boolean True when a sorts first.
+    table.sort(list, function(a, b)
+        local order = version_compare(a, b)
+        if descending then return order > 0 end
+        return order < 0
+    end)
+    return list
+end
+
+-- Create a random (version 4) UUID.
+--@param none No arguments.
+--@return string Lower-case UUID such as 0f8fad5b-d9cb-469f-a165-70867728950e.
+--@error Raises when the system random source fails.
+local function uuid()
+    local bytes = { assert(native.random_bytes(16)):byte(1, 16) }
+    bytes[7] = (bytes[7] & 0x0f) | 0x40
+    bytes[9] = (bytes[9] & 0x3f) | 0x80
+    return string.format("%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-%02x%02x%02x%02x%02x%02x", table.unpack(bytes))
+end
 
 -- CSV ----------------------------------------------------------------------
 
@@ -341,10 +593,48 @@ function M.loader(resolve, print)
         path = function()
             return { join = util.join, dirname = util.dirname, basename = util.basename, canonical = util.canonical }
         end,
-        -- Code page conversion for UTF-8, GBK and Big5.
+        -- Encoding detection and conversion: UTF-8, UTF-16 with or without BOM, GBK, Big5, ANSI and any
+        -- installed Windows code page, plus line-ending conversion.
         --@param none No arguments.
-        --@return table The shared text module.
-        text = function() return require("yaca.text") end,
+        --@return table A copy of the shared text module with decode, encode and eol extended for scripts.
+        text = function()
+            local shared = require("yaca.text")
+            local module = {}
+            for name, value in pairs(shared) do module[name] = value end
+            module.names = { table.unpack(shared.names) }
+            module.eol = text_eol
+            -- Decode bytes to UTF-8. Without an encoding a BOM decides, then UTF-8, ANSI, GBK and Big5 are tried
+            -- and only exact round trips are accepted. A code page number or name decodes leniently.
+            --@param bytes string Encoded bytes.
+            --@param encoding string|integer|nil UTF-8, UTF-8 BOM, UTF-16 LE, UTF-16 BE, ANSI, GBK, Big5, a code page
+            -- number, or a name such as cp932, shift_jis, windows-1252, iso-8859-2 or koi8-r.
+            --@return string|nil UTF-8 text, nil when the bytes do not fit the encoding.
+            --@return string|nil Encoding used.
+            --@error Raises for an unknown encoding name.
+            module.decode = function(bytes, encoding)
+                if encoding == nil then return shared.decode(bytes) end
+                local name = shared.name(encoding)
+                if name then return shared.decode(bytes, name) end
+                local page = codepage(encoding)
+                if not page then error("text: unknown encoding " .. tostring(encoding), 2) end
+                return native.text_decode(bytes, page), "CP" .. page
+            end
+            -- Encode UTF-8 text. Named Unicode and editor encodings are exact; a code page may substitute characters.
+            --@param value string UTF-8 text.
+            --@param encoding string|integer Encoding as for decode.
+            --@return string|nil Encoded bytes, nil when a named encoding cannot represent the text.
+            --@return boolean|nil For code pages, true when the bytes decode back to the same text.
+            --@error Raises for an unknown encoding name or invalid UTF-8.
+            module.encode = function(value, encoding)
+                local name = shared.name(encoding)
+                if name then return shared.encode(value, name) end
+                local page = codepage(encoding)
+                if not page then error("text: unknown encoding " .. tostring(encoding), 2) end
+                local bytes = native.text_ansi(value, page)
+                return bytes, bytes ~= nil and native.text_decode(bytes, page) == value
+            end
+            return module
+        end,
         -- Order-preserving INI editing.
         --@param none No arguments.
         --@return table The shared INI module.
@@ -353,26 +643,174 @@ function M.loader(resolve, print)
         --@param none No arguments.
         --@return table The shared JSON module.
         json = function() return require("yaca.json") end,
-        -- Deflate compression.
+        -- Deflate compression in zlib, gzip and raw formats.
         --@param none No arguments.
-        --@return table compress and decompress(bytes, limit).
-        zlib = function() return { compress = native.deflate, decompress = native.inflate } end,
-        -- Digests as conventional values.
-        --@param none No arguments.
-        --@return table sha256 and crc32.
-        hash = function()
+        --@return table compress, decompress, gzip, gunzip, deflate and inflate.
+        zlib = function()
             return {
-                -- Present the built-in binary digest as hexadecimal text.
-                --@param value string Bytes supplied by the script.
-                --@return string Lowercase SHA-256 digest.
-                sha256 = function(value) return util.hex(native.sha256(value)):lower() end,
-                -- Compute a CRC for a small local buffer.
-                --@param value string Input through four MiB.
-                --@return integer Unsigned CRC-32.
-                --@error Rejects a larger buffer.
-                crc32 = function(value) return native.deflate(value, true) end,
+                -- Compress to the zlib format.
+                --@param value string Bytes, at most 256 MiB.
+                --@param level integer|nil 0..9, default 6.
+                --@return string Compressed bytes.
+                --@error Raises for oversized input or an invalid level.
+                compress = function(value, level) return native.script_deflate(value, "zlib", level) end,
+                -- Decompress zlib or gzip data, including concatenated gzip members.
+                --@param value string Compressed bytes.
+                --@param limit integer|nil Largest accepted output, default and maximum 256 MiB.
+                --@return string|nil Decompressed bytes.
+                --@return string|nil Message for damaged, truncated or oversized data.
+                decompress = function(value, limit) return native.script_inflate(value, "auto", limit) end,
+                -- Compress to the gzip format.
+                --@param value string Bytes, at most 256 MiB.
+                --@param level integer|nil 0..9, default 6.
+                --@return string gzip bytes.
+                --@error Raises for oversized input or an invalid level.
+                gzip = function(value, level) return native.script_deflate(value, "gzip", level) end,
+                -- Decompress gzip (or zlib) data.
+                --@param value string Compressed bytes.
+                --@param limit integer|nil Largest accepted output.
+                --@return string|nil Decompressed bytes.
+                --@return string|nil Message on failure.
+                gunzip = function(value, limit) return native.script_inflate(value, "auto", limit) end,
+                -- Compress to a raw deflate stream without header, as stored in ZIP members.
+                --@param value string Bytes.
+                --@param level integer|nil 0..9, default 6.
+                --@return string Raw deflate bytes.
+                --@error Raises for oversized input or an invalid level.
+                deflate = function(value, level) return native.script_deflate(value, "raw", level) end,
+                -- Decompress a raw deflate stream.
+                --@param value string Raw deflate bytes.
+                --@param limit integer|nil Largest accepted output.
+                --@return string|nil Decompressed bytes.
+                --@return string|nil Message on failure.
+                inflate = function(value, limit) return native.script_inflate(value, "raw", limit) end,
             }
         end,
+        -- Digests as lowercase hexadecimal text, CRC-32 as an integer.
+        --@param none No arguments.
+        --@return table md5, sha1, sha256, sha512, crc32, hmac and file.
+        hash = function()
+            -- Build a function that hashes a string with one algorithm.
+            --@param name string Algorithm name.
+            --@return function Hashing function returning hexadecimal text.
+            local function digest(name)
+                -- Hash a string.
+                --@param value string Bytes.
+                --@return string Lowercase hexadecimal digest.
+                return function(value) return util.hex(native.script_digest(name, value)) end
+            end
+            return {
+                md5 = digest("md5"), sha1 = digest("sha1"), sha256 = digest("sha256"), sha512 = digest("sha512"),
+                -- Compute the CRC-32 used by ZIP and gzip.
+                --@param value string Bytes of any size.
+                --@return integer Unsigned CRC-32.
+                crc32 = function(value) return native.script_digest("crc32", value) end,
+                -- Compute an HMAC.
+                --@param name string md5, sha1, sha224, sha256, sha384 or sha512.
+                --@param key string Key bytes.
+                --@param value string Message bytes.
+                --@return string Lowercase hexadecimal HMAC.
+                --@error Raises for an unknown algorithm.
+                hmac = function(name, key, value) return util.hex(native.script_hmac(name, key, value)) end,
+                -- Hash a file of any size without loading it into memory.
+                --@param path string File path.
+                --@param name string|nil md5, sha1, sha224, sha256 (default), sha384, sha512 or crc32.
+                --@return string|integer|nil Hexadecimal digest, or the CRC-32 integer; nil when the file cannot be read.
+                --@return integer|string File size in bytes, or the message on failure.
+                --@effect Reads the file.
+                --@error Raises for an unknown algorithm.
+                file = function(path, name)
+                    local value, size = native.script_digest_file(name or "sha256", resolve(path))
+                    if value == nil then return nil, size end
+                    return type(value) == "string" and util.hex(value) or value, size
+                end,
+            }
+        end,
+        -- PCRE2 regular expressions.
+        --@param none No arguments.
+        --@return table The regex module.
+        regex = function() return require("yaca.agent.scriptlib.regex") end,
+        -- Line diffs, unified output and patch application.
+        --@param none No arguments.
+        --@return table The diff module.
+        diff = function() return require("yaca.agent.scriptlib.diff") end,
+        -- Wildcard matching, recursive search and directory walking.
+        --@param none No arguments.
+        --@return table The glob module bound to this run's workspace.
+        glob = function() return require("yaca.agent.scriptlib.glob").new(resolve) end,
+        -- Text tables, sizes, durations, numbers and hex dumps.
+        --@param none No arguments.
+        --@return table The fmt module.
+        fmt = function() return require("yaca.agent.scriptlib.fmt") end,
+        -- TOML documents.
+        --@param none No arguments.
+        --@return table The toml module.
+        toml = function() return require("yaca.agent.scriptlib.toml") end,
+        -- YAML documents.
+        --@param none No arguments.
+        --@return table The yaml module.
+        yaml = function() return require("yaca.agent.scriptlib.yaml") end,
+        -- Windows PE executables and DLLs.
+        --@param none No arguments.
+        --@return table The pe module bound to this run's workspace.
+        pe = function() return require("yaca.agent.scriptlib.pe").new(resolve) end,
+        -- Archive listing, member reads and ZIP creation.
+        --@param none No arguments.
+        --@return table The archive module bound to this run's workspace.
+        archive = function() return require("yaca.agent.scriptlib.archive").new(resolve) end,
+        -- URL parsing, building and percent-encoding.
+        --@param none No arguments.
+        --@return table parse, build, encode, decode, query and form.
+        url = function()
+            return { parse = url_parse, build = url_build, encode = url_encode, decode = url_decode,
+                query = url_query, form = url_form }
+        end,
+        -- Version string comparison.
+        --@param none No arguments.
+        --@return table compare and sort.
+        version = function() return { compare = version_compare, sort = version_sort } end,
+        -- Random UUIDs.
+        --@param none No arguments.
+        --@return function uuid() returning a version 4 UUID.
+        uuid = function() return uuid end,
+        -- Read-only Windows inspection.
+        --@param none No arguments.
+        --@return table reg, processes, services, events, info and drives.
+        win = function()
+            return {
+                reg = native.script_reg,
+                processes = native.script_processes,
+                services = native.script_services,
+                drives = native.script_drives,
+                -- Read a classic event log, newest first.
+                --@param log string|nil Application, System (default), Security or another classic log.
+                --@param options table|nil max (default 50), since (epoch seconds or timestamp text), level
+                -- ("error", "warning", "information", "audit_success", "audit_failure" or a list), source, id, scan (default 20000).
+                --@return table|nil Records {record, time, type, source, id, category, computer, message, strings}.
+                --@return string|nil Message when the log cannot be read.
+                --@error Raises for an unparsable since value.
+                events = function(log, options)
+                    local o = type(options) == "table" and options or {}
+                    local level = type(o.level) == "table" and table.concat(o.level, ",") or o.level
+                    local since = o.since ~= nil and math.floor(seconds_of(o.since)) or 0
+                    return native.script_events(log or "System", o.max or 50, o.scan or 20000, since, level,
+                        o.source, o.id)
+                end,
+                -- Describe the system.
+                --@param none No arguments.
+                --@return table Version, build, service pack, computer, user, language, code page, CPUs, uptime,
+                -- memory and the Windows, system and temporary folders.
+                info = function()
+                    local info = native.sys_info()
+                    for name, value in pairs(native.script_win_info()) do info[name] = value end
+                    return info
+                end,
+            }
+        end,
+        -- Network diagnostics.
+        --@param none No arguments.
+        --@return table resolve(host) and tcp(host, port[, timeout_ms]).
+        net = function() return { resolve = native.script_resolve, tcp = native.script_tcp } end,
         -- Base64 text for binary data.
         --@param none No arguments.
         --@return table encode and decode.

@@ -75,6 +75,25 @@ return {
         directory = "lpeg-1.1.0",
         license = "MIT",
     },
+    -- The 8-bit interpreter only: no JIT, no DFA matcher, no POSIX wrapper. The digest matches the
+    -- asset digest GitHub publishes for the release.
+    pcre2 = {
+        version = "10.49",
+        url = "https://github.com/PCRE2Project/pcre2/releases/download/pcre2-10.49/pcre2-10.49.tar.gz",
+        file = "pcre2-10.49.tar.gz",
+        sha256 = "929f0b20e62879252a15886b06c89f1edef61a363cbd5826fb041080a5e557ae",
+        directory = "pcre2-10.49",
+        license = "BSD-3-Clause",
+    },
+    -- Only the reader, scanner and event parser are linked; documents are built by the binding.
+    libyaml = {
+        version = "0.2.5",
+        url = "https://pyyaml.org/download/libyaml/yaml-0.2.5.tar.gz",
+        file = "yaml-0.2.5.tar.gz",
+        sha256 = "c642ae9b75fee120b2d96c712538bd2cf283228d2337df2cf2988e3c02678ef4",
+        directory = "yaml-0.2.5",
+        license = "MIT",
+    },
     cacert = {
         version = "2026-08-13",
         url = "https://curl.se/ca/cacert-2026-08-13.pem",

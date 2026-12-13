@@ -893,6 +893,394 @@ test("lua pattern and data libraries", function()
     assert(not failed and text:find("data OK", 1, true), text)
 end)
 
+-- PCRE2 patterns follow the string library's conventions, handle UTF-8 and stop runaway backtracking.
+--@param none No arguments.
+--@return nil No return value.
+--@error Raises when a match, replacement, split, flag or error report differs.
+test("lua regex library", function()
+    local text, failed = tools.lua.run({ workspace = scratch }, { code = [==[
+        local regex = require("regex")
+        assert(regex.version:match("^10%."))
+        local first, last, word = regex.find("id 42: disk full", "(\\d+):")
+        assert(first == 4 and last == 6 and word == "42")
+        assert(regex.find("abc", "x") == nil and regex.find("abcabc", "b", 3) == 5 and regex.find("abc", "c", -1) == 3)
+        assert(regex.match("2026-12-14 ERROR disk", "\\d{4}-\\d\\d-\\d\\d") == "2026-12-14")
+        local key, value = regex.match("name = value", "(\\w+)\\s*=\\s*(\\w+)")
+        assert(key == "name" and value == "value")
+        local a, b = regex.match("x", "(x)|(y)")
+        assert(a == "x" and b == false)
+        local seen = {}
+        for k, v in regex.gmatch("a=1;b=22;c=333", "(\\w)=(\\d+)") do seen[#seen + 1] = k .. v end
+        assert(table.concat(seen, ",") == "a1,b22,c333")
+        local words = {}
+        for w in regex.gmatch("one two  three", "\\S+") do words[#words + 1] = w end
+        assert(#words == 3 and words[3] == "three")
+        assert(select(2, regex.gsub("abc", "x*", "-")) == 4 and regex.gsub("abc", "x*", "-") == "-a-b-c-")
+        assert(regex.gsub("John Smith", "(?<first>\\w+) (?<last>\\w+)", "${last}, $1 $$") == "Smith, John $")
+        assert(regex.gsub("a1b22", "\\d+", function(d) return "<" .. #d .. ">" end) == "a<1>b<2>")
+        assert(regex.gsub("cat dog", "\\w+", { cat = "feline" }) == "feline dog")
+        assert(regex.gsub("aaa", "a", "b", 2) == "bba")
+        assert(not pcall(regex.gsub, "a", "a", "$9") and not pcall(regex.gsub, "a", "a", function() return {} end))
+        local parts = regex.split("a, b,,c ;d", "\\s*[,;]\\s*")
+        assert(#parts == 5 and parts[3] == "" and parts[5] == "d")
+        assert(#regex.split("a b c d", " ", 2) == 2 and regex.split("a b c d", " ", 2)[2] == "b c d")
+        local m = regex.exec("on 2026-12-14", "(?<y>\\d{4})-(?<m>\\d\\d)-(?<d>\\d\\d)")
+        assert(m[0] == "2026-12-14" and m.y == "2026" and m[3] == "14" and m.start == 4 and m.stop == 13)
+        assert(regex.match("ERROR", "error", 1, "i") == "ERROR" and regex.match("ERROR", "error") == nil)
+        assert(regex.match("a\nb", "^b$", 1, "m") == "b" and regex.match("a\nb", "a.b", 1, "s") == "a\nb")
+        assert(regex.match("line1\r\nline2", "^line1$", 1, "m") == "line1")
+        assert(regex.match("错误: 磁盘已满", "错误:\\s*(.{2})") == "磁盘")
+        assert(regex.match("\255\254OK\255", "[A-Z]+") == "OK" and regex.find("\200\201", "\\x{c8}", 1, "b") == 1)
+        assert(regex.match("ÉCOLE", "école", 1, "i") == "ÉCOLE" and regex.match("über", "^\\w+$", 1, "u") == "über")
+        local compiled = regex.compile("(\\d+)-(\\d+)")
+        assert(compiled:match("10-20") == "10" and compiled:gsub("1-2 3-4", "$2-$1") == "2-1 4-3")
+        assert(regex.escape("a.b*c?") == "a\\.b\\*c\\?" and regex.find("a.b*c?", regex.escape("b*c")) == 3)
+        local ok, err = pcall(regex.find, "x", "(unclosed")
+        assert(not ok and err:find("missing closing parenthesis", 1, true), err)
+        ok, err = pcall(regex.match, string.rep("a", 40) .. "!", "(a+)+$")
+        assert(not ok and err:find("limit", 1, true), err)
+        assert(not pcall(regex.find, "x", "x", 1, "q"))
+        print("regex OK")
+    ]==] })
+    assert(not failed and text:find("regex OK", 1, true), text)
+end)
+
+-- Unified diffs round-trip through apply, glob finds files in a nested tree and fmt aligns wide text.
+--@param none No arguments.
+--@return nil No return value.
+--@effect Creates a small directory tree in the test workspace.
+--@error Raises when a diff, patch, search or formatted value differs.
+test("lua diff, glob and format libraries", function()
+    local directory = util.join(scratch, "glob 树")
+    for _, path in ipairs({ "logs\\2026", "logs\\old", "src" }) do assert(fsx.mkdirs(util.join(directory, path))) end
+    for _, path in ipairs({ "logs\\a.log", "logs\\2026\\b.LOG", "logs\\old\\c.txt", "src\\main.lua", "readme.md" }) do
+        assert(native.fs_write(util.join(directory, path), path))
+    end
+    local text, failed = tools.lua.run({ workspace = directory }, { code = [==[
+        local diff = require("diff")
+        local old, new = "a\nb\nc\nd\ne\nf\ng\nh\ni\nj\n", "a\nB\nc\nd\ne\nf\ng\nh\ni\nj\nk"
+        local patch = diff.unified(old, new, { from = "a/x.txt", to = "b/x.txt" })
+        assert(patch == "--- a/x.txt\n+++ b/x.txt\n@@ -1,5 +1,5 @@\n a\n-b\n+B\n c\n d\n e\n@@ -8,3 +8,4 @@\n h\n i\n j\n+k\n"
+            .. "\\ No newline at end of file\n", patch)
+        assert(diff.unified(old, old) == "" and diff.apply(old, patch) == new)
+        assert(diff.apply(old:gsub("\n", "\r\n"), patch) == "a\r\nB\r\nc\r\nd\r\ne\r\nf\r\ng\r\nh\r\ni\r\nj\r\nk")
+        assert(diff.apply("intro\n" .. old, patch) == "intro\n" .. new)
+        local missing, message = diff.apply("a\nz\nc\n", patch)
+        assert(missing == nil and message:find("hunk 1", 1, true))
+        local ops = diff.lines("x\ny\n", "x\nz\n")
+        assert(#ops == 3 and ops[1].op == " " and ops[2].op == "-" and ops[2].line == "y" and ops[3].b == 2)
+        local files = diff.parse(patch .. "--- a/y.txt\n+++ b/y.txt\n@@ -0,0 +1 @@\n+new\n")
+        assert(#files == 2 and files[1].path == "x.txt" and files[2].path == "y.txt" and diff.apply("", files[2]) == "new\n")
+        local big_a, big_b = {}, {}
+        for i = 1, 3000 do big_a[i] = "line " .. i big_b[i] = i % 100 == 0 and "changed " .. i or "line " .. i end
+        local big = diff.unified(table.concat(big_a, "\n"), table.concat(big_b, "\n"), { context = 0 })
+        assert(select(2, big:gsub("\n%-line", "")) == 30 and diff.apply(table.concat(big_a, "\n"), big) == table.concat(big_b, "\n"))
+
+        local glob = require("glob")
+        assert(glob.match("logs/2026/b.LOG", "logs/**/*.log") and glob.match("a.TXT", "*.{log,txt}"))
+        assert(not glob.match("logs/a/b.log", "logs/*.log") and glob.match("x1", "x[0-9]") and not glob.match("xa", "x[!a]"))
+        local found = glob.find("logs/**/*.log")
+        assert(#found == 2 and found[1] == "logs/2026/b.LOG" and found[2] == "logs/a.log", table.concat(found, " "))
+        assert(#glob.find("*.md") == 1 and #glob.find("**/*.{lua,txt}") == 2 and #glob.find("logs/*") == 1)
+        assert(#glob.find("logs/*", { dirs = true }) == 3 and #glob.find("src/main.lua") == 1 and #glob.find("nope.txt") == 0)
+        assert(#glob.find(workspace .. "/**/*.lua") == 1 and glob.find(workspace .. "/src/*.lua")[1]:find("/src/main.lua$"))
+        local walked = {}
+        for path, entry in glob.walk("logs", { depth = 1 }) do walked[#walked + 1] = path .. (entry.dir and "/" or "") end
+        assert(table.concat(walked, " ") == "logs/2026/ logs/a.log logs/old/", table.concat(walked, " "))
+        local count = 0
+        for _ in glob.walk() do count = count + 1 end
+        assert(count == 9 and not pcall(glob.walk, "missing"))
+
+        local fmt = require("fmt")
+        assert(fmt.table({ { "disk", 1024 }, { "中文", 7 } }, { header = { "Name", "Bytes" } })
+            == "Name  Bytes\n----  -----\ndisk   1024\n中文" .. string.rep(" ", 6) .. "7")
+        assert(fmt.table({ { name = "a", n = 1 } }, { header = { "name", "n" }, align = "rl" }) == "name  n\n----  -\n   a  1")
+        assert(fmt.width("中文ab") == 6 and fmt.size(512) == "512 B" and fmt.size(1536) == "1.5 KB" and fmt.size(3 * 1024 ^ 3, 0) == "3 GB")
+        assert(fmt.duration(0.25) == "250 ms" and fmt.duration(12.34) == "12.3 s" and fmt.duration(3725) == "1h 02m")
+        assert(fmt.duration(190) == "3m 10s" and fmt.duration(200000) == "2d 07h")
+        assert(fmt.number(1234567) == "1,234,567" and fmt.number(-1234.5) == "-1,234.50" and fmt.number(12.345, 1) == "12.3")
+        assert(fmt.hexdump("AB\0", { offset = 16 }) == "00000010  41 42 00" .. string.rep(" ", 41) .. "|AB.|")
+        assert(fmt.hexdump(string.rep("x", 20), { limit = 16 }):find("... 4 more bytes", 1, true))
+        print("diff glob fmt OK")
+    ]==] })
+    assert(not failed and text:find("diff glob fmt OK", 1, true), text)
+end)
+
+-- YAML and TOML documents decode to Lua values, YAML output reads back, and URL, version and UUID helpers behave as described.
+--@param none No arguments.
+--@return nil No return value.
+--@error Raises when a decoded value, encoded document or helper result differs.
+test("lua yaml, toml, url, version and uuid libraries", function()
+    local text, failed = tools.lua.run({ workspace = scratch }, { code = [==[
+        local yaml, json = require("yaml"), require("json")
+        local doc = yaml.decode([[
+defaults: &defaults
+  adapter: postgres
+  host: localhost
+  port: 5432
+development:
+  <<: *defaults
+  database: dev
+  port: 5433
+list: [1, -2.5, 0x1F, 0o17, .inf, ~, true, "true", 'x', 010, 1e3]
+empty:
+nested:
+  - name: a
+    tags: [x, y]
+  - name: b
+text: |
+  line 1
+  line 2
+folded: >
+  a
+  b
+"quoted key": 'it''s'
+"1": one
+]])
+        assert(doc.development.adapter == "postgres" and doc.development.port == 5433 and doc.development.database == "dev")
+        assert(doc.defaults.port == 5432 and doc.empty == nil and doc["quoted key"] == "it's" and doc["1"] == "one")
+        local l = doc.list
+        assert(l[1] == 1 and math.type(l[1]) == "integer" and l[2] == -2.5 and l[3] == 31 and l[4] == 15)
+        assert(l[5] == math.huge and l[6] == yaml.null and l[7] == true and l[8] == "true" and l[9] == "x" and l[10] == 10 and l[11] == 1000.0)
+        assert(#doc.nested == 2 and doc.nested[1].tags[2] == "y" and doc.text == "line 1\nline 2\n" and doc.folded == "a b\n")
+        assert(yaml.decode("") == nil and yaml.decode("~") == nil and yaml.decode("plain") == "plain")
+        local all = yaml.decode_all("--- 1\n--- two\n--- ~\n")
+        assert(#all == 3 and all[1] == 1 and all[2] == "two" and all[3] == yaml.null)
+        local ok, err = pcall(yaml.decode, "a: [1, 2\nb: 3\n")
+        assert(not ok and err:find("yaml: line", 1, true), err)
+        assert(not pcall(yaml.decode, "a: *missing") and not pcall(yaml.decode, "? [a, b]\n: 1\n"))
+        local value = { name = "srv", ports = { 80, 443 }, opts = { yes = "yes", empty = "", list = json.array({}) },
+            script = "echo 1\necho 2\n", ratio = 0.5, ok = false, n = json.null, items = { { a = 1, b = "x: y" } } }
+        local out = yaml.encode(value)
+        assert(out:find('  "yes": "yes"\n', 1, true) and out:find("script: |\n  echo 1\n  echo 2\n", 1, true), out)
+        assert(out:find("items:\n  - a: 1\n    b: \"x: y\"\n", 1, true), out)
+        local back = yaml.decode(out)
+        assert(back.name == "srv" and back.ports[2] == 443 and back.opts.yes == "yes" and back.opts.empty == "")
+        assert(back.script == value.script and back.ratio == 0.5 and back.ok == false and back.n == nil and back.items[1].b == "x: y")
+
+        local toml = require("toml")
+        local t = toml.decode([=[
+# comment
+title = "TOML \"test\" \u00e9"
+literal = 'C:\path'
+multi = """
+first \
+  second"""
+lines = '''
+raw\n'''
+[owner]
+name = "Tom"
+dob = 1979-05-27T07:32:00-08:00
+day = 1979-05-27
+[database]
+ports = [ 8000, 8001,
+  8002, ]
+enabled = true
+limits = { max = 1_000, ratio = 0.75, hex = 0xff, oct = 0o17, bin = 0b101 }
+"quoted.key" = 1
+a.b.c = 2
+[[products]]
+name = "Hammer"
+[[products]]
+name = "Nail"
+size = -1.5e3
+[products.extra]
+color = "gray"
+]=])
+        assert(t.title == 'TOML "test" é' and t.literal == "C:\\path" and t.multi == "first second" and t.lines == "raw\\n")
+        assert(t.owner.dob == "1979-05-27T07:32:00-08:00" and t.owner.day == "1979-05-27")
+        assert(#t.database.ports == 3 and t.database.ports[3] == 8002 and t.database.enabled == true)
+        assert(t.database.limits.max == 1000 and t.database.limits.hex == 255 and t.database.limits.oct == 15 and t.database.limits.bin == 5)
+        assert(t.database["quoted.key"] == 1 and t.database.a.b.c == 2 and math.type(t.database.limits.ratio) == "float")
+        assert(#t.products == 2 and t.products[2].size == -1500.0 and t.products[2].extra.color == "gray")
+        for _, bad in ipairs({ "a = 1\na = 2", "[x]\n[x]", "a = 01", "a = 1__0", "a = { b = 1 }\na.c = 2", "a = \"open", "a = [1 2]" }) do
+            local good, problem = pcall(toml.decode, bad)
+            assert(not good and problem:find("toml: line", 1, true), bad)
+        end
+        assert(select(2, pcall(toml.decode, "x = 1\ny = ?")):find("line 2", 1, true))
+
+        local url = require("url")
+        local u = url.parse("https://user:p%40ss@example.com:8443/a%20b/c?x=1&y=a+b&y=2#frag")
+        assert(u.scheme == "https" and u.user == "user" and u.password == "p@ss" and u.host == "example.com" and u.port == 8443)
+        assert(u.path == "/a%20b/c" and u.fragment == "frag" and url.decode(u.path) == "/a b/c")
+        local q = url.query(u.query)
+        assert(q.x == "1" and q.y[1] == "a b" and q.y[2] == "2")
+        assert(url.parse("http://[::1]:8080/").host == "::1" and url.parse("http://[::1]:8080/").port == 8080)
+        assert(url.build({ scheme = "http", host = "h", port = 81, path = "/p", query = { b = "x y", a = { "1", "2" } } })
+            == "http://h:81/p?a=1&a=2&b=x%20y")
+        assert(url.encode("a b/ü") == "a%20b%2F%C3%BC" and url.form({ k = "v" }) == "k=v")
+
+        local version = require("version")
+        assert(version.compare("1.2.10", "1.2.9") == 1 and version.compare("1.0", "1.0.0") == 0 and version.compare("v2", "2.0") == 0)
+        assert(version.compare("1.0.0-rc.1", "1.0.0") == -1 and version.compare("1.0.0-alpha", "1.0.0-alpha.1") == -1)
+        assert(version.compare("1.0.0-alpha.2", "1.0.0-alpha.10") == -1 and version.compare("1.0.0-beta", "1.0.0-alpha") == 1)
+        assert(version.compare("6.1.7601.23403", "6.1.7601.17514") == 1 and version.compare("1.0+build5", "1.0") == 0)
+        assert(table.concat(version.sort({ "1.10", "1.2", "1.9.1", "1.2-beta" }), " ") == "1.2-beta 1.2 1.9.1 1.10")
+        assert(version.sort({ "1", "3", "2" }, true)[1] == "3")
+
+        local uuid = require("uuid")
+        local id = uuid()
+        assert(id:match("^%x%x%x%x%x%x%x%x%-%x%x%x%x%-4%x%x%x%-[89ab]%x%x%x%-%x%x%x%x%x%x%x%x%x%x%x%x$") and uuid() ~= id, id)
+        print("documents OK")
+    ]==] })
+    assert(not failed and text:find("documents OK", 1, true), text)
+end)
+
+-- Digests match published vectors, zlib handles gzip streams, text converts encodings and line ends,
+-- and archives are written, listed and read back, including a hand-built gzip tarball.
+--@param none No arguments.
+--@return nil No return value.
+--@effect Writes files and archives in a test workspace.
+--@error Raises when a digest, conversion, archive listing or member differs.
+test("lua hash, zlib, text and archive libraries", function()
+    local directory = util.join(scratch, "archive 包")
+    assert(fsx.mkdirs(util.join(directory, "data\\sub")))
+    assert(native.fs_write(util.join(directory, "data\\a.txt"), "alpha\n"))
+    assert(native.fs_write(util.join(directory, "data\\sub\\b 文件.txt"), string.rep("beta ", 400)))
+    local text, failed = tools.lua.run({ workspace = directory }, { code = [==[
+        local hash = require("hash")
+        assert(hash.md5("abc") == "900150983cd24fb0d6963f7d28e17f72" and hash.sha1("abc") == "a9993e364706816aba3e25717850c26c9cd0d89d")
+        assert(hash.sha256("abc") == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+        assert(hash.sha512("abc"):sub(1, 16) == "ddaf35a193617aba" and hash.crc32("123456789") == 0xCBF43926)
+        assert(hash.hmac("sha256", "key", "The quick brown fox jumps over the lazy dog")
+            == "f7bc83f430538424b13298e6aa6fb143ef4d59a14946175997479dbc2d1a3cd8")
+        local big = string.rep("0123456789abcdef", 300000)
+        assert(fs.write("big.bin", big))
+        local digest, size = hash.file("big.bin")
+        assert(digest == hash.sha256(big) and size == #big and hash.file("big.bin", "md5") == hash.md5(big))
+        assert(hash.file("big.bin", "crc32") == hash.crc32(big) and hash.file("missing.bin") == nil)
+        assert(not pcall(hash.file, "big.bin", "sha3"))
+
+        local zlib = require("zlib")
+        local packed = zlib.gzip(big, 9)
+        assert(packed:sub(1, 2) == "\31\139" and zlib.gunzip(packed) == big and zlib.decompress(zlib.compress(big)) == big)
+        assert(zlib.decompress(zlib.gzip("one ") .. zlib.gzip("two")) == "one two" and zlib.inflate(zlib.deflate("raw data")) == "raw data")
+        local none, problem = zlib.decompress(packed, 1000)
+        assert(none == nil and problem:find("limit", 1, true))
+        none, problem = zlib.decompress(packed:sub(1, 100))
+        assert(none == nil and problem:find("truncated", 1, true) and zlib.decompress("junk") == nil)
+
+        local text = require("text")
+        assert(text.eol("a\r\nb\r\n") == "crlf" and text.eol("a\nb") == "lf" and text.eol("a\r\nb\n") == "mixed" and text.eol("x") == "none")
+        assert(text.eol("a\r\nb\rc\n", "crlf") == "a\r\nb\r\nc\r\n" and text.eol("a\r\nb", "lf") == "a\nb")
+        assert(text.decode("\255\254A\0\45\78") == "A中" and select(2, text.decode("\255\254A\0")) == "UTF-16 LE")
+        assert(text.decode("\130\160", "shift_jis") == "あ" and text.decode("\233", "windows-1252") == "é" and text.decode("\200", 1251) == "И")
+        local bytes, exact = text.encode("é", "cp1252")
+        assert(bytes == "\233" and exact == true and text.encode("中文", "GBK") == "\214\208\206\196")
+        assert(select(2, text.encode("中", "cp1252")) == false and not pcall(text.decode, "x", "klingon"))
+        assert(text.encode("A", "UTF-16 LE") == "\255\254A\0")
+
+        local archive = require("archive")
+        local count, total, size = archive.zip("out.zip", { "data" })
+        assert(count == 2 and total == 6 + 2000 and size < total, tostring(size))
+        local list, format = archive.list("out.zip")
+        assert(format:find("ZIP", 1, true) and #list == 2 and list[1].name == "data/a.txt" and list[2].name == "data/sub/b 文件.txt")
+        assert(list[2].size == 2000 and list[2].type == "file" and list[1].mtime > 1700000000)
+        assert(archive.read("out.zip", "DATA\\SUB\\B 文件.TXT") == string.rep("beta ", 400) and archive.read("out.zip", "data/a.txt") == "alpha\n")
+        local nothing, why = archive.read("out.zip", "data/none.txt")
+        assert(nothing == nil and why:find("no member", 1, true))
+        assert(select(2, archive.read("out.zip", "data/sub/b 文件.txt", 100)):find("limit", 1, true))
+        assert(archive.zip("flat.zip", { "data/a.txt", workspace .. "/big.bin" }, { base = "data", level = 0 }) == 2)
+        assert(archive.list("flat.zip")[1].name == "a.txt" and archive.read("flat.zip", "big.bin") == big)
+        -- Build a ustar header block for the hand-made tarball.
+        --@param name string Member name.
+        --@param body string Member contents (empty for links).
+        --@param kind string Type flag: "0" file, "2" symbolic link.
+        --@param link string|nil Link target.
+        --@return string 512-byte header.
+        local function header(name, body, kind, link)
+            local fields = name .. string.rep("\0", 100 - #name) .. "0000644\0" .. "0000000\0" .. "0000000\0"
+                .. string.format("%011o\0", #body) .. string.format("%011o\0", 1797237000) .. "        " .. kind
+                .. (link or "") .. string.rep("\0", 100 - #(link or "")) .. "ustar\0" .. "00"
+            fields = fields .. string.rep("\0", 512 - #fields)
+            local sum = 0
+            for i = 1, 512 do sum = sum + fields:byte(i) end
+            return fields:sub(1, 148) .. string.format("%06o\0 ", sum) .. fields:sub(157)
+        end
+        local body = "tar member\n"
+        local tar = header("dir/file.txt", body, "0") .. body .. string.rep("\0", 512 - #body)
+            .. header("dir/link", "", "2", "file.txt") .. string.rep("\0", 1024)
+        assert(fs.write("pack.tar.gz", zlib.gzip(tar)))
+        local members = archive.list("pack.tar.gz")
+        assert(#members == 2 and members[1].mtime == 1797237000 and members[2].type == "link" and members[2].target == "file.txt")
+        assert(archive.read("pack.tar.gz", "dir/file.txt") == body and archive.read("pack.tar.gz", "dir/link") == "file.txt")
+        assert(fs.write("note.log.gz", zlib.gzip("compressed log\n")) and archive.read("note.log.gz") == "compressed log\n")
+        assert(archive.read("out.zip") == nil and archive.list("data/a.txt") == nil and archive.list("missing.zip") == nil)
+        print("archive OK")
+    ]==] })
+    assert(not failed and text:find("archive OK", 1, true), text)
+end)
+
+-- Read-only inspection reports this system, PE files and loopback network results consistently.
+--@param none No arguments.
+--@return nil No return value.
+--@effect Opens a loopback listener and reads system information, the registry and the System event log.
+--@error Raises when a structure field, registry value, PE property or connection result is missing.
+test("lua windows, pe and network libraries", function()
+    local driver = require("yaca.test")
+    local port = driver.listen()
+    local text, failed = tools.lua.run({ workspace = scratch }, { code = ([==[
+        local win = require("win")
+        local product, kind = win.reg("HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion", "ProductName")
+        assert(type(product) == "string" and #product > 0 and kind == "REG_SZ")
+        local key = win.reg("HKEY_LOCAL_MACHINE/SOFTWARE/Microsoft/Windows NT")
+        local listed = false
+        for _, name in ipairs(key.keys) do if name == "CurrentVersion" then listed = true end end
+        assert(listed and type(key.values) == "table" and type(key.types) == "table")
+        local current = win.reg("HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion")
+        assert(current.values.ProductName == product and current.types.ProductName == "REG_SZ")
+        assert(win.reg("HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion", "ProductName", "32") ~= nil)
+        local none, message = win.reg("HKLM\\SOFTWARE\\yaca-missing-key")
+        assert(none == nil and message:find("RegOpenKeyEx", 1, true) and not pcall(win.reg, "HKXX\\a"))
+        local self = false
+        for _, process in ipairs(win.processes()) do
+            if process.name:lower() == "lua.exe" and process.path and process.memory and process.start then self = true end
+        end
+        assert(self)
+        local services = win.services()
+        assert(#services > 10 and services[1].name and services[1].display and services[1].state and services[1].kind == "service")
+        assert(#win.services(true) > #services)
+        local events, problem = win.events("System", { max = 3 })
+        assert(events and #events <= 3, problem)
+        for _, event in ipairs(events) do assert(event.time > 0 and event.source and event.type and event.id and type(event.strings) == "table") end
+        local recent = win.events("Application", { max = 5, since = "2000-01-01", level = { "error", "warning" } })
+        for _, event in ipairs(recent or {}) do assert(event.type == "error" or event.type == "warning") end
+        local info = win.info()
+        assert(info.major >= 5 and info.uptime > 0 and info.memory.total > 0 and info.windows and info.system and info.temp)
+        local fixed = false
+        for _, drive in ipairs(win.drives()) do if drive.kind == "fixed" and drive.total and drive.free then fixed = true end end
+        assert(fixed)
+
+        local pe = require("pe")
+        local exe = assert(pe.read(HOST))
+        assert(exe.machine == "x86" and exe.bits == 32 and not exe.dll and exe.subsystem == "console" and exe.timestamp > 0)
+        local kernel = false
+        for _, item in ipairs(exe.imports) do if item.dll:upper() == "KERNEL32.DLL" and #item.functions > 10 then kernel = true end end
+        assert(kernel and #exe.sections > 2)
+        local dll = assert(pe.read(win.info().system .. "\\kernel32.dll"))
+        local exported = false
+        for _, name in ipairs(dll.exports) do if name == "CreateFileW" then exported = true end end
+        assert(dll.dll and exported and dll.export_name:upper() == "KERNEL32.DLL" and dll.version.file:match("^%d+%.%d+%.%d+%.%d+$"))
+        assert(dll.version.CompanyName and dll.version.FileDescription)
+        local bad, why = pe.read("missing.exe")
+        assert(bad == nil and why)
+        assert(fs.write("fake.exe", "MZ" .. string.rep("\0", 100)))
+        assert(select(2, pe.read("fake.exe")):find("not a PE file", 1, true))
+
+        local net = require("net")
+        local addresses = assert(net.resolve("localhost"))
+        assert(#addresses >= 1)
+        local elapsed, address = net.tcp("127.0.0.1", PORT, 3000)
+        assert(elapsed and elapsed >= 0 and address == "127.0.0.1", address)
+        local closed, reason = net.tcp("127.0.0.1", 1, 300)
+        assert(closed == nil and reason:find("port 1", 1, true))
+        assert(net.resolve("yaca-no-such-host.invalid") == nil and not pcall(net.tcp, "127.0.0.1", 0))
+        print("system OK")
+    ]==]):gsub("HOST", string.format("%q", native.fs_exe_path())):gsub("PORT", tostring(port)) })
+    driver.finish()
+    assert(not failed and text:find("system OK", 1, true), text)
+end)
+
 -- Sessions round-trip through the XML mirror, and list() reads titles from the head.
 --@param none No arguments.
 --@return nil No return value.
