@@ -83,12 +83,13 @@ function M.ui(app_module, directory)
     --@param handle integer Native window handle id.
     --@param filename string BMP file name within the self-test directory.
     --@return nil No return value.
-    --@effect Writes a BMP and records its name in the report.
+    --@effect Records the BMP and explicitly identifies any RichEdit print pass added to a blank capture.
     --@error Raises when capture or writing fails.
     local function capture(handle, filename)
-        local ok, err = native.ui_capture(handle, util.join(directory, filename))
-        if not ok then error(filename .. ": " .. tostring(err)) end
-        report[#report + 1] = filename .. " ok"
+        local ok, result = native.ui_capture(handle, util.join(directory, filename))
+        if not ok then error(filename .. ": " .. tostring(result)) end
+        local method = result > 0 and (" (RichEdit EM_FORMATRANGE passes: " .. result .. ")") or ""
+        report[#report + 1] = filename .. " ok" .. method
     end
     -- Test the application-painted progress line even on hosts without cross-process desktop capture.
     --@param panel table Active synthetic approval and progress callback.

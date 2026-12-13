@@ -217,6 +217,11 @@ schtasks /Delete /TN yacaui /F
 `updates.bmp`、`about.bmp`、`connections.bmp`、`ssh.bmp`、`markdown.bmp`、
 `modes.bmp`、`shortcuts.bmp`、`storage.bmp`、`marked.bmp`、`workspace.bmp` 和
 `add-workspace.bmp`。
+断开桌面后，系统有时会返回有标题和边框但缺少 RichEdit 正文的图片。
+自检单独检查当前页内非空只读文本的客户区。若为单色，使用该控件的
+[EM_FORMATRANGE](https://learn.microsoft.com/en-us/windows/win32/controls/em-formatrange)
+绘制同一可见范围并在报告中写明次数，仍为空时返回错误。含此标注的图片
+可以核对文字与格式，不能据此证明显示器上的帧率或窗口遮挡情况。
 在中英文界面和不同 DPI 下确认按钮文字完整、输入框可见、长路径省略正确。
 `--selftest-core` 和 `--selftest-net` 在 SSH 会话里直接运行即可。
 
@@ -232,7 +237,7 @@ schtasks /Delete /TN yacaui /F
    确认两次工具结果的 ID 都与相应调用匹配。
 
 记录客户端系统、exe 摘要、服务端、模型 ID、流式响应和确认次数。最近一次实机结果见
-[STATUS.md](STATUS.md#真实模型回合2026-12-10)。
+[夜间回归](OVERNIGHT-20261213.md)。
 
 ## 更新图标
 
