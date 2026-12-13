@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-12
+Date: 2026-12-13
 File: compact.lua
 Description: Keeps long conversations inside the model's context window: estimates the size of the next request and, when it gets too large, replaces older history with a model-written summary while keeping the latest request and its most recent tool exchange.
 ]]
@@ -26,6 +26,9 @@ function M.estimate(messages)
     local bytes = 0
     for _, message in ipairs(messages) do
         bytes = bytes + #(message.content or "") + #(message.continuation or "") + 16
+        for _, image in ipairs(message.images or {}) do
+            bytes = bytes + 3 * (128 + ((image.width + 511) // 512) * ((image.height + 511) // 512) * 170)
+        end
         for _, call in ipairs(message.tool_calls or {}) do bytes = bytes + #call.arguments + #call.name + 16 end
     end
     return math.floor(bytes / 3)
@@ -76,6 +79,9 @@ local function transcript(messages, limit)
     for _, message in ipairs(messages) do
         if message.role == "user" then
             parts[#parts + 1] = "USER: " .. message.content
+            if message.images then
+                parts[#parts + 1] = ("[%d image(s) omitted from summary input. Do not infer their content.]"):format(#message.images)
+            end
         elseif message.role == "assistant" then
             local line = "ASSISTANT: " .. (message.content or "")
             for _, call in ipairs(message.tool_calls or {}) do

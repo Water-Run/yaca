@@ -239,6 +239,12 @@ static int stroke(HDC dc, const char *name, int x, int y, COLORREF color, int si
   } else if (strcmp(name, "search") == 0) {
     Ellipse(dc, unit(side, 1), unit(side, 1), unit(side, 12), unit(side, 12));
     MoveToEx(dc, unit(side, 10), unit(side, 10), NULL); LineTo(dc, unit(side, 15), unit(side, 15));
+  } else if (strcmp(name, "photo") == 0) {
+    Rectangle(dc, unit(side, 1), unit(side, 2), unit(side, 15) + 1, unit(side, 14) + 1);
+    Ellipse(dc, unit(side, 4), unit(side, 4), unit(side, 7), unit(side, 7));
+    MoveToEx(dc, unit(side, 1), unit(side, 12), NULL); LineTo(dc, unit(side, 5), unit(side, 9));
+    LineTo(dc, unit(side, 8), unit(side, 11)); LineTo(dc, unit(side, 11), unit(side, 7));
+    LineTo(dc, unit(side, 15), unit(side, 11));
   } else if (strcmp(name, "folder") == 0) {
     MoveToEx(dc, unit(side, 1), unit(side, 13), NULL); LineTo(dc, unit(side, 1), unit(side, 3));
     LineTo(dc, unit(side, 6), unit(side, 3)); LineTo(dc, unit(side, 8), unit(side, 5));

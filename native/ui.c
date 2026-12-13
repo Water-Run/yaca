@@ -2398,6 +2398,67 @@ static void highlight_command(const ui_handle *handle, HDC dc)
   if (!borrowed) ReleaseDC(window, dc);
 }
 
+/* Quote a bounded shell file selection in one undoable edit. No file content is read.
+ * @param window HWND Primary composer.
+ * @param files HDROP Shell list from a drop or clipboard, NULL for a single file.
+ * @param path const_WCHAR* Single absolute name from the file dialog, otherwise NULL.
+ * @return int result True if all paths were inserted.
+ * @effect Replaces only the current selection, scrolls to the caret and returns keyboard focus.
+ * @ownership Borrows the source list and frees the assembled string after synchronous insertion.
+ */
+static int insert_paths(HWND window, HDROP files, const WCHAR *path)
+{
+  UINT count = files ? DragQueryFileW(files, 0xffffffff, NULL, 0) : 1;
+  if (!count || count > 64 || (!files && !path)) return 0;
+  UINT lengths[64], total = 3;
+  for (UINT i = 0; i < count; ++i) {
+    UINT length = files ? DragQueryFileW(files, i, NULL, 0) : (UINT)lstrlenW(path);
+    if (!length || length >= 32768 || total + length + 3 > 131072) return 0;
+    lengths[i] = length;
+    total += length + 3;
+  }
+  WCHAR *text = (WCHAR *)malloc(total * sizeof(WCHAR));
+  if (!text) return 0;
+  DWORD start;
+  SendMessageW(window, EM_GETSEL, (WPARAM)&start, 0);
+  WCHAR *p = text;
+  if (start) *p++ = L' ';
+  for (UINT i = 0; i < count; ++i) {
+    *p++ = L'"';
+    if (files) {
+      if (DragQueryFileW(files, i, p, lengths[i] + 1) != lengths[i]) { free(text); return 0; }
+    } else lstrcpynW(p, path, lengths[i] + 1);
+    if (wcspbrk(p, L"\"\r\n")) { free(text); return 0; }
+    p += lengths[i];
+    *p++ = L'"';
+    *p++ = L' ';
+  }
+  *p = 0;
+  SetFocus(window);
+  SendMessageW(window, EM_REPLACESEL, TRUE, (LPARAM)text);
+  SendMessageW(window, EM_SCROLLCARET, 0, 0);
+  free(text);
+  return 1;
+}
+
+/* Insert a selected path from the Unicode file dialog without fetching its contents.
+ * @param L lua_State* Enabled composer handle and absolute file path.
+ * @return int result One boolean indicating whether the edit succeeded.
+ * @effect Performs one undoable insertion.
+ * @ownership Releases the temporary UTF-16 string.
+ * @error Raises for invalid controls or text.
+ */
+static int l_ui_insert_path(lua_State *L)
+{
+  ui_handle *h = check_handle(L, 1);
+  luaL_argcheck(L, h->kind == UI_INPUT && h->chat, 1, "expected composer");
+  WCHAR *path = yaca_check_wide(L, 2);
+  int ok = insert_paths(h->window, NULL, path);
+  free(path);
+  lua_pushboolean(L, ok);
+  return 1;
+}
+
 /* Translate primary, Ctrl and Alt submission keys in the native multiline editor.
  * @param window HWND Input edit control.
  * @param message UINT Window message identifier.
@@ -2419,6 +2480,28 @@ static LRESULT CALLBACK input_proc(HWND window, UINT message, WPARAM wparam, LPA
   }
   if (id && (message == WM_IME_ENDCOMPOSITION || message == WM_KILLFOCUS)) g_handles[id].composing = 0;
   if (id && g_handles[id].composing) return CallWindowProcW(g_edit_proc, window, message, wparam, lparam);
+  if (id && g_handles[id].chat && message == WM_DROPFILES) {
+    if (!insert_paths(window, (HDROP)wparam, NULL)) yaca_event_push("ui", id, "path_error", 0, NULL, 0);
+    DragFinish((HDROP)wparam);
+    return 0;
+  }
+  if (id && g_handles[id].chat && (message == WM_PASTE || (message == WM_CHAR && wparam == 22) ||
+      (message == WM_KEYDOWN && shift && wparam == VK_INSERT))) {
+    if (IsClipboardFormatAvailable(CF_HDROP)) {
+      int ok = 0;
+      if (OpenClipboard(window)) {
+        HDROP files = (HDROP)GetClipboardData(CF_HDROP);
+        ok = files && insert_paths(window, files, NULL);
+        CloseClipboard();
+      }
+      if (!ok) yaca_event_push("ui", id, "path_error", 0, NULL, 0);
+      return 0;
+    }
+    if (!IsClipboardFormatAvailable(CF_UNICODETEXT) && IsClipboardFormatAvailable(CF_BITMAP)) {
+      yaca_event_push("ui", id, "paste_image", GetClipboardSequenceNumber(), NULL, 0);
+      return 0;
+    }
+  }
   if (id && (message == WM_KEYDOWN || message == WM_SYSKEYDOWN) && wparam == VK_RETURN) {
     int alt = (lparam & (1L << 29)) != 0 || GetKeyState(VK_MENU) < 0;
     if (lparam & (1L << 30)) return 0;
@@ -2891,7 +2974,12 @@ static int edit_command(HWND owner, int command, int perform)
   case 1401: action = WM_UNDO; enabled = writable && SendMessageW(target, EM_CANUNDO, 0, 0); break;
   case 1402: action = WM_CUT; enabled = writable && copy; break;
   case 1403: action = WM_COPY; enabled = copy; break;
-  case 1404: action = WM_PASTE; enabled = writable && IsClipboardFormatAvailable(CF_UNICODETEXT); break;
+  case 1404:
+    action = WM_PASTE;
+    enabled = writable && (IsClipboardFormatAvailable(CF_UNICODETEXT) ||
+              (id && g_handles[id].kind == UI_INPUT && g_handles[id].chat &&
+               (IsClipboardFormatAvailable(CF_BITMAP) || IsClipboardFormatAvailable(CF_HDROP))));
+    break;
   case 1405: action = WM_CLEAR; enabled = writable && last > first; break;
   case 1406: action = EM_SETSEL; enabled = GetWindowTextLengthW(target) > 0; break;
   default: return 0;
@@ -3954,8 +4042,9 @@ static int l_ui_create(lua_State *L)
         frame.right = g_handles[id].min_width;
         frame.bottom = g_handles[id].min_height;
         AdjustWindowRectEx(&frame, style, FALSE, extended);
-        g_handles[id].min_width = frame.right - frame.left;
-        g_handles[id].min_height = frame.bottom - frame.top + (kind == UI_WINDOW ? GetSystemMetrics(SM_CYMENU) : 0);
+        g_handles[id].min_width = min(work.right - work.left, frame.right - frame.left);
+        g_handles[id].min_height = min(work.bottom - work.top, frame.bottom - frame.top +
+            (kind == UI_WINDOW ? GetSystemMetrics(SM_CYMENU) : 0));
       }
     }
     break;
@@ -4161,6 +4250,8 @@ static int l_ui_create(lua_State *L)
       SetWindowLongPtrW(window, GWLP_WNDPROC, (LONG_PTR)choice_proc);
   }
   if (kind == UI_INPUT) {
+    g_handles[id].chat = option_flag(L, "images");
+    if (g_handles[id].chat) DragAcceptFiles(window, TRUE);
     g_edit_proc = (WNDPROC)GetWindowLongPtrW(window, GWLP_WNDPROC);
     SetWindowLongPtrW(window, GWLP_WNDPROC, (LONG_PTR)input_proc);
   }
@@ -5373,7 +5464,7 @@ static int l_ui_rich_top(lua_State *L)
 }
 
 /* Lua: ui_markdown_file(owner, title, kind) opens an existing document or confirms a save destination.
- * @param L lua_State* Valid owner window, localized dialog title and optional lua, source or save mode.
+ * @param L lua_State* Owner, localized title and optional Lua, archive, source, picture or save mode.
  * @return int result Selected absolute path, nil on cancel, or nil and a dialog diagnostic.
  * @effect Opens a file picker restricted to existing documents. No file is opened here.
  * @ownership The caption and path buffer are released before returning.
@@ -5395,6 +5486,8 @@ static int l_ui_markdown_file(lua_State *L)
   const char *kind = luaL_optstring(L, 3, "markdown");
   int save = !strcmp(kind, "save");
   if (!strcmp(kind, "lua")) open.lpstrFilter = L"Lua (*.lua)\0*.lua\0*.*\0*.*\0";
+  if (!strcmp(kind, "picture")) open.lpstrFilter = L"PNG, JPEG\0*.png;*.jpg;*.jpeg\0*.*\0*.*\0";
+  if (!strcmp(kind, "path")) open.lpstrFilter = L"*.*\0*.*\0";
   if (!strcmp(kind, "zip")) open.lpstrFilter = L"ZIP, RAR, TAR, TGZ, CAB\0*.zip;*.rar;*.tar;*.tar.gz;*.tgz;*.cab\0*.*\0*.*\0";
   if (!strcmp(kind, "source") || save) open.lpstrFilter = L"*.*\0*.*\0Lua (*.lua)\0*.lua\0";
   if (save) open.Flags = (open.Flags & ~OFN_FILEMUSTEXIST) | OFN_OVERWRITEPROMPT | OFN_NOREADONLYRETURN;
@@ -5841,8 +5934,42 @@ static int l_ui_reading(lua_State *L)
   return 1;
 }
 
-/* Lua: ui_inline(control, id, width) inserts a trusted screenshot into the chapter text flow.
- * @param L lua_State* RichEdit handle, embedded resource id and available physical width.
+/* Copy the same clipboard image requested by the user, never a later clipboard entry.
+ * @param L lua_State* Composer handle and sequence number from its paste event.
+ * @return int result One PNG string or nil if the clipboard changed or conversion failed.
+ * @effect Reads the clipboard only for a matching picture-enabled composer.
+ * @error Raises for invalid controls, sequence numbers or Lua allocation failure.
+ */
+static int l_ui_paste_image(lua_State *L)
+{
+  ui_handle *h = check_handle(L, 1);
+  if (h->kind != UI_INPUT || !h->chat || (DWORD)luaL_checkinteger(L, 2) != GetClipboardSequenceNumber()) {
+    lua_pushnil(L);
+    return 1;
+  }
+  return yaca_clipboard_png(L, h->window);
+}
+
+/* Resolve a resource id or a bounded picture already checked by the attachment reader.
+ * @param L lua_State* Second argument names a local resource, zero or encoded image bytes.
+ * @return HBITMAP result Independent image or NULL when absent or unavailable.
+ * @ownership The caller deletes the returned bitmap.
+ * @error Rejects unknown illustration identifiers.
+ */
+static HBITMAP document_bitmap(lua_State *L)
+{
+  if (lua_type(L, 2) == LUA_TSTRING) {
+    size_t length = 0;
+    const char *data = lua_tolstring(L, 2, &length);
+    return length > 4194304 ? NULL : yaca_picture_data(data, (DWORD)length);
+  }
+  int id = (int)luaL_checkinteger(L, 2);
+  luaL_argcheck(L, !id || (id >= 401 && id <= 420) || (id >= 501 && id <= 520), 2, "unknown illustration");
+  return id ? yaca_picture(id) : NULL;
+}
+
+/* Lua: ui_inline(control, image, width) inserts an illustration or a chat attachment.
+ * @param L lua_State* RichEdit handle, resource id or image bytes and available physical width.
  * @return int result One zero-based character position on success, nil when images are unavailable.
  * @effect Enables mouse notifications for the illustrated document and advances the selection.
  * @ownership The guide control holds its optional offset array until the page is destroyed.
@@ -5851,17 +5978,15 @@ static int l_ui_reading(lua_State *L)
 static int l_ui_inline(lua_State *L)
 {
   ui_handle *handle = check_handle(L, 1);
-  int id = (int)luaL_checkinteger(L, 2);
   int width = (int)luaL_checkinteger(L, 3);
   luaL_argcheck(L, handle->kind == UI_RICH, 1, "expected RichEdit");
-  luaL_argcheck(L, (id >= 401 && id <= 420) || (id >= 501 && id <= 520), 2, "unknown illustration");
   HWND window = handle->window;
   LONG start = rich_length(window);
   CHARRANGE tail = {start, start};
   SendMessageW(window, EM_EXSETSEL, 0, (LPARAM)&tail);
-  if (!handle->figures) handle->figures = (LONG *)calloc(20, sizeof(LONG));
-  if (handle->figures && handle->figure_count < 20 &&
-      yaca_inline_picture(window, id, width, g_dpi) && rich_length(window) > start) {
+  if (!handle->figures) handle->figures = (LONG *)calloc(128, sizeof(LONG));
+  if (handle->figures && handle->figure_count < 128 &&
+      yaca_inline_picture(window, document_bitmap(L), width, g_dpi) && rich_length(window) > start) {
     handle->figures[handle->figure_count++] = start;
     DWORD mask = (DWORD)SendMessageW(window, EM_GETEVENTMASK, 0, 0);
     SendMessageW(window, EM_SETEVENTMASK, 0, mask | ENM_MOUSEEVENTS);
@@ -5870,8 +5995,40 @@ static int l_ui_inline(lua_State *L)
   return 1;
 }
 
-/* Lua: ui_picture(control, id) replaces just the current chapter image.
- * @param L lua_State* Button control and embedded resource id, zero to unload.
+/* Keep only preview pixels in inactive tabs, rather than a full decoded photograph.
+ * @param window HWND Thumbnail control whose device format is used.
+ * @param image HBITMAP Original bitmap owned by this operation.
+ * @return HBITMAP result Small compatible bitmap or NULL on failure.
+ * @effect Scales the image once with the standard preview drawing path.
+ * @ownership Consumes the original, releases both DCs and transfers the small bitmap to the caller.
+ */
+static HBITMAP thumbnail(HWND window, HBITMAP image)
+{
+  BITMAP source;
+  if (!GetObjectW(image, sizeof(source), &source) || source.bmWidth < 1 || source.bmHeight < 1) {
+    DeleteObject(image);
+    return NULL;
+  }
+  int w = max(1, min(196, MulDiv(138, source.bmWidth, source.bmHeight)));
+  int h = max(1, min(138, MulDiv(w, source.bmHeight, source.bmWidth)));
+  HDC dest = GetDC(window);
+  HDC dc = dest ? CreateCompatibleDC(dest) : NULL;
+  HBITMAP small = dc ? CreateCompatibleBitmap(dest, w, h) : NULL;
+  if (small) {
+    RECT area = {0, 0, w, h};
+    HGDIOBJ old = SelectObject(dc, small);
+    fill_area(dc, &area, palette(GRAY10, COLOR_WINDOW));
+    yaca_paint_picture(dc, area, image);
+    SelectObject(dc, old);
+  }
+  if (dc) DeleteDC(dc);
+  if (dest) ReleaseDC(window, dest);
+  DeleteObject(image);
+  return small;
+}
+
+/* Lua: ui_picture(control, image, reduce?) replaces the current preview or thumbnail.
+ * @param L lua_State* Button, resource id or attachment bytes, optional thumbnail flag. Zero unloads.
  * @return int result One boolean indicating whether an illustration was loaded.
  * @effect Invalidates the native preview for painting.
  * @ownership Frees the previous image before decoding its replacement.
@@ -5880,9 +6037,8 @@ static int l_ui_inline(lua_State *L)
 static int l_ui_picture(lua_State *L)
 {
   ui_handle *handle = check_handle(L, 1);
-  int id = (int)luaL_checkinteger(L, 2);
-  luaL_argcheck(L, !id || (id >= 401 && id <= 420) || (id >= 501 && id <= 520), 2, "unknown illustration");
-  HBITMAP next = id ? yaca_picture(id) : NULL;
+  HBITMAP next = document_bitmap(L);
+  if (next && lua_toboolean(L, 3)) next = thumbnail(handle->window, next);
   if (handle->picture) DeleteObject(handle->picture);
   handle->picture = next;
   InvalidateRect(handle->window, NULL, FALSE);
@@ -6484,6 +6640,8 @@ static const luaL_Reg ui_functions[] = {
   {"ui_picture", l_ui_picture},
   {"ui_reading", l_ui_reading},
   {"ui_inline", l_ui_inline},
+  {"ui_paste_image", l_ui_paste_image},
+  {"ui_insert_path", l_ui_insert_path},
   {"ui_tip", l_ui_tip},
   {"ui_capture", l_ui_capture},
   {"ui_run", l_ui_run},

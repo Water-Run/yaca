@@ -31,7 +31,7 @@ local function wire_messages(messages)
     end
     for _, message in ipairs(messages) do
         if message.role == "user" then
-            push("user", { { type = "text", text = message.content ~= "" and message.content or "(empty)" } })
+            push("user", require("yaca.images").parts(message, true))
         elseif message.role == "assistant" then
             local blocks = {}
             if message.content and message.content ~= "" then blocks[#blocks + 1] = { type = "text", text = message.content } end

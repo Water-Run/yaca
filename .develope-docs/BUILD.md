@@ -142,6 +142,9 @@ build/host/lua.exe test/shells.lua
 | `test/providers.lua` | 遍历渠道并按厂商、型号及特殊字符筛选。核对手动上下文长度、默认值、保存和重开，不访问模型服务 |
 | `test/scroll.lua`、`test/reader.lua`、`test/replay.lua` | 长回复、许可加载、选区、长文档、滚轮、缩放、换肤以及多轮对话恢复 |
 | `test/startup.lua` | 相同路径下测首次启动、再次启动、已有大量 XML 时的窗口与首项可用时间 |
+| `test/pictures.lua` | 隔离程序中通过系统文件选择框插入带空格的中文路径，附加、预览、移除图片，核对两种本机回环请求、拒绝后继续和重开 XML |
+| `test/clipboard.lua` | 独立窗口站内粘贴生成的 DIB，校验 PNG 各行颜色并核对模型收到的内容。仅在允许建立非交互窗口站的测试系统运行，先调用 `require("yaca.test").isolate(".", true)` |
+| `test/typography.lua` | 独立联调宿主和私有桌面内检查七列表格、Shift 滚轮、缩放、暂停跟随和延迟追加 |
 | `test/bookmarks.lua` | 侧栏和标记页拖动、筛选、取消、草稿保护和关闭后保序 |
 | `test/soak.lua` | 设置和阅读文档反复开关。第二参数为循环次数，默认 4，上限 120 |
 | `test/roundtrip.lua` | 按固定种子打乱设置访问顺序和窗口尺寸。第二参数为轮数，第三参数为种子。失败时打印可重放的操作序列 |

@@ -74,6 +74,11 @@ The program does not include a model. When working on an older computer,
 you can run the model on another machine on the local network. If that
 machine handles inference locally, no internet connection is needed.
 
+Older Windows versions need no separate HTTPS component. yaca uses its
+own TLS implementation and root certificates. Check the system clock
+before connecting. On a small display, press ``Ctrl+B`` to hide navigation.
+Scroll through the settings if a page does not fit.
+
 2.2 Starting yaca
 ~~~~~~~~~~~~~~~~~
 
@@ -99,6 +104,25 @@ Click **+** or press ``Ctrl+T`` to start a new conversation. The arrow
 beside **+** opens **All chats**, **Workspaces**, **Settings** and other
 pages. Each chat keeps its own workspace, draft, mode, model choice
 and reasoning level.
+
+Click **Insert file path**, drop files into the editor, or copy files in
+Explorer and press ``Ctrl+V``. Only quoted paths are inserted at the caret.
+To read a file the model must use a tool under the current permissions.
+
+In the main chat, click **Attach image** beside the editor to choose a
+PNG or JPEG file. Press ``Ctrl+V`` to paste a screenshot. Click a thumbnail
+to enlarge it or the adjacent cross to remove it. Send pictures alone or
+with a question. Select a model that accepts pictures. You can attach up
+to four pictures of at most 4 MiB each, with an 8 MiB total including
+queued pictures. Side questions accept text only.
+
+   **Caution**  Pictures go to the selected service and are stored in the
+   conversation XML and its backups. Later requests may include them.
+   Review the picture and any file metadata before sending.
+
+Use the horizontal scroll bar or hold ``Shift`` and turn the mouse wheel
+to read a wide table. Replies continue to arrive while you read earlier
+messages. Click the down arrow to return to the end.
 
 Point to a conversation to mark or unmark it with the bookmark icon.
 The three dots open its menu without switching conversations.
@@ -935,8 +959,8 @@ the text size slider to restore its default.
 **Text size** slider to choose 80% to 150%. By default, yaca prefers
 sans-serif fonts for text and monospace fonts for code. It falls back
 to available system fonts when needed. Drag the slider to preview text
-size. A star marks a changed font or text size
-preference until you restart yaca or restore the original choice.
+size. A star marks a changed font or text size preference until you
+restart yaca or restore the original choice.
 
 The satellite orbits once at startup. The icon responds to typing
 and incoming replies. Its usual blue briefly changes to orange for

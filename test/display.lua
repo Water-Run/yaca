@@ -123,6 +123,34 @@ local function visit()
         assert(current < base + 48, "GDI resources grew after monitor swap")
         io.stdout:flush()
     end
+    if arg[3] == "small" then
+        app.menu(1001)
+        local view = app.tabs.active.chat.window
+        local picture = assert(native.fs_read("docs/images/zh/start.png"))
+        local photos = require("yaca.ui.attachments")
+        for _, dimensions in ipairs({ { 96, 800, 560 }, { 96, 640, 440 }, { 120, 640, 445 }, { 96, 530, 408 } }) do
+            local dpi, width, height = table.unpack(dimensions)
+            local label = "screen-" .. width .. "-" .. dpi
+            op(main, "scale_test", dpi, width, height)
+            wait(240)
+            if not view.images then
+                for i = 1, 4 do assert(photos.add(view, picture)) end
+            end
+            wait(160)
+            local w, h, rgb = driver.capture(main)
+            require("tools.png").write(util.join(output, label .. ".png"), w, h, rgb)
+            assert(op(driver.find(main, "Button", require("yaca.i18n").t("send")), "point", 0) == 1)
+            local names = require("yaca.i18n")
+            for _, key in ipairs({ "file_path_add" }) do
+                local target = assert(driver.find(main, "Button", names.t(key)))
+                assert(op(target, "point", 0) == 1, key .. " clipped")
+            end
+            for i = 1, 4 do
+                assert(op(driver.find(main, "Button", names.t("image_remove") .. " " .. i), "point", 0) == 1)
+            end
+        end
+        photos.set(view, nil)
+    end
     print("geometry exceptions", issues)
     assert(issues == 0, "overlapping property controls")
     native.ui_quit(0)

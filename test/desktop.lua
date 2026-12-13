@@ -1014,3 +1014,43 @@ test("protected connection records", function()
         print("Windows protection: unavailable for this logon, password mode required")
     end
 end)
+
+-- Reject arbitrary bytes, unbounded dimensions, invalid JPEG offsets and too many pending pictures.
+--@param none Uses a tiny PNG and synthetic JPEG frame metadata in memory.
+--@return nil No return value.
+--@error Fails on an unsafe size or if a draft edit mutates an earlier queued image list.
+test("picture bounds and immutable drafts", function()
+    local images = require("yaca.images")
+    local png = native.base64("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", true)
+    local header = "\255\216\255\224\0\4xx\255\194\0\8\8\0\7\0\12\1" .. (" "):rep(8) .. "\255\217"
+    local jpeg = assert(images.parse(header))
+    equal(jpeg.width, 12)
+    equal(jpeg.height, 7)
+    equal(jpeg.mime, "image/jpeg")
+    equal(images.parse("ordinary text"), nil)
+    equal(images.parse("\255\216\255\224\255\255" .. (" "):rep(50)), nil)
+    equal(images.parse(png:sub(1, 16) .. string.pack(">I4I4", 8193, 1) .. png:sub(25)), nil)
+    equal(images.parse(png:sub(1, 16) .. string.pack(">I4I4", 8000, 8000) .. png:sub(25)), nil)
+    local first = assert(images.add(nil, png))
+    local more = first
+    for i = 2, 4 do more = assert(images.add(more, png)) end
+    equal(#first, 1)
+    equal(#more, 4)
+    equal(images.add(more, png), nil)
+    equal(images.parts({ images = first, content = "sample" }, true)[1].source.media_type, "image/png")
+end)
+
+-- Protect bilingual paragraph joining, literal HTML, inline code, nested formatting and wrapping.
+--@param none Uses short generated Markdown strings.
+--@return nil No return value.
+--@error Rejects added spaces inside Chinese words or raw HTML treated as live content.
+test("Markdown line boundaries and harmless literal text", function()
+    local markdown = require("yaca.ui.markdown")
+    local text = {}
+    local parts = markdown.render("本机配\n置文件\n\nfile\nname\n\n<script>x</script>\n\n***strong***")
+    for _, part in ipairs(parts) do text[#text + 1] = part.text end
+    local output = table.concat(text)
+    assert(output:find("本机配置文件", 1, true))
+    assert(output:find("file name", 1, true))
+    assert(output:find("<script>x</script>", 1, true))
+end)

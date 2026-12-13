@@ -126,6 +126,13 @@ function M.complete(model, system, messages, tools, hooks)
         return nil, diagnostic(model, err)
     end
     if response.status < 200 or response.status >= 300 then
+        if response.status == 400 or response.status == 413 or response.status == 415 or response.status == 422 then
+            for _, item in ipairs(messages) do
+                if item.images then
+                    return nil, require("yaca.i18n").t("image_rejected", response.status)
+                end
+            end
+        end
         local message = adapter.error_message(response.body) or response.body
         return nil, string.format("HTTP %d: %s", response.status, diagnostic(model, message)), retry_delay(response)
     end

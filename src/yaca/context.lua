@@ -84,6 +84,10 @@ local function message_xml(message, seq)
     end
     local out = { string.format('    <Message seq="%d" role="%s"%s>', seq, message.role, delivery),
         leaf("Content", message.content or "") }
+    for _, picture in ipairs(message.images or {}) do
+        assert(message.role == "user", "only user messages may include images")
+        out[#out + 1] = leaf("Image", picture.bytes)
+    end
     for _, call in ipairs(message.tool_calls or {}) do
         out[#out + 1] = "<Call>" .. leaf("Id", call.id) .. leaf("Name", call.name)
             .. parameters.write(call.arguments) .. (call.signature and leaf("Signature", call.signature) or "") .. "</Call>"
@@ -184,6 +188,9 @@ local function message_from(item, index)
             calls[#calls + 1] = { id = child(node, "Id").value, name = child(node, "Name").value,
                 arguments = parameters.read(child(node, "Arguments")), signature = signature and signature.value }
             message.tool_calls = calls
+        elseif node.name == "Image" then
+            assert(role == "user" and #node.children == 0, "invalid image attachment")
+            message.images = assert(require("yaca.images").add(message.images, node.value))
         elseif node.name ~= "Content" then
             assert(role == "tool" and (node.name == "CallId" or node.name == "Tool" or node.name == "Failed"),
                 "unknown message field")

@@ -26,7 +26,7 @@ local M = {}
 -- Create an agent bound to settings, a session and user interface callbacks.
 --@param settings table Loaded settings.
 --@param session table Conversation record.
---@param ui table Callbacks: optional on_submitted(text, delivery), on_text(delta), on_reasoning(delta), on_assistant_end(reply), on_tool(call, description), on_tool_result(call, text, failed), on_notice(text, ...), on_error(text), on_busy(busy), on_usage(session), ask(request).
+--@param ui table Callbacks: optional on_submitted(text, delivery, pictures), on_text(delta), on_reasoning(delta), on_assistant_end(reply), on_tool(call, description), on_tool_result(call, text, failed), on_notice(text, ...), on_error(text), on_busy(busy), on_usage(session), ask(request).
 --@return table Agent state.
 function M.new(settings, session, ui)
     return {
@@ -327,15 +327,17 @@ end
 
 -- Attach the same message to the full history and the active model view.
 --@param agent table Current agent.
---@param text string User instruction or follow-up.
+--@param text string|table User instruction or a text and image envelope.
 --@param delivery string|nil Mode selected for instructions entered during a running turn.
 --@return boolean True if the instruction was committed.
 --@effect Rolls the in-memory append back when another writer has changed the file.
 local function append_user(agent, text, delivery)
     local session = agent.session
+    local pictures
+    if type(text) == "table" then text, pictures = text.content, text.images end
     local previous, previous_state = session.title, session.state
     session.state = nil
-    local item = { role = "user", content = text, delivery = delivery }
+    local item = { role = "user", content = text, delivery = delivery, images = pictures }
     session.messages[#session.messages + 1] = item
     if session.facts then session.facts[#session.facts + 1] = item end
     if session.title == "" then
@@ -344,7 +346,7 @@ local function append_user(agent, text, delivery)
         session.title = cut and name:sub(1, cut - 1) or name
     end
     if save(agent) then
-        if agent.ui.on_submitted then agent.ui.on_submitted(text, delivery) end
+        if agent.ui.on_submitted then agent.ui.on_submitted(text, delivery, pictures) end
         return true
     end
     session.title, session.state, session.messages[#session.messages] = previous, previous_state, nil
@@ -531,7 +533,7 @@ end
 
 -- Route input during a task. Guidance waits for the next safe request, queued tasks wait for the turn to end.
 --@param agent table Agent running a normal turn.
---@param text string New user message.
+--@param text string|table New text or user message carrying images.
 --@param mode string|nil guide (default), insert or queue.
 --@return boolean True if the message was accepted.
 --@effect Queues the instruction, or immediately saves it and cancels interruptible work for insert.
@@ -579,7 +581,7 @@ end
 
 -- Start a turn for a new user message.
 --@param agent table Agent state.
---@param text string User message.
+--@param text string|table User text or a message carrying images.
 --@return boolean True when the turn started, false while another turn runs.
 --@effect Saves the user's message before contacting the model and starts the turn coroutine.
 function M.submit(agent, text)

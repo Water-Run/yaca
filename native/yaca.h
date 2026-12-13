@@ -414,15 +414,34 @@ void yaca_draw_mark(HDC dc, int size, const yaca_pose *pose, COLORREF background
  */
 void yaca_release_mark(void);
 
-/* Add one trusted bitmap to the current RichEdit selection.
+/* Return user-pasted pixels as a PNG.
+ * @param L lua_State* Receives the image string.
+ * @param window HWND Target input control.
+ * @return int result One string or nil on failure.
+ * @effect Opens the clipboard for reading and closes it before encoding the PNG.
+ * @ownership All returned storage belongs to Lua.
+ * @error May raise on allocation failure.
+ */
+int yaca_clipboard_png(lua_State *L, HWND window);
+
+/* Add one bitmap to the current RichEdit selection.
  * @param window HWND Native read-only document.
- * @param resource int Embedded PNG identifier.
+ * @param image HBITMAP Decoded picture to insert.
  * @param width int Available width in device pixels.
  * @param dpi int Current display resolution.
  * @return int result True when the stream was accepted.
  * @effect Inserts a static picture without using the clipboard or temporary files.
+ * @ownership Consumes the bitmap even if insertion fails.
  */
-int yaca_inline_picture(HWND window, int resource, int width, int dpi);
+int yaca_inline_picture(HWND window, HBITMAP image, int width, int dpi);
+
+/* Decode one bounded image in memory.
+ * @param bytes const_void* Validated source.
+ * @param length DWORD Number of encoded bytes.
+ * @return HBITMAP result Owned bitmap or NULL on failure.
+ * @ownership The caller deletes the returned bitmap.
+ */
+HBITMAP yaca_picture_data(const void *bytes, DWORD length);
 
 /* Decode one local guide picture.
  * @param id int Trusted RCDATA identifier.

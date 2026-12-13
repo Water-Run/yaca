@@ -298,7 +298,7 @@ function M.perform(chat, action, value)
         local tab = deck.items[pos]
         local other = tab.chat
         if tab == chat.tab or kit.changed(tab) or other and
-            (other.agent.running or other.question or native.ui_text(other.window.input) ~= "") then
+            (other.agent.running or other.question or other.window.images or native.ui_text(other.window.input) ~= "") then
             return "The page has work in progress or owns this request.", true
         end
         deck.close(tab)

@@ -20,12 +20,13 @@ static SOCKET peers[8];
 static int sockets_ready;
 static WCHAR desktop_name[64];
 static HDESK private_desktop;
+static HWINSTA image_station;
 
 /* Set the checkout directory for a scheduler-launched test and isolate its GUI from the user's desktop.
- * @param L lua_State* Absolute test checkout path, before native event windows exist.
+ * @param L lua_State* Absolute test checkout path and optional private clipboard request.
  * @return int result No return values.
  * @effect Creates a separate desktop without switching the visible session to it.
- * @ownership The test process retains its desktop until termination.
+ * @ownership The test process retains its desktop and optional window station until termination.
  * @error Raises if directory setup, desktop allocation or binding fails.
  */
 static int isolate(lua_State *L)
@@ -35,7 +36,18 @@ static int isolate(lua_State *L)
   free(path);
   if (!ok || private_desktop || child) return luaL_error(L, "invalid test desktop initialization");
   wsprintfW(desktop_name, L"YacaFixture%08lx%08lx", GetCurrentProcessId(), GetTickCount());
-  private_desktop = CreateDesktopW(desktop_name, NULL, NULL, 0, GENERIC_ALL, NULL);
+  if (lua_toboolean(L, 2)) {
+    HWINSTA original = GetProcessWindowStation();
+    SetLastError(0);
+    image_station = CreateWindowStationW(desktop_name, 0,
+        WINSTA_ACCESSCLIPBOARD | WINSTA_CREATEDESKTOP | WINSTA_READATTRIBUTES | WINSTA_ENUMDESKTOPS, NULL);
+    if (!image_station || GetLastError() == ERROR_ALREADY_EXISTS || image_station == original)
+      return luaL_error(L, "private station creation failed (%d)", (int)GetLastError());
+    if (!SetProcessWindowStation(image_station))
+      return luaL_error(L, "private station binding failed (%d)", (int)GetLastError());
+    lstrcatW(desktop_name, L"\\ImageTest");
+  }
+  private_desktop = CreateDesktopW(image_station ? L"ImageTest" : desktop_name, NULL, NULL, 0, GENERIC_ALL, NULL);
   if (!private_desktop || !SetThreadDesktop(private_desktop)) return luaL_error(L, "test desktop unavailable");
   return 0;
 }
@@ -192,6 +204,44 @@ static LRESULT send_control(HWND window, UINT message, WPARAM w, LPARAM l)
 {
   DWORD_PTR out = 0;
   return SendMessageTimeoutW(window, message, w, l, SMTO_ABORTIFHUNG, 3000, &out) ? (LRESULT)out : -1;
+}
+
+/* Paste generated RGB pixels only on the station created for this particular test.
+ * @param L lua_State* Fixture-owned composer receiving WM_PASTE.
+ * @return int result No values.
+ * @effect Exercises clipboard conversion without accessing the interactive station's clipboard.
+ * @ownership Transfers the DIB to the test clipboard on success and frees it on failure.
+ * @error Refuses the interactive station, missing private station, foreign window or invalid DIB.
+ */
+static int paste_sample(lua_State *L)
+{
+  HWND input = (HWND)(INT_PTR)luaL_checkinteger(L, 1);
+  USEROBJECTFLAGS flags = {0};
+  DWORD needed;
+  if (!image_station || !private_desktop || !child || !owned(input) ||
+      GetProcessWindowStation() != image_station ||
+      !GetUserObjectInformationW(image_station, UOI_FLAGS, &flags, sizeof(flags), &needed) ||
+      (flags.dwFlags & WSF_VISIBLE)) return luaL_error(L, "a private test window station is required");
+  const int width = 91, height = 56, stride = (width * 3 + 3) & ~3;
+  HGLOBAL dib = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, sizeof(BITMAPINFOHEADER) + stride * height);
+  BITMAPINFOHEADER *header = dib ? GlobalLock(dib) : NULL;
+  if (!header) { if (dib) GlobalFree(dib); return luaL_error(L, "test image allocation failed"); }
+  header->biSize = sizeof(*header);
+  header->biWidth = width;
+  header->biHeight = height;
+  header->biPlanes = 1;
+  header->biBitCount = 24;
+  BYTE *rows = (BYTE *)(header + 1);
+  for (int y = 0; y < height; ++y)
+    for (int x = 0; x < width; ++x) rows[y * stride + x * 3 + (y < 28 ? 1 : 2)] = 210;
+  GlobalUnlock(dib);
+  if (OpenClipboard(input)) {
+    if (EmptyClipboard() && SetClipboardData(CF_DIB, dib)) dib = NULL;
+    CloseClipboard();
+  }
+  if (dib) { GlobalFree(dib); return luaL_error(L, "test clipboard unavailable"); }
+  if (send_control(input, WM_PASTE, 0, 0) < 0) return luaL_error(L, "paste failed");
+  return 0;
 }
 
 /* Verify a point against every visible ancestor, including covered and scrolled-out children.
@@ -724,6 +774,7 @@ int luaopen_yaca_test(lua_State *L)
   if (aware) aware();
   static const luaL_Reg methods[] = {
     {"isolate", isolate},
+    {"paste_sample", paste_sample},
     {"observe_self", observe_self},
     {"start", start}, {"wait", wait_child}, {"find", find_control}, {"op", operate}, {"finish", finish},
     {"listen", listen_local}, {"request", request}, {"respond", respond}, {"capture", capture},

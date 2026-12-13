@@ -14,7 +14,7 @@ local M = {}
 --@param count integer Largest number of visible recent entries.
 --@return table Coordinates relative to the bottom of the document header.
 function M.welcome(width, room, setup, count)
-    local hero = math.max(52, math.min(156, room * 23 // 100))
+    local hero = math.max(32, math.min(156, room * 23 // 100))
     local action = setup and 40 or 0
     local intro = room >= 255 and 28 or 0
     local titles = room >= 192 and 32 or 0

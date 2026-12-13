@@ -104,6 +104,7 @@ void yaca_menu_theme(HWND window, const yaca_menu_colors *theme)
   HMENU bar = GetMenu(window);
   if (!bar) return;
   int first = installed != bar || owner != window;
+  int rescale = !first && colors.dpi != theme->dpi;
   if (first && theme->system) return;
   HBRUSH brush = CreateSolidBrush(theme->base);
   if (!brush) return;
@@ -125,6 +126,13 @@ void yaca_menu_theme(HWND window, const yaca_menu_colors *theme)
       MENUITEMINFOW item = {0};
       item.cbSize = sizeof(item);
       item.fMask = MIIM_FTYPE;
+      if (rescale) {
+        /* USER caches owner-drawn item extents. Cross the type boundary before measuring at a new DPI. */
+        item.fType = rows[i].separator ? MFT_SEPARATOR : MFT_STRING;
+        SetMenuItemInfoW(rows[i].menu, rows[i].position, TRUE, &item);
+        item.fMask |= MIIM_DATA;
+        item.dwItemData = MENU_TAG + i;
+      }
       item.fType = MFT_OWNERDRAW | (rows[i].separator ? MFT_SEPARATOR : 0);
       SetMenuItemInfoW(rows[i].menu, rows[i].position, TRUE, &item);
     }

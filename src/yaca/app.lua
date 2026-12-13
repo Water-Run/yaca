@@ -16,6 +16,7 @@ local updates = require("yaca.updates")
 local loop = require("yaca.agent.loop")
 local compact = require("yaca.agent.compact")
 local window = require("yaca.ui.window")
+local attachments = require("yaca.ui.attachments")
 local tabs = require("yaca.ui.tabs")
 local reader = require("yaca.ui.reader")
 local dialogs = require("yaca.ui.dialogs")
@@ -458,13 +459,14 @@ local function agent_ui(app)
         -- Display a user instruction only after its Context generation has been committed.
         --@param text string Saved user content.
         --@param delivery string|nil Delivery choice for a follow-up sent while busy.
+        --@param pictures table|nil Validated images persisted with this message.
         --@return nil No return value.
         --@effect Retires partial stream output and appends the submitted message.
-        on_submitted = function(text, delivery)
+        on_submitted = function(text, delivery, pictures)
             app.controlled = nil
             if view.stream then window.notice(view, t("redirected")) end
             if #app.session.messages == 1 then window.truncate(view, 0) end
-            window.user_message(view, text, delivery)
+            window.user_message(view, text, delivery, pictures)
             log.write(app.host.settings, "submitted", app.session)
             navigation.refresh(app.host)
         end,
@@ -477,6 +479,17 @@ local function agent_ui(app)
             if #guides + #queue == 0 then return end
             local draft = native.ui_text(view.input)
             for _, item in ipairs(queue) do guides[#guides + 1] = item end
+            local pending = {}
+            for i, item in ipairs(guides) do
+                if type(item) == "table" then
+                    for _, image in ipairs(item.images) do pending[#pending + 1] = image end
+                    guides[i] = item.content
+                end
+            end
+            if #pending > 0 then
+                for _, image in ipairs(view.images or {}) do pending[#pending + 1] = image end
+                attachments.set(view, pending)
+            end
             if guides[1]:sub(1, 1) == "/" and (commands.parse(guides[1], view.prefix)
                 or commands.reserved(guides[1], view.prefix)) then guides[1] = "/" .. guides[1] end
             if draft ~= "" then guides[#guides + 1] = draft end
@@ -837,7 +850,7 @@ function M.preflight(app)
         local busy = tab.running or chat and (chat.agent.running or chat.testing or chat.question and chat.question.request)
         for _, section in pairs(tab.sections or {}) do busy = busy or section.running or section.probing end
         if busy then active[#active + 1] = tab.title
-        elseif changed or chat and (chat.question or native.ui_text(chat.window.input) ~= "") then
+        elseif changed or chat and (chat.question or chat.window.images or native.ui_text(chat.window.input) ~= "") then
             pending[#pending + 1] = tab.title
         end
     end
@@ -918,7 +931,7 @@ local function close_tab(tab)
             elseif native.ui_message(tab.root, tab.title, t("offer_busy"), "okcancel") == "ok" then tabs.select(tab) end
             return
         end
-        if native.ui_text(chat.window.input) ~= "" or chat.question then
+        if chat.window.images or native.ui_text(chat.window.input) ~= "" or chat.question then
             if native.ui_message(tab.root, tab.title, t("close_draft"), "yesno") ~= "yes" then return end
         end
         discard(chat)
@@ -1435,6 +1448,12 @@ end
 --@effect Sends only to this conversation, or opens a connection page without clearing its draft.
 local function on_submit(app, chat, text, priority)
     local command, body = commands.parse(text, chat.settings.prefix)
+    local pictures = chat.window.images
+    if pictures and command == "ask" then
+        native.ui_text(chat.window.status, t("image_command"))
+        native.ui_tip(chat.window.status, t("image_command"))
+        return false
+    end
     -- Invalid local commands leave the draft intact and never reach a paid model.
     --@param none Uses this chat's configured prefix and status line.
     --@return boolean False to keep the input for correction.
@@ -1519,7 +1538,7 @@ local function on_submit(app, chat, text, priority)
     local function resume()
         if chat.closed or not chat.tab.selected then return end
         local input = chat.window.input
-        if util.trim(util.lf(native.ui_text(input))) ~= text then return end
+        if util.trim(util.lf(native.ui_text(input))) ~= text or pictures ~= chat.window.images then return end
         if on_submit(app, chat, text, priority) then
             native.ui_text(input, "")
             chat.window.suggest(true)
@@ -1528,14 +1547,18 @@ local function on_submit(app, chat, text, priority)
     if not keys.ready(app.root, chat.settings, resume) then return false end
     if command == "ask" then return question.open(chat, body) end
     text = commands.literal(text, chat.settings.prefix)
+    local payload = pictures and { content = text ~= "" and text or t("image_only"), images = pictures } or text
+    local accepted
     if chat.agent.running then
         if not loop.can_steer(chat.agent) then return false end
-        local accepted = loop.steer(chat.agent, text, chat.settings.order[priority] or chat.settings.order[1])
+        accepted = loop.steer(chat.agent, payload, chat.settings.order[priority] or chat.settings.order[1])
         if accepted and chat.agent.running then refresh(chat, t("thinking")) end
-        return accepted
+    else
+        remember_workspace(app, chat.session.workspace)
+        accepted = loop.submit(chat.agent, payload)
     end
-    remember_workspace(app, chat.session.workspace)
-    return loop.submit(chat.agent, text)
+    if accepted and pictures and chat.window.images == pictures then attachments.set(chat.window, nil) end
+    return accepted
 end
 
 -- Exit the whole frame after protecting unsent work in every open page.
@@ -1553,7 +1576,7 @@ function M.quit(app, confirmed)
     local pending = false
     for _, tab in ipairs(app.tabs.items) do
         local chat = tab.chat
-        if kit.changed(tab) or (chat and (chat.agent.running or chat.question or native.ui_text(chat.window.input) ~= "")) then
+        if kit.changed(tab) or (chat and (chat.agent.running or chat.question or chat.window.images or native.ui_text(chat.window.input) ~= "")) then
             pending = true
         end
     end
@@ -1802,7 +1825,7 @@ function M.start(argv)
         for _, tab in ipairs(app.tabs.items) do
             local chat = tab.chat
             if chat and chat.session.workspace:lower() == path:lower() then
-                if chat.agent.running or chat.question or native.ui_text(chat.window.input) ~= "" then
+                if chat.agent.running or chat.question or chat.window.images or native.ui_text(chat.window.input) ~= "" then
                     native.ui_message(app.root, title, t("workspace_guard"), "info")
                     return false
                 end
@@ -1905,7 +1928,7 @@ function M.start(argv)
     --@effect Verifies pending work, requests confirmation and removes the selected file and mark only.
     app.remove = function(item)
         local chat = opened(app, item.id)
-        if chat and (chat.agent.running or chat.question or native.ui_text(chat.window.input) ~= "") then
+        if chat and (chat.agent.running or chat.question or chat.window.images or native.ui_text(chat.window.input) ~= "") then
             native.ui_message(app.root, t("delete"), t("in_use"), "info")
             return
         end

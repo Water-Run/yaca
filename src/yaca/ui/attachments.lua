@@ -1,0 +1,209 @@
+--[[
+Author: WaterRun
+Date: 2026-12-13
+File: attachments.lua
+Description: Per-conversation picture drafts, file and clipboard intake, previews and bounded static illustrations in saved chat history.
+]]
+
+local native = require("yaca.native")
+local kit = require("yaca.ui.kit")
+local images = require("yaca.images")
+local util = require("yaca.util")
+local t = require("yaca.i18n").t
+local M = {}
+
+-- Show one local picture without launching an external viewer or writing a temporary file.
+--@param view table Owning conversation window.
+--@param picture table Validated in-memory image.
+--@return nil No return value.
+--@effect Opens a transient preview and restores the composer on dismissal.
+local function preview(view, picture)
+    local caption = t("image_preview") .. "    " .. picture.width .. " × " .. picture.height
+        .. "    " .. util.format_size(#picture.bytes)
+    local form = kit.form(view.window, { text = caption, width = 730, height = 518, resize = true,
+        min_width = 280, min_height = 190 })
+    local image = kit.create("button", form, { flat = true, text = t("image_close") })
+    native.ui_picture(image, picture.bytes)
+    -- Leave a narrow frame around the whole image.
+    --@param w integer Available width in logical pixels.
+    --@param h integer Available height in logical pixels.
+    --@return nil No return value.
+    --@effect Sizes the preview while preserving the source aspect ratio during painting.
+    kit.reflow(form, function(w, h) kit.place(image, 5, 5, w - 10, h - 10) end)
+    -- Discard the preview, retaining the attachment owned by the draft or history.
+    --@param event table Close, key or image click event.
+    --@return nil No return value.
+    --@effect Destroys only this transient window.
+    local function close(event) kit.close_modal(form) end
+    for _, event in ipairs({ "close", "ok", "cancel" }) do kit.on(form, event, close) end
+    kit.on(image, "click", close)
+    kit.show_modal(form, view.window)
+    native.ui_focus(image)
+end
+
+-- Create a pair of accessible controls for a single picture on first use.
+--@param view table Conversation view with a picture strip.
+--@param index integer Slot in the current immutable draft list.
+--@return table Thumbnail and remove button.
+--@effect Routes clicks to the current contents of the slot.
+local function slot(view, index)
+    local thumb = kit.create("button", view.page, { text = t("image_preview") .. " " .. index, flat = true })
+    local remove = kit.create("button", view.page, { text = t("image_remove") .. " " .. index, symbol = "close", tab = 3 })
+    -- Open the image currently assigned to this slot.
+    --@param event table Thumbnail click.
+    --@return nil No return value.
+    --@effect Opens a preview without consuming the draft.
+    kit.on(thumb, "click", function(event)
+        if view.images and view.images[index] then preview(view, view.images[index]) end
+    end)
+    -- Copy the remaining references so an already queued message cannot be changed.
+    --@param event table Remove button activation.
+    --@return nil No return value.
+    --@effect Drops one unsent attachment and returns focus to the editor.
+    kit.on(remove, "click", function(event)
+        if not view.images or not view.images[index] then return end
+        local next_set = { table.unpack(view.images) }
+        table.remove(next_set, index)
+        M.set(view, #next_set > 0 and next_set or nil)
+        native.ui_focus(view.input)
+    end)
+    return { thumb = thumb, remove = remove }
+end
+
+-- Update the picture strip without decoding untouched thumbnails again.
+--@param view table Owning conversation view.
+--@param list table|nil Validated draft pictures or nil to clear.
+--@return boolean False if a newly selected file could not be decoded.
+--@effect Adjusts layout, pending-work markers and the state of the add button.
+function M.set(view, list)
+    if view.images == list then return true end
+    for i = 1, math.max(#view.slots, list and #list or 0) do
+        local row = view.slots[i] or slot(view, i)
+        view.slots[i] = row
+        local picture = list and list[i]
+        if row.picture ~= picture then
+            if picture and not native.ui_picture(row.thumb, picture.bytes, true) then
+                native.ui_show(row.thumb, false)
+                native.ui_show(row.remove, false)
+                return false
+            end
+            if not picture then native.ui_picture(row.thumb, 0) end
+            row.picture = picture
+            if picture then
+                native.ui_tip(row.thumb, t("image_preview") .. "    " .. picture.width .. " × " .. picture.height
+                    .. "    " .. util.format_size(#picture.bytes))
+            end
+        end
+        native.ui_show(row.thumb, picture ~= nil)
+        native.ui_show(row.remove, picture ~= nil)
+    end
+    view.images = list
+    native.ui_enable(view.attach, not list or #list < images.limit)
+    view.arrange_photos(view)
+    view.suggest(true)
+    return true
+end
+
+-- Add a picture without sending it. Include queued pictures when reserving space for a cancelled task.
+--@param view table Conversation owning this draft.
+--@param data string|nil Bounded file or clipboard PNG.
+--@return boolean True if the user can now inspect the new thumbnail.
+--@effect Reports unsupported input without changing the previous draft or network state.
+function M.add(view, data)
+    local list, problem = images.add(view.images, data)
+    if list then
+        local count, bytes = #list, 0
+        for _, item in ipairs(list) do bytes = bytes + #item.bytes end
+        local agent = view.chat_tab.chat.agent
+        for _, pending in ipairs({ agent.guides, agent.queue }) do
+            for _, entry in ipairs(pending) do
+                if type(entry) == "table" then
+                    for _, item in ipairs(entry.images) do count, bytes = count + 1, bytes + #item.bytes end
+                end
+            end
+        end
+        if count > images.limit or bytes > images.total then problem = "image_limit"
+        elseif not M.set(view, list) then problem = "image_invalid" end
+    end
+    if problem then native.ui_message(view.window, t("image_add"), t(problem), "error") end
+    native.ui_focus(view.input)
+    return problem == nil
+end
+
+-- Bind only the primary composer and its own transcript to image actions.
+--@param view table Chat controls.
+--@param tab table Owning tab and agent.
+--@param arrange function Standard chat layout entry point.
+--@return nil No return value.
+--@effect Installs a file chooser, a user-initiated paste handler and history previews.
+function M.mount(view, tab, arrange)
+    view.slots, view.chat_tab, view.arrange_photos = {}, tab, arrange
+    view.attach = kit.create("button", view.page, { text = t("image_add"), symbol = "photo", tab = 3, tip = t("image_tip") })
+    view.path_button = kit.create("button", view.page, { text = t("file_path_add"), symbol = "file", tab = 3,
+        tip = t("file_path_tip") })
+    view.image_note = kit.create("label", view.page, { text = t("image_note"), muted = true, small = true })
+    native.ui_show(view.image_note, false)
+    -- Report a failed shell drop without sending a partial path list.
+    --@param event table Native drop or paste error.
+    --@return nil No return value.
+    --@effect Shows the supported limits and keeps the existing message editable.
+    kit.on(view.input, "path_error", function(event)
+        native.ui_message(view.window, t("file_path_add"), t("file_path_limit"), "error")
+    end)
+    -- Use a path as ordinary editable message text without reading the selected file.
+    --@param event table Path button activation.
+    --@return nil No return value.
+    --@effect Inserts only a quoted path at the original caret.
+    kit.on(view.path_button, "click", function(event)
+        local path, reason = native.ui_markdown_file(view.window, t("file_path_add"), "path")
+        if path and not native.ui_insert_path(view.input, path) then reason = t("file_path_limit") end
+        if reason then native.ui_message(view.window, t("file_path_add"), reason, "error") end
+        native.ui_focus(view.input)
+    end)
+    -- Read the chosen file immediately and retain its contents independently of subsequent edits.
+    --@param event table Attach button activation.
+    --@return nil No return value.
+    --@effect Reads only a selected local file within the per-image limit.
+    kit.on(view.attach, "click", function(event)
+        local path, reason = native.ui_markdown_file(view.window, t("image_add"), "picture")
+        if reason then native.ui_message(view.window, t("image_add"), reason, "error") end
+        if not path then return end
+        local info = native.fs_stat(path)
+        if not info or info.dir or info.size > images.bytes then
+            native.ui_message(view.window, t("image_add"), t(info and "image_large" or "image_invalid"), "error")
+            return
+        end
+        M.add(view, native.fs_read(path, images.bytes + 1))
+    end)
+    -- A native paste event carries the sequence number, never the shared clipboard handle.
+    --@param event table User paste request from this composer.
+    --@return nil No return value.
+    --@effect Adds a bitmap only if it is still the one the user requested.
+    kit.on(view.input, "paste_image", function(event)
+        M.add(view, native.ui_paste_image(view.input, event.number))
+    end)
+    -- Look up only positions registered by this conversation's own image renderer.
+    --@param event table Click on a static picture inside the transcript.
+    --@return nil No return value.
+    --@effect Opens a full-size preview when the position still exists.
+    kit.on(view.transcript, "figure", function(event)
+        local item = view.pictures and view.pictures[event.number]
+        if item then preview(view, item) end
+    end)
+end
+
+-- Insert a small static picture without handing a local file name to RichEdit.
+--@param view table Conversation with an active document transaction.
+--@param item table Validated user image.
+--@return boolean True if a clickable illustration was inserted.
+--@effect Records the exact document offset for subsequent preview clicks.
+function M.inline(view, item)
+    local width = math.min(kit.px(248), math.max(1, math.floor(kit.px(136) * item.width / item.height)))
+    local offset = native.ui_inline(view.transcript, item.bytes, width)
+    if not offset then return false end
+    view.pictures = view.pictures or {}
+    view.pictures[offset] = item
+    return true
+end
+
+return M

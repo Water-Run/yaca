@@ -19,6 +19,7 @@ local util = require("yaca.util")
 local t, place = i18n.t, kit.place
 local probe = require("yaca.probe")
 local commands = require("yaca.commands")
+local attachments = require("yaca.ui.attachments")
 local M = {}
 
 M.MENU = {
@@ -252,7 +253,7 @@ function M.create(tab, handlers)
         native.ui_show(self.latest, false)
         native.ui_focus(self.input)
     end)
-    self.input = kit.create("input", root)
+    self.input = kit.create("input", root, { images = true })
     self.model = kit.create("combo", root)
     self.effort = kit.create("combo", root)
     native.ui_tip(self.effort, t("effort"))
@@ -282,7 +283,7 @@ function M.create(tab, handlers)
     --@effect Refreshes suggestions without moving the editor caret.
     function self.suggest(hide)
         local draft = native.ui_text(self.input)
-        local present = draft ~= ""
+        local present = draft ~= "" or self.images ~= nil
         if self.has_draft ~= present then
             self.has_draft = present
             if handlers.draft then handlers.draft() end
@@ -389,7 +390,7 @@ function M.create(tab, handlers)
                 return
             end
         end
-        if text ~= "" and handlers.submit(text, event.type == "submit" and event.number or 1) then
+        if (text ~= "" or self.images) and handlers.submit(text, event.type == "submit" and event.number or 1) then
             native.ui_text(self.input, "")
             self.suggest(true)
         end
@@ -397,6 +398,7 @@ function M.create(tab, handlers)
     end
     kit.on(self.input, "submit", submit)
     kit.on(self.send, "click", submit)
+    attachments.mount(self, tab, M.layout)
     return self
 end
 
@@ -428,13 +430,18 @@ local function arrange(self)
     local dpi = kit.px(96)
     width, height = (width * 96) // dpi, (height * 96) // dpi
     local g = layout.measure(width, height, self.needs_setup, height < 550 or width < 630)
+    local strip = self.images and 54 or 0
+    g.top = g.top - strip
     local left, right = g.left, g.right
     local px = kit.px
     native.ui_frame(self.page, 0, px(g.header), px(left), px(g.top), px(right), px(g.bottom))
     local head_y = (g.header - 48) // 2
+    local room = g.top - g.header
+    local header_setup = self.needs_setup and self.welcome and room < 48
     local inset = self.welcome and 0 or g.header - 10
     local action_left = right - 126
     local text_width = action_left - left - (self.busy and 102 or self.resumable and 136 or 10)
+    if header_setup then text_width = text_width - 176 end
     native.ui_show(self.progress, self.busy == true)
     place(self.progress, action_left - 100, head_y + 13, 94, 23)
     place(self.title, left + inset, head_y, text_width - inset, 25)
@@ -443,8 +450,12 @@ local function arrange(self)
     place(self.resume, action_left - 130, head_y + 6, 120, 34)
     native.ui_show(self.resume, self.resumable == true)
     local show = self.welcome and not self.approval
+    local show_title = room >= (self.needs_setup and 86 or 38)
+    local show_logo = not show or room >= (self.needs_setup and 125 or 84)
+    native.ui_show(self.hero, show_logo)
     native.ui_show(self.transcript, not show)
-    for _, id in ipairs({ self.greeting, self.intro }) do native.ui_show(id, show) end
+    native.ui_show(self.greeting, show and show_title)
+    if not show then native.ui_show(self.intro, false) end
     native.ui_show(self.setup, show and self.needs_setup)
     local edge = g.top
     if self.approval then
@@ -468,11 +479,14 @@ local function arrange(self)
         local welcome = layout.welcome(w, g.top - g.header, self.needs_setup, self.recent_count or 0)
         local y, hero = g.header, welcome.hero
         place(self.hero, (width - hero) // 2, y + welcome.top, hero, hero)
-        place(self.greeting, x, y + welcome.title, w, 34)
+        local title_top = show_logo and welcome.title or math.max(0, (room - (self.needs_setup and 78 or 34)) // 2)
+        place(self.greeting, x, y + title_top, w, 34)
         native.ui_show(self.intro, show and welcome.show_intro)
         place(self.intro, x, y + welcome.intro, w, 23)
         local setup_width = math.min(w, 184)
-        place(self.setup, (width - setup_width) // 2, y + welcome.setup, setup_width, 34)
+        local setup_top = show_logo and welcome.setup or math.max(0, (room - 34 + (show_title and 38 or 0)) // 2)
+        if header_setup then place(self.setup, action_left - 174, head_y + 5, 168, 36)
+        else place(self.setup, (width - setup_width) // 2, y + setup_top, setup_width, 34) end
         for i, id in ipairs(self.starters) do
             local a = (i - 1) * (w + 6) // 3
             local b = i * (w + 6) // 3
@@ -500,7 +514,21 @@ local function arrange(self)
             self.folder_list, self.folder_none }) do native.ui_show(id, false) end
     end
     self.was_welcome = show == true
-    place(self.input, left + 12, g.top + 9, g.width - 24, g.actions - g.top - 13)
+    local edit_top = g.top + strip
+    place(self.attach, left + 6, edit_top + 6, 32, 30)
+    place(self.path_button, left + 40, edit_top + 6, 32, 30)
+    place(self.input, left + 80, edit_top + 9, g.width - 92, g.actions - edit_top - 13)
+    local next_x = left + 8
+    for i = 1, self.images and #self.images or 0 do
+        local item = self.slots[i]
+        local unit = math.min(98, (g.width - 16) // #self.images)
+        place(item.thumb, next_x, g.top + 6, unit - 32, 46)
+        place(item.remove, next_x + unit - 31, g.top + 6, 26, 26)
+        next_x = next_x + unit
+    end
+    local notice = strip > 0 and right - next_x >= 236
+    native.ui_show(self.image_note, notice)
+    if notice then place(self.image_note, next_x + 4, g.top + 10, right - next_x - 14, 39) end
     local compact = g.width < 630
     local unit, active = compact and 26 or 33, compact and 77 or 88
     self.mode_x, self.mode_y = left + 6, g.actions + 4
@@ -514,18 +542,20 @@ local function arrange(self)
     native.ui_show(self.stop, self.busy == true)
     place(self.stop, start + 4, g.actions + 3, compact and 56 or 78, 34)
     start = start + gap + 7
-    local effort_w = compact and 79 or 92
-    if g.width < 505 and self.busy then
+    local setup_only = compact and self.welcome and self.needs_setup
+    local effort_w = setup_only and 0 or i18n.language == "en" and 100 or compact and 79 or 92
+    native.ui_show(self.effort, not setup_only)
+    if setup_only or g.width < 505 and self.busy then
         native.ui_show(self.check, false)
         start = start - 31
     else native.ui_show(self.check, true) end
-    local model_right = send_x - effort_w - 12
+    local model_right = send_x - effort_w - (setup_only and 6 or 12)
     local combo_w = math.max(48, math.min(220, model_right - start - 32))
-    place(self.effort, send_x - effort_w - 6, g.actions + 4, effort_w, 196)
+    if not setup_only then place(self.effort, send_x - effort_w - 6, g.actions + 4, effort_w, 196) end
     place(self.model, model_right - combo_w, g.actions + 4, combo_w, 194)
     place(self.check, model_right - combo_w - 32, g.actions + 5, 30, 30)
-    local room = math.max(1, (g.top - g.header - 12) // 32)
-    local popup_h = math.min(6, room, #(self.matches or {})) * 32
+    local popup_rows = math.max(1, (room - 12) // 32)
+    local popup_h = math.min(6, popup_rows, #(self.matches or {})) * 32
     local popup_w = g.width < 720 and g.width or math.min(486, g.width)
     if show and g.width >= 720 then popup_w = math.min(540, x - left + (w - 12) // 2) end
     place(self.completion, left, g.top - popup_h - 3, popup_w, math.max(1, popup_h))
@@ -650,6 +680,7 @@ end
 --@effect Changes the transcript and drops held newlines.
 function M.truncate(self, position)
     self.pending_newlines = nil
+    for offset in pairs(self.pictures or {}) do if offset >= position then self.pictures[offset] = nil end end
     if self.welcome then
         self.welcome = false
         motion.set(self, "idle")
@@ -669,7 +700,15 @@ function M.append_runs(self, runs, first, last)
     local i, limit = first or 1, last or #runs
     while i <= limit do
         local parts, bytes = {}, 0
-        if runs[i].grid then
+        if runs[i].photo then
+            local picture = runs[i].photo
+            local caption = t("image_caption", picture.width, picture.height, util.format_size(#picture.bytes))
+            native.ui_rich_append(self.transcript, (self.pending_newlines or "") .. caption .. "\n",
+                { color = ink.muted, scale = 90 })
+            self.pending_newlines = nil
+            if attachments.inline(self, picture) then self.pending_newlines = "\n" end
+            i = i + 1
+        elseif runs[i].grid then
             local block = runs[i]
             if native.ui_rich_runs(self.transcript, block.grid, block.columns) then
                 self.pending_newlines = nil
@@ -692,7 +731,7 @@ function M.append_runs(self, runs, first, last)
                     end
                 end
                 i = i + 1
-            until i > limit or runs[i].grid or #parts >= 2048 or bytes >= 160 * 1024
+            until i > limit or runs[i].grid or runs[i].photo or #parts >= 2048 or bytes >= 160 * 1024
             if #parts < 4 or not native.ui_rich_runs(self.transcript, parts) then
                 for _, run in ipairs(parts) do native.ui_rich_append(self.transcript, run.text, run.style or {}) end
             end
@@ -736,10 +775,20 @@ end
 --@param self table Window object.
 --@param text string Message text.
 --@param delivery string|nil Delivery label for an in-flight instruction.
+--@param pictures table|nil Picture bytes attached to this specific user message.
 --@return nil No return value.
 --@effect Changes the transcript.
-function M.user_message(self, text, delivery)
+function M.user_message(self, text, delivery, pictures)
     M.speaker(self, "user", delivery)
+    for _, image in ipairs(pictures or {}) do
+        local part = { photo = image }
+        if self.replaying then self.replaying[#self.replaying + 1] = part
+        else
+            native.ui_chat(self.transcript, "begin")
+            M.append_runs(self, { part })
+            native.ui_chat(self.transcript, "end")
+        end
+    end
     M.append(self, text .. "\n")
 end
 
@@ -912,7 +961,7 @@ function M.render_conversation(self, messages)
     local proposed = {}
     for _, message in ipairs(messages) do
         if message.role == "user" then
-            M.user_message(self, message.content, message.delivery)
+            M.user_message(self, message.content, message.delivery, message.images)
         elseif message.role == "assistant" then
             if message.content ~= "" then
                 M.speaker(self, "assistant")

@@ -1,8 +1,8 @@
 /*
 Author: WaterRun
-Date: 2026-12-12
+Date: 2026-12-13
 File: picture.c
-Description: Decode one embedded help illustration with Windows GDI+ when available. Resources never leave memory and missing decoders do not affect the text guide.
+Description: Decode embedded illustrations and bounded local attachments through optional Windows GDI+. Images never require a temporary file.
 */
 
 #define COBJMACROS
@@ -78,9 +78,20 @@ HBITMAP yaca_picture(int id)
   HGLOBAL data = resource ? LoadResource(self, resource) : NULL;
   DWORD length = resource ? SizeofResource(self, resource) : 0;
   const void *bytes = data ? LockResource(data) : NULL;
+  return yaca_picture_data(bytes, length);
+}
+
+/* Decode an in-memory PNG or JPEG using the system copy of GDI+ without external codecs.
+ * @param bytes const_void* Embedded resource or a dimension-checked attachment.
+ * @param length DWORD Size of the supplied buffer.
+ * @return HBITMAP result Independent bitmap or NULL when decoding is unavailable.
+ * @ownership The caller deletes the bitmap. The stream and library are released before returning.
+ */
+HBITMAP yaca_picture_data(const void *bytes, DWORD length)
+{
   WCHAR name[MAX_PATH];
   UINT n = GetSystemDirectoryW(name, MAX_PATH);
-  if (!bytes || !length || length > 4000000 || !n || n > MAX_PATH - 20) return NULL;
+  if (!bytes || !length || length > 4194304 || !n || n > MAX_PATH - 20) return NULL;
   lstrcatW(name, L"\\gdiplus.dll");
   HMODULE library = LoadLibraryW(name);
   if (!library) return NULL;
@@ -202,16 +213,15 @@ static int insert_dib(HWND window, HGLOBAL dib, int w, int h, int dpi)
 
 /* Insert a static, device-independent illustration at the selected position.
  * @param window HWND Read-only RichEdit owned by this document.
- * @param resource int Validated PNG resource id.
+ * @param image HBITMAP Decoded guide picture or bounded user attachment consumed by this call.
  * @param width int Available pixels excluding editor margins.
  * @param dpi int Pixels per inch used to convert to twips.
  * @return int result True if the native document accepted the bitmap.
  * @effect Supplies only DIB data and dimensions, never external paths or executable objects.
  * @ownership All temporary buffers, DCs and bitmaps are released before returning.
  */
-int yaca_inline_picture(HWND window, int resource, int width, int dpi)
+int yaca_inline_picture(HWND window, HBITMAP image, int width, int dpi)
 {
-  HBITMAP image = yaca_picture(resource);
   BITMAP source;
   if (!image) return 0;
   if (!GetObjectW(image, sizeof(source), &source) || source.bmWidth <= 0 || source.bmHeight <= 0) {

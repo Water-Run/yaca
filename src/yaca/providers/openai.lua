@@ -20,7 +20,8 @@ local function wire_messages(system, messages, provider, scope)
     local out = { { role = "system", content = system } }
     for _, message in ipairs(messages) do
         if message.role == "user" then
-            out[#out + 1] = { role = "user", content = message.content }
+            out[#out + 1] = { role = "user", content = message.images and
+                require("yaca.images").parts(message, false) or message.content }
         elseif message.role == "assistant" then
             local item = { role = "assistant", content = message.content ~= "" and message.content or json.null }
             if scope and scope == message.continuation_key and message.continuation then
