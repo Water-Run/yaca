@@ -94,7 +94,7 @@ local function message_xml(message, seq)
         if escaped then delivery = delivery .. ' model="' .. escaped .. '"' end
     end
     if message.role == "assistant" and message.metrics then
-        for _, key in ipairs({ "ttft", "duration", "generation", "estimate", "input", "output" }) do
+        for _, key in ipairs({ "ttft", "duration", "generation", "estimate", "input", "output", "cached" }) do
             local value = message.metrics[key]
             if value then delivery = delivery .. string.format(' %s="%d"', key, value) end
         end
@@ -194,7 +194,7 @@ local function message_from(item, index)
     if role == "assistant" then message.model = item.attrs.model end
     if role == "assistant" and item.attrs.duration then
         message.metrics = {}
-        for _, key in ipairs({ "ttft", "duration", "generation", "estimate", "input", "output" }) do
+        for _, key in ipairs({ "ttft", "duration", "generation", "estimate", "input", "output", "cached" }) do
             if item.attrs[key] then message.metrics[key] = count(item.attrs[key]) end
         end
     end

@@ -262,7 +262,7 @@ end)
 --@return nil No return value.
 --@effect Uses two inactive loopback records, never submitting a model request.
 --@error Raises for any unexpected edit loss, secret transfer, stuck tray or misassigned field.
-f.case("Provider menu, ten live categories, time, drafts and tray", function(root, data)
+f.case("Provider menu, eleven live categories, time, drafts and tray", function(root, data)
     f.configure(data)
     f.start(root, root)
     local main = page()
@@ -350,8 +350,8 @@ f.case("Provider menu, ten live categories, time, drafts and tray", function(roo
     click(general, "Show yaca in the notification area")
     click(general, "Minimize to the notification area")
     local book = field(settings, 1, "SysTabControl32")
-    assert(op(book, "categories") == 10)
-    op(book, "property", 4)
+    assert(op(book, "categories") == 11)
+    op(book, "property", 5)
     local appearance = page("Appearance")
     local effects = button(appearance, "Enable animations")
     assert(op(effects, "checked") == 0)
@@ -398,7 +398,7 @@ f.case("Provider menu, ten live categories, time, drafts and tray", function(roo
         wait(150)
         assert(op(axis, "enabled") == 0)
     end
-    op(book, "property", 6)
+    op(book, "property", 7)
     local input = page("Input and sending")
     local actions = field(input, 1, "ListBox")
     assert(op(actions, "count") == 3)

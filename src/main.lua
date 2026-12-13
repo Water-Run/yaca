@@ -60,6 +60,8 @@ end
 --@return integer Process exit code.
 --@effect Runs the user interface or a self-test.
 local function main()
+    -- Settle the data folder first; this also takes a --data pair out of the command line.
+    require("yaca.datadir").locate(argv)
     local app = require("yaca.app")
     local command = argv[1]
     if command == "--selftest-ui" then

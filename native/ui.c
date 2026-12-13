@@ -1404,6 +1404,74 @@ static void move_bookmark(ui_handle *h, int y, int tick)
   }
 }
 
+/* Repaint one row of a plain list, if it exists.
+ * @param window HWND Owner-drawn list.
+ * @param row int One-based row, zero for none.
+ * @return void result No return value.
+ * @effect Invalidates the row's rectangle.
+ */
+static void refresh_list_row(HWND window, int row)
+{
+  RECT box;
+  if (row > 0 && SendMessageW(window, LB_GETITEMRECT, row - 1, (LPARAM)&box) != LB_ERR) InvalidateRect(window, &box, FALSE);
+}
+
+/* Follow the pointer over a plain list: the row under it is tinted, including right after a scroll
+ * moved the rows beneath a stationary pointer.
+ * @param window HWND Owner-drawn list.
+ * @param h ui_handle* Its handle.
+ * @return void result No return value.
+ * @effect Updates the hovered row and repaints the rows that changed.
+ */
+static void list_hover(HWND window, ui_handle *h)
+{
+  POINT pt;
+  RECT client, box;
+  int row = 0;
+  GetCursorPos(&pt);
+  int over = WindowFromPoint(pt) == window;
+  ScreenToClient(window, &pt);
+  GetClientRect(window, &client);
+  if (over && PtInRect(&client, pt)) {
+    LRESULT hit = SendMessageW(window, LB_ITEMFROMPOINT, 0, MAKELPARAM(pt.x, pt.y));
+    if (!HIWORD(hit) && SendMessageW(window, LB_GETITEMRECT, LOWORD(hit), (LPARAM)&box) != LB_ERR && PtInRect(&box, pt))
+      row = LOWORD(hit) + 1;
+  }
+  if (row == h->row_hot) return;
+  if (!h->row_hot && row) {
+    TRACKMOUSEEVENT track = {sizeof(track), TME_LEAVE, window, 0};
+    TrackMouseEvent(&track);
+  }
+  refresh_list_row(window, h->row_hot);
+  h->row_hot = row;
+  refresh_list_row(window, row);
+}
+
+/* Give plain owner-drawn lists a pointer highlight that stays under the pointer while scrolling.
+ * @param window HWND Subclassed list.
+ * @param message UINT Window message.
+ * @param wparam WPARAM Original message parameter.
+ * @param lparam LPARAM Original message parameter.
+ * @return LRESULT result Original list response.
+ * @effect Tracks the hovered row; the list keeps all of its own behaviour.
+ */
+static LRESULT CALLBACK rows_proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
+{
+  WNDPROC original = (WNDPROC)GetPropW(window, L"YacaRowsProc");
+  if (!original) return DefWindowProcW(window, message, wparam, lparam);
+  int id = handle_id(window);
+  if (message == WM_NCDESTROY) RemovePropW(window, L"YacaRowsProc");
+  if (id && message == WM_MOUSELEAVE) {
+    refresh_list_row(window, g_handles[id].row_hot);
+    g_handles[id].row_hot = 0;
+  }
+  LRESULT result = CallWindowProcW(original, window, message, wparam, lparam);
+  if (id && (message == WM_MOUSEMOVE || message == WM_MOUSEWHEEL || message == WM_VSCROLL || message == WM_KEYDOWN))
+    list_hover(window, &g_handles[id]);
+  if (id && (message == LB_RESETCONTENT || message == WM_SHOWWINDOW)) g_handles[id].row_hot = 0;
+  return result;
+}
+
 /* Attach direct bookmark and context commands to history rows without activating the conversation.
  * @param window HWND Native list owned by the conversation controller.
  * @param message UINT Window message.
@@ -1546,8 +1614,10 @@ static void paint_row(const ui_handle *handle, const DRAWITEMSTRUCT *item)
   int selected = (item->itemState & ODS_SELECTED) != 0;
   int closed = combo && (item->itemState & ODS_COMBOBOXEDIT);
   int active = selected && !closed;
+  int hovered = !combo && !active && handle->row_hot && (int)item->itemID + 1 == handle->row_hot;
   COLORREF ink = palette(active ? BLUE : INK, active ? COLOR_HIGHLIGHTTEXT : COLOR_WINDOWTEXT);
-  fill_area(dc, &rect, palette(active ? HOVER : completion ? GRAY10 : CANVAS, active ? COLOR_HIGHLIGHT : COLOR_WINDOW));
+  COLORREF ground = active ? HOVER : hovered ? yaca_fx_color(completion ? GRAY10 : CANVAS, HOVER, 150) : completion ? GRAY10 : CANVAS;
+  fill_area(dc, &rect, palette(ground, active ? COLOR_HIGHLIGHT : COLOR_WINDOW));
   if (item->itemID == (UINT)-1) return;
   LONG length = SendMessageW(item->hwndItem, combo ? CB_GETLBTEXTLEN : LB_GETTEXTLEN, item->itemID, 0);
   WCHAR text[512];
@@ -1564,7 +1634,8 @@ static void paint_row(const ui_handle *handle, const DRAWITEMSTRUCT *item)
     return;
   }
   if (!combo && item->itemData == (ULONG_PTR)-3) rect.left += scale(10);
-  SelectObject(dc, active ? g_font_strong : g_font_ui);
+  /* Selection changes color and adds a rule, never the weight, so the text keeps its width and glyphs. */
+  SelectObject(dc, g_font_ui);
   if (active) {
     RECT line = rect;
     line.right = line.left + scale(3);
@@ -1594,9 +1665,11 @@ static void paint_row(const ui_handle *handle, const DRAWITEMSTRUCT *item)
       return;
     }
   }
-  if (!handle->reorder && (data == 1 || data == 2)) {
-    draw_symbol(dc, data == 1 ? "folder" : "file", rect.left, (rect.top + rect.bottom - scale(16)) / 2,
-                palette(data == 1 ? BLUE : GRAY60, COLOR_WINDOWTEXT));
+  /* Row icons: 1 folder, 2 file, 3 drive, 4 drive holding chats, 5 folder holding chats, 6 network, 7 disc. */
+  static const char *const row_symbols[] = {"", "folder", "file", "drive", "drive_chat", "folder_chat", "monitor", "disk"};
+  if (!handle->reorder && data >= 1 && data <= 7) {
+    draw_symbol(dc, row_symbols[data], rect.left, (rect.top + rect.bottom - scale(16)) / 2,
+                palette(data == 2 ? GRAY60 : BLUE, COLOR_WINDOWTEXT));
     rect.left += scale(24);
   } else if (!handle->reorder && data > 0) provider_icon(dc, data & 0xffff, &rect);
   if (handle->reorder) {
@@ -5081,6 +5154,10 @@ static int l_ui_create(lua_State *L)
       WNDPROC original = (WNDPROC)GetWindowLongPtrW(window, GWLP_WNDPROC);
       if (SetPropW(window, L"YacaHistoryProc", (HANDLE)original))
         SetWindowLongPtrW(window, GWLP_WNDPROC, (LONG_PTR)history_proc);
+    } else {
+      WNDPROC original = (WNDPROC)GetWindowLongPtrW(window, GWLP_WNDPROC);
+      if (SetPropW(window, L"YacaRowsProc", (HANDLE)original))
+        SetWindowLongPtrW(window, GWLP_WNDPROC, (LONG_PTR)rows_proc);
     }
   }
   if (kind == UI_COMBO) {

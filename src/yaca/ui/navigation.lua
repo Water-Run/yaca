@@ -964,7 +964,7 @@ end
 --@return nil No return value.
 --@effect Presents the private mirror and its chats, with guarded removal and explicit selection.
 function M.workspaces(tab, app, initial)
-    local form = kit.form(tab, { text = t("folders"), resize = true, min_width = 490, min_height = 285 })
+    local form = kit.form(tab, { text = t("folders"), resize = true, min_width = 490, min_height = 325 })
     local title = kit.create("label", form, { text = t("folders"), heading = true })
     local add = kit.create("button", form, { text = t("workspace_new"), symbol = "plus", primary = true })
     local remove = kit.create("button", form, { text = t("workspace_delete"), danger = true })
@@ -1069,14 +1069,19 @@ function M.workspaces(tab, app, initial)
     --@effect Resizes the list while keeping all commands reachable.
     kit.reflow(form, function(w, h)
         local left = math.max(162, math.min(330, w // 3))
-        local action = math.min(148, (w - 114) // 3)
-        kit.place(title, 16, 13, w - 3 * action - 52, 32)
-        kit.place(add, w - 28 - 3 * action, 12, action, 31)
-        kit.place(relocate, w - 22 - 2 * action, 12, action, 31)
-        kit.place(remove, w - 16 - action, 12, action, 31)
-        kit.place(folder, 16, 54, w - 32, 25)
-        kit.place(browser.id, 12, 86, left - 14, h - 148)
-        kit.place(chats, left + 9, 86, w - left - 23, h - 148)
+        -- Each command keeps the width its caption needs; on a narrow page they move below the title.
+        local widths = { 176, 120, 156 }
+        local total = widths[1] + widths[2] + widths[3] + 12
+        local wrap = w - 32 - total < 170
+        local x, top = wrap and 16 or w - 16 - total, wrap and 50 or 12
+        local shift = wrap and 40 or 0
+        kit.place(title, 16, 13, wrap and w - 32 or w - total - 44, 32)
+        kit.place(add, x, top, widths[1], 31)
+        kit.place(relocate, x + widths[1] + 6, top, widths[2], 31)
+        kit.place(remove, x + widths[1] + widths[2] + 12, top, widths[3], 31)
+        kit.place(folder, 16, 54 + shift, w - 32, 25)
+        kit.place(browser.id, 12, 86 + shift, left - 14, h - 148 - shift)
+        kit.place(chats, left + 9, 86 + shift, w - left - 23, h - 148 - shift)
         kit.place(empty, left + 10, h // 2, w - left - 26, 38)
         kit.place(open, w - 284, h - 47, 105, 32)
         kit.place(use, w - 170, h - 47, 154, 32)

@@ -459,6 +459,7 @@ static int operate(lua_State *L)
   }
   else if (!strcmp(action, "trees")) result = send_control(window, 0x1105, 0, 0);
   else if (!strcmp(action, "selection")) result = send_control(window, LB_GETCURSEL, 0, 0) + 1;
+  else if (!strcmp(action, "top")) result = send_control(window, LB_GETTOPINDEX, 0, 0) + 1;
   else if (!strcmp(action, "choices")) result = send_control(window, CB_GETCOUNT, 0, 0);
   else if (!strcmp(action, "expanded")) result = send_control(window, CB_GETDROPPEDSTATE, 0, 0);
   else if (!strcmp(action, "option")) {

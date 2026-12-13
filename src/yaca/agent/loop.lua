@@ -283,26 +283,32 @@ end
 --@effect Refreshes advertised tools and prompt for the next request, including retries.
 local function contract(agent, context)
     local settings = agent.settings
+    -- The approach, standing rules and extra instructions are fixed for the run, which keeps the
+    -- prompt identical between requests and lets the service reuse its cache. Changes need a restart.
+    local frozen = settings.startup and settings.startup.prompt or {}
+    local style, standing = frozen.style or settings.prompt_style, frozen.rules or settings.prompt_rules
+    local extra = frozen.user or settings.user_prompt
     if context.mode == settings.permission and context.user_rules == settings.user_rules
         and context.control_mode == settings.control_mode
         and context.ssh == settings.remotes and context.shell_order == settings.shell_order
         and context.lua_enabled == settings.lua_enabled and context.lua_budget == settings.lua_budget
         and context.lua_libraries == settings.lua_libraries
-        and context.lua_timeout == settings.lua_timeout and context.prompt_style == settings.prompt_style
-        and context.user_prompt == settings.user_prompt then return end
-    context.user_rules, context.user_prompt = settings.user_rules, settings.user_prompt
+        and context.lua_timeout == settings.lua_timeout and context.prompt_style == style
+        and context.prompt_rules == standing and context.user_prompt == extra then return end
+    context.user_rules, context.user_prompt = settings.user_rules, extra
+    context.prompt_rules = standing
     context.ssh, context.shell_order = settings.remotes, settings.shell_order
     context.lua_enabled, context.lua_budget, context.lua_timeout = settings.lua_enabled, settings.lua_budget, settings.lua_timeout
     context.lua_libraries = settings.lua_libraries
-    context.prompt_style = settings.prompt_style
+    context.prompt_style = style
     context.control_mode = settings.control_mode
     context.mode = settings.permission
     local rules = permission.matrix(context.mode, settings.user_rules)
     context.shells = tools.shells(rules.Shell ~= "deny")
     context.definitions = tools.definitions(context.mode, settings.user_rules, context.shells, context.ssh, settings)
     context.system = prompt.build({ workspace = context.workspace, data_dir = settings.data_dir,
-        permission = context.mode, user_rules = settings.user_rules, user_prompt = settings.user_prompt,
-        prompt_style = settings.prompt_style, lua_budget = settings.lua_budget, lua_timeout = settings.lua_timeout,
+        permission = context.mode, user_rules = settings.user_rules, user_prompt = extra,
+        prompt_style = style, prompt_rules = standing, lua_budget = settings.lua_budget, lua_timeout = settings.lua_timeout,
         lua_libraries = settings.lua_libraries,
         definitions = context.definitions })
     context.overhead = math.floor((#context.system + #json.encode(json.array(context.definitions))) / 3)
@@ -334,7 +340,8 @@ local function complete(agent, settings, context, hooks)
             reply.model = settings.name
             reply.metrics = { ttft = sample.first, duration = duration, generation = span and span > 0 and span or nil,
                 estimate = sample.estimate and math.floor(sample.estimate + 0.5) or nil,
-                output = reply.usage and reply.usage.output or nil, input = reply.usage and reply.usage.input or nil }
+                output = reply.usage and reply.usage.output or nil, input = reply.usage and reply.usage.input or nil,
+                cached = reply.usage and reply.usage.cached or nil }
         end
         agent.http_id = nil
         if hooks.cancelled() then return nil, "cancelled" end

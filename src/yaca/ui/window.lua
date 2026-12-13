@@ -33,9 +33,10 @@ M.MENU = {
     project = 1306, issues = 1307,
     toggle = 1013, more = 1014, check = 1015, admin = 1016,
     marked = 1017, mark = 1018, storage = 1019,
-    add_workspace = 1021, shells = 1211, lua = 1212, sounds = 1213, editor = 1022, git = 1023,
+    add_workspace = 1021, shells = 1211, lua = 1212, sounds = 1213, prompts = 1214, editor = 1022, git = 1023,
     config = 1024, move_left = 1025, move_right = 1026,
     zip = 1027, save_form = 1028, restart = 1029, rename = 1030, commands = 1031, notices = 1032,
+    restart_now = 1033,
 }
 
 M.COLORS = {
@@ -180,6 +181,7 @@ function M.shell(handlers)
             { id = M.MENU.options, text = t("general") },
             { id = M.MENU.connections, text = t("menu_model") .. "\tCtrl+," },
             { id = M.MENU.modes, text = t("permission_modes") },
+            { id = M.MENU.prompts, text = t("prompts_title") },
             { id = M.MENU.appearance, text = t("menu_appearance") },
             { id = M.MENU.sounds, text = t("sounds_title") },
             { id = M.MENU.priorities, text = t("send_options") },

@@ -562,6 +562,67 @@ static int l_fs_drives(lua_State *L)
   return 1;
 }
 
+/* Lua: fs_drive_info(root) describes one drive without waiting for media that is not there.
+ * Floppy drives are never probed, and Windows is told not to ask for a missing disk.
+ * @param L lua_State* Drive root such as "C:\\".
+ * @return int result One table: kind (fixed, removable, remote, cdrom, ramdisk or unknown),
+ *                    label when the volume answered, and ready when it did.
+ * @error Raises for invalid text.
+ */
+static int l_fs_drive_info(lua_State *L)
+{
+  WCHAR *root = yaca_check_wide(L, 1);
+  UINT type = GetDriveTypeW(root);
+  const char *kind = type == DRIVE_FIXED ? "fixed" : type == DRIVE_REMOVABLE ? "removable" :
+      type == DRIVE_REMOTE ? "remote" : type == DRIVE_CDROM ? "cdrom" : type == DRIVE_RAMDISK ? "ramdisk" : "unknown";
+  WCHAR letter = (WCHAR)(root[0] & ~0x20);
+  int floppy = type == DRIVE_REMOVABLE && (letter == L'A' || letter == L'B');
+  lua_createtable(L, 0, 3);
+  lua_pushstring(L, kind);
+  lua_setfield(L, -2, "kind");
+  if ((type == DRIVE_FIXED || type == DRIVE_REMOVABLE || type == DRIVE_RAMDISK) && !floppy) {
+    WCHAR label[MAX_PATH + 1];
+    UINT mode = SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOOPENFILEERRORBOX);
+    if (GetVolumeInformationW(root, label, MAX_PATH + 1, NULL, NULL, NULL, NULL, 0)) {
+      yaca_push_wide(L, label, -1);
+      lua_setfield(L, -2, "label");
+      lua_pushboolean(L, 1);
+      lua_setfield(L, -2, "ready");
+    }
+    SetErrorMode(mode);
+  }
+  free(root);
+  return 1;
+}
+
+/* Signature of SHGetFolderPathW, looked up at run time from shell32.dll.
+ * @param owner HWND Unused owner window.
+ * @param folder int CSIDL value.
+ * @param token HANDLE Access token, NULL for the current user.
+ * @param flags DWORD SHGFP_TYPE_CURRENT.
+ * @param path LPWSTR Receives the folder, MAX_PATH characters.
+ * @return HRESULT result S_OK on success.
+ */
+typedef HRESULT (WINAPI *folder_path_fn)(HWND owner, int folder, HANDLE token, DWORD flags, LPWSTR path);
+
+/* Lua: fs_known(name) returns a standard folder of the current user.
+ * @param L lua_State* One of desktop, documents, local_appdata, appdata or profile.
+ * @return int result The absolute folder, or nil when Windows cannot provide it.
+ * @error Raises for an unknown name.
+ */
+static int l_fs_known(lua_State *L)
+{
+  static const char *const names[] = {"desktop", "documents", "local_appdata", "appdata", "profile", NULL};
+  static const int folders[] = {0x0010, 0x0005, 0x001c, 0x001a, 0x0028};
+  int which = luaL_checkoption(L, 1, NULL, names);
+  HMODULE shell = GetModuleHandleW(L"shell32.dll");
+  folder_path_fn get = shell ? (folder_path_fn)(void *)GetProcAddress(shell, "SHGetFolderPathW") : NULL;
+  WCHAR path[MAX_PATH];
+  if (get && SUCCEEDED(get(NULL, folders[which], NULL, 0, path)) && path[0]) yaca_push_wide(L, path, -1);
+  else lua_pushnil(L);
+  return 1;
+}
+
 /* Lua: env_get(name) reads an environment variable.
  * @param L lua_State* Lua state holding the variable name.
  * @return int result 1 value: the value, or nil when unset.
@@ -644,6 +705,18 @@ static int l_sys_info(lua_State *L)
   lua_setfield(L, -2, "user");
   lua_pushinteger(L, (lua_Integer)GetUserDefaultUILanguage());
   lua_setfield(L, -2, "ui_language");
+  /* Present since Windows 2000: physical memory in MiB (capped by this 32-bit view), ANSI code page and CPUs. */
+  MEMORYSTATUS memory;
+  memory.dwLength = sizeof(memory);
+  GlobalMemoryStatus(&memory);
+  lua_pushinteger(L, (lua_Integer)(memory.dwTotalPhys / (1024 * 1024)));
+  lua_setfield(L, -2, "memory_mb");
+  lua_pushinteger(L, (lua_Integer)GetACP());
+  lua_setfield(L, -2, "acp");
+  SYSTEM_INFO system;
+  GetSystemInfo(&system);
+  lua_pushinteger(L, (lua_Integer)system.dwNumberOfProcessors);
+  lua_setfield(L, -2, "cpus");
   return 1;
 }
 
@@ -664,6 +737,8 @@ static const luaL_Reg fs_functions[] = {
   {"fs_exe_path", l_fs_exe_path},
   {"fs_cwd", l_fs_cwd},
   {"fs_drives", l_fs_drives},
+  {"fs_drive_info", l_fs_drive_info},
+  {"fs_known", l_fs_known},
   {"env_get", l_env_get},
   {"sys_info", l_sys_info},
   {"sys_admin", l_sys_admin},

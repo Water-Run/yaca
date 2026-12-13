@@ -16,7 +16,7 @@ local M = {}
 -- sounds, how input is sent, the execution environment, then rarely changed storage.
 M.categories = {
     { "options", "general", "settings" }, { "connections", "connections", "model" },
-    { "modes", "permission_modes", "shield" }, { "appearance", "appearance", "home" },
+    { "modes", "permission_modes", "shield" }, { "prompts", "prompts_title", "chat" }, { "appearance", "appearance", "home" },
     { "sounds", "sounds_title", "light" }, { "priorities", "send_options", "keyboard" },
     { "ssh", "ssh_title", "monitor" }, { "shells", "shells_title", "monitor" }, { "lua", "lua_title", "file" },
     { "storage", "storage", "disk" },

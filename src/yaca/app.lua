@@ -915,15 +915,16 @@ end
 --@param app table Outer application.
 --@param chat table Conversation whose permissions were being reviewed.
 --@param elevate boolean Whether this restart explicitly requests elevation.
+--@param confirmed boolean|nil True when the user already agreed to restart in the calling dialog.
 --@return boolean True when Windows launched the new process.
 --@effect Confirms loss of temporary UI state, starts this binary and exits only after a successful launch.
-function M.restart(app, chat, elevate)
+function M.restart(app, chat, elevate, confirmed)
     if (chat and chat.closed) or (elevate and native.sys_admin() == true) then return false end
     local caption = t(elevate and "restart_admin" or "restart")
     local blocked, pending = M.preflight(app)
     if blocked then native.ui_message(app.root, caption, blocked, "info") return false end
     local confirm = (pending and pending .. "\n\n" or "") .. t(elevate and "restart_confirm" or "restart_normal")
-    if native.ui_message(app.root, caption, confirm, "restart") ~= "yes" then return false end
+    if not confirmed and native.ui_message(app.root, caption, confirm, "restart") ~= "yes" then return false end
     blocked = M.preflight(app)
     if blocked then native.ui_message(app.root, caption, blocked, "info") return false end
     local session, name = chat and chat.session or sessions.new(app.workspace), ""
@@ -1191,6 +1192,7 @@ local function on_menu(app, id)
             7, t("more_pages"))
         if actions[key] then navigate(actions[key]) end
     elseif id == menu.admin or id == menu.restart then M.restart(app, chat, id == menu.admin)
+    elseif id == menu.restart_now then M.restart(app, chat, false, true)
     elseif id == menu.add_workspace then app.add_workspace(selected.chat)
     elseif id == menu.workspace then
         navigation.refresh(app)
@@ -1328,6 +1330,9 @@ local function on_menu(app, id)
     elseif id == menu.sounds then
         local tab = utility(app, "sounds", t("sounds_title"), "light", true)
         if tab then require("yaca.ui.sounds").show(tab, app, saved) end
+    elseif id == menu.prompts then
+        local tab = utility(app, "prompts", t("prompts_title"), "chat", true)
+        if tab then require("yaca.ui.prompts").show(tab, app, saved) end
     elseif id == menu.modes then
         local tab = utility(app, "modes", t("permission_modes"), "shield", true)
         if tab then dialogs.modes(tab, app.settings, saved) end
@@ -1709,7 +1714,9 @@ end
 --@return table|nil Application state or nil after a cancelled or failed startup.
 --@effect Loads settings, creates windows and registers the event handler.
 function M.start(argv)
-    local data_dir = config.data_dir()
+    local location = require("yaca.datadir").current or require("yaca.datadir").locate(argv)
+    local data_dir = location.dir
+    require("yaca.datadir").adopt_volume(sessions)
     native.ui_init()
     local language = native.sys_info().ui_language
     i18n.choose("auto", language)
@@ -1735,7 +1742,8 @@ function M.start(argv)
     end
     i18n.choose(settings.language, language)
     settings.startup = { language = settings.language, text_scale = settings.text_scale, prefer_sans = settings.prefer_sans,
-        prefer_mono = settings.prefer_mono, sound_enabled = settings.sound_enabled }
+        prefer_mono = settings.prefer_mono, sound_enabled = settings.sound_enabled,
+        prompt = { style = settings.prompt_style, user = settings.user_prompt, rules = settings.prompt_rules } }
     log.write(settings, "start")
     error_settings = settings
     native.events_set_handler(on_event)

@@ -2,7 +2,7 @@
 Author: WaterRun
 Date: 2026-12-13
 File: prompt.lua
-Description: Builds the agent's system prompt: role and working rules, live facts about the Windows machine and workspace, and project instructions from AGENTS.md, CLAUDE.md or YACA.md.
+Description: Builds the agent's system prompt. Parts that stay the same for the whole run come first (role, approach, standing rules, this computer), so requests share a cacheable prefix; the workspace, date, project instructions and tool policy follow.
 ]]
 
 local native = require("yaca.native")
@@ -17,6 +17,17 @@ local styles = {
     OpenCode = "OpenCode approach: read the immediate context, follow project conventions, make focused edits and run the closest available checks. Keep progress concise and report file paths and verification results.",
     DSH = "DSH approach: keep a stable task objective across steps. Use native tool calls, gather evidence in small bounded batches, interpret every returned result, then choose the next action. Carry over unresolved work and distinguish completed, failed and cancelled calls.",
     Codewhale = "Codewhale approach: establish a short plan and checkpoints for nontrivial work. Keep independent investigations separate, inspect the working tree before and after edits, and close with a compact record of changes, tests and remaining risks.",
+}
+
+-- Standing rules the user can switch on or off. Each has a config key, a default and the text sent.
+M.RULES = {
+    { "protect_home", true, "Never delete, move, rename or empty the user's profile folder, its top-level folders (Desktop, Documents, Downloads, AppData) or a drive root, even when a task seems to need it. Confirm the exact path before any recursive deletion elsewhere." },
+    { "protect_system", true, "Do not change the Windows or Program Files folders, boot files, drivers, services or machine-wide registry keys unless the user names that exact change." },
+    { "backup_first", true, "Before editing an existing configuration file or script, keep a copy beside it with a .bak suffix and say where it is." },
+    { "no_downloads", true, "Do not download and run programs, installers or scripts from the internet. Ask the user to obtain them." },
+    { "mask_secrets", true, "Never repeat passwords, API keys, tokens or private keys found in files or output; show them masked." },
+    { "brief", false, "Keep replies short: the result, the key evidence and the next step. Skip background unless asked." },
+    { "chinese", false, "Always reply in Simplified Chinese, whatever the language of the request." },
 }
 
 M.INSTRUCTION_FILES = { "AGENTS.md", "CLAUDE.md", "YACA.md" }
@@ -102,6 +113,29 @@ function M.instructions(workspace, data_dir)
     return table.concat(sections, "\n\n")
 end
 
+-- Describe this computer so the advice fits it: the Windows generation, the shells present, memory and
+-- the ANSI code page. It is computed once per run and stays identical across requests.
+--@param info table sys_info() result.
+--@return string A few sentences, or an empty string on an ordinary modern computer.
+function M.environment(info)
+    local lines = {}
+    local shells = require("yaca.agent.tools").shells(true)
+    if info.major < 6 then
+        lines[#lines + 1] = "This is an older Windows release. Expect slow disks, little memory and old command-line tools; keep each step small."
+    end
+    if not shells.pwsh and not shells.powershell then
+        lines[#lines + 1] = "Only cmd.exe is installed here, without PowerShell. Use the lua tool for parsing, counting, searching inside files, encoding changes and date arithmetic instead of long cmd pipelines; cmd has few text tools."
+    end
+    if info.memory_mb and info.memory_mb > 0 and info.memory_mb <= 1024 then
+        lines[#lines + 1] = "Physical memory is about " .. info.memory_mb .. " MB. Read large files in pages, never load a whole log at once and keep tool output small."
+    end
+    local pages = { [936] = "GBK", [950] = "Big5", [932] = "Shift_JIS", [949] = "EUC-KR", [1252] = "Windows-1252", [1251] = "Windows-1251" }
+    if info.acp and info.acp ~= 65001 and pages[info.acp] then
+        lines[#lines + 1] = "The ANSI code page is " .. info.acp .. " (" .. pages[info.acp] .. "). Text files and command output without a Unicode signature usually use it."
+    end
+    return table.concat(lines, "\n")
+end
+
 -- Select advice from the same tool definitions supplied to this request.
 --@param context table Current capability snapshot with definitions and permission state.
 --@param info table Actual Windows version and process architecture.
@@ -153,15 +187,31 @@ end
 function M.build(context)
     local system, info = M.system_line()
     local admin = native.sys_admin()
-    local lines = {
-        ROLE, "", styles[context.prompt_style] or styles.Codewhale, "", "Current Windows session",
-        "System: " .. system .. " / yaca x86",
-        "Computer: " .. info.computer .. ", account: " .. info.user,
-        "Token: " .. (admin == nil and "unknown" or admin and "administrator enabled" or "not elevated"),
-        "Workspace: " .. context.workspace,
-        "Local date: " .. os.date("%Y-%m-%d"),
-        "", M.guidance(context, info),
-    }
+    local lines = { ROLE, "", styles[context.prompt_style] or styles.Codewhale }
+    local standing = {}
+    for _, rule in ipairs(M.RULES) do
+        local chosen = context.prompt_rules and context.prompt_rules[rule[1]]
+        if chosen == nil then chosen = rule[2] end
+        if chosen then standing[#standing + 1] = "- " .. rule[3] end
+    end
+    if #standing > 0 then
+        lines[#lines + 1] = ""
+        lines[#lines + 1] = "Standing rules"
+        lines[#lines + 1] = table.concat(standing, "\n")
+    end
+    lines[#lines + 1] = ""
+    lines[#lines + 1] = "This computer"
+    lines[#lines + 1] = "System: " .. system .. " / yaca x86"
+    lines[#lines + 1] = "Computer: " .. info.computer .. ", account: " .. info.user
+    lines[#lines + 1] = "Token: " .. (admin == nil and "unknown" or admin and "administrator enabled" or "not elevated")
+    local environment = M.environment(info)
+    if environment ~= "" then lines[#lines + 1] = environment end
+    lines[#lines + 1] = ""
+    lines[#lines + 1] = M.guidance(context, info)
+    lines[#lines + 1] = ""
+    lines[#lines + 1] = "This task"
+    lines[#lines + 1] = "Workspace: " .. context.workspace
+    lines[#lines + 1] = "Local date: " .. os.date("%Y-%m-%d")
     local instructions = M.instructions(context.workspace, context.data_dir)
     if instructions ~= "" then
         lines[#lines + 1] = ""

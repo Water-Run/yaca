@@ -1,0 +1,107 @@
+--[[
+Author: WaterRun
+Date: 2026-12-14
+File: prompts.lua
+Description: Settings page for the system prompt: the working approach, standing rules that can be switched on or off, and a read-only view of what yaca tells the model about this computer. Changes apply after a restart, so the prompt stays identical during a run.
+]]
+
+local native = require("yaca.native")
+local kit = require("yaca.ui.kit")
+local config = require("yaca.config")
+local prompt = require("yaca.agent.prompt")
+local t = require("yaca.i18n").t
+local M = {}
+
+-- Find the position of a value in a list.
+--@param list table Array.
+--@param value any Wanted entry.
+--@return integer One-based index, or 1 when absent.
+local function position(list, value)
+    for i, item in ipairs(list) do if item == value then return i end end
+    return 1
+end
+
+-- Build the prompt page inside the settings tab.
+--@param owner table Settings section that owns the form.
+--@param app table Application with shared preferences.
+--@param saved function Applies committed preferences to open pages.
+--@return integer Form handle.
+--@effect Writes the configuration whenever a choice changes; the running prompt is unchanged until a restart.
+function M.show(owner, app, saved)
+    local settings = app.settings
+    local form = kit.form(owner, { text = t("prompts_title"), resize = true, min_width = 560, min_height = 560 })
+    local style = kit.radios(form, config.styles, position(config.styles, settings.prompt_style))
+    local style_help = kit.create("label", form, { small = true, muted = true })
+    for i, id in ipairs(style) do native.ui_tip(id, t("style_" .. config.styles[i])) end
+    local rules = {}
+    for i, rule in ipairs(prompt.RULES) do
+        rules[i] = { key = rule[1], check = kit.create("check", form, { text = t("rule_" .. rule[1]) }) }
+        native.ui_tip(rules[i].check, rule[3])
+    end
+    local environment = kit.create("multiline", form, { readonly = true })
+    local note = kit.create("label", form, { small = true, muted = true })
+    local _, info = prompt.system_line()
+    local text = prompt.environment(info)
+    native.ui_text(environment, ((text ~= "" and text or t("prompt_env_none")):gsub("\n", "\r\n")))
+    -- Show the stored choices and whether they differ from the prompt in use.
+    --@param none Reads the shared preferences and their startup snapshot.
+    --@return nil No return value.
+    --@effect Updates control states and the restart note.
+    local function reload()
+        local running = settings.startup and settings.startup.prompt or {}
+        local pending = running.style ~= nil and running.style ~= settings.prompt_style
+        for i, row in ipairs(rules) do
+            local chosen = settings.prompt_rules and settings.prompt_rules[row.key]
+            if chosen == nil then chosen = prompt.RULES[i][2] end
+            native.ui_checked(row.check, chosen)
+            local was = running.rules and running.rules[row.key]
+            if was == nil then was = prompt.RULES[i][2] end
+            if was ~= chosen then pending = true end
+        end
+        native.ui_text(style_help, t("style_" .. settings.prompt_style))
+        native.ui_text(note, pending and "*  " .. t("restart_saved") or t("prompt_restart_note"))
+    end
+    -- Commit the visible choices.
+    --@param event table|nil Control notification.
+    --@return nil No return value.
+    --@effect Saves the configuration and refreshes dependent pages.
+    local function changed(event)
+        local chosen = {}
+        for _, row in ipairs(rules) do chosen[row.key] = native.ui_checked(row.check) end
+        local ok, err = config.change(settings, { prompt_style = config.styles[kit.radio_index(style)], prompt_rules = chosen })
+        if not ok then native.ui_message(form, t("prompts_title"), tostring(err), "error") end
+        reload()
+        if ok then saved() end
+    end
+    for _, id in ipairs(style) do kit.on(id, "click", changed) end
+    for _, row in ipairs(rules) do kit.on(row.check, "click", changed) end
+    -- Approach on top, the standing rules in two columns, then the environment summary.
+    --@param w integer Logical width.
+    --@param h integer Logical height.
+    --@return nil No return value.
+    --@effect Positions every control of the page.
+    kit.reflow(form, function(w, h)
+        local x, y, span = kit.group(form, 1, t("prompt_style"), 12, 6, w - 24, 104)
+        local step = math.min(150, span // 5)
+        for i, radio in ipairs(style) do kit.place(radio, x + (i - 1) * step, y, step - 4, 25) end
+        kit.place(style_help, x, y + 32, span, 38)
+        local rows = (#rules + 1) // 2
+        x, y, span = kit.group(form, 2, t("prompt_rules"), 12, 120, w - 24, 32 + rows * 32)
+        local half = (span - 16) // 2
+        for i, row in ipairs(rules) do
+            local column, line = (i - 1) // rows, (i - 1) % rows
+            kit.place(row.check, x + column * (half + 16), y + line * 32, half, 26)
+        end
+        local top = 120 + 42 + rows * 32
+        x, y, span = kit.group(form, 3, t("prompt_environment"), 12, top, w - 24, math.max(120, h - top - 58))
+        kit.place(environment, x, y, span, math.max(60, h - top - 96))
+        kit.place(note, 14, h - 48, w - 28, 40)
+    end)
+    kit.on(form, "reload", reload)
+    reload()
+    kit.show_modal(form, owner)
+    native.ui_focus(style[1])
+    return form
+end
+
+return M

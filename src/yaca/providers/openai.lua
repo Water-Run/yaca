@@ -103,6 +103,10 @@ function M.feed(state, event_name, data, emit)
     if type(chunk.usage) == "table" then
         state.usage.input = math.tointeger(chunk.usage.prompt_tokens) or state.usage.input
         state.usage.output = math.tointeger(chunk.usage.completion_tokens) or state.usage.output
+        -- Prompt tokens served from the provider's cache: DeepSeek and OpenAI report them differently.
+        local details = type(chunk.usage.prompt_tokens_details) == "table" and chunk.usage.prompt_tokens_details or {}
+        state.usage.cached = math.tointeger(chunk.usage.prompt_cache_hit_tokens) or math.tointeger(details.cached_tokens)
+            or state.usage.cached
     end
     local choice = type(chunk.choices) == "table" and chunk.choices[1] or nil
     if type(choice) ~= "table" then return nil end

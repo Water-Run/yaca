@@ -1313,6 +1313,60 @@ function M.options(owner, settings, saved, navigate)
         local ok, err = native.ui_file(owner.root, settings.data_dir, "folder")
         if not ok then native.ui_message(form, t("data_files"), tostring(err), "error") end
     end)
+    -- Where the data lives: beside the program, for this Windows user or in a chosen folder.
+    local datadir = require("yaca.datadir")
+    local where = datadir.current or { mode = "portable", reason = "found", others = {} }
+    local spots = { "portable", "device", "custom" }
+    local spot = kit.radios(form, { t("data_portable"), t("data_device"), t("data_custom") }, index_of(spots, where.mode))
+    local spot_path = kit.create("edit", form, { text = where.mode == "custom" and settings.data_dir or "", tip = t("data_custom_tip") })
+    local spot_note = kit.create("label", form, { muted = true, small = true })
+    local move = kit.create("button", form, { text = t("data_switch") })
+    local reset = kit.create("button", form, { text = t("factory_reset"), danger = true })
+    local lines = { t("data_where_" .. (where.reason == "argument" and "argument" or where.mode)) }
+    for _, other in ipairs(where.others or {}) do lines[#lines + 1] = t("data_other", other.dir) end
+    if datadir.unreachable then lines[#lines + 1] = t("data_unreachable", datadir.unreachable) end
+    native.ui_text(spot_note, table.concat(lines, "\n"))
+    -- Offer the switch only for a different place, and the path field only for a chosen folder.
+    --@param event table|nil Radio click or path edit.
+    --@return nil No return value.
+    --@effect Enables the path field and the switch button.
+    local function spot_state(event)
+        local mode = spots[kit.radio_index(spot)]
+        native.ui_enable(spot_path, mode == "custom")
+        local path = util.trim(native.ui_text(spot_path))
+        native.ui_enable(move, mode ~= where.mode or (mode == "custom" and path ~= "" and path:lower() ~= settings.data_dir:lower()))
+    end
+    for _, radio in ipairs(spot) do kit.on(radio, "click", spot_state) end
+    kit.on(spot_path, "change", spot_state)
+    -- Copy the data to the chosen place, keep the old folder as a backup and restart there.
+    --@param event table Button click.
+    --@return nil No return value.
+    --@effect Moves the data folder for the next start and restarts after confirmation.
+    kit.on(move, "click", function(event)
+        local mode = spots[kit.radio_index(spot)]
+        local path = mode == "custom" and util.trim(native.ui_text(spot_path)) or nil
+        local shown = mode == "custom" and path or mode == "device" and where.candidates and where.candidates.device
+            or where.candidates and where.candidates.portable or ""
+        if native.ui_message(form, t("data_files"), t("data_switch_confirm", shown), "yesno") ~= "yes" then return end
+        local target, outcome, detail = datadir.relocate(mode, path)
+        if not target then
+            native.ui_message(form, t("data_files"), t("data_switch_failed", outcome .. (detail and (": " .. detail) or "")), "error")
+            return
+        end
+        settings.data_dir, settings.frozen = target, true
+        navigate("restart_now")
+    end)
+    -- Set the configuration aside and restart with defaults, keeping every chat.
+    --@param event table Button click.
+    --@return nil No return value.
+    --@effect Renames config.ini and restarts after confirmation.
+    kit.on(reset, "click", function(event)
+        if native.ui_message(form, t("factory_reset"), t("factory_reset_confirm"), "yesno") ~= "yes" then return end
+        local ok, err = datadir.reset(settings)
+        if not ok then native.ui_message(form, t("factory_reset"), t("factory_reset_failed", err), "error") return end
+        navigate("restart_now")
+    end)
+    spot_state()
     local count_label = kit.create("label", form, { text = t("recent_limit") })
     local app_modes = require("yaca.agent.control").modes
     local access = kit.radios(form, { t("app_off"), t("app_read"), t("app_control") }, index_of(app_modes, settings.control_mode))
@@ -1367,15 +1421,21 @@ function M.options(owner, settings, saved, navigate)
         kit.place(note, wide and x or rx + 286, wide and y + 38 or ry,
             wide and span or span - 286, 38)
         local stack = wide and 0 or 30
-        native.ui_extent(form, 616 + offset + stack)
-        x, y, span = kit.group(form, 5, t("data_files"), 12, 438 + offset, page, 65 + stack)
+        native.ui_extent(form, 786 + offset + stack)
+        x, y, span = kit.group(form, 5, t("data_files"), 12, 438 + offset, page, 235 + stack)
         local links = i18n.language == "zh" and 276 or 386
         kit.place(directory, x, y + 3, wide and span - links - 8 or span, 22)
         local bx = wide and x + span - links or x
         local first = links * 52 // 100
         kit.place(open_config, bx, y + stack - 4, first, 30)
         kit.place(open_data, bx + first + 4, y + stack - 4, links - first - 4, 30)
-        x, y, span = kit.group(form, 6, t("app_access"), 12, 513 + offset + stack, page, 96)
+        y = y + stack + 34
+        kit.radio_row(spot, x, y, span, 196)
+        kit.place(spot_path, x, y + 32, span, 30)
+        kit.place(spot_note, x, y + 68, span, 40)
+        kit.place(move, x, y + 112, 160, 32)
+        kit.place(reset, x + span - 180, y + 112, 180, 32)
+        x, y, span = kit.group(form, 6, t("app_access"), 12, 683 + offset + stack, page, 96)
         kit.radio_row(access, x, y, span, 142)
         kit.place(access_hint, x, y + 30, span, 37)
     end
@@ -1529,10 +1589,6 @@ function M.modes(owner, settings, saved)
         kit.items(fields[axis], { t("permitted"), t("auto_review"), t("prompt_each"), t("blocked") },
             index_of(permission.choices, settings.user_rules[axis]))
     end
-    local style_label = kit.create("label", form, { text = t("prompt_style") })
-    local style = kit.radios(form, config.styles, index_of(config.styles, settings.prompt_style))
-    local style_help = kit.create("label", form, { text = t("style_" .. settings.prompt_style), small = true, muted = true })
-    for i, id in ipairs(style) do native.ui_tip(id, t("style_" .. config.styles[i])) end
     local text = kit.create("multiline", form, { text = settings.user_prompt:gsub("\n", "\r\n") })
     local note = kit.create("label", form, { text = t("scope_note"), small = true, muted = true })
     local time_label = kit.create("label", form, { text = t("review_seconds"), tip = t("review_tip") })
@@ -1546,8 +1602,7 @@ function M.modes(owner, settings, saved)
     --@effect Keeps the rule matrix beside the mode order.
     kit.reflow(form, function(w, h)
         local narrow = w < 810
-        local wrap = w < 682
-        local extra = (narrow and 39 or 0) + (wrap and 94 or 32)
+        local extra = (narrow and 39 or 0) - 36
         h = math.max(h, 516 + extra)
         native.ui_extent(form, 516 + extra)
         local x, y, span = kit.group(form, 1, t("default_behavior"), 12, 6, w - 24, 127 + extra)
@@ -1558,16 +1613,7 @@ function M.modes(owner, settings, saved)
         kit.place(time_label, tx, ty + 6, 165, 23)
         kit.place(seconds, tx + 170, ty, 125, 30)
         kit.place(range, tx + 305, ty + 6, 74, 23)
-        kit.place(style_label, x, y + 41, 165, 24)
-        local start = x + (wrap and 0 or 170)
-        local step = wrap and math.min(146, span // 3) or math.min(127, (span - 170) // 5)
-        for i, radio in ipairs(style) do
-            local col = wrap and (i - 1) % 3 or i - 1
-            local row = wrap and (i - 1) // 3 or 0
-            kit.place(radio, start + col * step, y + (wrap and 65 or 37) + row * 29, step - 3, 25)
-        end
-        kit.place(style_help, start, y + (wrap and 123 or 67), x + span - start, wrap and 35 or 29)
-        kit.place(confirm, x, y + (wrap and 160 or 102), span, 25)
+        kit.place(confirm, x, y + (narrow and 76 or 40), span, 25)
         local mx, my, mw = kit.group(form, 2, t("mode_order"), 12, 142 + extra, split, 212)
         local rx, ry, rw = kit.group(form, 3, t("user_rules"), split + 24, 142 + extra, w - split - 36, 212)
         kit.place(modes, mx, my, mw, 136)
@@ -1622,7 +1668,7 @@ function M.modes(owner, settings, saved)
     local function apply(event)
         local changes = { default_mode = permission.order[native.ui_index(default)], user_rules = {},
             review_seconds = config.number("review_seconds", native.ui_text(seconds)),
-            prompt_style = config.styles[kit.radio_index(style)], confirm_yolo = native.ui_checked(confirm),
+            confirm_yolo = native.ui_checked(confirm),
             user_prompt = util.lf(native.ui_text(text)) }
         if changes.confirm_yolo and changes.default_mode == "yolo" and settings.default_mode ~= "yolo"
             and native.ui_message(form, "Yolo", t("default_confirm"), "yesno") ~= "yes" then
@@ -1641,7 +1687,6 @@ function M.modes(owner, settings, saved)
         native.ui_flag(range, changes.review_seconds and 0 or 1)
         native.ui_flag(note, owner.invalid and 1 or 0)
         native.ui_text(note, ok and t(changes.review_seconds and "scope_note" or "review_invalid") or tostring(err))
-        native.ui_text(style_help, t("style_" .. settings.prompt_style))
         if ok then saved() end
     end
     kit.on(up, "click", move)
@@ -1650,7 +1695,6 @@ function M.modes(owner, settings, saved)
     kit.on(modes, "reorder", move)
     kit.on(default, "select", apply)
     kit.on(confirm, "click", apply)
-    for _, id in ipairs(style) do kit.on(id, "click", apply) end
     for _, field in pairs(fields) do kit.on(field, "select", apply) end
     -- Persist only the settled prompt or the final edit on navigation.
     --@param event table Multiline edit.

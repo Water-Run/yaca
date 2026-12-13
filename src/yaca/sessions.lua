@@ -24,9 +24,14 @@ local function valid(part)
         or base:match("^COM\194[\185\178\179]$") or base:match("^LPT\194[\185\178\179]$"))
 end
 
+-- Drive letter of the removable volume holding the data folder, or nil. Workspaces on that volume are
+-- recorded under "~", so their chats are found again when the volume has another letter elsewhere.
+M.portable_drive = nil
+
 -- Map the selected Windows volume and folder to the historical relative Context tree.
 --@param workspace string Absolute drive or UNC directory.
---@return string|nil Relative directory with a canonical drive letter, or nil for unsupported names.
+--@return string|nil Relative directory with a canonical drive letter, or "~" for the data's own removable
+-- volume, or nil for unsupported names.
 function M.mirror(workspace)
     local path = util.normalize(workspace)
     if path:sub(1, 8):upper() == "\\\\?\\UNC\\" then path = "\\\\" .. path:sub(9)
@@ -34,7 +39,9 @@ function M.mirror(workspace)
     if not util.is_absolute(path) then return nil end
     path = util.canonical(path)
     local drive, tail = path:match("^(%a):\\(.*)$")
-    local segments = { drive and drive:upper() or "UNC" }
+    local root = drive and drive:upper() or "UNC"
+    if drive and root == M.portable_drive then root = "~" end
+    local segments = { root }
     for part in (tail or path):gmatch("[^\\]+") do
         if not valid(part) then return nil end
         segments[#segments + 1] = part
@@ -52,7 +59,9 @@ function M.location(id)
     if not parent or not valid(stem) then return nil end
     local drive, tail = parent:match("^([A-Z])\\(.*)$")
     local path
-    if parent:match("^[A-Z]$") then path = parent .. ":\\"
+    if (parent == "~" or parent:sub(1, 2) == "~\\") and M.portable_drive then
+        path = M.portable_drive .. ":\\" .. (parent == "~" and "" or parent:sub(3))
+    elseif parent:match("^[A-Z]$") then path = parent .. ":\\"
     elseif drive then path = drive .. ":\\" .. tail
     elseif parent:sub(1, 4) == "UNC\\" then path = "\\\\" .. parent:sub(5)
     else return nil end

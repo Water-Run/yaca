@@ -174,6 +174,10 @@ local function details(view, index)
         rows[#rows + 1] = { t("message_metrics"), metrics and M.measure(metrics) or "—" }
         rows[#rows + 1] = { t("message_tokens"), metrics and
             t("tokens", tostring(metrics.input or "—"), tostring(metrics.output or "—")) or "—" }
+        if metrics and metrics.cached then
+            rows[#rows + 1] = { t("message_cache"), t("cache_share", metrics.cached, metrics.input or 0,
+                metrics.input and metrics.input > 0 and (metrics.cached * 100 // metrics.input) or 0) }
+        end
     end
     rows[#rows + 1] = { t("total_tokens"), t("tokens", tostring(session.usage.input), tostring(session.usage.output)) }
     rows[#rows + 1] = { t("workspace_path"), session.workspace }

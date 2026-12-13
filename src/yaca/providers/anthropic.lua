@@ -114,6 +114,7 @@ function M.feed(state, event_name, data, emit)
             state.usage.input = (math.tointeger(usage.input_tokens) or 0)
                 + (math.tointeger(usage.cache_read_input_tokens) or 0)
                 + (math.tointeger(usage.cache_creation_input_tokens) or 0)
+            state.usage.cached = math.tointeger(usage.cache_read_input_tokens)
         end
     elseif kind == "content_block_start" then
         local block = type(event.content_block) == "table" and event.content_block or {}

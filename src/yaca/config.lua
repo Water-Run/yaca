@@ -61,6 +61,8 @@ end
 --@return string Absolute path of the __yaca__ folder (not created here).
 --@error Raises the native error when the executable's location cannot be determined.
 function M.data_dir()
+    local current = require("yaca.datadir").current
+    if current then return current.dir end
     local exe = assert(native.fs_exe_path())
     return util.join(util.dirname(exe), "__yaca__")
 end
@@ -251,6 +253,11 @@ local function read_settings(data_dir, document, source)
         light_end = light_end or appearance.default_end,
         animate = ini.get(document, "Interface", "Animate") ~= "0",
     }
+    settings.prompt_rules = {}
+    for _, rule in ipairs(require("yaca.agent.prompt").RULES) do
+        local value = ini.get(document, "Prompt", sound.key(rule[1]))
+        if value == nil then settings.prompt_rules[rule[1]] = rule[2] else settings.prompt_rules[rule[1]] = value ~= "0" end
+    end
     for _, event in ipairs(sound.events) do
         local value = ini.get(document, "Sound", sound.key(event))
         if value == nil then settings["sound_" .. event] = not sound.quiet[event]
@@ -267,6 +274,8 @@ end
 --@return string|nil Error message on failure.
 --@effect Replaces config.ini and installs the new INI document in settings on success.
 function M.save(settings, fill, preferences_only)
+    -- After a factory reset or a move of the data folder nothing may be written until the restart.
+    if settings.frozen then return true end
     local document = settings.document and ini.parse(ini.serialize(settings.document)) or ini.new()
     ini.set(document, "Updates", "Automatic", settings.automatic == false and "0" or "1")
     if not preferences_only then
@@ -285,6 +294,11 @@ function M.save(settings, fill, preferences_only)
         ini.set(document, "Sound", "Volume", settings.sound_volume or 70)
         for _, event in ipairs(sound.events) do
             ini.set(document, "Sound", sound.key(event), settings["sound_" .. event] == false and "0" or "1")
+        end
+        for _, rule in ipairs(require("yaca.agent.prompt").RULES) do
+            local chosen = settings.prompt_rules and settings.prompt_rules[rule[1]]
+            if chosen == nil then chosen = rule[2] end
+            ini.set(document, "Prompt", sound.key(rule[1]), chosen and "1" or "0")
         end
         ini.set(document, "Lua", "Libraries", settings.lua_libraries == false and "0" or "1")
         ini.set(document, "Lua", "TimeoutSeconds", settings.lua_timeout or 30)
@@ -458,7 +472,7 @@ local function validate(bytes)
     local format = ini.get(document, "Yaca", "Format")
     if format and format ~= "2" then return nil, "unsupported format" end
     local known = { Model = true, Agent = true, Interface = true, Input = true, Updates = true,
-        Network = true, Backup = true, Log = true, Remote = true, Lua = true, Sound = true }
+        Network = true, Backup = true, Log = true, Remote = true, Lua = true, Sound = true, Prompt = true }
     local recognized = format or #document.order == 1
     for _, name in ipairs(document.order) do
         if name == "SSH" or name:match("^Model%.") or (name:match("^Permission%.") and name ~= "Permission.User") then return nil, "legacy profiles" end
