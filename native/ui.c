@@ -75,17 +75,18 @@ typedef struct property_group {
   WCHAR title[96];
 } property_group;
 
-/* @struct ui_span Color-only metadata used to switch a streamed RichEdit between light and dark.
+/* @struct ui_span Presentation metadata used for color changes and message hit testing.
  * @field first LONG Inclusive UTF-16 position.
  * @field last LONG Exclusive UTF-16 position.
  * @field color int[2] Foreground RGB on light and dark surfaces, -1 for normal text.
  * @field back int[2] Background RGB on light and dark surfaces, -1 for the control background.
  * @field mono int This run uses the preferred fixed-width family.
+ * @field action int Positive speaker index or negative reasoning disclosure index, otherwise zero.
  */
 typedef struct ui_span {
   LONG first, last;
   int color[2], back[2];
-  int mono;
+  int mono, action;
 } ui_span;
 
 /* @struct ui_handle Registry entry mapping a Lua handle id to its window.
@@ -120,6 +121,13 @@ typedef struct ui_span {
  * @field magnification int Optional local reading zoom percentage on top of the global text size.
  * @field theme_due int Deferred palette change for an inactive read-only view, two if fonts changed too.
  * @field zoom_wheel int Fractional Ctrl+wheel motion for the local reader.
+ * @field chapters int The guide may continue into a neighbouring chapter at its document boundary.
+ * @field terminal int Line editor with private Up and Down history.
+ * @field copy_button int Optional sibling button for copying one message.
+ * @field info_button int Optional sibling button for message details.
+ * @field completed int Number of messages available for interaction.
+ * @field blocks int Document contains native table cells that need their own palette on a theme change.
+ * @field page_turn DWORD Tick of the most recent boundary change to suppress residual wheel input.
  * @field saved_line LONG First visible display line for older RichEdit fallback.
  * @field chat int The RichEdit belongs to a conversation with a follow control.
  * @field code int Editable plain-source document with application-managed syntax colors.
@@ -132,6 +140,7 @@ typedef struct ui_span {
  * @field composing int Nonzero while the input method is composing text.
  * @field reverse int Use Shift+Enter for primary submission and Enter for a newline.
  * @field reorder int Enables the dedicated priority-list renderer and drag handler.
+ * @field keycaps int Use a monospace face only for actual key combinations in the trailing field.
  * @field history int Three-line conversation entry with its own workspace path.
  * @field pinned int Accept drag and keyboard reorder without opening the item on press.
  * @field drag_edge int Direction of the short-lived bookmark edge-scroll timer.
@@ -183,6 +192,9 @@ typedef struct ui_handle {
   DWORD resize_tick;
   int resize_queued;
   int paused, chat, code, wheel, magnification, zoom_wheel, theme_due;
+  int chapters, blocks, terminal;
+  int copy_button, info_button, completed;
+  DWORD page_turn;
   LONG saved_line;
   POINT saved_scroll;
   CHARRANGE saved_range;
@@ -191,7 +203,7 @@ typedef struct ui_handle {
   RECT composer;
   int editing;
   int composing;
-  int reverse, reorder, drag_from;
+  int reverse, reorder, keycaps, drag_from;
   int history, pinned, drag_edge, drag_origin, landing;
   int drag_to, drag_grip, drag_top;
   int row_hot, row_action, row_press;
@@ -596,10 +608,7 @@ static void provider_icon(HDC dc, int id, RECT *rect)
 static void connection_light(HDC dc, RECT *box, int state)
 {
   int r = scale(4), x = box->left + r, y = (box->top + box->bottom) / 2;
-  SelectObject(dc, GetStockObject(DC_BRUSH));
-  SelectObject(dc, GetStockObject(NULL_PEN));
-  SetDCBrushColor(dc, signal_color(state == 2 ? 1 : state));
-  Ellipse(dc, x - r, y - r, x + r + 1, y + r + 1);
+  draw_symbol(dc, "status_dot", x - scale(8), y - scale(8), signal_color(state == 2 ? 1 : state));
   SetTextColor(dc, signal_color(state));
   box->left += scale(15);
 }
@@ -1042,7 +1051,7 @@ static void paint_history(const ui_handle *handle, const DRAWITEMSTRUCT *item)
   rect.left += scale(12);
   rect.right -= scale(8);
   rect.top += scale(5);
-  if (handle->pinned) {
+  if (handle->pinned && (item->itemData & 256)) {
     if (hovered || handle->drag_from) {
       RECT dot = {item->rcItem.left + scale(6), item->rcItem.top + scale(25),
                   item->rcItem.left + scale(8), item->rcItem.top + scale(27)};
@@ -1164,6 +1173,21 @@ static void paint_order(ui_handle *h);
 
 #define BOOKMARK_TIMER 0x593e
 
+/* Locate the boundary of the contiguous marked prefix without walking a long history on every pointer move.
+ * @param window HWND History list ordered with all draggable items first.
+ * @return int result Number of leading marked rows, zero for an empty list.
+ */
+static int bookmark_count(HWND window)
+{
+  int lo = 0, hi = (int)SendMessageW(window, LB_GETCOUNT, 0, 0);
+  while (lo < hi) {
+    int mid = lo + (hi - lo) / 2;
+    if (SendMessageW(window, LB_GETITEMDATA, mid, 0) & 256) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
+}
+
 /* Retire a pinned-row gesture before a data refresh, cancellation or final drop.
  * @param h ui_handle* Capturing conversation list.
  * @return void result No return value.
@@ -1191,9 +1215,9 @@ static void move_bookmark(ui_handle *h, int y, int tick)
   RECT client;
   GetClientRect(w, &client);
   int height = max(1, (int)SendMessageW(w, LB_GETITEMHEIGHT, 0, 0));
-  int count = (int)SendMessageW(w, LB_GETCOUNT, 0, 0);
+  int count = bookmark_count(w);
   int first = (int)SendMessageW(w, LB_GETTOPINDEX, 0, 0);
-  if (count < 1 || first < 0) return;
+  if (count <= first || first < 0) return;
   int edge = min(client.bottom / 4, scale(16));
   int direction = y < edge && first > 0 ? -1 :
       y >= client.bottom - edge && first + max(1, client.bottom / height) < count ? 1 : 0;
@@ -1251,7 +1275,7 @@ static LRESULT CALLBACK history_proc(HWND window, UINT message, WPARAM wparam, L
     if (message == WM_KEYDOWN && GetKeyState(VK_CONTROL) < 0 && (wparam == VK_UP || wparam == VK_DOWN)) {
       int from = (int)SendMessageW(window, LB_GETCURSEL, 0, 0) + 1;
       int to = from + (wparam == VK_UP ? -1 : 1);
-      if (from && to >= 1 && to <= SendMessageW(window, LB_GETCOUNT, 0, 0))
+      if (from && to >= 1 && max(from, to) <= bookmark_count(window))
         yaca_event_push("ui", id, "reorder", (long long)from * 65536 + to, NULL, 0);
       return 0;
     }
@@ -1294,7 +1318,7 @@ static LRESULT CALLBACK history_proc(HWND window, UINT message, WPARAM wparam, L
       }
       return 0;
     }
-    if (h->pinned && message == WM_LBUTTONDOWN && row) {
+    if (h->pinned && message == WM_LBUTTONDOWN && row && row <= bookmark_count(window)) {
       SetFocus(window);
       SetCapture(window);
       if (GetCapture() != window) return 0;
@@ -1369,6 +1393,15 @@ static void paint_row(const ui_handle *handle, const DRAWITEMSTRUCT *item)
   SendMessageW(item->hwndItem, combo ? CB_GETLBTEXT : LB_GETTEXT, item->itemID, (LPARAM)text);
   SetBkMode(dc, TRANSPARENT);
   SetTextColor(dc, ink);
+  if (!combo && item->itemData == (ULONG_PTR)-2) {
+    fill_area(dc, &rect, palette(GRAY10, COLOR_WINDOW));
+    SetTextColor(dc, palette(GRAY70, COLOR_WINDOWTEXT));
+    SelectObject(dc, g_font_strong);
+    rect.left += scale(10);
+    DrawTextW(dc, text, -1, &rect, DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
+    return;
+  }
+  if (!combo && item->itemData == (ULONG_PTR)-3) rect.left += scale(10);
   SelectObject(dc, active ? g_font_strong : g_font_ui);
   if (active) {
     RECT line = rect;
@@ -1423,7 +1456,7 @@ static void paint_row(const ui_handle *handle, const DRAWITEMSTRUCT *item)
         lamp.left = rect.right - scale(106);
         connection_light(dc, &lamp, data >> 16);
       }
-      SelectObject(dc, g_font_mono);
+      SelectObject(dc, handle->keycaps ? g_font_mono : g_font_ui);
       DrawTextW(dc, shortcut, -1, &rect, DT_SINGLELINE | DT_VCENTER | DT_RIGHT | DT_NOPREFIX);
       SelectObject(dc, g_font_ui);
       SetTextColor(dc, ink);
@@ -2172,18 +2205,8 @@ static void paint_choice(HWND window, HDC dc)
     fill_area(dc, &rect, g_handles[handle_id(GetParent(window))].kind == UI_PAGE ? GRAY10 : CANVAS);
     SetRect(&box, scale(4), top, scale(20), top + scale(16));
     if (handle->radio) {
-      SelectObject(dc, GetStockObject(NULL_PEN));
-      SelectObject(dc, GetStockObject(DC_BRUSH));
-      SetDCBrushColor(dc, enabled ? (checked ? ACCENT : GRAY70) : GRAY50);
-      Ellipse(dc, box.left, box.top, box.right, box.bottom);
-      InflateRect(&box, -scale(1), -scale(1));
-      SetDCBrushColor(dc, CANVAS);
-      Ellipse(dc, box.left, box.top, box.right, box.bottom);
-      if (checked) {
-        InflateRect(&box, -scale(3), -scale(3));
-        SetDCBrushColor(dc, enabled ? BLUE : GRAY50);
-        Ellipse(dc, box.left, box.top, box.right, box.bottom);
-      }
+      draw_symbol(dc, checked ? "radio_on" : "radio", box.left, box.top,
+                  enabled ? (checked ? BLUE : GRAY70) : GRAY50);
     } else if (checked) {
       HPEN pen = CreatePen(PS_SOLID, scale(2), PAPER);
       fill_area(dc, &box, enabled ? ACCENT : GRAY50);
@@ -2714,11 +2737,13 @@ static LRESULT paint_page_action(const DRAWITEMSTRUCT *item)
   const page_action *row = submenu ? &page_more : &page_menu[item->itemID - 1];
   HDC dc = item->hDC;
   RECT area = item->rcItem;
-  int saved = SaveDC(dc), hot = item->itemState & ODS_SELECTED;
-  COLORREF ink = palette(hot ? BLUE : INK, hot ? COLOR_HIGHLIGHTTEXT : COLOR_WINDOWTEXT);
+  int disabled = item->itemState & (ODS_DISABLED | ODS_GRAYED);
+  int saved = SaveDC(dc), hot = !disabled && (item->itemState & ODS_SELECTED);
+  COLORREF ink = disabled ? palette(GRAY60, COLOR_GRAYTEXT) :
+      palette(hot ? BLUE : INK, hot ? COLOR_HIGHLIGHTTEXT : COLOR_WINDOWTEXT);
   fill_area(dc, &area, palette(hot ? HOVER : CANVAS, hot ? COLOR_HIGHLIGHT : COLOR_WINDOW));
   draw_symbol(dc, row->symbol, area.left + scale(10), (area.top + area.bottom - scale(16)) / 2,
-              palette(hot ? BLUE : GRAY70, hot ? COLOR_HIGHLIGHTTEXT : COLOR_WINDOWTEXT));
+              disabled ? ink : palette(hot ? BLUE : GRAY70, hot ? COLOR_HIGHLIGHTTEXT : COLOR_WINDOWTEXT));
   area.left += scale(37);
   SelectObject(dc, g_font_ui);
   SetTextColor(dc, ink);
@@ -2741,7 +2766,7 @@ static LRESULT paint_page_action(const DRAWITEMSTRUCT *item)
 }
 
 /* Lua: ui_popup(button, captions, pointer, symbols, firstExtra, extraTitle, fromTray) opens a native menu.
- * @param L lua_State* Anchor, captions, pointer flag, icons, submenu boundary and title, optional tray source.
+ * @param L lua_State* Anchor, captions, cursor flag or placement options, icons, submenu boundary and title, optional tray source.
  * @return int result One-based selection or zero when dismissed.
  * @effect Opens the popup at the anchor or cursor. Tray actions restore the frame before returning.
  * @ownership Destroys the native menu and releases converted captions.
@@ -2752,7 +2777,15 @@ static int l_ui_popup(lua_State *L)
   HWND button = check_handle(L, 1)->window;
   RECT r;
   GetWindowRect(button, &r);
-  if (lua_toboolean(L, 3)) {
+  int above = 0, disabled = 0;
+  if (lua_istable(L, 3)) {
+    lua_getfield(L, 3, "above");
+    above = lua_toboolean(L, -1);
+    lua_pop(L, 1);
+    lua_getfield(L, 3, "disabled");
+    disabled = (int)lua_tointeger(L, -1);
+    lua_pop(L, 1);
+  } else if (lua_toboolean(L, 3)) {
     POINT pt;
     if (GetCursorPos(&pt)) { r.left = pt.x; r.bottom = pt.y; }
   }
@@ -2780,14 +2813,15 @@ static int l_ui_popup(lua_State *L)
       lua_rawgeti(L, 4, i);
       lstrcpynA(row->symbol, luaL_optstring(L, -1, ""), 16);
       lua_pop(L, 1);
-      AppendMenuW(target, MF_OWNERDRAW, i, (LPCWSTR)row);
+      AppendMenuW(target, MF_OWNERDRAW | (i == disabled ? MF_GRAYED : 0), i, (LPCWSTR)row);
     } else AppendMenuW(target, caption[0] ? MF_STRING : MF_SEPARATOR, i, caption);
     free(caption);
     lua_pop(L, 1);
   }
   int from_tray = button == tray_owner && tray_enabled && lua_toboolean(L, 7);
   if (from_tray) SetForegroundWindow(button);
-  int index = menu ? TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, r.left, r.bottom, 0,
+  int index = menu ? TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON | (above ? TPM_BOTTOMALIGN : 0),
+      r.left, above ? r.top - scale(4) : r.bottom, 0,
       GetAncestor(button, GA_ROOT), NULL) : 0;
   if (menu) DestroyMenu(menu);
   if (from_tray) {
@@ -3350,7 +3384,7 @@ static void track_reader(int id, int direction)
   SCROLLINFO info = {.cbSize = sizeof(info), .fMask = SIF_POS | SIF_RANGE | SIF_PAGE};
   if (!view->chat || view->flag || view->sizing || !GetScrollInfo(view->window, SB_VERT, &info)) return;
   int end = max(info.nMin, info.nMax - max(0, (int)info.nPage - 1));
-  int paused = end > info.nMin && (direction < 0 || info.nPos < end - scale(3));
+  int paused = info.nPage && end > info.nMin && (direction < 0 || info.nPos < end - scale(3));
   SCROLLINFO horizontal = {.cbSize = sizeof(horizontal), .fMask = SIF_POS | SIF_PAGE};
   if (GetScrollInfo(view->window, SB_HORZ, &horizontal) && horizontal.nPage && horizontal.nPos > 0)
     paused = 1;
@@ -3401,6 +3435,93 @@ static void follow_bottom(ui_handle *view)
   view->sizing = was_sizing;
 }
 
+/* Dismiss the transient toolbar without changing the document, selection or reading position.
+ * @param view ui_handle* Transcript owning two sibling buttons.
+ * @return void result No return value.
+ * @effect Hides any displayed message actions and resets their identity.
+ */
+static void hide_actions(ui_handle *view)
+{
+  if (!view->copy_button || !view->row_hot) return;
+  KillTimer(view->window, 0x59a1);
+  view->row_hot = 0;
+  ShowWindow(g_handles[view->copy_button].window, SW_HIDE);
+  ShowWindow(g_handles[view->info_button].window, SW_HIDE);
+}
+
+/* Resolve a speaker or reasoning header by its first character on the hit-tested display line.
+ * @param view ui_handle* Conversation transcript and ordered style ranges.
+ * @param point POINTL Pointer in client coordinates.
+ * @param top LONG* Receives the top of the header in client pixels.
+ * @return int result Positive message index, negative disclosure index or zero for ordinary prose.
+ */
+static int message_at(ui_handle *view, POINTL point, LONG *top)
+{
+  HWND w = view->window;
+  LONG at = (LONG)SendMessageW(w, EM_CHARFROMPOS, 0, (LPARAM)&point);
+  LONG line = (LONG)SendMessageW(w, EM_EXLINEFROMCHAR, 0, at);
+  LONG first = (LONG)SendMessageW(w, EM_LINEINDEX, line, 0);
+  if (first < 0 || !view->used) return 0;
+  size_t lo = 0, hi = view->used;
+  while (lo < hi) {
+    size_t mid = lo + (hi - lo) / 2;
+    if (view->spans[mid].first < first) lo = mid + 1;
+    else hi = mid;
+  }
+  if (lo >= view->used || view->spans[lo].first != first || !view->spans[lo].action) return 0;
+  POINTL p = {0, 0};
+  SendMessageW(w, EM_POSFROMCHAR, (WPARAM)&p, first);
+  if (point.y < p.y || point.y - p.y > scale(28)) return 0;
+  *top = p.y;
+  return view->spans[lo].action;
+}
+
+/* Position the two real toolbar buttons over the unused right end of a completed message header.
+ * @param view ui_handle* Owning transcript.
+ * @param action int One-based message number or zero to hide.
+ * @param y LONG Header top in transcript pixels.
+ * @return void result No return value.
+ * @effect Moves only sibling buttons. The RichEdit document does not reflow.
+ */
+static void show_actions(ui_handle *view, int action, LONG y)
+{
+  if (action < 1 || action > view->completed) { hide_actions(view); return; }
+  RECT box;
+  GetClientRect(view->window, &box);
+  if (y < 0 || y >= box.bottom - scale(14) || box.right < scale(240)) { hide_actions(view); return; }
+  if (!view->row_hot) {
+    TRACKMOUSEEVENT leave = {sizeof(leave), TME_LEAVE, view->window, 0};
+    TrackMouseEvent(&leave);
+  }
+  view->row_hot = action;
+  POINT point = {box.right - scale(58), max(0, y - scale(3))};
+  MapWindowPoints(view->window, GetParent(view->window), &point, 1);
+  SetWindowPos(g_handles[view->copy_button].window, HWND_TOP, point.x, point.y,
+      scale(26), scale(23), SWP_NOACTIVATE | SWP_SHOWWINDOW);
+  SetWindowPos(g_handles[view->info_button].window, HWND_TOP, point.x + scale(28), point.y,
+      scale(26), scale(23), SWP_NOACTIVATE | SWP_SHOWWINDOW);
+}
+
+/* Bind toolbar siblings or retrieve the message currently under their pointer.
+ * @param L lua_State* Transcript handle and optional copy button, information button and completed count.
+ * @return int result One visible message index for a query, otherwise no values.
+ * @effect Associates only controls from the same page. No message text crosses the native boundary.
+ * @error Rejects mismatched or stale handles.
+ */
+static int l_ui_actions(lua_State *L)
+{
+  ui_handle *view = check_handle(L, 1);
+  if (lua_gettop(L) == 1) { lua_pushinteger(L, view->row_hot); return 1; }
+  ui_handle *copy = check_handle(L, 2), *info = check_handle(L, 3);
+  luaL_argcheck(L, view->kind == UI_RICH && copy->kind == UI_BUTTON && info->kind == UI_BUTTON &&
+                copy->parent == view->parent && info->parent == view->parent, 1, "invalid toolbar");
+  view->copy_button = (int)lua_tointeger(L, 2);
+  view->info_button = (int)lua_tointeger(L, 3);
+  view->completed = (int)luaL_checkinteger(L, 4);
+  if (view->row_hot > view->completed) hide_actions(view);
+  return 0;
+}
+
 /* Track scrolling after scrollbar, keyboard and mouse input.
  * @param window HWND Read-only RichEdit used by a chat or document.
  * @param message UINT Native control message.
@@ -3412,6 +3533,32 @@ static void follow_bottom(ui_handle *view)
 static LRESULT CALLBACK transcript_proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
 {
   int id = handle_id(window);
+  if (id && g_handles[id].copy_button) {
+    ui_handle *view = g_handles + id;
+    if (message == WM_MOUSEMOVE || message == WM_LBUTTONDOWN) {
+      POINTL pt = {(short)LOWORD(lparam), (short)HIWORD(lparam)};
+      LONG top = 0;
+      int action = message_at(view, pt, &top);
+      if (message == WM_MOUSEMOVE) {
+        if (view->row_hot) KillTimer(window, 0x59a1);
+        if (action != view->row_hot) show_actions(view, action, top);
+        if (action < 0) SetCursor(LoadCursorW(NULL, IDC_HAND));
+      } else if (action < 0) {
+        yaca_event_push("ui", id, "disclose", -action, NULL, 0);
+        return 0;
+      }
+    } else if (message == WM_MOUSELEAVE && view->row_hot) {
+      /* The pointer briefly leaves the document when moving to a sibling toolbar button. */
+      SetTimer(window, 0x59a1, 240, NULL);
+    } else if (message == WM_TIMER && wparam == 0x59a1) {
+      POINT pt;
+      GetCursorPos(&pt);
+      HWND hit = WindowFromPoint(pt);
+      if (hit != g_handles[view->copy_button].window && hit != g_handles[view->info_button].window) hide_actions(view);
+      return 0;
+    } else if (message == WM_SIZE || message == WM_SHOWWINDOW || message == WM_VSCROLL ||
+               message == WM_HSCROLL || message == WM_MOUSEWHEEL || message == WM_KEYDOWN) hide_actions(view);
+  }
   if (id && (message == WM_PAINT || message == WM_PRINTCLIENT) && !g_handles[id].flag && g_handles[id].theme_due)
     recolor(g_handles + id, g_handles[id].theme_due == 2);
   if (id && message == WM_SIZE && g_handles[id].chat && !g_handles[id].flag && !g_handles[id].sizing &&
@@ -3458,7 +3605,21 @@ static LRESULT CALLBACK transcript_proc(HWND window, UINT message, WPARAM wparam
     }
   }
   if (id && message == WM_MOUSEWHEEL && !(LOWORD(wparam) & (MK_CONTROL | MK_SHIFT))) {
-    int move = document_wheel(g_handles + id, (short)HIWORD(wparam));
+    ui_handle *view = g_handles + id;
+    int delta = (short)HIWORD(wparam);
+    if (view->chapters && !view->flag && delta) {
+      SCROLLINFO info = {.cbSize = sizeof(info), .fMask = SIF_ALL};
+      int scrollbar = GetScrollInfo(window, SB_VERT, &info) && info.nPage;
+      int at_end = !scrollbar || (delta > 0 ? info.nPos <= info.nMin :
+          info.nPos + (int)info.nPage >= info.nMax - 1);
+      if (at_end && abs(delta) >= WHEEL_DELTA && (!view->page_turn || GetTickCount() - view->page_turn >= 450)) {
+        view->page_turn = GetTickCount();
+        view->wheel = 0;
+        yaca_event_push("ui", id, "chapter", delta > 0 ? -1 : 1, NULL, 0);
+        return 0;
+      }
+    }
+    int move = document_wheel(view, delta);
     if (move) track_reader(id, move);
     return 0;
   }
@@ -3741,6 +3902,93 @@ static void rich_colors(CHARFORMAT2W *format, const ui_span *span)
   else format->crBackColor = RGB(back >> 16, back >> 8, back);
 }
 
+/* Rebuild a workspace tree's own three local images for its current palette and DPI.
+ * @param window HWND Tree using drive, folder and conversation images.
+ * @return void result No return value.
+ * @effect Replaces the normal image list without asking the shell to inspect any drive.
+ * @ownership Destroys the previous image list after replacement and releases all temporary GDI objects.
+ */
+static void workspace_icons(HWND window)
+{
+  static const char *names[] = {"drive", "folder", "chat"};
+  int side = scale(16), width = side + scale(4);
+  COLORREF base = palette(CANVAS, COLOR_WINDOW);
+  HDC screen = GetDC(window);
+  HDC dc = screen ? CreateCompatibleDC(screen) : NULL;
+  HBITMAP bitmap = dc ? CreateCompatibleBitmap(screen, width, side) : NULL;
+  HIMAGELIST images = bitmap ? ImageList_Create(width, side, ILC_COLOR32 | ILC_MASK, 3, 0) : NULL;
+  if (images) {
+    HGDIOBJ previous = SelectObject(dc, bitmap);
+    RECT area = {0, 0, width, side};
+    for (int i = 0; i < 3; ++i) {
+      fill_area(dc, &area, base);
+      draw_symbol(dc, names[i], 0, 0, palette(i == 2 ? GRAY70 : BLUE, COLOR_WINDOWTEXT));
+      SelectObject(dc, previous);
+      if (ImageList_AddMasked(images, bitmap, base) < 0) {
+        ImageList_Destroy(images);
+        images = NULL;
+        break;
+      }
+      SelectObject(dc, bitmap);
+    }
+    SelectObject(dc, previous);
+    if (images) {
+      HIMAGELIST prior = TreeView_SetImageList(window, images, TVSIL_NORMAL);
+      if (prior) ImageList_Destroy(prior);
+    }
+  }
+  if (bitmap) DeleteObject(bitmap);
+  if (dc) DeleteDC(dc);
+  if (screen) ReleaseDC(window, screen);
+}
+
+/* Report a hovered node through the event pump without selecting it or touching the filesystem.
+ * @param window HWND Workspace tree.
+ * @param message UINT Tree window message.
+ * @param wparam WPARAM Standard message argument.
+ * @param lparam LPARAM Client pointer position or standard argument.
+ * @return LRESULT result Original tree procedure's result.
+ * @effect Clears stale tips while scrolling and emits an event only when the item changes.
+ * @ownership Releases the tree's private image list at destruction.
+ */
+static LRESULT CALLBACK workspace_proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
+{
+  WNDPROC prior = (WNDPROC)GetPropW(window, L"YacaWorkspaceProc");
+  if (!prior) return DefWindowProcW(window, message, wparam, lparam);
+  int id = handle_id(window);
+  if (id && (message == WM_MOUSEMOVE || message == WM_MOUSELEAVE || message == WM_MOUSEWHEEL ||
+             message == WM_VSCROLL || message == WM_HSCROLL || message == TVM_DELETEITEM ||
+             message == WM_SHOWWINDOW || message == WM_LBUTTONDOWN)) {
+    ui_handle *h = g_handles + id;
+    int serial = 0;
+    if (message == WM_MOUSEMOVE) {
+      TVHITTESTINFO hit = {0};
+      hit.pt.x = (short)LOWORD(lparam);
+      hit.pt.y = (short)HIWORD(lparam);
+      TVITEMW node = {0};
+      node.mask = TVIF_PARAM;
+      node.hItem = TreeView_HitTest(window, &hit);
+      if (node.hItem && (hit.flags & TVHT_ONITEM) && SendMessageW(window, TVM_GETITEMW, 0, (LPARAM)&node))
+        serial = (int)node.lParam;
+    }
+    if (h->row_hot != serial) {
+      if (h->tip) SendMessageW(h->tip, TTM_POP, 0, 0);
+      if (serial) {
+        TRACKMOUSEEVENT track = {sizeof(track), TME_LEAVE, window, 0};
+        TrackMouseEvent(&track);
+      }
+      h->row_hot = serial;
+      yaca_event_push("ui", id, "hover", serial, NULL, 0);
+    }
+  }
+  if (message == WM_DESTROY) {
+    HIMAGELIST images = TreeView_SetImageList(window, NULL, TVSIL_NORMAL);
+    if (images) ImageList_Destroy(images);
+  }
+  if (message == WM_NCDESTROY) RemovePropW(window, L"YacaWorkspaceProc");
+  return CallWindowProcW(prior, window, message, wparam, lparam);
+}
+
 /* Track only the color coordinates of formatted runs, never another copy of the text.
  * @param handle ui_handle* RichEdit metadata.
  * @param run const_ui_span* Completed run in UTF-16 positions, with both color pairs.
@@ -3750,10 +3998,10 @@ static void rich_colors(CHARFORMAT2W *format, const ui_span *span)
  */
 static void remember_colors(ui_handle *handle, const ui_span *run)
 {
-  if (run->first >= run->last || (!run->mono && run->color[0] < 0 && run->back[0] < 0)) return;
+  if (run->first >= run->last || (!run->action && !run->mono && run->color[0] < 0 && run->back[0] < 0)) return;
   if (handle->used) {
     ui_span *span = &handle->spans[handle->used - 1];
-    if (span->last == run->first && span->mono == run->mono && !memcmp(span->color, run->color, sizeof(span->color)) &&
+    if (!span->action && !run->action && span->last == run->first && span->mono == run->mono && !memcmp(span->color, run->color, sizeof(span->color)) &&
         !memcmp(span->back, run->back, sizeof(span->back))) {
       span->last = run->last;
       return;
@@ -3842,6 +4090,7 @@ static void recolor(ui_handle *handle, int faces)
 {
   handle->theme_due = 0;
   HWND window = handle->window;
+  if (handle->blocks) yaca_event_push("ui", handle_id(window), "format_blocks", 0, NULL, 0);
   CHARRANGE selection;
   POINT position = {0, 0};
   int visible = (GetWindowLongW(window, GWL_STYLE) & WS_VISIBLE) != 0;
@@ -3939,6 +4188,7 @@ static int l_ui_theme(lua_State *L)
         TreeView_SetBkColor(handle->window, palette(CANVAS, COLOR_WINDOW));
         TreeView_SetTextColor(handle->window, palette(INK, COLOR_WINDOWTEXT));
         TreeView_SetLineColor(handle->window, palette(GRAY50, COLOR_GRAYTEXT));
+        if (GetPropW(handle->window, L"YacaWorkspaceProc")) workspace_icons(handle->window);
       }
       InvalidateRect(handle->window, NULL, TRUE);
     }
@@ -4067,6 +4317,7 @@ static int l_ui_create(lua_State *L)
     break;
   case UI_TREE:
     class_name = WC_TREEVIEWW;
+    if (option_flag(L, "workspace_tree")) style |= TVS_NOTOOLTIPS;
     style |= WS_TABSTOP | TVS_HASBUTTONS | TVS_HASLINES | TVS_LINESATROOT | TVS_SHOWSELALWAYS | TVS_DISABLEDRAGDROP;
     break;
   case UI_BOOK:
@@ -4219,10 +4470,16 @@ static int l_ui_create(lua_State *L)
     SendMessageW(window, TV_FIRST + 44, 0x0004, 0x0004);
     TreeView_SetItemHeight(window, scale(24));
     TreeView_SetIndent(window, scale(17));
+    if (option_flag(L, "workspace_tree") &&
+        SetPropW(window, L"YacaWorkspaceProc", (HANDLE)GetWindowLongPtrW(window, GWLP_WNDPROC))) {
+      SetWindowLongPtrW(window, GWLP_WNDPROC, (LONG_PTR)workspace_proc);
+      workspace_icons(window);
+    }
   }
   if (kind == UI_LIST) {
     g_handles[id].density = option_int(L, "row_height", 0);
     g_handles[id].reorder = option_flag(L, "reorder");
+    g_handles[id].keycaps = option_flag(L, "keycaps");
     g_handles[id].history = option_flag(L, "history");
     g_handles[id].pinned = g_handles[id].history && option_flag(L, "pinned");
     SendMessageW(window, LB_SETITEMHEIGHT, 0, scale(g_handles[id].density ? g_handles[id].density :
@@ -4256,6 +4513,7 @@ static int l_ui_create(lua_State *L)
     SetWindowLongPtrW(window, GWLP_WNDPROC, (LONG_PTR)input_proc);
   }
   if (kind == UI_INPUT || kind == UI_MULTILINE || kind == UI_EDIT) {
+    g_handles[id].terminal = kind == UI_EDIT && option_flag(L, "terminal");
     SendMessageW(window, EM_SETLIMITTEXT, kind == UI_EDIT ? 4096 : 0x7ffffffe, 0);
   }
   if (kind == UI_RICH) {
@@ -4269,6 +4527,7 @@ static int l_ui_create(lua_State *L)
       SendMessageW(window, EM_SETTARGETDEVICE, 0, 0);
       SendMessageW(window, EM_SETUNDOLIMIT, 0, 0);
       g_handles[id].chat = option_flag(L, "chat");
+      g_handles[id].chapters = option_flag(L, "chapters");
       g_transcript_proc = (WNDPROC)GetWindowLongPtrW(window, GWLP_WNDPROC);
       SetWindowLongPtrW(window, GWLP_WNDPROC, (LONG_PTR)transcript_proc);
     }
@@ -4466,6 +4725,7 @@ static void refresh_metrics(int dpi)
       if (h->kind == UI_TREE) {
         TreeView_SetItemHeight(window, scale(24));
         TreeView_SetIndent(window, scale(17));
+        if (GetPropW(window, L"YacaWorkspaceProc")) workspace_icons(window);
       } else if (h->kind == UI_COMBO) {
         SendMessageW(window, CB_SETITEMHEIGHT, (WPARAM)-1, scale(28));
         SendMessageW(window, CB_SETITEMHEIGHT, 0, scale(30));
@@ -4686,10 +4946,10 @@ static int l_ui_show(lua_State *L)
   return 0;
 }
 
-/* Lua: ui_focus(id, end?) moves keyboard focus to a control.
- * @param L lua_State* Handle id and optional true to put the caret after a prefilled edit value.
+/* Lua: ui_focus(id, placement?) moves keyboard focus to a control.
+ * @param L lua_State* Handle id and optional true for end of text or "all" for initial path replacement.
  * @return int result 0 values.
- * @effect Changes keyboard focus and optionally collapses the edit selection at its end.
+ * @effect Changes keyboard focus and optionally adjusts the edit selection.
  */
 static int l_ui_focus(lua_State *L)
 {
@@ -4697,7 +4957,8 @@ static int l_ui_focus(lua_State *L)
   SetFocus(handle->window);
   if (handle->kind == UI_EDIT && lua_toboolean(L, 2)) {
     int end = GetWindowTextLengthW(handle->window);
-    SendMessageW(handle->window, EM_SETSEL, end, end);
+    int all = lua_type(L, 2) == LUA_TSTRING && !strcmp(lua_tostring(L, 2), "all");
+    SendMessageW(handle->window, EM_SETSEL, all ? 0 : end, end);
   }
   return 0;
 }
@@ -5211,7 +5472,7 @@ static int grid_widths(HWND window, const yaca_text_run *runs, size_t count, int
 }
 
 /* Lua: ui_rich_runs(id, runs, columns?) coalesces styled inserts within an existing redraw transaction.
- * @param L lua_State* Read-only RichEdit id, nonempty text/style pairs and optional grid column count.
+ * @param L lua_State* Read-only RichEdit id, text/style pairs and an optional column count or "code" marker.
  * @return int result One boolean. False selects the ordinary insertion path without retaining a partial batch.
  * @ownership Pins the run table and temporary span arrays for the duration of the synchronous call.
  * @effect Appends one escaped stream, verifies its UTF-16 boundaries and retains theme information.
@@ -5222,7 +5483,8 @@ static int l_ui_rich_runs(lua_State *L)
   ui_handle *handle = check_handle(L, 1);
   luaL_checktype(L, 2, LUA_TTABLE);
   size_t count = lua_rawlen(L, 2);
-  int columns = (int)luaL_optinteger(L, 3, 0), stops[64] = {0};
+  int code = lua_type(L, 3) == LUA_TSTRING && !strcmp(lua_tostring(L, 3), "code");
+  int columns = code ? 1 : (int)luaL_optinteger(L, 3, 0), stops[64] = {0};
   if (columns < 0 || columns > 63 || (columns && !wcscmp(g_rich_class, L"RichEdit20W"))) {
     lua_pushboolean(L, 0);
     return 1;
@@ -5254,6 +5516,7 @@ static int l_ui_rich_runs(lua_State *L)
     style_pair(L, "color", span->color);
     style_pair(L, "back", span->back);
     span->mono = option_flag(L, "mono");
+    span->action = style_int(L, "action", 0);
     CHARFORMAT2W fmt;
     ZeroMemory(&fmt, sizeof(fmt));
     rich_colors(&fmt, span);
@@ -5266,7 +5529,16 @@ static int l_ui_rich_runs(lua_State *L)
         columns ? style_int(L, "column", 0) : 0, columns ? style_int(L, "align", 0) : 0};
   }
   HWND window = handle->window;
-  if (columns && !grid_widths(window, runs, count, columns, stops)) {
+  if (code) {
+    RECT rect;
+    int numerator = 0, denominator = 0;
+    GetClientRect(window, &rect);
+    SendMessageW(window, EM_GETZOOM, (WPARAM)&numerator, (LPARAM)&denominator);
+    int available = max(scale(120), rect.right - scale(26));
+    if (numerator && denominator) available = MulDiv(available, denominator, numerator);
+    stops[0] = min(31500, MulDiv(available, 1440, g_dpi));
+    runs[0].column = 1;
+  } else if (columns && !grid_widths(window, runs, count, columns, stops)) {
     lua_pushboolean(L, 0);
     return 1;
   }
@@ -5274,9 +5546,11 @@ static int l_ui_rich_runs(lua_State *L)
   CHARRANGE selection = {start, start};
   SendMessageW(window, EM_EXSETSEL, 0, (LPARAM)&selection);
   int ok = yaca_insert_runs(L, window, runs, (int)count, g_logfont_ui.lfFaceName, g_mono_face,
-                            columns ? stops : NULL, palette(GRAY30, COLOR_WINDOWTEXT));
+                            columns ? stops : NULL, palette(GRAY30, COLOR_WINDOWTEXT),
+                            code ? palette(GRAY10, COLOR_WINDOW) : CLR_INVALID);
   LONG end = rich_length(window);
   if (columns && ok && end > start) {
+    handle->blocks = 1;
     /* Embedded row delimiters vary with the RichEdit version. Do not reuse linear text offsets. */
     lua_pushboolean(L, 1);
     return 1;
@@ -5375,6 +5649,7 @@ static int l_ui_rich_append(lua_State *L)
   run.first = start;
   run.last = range.cpMax;
   run.mono = option_flag(L, "mono");
+  run.action = style_int(L, "action", 0);
   remember_colors(handle, &run);
   SendMessageW(handle->window, EM_EXSETSEL, 0, (LPARAM)&range);
   memset(&paragraph, 0, sizeof(paragraph));
@@ -5630,6 +5905,7 @@ static int l_ui_rich_truncate(lua_State *L)
   POINT position;
   range.cpMin = (LONG)luaL_checkinteger(L, 2);
   range.cpMax = -1;
+  if (!range.cpMin) handle->blocks = 0;
   while (handle->figure_count && handle->figures[handle->figure_count - 1] >= range.cpMin)
     --handle->figure_count;
   while (handle->used && handle->spans[handle->used - 1].first >= range.cpMin) --handle->used;
@@ -5806,8 +6082,8 @@ static int l_ui_message(lua_State *L)
   return 1;
 }
 
-/* Lua: ui_tree(id, operation, item, text, key, expandable) manages native workspace tree nodes.
- * @param L lua_State* Tree handle, verb, parent or node handle and optional insertion details.
+/* Lua: ui_tree(id, operation, item, text, key, expandable, icon) manages native workspace tree nodes.
+ * @param L lua_State* Tree, verb, parent or node, optional text, key, child indicator and image index.
  * @return int result Native node identity on insertion, otherwise no return value.
  * @effect Changes only the browser's node hierarchy, captions and selection, without opening a file.
  * @ownership The tree copies captions and owns its nodes until reset or destruction.
@@ -5826,6 +6102,10 @@ static int l_ui_tree(lua_State *L)
     line.hParent = item ? item : TVI_ROOT;
     line.hInsertAfter = TVI_LAST;
     line.item.mask = TVIF_TEXT | TVIF_PARAM | TVIF_CHILDREN;
+    if (lua_isinteger(L, 7)) {
+      line.item.mask |= TVIF_IMAGE | TVIF_SELECTEDIMAGE;
+      line.item.iSelectedImage = line.item.iImage = (int)lua_tointeger(L, 7);
+    }
     line.item.lParam = (LPARAM)luaL_checkinteger(L, 5);
     line.item.cChildren = lua_toboolean(L, 6);
     line.item.pszText = yaca_check_wide(L, 4);
@@ -6521,6 +6801,10 @@ static int l_ui_run(lua_State *L)
         continue;
       }
       if (!dialog && message.message == WM_KEYDOWN && !g_handles[child].composing) {
+        if (child && g_handles[child].terminal && (message.wParam == VK_UP || message.wParam == VK_DOWN)) {
+          yaca_event_push("ui", child, "history", message.wParam == VK_UP ? -1 : 1, NULL, 0);
+          continue;
+        }
         if (g_handles[child].code && GetKeyState(VK_CONTROL) < 0 && message.wParam == 'S') {
           if (!(message.lParam & (1L << 30))) yaca_event_push("ui", child, "save", 0, NULL, 0);
           continue;
@@ -6619,6 +6903,7 @@ static const luaL_Reg ui_functions[] = {
   {"ui_reverse", l_ui_reverse},
   {"ui_rich_append", l_ui_rich_append},
   {"ui_rich_runs", l_ui_rich_runs},
+  {"ui_actions", l_ui_actions},
   {"ui_rich_length", l_ui_rich_length},
   {"ui_rich_top", l_ui_rich_top},
   {"ui_chat", l_ui_chat},

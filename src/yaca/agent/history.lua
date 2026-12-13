@@ -44,6 +44,7 @@ function M.append(messages, reply)
     local ok, err = validate(reply.tool_calls)
     if not ok then return nil, err end
     messages[#messages + 1] = { role = "assistant", content = reply.text, tool_calls = reply.tool_calls,
+        at = reply.at, metrics = reply.metrics, model = reply.model,
         truncated = reply.stop_reason == "max_tokens" or nil,
         continuation = reply.continuation, continuation_key = reply.continuation_key }
     local results = {}

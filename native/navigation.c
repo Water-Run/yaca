@@ -1,6 +1,6 @@
 /*
 Author: WaterRun
-Date: 2026-12-12
+Date: 2026-12-13
 File: navigation.c
 Description: Asynchronous, non-recursive directory enumeration for the workspace tree. No shell extensions or blocking filesystem calls run on the window thread.
 */
@@ -13,11 +13,13 @@ Description: Asynchronous, non-recursive directory enumeration for the workspace
  * @field path WCHAR* Owned search pattern ending with a wildcard.
  * @field id LONG Positive id until the worker has finished.
  * @field cancelled LONG Nonzero when its view is gone or has navigated away.
+ * @field create int Create only the explicitly selected final directory before enumeration.
  */
 typedef struct directory_job {
   WCHAR *path;
   volatile LONG id;
   volatile LONG cancelled;
+  int create;
 } directory_job;
 
 static directory_job jobs[12];
@@ -37,10 +39,18 @@ static DWORD WINAPI scan_directory(LPVOID argument)
   unsigned count = 0;
   char *bytes = malloc(capacity);
   DWORD error = 0;
-  HANDLE search = FindFirstFileW(job->path, &data);
+  if (job->create && !job->cancelled) {
+    size_t last = wcslen(job->path) - 2;
+    job->path[last] = 0;
+    if (!CreateDirectoryW(job->path, NULL)) error = GetLastError();
+    job->path[last] = L'\\';
+  }
+  HANDLE search = error || job->cancelled ? INVALID_HANDLE_VALUE : FindFirstFileW(job->path, &data);
   if (search == INVALID_HANDLE_VALUE) {
-    error = GetLastError();
-    if (error == ERROR_FILE_NOT_FOUND) error = 0;
+    if (!error) {
+      error = GetLastError();
+      if (error == ERROR_FILE_NOT_FOUND) error = 0;
+    }
   } else {
     do {
       if (job->cancelled) break;
@@ -74,10 +84,10 @@ static DWORD WINAPI scan_directory(LPVOID argument)
   return 0;
 }
 
-/* Lua: fs_scan(path) starts an isolated search with a finite number of outstanding requests.
- * @param L lua_State* Absolute UTF-8 directory supplied by the browser.
+/* Lua: fs_scan(path, create?) starts an isolated search with a finite number of outstanding requests.
+ * @param L lua_State* Absolute UTF-8 directory path and optional explicit creation flag.
  * @return int result Worker id or nil and a startup diagnostic.
- * @effect Starts a native worker and returns immediately without probing the path.
+ * @effect The worker optionally creates the last path component and enumerates the folder asynchronously.
  * @ownership Transfers the allocated search pattern to the worker and closes the thread handle.
  * @error Raises on invalid strings or allocation failure.
  */
@@ -95,6 +105,7 @@ static int l_fs_scan(lua_State *L)
   for (size_t i = 0; i < sizeof(jobs) / sizeof(jobs[0]); ++i) {
     if (InterlockedCompareExchange(&jobs[i].id, id, 0)) continue;
     jobs[i].cancelled = 0;
+    jobs[i].create = lua_toboolean(L, 2);
     jobs[i].path = pattern;
     HANDLE worker = CreateThread(NULL, 0, scan_directory, jobs + i, 0, NULL);
     if (!worker) {

@@ -26,7 +26,7 @@ local M = {}
 -- Create an agent bound to settings, a session and user interface callbacks.
 --@param settings table Loaded settings.
 --@param session table Conversation record.
---@param ui table Callbacks: optional on_submitted(text, delivery, pictures), on_text(delta), on_reasoning(delta), on_assistant_end(reply), on_tool(call, description), on_tool_result(call, text, failed), on_notice(text, ...), on_error(text), on_busy(busy), on_usage(session), ask(request).
+--@param ui table Callbacks: optional on_submitted(text, delivery, pictures, item), on_first(ms), on_text(delta), on_reasoning(delta), on_assistant_end(reply), on_tool(call, description), on_tool_result(call, text, failed), on_notice(text, ...), on_error(text), on_busy(busy), on_usage(session), ask(request).
 --@return table Agent state.
 function M.new(settings, session, ui)
     return {
@@ -214,6 +214,9 @@ end
 --@return boolean True when it is safe to proceed.
 --@effect Reports any failure and stops an active turn before the next tool.
 local function save(agent)
+    if agent.turn_tick then
+        agent.session.elapsed = (native.now_ms() - agent.turn_tick) & 0xffffffff
+    end
     local ok, err = sessions.save(agent.settings.data_dir, agent.session)
     if not ok then
         agent.save_failed = true
@@ -315,7 +318,18 @@ local function complete(agent, settings, context, hooks)
     for attempt = 1, 3 do
         if hooks.cancelled() then return nil, "cancelled" end
         contract(agent, context)
+        local sample = { tick = native.now_ms() }
+        agent.request = sample
         local reply, err, delay = model.complete(settings, context.system, agent.session.messages, context.definitions, hooks)
+        agent.request = nil
+        if reply then
+            local duration = (native.now_ms() - sample.tick) & 0xffffffff
+            reply.at = sample.at or os.time()
+            reply.model = settings.name
+            reply.metrics = { ttft = sample.first, duration = duration,
+                generation = sample.first and sample.last and sample.last - sample.first or nil,
+                output = reply.usage and reply.usage.output or nil, input = reply.usage and reply.usage.input or nil }
+        end
         agent.http_id = nil
         if hooks.cancelled() then return nil, "cancelled" end
         if reply or not delay or attempt == 3 then return reply, err end
@@ -337,7 +351,7 @@ local function append_user(agent, text, delivery)
     if type(text) == "table" then text, pictures = text.content, text.images end
     local previous, previous_state = session.title, session.state
     session.state = nil
-    local item = { role = "user", content = text, delivery = delivery, images = pictures }
+    local item = { role = "user", content = text, delivery = delivery, images = pictures, at = os.time() }
     session.messages[#session.messages + 1] = item
     if session.facts then session.facts[#session.facts + 1] = item end
     if session.title == "" then
@@ -346,7 +360,7 @@ local function append_user(agent, text, delivery)
         session.title = cut and name:sub(1, cut - 1) or name
     end
     if save(agent) then
-        if agent.ui.on_submitted then agent.ui.on_submitted(text, delivery, pictures) end
+        if agent.ui.on_submitted then agent.ui.on_submitted(text, delivery, pictures, item) end
         return true
     end
     session.title, session.state, session.messages[#session.messages] = previous, previous_state, nil
@@ -410,6 +424,8 @@ local function turn(agent, hooks)
         if session.facts then
             for i = first, #session.messages do session.facts[#session.facts + 1] = session.messages[i] end
         end
+        session.metrics = reply.metrics
+        if #reply.tool_calls == 0 then session.finished = os.time() end
         if reply.usage then
             session.last_input = reply.usage.input or session.last_input
             session.usage.input = session.usage.input + (reply.usage.input or 0)
@@ -458,7 +474,10 @@ end
 local function start(agent, operation)
     agent.running, agent.cancelled, agent.steered = true, false, false
     agent.failed, agent.limited, agent.save_failed = false, false, false
-    if operation == turn then agent.session.state = nil end
+    if operation == turn then
+        agent.session.state, agent.session.finished = nil, nil
+        agent.turn_tick = native.now_ms()
+    end
     agent.accepts_input = operation == turn
     agent.ui.on_busy(true)
     local hooks = {
@@ -473,6 +492,14 @@ local function start(agent, operation)
         --@effect Updates the transcript for text and reasoning deltas.
         on_event = function(delta)
             if agent.cancelled or agent.steered then return end
+            local sample = agent.request
+            if sample and (delta.type == "tool" or delta.text and delta.text ~= "") then
+                sample.last = (native.now_ms() - sample.tick) & 0xffffffff
+                if not sample.first then
+                    sample.first, sample.at = sample.last, os.time()
+                    if agent.ui.on_first then agent.ui.on_first(sample.first) end
+                end
+            end
             if delta.type == "text" then agent.ui.on_text(delta.text)
             elseif delta.type == "reasoning" then agent.ui.on_reasoning(delta.text) end
         end,
@@ -492,10 +519,12 @@ local function start(agent, operation)
             and (message or agent.failed or agent.cancelled) then
             -- Retain only the outcome class. A provider's diagnostics never enter the saved transcript.
             agent.session.state = agent.cancelled and "stopped" or "error"
+            agent.session.finished = os.time()
             save(agent)
         end
         if agent.ui.on_return then agent.ui.on_return(agent.guides, agent.queue) end
         agent.guides, agent.queue = {}, {}
+        agent.turn_tick, agent.request = nil, nil
         agent.http_id, agent.canceller, agent.pending_question, agent.retry = nil, nil, nil, nil
         if message then agent.ui.on_error("Internal error: " .. message)
         elseif agent.cancelled then agent.ui.on_notice("stopped") end

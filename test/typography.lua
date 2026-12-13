@@ -124,6 +124,46 @@ End of sample.]]
     window.end_reply(view, "Complete.")
     wait(120)
     assert(op(rich, "text"):find("Complete.", 1, true))
+    local code = [[
+### 读懂配置文件
+
+`config.ini` 按用途分节。下面是一份配置摘录。
+
+~~~ini
+[Interface]
+SystemTray=1
+CloseToTray=0
+RecentCount=12
+
+[Lua]
+OfferTool=1
+Libraries=1
+~~~
+
+## 在脚本中读取
+
+~~~lua
+-- 只显示第一行
+local data = assert(fs.read("backup.log", 65536))
+print(data:match("[^\r\n]+"))
+~~~
+
+End after code.]]
+    window.render_conversation(view, { { role = "assistant", content = code } })
+    op(rich, "scrollbar", 6)
+    shot("code")
+    local result = op(rich, "text")
+    assert(result:find("Libraries=1", 1, true) and result:find("End after code.", 1, true))
+    app.settings.theme = theme == "dark" and "light" or "dark"
+    require("yaca.ui.appearance").apply(app)
+    shot("code-switch")
+    assert(op(rich, "text") == result, "palette changed the code block or surrounding text")
+    app.menu(1211)
+    shot("shells")
+    app.menu(1021)
+    shot("workspace")
+    app.menu(1011)
+    shot("styles")
     native.ui_quit(0)
 end
 

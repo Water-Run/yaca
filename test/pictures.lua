@@ -35,7 +35,11 @@ end
 --@error Rejects an unreachable button, unavailable system picker or invalid preview.
 local function choose(main, file, path_only)
     local title = path_only and "Insert file path" or "Attach image"
-    assert(op(f.control(main, "Button", title), "point", 1) == 1)
+    assert(op(f.control(main, "Button", "Add image or file path"), "point", 1) == 1)
+    local menu = f.control(nil, "#32768")
+    op(menu, "key", 40)
+    if path_only then op(menu, "key", 40) end
+    op(menu, "key", 13)
     local picker = f.control(nil, "#32770", title)
     f.wait(320)
     local path = assert(filename(picker) or f.find(picker, "Edit"), "missing filename edit")

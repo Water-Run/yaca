@@ -17,12 +17,13 @@ local M = {}
 
 -- Show available shell providers and their order, including missing entries for portable use.
 --@param owner table Shell settings page.
---@param settings table Portable settings.
+--@param app table Application with the current workspace and portable preferences.
 --@param saved function Controller notification for committed changes.
 --@return nil No return value.
 --@effect Resolves interpreter paths once per visit and stores order only, never machine-specific paths.
-function M.shells(owner, settings, saved)
-    local form = kit.form(owner, { text = t("shells_title"), resize = true, min_width = 438, min_height = 315 })
+function M.shells(owner, app, saved)
+    local settings = app.settings
+    local form = kit.form(owner, { text = t("shells_title"), resize = true, min_width = 438, min_height = 478 })
     local offer = kit.create("check", form, { text = t("prefer_shell") })
     local hint = kit.create("label", form, { text = t("shell_hint"), muted = true })
     local list = kit.create("list", form, { reorder = true, row_height = 36 })
@@ -32,6 +33,7 @@ function M.shells(owner, settings, saved)
     local names = { pwsh = "pwsh", powershell = "Windows PowerShell", cmd = "CMD" }
     local installed = tools.shells(true)
     installed.cmd = native.env_get("ComSpec") or "cmd.exe"
+    local terminal = require("yaca.ui.terminal").create(owner, form, app, names, installed)
     -- Display the selected installation without changing the order.
     --@param event table|nil List selection event.
     --@return nil No return value.
@@ -39,6 +41,7 @@ function M.shells(owner, settings, saved)
     local function selected(event)
         local index = native.ui_index(list)
         local name = settings.shell_order[index]
+        terminal.select(name)
         native.ui_text(path, installed[name] or t("shell_no"))
         kit.enable(up, index > 1, list)
         kit.enable(down, index > 0 and index < 3, list)
@@ -78,17 +81,23 @@ function M.shells(owner, settings, saved)
     --@return nil No return value.
     --@effect Keeps the list and its buttons aligned on small screens.
     kit.reflow(form, function(w, h)
-        local x, y, span = kit.group(form, 1, t("shell_priority"), 12, 6, w - 24, 287)
+        local x, y, span = kit.group(form, 1, t("shell_priority"), 12, 6, w - 24, 250)
         kit.place(offer, x, y, span, 26)
         kit.place(hint, x, y + 32, span, 43)
         kit.place(list, x, y + 80, span - 111, 108)
         kit.place(up, x + span - 102, y + 80, 102, 30)
         kit.place(down, x + span - 102, y + 118, 102, 30)
-        kit.place(path, x, y + 204, span, 30)
+        kit.place(path, x, y + 192, span, 24)
+        terminal.layout(w, math.max(h, 478))
     end)
     kit.on(list, "select", selected)
     kit.on(list, "reorder", apply)
     for _, button in ipairs({ up, down, offer }) do kit.on(button, "click", apply) end
+    -- Close all manual terminals only after the standard pending-work check.
+    --@param event table Confirmed settings close.
+    --@return nil No return value.
+    --@effect Cancels terminal listeners and closes this section.
+    kit.on(form, "close", function(event) owner.cancel() kit.close_modal(form) end)
     draw(1)
     kit.show_modal(form, owner)
     native.ui_focus(list)

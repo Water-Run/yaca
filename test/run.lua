@@ -348,11 +348,15 @@ test("Markdown viewer and transcript", function()
             if plain then assert(not style.color and not style.back) end
             if part.text == "both" then nested = style.bold and style.italic end
             if part.text == "deleted" then strike = style.strike end
-            if part.text == "ERROR" then error_mark = style.bold and style.color and style.back end
+            for _, segment in ipairs(part.fence or {}) do
+                if segment.text == "ERROR" then
+                    error_mark = segment.style.bold and segment.style.color and segment.style.back
+                end
+            end
             text[#text + 1] = part.text
         end
         local joined = table.concat(text)
-        assert(nested and strike and (plain or error_mark))
+        assert(nested and strike and error_mark)
         assert(joined:find("© 中") and joined:find("[x] done", 1, true) and joined:find("file"))
     end
 end)

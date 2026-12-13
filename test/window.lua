@@ -146,6 +146,42 @@ f.case("Recovery, SSH settings, reopening and administrator menu", function(root
     f.exit(0)
 end)
 
+-- A newly created, empty folder must appear without reopening the application.
+--@param root string Disposable working directory.
+--@param data string Private settings and catalog.
+--@return nil No return value.
+--@effect Creates one folder after an explicit click in the test workspace only.
+--@error Raises if cancellation creates the folder or either workspace tree is stale.
+f.case("Create and use an empty workspace", function(root, data)
+    f.configure(data)
+    f.start(root, root)
+    local main = page()
+    local dock = f.control(main, nil, "Navigation")
+    local target = root .. "\\New work"
+    for attempt = 1, 2 do
+        local catalog = menu(main, 1003, "Workspaces")
+        click(catalog, "Add workspace")
+        local picker = page("Add workspace")
+        local address = field(picker)
+        op(address, "text", target)
+        op(address, "key", 13)
+        local create = button(picker, "Create and use")
+        assert(not native.fs_stat(target))
+        assert(op(attempt == 1 and button(picker, "Cancel") or create, "point", 1) == 1)
+        if attempt == 1 then
+            active(main, "Workspaces")
+            assert(not native.fs_stat(target))
+        end
+    end
+    active(main, "New chat")
+    assert(native.fs_stat(target))
+    assert(op(field(dock, 1, "SysTreeView32"), "trees") >= 1)
+    local catalog = menu(main, 1003, "Workspaces")
+    assert(op(field(catalog, 1, "SysTreeView32"), "trees") >= 1)
+    op(main, "close")
+    f.exit(0)
+end)
+
 -- Verify a context-only tree and destructive confirmation against synthetic data.
 --@param root string Disposable working directory.
 --@param data string Data under the fixture.
@@ -165,20 +201,20 @@ f.case("Workspace registration, catalog, cancellation and removal", function(roo
     click(catalog, "Add workspace")
     local picker = page("Add workspace")
     local address = field(picker)
-    local use = button(picker, "Add and use")
     -- Wait for initial selection before entering the pair of replacement addresses.
     --@param none Uses the picker address.
     --@return boolean True once the first scan has initialized the path.
     check(function() return op(address, "text") ~= "" end, "initial location")
-    for _, path in ipairs({ root .. "\\missing", target }) do
-        op(address, "text", path)
-        click(picker, "Go")
-    end
+    op(address, "text", root .. "\\missing")
+    op(address, "key", 13)
+    button(picker, "Create and use")
+    assert(not native.fs_stat(root .. "\\missing"), "typing must not create a directory")
+    op(address, "text", '"' .. target .. '"')
     -- Confirm that a previous failed location cannot replace the selected folder.
     --@param none Uses visible path and eligibility.
     --@return boolean True once this specific scan is ready.
-    check(function() return op(use, "enabled") == 1 and op(address, "text") == target end, "folder verification")
-    click(picker, "Add and use")
+    check(function() return op(button(picker, "Add and use"), "enabled") == 1 end, "direct path entry")
+    op(address, "key", 13)
     active(main, "New chat")
     local item = f.session(data, target, "Synthetic")
     op(main, "close")
@@ -436,7 +472,7 @@ f.case("Provider menu, nine live categories, time, drafts and tray", function(ro
     click(updates, option)
     f.close(main, updates)
     local guide = menu(main, 1302, "Getting started")
-    assert(op(field(guide, 1, "ListBox"), "count") == 12)
+    assert(op(field(guide, 1, "ListBox"), "count") >= 68)
     click(guide, "Keyboard shortcuts")
     page("Keyboard shortcuts")
     op(main, "menu", 1005)

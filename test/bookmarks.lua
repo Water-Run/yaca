@@ -37,7 +37,7 @@ end
 --@param root string Test installation, also the synthetic working folder.
 --@param data string Disposable settings and XML.
 --@return nil No return value.
---@effect Creates four generated contexts, moves their marks and reopens the first by pointer.
+--@effect Mixes four marked records with an ordinary recent chat and reopens a moved item by pointer.
 --@error Raises for a lost draft, a wrong hit target, a hidden-slot reorder or an incorrect reopened item.
 f.case("Bookmark layout and stable drag", function(root, data)
     f.configure(data)
@@ -46,6 +46,7 @@ f.case("Bookmark layout and stable drag", function(root, data)
         items[i] = f.session(data, root, title)
         marks[items[i].hash] = i
     end
+    local recent = f.session(data, root, "Ordinary recent chat")
     local prefs = assert(config.load(data))
     assert(config.change(prefs, { marked = marks, animate = true }))
     f.start(root, root)
@@ -54,7 +55,15 @@ f.case("Bookmark layout and stable drag", function(root, data)
     op(input, "text", "Keep this draft")
     local dock = f.control(main, nil, "Navigation")
     local pins = f.control(dock, "ListBox")
-    assert(op(pins, "count") == 4)
+    assert(op(pins, "count") == 5 and not f.find(dock, "ListBox", nil, 2))
+    assert(op(pins, "option", 5):find(recent.title, 1, true))
+    assert(f.find(dock, "Button", "Recent and marked"))
+    f.click(dock, "Recent and marked")
+    f.wait(280)
+    assert(not f.find(dock, "ListBox") and f.find(dock, "SysTreeView32"))
+    f.click(dock, "Recent and marked")
+    f.wait(280)
+    assert(op(pins, "count") == 5)
     if arg[2] then
         f.wait(350)
         local w, h, rgb = f.wire.capture(main)

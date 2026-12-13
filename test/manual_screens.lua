@@ -56,7 +56,7 @@ local function illustrate(root, data)
     local language, text = i18n.language, words[i18n.language]
     local directory = util.join(output, language)
     assert(native.fs_mkdir(directory))
-    f.configure(data, f.wire.listen(), "openai", language, "[Agent]\r\nDefaultMode=Std\r\n[Permission.User]\r\nRead=allow\r\nWrite=confirm\r\nDelete=deny\r\nShell=deny\r\nOutsideWorkspace=deny\r\n")
+    f.configure(data, f.wire.listen(), "openai", language, "[Agent]\r\nDefaultMode=Std\r\n")
     assert(sessions.register(data, workspace))
     local markdown = root .. "\\backup.md"
     assert(native.fs_write(markdown, text.example .. "```log\n" .. log .. "```\n"))

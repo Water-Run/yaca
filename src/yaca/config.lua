@@ -17,7 +17,7 @@ local util = require("yaca.util")
 local fsx = require("yaca.fsx")
 local appearance = require("yaca.ui.appearance")
 
-local M = { shell_defaults = { "pwsh", "powershell", "cmd" }, styles = { "Codewhale", "DSH", "OpenCode" } }
+local M = { shell_defaults = { "pwsh", "powershell", "cmd" }, styles = control.options.prompt_style }
 
 M.REVIEW_SECONDS = 15
 M.LIMITS = { context_window = { 4096, 10000000 }, max_tokens = { 0, 1000000 }, timeout = { 10, 3600 },
@@ -161,13 +161,15 @@ local function read_settings(data_dir, document, source)
     if protocol ~= "anthropic" then protocol = "openai" end
     local permission = profiles.mode(ini.get(document, "Agent", "DefaultMode"))
     local rules = {}
+    local defaults = profiles.matrix("standard")
     for _, key in ipairs(profiles.axes) do
-        rules[key] = (ini.get(document, "Permission.User", key) or (key == "Read" and "allow" or "confirm")):lower()
+        rules[key] = (ini.get(document, "Permission.User", key) or defaults[key]):lower()
     end
     local language = (ini.get(document, "Interface", "Language") or "auto"):lower()
     local remotes = remote.read(document)
-    local style = ini.get(document, "Agent", "PromptStyle")
-    if style ~= "DSH" and style ~= "OpenCode" then style = "Codewhale" end
+    local configured = (ini.get(document, "Agent", "PromptStyle") or ""):lower()
+    local style = M.styles[1]
+    for _, name in ipairs(M.styles) do if name:lower() == configured then style = name break end end
     if language ~= "zh" and language ~= "en" then language = "auto" end
     local theme = (ini.get(document, "Interface", "Theme") or "time"):lower()
     local rotation = ini.get(document, "Log", "Rotation")

@@ -255,7 +255,7 @@ end
 --@effect Dispatches to the topmost dialog while modal, still allowing its owner to resize.
 function M.dispatch(event)
     local modal = modal_stack[#modal_stack]
-    if modal and owners[event.id] ~= modal.dialog and event.type ~= "resize" then return false end
+    if modal and owners[event.id] ~= modal.dialog and event.type ~= "resize" and event.type ~= "format_blocks" then return false end
     local number = numbers[event.id]
     if number and event.type == "change" then
         local valid = number.parse(number.key, native.ui_text(event.id))

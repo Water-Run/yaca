@@ -22,7 +22,7 @@ M.switches = { animate = true, high_contrast = true, prefer_sans = true, prefer_
 M.bounds = { text_scale = { 80, 150 }, recent_limit = { 1, 100 }, date_style = { 1, 4 },
     nav_width = { 174, 580 }, nav_rows = { 0, 1000 }, review_seconds = { 3, 120 } }
 M.options = { language = { "auto", "zh", "en" }, theme = { "time", "light", "dark" },
-    prompt_style = { "Codewhale", "DSH", "OpenCode" }, prefix = { ".", "/", "?", ":", "!", "#" } }
+    prompt_style = { "Codewhale", "DSH", "OpenCode", "Pi", "CodeX" }, prefix = { ".", "/", "?", ":", "!", "#" } }
 M.orders = { marked = "marked", models = "profiles", modes = "mode_order", input = "order", shells = "shell_order" }
 
 -- Keep startup help, application discovery and tool routing on the same list of public pages.

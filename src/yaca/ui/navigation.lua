@@ -24,7 +24,7 @@ local M = {}
 function M.ancestry(path)
     local root = path:match("^%a:\\") or path:match("^\\\\[^\\]+\\[^\\]+")
     if not root then return {} end
-    local result = { { path = root, label = root } }
+    local result = { { path = root, label = root:match("^%a:") or root } }
     local current = root
     for part in path:sub(#root + 1):gmatch("[^\\]+") do
         current = util.join(current, part)
@@ -78,6 +78,25 @@ function M.activity(app, item)
     return "saved", 0
 end
 
+-- Attach a measured duration to a visible state without mistaking file age for execution time.
+--@param app table Host and its open chats.
+--@param item table Conversation header.
+--@param state string Stable activity key.
+--@return string Localized short status suitable for a list, tree or tooltip.
+local function timed_status(app, item, state)
+    local elapsed = item.elapsed
+    if state == "running" or state == "review" or state == "wait" then
+        for _, tab in ipairs(app.tabs.items) do
+            local chat = tab.chat
+            if chat and chat.session.id == item.id and chat.window.started then
+                elapsed = (native.now_ms() - chat.window.started) & 0xffffffff
+                break
+            end
+        end
+    end
+    return t("status_" .. state) .. (elapsed and state ~= "draft" and " " .. t("elapsed_seconds", elapsed // 1000) or "")
+end
+
 -- Format a conversation once per change of activity, stamp format or backup state.
 --@param app table Application.
 --@param item table Header summary.
@@ -87,20 +106,21 @@ end
 --@effect Caches the detailed label on its catalog snapshot. Short dates are always updated at midnight.
 function M.row(app, item, compact)
     local state, color = M.activity(app, item)
+    local description = timed_status(app, item, state)
     local status = backup.status(app, item)
     local signal = color | (app.settings.marked[item.hash] and 256 or 0)
     local memo = not compact and item.label_cache
-    if memo and memo.state == state and memo.status == status and memo.clock == app.settings.clock12 and
+    if memo and memo.state == description and memo.status == status and memo.clock == app.settings.clock12 and
         memo.format == app.settings.date_style and memo.title == item.title and memo.path == item.workspace and
         memo.updated == item.updated and memo.size == item.size then return memo.text, signal end
     local stamp = appearance.stamp(app.settings, item.updated, compact)
     local title = item.title ~= "" and item.title or t("untitled")
-    local text = util.truncate(title:gsub("%c", " "), 330) .. "\n" .. t("status_" .. state) .. "\t"
+    local text = util.truncate(title:gsub("%c", " "), 330) .. "\n" .. description .. "\t"
         .. stamp .. "   " .. util.format_size(item.size)
     text = text .. "   " .. t((compact and "backup_short_" or "backup_") .. status)
     text = text .. "\n" .. util.truncate(item.workspace:gsub("%c", " "), 395)
     if not compact then
-        item.label_cache = { text = text, state = state, status = status, clock = app.settings.clock12,
+        item.label_cache = { text = text, state = description, status = status, clock = app.settings.clock12,
             format = app.settings.date_style, title = item.title, path = item.workspace, updated = item.updated, size = item.size }
     end
     return text, signal
@@ -111,18 +131,15 @@ end
 --@return nil No return value.
 --@effect Refreshes live controls while keeping the selected document and current scroll position.
 function M.paint(app)
-    local rows, colors, marked_rows, marked_colors = {}, {}, {}, {}
-    for i, item in ipairs(app.recent) do rows[i], colors[i] = M.row(app, item, true) end
-    for i, item in ipairs(app.marked) do marked_rows[i], marked_colors[i] = M.row(app, item, true) end
+    local rows, colors = {}, {}
+    for i, item in ipairs(app.combined) do rows[i], colors[i] = M.row(app, item, true) end
     app.rows, app.colors = rows, colors
     if app.nav then
         local active = app.tabs.active and app.tabs.active.chat
         local id = active and #active.session.messages > 0 and active.session.id or nil
-        local recent, pin = 0, 0
-        for i, item in ipairs(app.recent) do if item.id == id then recent = i break end end
-        for i, item in ipairs(app.marked) do if item.id == id then pin = i break end end
-        kit.items(app.nav.list, rows, recent, colors)
-        kit.items(app.nav.pins, marked_rows, pin, marked_colors)
+        local current = 0
+        for i, item in ipairs(app.combined) do if item.id == id then current = i break end end
+        kit.items(app.nav.list, rows, current, colors)
         app.nav.browser.locate(id, active and active.session.workspace)
         app.nav.browser.activity()
     end
@@ -179,6 +196,12 @@ local function publish(app, list, mirrors, rebuild)
         if a == b then return left.id < right.id end
         return a < b
     end)
+    app.combined = {}
+    for i, item in ipairs(app.marked) do app.combined[i] = item end
+    for _, item in ipairs(list) do
+        if #app.combined >= #app.marked + settings.recent_limit then break end
+        if not settings.marked[item.hash] then app.combined[#app.combined + 1] = item end
+    end
     if app.nav then
         if rebuild then app.nav.browser.roots() end
         app.reflow()
@@ -400,11 +423,12 @@ end
 
 -- Start one asynchronous folder query, detaching listeners before reporting a timeout.
 --@param path string Absolute path selected by the user.
---@param callback function Receives an array of entries and an optional localized notice.
+--@param callback function Receives entries, a localized notice and an optional Windows error number.
+--@param create boolean|nil Create the requested final component after explicit confirmation.
 --@return function Cancellation callback, safe after completion.
 --@effect Performs the filesystem call on a native thread and frees the listener on all exits.
-function M.scan(path, callback)
-    local id, err = native.fs_scan(path)
+function M.scan(path, callback, create)
+    local id, err = native.fs_scan(path, create)
     local timer, done
     -- Retire this individual request without waiting for a delayed filesystem driver.
     --@param none Uses the worker id.
@@ -434,7 +458,7 @@ function M.scan(path, callback)
         done = true
         timer()
         sched.off("folder", id)
-        if event.type == "error" then callback(nil, t("folder_error", event.number)) return end
+        if event.type == "error" then callback(nil, t("folder_error", event.number), event.number) return end
         local entries = {}
         for kind, name in (event.data or ""):gmatch("([df])([^%z]+)%z") do
             if name:lower() ~= "__yaca__" then
@@ -572,6 +596,10 @@ end
 --@return nil No return value.
 --@effect Starts asynchronous navigation and creates a chat only after the user chooses a directory.
 function M.open(tab, app, initial, pick, title)
+    if not pick then
+        require("yaca.ui.workspace").show(tab, app, initial, M.scan)
+        return
+    end
     local form = kit.form(tab, { text = title or t(pick and "backup_folder" or "workspace_new"), resize = true })
     local address = kit.create("edit", form)
     local go = kit.create("button", form, { text = t("go") })
@@ -580,7 +608,7 @@ function M.open(tab, app, initial, pick, title)
     local contents = kit.create("list", form, { row_height = 25 })
     local tree_label = kit.create("label", form, { text = "   " .. t("folders"), rail = true, strong = true })
     local files_label = kit.create("label", form, { text = "   " .. t("folder_items"), rail = true, strong = true })
-    local choose = kit.create("button", form, { text = t(pick and "use_folder" or "workspace_added"), primary = true })
+    local choose = kit.create("button", form, { text = t("use_folder"), primary = true })
     local selected, entries
     -- Bind the result to the selected folder and display its immediate children only.
     --@param path string Requested path.
@@ -644,11 +672,9 @@ function M.open(tab, app, initial, pick, title)
     --@effect Applies the chosen path, preserving all open conversations.
     kit.on(choose, "click", function(event)
         if selected and selected == native.ui_text(address) then
-            if pick then
-                if pick(selected) == false then return end
-                browser.close()
-                kit.close_modal(form)
-            else app.register(selected, tab) end
+            if pick(selected) == false then return end
+            browser.close()
+            kit.close_modal(form)
         end
     end)
     kit.on(go, "click", visit)
@@ -701,21 +727,35 @@ function M.tree_paths(groups, compact)
         end
     end
     for index, chain in ipairs(rows) do
-        local visible, folded = {}, false
+        local visible = {}
         for i, part in ipairs(chain) do
             local key = part.path:lower()
             part.descendants = children[key] ~= nil
             if not compact or i == 1 or i == #chain or present[key] or children[key] == false
                 or children[chain[i - 1].path:lower()] == false then
-                if folded then part.label = "…\\" .. part.label end
-                visible[#visible + 1], folded = part, false
-            else
-                folded = true
+                visible[#visible + 1] = part
             end
         end
         rows[index] = visible
     end
     return rows
+end
+
+-- Describe a tree item using its cached identity rather than its compact display label.
+--@param app table Live statuses, preferences and backup records.
+--@param node table Directory or conversation node from the current generation.
+--@return string Multiline tooltip with no message bodies, credentials or inferred paths.
+function M.tree_hint(app, node)
+    local item = node.item
+    if not item then
+        return node.path .. (node.group and "\n" .. t("workspace_count", #node.group.items) or "")
+    end
+    local state = timed_status(app, item, M.activity(app, item))
+    local mark = app.settings.marked[item.hash] and "  ·  " .. t("marked") or ""
+    return table.concat({ item.title ~= "" and item.title:gsub("%c", " ") or t("untitled"),
+        state .. mark .. "  ·  " .. t("backup_" .. backup.status(app, item)),
+        appearance.stamp(app.settings, item.updated, false) .. "  ·  " .. util.format_size(item.size),
+        item.workspace, "ID  " .. item.hash }, "\n")
 end
 
 -- Show Context roots and their XML conversations. This tree never enumerates a real drive.
@@ -726,7 +766,7 @@ end
 --@return table Context tree controller.
 --@effect Rebuilds registered roots only on catalog changes and adds conversation children lazily.
 local function context_tree(parent, app, selected, compact)
-    local browser = { id = kit.create("tree", parent), nodes = {}, serial = 0 }
+    local browser = { id = kit.create("tree", parent, { workspace_tree = true, tip = "" }), nodes = {}, serial = 0 }
     local id = browser.id
     -- Insert a folder or conversation with an application-local key for late native notifications.
     --@param owner integer Parent item handle.
@@ -739,7 +779,8 @@ local function context_tree(parent, app, selected, compact)
     local function add(owner, path, label, item, children)
         browser.serial = browser.serial + 1
         local node = { path = path, item = item, handle = native.ui_tree(id, "add", owner,
-            util.truncate(label:gsub("%c", " "), 420), browser.serial, children) }
+            util.truncate(label:gsub("%c", " "), 420), browser.serial, children,
+            item and 2 or path:match("^%a:\\$") and 0 or 1) }
         browser.nodes[browser.serial] = node
         return node
     end
@@ -748,6 +789,8 @@ local function context_tree(parent, app, selected, compact)
     --@return nil No return value.
     --@effect Invalidates pending expand notifications.
     function browser.close()
+        browser.hover = nil
+        native.ui_tip(id, "")
         browser.nodes, browser.current, browser.generation = {}, nil, nil
         browser.pending, browser.workspace, browser.live = nil, nil, {}
     end
@@ -770,9 +813,9 @@ local function context_tree(parent, app, selected, compact)
     --@return string Concise caption.
     --@return string Stable activity key for incremental refreshes.
     local function caption(item)
-        local state = M.activity(app, item)
+        local state = timed_status(app, item, M.activity(app, item))
         local title = item.title ~= "" and item.title or t("untitled")
-        return t("status_" .. state) .. "  ·  " .. util.truncate(title:gsub("%c", " "), 330), state
+        return state .. "  ·  " .. util.truncate(title:gsub("%c", " "), 330), state
     end
     -- Touch only the leaves for current or recently closed tabs, leaving the user's tree scroll untouched.
     --@param none Captures the catalog tree and its owning frame.
@@ -796,6 +839,7 @@ local function context_tree(parent, app, selected, compact)
                 end
             end
         end
+        if browser.hover then native.ui_tip(id, M.tree_hint(app, browser.hover)) end
         browser.live = live
     end
     -- Refresh roots after registration, deletion or a completed conversation.
@@ -818,8 +862,7 @@ local function context_tree(parent, app, selected, compact)
                     local node = browser.by_path[key]
                     if not node then
                         local registered = branches[key]
-                        local label = part.label .. (registered and "  (" .. #registered.items .. ")" or "")
-                        node = add(owner, part.path, label, nil, part.descendants or registered and #registered.items > 0)
+                        node = add(owner, part.path, part.label, nil, part.descendants or registered and #registered.items > 0)
                         node.group = registered
                         browser.by_path[key] = node
                     end
@@ -837,6 +880,15 @@ local function context_tree(parent, app, selected, compact)
         end
     end
     browser.reset = browser.roots
+    -- Resolve hover details from the catalog in memory. Never open the XML or touch a remote drive.
+    --@param event table Serial of the hovered node, zero for an empty area or a dismissed tip.
+    --@return nil No return value.
+    --@effect Shows the complete path, count or chat state without changing the current selection.
+    kit.on(id, "hover", function(event)
+        local node = browser.nodes[event.number]
+        browser.hover = node
+        native.ui_tip(id, node and M.tree_hint(app, node) or "")
+    end)
     -- Insert just the conversations belonging directly to the requested root.
     --@param event table Expansion notification.
     --@return nil No return value.
@@ -1042,26 +1094,22 @@ function M.recent_height(height, count, preference)
     return math.min(count * 64, math.max(64, math.min(height - 182, preference > 0 and preference or natural)))
 end
 
--- Fit three independently collapsible sections while leaving the directory tree usable.
---@param settings table Navigation counts, split preference and collapsed section mask.
---@param height integer Logical height below the strip.
---@param pinned integer Number of available marked items.
---@param recent integer Number of recent items.
---@return table Three content heights, excluding the permanent section links.
-function M.stack(settings, height, pinned, recent)
-    local room, mask = math.max(0, height - 98), settings.collapsed
-    local tree_min = mask & 4 == 0 and math.min(140, room // 3) or 0
-    local first = mask & 1 ~= 0 and 0 or pinned == 0 and 32 or math.min(pinned * 64, math.max(64, room // 3 // 64 * 64))
-    local second = mask & 2 ~= 0 and 0 or recent == 0 and 32 or M.recent_height(height, recent, settings.nav_rows)
-    second = math.min(second, math.max(0, room - first - tree_min))
-    if mask & 4 ~= 0 then
-        if recent > 0 and second > 0 then second = math.min(recent * 64, room - first) end
-        if pinned > 0 and first > 0 then first = math.min(pinned * 64, room - second) end
-    end
-    return { first, second, mask & 4 == 0 and math.max(0, room - first - second) or 0 }
+-- Fit the combined chat list and workspace tree below two permanent headers and a divider.
+--@param settings table Saved split height and collapsed section mask.
+--@param height integer Logical height available beneath the tab strip.
+--@param count integer Number of distinct visible conversations before clipping.
+--@return table Content heights for chats and the tree. Old profiles keep chats visible if either old section was open.
+function M.stack(settings, height, count)
+    local room, mask = math.max(0, height - 67), settings.collapsed
+    local tree = mask & 4 == 0
+    local reserved = tree and math.min(140, room // 3) or 0
+    local chats = mask & 3 == 3 and 0 or count == 0 and 32 or
+        (tree and M.recent_height(height, count, settings.nav_rows) or count * 64)
+    chats = math.min(chats, room - reserved)
+    return { chats, tree and room - chats or 0 }
 end
 
--- Build a single explorer with three folding sections and independent detail pages.
+-- Build a single explorer with a shared marked/recent list and an independent workspace tree.
 --@param app table Shared application frame.
 --@param menu table Shell command ids.
 --@return table Native handles, tree controller and resize callback.
@@ -1079,10 +1127,10 @@ function M.dock(app, menu)
         if event.number >= 256 then panel.before = nil end
         native.ui_layout(panel.page, panel.layout, panel.width, panel.height, panel.top, panel.hidden)
     end)
-    for i, label in ipairs({ "marked", "recent_chats", "tree_title" }) do
-        local section = { bit = 1 << (i - 1) }
+    for i, label in ipairs({ "recent_chats", "tree_title" }) do
+        local section = { bit = i == 1 and 3 or 4 }
         section.title = kit.create("button", panel.page, { text = t(label), section = true, flat = true })
-        local tip = t(({ "all_marked", "history", "folders" })[i])
+        local tip = t(i == 1 and "history" or "folders")
         section.more = kit.create("button", panel.page, { tab = 3, text = tip, symbol = "browse" })
         native.ui_tip(section.more, tip)
         sections[i] = section
@@ -1092,7 +1140,8 @@ function M.dock(app, menu)
         --@effect Records the visibility mask and reflows the shared pane.
         kit.on(section.title, "click", function(event)
             panel.before, panel.fraction = panel.sizes, 0
-            settings.collapsed = settings.collapsed ~ section.bit
+            local mask = settings.collapsed
+            settings.collapsed = mask & section.bit == section.bit and mask & ~section.bit or mask | section.bit
             if not native.ui_fold(panel.page) then panel.before = nil end
             app.reflow()
             app.save_nav()
@@ -1102,8 +1151,8 @@ function M.dock(app, menu)
         --@return nil No return value.
         --@effect Opens the selected catalog or workspace.
         kit.on(section.more, "click", function(event)
-            if i == 3 then app.visit(panel.browser.current and panel.browser.current.path)
-            else app.menu(i == 1 and menu.marked or menu.open) end
+            if i == 2 then app.visit(panel.browser.current and panel.browser.current.path)
+            else app.menu(menu.open) end
         end)
     end
     local create = kit.create("button", panel.page, { tab = 3, text = t("workspace_new"), symbol = "plus" })
@@ -1115,44 +1164,40 @@ function M.dock(app, menu)
     kit.on(create, "click", function(event) app.add_workspace() end)
     local split = kit.create("button", app.root, { text = t("resize_navigation"), symbol = "split", flat = true })
     local divider = kit.create("button", panel.page, { symbol = "divider", flat = true })
-    for i, key in ipairs({ "marked", "recent" }) do
-        local section = sections[i]
-        section.list = kit.create("list", panel.page, { history = true, pinned = i == 1, tip = i == 1 and t("tip_pinned") or nil })
-        if i == 1 then
-            -- Move a pinned conversation without selecting its document or touching a draft.
-            --@param event table Encoded source and target positions.
-            --@return nil No return value.
-            --@effect Updates the saved order and all other visible copies of this list.
-            kit.on(section.list, "reorder", function(event)
-                M.move_mark(app, app.marked, event.number // 65536, event.number % 65536)
-            end)
-        end
-        section.empty = kit.create("label", panel.page, { text = t(app.indexing and "loading_chats" or i == 1 and "no_marks" or "no_sessions"), muted = true })
-        -- Open a listed conversation, reusing an existing tab if present.
-        --@param event table List click or activation.
-        --@return nil No return value.
-        --@effect Loads the selected XML without touching the current editor.
-        local function open(event)
-            local item = app[key][native.ui_index(section.list)]
-            if item then app.open(item.id) end
-        end
-        kit.on(section.list, "select", open)
-        kit.on(section.list, "activate", open)
-        -- Target a right-click by row rather than opening it first.
-        --@param event table Hit-tested list notification.
-        --@return nil No return value.
-        --@effect Opens the conversation context menu.
-        kit.on(section.list, "context", function(event) M.context(app, app[key][event.number], event) end)
-        -- Resolve the clicked row against its own group rather than the current selection.
-        --@param event table Bookmark command and one-based row position.
-        --@return nil No return value.
-        --@effect Invalidates the affected groups without opening the conversation.
-        kit.on(section.list, "bookmark", function(event)
-            local item = app[key][event.number]
-            if item then M.mark(app, item) end
-        end)
+    local chats = sections[1]
+    local list = kit.create("list", panel.page, { history = true, pinned = true, tip = t("tip_combined") })
+    panel.list, chats.list = list, list
+    chats.empty = kit.create("label", panel.page, { text = t(app.indexing and "loading_chats" or "no_sessions"), muted = true })
+    -- Persist only moves within the marked prefix.
+    --@param event table Packed source and destination rows.
+    --@return nil No return value.
+    --@effect Saves the new order without opening a conversation.
+    kit.on(list, "reorder", function(event)
+        M.move_mark(app, app.marked, event.number // 65536, event.number % 65536)
+    end)
+    -- Open a listed conversation, reusing an existing tab when possible.
+    --@param event table Native selection or activation.
+    --@return nil No return value.
+    --@effect Looks up the visible row in the same order used for painting.
+    local function open(event)
+        local item = app.combined[native.ui_index(list)]
+        if item then app.open(item.id) end
     end
-    panel.pins, panel.list = sections[1].list, sections[2].list
+    kit.on(list, "select", open)
+    kit.on(list, "activate", open)
+    -- Keep a right-click attached to its original row.
+    --@param event table Hit-tested context request.
+    --@return nil No return value.
+    --@effect Opens the conversation menu.
+    kit.on(list, "context", function(event) M.context(app, app.combined[event.number], event) end)
+    -- Mark or unmark a row without stealing the active conversation.
+    --@param event table Bookmark command with the visible one-based row number.
+    --@return nil No return value.
+    --@effect Updates the saved marked list and shared history order.
+    kit.on(list, "bookmark", function(event)
+        local item = app.combined[event.number]
+        if item then M.mark(app, item) end
+    end)
     local status = kit.create("label", panel.page, { ellipsis = true, small = true, muted = true })
     local empty_tree = kit.create("button", panel.page, { text = t("workspace_new"), flat = true, symbol = "plus", left = true })
     -- Offer a first workspace directly when there is no catalog yet.
@@ -1198,9 +1243,9 @@ function M.dock(app, menu)
         native.ui_show(split, visible)
         if not visible then return 0 end
         local w = math.min(settings.nav_width, width - 520)
-        local sizes = M.stack(settings, height, #app.marked, #app.recent)
+        local sizes = M.stack(settings, height, #app.combined)
         if panel.before then
-            for i = 1, 3 do
+            for i = 1, 2 do
                 sizes[i] = (panel.before[i] * (256 - panel.fraction) + sizes[i] * panel.fraction + 128) // 256
             end
         end
@@ -1209,26 +1254,24 @@ function M.dock(app, menu)
         local y = 0
         for i, section in ipairs(sections) do
             local h = sizes[i]
-            kit.place(section.title, 0, y, w - (i == 3 and 62 or 32), 30)
-            if i == 3 then kit.place(create, w - 62, y, 30, 30) end
-            native.ui_flag(section.title, settings.collapsed & section.bit == 0 and 1 or 2)
+            kit.place(section.title, 0, y, w - (i == 2 and 62 or 32), 30)
+            if i == 2 then kit.place(create, w - 62, y, 30, 30) end
+            native.ui_flag(section.title, settings.collapsed & section.bit == section.bit and 2 or 1)
             kit.place(section.more, w - 32, y, 32, 30)
             y = y + 31
-            if i < 3 then
-                local empty = #(i == 1 and app.marked or app.recent) == 0
-                if empty then native.ui_text(section.empty, t(app.indexing and "loading_chats" or i == 1 and "no_marks" or "no_sessions")) end
+            if i == 1 then
+                local empty = #app.combined == 0
+                if empty then native.ui_text(section.empty, t(app.indexing and "loading_chats" or "no_sessions")) end
                 native.ui_show(section.list, h > 0 and not empty)
                 native.ui_show(section.empty, h >= 25 and empty)
                 if h > 0 then
                     kit.place(section.list, 0, y, w, h)
                     kit.place(section.empty, 13, y + 6, w - 18, 23)
                 end
-                if i == 2 then
-                    panel.start = y
-                    native.ui_show(divider, h > 0 and not empty)
-                    kit.place(divider, 0, y + h, w, 5)
-                    y = y + 5
-                end
+                panel.start = y
+                native.ui_show(divider, h > 0 and not empty and settings.collapsed & 4 == 0)
+                kit.place(divider, 0, y + h, w, 5)
+                y = y + 5
             else
                 native.ui_show(browser.id, h > 0 and #app.groups > 0)
                 native.ui_show(empty_tree, h > 34 and #app.groups == 0)

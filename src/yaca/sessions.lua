@@ -478,7 +478,8 @@ function M.list(data_dir, limit, folders, cooperate)
                             local head = native.fs_read(path, 8192)
                             local ok, meta = pcall(context.header, head or "")
                             cached = { id = id, workspace = workspace, hash = ok and meta.hash or M.hash(id),
-                                stable = ok and meta.hash ~= nil, size = entry.size,
+                                stable = ok and meta.hash ~= nil, size = entry.size, elapsed = ok and meta.elapsed or nil,
+                                created = ok and meta.created or nil, finished = ok and meta.finished or nil,
                                 stamp = entry.stamp, title = ok and meta.title or name, updated = ok and meta.updated or entry.mtime,
                                 state = not ok and "unreadable" or meta.state or "saved" }
                         end

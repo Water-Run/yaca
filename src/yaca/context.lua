@@ -6,6 +6,7 @@ Description: Versioned YacaContext XML. Original messages form the durable facts
 ]]
 
 local xml = require("yaca.xml")
+local native = require("yaca.native")
 local history = require("yaca.agent.history")
 local parameters = require("yaca.agent.parameters")
 local M = { VERSION = "1.0.0" }
@@ -47,6 +48,7 @@ local function metadata(root)
     local hdr = child(root, "Header")
     local title = child(hdr, "Title", true)
     local state = child(hdr, "State", true)
+    local timing = child(hdr, "Timing", true)
     local reference = child(hdr, "Id", true)
     if reference then
         assert(#reference.value == 16 and reference.value:match("^[0-9A-F]+$"), "invalid Context identifier")
@@ -57,6 +59,7 @@ local function metadata(root)
     return { name = name, title = title and title.value or name, generation = generation,
         hash = reference and reference.value,
         created = seconds(child(hdr, "CreatedAt").value), updated = seconds(child(hdr, "UpdatedAt").value),
+        elapsed = timing and count(timing.attrs.elapsed), finished = timing and timing.attrs.finished and seconds(timing.attrs.finished),
         state = state and state.value }
 end
 
@@ -81,6 +84,19 @@ local function message_xml(message, seq)
     if message.role == "assistant" and message.truncated then delivery = ' truncated="true"' end
     if message.role == "tool" and outcomes[message.decision] then
         delivery = ' decision="' .. message.decision .. '"'
+    end
+    if message.at then delivery = delivery .. ' at="' .. os.date("!%Y-%m-%dT%H:%M:%SZ", message.at) .. '"' end
+    -- Retain only the requested model identifier. Connection addresses and credentials stay out of XML.
+    if message.role == "assistant" and message.model and #message.model <= 4096
+        and utf8.len(message.model) and not message.model:find("%c") then
+        local escaped = native.xml_text(message.model)
+        if escaped then delivery = delivery .. ' model="' .. escaped .. '"' end
+    end
+    if message.role == "assistant" and message.metrics then
+        for _, key in ipairs({ "ttft", "duration", "generation", "input", "output" }) do
+            local value = message.metrics[key]
+            if value then delivery = delivery .. string.format(' %s="%d"', key, value) end
+        end
     end
     local out = { string.format('    <Message seq="%d" role="%s"%s>', seq, message.role, delivery),
         leaf("Content", message.content or "") }
@@ -121,12 +137,14 @@ function M.encode(session, name, generation, updated)
     local facts, view = session.facts or session.messages, session.messages
     local status = M.status(session)
     local time_format = "!%Y-%m-%dT%H:%M:%SZ"
+    local timing = session.elapsed and string.format(' <Timing elapsed="%d"%s/>', session.elapsed,
+        session.finished and (' finished="' .. os.date(time_format, session.finished) .. '"') or "") or ""
     local out = { '<?xml version="1.0" encoding="UTF-8"?>',
         string.format('<YacaContext schemaVersion="%s" generation="%d">', M.VERSION, generation),
         "  <Header>" .. leaf("Name", name) .. leaf("Title", session.title or "")
            .. (session.hash and leaf("Id", session.hash) or "")
            .. leaf("CreatedAt", os.date(time_format, session.created))
-           .. leaf("UpdatedAt", os.date(time_format, updated)) .. leaf("State", status) .. "</Header>",
+           .. leaf("UpdatedAt", os.date(time_format, updated)) .. leaf("State", status) .. timing .. "</Header>",
         string.format('  <Session input="%d" output="%d" effort="%s"%s/>', session.usage.input, session.usage.output,
             session.effort and session.effort:match("^[a-z]+$") or "default",
             session.last_input and (' lastInput="' .. session.last_input .. '"') or ""),
@@ -171,6 +189,14 @@ local function message_from(item, index)
     assert(not delivery or (role == "user" and (delivery == "guide" or delivery == "insert" or delivery == "queue")),
         "invalid delivery mode")
     local message = { role = role, content = child(item, "Content").value, delivery = delivery }
+    if item.attrs.at then message.at = seconds(item.attrs.at) end
+    if role == "assistant" then message.model = item.attrs.model end
+    if role == "assistant" and item.attrs.duration then
+        message.metrics = {}
+        for _, key in ipairs({ "ttft", "duration", "generation", "input", "output" }) do
+            if item.attrs[key] then message.metrics[key] = count(item.attrs[key]) end
+        end
+    end
     if role == "assistant" and item.attrs.truncated == "true" then message.truncated = true end
     if role == "tool" then
         if outcomes[item.attrs.decision] then message.decision = item.attrs.decision end
@@ -212,7 +238,10 @@ function M.decode(bytes)
     session.usage = { input = count(options.input), output = count(options.output) }
     if options.lastInput then session.last_input = count(options.lastInput) end
     local messages = {}
-    for index, item in ipairs(facts) do messages[index] = message_from(item, index) end
+    for index, item in ipairs(facts) do
+        messages[index] = message_from(item, index)
+        if messages[index].metrics then session.metrics = messages[index].metrics end
+    end
     session.messages = assert(history.restore(messages))
     if #view > 0 then
         assert(#view >= 3 and view[1].name == "Summary" and view[2].name == "Reply", "invalid model view")

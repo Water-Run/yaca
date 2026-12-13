@@ -248,13 +248,14 @@ typedef struct yaca_text_run {
  * @param mono const_WCHAR* Preferred code font.
  * @param stops const_int* Optional zero-terminated right edges of the cells in twips.
  * @param border COLORREF Native grid rule color.
+ * @param panel COLORREF Code cell background or CLR_INVALID for ordinary runs and data tables.
  * @return int result One on a completed stream, zero if the caller must undo a partial insertion.
  * @ownership Borrows all inputs and releases its temporary Lua storage before returning.
  * @effect Sets relative positions and streams a document fragment through the native control.
  * @error Lua may raise on allocation failure.
  */
 int yaca_insert_runs(lua_State *L, HWND window, yaca_text_run *runs, int count, const WCHAR *body, const WCHAR *mono,
-                     const int *stops, COLORREF border);
+                     const int *stops, COLORREF border, COLORREF panel);
 
 /* @struct yaca_placement Final requested size and position of one child window.
  * @field child HWND Window owned by the current layout's parent.

@@ -94,6 +94,9 @@ build/host/lua.exe test/control_targets.lua build/out/yaca.exe
 build/host/lua.exe test/cli.lua build/out/yaca.exe
 build/host/lua.exe test/stop.lua build/out/yaca.exe
 build/host/lua.exe test/window.lua build/out/yaca.exe
+build/host/lua.exe test/recovery.lua build/out/yaca.exe
+build/host/lua.exe test/timeline.lua build/out/yaca.exe
+build/host/lua.exe test/terminal.lua build/out/yaca.exe
 build/host/lua.exe test/tasks.lua build/out/yaca.exe
 build/host/lua.exe test/transport.lua build/out/yaca.exe
 build/host/lua.exe test/large_context.lua
@@ -227,6 +230,12 @@ schtasks /Delete /TN yacaui /F
 可以核对文字与格式，不能据此证明显示器上的帧率或窗口遮挡情况。
 在中英文界面和不同 DPI 下确认按钮文字完整、输入框可见、长路径省略正确。
 `--selftest-core` 和 `--selftest-net` 在 SSH 会话里直接运行即可。
+
+断开远程桌面后，SSH 服务账户的 RichEdit 可能仅有 10 像素的可用区域。
+`test/interactive.lua` 在登录会话的独立桌面内另外运行 `test/timeline.lua`，
+按显示位置展开和收起思考栏，再从消息栏打开详情。修复提示词的复制粘贴
+用创建独立窗口站的方式重跑 `test/recovery.lua`。普通桌面只检查按钮命中，
+不读取或替换个人剪贴板。
 
 ## 真实模型回合
 

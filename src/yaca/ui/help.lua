@@ -27,6 +27,10 @@ function M.chapters(text)
     local tick = string.char(96)
     for i, line in ipairs(lines) do
         local next_line = lines[i + 1] or ""
+        if page and code and line:match("^%S") then
+            page.parts[#page.parts + 1] = tick:rep(3) .. "\n"
+            code = false
+        end
         if line:match("^%d+%. ") and next_line:match("^%-%-+$") then
             page = { title = line, parts = {}, figures = {} }
             pages[#pages + 1] = page
@@ -35,6 +39,12 @@ function M.chapters(text)
             local parts = page.parts
             if line:match("^%.%. code::") then
                 code = true
+                parts[#parts + 1] = tick:rep(3) .. (line:match("::%s*(%S+)") or "")
+            elseif code then
+                if line:match("^   ") then parts[#parts + 1] = line:sub(4)
+                elseif line == "" and next_line:match("^   ") and parts[#parts]:sub(1, 3) ~= tick:rep(3) then
+                    parts[#parts + 1] = ""
+                end
             elseif line:match("^%.%. image::") then
                 local name = line:match("/([%w_]+)%.png$")
                 if name then
@@ -50,8 +60,6 @@ function M.chapters(text)
             elseif next_line:match("^~~+$") then
                 parts[#parts + 1] = "## " .. line
             else
-                if line:match("^%S") then code = false end
-                if code and line:match("^   ") then line = " " .. line end
                 if line:match("^%.%. _") then line = line:sub(5) end
                 line = line:gsub(tick:rep(2), tick):gsub(tick .. "_", tick)
                 if grid then line = line:gsub(tick, ""):gsub("%*%*", "") end
@@ -59,6 +67,7 @@ function M.chapters(text)
             end
         end
     end
+    if page and code then page.parts[#page.parts + 1] = tick:rep(3) end
     for _, item in ipairs(pages) do
         item.body = table.concat(item.parts, "\n")
         item.parts = nil
@@ -133,9 +142,8 @@ function M.show(tab, settings, keys, navigate)
     local form = kit.form(tab, { text = t("guide_title"), resize = true })
     local title = kit.create("label", form, { heading = true, end_ellipsis = true })
     local link = kit.create("button", form, { text = t("shortcuts") })
-    local view = { transcript = kit.create("rich", form) }
+    local view = { transcript = kit.create("rich", form, { chapters = true }), illustrated_guide = true }
     local topics, search, label, preview, redraw
-    local part = kit.radios(form, { t("guide_basic"), t("guide_advanced") }, 1)
     local previous, following, shrink, counter
     local expanded = false
     -- Position the chapter index beside the text and keep all key rows vertically scrollable.
@@ -147,15 +155,14 @@ function M.show(tab, settings, keys, navigate)
         w, h = w * 96 // kit.px(96), h * 96 // kit.px(96)
         local x = math.max(192, math.min(254, w // 3))
         do
-            kit.radio_row(part, 12, 12, x - 22, 115)
-            kit.place(label, 14, 47, x - 28, 22)
-            kit.place(search, 14, 72, x - 28, 28)
-            kit.place(topics, 6, 110, x - 16, h - 124)
+            kit.place(label, 14, 14, x - 28, 22)
+            kit.place(search, 14, 40, x - 28, 28)
+            kit.place(topics, 6, 78, x - 16, h - 92)
         end
         kit.place(title, x, 14, w - x - 184, 34)
         kit.place(link, w - 174, 14, 158, 31)
         do
-            for _, id in ipairs({ part[1], part[2], label, search, topics, title, link, view.transcript, previous, following, counter }) do
+            for _, id in ipairs({ label, search, topics, title, link, view.transcript, previous, following, counter }) do
                 native.ui_show(id, not expanded)
             end
             native.ui_show(preview, expanded)
@@ -174,10 +181,9 @@ function M.show(tab, settings, keys, navigate)
         if redraw then redraw() end
     end
     do
-        local chapters = M.chapters(native.ui_manual(i18n.language == "zh"))
-        local books = { chapters, require("yaca.ui.advanced").chapters(i18n.language) }
-        local bookmarks, section = {}, 1
-        local matches = {}
+        local books = M.books(native.ui_manual(i18n.language == "zh"), i18n.language, settings.prefix)
+        local captions = { t("guide_basic"), t("guide_advanced") }
+        local matches, indices, positions, last_index = {}, {}, {}, 0
         label = kit.create("label", form, { text = t("find_help"), strong = true })
         search = kit.create("edit", form)
         tab.search_field = search
@@ -192,13 +198,13 @@ function M.show(tab, settings, keys, navigate)
         counter = kit.create("label", form, { muted = true, center = true })
         local current, width, runs, cancel_resize
         -- Lay out all paragraphs and their illustrations as one scrollable RichEdit document.
-        --@param none Uses the active chapter, viewport and trusted local resource map.
+        --@param preserve boolean|nil Keep the selection and exact viewport across a palette change.
         --@return nil No return value.
         --@effect Preserves the first visible line on resize and never downloads an image.
-        local function render()
+        local function render(preserve)
             local w = math.max(64, native.ui_size(view.transcript) - kit.px(36))
             w = math.min(1104, w // 32 * 32)
-            if width == w then return end
+            if width == w and not preserve then return end
             local position = native.ui_reading(view.transcript, true)
             local first = width and position or current and current.line or 0
             width, offsets, tab.illustrated = w, {}, false
@@ -214,8 +220,16 @@ function M.show(tab, settings, keys, navigate)
                 end
             end
             window.append_runs(view, runs, start)
-            native.ui_reading(view.transcript, false, first)
+            if preserve then native.ui_reading(view.transcript, false)
+            else native.ui_reading(view.transcript, false, first) end
         end
+        -- A guide may mix pictures with tables, so regenerate both from the active chapter.
+        --@param event table Native palette or display metric change.
+        --@return nil No return value.
+        --@effect Refreshes the active chapter while preserving the reader's selected text.
+        kit.on(view.transcript, "format_blocks", function(event)
+            if current and not expanded then render(true) end
+        end)
         -- Delay bitmap reflow during interactive resizing, without delaying direct chapter selection.
         --@param none Captures the current topic and document lifetime.
         --@return nil No return value.
@@ -223,7 +237,7 @@ function M.show(tab, settings, keys, navigate)
         local function reflow()
             if cancel_resize then cancel_resize() cancel_resize = nil end
             if not width then render() return end
-            if not current or #current.figures == 0 then return end
+            if not current or #current.figures == 0 and not current.has_code then return end
             -- Never re-enter a document that was closed or replaced during the debounce.
             --@param none Uses the originating tab descriptor.
             --@return nil No return value.
@@ -271,9 +285,17 @@ function M.show(tab, settings, keys, navigate)
         -- Select a chapter without disturbing its position when the selection has not changed.
         --@param event table|nil Topic selection notification.
         --@return nil No return value.
-        --@effect Reuses the same Markdown parser and monochrome style rules as the document viewer.
+        --@effect Uses the shared Markdown styles and keeps illustrations local to this chapter.
         local function show(event)
-            local at = native.ui_index(topics)
+            local row = native.ui_index(topics)
+            local at = positions[row] or 0
+            if row > 0 and not positions[row] and #matches > 0 then
+                local upward = row > 1 and last_index == row + 1
+                row = row + (upward and -1 or 1)
+                at = positions[row] or 0
+                native.ui_index(topics, row)
+            end
+            last_index = row
             local item = matches[at]
             kit.enable(previous, at > 1, topics)
             kit.enable(following, at > 0 and at < #matches, topics)
@@ -282,62 +304,68 @@ function M.show(tab, settings, keys, navigate)
             if runs and current == item then return end
             if current then current.line = native.ui_reading(view.transcript) end
             current, width, expanded = item, nil, false
-            runs = item and markdown.render(item.body, true, pictures) or { { text = t("no_topics") } }
+            runs = item and markdown.render(item.body, true, pictures, true) or { { text = t("no_topics") } }
+            if item then
+                for _, run in ipairs(runs) do if run.fence then item.has_code = true break end end
+            end
             native.ui_text(title, item and item.title or t("guide_title"))
             redraw = reflow
             layout()
         end
-        -- Search complete chapters using literal text, including non-ASCII words.
-        --@param event table|nil Search field edit.
+        -- Search both sections, keeping their headings out of the chapter count and navigation targets.
+        --@param event table|nil Search field edit or initial display.
         --@return nil No return value.
-        --@effect Preserves a matching chapter or restores the last chapter read in the chosen section.
+        --@effect Publishes only populated groups and retains a matching chapter when possible.
         local function filter(event)
-            local query, labels = util.trim(native.ui_text(search)):lower(), {}
-            local at = 1
+            local query = util.trim(native.ui_text(search)):lower()
+            local labels, flags, selected = {}, {}, 0
             tab.filter_text = query
-            matches = {}
-            for _, item in ipairs(chapters) do
-                if (item.title .. "\n" .. item.body):lower():find(query, 1, true) then
-                    labels[#labels + 1], matches[#matches + 1] = item.title, item
-                    if item == current or not event and item == bookmarks[section] then at = #matches end
+            matches, positions, indices = {}, {}, {}
+            for section, book in ipairs(books) do
+                local first = true
+                for _, item in ipairs(book) do
+                    item.search = item.search or (captions[section] .. "\n" .. item.title .. "\n" .. item.body):lower()
+                    if query == "" or item.search:find(query, 1, true) then
+                        if first then
+                            labels[#labels + 1], flags[#flags + 1] = captions[section], -2
+                            first = false
+                        end
+                        matches[#matches + 1] = item
+                        labels[#labels + 1], flags[#flags + 1] = item.title, -3
+                        positions[#labels], indices[#matches] = #matches, #labels
+                        if selected == 0 or item == current then selected = #labels end
+                    end
                 end
             end
-            kit.items(topics, labels, at)
+            kit.items(topics, labels, selected, flags)
             show()
         end
-        -- Keep the search term and independent chapter positions when moving between books.
-        --@param event table Activation of a guide section radio button.
-        --@return nil No return value.
-        --@effect Refreshes the chapter list and reuses the previous scroll position.
-        local function switch(event)
-            local next_section = kit.radio_index(part)
-            if next_section == section then return end
-            if current then bookmarks[section] = current end
-            section, chapters = next_section, books[next_section]
-            filter()
-        end
-        for _, id in ipairs(part) do kit.on(id, "click", switch) end
-        -- Advance within the actual search result, preserving the position on the previous page.
-        --@param event table Previous or next button activation.
-        --@return nil No return value.
-        --@effect Updates the native selection and displays one chapter without wrapping at an end.
-        local function step(event)
-            local at = native.ui_index(topics) + (event.id == previous and -1 or 1)
-            if matches[at] then native.ui_index(topics, at) show() end
-        end
-        kit.on(previous, "click", step)
-        kit.on(following, "click", step)
-        -- Select an item in the current filtered list through the public application tool.
-        --@param at integer One-based row number in the current search.
-        --@return boolean True after an available topic was displayed.
-        --@effect Dismisses an enlarged figure first and reuses the normal selection path.
+        -- Select a real chapter, skipping decorative headings, for mouse, keyboard and application callers.
+        --@param at integer One-based chapter number in the current search.
+        --@return boolean True when the requested chapter exists.
+        --@effect Dismisses any enlarged figure and restores the selected reading position.
         function tab.topic(at)
-            if not matches[at] then return false end
+            if not indices[at] then return false end
             if expanded then collapse() end
-            native.ui_index(topics, at)
+            native.ui_index(topics, indices[at])
             show()
             return true
         end
+        -- Move across the section boundary without requiring a separate mode switch.
+        --@param event table Previous, next or a wheel event at the document boundary.
+        --@return nil No return value.
+        --@effect Keyboard and button visits remember positions. Wheel transitions start at the nearer edge.
+        local function step(event)
+            local wheel = event.type == "chapter"
+            local direction = wheel and event.number or event.id == previous and -1 or 1
+            local at = tab.topic_index + direction
+            if not matches[at] or expanded then return end
+            if wheel then matches[at].line = 0 end
+            if tab.topic(at) and wheel and direction < 0 then native.ui_chat(view.transcript, "tail") end
+        end
+        kit.on(previous, "click", step)
+        kit.on(following, "click", step)
+        kit.on(view.transcript, "chapter", step)
         kit.on(search, "change", filter)
         kit.on(topics, "select", show)
         filter()
@@ -351,6 +379,18 @@ function M.show(tab, settings, keys, navigate)
     layout()
     kit.show_modal(form, tab)
     native.ui_focus(search or view.transcript)
+end
+
+-- Build a fresh searchable index from the packaged manual, examples and current public registries.
+--@param manual string Embedded RST in the requested language.
+--@param language string Interface language code.
+--@param prefix string|nil Active command prefix, or slash when running standalone checks.
+--@return table Exactly two ordered chapter arrays. Section headings are not selectable chapters.
+function M.books(manual, language, prefix)
+    local basic = M.chapters(manual)
+    local advanced = require("yaca.ui.advanced").chapters(language)
+    require("yaca.ui.handbook").extend(basic, advanced, language == "zh", prefix or "/")
+    return { basic, advanced }
 end
 
 return M

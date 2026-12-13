@@ -193,7 +193,7 @@ local function manage(main, data)
                     if message.role == "tool" then
                         assert(message.name == "yaca" and not message.is_error, "unexpected application tool outcome")
                         if message.decision == "allow" then paired = paired + 1 end
-                        if message.content:find("topic=3/12", 1, true) then chapter = true end
+                        if message.content:find("topic=3/%d+") then chapter = true end
                         if message.content:find("2 * [origin]", 1, true) and message.content:find("Getting started", 1, true) then order = true end
                     end
                 end

@@ -92,7 +92,8 @@ f.case("Application control after inline approval", function(root, data)
     local page = f.control(main, nil, "Getting started")
     peer = approve(propose(main, peer, "chapter", "topic", "3"), "chapter", true)
     assert(f.control(main, nil, "Getting started") == page)
-    f.control(page, "Static", "3 / 12")
+    local total = op(f.control(page, "ListBox"), "count") - 2
+    f.control(page, "Static", "3 / " .. total)
     done(main, peer)
 end)
 

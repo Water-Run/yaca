@@ -1,6 +1,6 @@
 /*
 Author: WaterRun
-Date: 2026-12-12
+Date: 2026-12-13
 File: proc.c
 Description: Starts child processes without a console window, streams their merged stdout/stderr to Lua as events and terminates whole process trees through job objects.
 */
@@ -19,6 +19,7 @@ Description: Starts child processes without a console window, streams their merg
  * @field process HANDLE Child process handle.
  * @field job HANDLE Job object containing the child tree, or NULL when assignment failed.
  * @field output HANDLE Read end of the merged output pipe.
+ * @field input HANDLE Non-inheritable writer owned only by an interactive local terminal.
  * @field cancelled LONG Set to 1 once Lua requested termination.
  */
 typedef struct proc_slot {
@@ -27,6 +28,7 @@ typedef struct proc_slot {
   HANDLE process;
   HANDLE job;
   HANDLE output;
+  HANDLE input;
   LONG cancelled;
 } proc_slot;
 
@@ -82,6 +84,10 @@ static DWORD WINAPI proc_reader(LPVOID parameter)
       DWORD accepted = min(got, budget);
       yaca_event_push("proc", id, "data", 0, buffer, accepted);
       budget -= accepted;
+      if (!budget && slot->input && !exited) {
+        yaca_event_push("proc", id, "limit", 0, NULL, 0);
+        if (!slot->job || !TerminateJobObject(slot->job, 1)) TerminateProcess(slot->process, 1);
+      }
     }
   }
   WaitForSingleObject(slot->process, INFINITE);
@@ -90,6 +96,7 @@ static DWORD WINAPI proc_reader(LPVOID parameter)
   yaca_event_push("proc", id, "exit", (long long)(int)exit_code,
                   slot->cancelled ? "cancelled" : NULL, slot->cancelled ? 9 : 0);
   CloseHandle(slot->output);
+  if (slot->input) CloseHandle(slot->input);
   CloseHandle(slot->process);
   if (slot->job != NULL) CloseHandle(slot->job);
   memset(slot, 0, sizeof(*slot));
@@ -159,8 +166,8 @@ static HANDLE script_file(SECURITY_ATTRIBUTES *inherit, const char *input, DWORD
   return file;
 }
 
-/* Lua: proc_start(command_line, cwd, source?) starts a hidden child with merged output events.
- * @param L lua_State* Full command line, working directory and optional bounded Lua source for the child.
+/* Lua: proc_start(command_line, cwd, source?, interactive?) starts a hidden child with merged output.
+ * @param L lua_State* Command, working directory, optional script or a persistent local terminal flag.
  * @return int result 1 on success (yaca process id), 2 on failure (nil, message).
  * @effect Starts a process, a reader thread and, for scripts, a bounded asynchronous input writer.
  * @error Raises on an oversized source or invalid arguments.
@@ -169,6 +176,8 @@ static int l_proc_start(lua_State *L)
 {
   size_t input_bytes = 0;
   const char *input = luaL_optlstring(L, 3, NULL, &input_bytes);
+  int interactive = lua_toboolean(L, 4);
+  luaL_argcheck(L, !interactive || !input, 4, "interactive input cannot include a script");
   luaL_argcheck(L, input_bytes <= 2 * 1024 * 1024, 3, "script exceeds 2 MiB");
   HANDLE sender = NULL;
   WCHAR *directory;
@@ -194,13 +203,13 @@ static int l_proc_start(lua_State *L)
   }
   null_input = INVALID_HANDLE_VALUE;
   if (SetHandleInformation(read_end, HANDLE_FLAG_INHERIT, 0)) {
-    if (input) {
+    if (input || interactive) {
       HANDLE reader = NULL;
       if (input_bytes <= 65536 && CreatePipe(&reader, &sender, &inherit, 0)) {
         if (SetHandleInformation(sender, HANDLE_FLAG_INHERIT, 0)) null_input = reader;
         else { CloseHandle(reader); CloseHandle(sender); sender = NULL; }
       }
-      if (null_input == INVALID_HANDLE_VALUE) {
+      if (null_input == INVALID_HANDLE_VALUE && !interactive) {
         sender = NULL;
         null_input = script_file(&inherit, input, (DWORD)input_bytes);
       }
@@ -239,7 +248,7 @@ static int l_proc_start(lua_State *L)
   free(directory);
   CloseHandle(write_end);
   CloseHandle(null_input);
-  if (sender) {
+  if (sender && !interactive) {
     script_input *pending = malloc(sizeof(*pending) + input_bytes);
     HANDLE writer = NULL;
     if (pending) {
@@ -274,12 +283,14 @@ static int l_proc_start(lua_State *L)
       slot->process = info.hProcess;
       slot->job = job;
       slot->output = read_end;
+      slot->input = interactive ? sender : NULL;
       slot->cancelled = 0;
       break;
     }
   }
   LeaveCriticalSection(&g_proc_lock);
   if (slot == NULL) {
+    if (interactive && sender) CloseHandle(sender);
     TerminateProcess(info.hProcess, 1);
     CloseHandle(info.hThread);
     CloseHandle(info.hProcess);
@@ -297,6 +308,7 @@ static int l_proc_start(lua_State *L)
     TerminateProcess(info.hProcess, 1);
     CloseHandle(info.hThread);
     CloseHandle(slot->output);
+    if (slot->input) CloseHandle(slot->input);
     CloseHandle(slot->process);
     if (slot->job != NULL) CloseHandle(slot->job);
     memset(slot, 0, sizeof(*slot));
@@ -343,7 +355,84 @@ static int l_proc_kill(lua_State *L)
   return 1;
 }
 
+/* @struct pending_line One bounded, asynchronous write for the local interactive interpreter.
+ * @field pipe HANDLE Private duplicate valid even when the original session exits.
+ * @field id int Numeric process identity, never reused for the next selection.
+ * @field bytes DWORD Encoded length, including the line terminator.
+ * @field data char[] Command line in the selected interpreter's input encoding.
+ */
+typedef struct pending_line {
+  HANDLE pipe;
+  int id;
+  DWORD bytes;
+  char data[];
+} pending_line;
+
+/* Complete one terminal write independently of the reader so a full pipe cannot block the GUI.
+ * @param parameter LPVOID Owned pending_line.
+ * @return DWORD result Always zero after signalling completion.
+ * @effect Sends one "sent" event indicating whether the full line was delivered.
+ * @ownership Erases the command and closes the private pipe duplicate before returning.
+ */
+static DWORD WINAPI terminal_write(LPVOID parameter)
+{
+  pending_line *line = parameter;
+  int ok = yaca_write_all(line->pipe, line->data, line->bytes);
+  CloseHandle(line->pipe);
+  SecureZeroMemory(line->data, line->bytes);
+  yaca_event_push("proc", line->id, "sent", ok, NULL, 0);
+  free(line);
+  return 0;
+}
+
+/* Queue one user-entered line for a persistent terminal, never for a model-owned command.
+ * @param L lua_State* Process id and bounded, encoded input.
+ * @return int result One true on success or nil and the Windows diagnostic.
+ * @effect Starts the writer only after duplicating the handle under the process lock.
+ * @ownership Transfers the line to the worker. Releases the duplicate on all launch errors.
+ * @error Raises for arguments that are not strings or exceed the input limit.
+ */
+static int l_proc_write(lua_State *L)
+{
+  int id = (int)luaL_checkinteger(L, 1);
+  size_t length;
+  const char *text = luaL_checklstring(L, 2, &length);
+  luaL_argcheck(L, length && length <= 65536, 2, "invalid input length");
+  pending_line *line = malloc(sizeof(*line) + length);
+  if (!line) return yaca_push_win_error(L, "terminal", ERROR_OUTOFMEMORY);
+  line->pipe = NULL;
+  proc_lock_init();
+  EnterCriticalSection(&g_proc_lock);
+  for (int i = 0; i < PROC_SLOTS; ++i) {
+    proc_slot *slot = &g_slots[i];
+    if (slot->used && slot->id == id && slot->input && !slot->cancelled) {
+      DuplicateHandle(GetCurrentProcess(), slot->input, GetCurrentProcess(), &line->pipe, 0, FALSE, DUPLICATE_SAME_ACCESS);
+      break;
+    }
+  }
+  LeaveCriticalSection(&g_proc_lock);
+  if (!line->pipe) {
+    free(line);
+    return yaca_push_win_error(L, "terminal", ERROR_BROKEN_PIPE);
+  }
+  line->id = id;
+  line->bytes = (DWORD)length;
+  memcpy(line->data, text, length);
+  HANDLE thread = CreateThread(NULL, 0, terminal_write, line, 0, NULL);
+  if (!thread) {
+    DWORD error = GetLastError();
+    CloseHandle(line->pipe);
+    SecureZeroMemory(line->data, line->bytes);
+    free(line);
+    return yaca_push_win_error(L, "terminal writer", error);
+  }
+  CloseHandle(thread);
+  lua_pushboolean(L, 1);
+  return 1;
+}
+
 static const luaL_Reg proc_functions[] = {
+  {"proc_write", l_proc_write},
   {"proc_start", l_proc_start},
   {"proc_kill", l_proc_kill},
   {NULL, NULL}

@@ -206,6 +206,37 @@ static LRESULT send_control(HWND window, UINT message, WPARAM w, LPARAM l)
   return SendMessageTimeoutW(window, message, w, l, SMTO_ABORTIFHUNG, 3000, &out) ? (LRESULT)out : -1;
 }
 
+/* Check both the selected station and its non-interactive visibility before clipboard tests.
+ * @param none Uses only handles retained by this driver.
+ * @return int result Nonzero for the private station used by the current test child.
+ */
+static int private_clipboard(void)
+{
+  USEROBJECTFLAGS flags = {0};
+  DWORD needed;
+  return image_station && private_desktop && child && GetProcessWindowStation() == image_station &&
+      GetUserObjectInformationW(image_station, UOI_FLAGS, &flags, sizeof(flags), &needed) &&
+      !(flags.dwFlags & WSF_VISIBLE);
+}
+
+/* Probe the private clipboard and optionally paste into an owned test edit.
+ * @param L lua_State* Optional destination control in this fixture's child.
+ * @return int result One boolean reporting whether the test station is active.
+ * @effect Sends WM_PASTE only for a specified target on the private station.
+ * @error Rejects any attempted paste outside the private test or to a foreign control.
+ */
+static int private_paste(lua_State *L)
+{
+  int available = private_clipboard();
+  if (lua_gettop(L)) {
+    HWND input = (HWND)(INT_PTR)luaL_checkinteger(L, 1);
+    if (!available || !owned(input) || send_control(input, WM_PASTE, 0, 0) < 0)
+      return luaL_error(L, "private test paste failed");
+  }
+  lua_pushboolean(L, available);
+  return 1;
+}
+
 /* Paste generated RGB pixels only on the station created for this particular test.
  * @param L lua_State* Fixture-owned composer receiving WM_PASTE.
  * @return int result No values.
@@ -216,12 +247,7 @@ static LRESULT send_control(HWND window, UINT message, WPARAM w, LPARAM l)
 static int paste_sample(lua_State *L)
 {
   HWND input = (HWND)(INT_PTR)luaL_checkinteger(L, 1);
-  USEROBJECTFLAGS flags = {0};
-  DWORD needed;
-  if (!image_station || !private_desktop || !child || !owned(input) ||
-      GetProcessWindowStation() != image_station ||
-      !GetUserObjectInformationW(image_station, UOI_FLAGS, &flags, sizeof(flags), &needed) ||
-      (flags.dwFlags & WSF_VISIBLE)) return luaL_error(L, "a private test window station is required");
+  if (!private_clipboard() || !owned(input)) return luaL_error(L, "a private test window station is required");
   const int width = 91, height = 56, stride = (width * 3 + 3) & ~3;
   HGLOBAL dib = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, sizeof(BITMAPINFOHEADER) + stride * height);
   BITMAPINFOHEADER *header = dib ? GlobalLock(dib) : NULL;
@@ -775,6 +801,7 @@ int luaopen_yaca_test(lua_State *L)
   static const luaL_Reg methods[] = {
     {"isolate", isolate},
     {"paste_sample", paste_sample},
+    {"private_paste", private_paste},
     {"observe_self", observe_self},
     {"start", start}, {"wait", wait_child}, {"find", find_control}, {"op", operate}, {"finish", finish},
     {"listen", listen_local}, {"request", request}, {"respond", respond}, {"capture", capture},

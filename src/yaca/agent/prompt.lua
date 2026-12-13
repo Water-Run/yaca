@@ -12,6 +12,8 @@ local permission = require("yaca.agent.permission")
 
 local M = {}
 local styles = {
+    Pi = "Pi approach: for a clear request, begin with the smallest useful action. Choose a direct tool, inspect only the relevant input, verify the result and answer briefly. Ask a single focused question if the goal or impact is ambiguous. Expand the investigation only when evidence warrants it.",
+    CodeX = "CodeX approach: own the task through verification. Check project instructions, local changes and affected callers. Reproduce a reported defect or define a concrete acceptance check. Fix the cause, preserve unrelated user work, exercise both success and failure paths, inspect the final diff and report what was verified and any gaps. Give short progress updates for long tasks.",
     OpenCode = "OpenCode approach: read the immediate context, follow project conventions, make focused edits and run the closest available checks. Keep progress concise and report file paths and verification results.",
     DSH = "DSH approach: keep a stable task objective across steps. Use native tool calls, gather evidence in small bounded batches, interpret every returned result, then choose the next action. Carry over unresolved work and distinguish completed, failed and cancelled calls.",
     Codewhale = "Codewhale approach: establish a short plan and checkpoints for nontrivial work. Keep independent investigations separate, inspect the working tree before and after edits, and close with a compact record of changes, tests and remaining risks.",

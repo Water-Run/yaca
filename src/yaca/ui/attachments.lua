@@ -98,7 +98,6 @@ function M.set(view, list)
         native.ui_show(row.remove, picture ~= nil)
     end
     view.images = list
-    native.ui_enable(view.attach, not list or #list < images.limit)
     view.arrange_photos(view)
     view.suggest(true)
     return true
@@ -138,9 +137,8 @@ end
 --@effect Installs a file chooser, a user-initiated paste handler and history previews.
 function M.mount(view, tab, arrange)
     view.slots, view.chat_tab, view.arrange_photos = {}, tab, arrange
-    view.attach = kit.create("button", view.page, { text = t("image_add"), symbol = "photo", tab = 3, tip = t("image_tip") })
-    view.path_button = kit.create("button", view.page, { text = t("file_path_add"), symbol = "file", tab = 3,
-        tip = t("file_path_tip") })
+    view.attach = kit.create("button", view.page, { text = t("add_content"), symbol = "plus", tab = 3,
+        tip = t("add_content_tip") })
     view.image_note = kit.create("label", view.page, { text = t("image_note"), muted = true, small = true })
     native.ui_show(view.image_note, false)
     -- Report a failed shell drop without sending a partial path list.
@@ -150,24 +148,27 @@ function M.mount(view, tab, arrange)
     kit.on(view.input, "path_error", function(event)
         native.ui_message(view.window, t("file_path_add"), t("file_path_limit"), "error")
     end)
-    -- Use a path as ordinary editable message text without reading the selected file.
-    --@param event table Path button activation.
+    -- Present both actions above the toolbar, keeping path insertion available at the image limit.
+    --@param event table Add button activation.
     --@return nil No return value.
-    --@effect Inserts only a quoted path at the original caret.
-    kit.on(view.path_button, "click", function(event)
-        local path, reason = native.ui_markdown_file(view.window, t("file_path_add"), "path")
-        if path and not native.ui_insert_path(view.input, path) then reason = t("file_path_limit") end
-        if reason then native.ui_message(view.window, t("file_path_add"), reason, "error") end
-        native.ui_focus(view.input)
-    end)
-    -- Read the chosen file immediately and retain its contents independently of subsequent edits.
-    --@param event table Attach button activation.
-    --@return nil No return value.
-    --@effect Reads only a selected local file within the per-image limit.
+    --@effect Inserts a quoted path or reads an image. Cancellation retains the editor selection.
     kit.on(view.attach, "click", function(event)
-        local path, reason = native.ui_markdown_file(view.window, t("image_add"), "picture")
-        if reason then native.ui_message(view.window, t("image_add"), reason, "error") end
+        local full = view.images and #view.images >= images.limit
+        local choice = native.ui_popup(view.attach, { t("image_add") .. "…", t("file_path_add") .. "…" },
+            { above = true, disabled = full and 1 or 0 }, { "photo", "file" })
+        native.ui_focus(view.input)
+        if choice == 0 or choice == 1 and full then return end
+        local title = t(choice == 1 and "image_add" or "file_path_add")
+        local path, reason = native.ui_markdown_file(view.window, title, choice == 1 and "picture" or "path")
+        if reason then native.ui_message(view.window, title, reason, "error") end
+        native.ui_focus(view.input)
         if not path then return end
+        if choice == 2 then
+            if not native.ui_insert_path(view.input, path) then
+                native.ui_message(view.window, title, t("file_path_limit"), "error")
+            end
+            return
+        end
         local info = native.fs_stat(path)
         if not info or info.dir or info.size > images.bytes then
             native.ui_message(view.window, t("image_add"), t(info and "image_large" or "image_invalid"), "error")

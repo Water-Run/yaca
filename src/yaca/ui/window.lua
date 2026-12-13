@@ -20,6 +20,7 @@ local t, place = i18n.t, kit.place
 local probe = require("yaca.probe")
 local commands = require("yaca.commands")
 local attachments = require("yaca.ui.attachments")
+local timeline = require("yaca.ui.timeline")
 local M = {}
 
 M.MENU = {
@@ -67,9 +68,9 @@ local function navigation(self)
     self.greeting = kit.create("label", root, { title = true, center = true })
     self.intro = kit.create("label", root, { muted = true, center = true })
     self.setup = action(self, M.MENU.connections, { text = t("connect"), primary = true, symbol = "arrow" })
-    self.recent_open = action(self, M.MENU.open, { text = t("recent"), symbol = "running", section = true })
+    self.recent_open = action(self, M.MENU.open, { text = t("recent_chats"), symbol = "running", section = true })
     self.folder_open = action(self, M.MENU.workspace, { text = t("folders"), symbol = "folder", section = true })
-    self.recent_list = kit.create("list", root, { history = true })
+    self.recent_list = kit.create("list", root, { history = true, pinned = true, tip = t("tip_combined") })
     self.folder_list = kit.create("list", root)
     self.recent_none = kit.create("label", root, { text = t("no_sessions"), muted = true })
     self.folder_none = kit.create("label", root, { text = t("no_folders"), muted = true })
@@ -225,7 +226,7 @@ function M.create(tab, handlers)
     navigation(self)
     self.title = kit.create("label", root, { heading = true, end_ellipsis = true })
     self.workspace_path = kit.create("label", root, { ellipsis = true, muted = true })
-    self.change = action(self, M.MENU.workspace, { text = t("change"), symbol = "folder", flat = true, left = true })
+    self.opened = kit.create("label", root, { right = true, small = true, muted = true })
     self.resume = action(self, M.MENU.resume, { text = t("resume"), primary = true })
     self.transcript = kit.create("rich", root, { chat = true })
     self.latest = kit.create("button", root, { text = t("follow_latest"), symbol = "down", tab = 3 })
@@ -399,6 +400,17 @@ function M.create(tab, handlers)
     kit.on(self.input, "submit", submit)
     kit.on(self.send, "click", submit)
     attachments.mount(self, tab, M.layout)
+    timeline.mount(self)
+    -- Toggle only reasoning that the provider explicitly streamed into this open chat.
+    --@param event table Negative document marker resolved to a positive local disclosure number.
+    --@return nil No return value.
+    --@effect Reflows the retained suffix in place without sending another model request.
+    kit.on(self.transcript, "disclose", function(event)
+        local item = self.thoughts[event.number]
+        if not item or not self.blocks then return end
+        item.expanded = not item.expanded
+        M.refresh_blocks(self)
+    end)
     return self
 end
 
@@ -436,18 +448,21 @@ local function arrange(self)
     local px = kit.px
     native.ui_frame(self.page, 0, px(g.header), px(left), px(g.top), px(right), px(g.bottom))
     local head_y = (g.header - 48) // 2
+    local header_stop = self.busy and g.width < 560
     local room = g.top - g.header
     local header_setup = self.needs_setup and self.welcome and room < 48
     local inset = self.welcome and 0 or g.header - 10
-    local action_left = right - 126
-    local text_width = action_left - left - (self.busy and 102 or self.resumable and 136 or 10)
-    if header_setup then text_width = text_width - 176 end
-    native.ui_show(self.progress, self.busy == true)
-    place(self.progress, action_left - 100, head_y + 13, 94, 23)
+    self.short_header = g.width < 700
+    local stamp_width = self.welcome and 0 or self.short_header and 145 or 244
+    local action_left = right - (header_stop and 84 or self.resumable and 126 or 0)
+    local text_width = action_left - left - stamp_width - (header_setup and 178 or 12)
+    native.ui_show(self.opened, not self.welcome)
+    native.ui_show(self.progress, not self.welcome)
+    place(self.opened, action_left - stamp_width - 5, head_y + 2, math.max(1, stamp_width), 22)
+    place(self.progress, action_left - stamp_width - 5, head_y + 25, math.max(1, stamp_width), 22)
     place(self.title, left + inset, head_y, text_width - inset, 25)
     place(self.workspace_path, left + inset, head_y + 26, text_width - inset, 20)
-    place(self.change, action_left, head_y + 5, 126, 36)
-    place(self.resume, action_left - 130, head_y + 6, 120, 34)
+    place(self.resume, right - 120, head_y + 6, 120, 34)
     native.ui_show(self.resume, self.resumable == true)
     local show = self.welcome and not self.approval
     local show_title = room >= (self.needs_setup and 86 or 38)
@@ -515,9 +530,7 @@ local function arrange(self)
     end
     self.was_welcome = show == true
     local edit_top = g.top + strip
-    place(self.attach, left + 6, edit_top + 6, 32, 30)
-    place(self.path_button, left + 40, edit_top + 6, 32, 30)
-    place(self.input, left + 80, edit_top + 9, g.width - 92, g.actions - edit_top - 13)
+    place(self.input, left + 12, edit_top + 9, g.width - 24, g.actions - edit_top - 13)
     local next_x = left + 8
     for i = 1, self.images and #self.images or 0 do
         local item = self.slots[i]
@@ -531,21 +544,24 @@ local function arrange(self)
     if notice then place(self.image_note, next_x + 4, g.top + 10, right - next_x - 14, 39) end
     local compact = g.width < 630
     local unit, active = compact and 26 or 33, compact and 77 or 88
-    self.mode_x, self.mode_y = left + 6, g.actions + 4
+    local button_width = compact and 30 or 34
+    place(self.attach, left + 5, g.actions + 3, button_width, 34)
+    self.mode_x, self.mode_y = left + button_width + 10, g.actions + 4
     self.mode_unit, self.mode_extra = unit, active - unit
     M.place_modes(self)
     local start = self.mode_x + 4 * (unit + 1) + self.mode_extra
     local send_width = compact and 74 or 100
     local send_x = right - send_width - 5
     place(self.send, send_x, g.actions + 3, send_width, 34)
-    local gap = self.busy and (compact and 60 or 82) or 0
+    local gap = self.busy and not header_stop and (compact and 60 or 82) or 0
     native.ui_show(self.stop, self.busy == true)
-    place(self.stop, start + 4, g.actions + 3, compact and 56 or 78, 34)
+    if header_stop then place(self.stop, action_left + 4, head_y + 5, 80, 36)
+    else place(self.stop, start + 4, g.actions + 3, compact and 56 or 78, 34) end
     start = start + gap + 7
     local setup_only = compact and self.welcome and self.needs_setup
     local effort_w = setup_only and 0 or i18n.language == "en" and 100 or compact and 79 or 92
     native.ui_show(self.effort, not setup_only)
-    if setup_only or g.width < 505 and self.busy then
+    if setup_only or g.width < 552 and self.busy then
         native.ui_show(self.check, false)
         start = start - 31
     else native.ui_show(self.check, true) end
@@ -559,9 +575,11 @@ local function arrange(self)
     local popup_w = g.width < 720 and g.width or math.min(486, g.width)
     if show and g.width >= 720 then popup_w = math.min(540, x - left + (w - 12) // 2) end
     place(self.completion, left, g.top - popup_h - 3, popup_w, math.max(1, popup_h))
-    local stats = math.min(370, g.width * 3 // 5)
+    self.short_footer = g.width < 710
+    local stats = math.min(510, g.width * 2 // 3)
     place(self.status, left, g.footer, g.width - stats - 8, 20)
     place(self.usage, right - stats, g.footer, stats, 20)
+    timeline.refresh(self)
 end
 
 -- Position all chat children in a single native sibling transaction.
@@ -580,9 +598,11 @@ end
 --@return nil No return value.
 --@effect Updates the header and relays changes to its button layout.
 function M.set_context(self, session, resumable, copyable)
+    self.session = session
     local title = session.title ~= "" and session.title or t("new")
     native.ui_text(self.title, title)
     native.ui_text(self.workspace_path, session.workspace)
+    native.ui_tip(self.workspace_path, session.workspace)
     self.copyable = copyable
     if self.resumable ~= resumable then
         self.resumable = resumable
@@ -599,9 +619,9 @@ end
 --@return nil No return value.
 --@effect Updates the editor controls and status text.
 function M.set_status(self, state, model, usage, mode)
-    native.ui_text(self.status, state)
+    self.state_text, self.totals = state, usage
     self.current_model = model
-    native.ui_text(self.usage, usage)
+    timeline.refresh(self)
     if mode and mode ~= self.current_mode then
         if self.current_mode and self.shown and not self.reduced and native.ui_fold(self.page, true) then
             self.mode_from, self.weights, self.mode_phase = self.weights, {}, 0
@@ -620,23 +640,19 @@ end
 --@effect Changes captions and disables session and configuration changes while busy.
 function M.set_busy(self, busy, steer)
     if self.cancel_clock then self.cancel_clock() self.cancel_clock = nil end
-    if busy and not self.busy then self.started = native.now_ms() end
+    if busy and not self.busy then self.started, self.first_event = native.now_ms(), nil end
     self.busy = busy
     if busy then
-        local phases = { "◐", "◓", "◑", "◒" }
         -- Refresh just the elapsed time and activity indicator, skipping inactive pages.
         --@param none Captures this chat and the current task start time.
         --@return nil No return value.
         --@effect Keeps one cancellable clock per running task.
         local function tick()
             if not self.busy then return end
-            local elapsed = ((native.now_ms() - self.started) & 0xffffffff)
             local live = self.shown and not self.minimized
-            if live then
-                local spin = self.effects and phases[(elapsed // 200) % 4 + 1] or ""
-                native.ui_text(self.progress, string.format("%s  %02d:%02d", spin, elapsed // 60000, elapsed // 1000 % 60))
-            end
-            self.cancel_clock = sched.after(live and self.effects and 200 or 1000, tick)
+            if live then timeline.refresh(self) end
+            if self.on_clock then self.on_clock() end
+            self.cancel_clock = sched.after(1000, tick)
         end
         tick()
     end
@@ -646,7 +662,6 @@ function M.set_busy(self, busy, steer)
     native.ui_text(self.send, t(steer and "steer" or "send"))
     native.ui_enable(self.stop, busy)
     native.ui_enable(self.effort, not busy and self.levels and #self.levels > 1 and not self.needs_setup or false)
-    native.ui_enable(self.change, not busy)
     if self.layout_busy ~= busy then self.layout_busy = busy M.layout(self) end
 end
 
@@ -670,6 +685,9 @@ function M.append(self, text, style)
     end
     text = (self.pending_newlines or "") .. text
     self.pending_newlines = nil
+    if self.blocks and not self.reformatting then
+        self.blocks[#self.blocks + 1] = { at = native.ui_rich_length(self.transcript), text = text, style = style }
+    end
     native.ui_rich_append(self.transcript, text, style or {})
 end
 
@@ -680,6 +698,12 @@ end
 --@effect Changes the transcript and drops held newlines.
 function M.truncate(self, position)
     self.pending_newlines = nil
+    if position == 0 then self.speakers, self.thoughts = {}, {} end
+    local blocks = self.blocks
+    if blocks then
+        while #blocks > 0 and blocks[#blocks].at >= position do blocks[#blocks] = nil end
+        if #blocks == 0 then self.blocks = nil end
+    end
     for offset in pairs(self.pictures or {}) do if offset >= position then self.pictures[offset] = nil end end
     if self.welcome then
         self.welcome = false
@@ -687,6 +711,31 @@ function M.truncate(self, position)
         M.layout(self)
     end
     native.ui_rich_truncate(self.transcript, position)
+end
+
+-- Rebuild only the suffix containing native cells. Their background is not a RichEdit character property.
+--@param view table Existing document with retained presentation runs.
+--@return nil No return value.
+--@effect Replays display data only, retaining the current selection, scroll offset and pending stream.
+function M.refresh_blocks(view)
+    local blocks = view.blocks
+    if not blocks or not blocks[1] then return end
+    local pending = view.pending_newlines
+    local old_length = native.ui_rich_length(view.transcript)
+    view.reformatting = true
+    native.ui_reading(view.transcript, true)
+    native.ui_rich_truncate(view.transcript, blocks[1].at)
+    for _, entry in ipairs(blocks) do
+        entry.at = native.ui_rich_length(view.transcript)
+        view.pending_newlines = entry.pending
+        if entry.runs then M.append_runs(view, entry.runs, entry.first, entry.last)
+        else native.ui_rich_append(view.transcript, entry.text, entry.style or {}) end
+    end
+    native.ui_reading(view.transcript, false)
+    if view.stream and view.stream.start > blocks[1].at then
+        view.stream.start = view.stream.start + native.ui_rich_length(view.transcript) - old_length
+    end
+    view.reformatting, view.pending_newlines = nil, pending
 end
 
 -- Insert consecutive internal spans as escaped text, preserving standalone line breaks between batches.
@@ -698,9 +747,39 @@ end
 --@effect Appends bounded fragments. Legacy controls that reject a fragment use individual Unicode inserts.
 function M.append_runs(self, runs, first, last)
     local i, limit = first or 1, last or #runs
+    if i <= limit and not self.reformatting and not self.illustrated_guide then
+        if not self.blocks then
+            for index = i, limit do
+                if runs[index].grid or runs[index].fence or runs[index].thought then
+                    self.blocks = {}
+                    -- Reapply only presentation data when the native view switches palette or font metrics.
+                    --@param event table Notification queued after the native color pass.
+                    --@return nil No return value.
+                    --@effect Updates cell colors without executing history or restarting a request.
+                    kit.on(self.transcript, "format_blocks", function(event) M.refresh_blocks(self) end)
+                    break
+                end
+            end
+        end
+        if self.blocks then
+            self.blocks[#self.blocks + 1] = { at = native.ui_rich_length(self.transcript),
+                runs = runs, first = i, last = limit, pending = self.pending_newlines }
+        end
+    end
     while i <= limit do
         local parts, bytes = {}, 0
-        if runs[i].photo then
+        if runs[i].thought then
+            local item = runs[i].thought
+            local label = (item.expanded and "▾  " or "▸  ") .. t(item.expanded and "thought_hide" or "thought_show")
+                .. "    " .. t("elapsed_seconds", item.elapsed // 1000) .. "\n"
+            native.ui_rich_append(self.transcript, (self.pending_newlines or "") .. label,
+                { color = ink.sky, action = -item.index, scale = 94, bold = true })
+            self.pending_newlines = nil
+            if item.expanded then
+                native.ui_rich_append(self.transcript, item.text .. "\n", { color = ink.muted, indent = 14, scale = 94 })
+            end
+            i = i + 1
+        elseif runs[i].photo then
             local picture = runs[i].photo
             local caption = t("image_caption", picture.width, picture.height, util.format_size(#picture.bytes))
             native.ui_rich_append(self.transcript, (self.pending_newlines or "") .. caption .. "\n",
@@ -708,12 +787,25 @@ function M.append_runs(self, runs, first, last)
             self.pending_newlines = nil
             if attachments.inline(self, picture) then self.pending_newlines = "\n" end
             i = i + 1
+        elseif runs[i].fence then
+            local block = runs[i]
+            if native.ui_rich_runs(self.transcript, block.fence, "code") then
+                self.pending_newlines = nil
+            else
+                local prior = self.reformatting
+                self.reformatting = true
+                M.append_runs(self, block.fence)
+                self.reformatting = prior
+                self.pending_newlines = "\n"
+            end
+            i = i + 1
         elseif runs[i].grid then
             local block = runs[i]
             if native.ui_rich_runs(self.transcript, block.grid, block.columns) then
                 self.pending_newlines = nil
             else
-                M.append(self, block.text, block.style)
+                native.ui_rich_append(self.transcript, (self.pending_newlines or "") .. block.text, block.style)
+                self.pending_newlines = nil
             end
             i = i + 1
         else
@@ -731,7 +823,8 @@ function M.append_runs(self, runs, first, last)
                     end
                 end
                 i = i + 1
-            until i > limit or runs[i].grid or runs[i].photo or #parts >= 2048 or bytes >= 160 * 1024
+            until i > limit or runs[i].grid or runs[i].photo or runs[i].fence or runs[i].thought
+                or #parts >= 2048 or bytes >= 160 * 1024
             if #parts < 4 or not native.ui_rich_runs(self.transcript, parts) then
                 for _, run in ipairs(parts) do native.ui_rich_append(self.transcript, run.text, run.style or {}) end
             end
@@ -759,12 +852,16 @@ end
 --@param self table Window object.
 --@param who string "user" or "assistant".
 --@param delivery string|nil User delivery choice for a message submitted during another task.
+--@param item table Message record or temporary entry for a live response.
 --@return nil No return value.
 --@effect Changes the transcript.
-function M.speaker(self, who, delivery)
+function M.speaker(self, who, delivery, item)
     if self.replaying and #self.replaying > 0 or native.ui_rich_length(self.transcript) > 0 then M.append(self, "\n") end
     local name = t(who == "user" and "you" or "assistant")
-    M.append(self, name .. (delivery and "" or "\n"), { bold = true, color = M.COLORS[who] })
+    self.speakers = self.speakers or {}
+    self.speakers[#self.speakers + 1] = item
+    M.append(self, name, { bold = true, color = M.COLORS[who], action = #self.speakers })
+    M.append(self, "    " .. timeline.date(item.at, true) .. (delivery and "" or "\n"), { color = ink.muted, scale = 88 })
     if delivery then
         local colors = { guide = ink.sky, insert = ink.orange, queue = ink.purple }
         M.append(self, "   ·   " .. t("input_" .. delivery) .. "\n", { bold = true, scale = 90, color = colors[delivery] })
@@ -776,10 +873,11 @@ end
 --@param text string Message text.
 --@param delivery string|nil Delivery label for an in-flight instruction.
 --@param pictures table|nil Picture bytes attached to this specific user message.
+--@param item table|nil Saved record or nil for an application example.
 --@return nil No return value.
 --@effect Changes the transcript.
-function M.user_message(self, text, delivery, pictures)
-    M.speaker(self, "user", delivery)
+function M.user_message(self, text, delivery, pictures, item)
+    M.speaker(self, "user", delivery, item or { role = "user", content = text, at = os.time() })
     for _, image in ipairs(pictures or {}) do
         local part = { photo = image }
         if self.replaying then self.replaying[#self.replaying + 1] = part
@@ -790,6 +888,7 @@ function M.user_message(self, text, delivery, pictures)
         end
     end
     M.append(self, text .. "\n")
+    if not self.replaying then timeline.sync(self) end
 end
 
 -- Begin streaming an assistant reply.
@@ -798,8 +897,24 @@ end
 --@effect Adds the speaker label and remembers where the reply starts.
 function M.begin_reply(self)
     if self.stream then return end
-    M.speaker(self, "assistant")
-    self.stream = { start = native.ui_rich_length(self.transcript), text = {}, pending = {} }
+    local speaker = { role = "assistant", content = "", at = os.time(), model = self.current_model }
+    M.speaker(self, "assistant", nil, speaker)
+    self.stream = { start = native.ui_rich_length(self.transcript), text = {}, pending = {}, reasoning = {},
+        speaker = speaker, tick = native.now_ms() }
+end
+
+-- Keep a single local disclosure for this response, never serializing provider reasoning to XML.
+--@param view table Current chat window.
+--@return nil No return value.
+--@effect Binds the elapsed interval and visible received text to this tab's local display map.
+local function seal_reasoning(view)
+    local stream = view.stream
+    if #stream.reasoning == 0 then return end
+    local item = stream.thought or { index = #view.thoughts + 1 }
+    item.text = (item.text or "") .. util.lf(table.concat(stream.reasoning))
+    item.elapsed = (native.now_ms() - stream.tick) & 0xffffffff
+    stream.thought, stream.reasoning = item, {}
+    view.thoughts[item.index] = item
 end
 
 -- Group small deltas of like style into one native insertion.
@@ -828,7 +943,15 @@ function M.stream_delta(self, kind, text)
     M.begin_reply(self)
     local stream = self.stream
     if stream.mode ~= kind then M.flush_stream(self) end
-    if stream.mode == "reasoning" and kind == "text" then M.append(self, "\n") end
+    if stream.mode == "reasoning" and kind == "text" then
+        seal_reasoning(self)
+        native.ui_chat(self.transcript, "begin")
+        M.truncate(self, stream.start)
+        if stream.thought then M.append_runs(self, { { thought = stream.thought } }) end
+        if #stream.text > 0 then M.append(self, util.lf(table.concat(stream.text))) end
+        native.ui_chat(self.transcript, "end")
+    end
+    if kind == "reasoning" then stream.reasoning[#stream.reasoning + 1] = text end
     stream.mode = kind
     if kind == "text" then stream.text[#stream.text + 1] = text end
     stream.pending[#stream.pending + 1] = text
@@ -858,20 +981,28 @@ end
 -- Replace the streamed raw text with the rendered final reply.
 --@param self table Window object.
 --@param text string Final reply text.
+--@param reply table|nil Successful provider reply including request timing.
 --@return nil No return value.
 --@effect Rewrites the end of the transcript.
-function M.end_reply(self, text)
+function M.end_reply(self, text, reply)
     if not self.stream then
         if text == "" then return end
         M.begin_reply(self)
     end
     if self.stream.cancel then self.stream.cancel() end
+    seal_reasoning(self)
+    self.stream.speaker.content = text
+    self.stream.speaker.metrics = reply and reply.metrics
+    if reply and reply.model then self.stream.speaker.model = reply.model end
+    self.first_event = nil
     local runs = text ~= "" and markdown.render(util.lf(text)) or {}
+    if self.stream.thought then table.insert(runs, 1, { thought = self.stream.thought }) end
     native.ui_chat(self.transcript, "begin")
     M.truncate(self, self.stream.start)
     M.append_runs(self, runs)
     native.ui_chat(self.transcript, "end")
     self.stream = nil
+    timeline.sync(self)
 end
 
 -- Show a tool call line.
@@ -961,10 +1092,10 @@ function M.render_conversation(self, messages)
     local proposed = {}
     for _, message in ipairs(messages) do
         if message.role == "user" then
-            M.user_message(self, message.content, message.delivery, message.images)
+            M.user_message(self, message.content, message.delivery, message.images, message)
         elseif message.role == "assistant" then
             if message.content ~= "" then
-                M.speaker(self, "assistant")
+                M.speaker(self, "assistant", nil, message)
                 M.append_markdown(self, message.content)
             end
             if message.truncated then M.notice(self, t("max_tokens")) end
@@ -984,6 +1115,7 @@ function M.render_conversation(self, messages)
     M.append_runs(self, self.replaying)
     self.replaying = nil
     native.ui_chat(self.transcript, "end")
+    timeline.sync(self)
 end
 
 return M

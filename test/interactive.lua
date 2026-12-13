@@ -42,6 +42,11 @@ local function run()
     dofile("test/protected.lua")
     out:write("Key defaults and restart: ", require("yaca.secret").windows_available() and "Windows + password" or "password", " PASS\r\n")
     out:flush()
+    -- RichEdit on the legacy SSH service desktop may lay out text in a 10-pixel viewport.
+    -- Require the real coordinates on the logged-in desktop as well as the service tests.
+    dofile("test/timeline.lua")
+    out:write("Transcript disclosure and message buttons PASS\r\n")
+    out:flush()
     if verify_only then return end
     arg = { executable, "figures-" .. id, "C:\\YacaSample" }
     dofile("test/manual_screens.lua")

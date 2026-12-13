@@ -245,7 +245,7 @@ function M.perform(chat, action, value)
     elseif action == "navigation" then ok, err = change(host, "sidebar", value == "on")
     elseif action == "fold" then
         local name, state = value:match("^(%a+):(%a+)$")
-        local bit = ({ marked = 1, recent = 2, tree = 4 })[name]
+        local bit = ({ marked = 3, recent = 3, tree = 4 })[name]
         if not bit or state ~= "on" and state ~= "off" then return "Expected marked, recent or tree and on/off.", true end
         local mask = host.settings.collapsed
         ok, err = change(host, "collapsed", state == "on" and mask | bit or mask & ~bit)

@@ -90,18 +90,20 @@ static int color_id(COLORREF *colors, int *used, COLORREF color)
  * @param mono const_WCHAR* Monospaced font family.
  * @param stops const_int* Optional zero-terminated right edges of the cells in twips.
  * @param border COLORREF Color of the shared horizontal and vertical grid lines.
+ * @param panel COLORREF Code cell background or CLR_INVALID for a data table or normal text.
  * @return int result One on success. On zero the caller verifies or removes any partial insertion.
  * @ownership Only borrows strings. Temporary storage is removed from the Lua stack on all returns.
  * @effect Populates span offsets and inserts a single escaped RTF fragment.
  * @error Raises on insufficient Lua memory.
  */
 int yaca_insert_runs(lua_State *L, HWND window, yaca_text_run *runs, int count, const WCHAR *body, const WCHAR *mono,
-                     const int *stops, COLORREF border)
+                     const int *stops, COLORREF border, COLORREF panel)
 {
   int top = lua_gettop(L);
   COLORREF colors[96];
   int used = 0, longest = 0;
   if (stops) color_id(colors, &used, border);
+  int fill = color_id(colors, &used, panel);
   for (int i = 0; i < count; ++i) {
     if (color_id(colors, &used, runs[i].fore) < 0 || color_id(colors, &used, runs[i].back) < 0) return 0;
     longest = max(longest, runs[i].bytes);
@@ -128,15 +130,21 @@ int yaca_insert_runs(lua_State *L, HWND window, yaca_text_run *runs, int count, 
       if (i) luaL_addstring(&packet, "\\cell ");
       if (run->column == 1) {
         if (i) luaL_addstring(&packet, "\\row ");
-        luaL_addstring(&packet, "\\trowd\\trgaph80\\trleft90\\trrh360\\trautofit0");
+        if (fill) luaL_addstring(&packet, "\\trowd\\trgaph180\\trleft200\\trautofit0");
+        else luaL_addstring(&packet, "\\trowd\\trgaph80\\trleft90\\trrh360\\trautofit0");
         for (int j = 0; stops[j]; ++j) {
+          /* RichEdit substitutes white for every syntax color on a dark shaded cell.
+             In dark mode let the framed source use the document's native background. */
+          if (fill && GetRValue(panel) > 127) luaL_addlstring(&packet, temp, wsprintfA(temp,
+              "\\clcbpat%d\\clpadl180\\clpadfl3\\clpadt120\\clpadft3\\clpadb120\\clpadfb3", fill));
           luaL_addstring(&packet, "\\clvertalc\\clNoWrap\\clbrdrt\\brdrs\\brdrw15\\brdrcf1"
               "\\clbrdrl\\brdrs\\brdrw15\\brdrcf1\\clbrdrb\\brdrs\\brdrw15\\brdrcf1"
               "\\clbrdrr\\brdrs\\brdrw15\\brdrcf1");
           luaL_addlstring(&packet, temp, wsprintfA(temp, "\\cellx%d", stops[j]));
         }
       }
-      luaL_addstring(&packet, "\\pard\\intbl\\sb40\\sa40");
+      if (fill) luaL_addstring(&packet, "\\pard\\intbl\\sb16\\sa16\\li80\\ri80");
+      else luaL_addstring(&packet, "\\pard\\intbl\\sb40\\sa40");
       luaL_addstring(&packet, run->align == 3 ? "\\qr" : run->align == 2 ? "\\qc" : "\\ql");
     }
     int units = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, run->text, run->bytes, wide, longest);

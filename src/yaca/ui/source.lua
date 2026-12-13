@@ -57,10 +57,11 @@ end
 --@return table Visible syntax runs. Large documents stay editable without an unbounded formatting pass.
 function M.tokens(text, language)
     local spans, offset = {}, 0
+    local state = {}
     if #text > 131072 then return spans end
     for line in (text .. "\n"):gmatch("(.-)\n") do
         if #line > 8192 then return {} end
-        for _, part in ipairs(ink.line(line, false, true, language)) do
+        for _, part in ipairs(ink.line(line, false, true, language, state)) do
             local style = part.style
             local length = utf8.len(part.text) or 0
             local _, supplementary = part.text:gsub("[\240-\244]", "")
@@ -113,7 +114,7 @@ function M.buffer(owner, form, language)
     local function paint()
         if cancel then cancel() cancel = nil end
         local text = view.text()
-        local ext = language or (state.path or ""):match("%.([%w]+)$") or "lua"
+        local ext = language or (state.path and ink.language(state.path)) or "lua"
         native.ui_tokens(view.edit, M.tokens(text, ext:lower()))
         owner.dirty = text ~= state.text
         local _, lines = text:gsub("\n", "")

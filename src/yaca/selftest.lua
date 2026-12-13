@@ -121,7 +121,10 @@ function M.ui(app_module, directory)
         pause(1400)
         capture(view.window, "welcome.bmp")
         window.truncate(view, 0)
-        window.set_context(view, { title = "检查磁盘空间", workspace = app.tabs.active.chat.session.workspace }, false, true)
+        local now = os.time()
+        window.set_context(view, { title = "检查磁盘空间", workspace = app.tabs.active.chat.session.workspace,
+            messages = { { role = "user", at = now - 7 } }, created = now - 7, finished = now, elapsed = 7000,
+            state = "done", metrics = { ttft = 840, generation = 6100, output = 300 } }, false, true)
         view.welcome = false
         local tabs = require("yaca.ui.tabs")
         local menu = window.MENU
@@ -151,15 +154,23 @@ function M.ui(app_module, directory)
                 local check = kit.create("button", app.tabs.active.body)
                 native.ui_show(check, false)
                 for _, base in ipairs({ 400, 500 }) do
-                    local chapters = require("yaca.ui.help").chapters(native.ui_manual(base == 400))
+                    local books = require("yaca.ui.help").books(native.ui_manual(base == 400), base == 400 and "zh" or "en")
+                    local chapters = books[1]
                     local count = 0
                     for _, chapter in ipairs(chapters) do count = count + #chapter.figures end
-                    assert(#chapters == 12 and count == 20, "incomplete embedded manual")
+                    assert(#chapters + #books[2] >= 100 and count == 20, "incomplete embedded manual")
+                    for _, group in ipairs(books) do
+                        for _, item in ipairs(group) do
+                            local parts, problem = require("yaca.ui.markdown").render(item.body, true, nil, true)
+                            assert(not problem and #parts > 0, item.title)
+                        end
+                    end
+                    report[#report + 1] = "guide chapters " .. #chapters .. " + " .. #books[2]
                     for i = 1, count do
                         assert(native.ui_picture(check, base + i), "missing illustration " .. (base + i))
                     end
                 end
-                report[#report + 1] = "both guides: 12 chapters each, all 40 pictures decoded"
+                report[#report + 1] = "both guides: all 40 pictures decoded"
             end
             capture(app.root, filename)
             app.menu(menu.close_tab)

@@ -1,0 +1,166 @@
+--[[
+Author: WaterRun
+Date: 2026-12-13
+File: timeline.lua
+Description: Per-message actions, timestamps, response timing and source-only copying. All measurements come from this conversation or the provider's own usage report.
+]]
+
+local native = require("yaca.native")
+local kit = require("yaca.ui.kit")
+local t = require("yaca.i18n").t
+local util = require("yaca.util")
+local M = {}
+
+-- Format a known wall time without fabricating timestamps for legacy records.
+--@param stamp integer|nil UTC epoch seconds.
+--@param short boolean|nil Omit the date on a narrow line.
+--@return string Time in the local time zone with second precision or an unavailable marker.
+function M.date(stamp, short)
+    if not stamp then return "—" end
+    local ok, result = pcall(os.date, short and "%H:%M:%S" or "%Y-%m-%d %H:%M:%S", stamp)
+    return ok and result or "—"
+end
+
+-- Compute request latency and post-first-event output rate, excluding waits between tool calls.
+--@param metrics table|nil Timing and usage for one provider request.
+--@return string First event latency and output speed, with unavailable values left blank.
+function M.measure(metrics)
+    if not metrics then return "" end
+    local first = metrics.ttft and string.format("%.2f s", metrics.ttft / 1000) or "—"
+    local speed = metrics.output and metrics.output > 0 and metrics.generation and metrics.generation > 0
+        and string.format("%.1f", metrics.output * 1000 / metrics.generation) or "—"
+    return "TTFT " .. first .. "    " .. speed .. " tok/s"
+end
+
+-- Show the selected message's own records in a separate, read-only window.
+--@param view table Owning chat view.
+--@param item table Completed user or assistant display entry.
+--@return nil No return value.
+--@effect Creates a transient owned window. No model calls or credential reads are performed.
+local function details(view, item)
+    local session = view.session
+    if not session then return end
+    local dialog = kit.form(view.window, { text = t("message_info"), width = 550, height = 394,
+        resize = true, min_width = 332, min_height = 255 })
+    local doc = kit.create("rich", dialog)
+    local close = kit.create("button", dialog, { text = t("close"), primary = true })
+    local metrics = item.metrics
+    local history = session.facts or session.messages
+    local rows = {
+        { t("message_info"), t(item.role == "user" and "you" or "assistant") .. "   " .. M.date(item.at) },
+        { t("message_size"), util.format_size(#item.content) },
+        { t("started_at"), M.date(history[1] and history[1].at or session.created) },
+        { t("ended_at"), M.date(session.finished) },
+        { t("model_name"), item.model or "—" },
+        { t("message_metrics"), metrics and M.measure(metrics) or "—" },
+        { t("message_tokens"), metrics and t("tokens", tostring(metrics.input or "—"), tostring(metrics.output or "—")) or "—" },
+        { t("total_tokens"), t("tokens", tostring(session.usage.input), tostring(session.usage.output)) },
+        { t("workspace_path"), session.workspace }, { "ID", session.hash or "—" },
+    }
+    native.ui_reading(doc, true)
+    native.ui_rich_append(doc, (session.title ~= "" and session.title or t("untitled")) .. "\n\n", { bold = true, scale = 122 })
+    for _, pair in ipairs(rows) do
+        native.ui_rich_append(doc, pair[1] .. "    ", { bold = true })
+        native.ui_rich_append(doc, pair[2] .. "\n", {})
+    end
+    native.ui_rich_append(doc, "\n" .. t("metrics_tip"), { scale = 90 })
+    native.ui_reading(doc, false, 0)
+    -- Keep the close button below a scrollable text area.
+    --@param w integer Width in logical pixels.
+    --@param h integer Height in logical pixels.
+    --@return nil No return value.
+    --@effect Sizes the current message dialog.
+    kit.reflow(dialog, function(w, h)
+        kit.place(doc, 16, 15, w - 32, h - 74)
+        kit.place(close, w - 122, h - 44, 106, 32)
+    end)
+    -- Return to the same chat without moving the reading selection.
+    --@param event table Close or keyboard event.
+    --@return nil No return value.
+    --@effect Destroys the transient information window.
+    local function dismiss(event) kit.close_modal(dialog) end
+    for _, key in ipairs({ "close", "ok", "cancel" }) do kit.on(dialog, key, dismiss) end
+    kit.on(close, "click", dismiss)
+    kit.show_modal(dialog, view.window)
+    native.ui_focus(close)
+end
+
+-- Associate the completed speaker rows with two shared buttons without allocating controls per message.
+--@param view table Chat page containing a RichEdit and two hover buttons.
+--@return nil No return value.
+--@effect Exposes only completed rows, never the active streaming speaker.
+function M.sync(view)
+    if view.copy_message then
+        native.ui_actions(view.transcript, view.copy_message, view.info_message,
+            #view.speakers - (view.stream and 1 or 0))
+    end
+end
+
+-- Install message actions independent of text selection.
+--@param view table One conversation page.
+--@return nil No return value.
+--@effect Binds two hidden controls to hit-tested speaker rows.
+function M.mount(view)
+    view.speakers, view.thoughts = {}, {}
+    view.copy_message = kit.create("button", view.page, { tab = 3, text = t("message_copy"), symbol = "copy" })
+    view.info_message = kit.create("button", view.page, { tab = 3, text = t("message_info"), symbol = "info" })
+    native.ui_show(view.copy_message, false)
+    native.ui_show(view.info_message, false)
+    -- Copy only the original message text, leaving tool arguments and reasoning out.
+    --@param event table Copy activation.
+    --@return nil No return value.
+    --@effect Writes the selected payload to the system clipboard on explicit request.
+    kit.on(view.copy_message, "click", function(event)
+        local item = view.speakers[native.ui_actions(view.transcript)]
+        if not item then return end
+        local ok = item.content ~= "" and native.ui_copy(view.window, (util.lf(item.content):gsub("\n", "\r\n")))
+        native.ui_text(view.status, t(ok and "copied" or "copy_failed"))
+    end)
+    -- Inspect the same message that owns the visible controls.
+    --@param event table Information button click.
+    --@return nil No return value.
+    --@effect Opens the information window only while its message still exists.
+    kit.on(view.info_message, "click", function(event)
+        local item = view.speakers[native.ui_actions(view.transcript)]
+        if item then details(view, item) end
+    end)
+    M.sync(view)
+end
+
+-- Paint measured task progress and cumulative usage without continually re-laying out the page.
+--@param view table Chat page with an attached session.
+--@return nil No return value.
+--@effect Updates only labels whose displayed seconds or token totals can change.
+function M.refresh(view)
+    local session = view.session
+    if not session then return end
+    local messages = session.facts or session.messages or {}
+    local first = messages[1] and messages[1].at or session.created
+    local timing = session.metrics
+    if view.busy and view.first_event then timing = { ttft = view.first_event } end
+    local elapsed = view.busy and view.started and ((native.now_ms() - view.started) & 0xffffffff) or session.elapsed
+    local time = elapsed and t("elapsed_seconds", elapsed // 1000) or ""
+    local status = view.busy and "running" or session.state or "done"
+    if #messages > 0 then
+        native.ui_text(view.opened, t("started_at") .. "  " .. M.date(first, view.short_header))
+        local end_label = session.finished and t("ended_at") or t("updated_at")
+        local line = view.busy and t("status_running") .. "  " .. time
+            or end_label .. "  " .. M.date(session.finished or session.updated, view.short_header)
+        native.ui_text(view.progress, line)
+        native.ui_tip(view.opened, t("started_at") .. "  " .. M.date(first))
+        native.ui_tip(view.progress, view.busy and line or end_label .. "  " .. M.date(session.finished or session.updated))
+    end
+    local state = view.state_text or ""
+    if #messages > 0 and time ~= "" then
+        if not view.busy and state == t("ready") then state = t("status_" .. status) end
+        state = state .. "  ·  " .. time
+    end
+    native.ui_text(view.status, state)
+    local metrics = M.measure(timing)
+    local totals = view.totals or ""
+    local detail = metrics ~= "" and metrics .. "    " .. totals or totals
+    native.ui_text(view.usage, view.short_footer and metrics ~= "" and metrics or detail)
+    native.ui_tip(view.usage, detail .. (metrics ~= "" and "\n" .. t("metrics_tip") or ""))
+end
+
+return M

@@ -505,7 +505,7 @@ end)
 test("workspace ancestry and trusted guide images", function()
     local nodes = navigation.ancestry("C:\\Users\\Demo\\Desktop")
     equal(#nodes, 4)
-    equal(nodes[1].label, "C:\\")
+    equal(nodes[1].label, "C:")
     equal(nodes[3].path, "C:\\Users\\Demo")
     equal(navigation.ancestry("\\\\host\\share\\sub")[1].path, "\\\\host\\share")
     local workspaces = {
@@ -515,7 +515,7 @@ test("workspace ancestry and trusted guide images", function()
     }
     local compact = navigation.tree_paths(workspaces, true)
     equal(#compact[1], 2)
-    equal(compact[1][2].label, "…\\src")
+    equal(compact[1][2].label, "src")
     equal(compact[1][2].descendants, true)
     equal(compact[2][3].label, "left")
     equal(compact[3][3].label, "right")
@@ -652,11 +652,10 @@ test("navigation fold and preference round trip", function()
     for mask = 0, 7 do
         after.collapsed = mask
         for _, h in ipairs({ 254, 318, 450, 660, 998 }) do
-            local sizes = navigation.stack(after, h, 50, 60)
-            assert(sizes[1] + sizes[2] + sizes[3] + 98 <= h)
-            for i = 1, 3 do
-                if mask & (1 << (i - 1)) ~= 0 then equal(sizes[i], 0) end
-            end
+            local sizes = navigation.stack(after, h, 110)
+            assert(sizes[1] + sizes[2] + 67 <= h)
+            equal(sizes[1] == 0, mask & 3 == 3)
+            equal(sizes[2] == 0, mask & 4 ~= 0)
         end
     end
 end)
@@ -1053,4 +1052,79 @@ test("Markdown line boundaries and harmless literal text", function()
     assert(output:find("本机配置文件", 1, true))
     assert(output:find("file name", 1, true))
     assert(output:find("<script>x</script>", 1, true))
+end)
+
+-- Verify defaults, explicit overrides and all five prompt styles using only a generated profile.
+--@param none No arguments.
+--@return nil No return value.
+--@effect Saves and reloads disposable settings in this test's tree.
+--@error Rejects any drift between the UI choices, control tool and INI reader.
+test("user defaults and prompt styles", function()
+    local settings = assert(config.load(temp("styles")))
+    local rules = settings.user_rules
+    equal(rules.Read, "allow")
+    equal(rules.Delete, "confirm")
+    for _, key in ipairs({ "Write", "Shell", "OutsideWorkspace" }) do equal(rules[key], "review") end
+    local control = require("yaca.agent.control")
+    equal(table.concat(config.styles, ","), "Codewhale,DSH,OpenCode,Pi,CodeX")
+    rules.Write = "deny"
+    for _, style in ipairs(config.styles) do
+        local key, value = control.preference("prompt_style=" .. style)
+        equal(key, "prompt_style")
+        equal(value, style)
+        assert(config.change(settings, { prompt_style = value }))
+        settings = assert(config.load(settings.data_dir))
+        equal(settings.prompt_style, style)
+        equal(settings.user_rules.Write, "deny")
+    end
+end)
+
+-- Exercise every alias against a sample containing tabs and Unicode. Coloring must be lossless.
+--@param none No arguments.
+--@return nil No return value.
+--@error Rejects a text change, unsupported common fence, state leak or missing inline distinction.
+test("code fences and shared editor syntax", function()
+    local ink = require("yaca.ui.ink")
+    local md = require("yaca.ui.markdown")
+    local text = "\t中文 β = 27  // comment"
+    for _, group in ipairs(ink.languages()) do
+        for tag in (group[1] .. " " .. group[2]):gmatch("%S+") do
+            local parts = {}
+            for _, part in ipairs(ink.line(text, false, true, tag, {})) do parts[#parts + 1] = part.text end
+            equal(table.concat(parts), text .. "\n")
+        end
+    end
+    for _, tag in ipairs({ "INI", "lua", "js", "py", "C++", "toml", "ps1", "JSON", "YAML", "rust" }) do
+        local body = tag == "JSON" and '{"value": 3}' or tag == "YAML" and "limit: 3" or "limit=3"
+        local runs = md.render("~~~" .. tag .. " extra\n" .. body .. "\n~~~", true)
+        local cell = runs[1]
+        assert(cell.fence and cell.language == tag:lower() and #cell.fence > 1)
+        equal(cell.text, body .. "\n")
+    end
+    local state = {}
+    ink.line("/* open", false, true, "c", state)
+    equal(state.ending, "*/")
+    local close = ink.line("end */ int i = 1", false, true, "c", state)
+    assert(not state.ending and close[1].style.italic)
+    equal(ink.language("Dockerfile"), "dockerfile")
+    equal(ink.language("test.env"), "ini")
+end)
+
+-- Check that clock metadata and safe tree labels remain distinct from disk paths.
+--@param none No arguments.
+--@return nil No return value.
+--@error Rejects a lost drive root, invented timestamp or unmeasurable token rate.
+test("compact tree metadata and measurement", function()
+    local layout = navigation.tree_paths({ { path = "D:\\Coding\\yaca" } }, true)[1]
+    equal(#layout, 2)
+    equal(layout[1].label, "D:")
+    equal(layout[1].path, "D:\\")
+    equal(layout[2].label, "yaca")
+    equal(layout[2].path, "D:\\Coding\\yaca")
+    local timeline = require("yaca.ui.timeline")
+    assert(timeline.measure({ ttft = 350, output = 120, generation = 3000 }):find("40.0 tok/s", 1, true))
+    assert(timeline.measure({ output = 120, generation = 0 }):find("— tok/s", 1, true))
+    equal(timeline.date(nil), "—")
+    equal(require("yaca.ui.workspace").address(' "D:\\Coding\\yaca" '), "D:\\Coding\\yaca")
+    equal(require("yaca.ui.workspace").address("D:\\nul"), nil)
 end)

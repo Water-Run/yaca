@@ -133,7 +133,16 @@ static int stroke(HDC dc, const char *name, int x, int y, COLORREF color, int si
   SelectObject(dc, pen);
   SelectObject(dc, GetStockObject(NULL_BRUSH));
   OffsetViewportOrgEx(dc, x, y, NULL);
-  if (!strcmp(name, "github")) {
+  if (!strcmp(name, "radio") || !strcmp(name, "radio_on") || !strcmp(name, "status_dot")) {
+    int gap = max(1, side / 16);
+    if (strcmp(name, "status_dot")) Ellipse(dc, gap, gap, side - gap + 1, side - gap + 1);
+    if (strcmp(name, "radio")) {
+      SelectObject(dc, GetStockObject(DC_BRUSH));
+      SetDCBrushColor(dc, color);
+      SelectObject(dc, GetStockObject(NULL_PEN));
+      Ellipse(dc, side / 4, side / 4, side - side / 4, side - side / 4);
+    }
+  } else if (!strcmp(name, "github")) {
     POINT points[sizeof(github_points) / (2 * sizeof(short))];
     for (size_t i = 0; i < sizeof(points) / sizeof(POINT); ++i) {
       points[i].x = MulDiv(github_points[2 * i], unit(side, 16), 3200);
@@ -272,6 +281,12 @@ static int stroke(HDC dc, const char *name, int x, int y, COLORREF color, int si
     RoundRect(dc, unit(side, 1), unit(side, 2), unit(side, 16), unit(side, 12), unit(side, 3), unit(side, 3));
     MoveToEx(dc, unit(side, 8), unit(side, 11), NULL); LineTo(dc, unit(side, 8), unit(side, 14));
     MoveToEx(dc, unit(side, 4), unit(side, 14), NULL); LineTo(dc, unit(side, 12), unit(side, 14));
+  } else if (!strcmp(name, "drive")) {
+    MoveToEx(dc, unit(side, 1), unit(side, 9), NULL);
+    LineTo(dc, unit(side, 3), unit(side, 3)); LineTo(dc, unit(side, 13), unit(side, 3));
+    LineTo(dc, unit(side, 15), unit(side, 9));
+    Rectangle(dc, unit(side, 1), unit(side, 9), unit(side, 15) + 1, unit(side, 14) + 1);
+    MoveToEx(dc, unit(side, 10), unit(side, 11), NULL); LineTo(dc, unit(side, 13), unit(side, 11));
   } else if (strcmp(name, "disk") == 0) {
     Ellipse(dc, unit(side, 1), unit(side, 1), unit(side, 15), unit(side, 15));
     MoveToEx(dc, unit(side, 8), unit(side, 1), NULL); LineTo(dc, unit(side, 8), unit(side, 8)); LineTo(dc, unit(side, 15), unit(side, 8));
@@ -322,6 +337,30 @@ static int coverage(HDC dc, const char *key)
     if (!strcmp(atlas.names[i], key)) return i;
   if (atlas.count == SYMBOL_LIMIT || strlen(key) >= sizeof(atlas.names[0])) return -1;
   int side = atlas.side, high = side * DETAIL;
+  if (!strcmp(key, "radio") || !strcmp(key, "radio_on") || !strcmp(key, "status_dot")) {
+    /* Integrate concentric circles at subpixel centers, with exact symmetry even on odd-size controls. */
+    int slot = atlas.count++;
+    strcpy(atlas.names[slot], key);
+    atlas.inks[slot] = CLR_INVALID;
+    BYTE *mask = atlas.masks + slot * side * side;
+    int ring = strcmp(key, "status_dot") != 0, dot = strcmp(key, "radio") != 0;
+    int outer = side * 15 / 2, inner = side * 13 / 2, center = side * 7 / 2;
+    for (int y = 0; y < side; ++y) {
+      for (int x = 0; x < side; ++x) {
+        int samples = 0;
+        for (int v = 0; v < 8; ++v) {
+          int dy = 16 * y + 2 * v + 1 - 8 * side;
+          for (int u = 0; u < 8; ++u) {
+            int dx = 16 * x + 2 * u + 1 - 8 * side;
+            int d = dx * dx + dy * dy;
+            samples += (ring && d <= outer * outer && d >= inner * inner) || (dot && d <= center * center);
+          }
+        }
+        mask[y * side + x] = (BYTE)((samples * 255 + 32) / 64);
+      }
+    }
+    return slot;
+  }
   DWORD *pixels = NULL;
   HDC tmp = CreateCompatibleDC(dc);
   if (!tmp) return -1;

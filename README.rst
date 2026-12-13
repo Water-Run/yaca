@@ -105,11 +105,12 @@ beside **+** opens **All chats**, **Workspaces**, **Settings** and other
 pages. Each chat keeps its own workspace, draft, mode, model choice
 and reasoning level.
 
-Click **Insert file path**, drop files into the editor, or copy files in
+Click **+** below the editor and choose **Insert file path**.
+You can also drop files into the editor or copy files in
 Explorer and press ``Ctrl+V``. Only quoted paths are inserted at the caret.
 To read a file the model must use a tool under the current permissions.
 
-In the main chat, click **Attach image** beside the editor to choose a
+Choose **Attach image** from the same **+** menu to select a
 PNG or JPEG file. Press ``Ctrl+V`` to paste a screenshot. Click a thumbnail
 to enlarge it or the adjacent cross to remove it. Send pictures alone or
 with a question. Select a model that accepts pictures. You can attach up
@@ -126,13 +127,15 @@ messages. Click the down arrow to return to the end.
 
 Point to a conversation to mark or unmark it with the bookmark icon.
 The three dots open its menu without switching conversations.
-Each entry shows the workspace on a separate line. To arrange
-**Marked chats**, drag an entry or press ``Ctrl+Up`` or ``Ctrl+Down``.
+Each entry shows the workspace on a separate line. To reorder marked
+chats, drag an entry or press ``Ctrl+Up`` or ``Ctrl+Down``.
 In a filtered list, hidden entries keep their positions. The order
 is saved when you move an entry.
 
-The left pane shows **Marked chats**, **Recent chats** and the
-**Workspace tree**. Click a heading to fold or expand its section.
+**Recent and marked** lists each chat once, with marked entries first.
+Other entries follow in order of recent activity. The workspace tree
+below it shows drive letters and folder names. Point to a node for
+the full path and details. Click a heading to fold its section.
 Click the arrow in a square to open a full list. Drag a divider to
 adjust the width or recent list height. Press ``Ctrl+B`` to hide or
 show the pane. It folds away on narrow windows.
@@ -162,10 +165,11 @@ application** checks pending work and reopens the current saved chat.
 2.4 Finding your way around
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-Press ``F1`` to open **Getting started**. Select **Basics** for illustrated
-instructions or **Advanced** for configuration files, conversation
-records and the way yaca performs a task. Choose a chapter on the left
-or search for a term such as “backup”. The instructions and figures
+Press ``F1`` to open **Getting started**. The contents continue from
+**Basics** to **Advanced**. Scroll at the end of a chapter to continue.
+Search covers both sections. Basics includes illustrated instructions
+and exercises. Advanced describes settings, conversations, tools and
+models. Instructions and figures
 appear on the right. Click a figure to enlarge it. Click **Zoom out**
 or press ``Esc`` to return to your reading position. **Previous** and
 **Next** at the bottom follow the order of the list on the left.
@@ -383,10 +387,11 @@ You need not create the archive or its folder.
    08:30:04  ERROR  Access denied: D:\Archive\orders.zip
    08:30:05  INFO   Backup stopped
 
-Click **Workspace**. If the folder is not listed, choose **Add
-workspace**. Browse to the folder containing the log and click **Add
-and use**. You can also enter a full path and click **Go** to check
-the folder. This example uses ``C:\YacaSample``.
+Press ``Ctrl+Shift+O`` to see registered workspaces, or click the plus
+beside the workspace tree. Paste a full path and press ``Enter`` to use
+it directly. You can also click a subfolder and choose **Add and use**.
+Double-click to browse inside. For a missing folder, check its path
+and click **Create and use**. This example uses ``C:\YacaSample``.
 
 .. image:: docs/images/en/workspace.png
    :alt: A registered workspace and the list of its conversations
@@ -541,8 +546,10 @@ applies in each case. The example above therefore blocks renames.
 
 **Prompt style** defaults to **Codewhale** for planning and checking
 results. **DSH** emphasizes gathering evidence step by step. **OpenCode**
-emphasizes project conventions and checking changes. Permissions stay
-the same when you switch styles.
+follows project conventions. **Pi** handles clear requests directly and
+replies briefly. **CodeX** emphasizes reproduction, impact, testing and
+review. Permissions stay the same when you switch styles. **User** starts
+with the same rules as **Std**. Existing custom rules are preserved.
 
 Use **Additional instructions for User mode** for preferences such
 as “Explain each change before making it.” They apply only in **User** mode
@@ -657,6 +664,12 @@ Choose **Settings > Command shells**. The default order is pwsh,
 Windows PowerShell, then CMD. Drag entries or select one and use the
 move buttons. Only available shells are offered. Turning off the two
 PowerShell tools does not restrict programs launched through CMD.
+
+Use the **Interactive terminal** below the list for manual commands.
+Select an interpreter, enter a command and press ``Enter``. The process
+retains its directory and variables. Up and Down recall commands.
+**Clear** clears the display. **Stop** ends the selected process.
+This terminal accepts line input under the current Windows account.
 
 .. image:: docs/images/en/shells.png
    :alt: Shell priority, availability and executable location
@@ -884,10 +897,19 @@ match, check that the folder contains the intended files.
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 Open a chat you need to follow up and press ``Ctrl+D``. Its title
-appears under **Marked chats**. Press the keys again to remove the
+appears at the top of **Recent and marked**. Press the keys to remove the
 mark. Marking does not duplicate the XML. In **Settings > General**,
 set **Recent chats** to a number between 1 and 100. The default is 12.
 This limit affects only the list. Older chats remain available.
+
+The header shows the conversation start and the most recent finish.
+Point to a completed speaker line to copy its message or open details
+in a separate window. Provider reasoning folds when the answer starts.
+You can expand it in the current tab.
+
+The footer shows elapsed time, token totals and time to first output
+(TTFT). Output rate uses reported token usage and streaming duration.
+A dash marks missing data, including times absent from older records.
 
 Each row shows task status, last update time, XML size and backup
 status. If a task is waiting for approval, open it, check the action
@@ -1092,6 +1114,12 @@ items before choosing how to proceed.
   imported automatically.
 - **No** exits without changing the files. You can back up the data
   and move the conflicting items before starting again.
+
+After you approve archiving a damaged configuration, yaca restores
+defaults and offers a repair prompt. Opening an unreadable conversation
+XML also offers a prompt. Review the path before copying it or choosing
+**New chat and send**. Only the displayed text is sent. Without a model
+connection, the prompt remains in a new draft.
 
 To transfer settings and chats to another computer, copy ``__yaca__``
 alongside the executable. To uninstall, exit and delete the program.

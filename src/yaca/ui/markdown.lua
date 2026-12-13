@@ -13,7 +13,7 @@ local M = {}
 local styles = {
     em = { italic = true }, strong = { bold = true }, del = { strike = true, color = ink.muted },
     ins = { underline = true, color = ink.green }, mark = { bold = true, color = ink.yellow, back = ink.highlight },
-    code = { mono = true, back = ink.path, color = ink.sky, scale = 96 },
+    code = { mono = true, back = ink.path, color = ink.sky, scale = 96, inline_code = true },
     a = { color = ink.sky, underline = true }, image = { color = ink.purple, italic = true },
     quote = { italic = true, color = ink.muted }, th = { bold = true, color = ink.indigo },
     td = {}, footnote = { color = ink.muted, scale = 92 },
@@ -68,9 +68,44 @@ local function entity(text)
     return utf8.char(code)
 end
 
+-- Keep fenced source separate from normal paragraphs, including its internal whitespace and blank lines.
+--@param out table Document run array.
+--@param source string Literal source returned by MD4C.
+--@param language string Language token, empty for an unlabelled or indented block.
+--@return nil No return value.
+--@effect Adds a bounded, independently styled block. The unmodified text remains available to older controls.
+local function fence(out, source, language)
+    local lines = util.lines(source)
+    local parts = {}
+    local label = language:match("^[%w%+%#%.%-_]+$") and language:sub(1, 32) or ""
+    if label ~= "" and label ~= "text" and label ~= "plaintext" then
+        parts[1] = { text = label:upper() .. "\n", style = { mono = true, bold = true, scale = 86, color = ink.indigo, back = ink.panel } }
+    end
+    local detailed = #source <= 192 * 1024 and #lines <= 2000
+    local state = {}
+    for _, line in ipairs(lines) do
+        if detailed and #line < 8192 and #parts < 12000 then
+            for _, part in ipairs(ink.line(line, false, true, language, state)) do
+                if part.style.back == ink.code then part.style.back = ink.panel end
+                parts[#parts + 1] = part
+            end
+        else
+            parts[#parts + 1] = { text = line .. "\n", style = { mono = true, color = ink.body, scale = 96 } }
+        end
+    end
+    local last = parts[#parts]
+    if last and last.text:sub(-1) == "\n" then
+        last.text = last.text:sub(1, -2)
+        if last.text == "" then parts[#parts] = nil end
+    end
+    if #parts == 0 then parts[1] = { text = " ", style = { mono = true } } end
+    out[#out + 1] = { text = source:sub(-1) == "\n" and source or source .. "\n", style = { mono = true, indent = 12 },
+        language = language, fence = parts }
+end
+
 -- Translate balanced parser events using explicit stacks for nested emphasis and lists.
 --@param text string Markdown source, using LF line endings.
---@param plain boolean|nil Use the uncolored standard Markdown viewer with no extra emphasis syntax.
+--@param plain boolean|nil Use standard Markdown without additional emphasis extensions.
 --@param pictures table|nil Trusted in-memory image destinations supplied only by the built-in guide.
 --@param reference boolean|nil Retain paired code and heading colors in built-in reference pages.
 --@return table Text segments containing text and style tables. Oversized input falls back to literal source.
@@ -138,7 +173,7 @@ function M.render(text, plain, pictures, reference)
             parents[#parents + 1] = style
             if styles[key] then style = combine(style, styles[key]) end
             if key == "code" and cell then style.scale = 100 end
-            if reference and (key == "th" or key == "code") then style.back = nil end
+            if reference and key == "th" then style.back = nil end
             if key == "p" or key == "h" then
                 if not item_start then newline() end
                 if key == "h" then
@@ -173,7 +208,7 @@ function M.render(text, plain, pictures, reference)
                 emit(string.rep("─", 28) .. "\n", { color = ink.muted })
             elseif key == "pre" then
                 newline()
-                code, language = {}, value:lower()
+                code, language = {}, value:lower():gsub("^language%-", "")
             elseif key == "a" or key == "image" then
                 if key == "image" and not (pictures and pictures[value]) then emit("▧ ") end
                 destination, label = value, {}
@@ -190,15 +225,8 @@ function M.render(text, plain, pictures, reference)
             end
         else
             if key == "/pre" then
-                local block = table.concat(code)
-                if plain then
-                    emit(block .. (block:sub(-1) == "\n" and "" or "\n"), { mono = true, indent = 12 })
-                else
-                    for _, line in ipairs(util.lines(block)) do
-                        for _, part in ipairs(ink.line(line, false, true, language)) do emit(part.text, part.style) end
-                    end
-                end
-                code = nil
+                fence(out, table.concat(code), language)
+                code, at_start, item_start = nil, true, false
             elseif key == "/ul" or key == "/ol" then
                 lists[#lists] = nil
                 newline()
@@ -226,7 +254,7 @@ function M.render(text, plain, pictures, reference)
     if plain and not reference then
         for _, part in ipairs(out) do
             local copy = combine(part.style, {})
-            copy.color, copy.back = nil, nil
+            if not copy.inline_code then copy.color, copy.back = nil, nil end
             part.style = copy
             for _, segment in ipairs(part.grid or {}) do
                 segment.style.color, segment.style.back = nil, nil

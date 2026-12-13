@@ -1421,7 +1421,7 @@ end
 function M.priorities(owner, settings, saved)
     local form = kit.form(owner, { text = t("send_options"), resize = true, min_width = 428, min_height = 425 })
     local hint = kit.create("label", form, { text = t("order_hint"), muted = true })
-    local list = kit.create("list", form, { reorder = true, row_height = 36 })
+    local list = kit.create("list", form, { reorder = true, keycaps = true, row_height = 36 })
     local reverse = kit.create("check", form, { text = t("reverse") })
     local info = kit.create("label", form, { text = t("order_help"), muted = true })
     local label = kit.create("label", form, { text = t("prefix") })
@@ -1508,6 +1508,8 @@ function M.modes(owner, settings, saved)
     end
     local style_label = kit.create("label", form, { text = t("prompt_style") })
     local style = kit.radios(form, config.styles, index_of(config.styles, settings.prompt_style))
+    local style_help = kit.create("label", form, { text = t("style_" .. settings.prompt_style), small = true, muted = true })
+    for i, id in ipairs(style) do native.ui_tip(id, t("style_" .. config.styles[i])) end
     local text = kit.create("multiline", form, { text = settings.user_prompt:gsub("\n", "\r\n") })
     local note = kit.create("label", form, { text = t("scope_note"), small = true, muted = true })
     local time_label = kit.create("label", form, { text = t("review_seconds"), tip = t("review_tip") })
@@ -1520,19 +1522,29 @@ function M.modes(owner, settings, saved)
     --@return nil No return value.
     --@effect Keeps the rule matrix beside the mode order.
     kit.reflow(form, function(w, h)
-        local extra = w < 810 and 39 or 0
+        local narrow = w < 810
+        local wrap = w < 682
+        local extra = (narrow and 39 or 0) + (wrap and 94 or 32)
+        h = math.max(h, 516 + extra)
         native.ui_extent(form, 516 + extra)
         local x, y, span = kit.group(form, 1, t("default_behavior"), 12, 6, w - 24, 127 + extra)
         local split = math.min(330, (w - 36) * 39 // 100)
         kit.place(label, x, y + 6, 165, 24)
         kit.place(default, x + 170, y, 163, 178)
-        local tx, ty = x + (extra > 0 and 0 or math.max(356, span // 2)), y + (extra > 0 and 103 or 0)
+        local tx, ty = x + (narrow and 0 or math.max(356, span // 2)), y + (narrow and 64 + extra or 0)
         kit.place(time_label, tx, ty + 6, 165, 23)
         kit.place(seconds, tx + 170, ty, 125, 30)
         kit.place(range, tx + 305, ty + 6, 74, 23)
         kit.place(style_label, x, y + 41, 165, 24)
-        kit.radio_row(style, x + 170, y + 37, span - 170, 137)
-        kit.place(confirm, x, y + 70, span, 25)
+        local start = x + (wrap and 0 or 170)
+        local step = wrap and math.min(146, span // 3) or math.min(127, (span - 170) // 5)
+        for i, radio in ipairs(style) do
+            local col = wrap and (i - 1) % 3 or i - 1
+            local row = wrap and (i - 1) // 3 or 0
+            kit.place(radio, start + col * step, y + (wrap and 65 or 37) + row * 29, step - 3, 25)
+        end
+        kit.place(style_help, start, y + (wrap and 123 or 67), x + span - start, wrap and 35 or 29)
+        kit.place(confirm, x, y + (wrap and 160 or 102), span, 25)
         local mx, my, mw = kit.group(form, 2, t("mode_order"), 12, 142 + extra, split, 212)
         local rx, ry, rw = kit.group(form, 3, t("user_rules"), split + 24, 142 + extra, w - split - 36, 212)
         kit.place(modes, mx, my, mw, 136)
@@ -1606,6 +1618,7 @@ function M.modes(owner, settings, saved)
         native.ui_flag(range, changes.review_seconds and 0 or 1)
         native.ui_flag(note, owner.invalid and 1 or 0)
         native.ui_text(note, ok and t(changes.review_seconds and "scope_note" or "review_invalid") or tostring(err))
+        native.ui_text(style_help, t("style_" .. settings.prompt_style))
         if ok then saved() end
     end
     kit.on(up, "click", move)

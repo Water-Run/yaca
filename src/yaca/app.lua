@@ -433,6 +433,19 @@ end
 --@return table Callback table for yaca.agent.loop.
 local function agent_ui(app)
     local view = app.window
+    -- Share one status redraw per second across visible conversations. No filesystem lookup is needed.
+    --@param none Captures this chat and its host frame.
+    --@return nil No return value.
+    --@effect Refreshes the sidebar and any currently visible catalog without disturbing hidden settings.
+    view.on_clock = function()
+        local host = app.host
+        local tick = native.now_ms()
+        if not host.minimized and not host.quitting and not app.closed and
+            (not host.activity_tick or (tick - host.activity_tick) & 0xffffffff >= 900) then
+            host.activity_tick = tick
+            navigation.paint(host)
+        end
+    end
     return {
         -- Expose only one tab's public status and allowlisted local UI commands.
         --@param action string Validated tool operation.
@@ -460,13 +473,14 @@ local function agent_ui(app)
         --@param text string Saved user content.
         --@param delivery string|nil Delivery choice for a follow-up sent while busy.
         --@param pictures table|nil Validated images persisted with this message.
+        --@param item table Original user entry with its submission time.
         --@return nil No return value.
         --@effect Retires partial stream output and appends the submitted message.
-        on_submitted = function(text, delivery, pictures)
+        on_submitted = function(text, delivery, pictures, item)
             app.controlled = nil
             if view.stream then window.notice(view, t("redirected")) end
             if #app.session.messages == 1 then window.truncate(view, 0) end
-            window.user_message(view, text, delivery, pictures)
+            window.user_message(view, text, delivery, pictures, item)
             log.write(app.host.settings, "submitted", app.session)
             navigation.refresh(app.host)
         end,
@@ -502,6 +516,14 @@ local function agent_ui(app)
         on_text = function(text)
             window.stream_delta(view, "text", text)
         end,
+        -- Record the first actual output rather than connection or header arrival.
+        --@param delay integer Milliseconds since the current request was issued.
+        --@return nil No return value.
+        --@effect Updates the live latency indicator.
+        on_first = function(delay)
+            view.first_event = delay
+            require("yaca.ui.timeline").refresh(view)
+        end,
         -- Show streamed reasoning text.
         --@param text string Delta.
         --@return nil No return value.
@@ -512,7 +534,7 @@ local function agent_ui(app)
         --@param reply table Final reply.
         --@return nil No return value.
         on_assistant_end = function(reply)
-            window.end_reply(view, reply.text)
+            window.end_reply(view, reply.text, reply)
         end,
         -- Show a tool call and update the status bar.
         --@param call table Tool call.
@@ -690,7 +712,7 @@ local function use_session(app, session)
         --@effect Retrieves the correct recent item and opens it through the usual controller.
         recent = function(folder, index)
             if folder and app.places[index] then app.visit(app.places[index])
-            elseif not folder and app.recent[index] then app.open(app.recent[index].id) end
+            elseif not folder and app.combined[index] then app.open(app.combined[index].id) end
         end,
         -- Accept a message only from the active editor.
         --@param text string Submitted text.
@@ -708,7 +730,7 @@ local function use_session(app, session)
     --@effect Targets only the document under the pointer.
     local function context(event)
         if event.id == chat.window.folder_list then navigation.folder_context(app, app.places[event.number], event, true)
-        elseif event.id == chat.window.recent_list then navigation.context(app, app.recent[event.number], event)
+        elseif event.id == chat.window.recent_list then navigation.context(app, app.combined[event.number], event)
         else
             for _, item in ipairs(app.catalog) do
                 if item.id == chat.session.id then navigation.context(app, item, event) return end
@@ -721,8 +743,15 @@ local function use_session(app, session)
     --@return nil No return value.
     --@effect Keeps the originating draft and document active.
     kit.on(chat.window.recent_list, "bookmark", function(event)
-        local item = app.recent[event.number]
+        local item = app.combined[event.number]
         if item then navigation.mark(app, item) end
+    end)
+    -- Reuse the pinned prefix and its stored ranks on both the home page and in the sidebar.
+    --@param event table Source and destination from a completed drag or keyboard action.
+    --@return nil No return value.
+    --@effect Reorders only marked conversations and leaves the draft intact.
+    kit.on(chat.window.recent_list, "reorder", function(event)
+        navigation.move_mark(app, app.marked, event.number // 65536, event.number % 65536)
     end)
     navigation.fill(app, chat.window)
     sync(chat)
@@ -792,6 +821,11 @@ local function open_session(app, id, issuer)
     local session, err = sessions.load(app.settings.data_dir, id)
     if not session then
         if issuer then return end
+        local path = sessions.path(app.settings.data_dir, id)
+        if path and native.fs_stat(path) then
+            app.recover("xml", path)
+            return
+        end
         native.ui_message(app.root, t("open_title"), t("xml_error", "CONTEXT\\" .. id .. ".xml", tostring(err)), "error")
         return
     end
@@ -1258,7 +1292,7 @@ local function on_menu(app, id)
         local tab = utility(app, script and "lua" or "shells", t(script and "lua_title" or "shells_title"), "file", true)
         if tab then
             local runtime = require("yaca.ui.runtime")
-            if script then runtime.lua(tab, app, saved) else runtime.shells(tab, app.settings, saved) end
+            if script then runtime.lua(tab, app, saved) else runtime.shells(tab, app, saved) end
         end
     elseif id == menu.modes then
         local tab = utility(app, "modes", t("permission_modes"), "shield", true)
@@ -1587,6 +1621,8 @@ function M.quit(app, confirmed)
     app.quitting = true
     local interpreter = preferences.find(app, "lua")
     if interpreter and interpreter.cancel then interpreter.cancel() end
+    local console = preferences.find(app, "shells")
+    if console and console.cancel then console.cancel() end
     backup.stop(app)
     log.write(app.settings, "exit")
     if app.check_folder then app.check_folder() end
@@ -1628,14 +1664,20 @@ function M.start(argv)
     local language = native.sys_info().ui_language
     i18n.choose("auto", language)
     local settings, reason, conflicts = config.load(data_dir)
+    local archived_ini
     if argv[1] == "--page" and (not settings or settings.control_mode ~= "control" or not control.pages[argv[2]]) then
         return nil
     end
     if conflicts then
-        local prompt = t("recover_body", data_dir, reason)
+        local config_name
+        for _, name in ipairs(conflicts) do if name:lower() == "config.ini" then config_name = name end end
+        local prompt = t(config_name and "recover_defaults" or "recover_body", data_dir, reason)
         if argv[1] == "--selftest" or native.ui_message(0, t("recover_title"), prompt, "yesno") ~= "yes" then return nil end
         local archive, failure = config.archive(data_dir, conflicts)
-        if archive then settings, reason = config.load(data_dir) else reason = failure end
+        if archive then
+            if config_name then archived_ini = util.join(archive, config_name) end
+            settings, reason = config.load(data_dir)
+        else reason = failure end
     end
     if not settings then
         if argv[1] ~= "--selftest" then native.ui_message(0, t("recover_title"), t("recover_error", tostring(reason)), "error") end
@@ -1782,7 +1824,16 @@ function M.start(argv)
     app.register = function(path, tab)
         local ok, err = sessions.register(settings.data_dir, path)
         if not ok then native.ui_message(app.root, t("workspace_new"), t(tostring(err)), "error") return end
-        navigation.refresh(app)
+        if app.indexing then navigation.refresh(app)
+        else
+            -- Both workspace trees use the catalog identity to invalidate their folder maps.
+            if app.mirrors[path:lower()] ~= path then
+                app.catalog = table.move(app.catalog, 1, #app.catalog, 1, {})
+                app.mirrors[path:lower()] = path
+            end
+            navigation.refresh(app, true)
+            app.nav.browser.roots(path)
+        end
         tab.browser.close()
         kit.close_modal(tab.body)
         M.change_workspace(app, path, tab)
@@ -1998,6 +2049,30 @@ function M.start(argv)
             if tab.chat and not tab.chat.agent.running then refresh(tab.chat) end
         end
     end
+    -- Offer local repair guidance without reading or forwarding the contents of a damaged file.
+    --@param kind string Affected document type.
+    --@param path string Verified archived configuration or original XML path.
+    --@return nil No return value.
+    --@effect Opens a selectable request. The existing conversation and draft remain unchanged.
+    app.recover = function(kind, path)
+        -- Submit only after the explicit send action. Preserve a draft when a connection is needed.
+        --@param text string Visible diagnostic request.
+        --@param send boolean Whether the user chose the labelled send action.
+        --@return nil No return value.
+        --@effect Creates an independent chat and uses the ordinary credential and dispatch checks.
+        local function begin(text, send)
+            local chat = use_session(app, sessions.new(app.workspace))
+            if not chat then return end
+            native.ui_text(chat.window.input, text)
+            chat.window.suggest(true)
+            if send and on_submit(app, chat, util.lf(text), 1) then
+                native.ui_text(chat.window.input, "")
+                chat.window.suggest(true)
+            end
+            native.ui_focus(chat.window.input)
+        end
+        require("yaca.ui.recovery").show(app, kind, path, begin)
+    end
     if argv[1] == "--reopen" and argv[2] and argv[3] and argv[3] ~= "" then
         local parent = sessions.mirror(argv[2])
         local id = parent and parent .. "\\" .. argv[3]
@@ -2026,6 +2101,7 @@ function M.start(argv)
             on_menu(app, window.MENU.document)
         end
     end
+    if archived_ini then app.recover("ini", archived_ini) end
     return app
 end
 

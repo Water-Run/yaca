@@ -141,10 +141,8 @@ local function visit()
             require("tools.png").write(util.join(output, label .. ".png"), w, h, rgb)
             assert(op(driver.find(main, "Button", require("yaca.i18n").t("send")), "point", 0) == 1)
             local names = require("yaca.i18n")
-            for _, key in ipairs({ "file_path_add" }) do
-                local target = assert(driver.find(main, "Button", names.t(key)))
-                assert(op(target, "point", 0) == 1, key .. " clipped")
-            end
+            local target = assert(driver.find(main, "Button", names.t("add_content")))
+            assert(op(target, "point", 0) == 1 and op(target, "enabled") == 1, "add menu unavailable")
             for i = 1, 4 do
                 assert(op(driver.find(main, "Button", names.t("image_remove") .. " " .. i), "point", 0) == 1)
             end
