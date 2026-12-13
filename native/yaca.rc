@@ -65,6 +65,8 @@ Description: Application icon, provider marks, both illustrated manuals, manifes
 518 RCDATA "../docs/images/en/providers.png"
 519 RCDATA "../docs/images/en/shells.png"
 520 RCDATA "../docs/images/en/lua.png"
+601 RCDATA "../docs/credits/lua.png"
+602 RCDATA "../docs/credits/mingw-w64.png"
 
 VS_VERSION_INFO VERSIONINFO
 FILEVERSION     1,0,0,0

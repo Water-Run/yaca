@@ -9,16 +9,47 @@ local native = require("yaca.native")
 local kit = require("yaca.ui.kit")
 local t = require("yaca.i18n").t
 local util = require("yaca.util")
-local M = {}
+local appearance = require("yaca.ui.appearance")
+local M = { prefs = {} }
 
--- Format a known wall time without fabricating timestamps for legacy records.
+-- Format a known wall time in full, following the user's date order and 12- or 24-hour clock.
 --@param stamp integer|nil UTC epoch seconds.
---@param short boolean|nil Omit the date on a narrow line.
---@return string Time in the local time zone with second precision or an unavailable marker.
-function M.date(stamp, short)
+--@return string Local date and time with seconds, or an unavailable marker for legacy records.
+function M.date(stamp)
     if not stamp then return "—" end
-    local ok, result = pcall(os.date, short and "%H:%M:%S" or "%Y-%m-%d %H:%M:%S", stamp)
+    local ok, result = pcall(appearance.stamp, M.prefs, stamp)
     return ok and result or "—"
+end
+
+-- Format a wall time for a transcript label with only as much calendar context as it needs:
+-- the clock today, a relative word yesterday, day and month this year, the full date otherwise.
+--@param stamp integer|nil UTC epoch seconds.
+--@return string|nil Local time without seconds, or nil when the record has no time.
+function M.when(stamp)
+    if not stamp then return nil end
+    local ok, parts = pcall(os.date, "*t", stamp)
+    if not ok or type(parts) ~= "table" then return nil end
+    local now = os.date("*t")
+    local clock = appearance.clock(parts.hour * 60 + parts.min, M.prefs.clock12)
+    local midnight = os.time({ year = now.year, month = now.month, day = now.day, hour = 0 })
+    if stamp >= midnight and stamp < midnight + 86400 then return clock end
+    if stamp >= midnight - 86400 and stamp < midnight then return t("yesterday") .. " " .. clock end
+    local style = M.prefs.date_style or 1
+    local pattern = parts.year == now.year and ({ "%m-%d", "%m/%d", "%d/%m", "%m/%d" })[style]
+        or ({ "%Y-%m-%d", "%Y/%m/%d", "%d/%m/%Y", "%m/%d/%Y" })[style]
+    return os.date(pattern, stamp) .. " " .. clock
+end
+
+-- Format a measured interval at the precision a reader can use.
+--@param ms integer|nil Milliseconds.
+--@return string|nil Tenths below ten seconds, whole seconds below a minute, then minutes and seconds.
+-- Nil for intervals too short to read as anything but zero.
+function M.span(ms)
+    if not ms or ms < 50 then return nil end
+    if ms < 9950 then return t("duration_tenths", ms / 1000) end
+    local seconds = (ms + 500) // 1000
+    if seconds < 60 then return t("elapsed_seconds", seconds) end
+    return t("duration_minutes", seconds // 60, seconds % 60)
 end
 
 -- Compute request latency and post-first-event output rate, excluding waits between tool calls.
@@ -51,7 +82,7 @@ local function details(view, index)
     local bytes = #item.content
     for _, image in ipairs(item.images or {}) do bytes = bytes + #image.bytes end
     local rows = {
-        { t("message_info"), t(item.role == "user" and "you" or "assistant") .. "   " .. M.date(item.at) },
+        { t("message_sender"), t(item.role == "user" and "you" or "assistant") .. "   " .. M.date(item.at) },
         { t("message_size"), util.format_size(bytes) },
         { t("started_at"), M.date(history[1] and history[1].at or session.created) },
         { t("ended_at"), M.date(session.finished) },
@@ -69,8 +100,8 @@ local function details(view, index)
     native.ui_reading(doc, true)
     native.ui_rich_append(doc, (session.title ~= "" and session.title or t("untitled")) .. "\n\n", { bold = true, scale = 122 })
     for _, pair in ipairs(rows) do
-        native.ui_rich_append(doc, pair[1] .. "    ", { bold = true })
-        native.ui_rich_append(doc, pair[2] .. "\n", {})
+        native.ui_rich_append(doc, pair[1] .. "\t", { bold = true, tab = 150 })
+        native.ui_rich_append(doc, pair[2] .. "\n", { tab = 150 })
     end
     if metrics then native.ui_rich_append(doc, "\n" .. t("metrics_tip"), { scale = 90 }) end
     native.ui_reading(doc, false, 0)
@@ -108,11 +139,13 @@ end
 -- Install message actions independent of text selection.
 --@param view table One conversation page.
 --@return nil No return value.
---@effect Binds two hidden controls to hit-tested speaker rows.
+--@effect Binds two hidden inline actions that appear after the time of the hovered message.
 function M.mount(view)
     view.speakers, view.thoughts = {}, {}
-    view.copy_message = kit.create("button", view.page, { tab = 3, text = t("message_copy"), symbol = "copy" })
-    view.info_message = kit.create("button", view.page, { tab = 3, text = t("message_info"), symbol = "info" })
+    view.copy_message = kit.create("button", view.page, { tab = 4, text = t("action_copy"), symbol = "copy" })
+    view.info_message = kit.create("button", view.page, { tab = 4, text = t("action_details"), symbol = "info" })
+    native.ui_tip(view.copy_message, t("message_copy"))
+    native.ui_tip(view.info_message, t("message_info"))
     native.ui_show(view.copy_message, false)
     native.ui_show(view.info_message, false)
     -- Copy only the original message text, leaving tool arguments and reasoning out.
@@ -122,8 +155,10 @@ function M.mount(view)
     kit.on(view.copy_message, "click", function(event)
         local item = view.speakers[native.ui_actions(view.transcript)]
         if not item then return end
-        local ok = item.content ~= "" and native.ui_copy(view.window, (util.lf(item.content):gsub("\n", "\r\n")))
-        native.ui_text(view.status, t(ok and "copied" or "copy_failed"))
+        if item.content == "" then native.ui_text(view.status, t("copy_empty")) return end
+        local ok = native.ui_copy(view.window, (util.lf(item.content):gsub("\n", "\r\n")))
+        native.ui_text(view.status, t(ok and "message_copied" or "copy_failed"))
+        if ok then require("yaca.sound").play("copied") end
     end)
     -- Inspect the same message that owns the visible controls.
     --@param event table Information button click.
@@ -150,10 +185,10 @@ function M.refresh(view)
     local time = elapsed and t("elapsed_seconds", elapsed // 1000) or ""
     local status = view.busy and "running" or session.state or "done"
     if #messages > 0 then
-        native.ui_text(view.opened, t("started_at") .. "  " .. M.date(first, view.short_header))
+        native.ui_text(view.opened, t("started_at") .. "  " .. (M.when(first) or "—"))
         local end_label = session.finished and t("ended_at") or t("updated_at")
         local line = view.busy and t("status_running") .. "  " .. time
-            or end_label .. "  " .. M.date(session.finished or session.updated, view.short_header)
+            or end_label .. "  " .. (M.when(session.finished or session.updated) or "—")
         native.ui_text(view.progress, line)
         native.ui_tip(view.opened, t("started_at") .. "  " .. M.date(first))
         native.ui_tip(view.progress, view.busy and line or end_label .. "  " .. M.date(session.finished or session.updated))

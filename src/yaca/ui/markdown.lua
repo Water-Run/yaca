@@ -13,9 +13,9 @@ local M = {}
 local styles = {
     em = { italic = true }, strong = { bold = true }, del = { strike = true, color = ink.muted },
     ins = { underline = true, color = ink.green }, mark = { bold = true, color = ink.yellow, back = ink.highlight },
-    code = { mono = true, back = ink.path, color = ink.sky, scale = 96, inline_code = true },
+    code = { mono = true, back = ink.code, color = ink.indigo, scale = 92, inline_code = true },
     a = { color = ink.sky, underline = true }, image = { color = ink.purple, italic = true },
-    quote = { italic = true, color = ink.muted }, th = { bold = true, color = ink.indigo },
+    quote = { color = ink.muted, bar = ink.rule }, th = { bold = true, color = ink.indigo },
     td = {}, footnote = { color = ink.muted, scale = 92 },
 }
 local alert_colors = { note = ink.sky, tip = ink.green, important = ink.purple, warning = ink.orange, caution = ink.red }
@@ -79,7 +79,7 @@ local function fence(out, source, language)
     local parts = {}
     local label = language:match("^[%w%+%#%.%-_]+$") and language:sub(1, 32) or ""
     if label ~= "" and label ~= "text" and label ~= "plaintext" then
-        parts[1] = { text = label:upper() .. "\n", style = { mono = true, bold = true, scale = 86, color = ink.indigo, back = ink.panel } }
+        parts[1] = { text = label:lower() .. "\n", style = { mono = true, scale = 84, color = ink.muted, back = ink.panel } }
     end
     local detailed = #source <= 192 * 1024 and #lines <= 2000
     local state = {}
@@ -173,6 +173,8 @@ function M.render(text, plain, pictures, reference)
             parents[#parents + 1] = style
             if styles[key] then style = combine(style, styles[key]) end
             if key == "code" and cell then style.scale = 100 end
+            -- A non-breaking space on each side keeps the shaded inline code clear of adjacent text.
+            if key == "code" and not cell and not code then emit("\194\160") end
             if reference and key == "th" then style.back = nil end
             if key == "p" or key == "h" then
                 if not item_start then newline() end
@@ -187,10 +189,7 @@ function M.render(text, plain, pictures, reference)
                 if key == "alert" then
                     emit(value:upper(), { color = alert_colors[value:lower()] or ink.indigo, bold = true })
                     newline()
-                else
-                    emit("│ ", { color = ink.sky, bold = true, italic = false })
-                    item_start = true
-                end
+                else item_start = true end
             elseif key == "ol" or key == "ul" then
                 newline()
                 lists[#lists + 1] = { number = value }
@@ -233,6 +232,7 @@ function M.render(text, plain, pictures, reference)
             elseif key == "/li" or key == "/p" or key == "/quote" or key == "/alert"
                 or key == "/h" or key == "/footnote" then newline()
             elseif key == "/th" or key == "/td" then cell = nil
+            elseif key == "/code" and not cell and not code then emit("\194\160")
             elseif key == "/table" then
                 table_rows(rows, out)
                 rows, at_start = nil, true

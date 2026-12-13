@@ -196,7 +196,9 @@ function M.check(state)
         state.id, state.busy, state.error = nil, false, reason
         if state.closed then return end
         local settings = state.settings
+        local known = settings.latest
         if latest or reason == "update_empty" then settings.latest = latest or "" end
+        if latest and latest ~= known and M.newer(latest, state.current) then require("yaca.sound").play("update") end
         notify(state)
     end
     -- Capture the worker id so exiting can cancel a slow TLS handshake.

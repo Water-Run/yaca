@@ -12,11 +12,14 @@ local tabs = require("yaca.ui.tabs")
 local t = require("yaca.i18n").t
 local M = {}
 
+-- Ordered by role and use: the entry page, what the agent may use and do, how it looks and
+-- sounds, how input is sent, the execution environment, then rarely changed storage.
 M.categories = {
-    { "options", "general", "settings" }, { "appearance", "appearance", "home" },
-    { "connections", "connections", "model" }, { "modes", "permission_modes", "shield" },
-    { "priorities", "send_options", "keyboard" }, { "ssh", "ssh_title", "monitor" },
-    { "storage", "storage", "disk" }, { "shells", "shells_title", "monitor" }, { "lua", "lua_title", "file" },
+    { "options", "general", "settings" }, { "connections", "connections", "model" },
+    { "modes", "permission_modes", "shield" }, { "appearance", "appearance", "home" },
+    { "sounds", "sounds_title", "light" }, { "priorities", "send_options", "keyboard" },
+    { "ssh", "ssh_title", "monitor" }, { "shells", "shells_title", "monitor" }, { "lua", "lua_title", "file" },
+    { "storage", "storage", "disk" },
 }
 
 -- Return the embedded page, if it has already been opened.

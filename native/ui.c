@@ -80,14 +80,27 @@ typedef struct property_group {
  * @field last LONG Exclusive UTF-16 position.
  * @field color int[2] Foreground RGB on light and dark surfaces, -1 for normal text.
  * @field back int[2] Background RGB on light and dark surfaces, -1 for the control background.
+ * @field rail int[2] Message rule RGB painted in the left margin on light and dark surfaces, -1 for none.
+ * @field bar int[2] Quotation rule RGB painted before the paragraph indent, -1 for none.
  * @field mono int This run uses the preferred fixed-width family.
  * @field action int Positive speaker index or negative reasoning disclosure index, otherwise zero.
  */
 typedef struct ui_span {
   LONG first, last;
-  int color[2], back[2];
+  int color[2], back[2], rail[2], bar[2];
   int mono, action;
 } ui_span;
+
+/* @struct ui_head Start of one speaker block, recorded in document order for hover hit testing.
+ * @field first LONG UTF-16 position of the speaker label.
+ * @field action int Positive speaker index shared with the Lua view.
+ * @field stamp WCHAR[24] Time painted at the right end of the speaker line, empty when shown as text.
+ */
+typedef struct ui_head {
+  LONG first;
+  int action;
+  WCHAR stamp[24];
+} ui_head;
 
 /* @struct ui_handle Registry entry mapping a Lua handle id to its window.
  * @field window HWND Window handle, or NULL for a free slot.
@@ -158,6 +171,11 @@ typedef struct ui_span {
  * @field spans ui_span* RichEdit color runs owned by this handle.
  * @field used size_t Number of valid color runs.
  * @field capacity size_t Number of allocated color slots.
+ * @field heads ui_head* Speaker block starts owned by this handle, in document order.
+ * @field head_count size_t Number of valid speaker starts.
+ * @field head_capacity size_t Number of allocated speaker slots.
+ * @field rails int Whether any run carries a margin or quotation rule.
+ * @field stamps int Whether any speaker line has a right-aligned time.
  * @field segment int Compact permission selector, with a full accessible name and a single-letter idle face.
  * @field radio int Native mutually exclusive choice sharing the checkbox color roles.
  * @field tile int Starter tile with separate icon and text rows.
@@ -211,6 +229,9 @@ typedef struct ui_handle {
   yaca_pose pose;
   ui_span *spans;
   size_t used, capacity;
+  ui_head *heads;
+  size_t head_count, head_capacity;
+  int rails, stamps;
   int segment;
   int radio;
   int tile;
@@ -260,6 +281,15 @@ static void refresh_metrics(int dpi);
  * @effect Updates the native document's text colors and optionally font faces.
  */
 static void recolor(ui_handle *handle, int faces);
+
+/* Returns the number of characters in a RichEdit control, counting each paragraph mark once.
+ * @param window HWND RichEdit control.
+ * @return LONG result Character count usable with EM_EXSETSEL.
+ */
+static LONG rich_length(HWND window);
+
+/* Width in logical pixels of the chat transcript's left margin, which holds the message rules. */
+#define RAIL_GUTTER 16
 static HFONT g_font_ui;
 static HFONT g_font_mono;
 static LOGFONTW g_logfont_ui;
@@ -642,6 +672,9 @@ static void paint_tab(const ui_handle *handle, const DRAWITEMSTRUCT *item)
       line.right = line.left + MulDiv(line.right - line.left, phase, 256);
     }
     fill_area(dc, &line, ink);
+  } else if (handle->tab == 3) {
+    /* Standalone icon actions sit on a band or over text, not in the tab strip: no baseline rule. */
+    if (hover && !g_contrast) outline(dc, rect, yaca_fx_color(face, GRAY30, hover), 1);
   } else {
     line.top = line.bottom - edge;
     fill_area(dc, &line, palette(GRAY30, COLOR_WINDOWTEXT));
@@ -681,6 +714,37 @@ static void paint_tab(const ui_handle *handle, const DRAWITEMSTRUCT *item)
   SetBkMode(dc, TRANSPARENT);
   SelectObject(dc, active ? g_font_strong : g_font_ui);
   DrawTextW(dc, text, -1, &rect, DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX);
+}
+
+/* Draw a quiet inline action: a small icon and a caption in secondary ink, accent on hover.
+ * @param handle const_ui_handle* Button created with tab style 4.
+ * @param item const_DRAWITEMSTRUCT* Owner-draw request for the button.
+ * @return void result No return value.
+ * @effect Paints on the document background without a frame. Keyboard focus draws a focus rectangle.
+ */
+static void paint_link(const ui_handle *handle, const DRAWITEMSTRUCT *item)
+{
+  HDC dc = item->hDC;
+  RECT rect = item->rcItem;
+  int disabled = (item->itemState & ODS_DISABLED) != 0;
+  int pressed = (item->itemState & ODS_SELECTED) != 0;
+  int hover = disabled ? 0 : pressed ? 256 : yaca_fx_value(handle->window, YACA_HOVER, handle->hot ? 256 : 0);
+  COLORREF ink = disabled ? palette(GRAY50, COLOR_GRAYTEXT) : palette(yaca_fx_color(GRAY50, BLUE, hover), COLOR_WINDOWTEXT);
+  WCHAR text[64];
+  int length = GetWindowTextW(item->hwndItem, text, 64);
+  /* The shared glyph atlas holds one size, so inline actions use the standard 16 px icons. */
+  int icon = scale(16);
+  fill_area(dc, &rect, palette(CANVAS, COLOR_WINDOW));
+  if (handle->symbol[0]) draw_symbol(dc, handle->symbol, rect.left + scale(3), (rect.bottom + rect.top - icon) / 2, ink);
+  rect.left += scale(3) + (handle->symbol[0] ? icon + scale(4) : 0);
+  SelectObject(dc, g_font_small ? g_font_small : g_font_ui);
+  SetTextColor(dc, ink);
+  SetBkMode(dc, TRANSPARENT);
+  DrawTextW(dc, text, length, &rect, DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX);
+  if (!disabled && (item->itemState & ODS_FOCUS) && !(item->itemState & ODS_NOFOCUSRECT)) {
+    RECT focus = item->rcItem;
+    DrawFocusRect(dc, &focus);
+  }
 }
 
 /* Draw a compact mode choice with a stable semantic hue independent of its position.
@@ -1697,6 +1761,8 @@ static LRESULT paint_item(const DRAWITEMSTRUCT *item)
       DeleteObject(surface);
     }
     if (memory) DeleteDC(memory);
+  } else if (handle->tab == 4) {
+    paint_link(handle, item);
   } else if (handle->tab) {
     paint_tab(handle, item);
   } else if (handle->kind == UI_GUTTER) {
@@ -1977,10 +2043,13 @@ static LRESULT CALLBACK scale_proc(HWND window, UINT message, WPARAM wparam, LPA
     fill_area(dc, &rail, GRAY30);
     rail.right = x;
     fill_area(dc, &rail, BLUE);
-    for (int i = 0; i <= 7; ++i) {
-      int tick = channel.left + MulDiv(channel.right - channel.left - 1, i, 7);
+    /* One tick per ten units. The text size slider also marks its 100% default. */
+    int low = (int)SendMessageW(window, TBM_GETRANGEMIN, 0, 0), high = (int)SendMessageW(window, TBM_GETRANGEMAX, 0, 0);
+    int steps = max(1, min(10, (high - low) / 10));
+    for (int i = 0; i <= steps; ++i) {
+      int tick = channel.left + MulDiv(channel.right - channel.left - 1, i, steps);
       RECT bar = {tick, box.bottom - scale(5), tick + max(1,scale(1)), box.bottom - scale(2)};
-      fill_area(dc, &bar, i == 2 ? BLUE : GRAY50);
+      fill_area(dc, &bar, low == 80 && low + i * 10 == 100 ? BLUE : GRAY50);
     }
     fill_area(dc, &thumb, GetCapture() == window ? BLUE : ACCENT);
     outline(dc, thumb, BLUE, max(1, scale(1)));
@@ -3451,15 +3520,75 @@ static void hide_actions(ui_handle *view)
   view->row_hot = 0;
   ShowWindow(g_handles[view->copy_button].window, SW_HIDE);
   ShowWindow(g_handles[view->info_button].window, SW_HIDE);
+  RECT gutter;
+  GetClientRect(view->window, &gutter);
+  gutter.right = scale(RAIL_GUTTER);
+  InvalidateRect(view->window, &gutter, FALSE);
 }
 
-/* Resolve a speaker or reasoning header by its first character on the hit-tested display line.
+/* Top of the display line holding a character, in client pixels.
+ * @param window HWND RichEdit transcript.
+ * @param at LONG UTF-16 position inside the document.
+ * @return LONG result Vertical client coordinate of the line's first character.
+ */
+static LONG line_top(HWND window, LONG at)
+{
+  LONG line = (LONG)SendMessageW(window, EM_EXLINEFROMCHAR, 0, at);
+  LONG first = (LONG)SendMessageW(window, EM_LINEINDEX, line, 0);
+  POINTL p = {0, 0};
+  SendMessageW(window, EM_POSFROMCHAR, (WPARAM)&p, first < 0 ? at : first);
+  return p.y;
+}
+
+/* Bottom of the display line holding a character, taken from the following line when one exists.
+ * @param window HWND RichEdit transcript.
+ * @param at LONG UTF-16 position inside the document.
+ * @return LONG result Vertical client coordinate just below that line, including paragraph spacing.
+ */
+static LONG line_bottom(HWND window, LONG at)
+{
+  LONG line = (LONG)SendMessageW(window, EM_EXLINEFROMCHAR, 0, at);
+  LONG next = (LONG)SendMessageW(window, EM_LINEINDEX, line + 1, 0);
+  LONG top = line_top(window, at);
+  if (next > at) {
+    POINTL p = {0, 0};
+    SendMessageW(window, EM_POSFROMCHAR, (WPARAM)&p, next);
+    if (p.y > top) return p.y;
+  }
+  return top + MulDiv(abs(g_logfont_ui.lfHeight), 3, 2);
+}
+
+/* Locate the speaker block under a client point, ignoring the blank area below the final line.
+ * @param view ui_handle* Conversation transcript with recorded speaker starts.
+ * @param point POINTL Pointer in client coordinates.
+ * @param head LONG* Receives the UTF-16 start of the block's speaker label.
+ * @param end LONG* Receives the exclusive end of the block, the next speaker start or the text length.
+ * @return int result Positive speaker index, or zero outside all blocks.
+ */
+static int block_at(ui_handle *view, POINTL point, LONG *head, LONG *end)
+{
+  HWND w = view->window;
+  if (!view->head_count) return 0;
+  LONG length = rich_length(w);
+  LONG at = (LONG)SendMessageW(w, EM_CHARFROMPOS, 0, (LPARAM)&point);
+  if (at < view->heads[0].first || point.y > line_bottom(w, max(0, length - 1))) return 0;
+  size_t lo = 0, hi = view->head_count;
+  while (hi - lo > 1) {
+    size_t mid = lo + (hi - lo) / 2;
+    if (view->heads[mid].first <= at) lo = mid;
+    else hi = mid;
+  }
+  *head = view->heads[lo].first;
+  *end = lo + 1 < view->head_count ? view->heads[lo + 1].first : length;
+  return view->heads[lo].action;
+}
+
+/* Resolve a reasoning disclosure by its first character on the hit-tested display line.
  * @param view ui_handle* Conversation transcript and ordered style ranges.
  * @param point POINTL Pointer in client coordinates.
- * @param top LONG* Receives the top of the header in client pixels.
- * @return int result Positive message index, negative disclosure index or zero for ordinary prose.
+ * @return int result Positive disclosure number, or zero for ordinary prose and speaker labels.
  */
-static int message_at(ui_handle *view, POINTL point, LONG *top)
+static int disclosure_at(ui_handle *view, POINTL point)
 {
   HWND w = view->window;
   LONG at = (LONG)SendMessageW(w, EM_CHARFROMPOS, 0, (LPARAM)&point);
@@ -3472,38 +3601,241 @@ static int message_at(ui_handle *view, POINTL point, LONG *top)
     if (view->spans[mid].first < first) lo = mid + 1;
     else hi = mid;
   }
-  if (lo >= view->used || view->spans[lo].first != first || !view->spans[lo].action) return 0;
+  if (lo >= view->used || view->spans[lo].first != first || view->spans[lo].action >= 0) return 0;
   POINTL p = {0, 0};
   SendMessageW(w, EM_POSFROMCHAR, (WPARAM)&p, first);
   if (point.y < p.y || point.y - p.y > scale(28)) return 0;
-  *top = p.y;
-  return view->spans[lo].action;
+  return -view->spans[lo].action;
 }
 
-/* Position the two real toolbar buttons over the unused right end of a completed message header.
+/* Find the recorded speaker start at an exact position.
+ * @param view ui_handle* Transcript with speaker starts in document order.
+ * @param first LONG UTF-16 position of a speaker label.
+ * @return const_ui_head* result Matching entry, or NULL.
+ */
+static const ui_head *head_at(const ui_handle *view, LONG first)
+{
+  size_t lo = 0, hi = view->head_count;
+  while (lo < hi) {
+    size_t mid = lo + (hi - lo) / 2;
+    if (view->heads[mid].first < first) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo < view->head_count && view->heads[lo].first == first ? view->heads + lo : NULL;
+}
+
+/* Horizontal end of the text on a speaker line, where inline actions may begin.
+ * @param window HWND RichEdit transcript.
+ * @param head LONG UTF-16 position of the speaker label.
+ * @return LONG result Client x of the paragraph mark that ends the line.
+ */
+static LONG header_end(HWND window, LONG head)
+{
+  LONG line = (LONG)SendMessageW(window, EM_EXLINEFROMCHAR, 0, head);
+  LONG next = (LONG)SendMessageW(window, EM_LINEINDEX, line + 1, 0);
+  POINTL tail = {0, 0};
+  SendMessageW(window, EM_POSFROMCHAR, (WPARAM)&tail, next > head ? next - 1 : head);
+  return tail.x;
+}
+
+/* Width of a right-aligned time in the small interface font.
+ * @param stamp const_WCHAR* Time text, possibly empty.
+ * @return int result Width in device pixels, zero for no time.
+ */
+static int stamp_width(const WCHAR *stamp)
+{
+  SIZE size = {0, 0};
+  HDC dc = stamp && stamp[0] ? GetDC(NULL) : NULL;
+  if (!dc) return 0;
+  HGDIOBJ old = SelectObject(dc, g_font_small ? g_font_small : g_font_ui);
+  GetTextExtentPoint32W(dc, stamp, lstrlenW(stamp), &size);
+  SelectObject(dc, old);
+  ReleaseDC(NULL, dc);
+  return size.cx;
+}
+
+/* Paint right-aligned times on the visible speaker lines that carry one.
+ * @param view ui_handle* Transcript with stamped speaker starts.
+ * @param dc HDC Surface already painted by RichEdit.
+ * @param box const_RECT* Client rectangle.
+ * @return void result No return value.
+ * @effect Draws secondary text only where it does not meet the speaker label.
+ */
+static void paint_stamps(ui_handle *view, HDC dc, const RECT *box)
+{
+  HWND w = view->window;
+  POINTL corner = {0, 0}, edge = {box->right - 1, box->bottom - 1};
+  LONG from = (LONG)SendMessageW(w, EM_CHARFROMPOS, 0, (LPARAM)&corner);
+  LONG to = (LONG)SendMessageW(w, EM_CHARFROMPOS, 0, (LPARAM)&edge);
+  LONG start = (LONG)SendMessageW(w, EM_LINEINDEX, SendMessageW(w, EM_EXLINEFROMCHAR, 0, from), 0);
+  size_t lo = 0, hi = view->head_count;
+  while (lo < hi) {
+    size_t mid = lo + (hi - lo) / 2;
+    if (view->heads[mid].first < start) lo = mid + 1;
+    else hi = mid;
+  }
+  HGDIOBJ old = SelectObject(dc, g_font_small ? g_font_small : g_font_ui);
+  int mode = SetBkMode(dc, TRANSPARENT);
+  COLORREF ink = SetTextColor(dc, palette(GRAY60, COLOR_GRAYTEXT));
+  for (size_t i = lo; i < view->head_count && view->heads[i].first <= to; ++i) {
+    const ui_head *head = view->heads + i;
+    if (!head->stamp[0]) continue;
+    RECT area = {header_end(w, head->first) + scale(16), line_top(w, head->first),
+                 box->right - scale(10), line_bottom(w, head->first)};
+    if (area.right - area.left < stamp_width(head->stamp) || area.bottom <= 0 || area.top >= box->bottom) continue;
+    DrawTextW(dc, head->stamp, -1, &area, DT_RIGHT | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX);
+  }
+  SetTextColor(dc, ink);
+  SetBkMode(dc, mode);
+  SelectObject(dc, old);
+}
+
+/* Width of an inline action: small icon, gap, caption and a little padding on both sides.
+ * @param button HWND Inline action button.
+ * @return int result Width in device pixels.
+ */
+static int action_width(HWND button)
+{
+  WCHAR text[64];
+  int length = GetWindowTextW(button, text, 64);
+  SIZE size = {0, 0};
+  HDC dc = GetDC(button);
+  if (dc) {
+    HGDIOBJ old = SelectObject(dc, g_font_small ? g_font_small : g_font_ui);
+    GetTextExtentPoint32W(dc, text, length, &size);
+    SelectObject(dc, old);
+    ReleaseDC(button, dc);
+  }
+  return scale(3 + 16 + 4 + 5) + size.cx;
+}
+
+/* Place the two inline actions right after the time on the hovered block's speaker line.
+ * They appear only while that line is fully visible and there is room beside it.
  * @param view ui_handle* Owning transcript.
  * @param action int One-based message number or zero to hide.
- * @param y LONG Header top in transcript pixels.
+ * @param head LONG UTF-16 start of the block's speaker label.
+ * @param end LONG Exclusive UTF-16 end of the block.
  * @return void result No return value.
- * @effect Moves only sibling buttons. The RichEdit document does not reflow.
+ * @effect Moves only sibling buttons and repaints the rule gutter. The RichEdit document does not reflow.
  */
-static void show_actions(ui_handle *view, int action, LONG y)
+static void show_actions(ui_handle *view, int action, LONG head, LONG end)
 {
-  if (action < 1 || action > view->completed) { hide_actions(view); return; }
+  if (action < 1 || action > view->completed || end <= head) { hide_actions(view); return; }
+  HWND w = view->window;
   RECT box;
-  GetClientRect(view->window, &box);
-  if (y < 0 || y >= box.bottom - scale(14) || box.right < scale(240)) { hide_actions(view); return; }
-  if (!view->row_hot) {
-    TRACKMOUSEEVENT leave = {sizeof(leave), TME_LEAVE, view->window, 0};
-    TrackMouseEvent(&leave);
-  }
+  GetClientRect(w, &box);
+  LONG top = line_top(w, head), bottom = line_bottom(w, head);
+  const ui_head *entry = head_at(view, head);
+  HWND copy = g_handles[view->copy_button].window, info = g_handles[view->info_button].window;
+  int first = action_width(copy), second = action_width(info), height = scale(22);
+  int stamp = entry ? stamp_width(entry->stamp) : 0;
+  LONG x = header_end(w, head) + scale(14);
+  LONG limit = box.right - scale(8) - (stamp ? stamp + scale(18) : 0);
+  if (top < 0 || bottom > box.bottom || x + first + second + scale(4) > limit) { hide_actions(view); return; }
+  TRACKMOUSEEVENT leave = {sizeof(leave), TME_LEAVE, w, 0};
+  TrackMouseEvent(&leave);
+  int changed = view->row_hot != action;
   view->row_hot = action;
-  POINT point = {box.right - scale(58), max(0, y - scale(3))};
-  MapWindowPoints(view->window, GetParent(view->window), &point, 1);
-  SetWindowPos(g_handles[view->copy_button].window, HWND_TOP, point.x, point.y,
-      scale(26), scale(23), SWP_NOACTIVATE | SWP_SHOWWINDOW);
-  SetWindowPos(g_handles[view->info_button].window, HWND_TOP, point.x + scale(28), point.y,
-      scale(26), scale(23), SWP_NOACTIVATE | SWP_SHOWWINDOW);
+  POINT point = {x, top + max(0, (bottom - top - height) / 2)};
+  MapWindowPoints(w, GetParent(w), &point, 1);
+  /* Stay directly above the document but below every other overlay, such as completions or approvals. */
+  HWND above = GetWindow(w, GW_HWNDPREV);
+  while (above && (above == copy || above == info)) above = GetWindow(above, GW_HWNDPREV);
+  HWND after = above ? above : HWND_TOP;
+  SetWindowPos(copy, after, point.x, point.y, first, height, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+  SetWindowPos(info, after, point.x + first + scale(4), point.y, second, height, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+  if (changed) {
+    RECT gutter = box;
+    gutter.right = scale(RAIL_GUTTER);
+    InvalidateRect(w, &gutter, FALSE);
+  }
+}
+
+/* Re-evaluate hover after the document moved under a stationary pointer.
+ * @param view ui_handle* Conversation transcript with a toolbar.
+ * @return void result No return value.
+ * @effect Shows, moves or hides the toolbar for the block now under the cursor.
+ */
+static void rehover(ui_handle *view)
+{
+  POINT cursor;
+  RECT box;
+  GetCursorPos(&cursor);
+  if (WindowFromPoint(cursor) != view->window) { hide_actions(view); return; }
+  ScreenToClient(view->window, &cursor);
+  GetClientRect(view->window, &box);
+  if (!PtInRect(&box, cursor)) { hide_actions(view); return; }
+  POINTL pt = {cursor.x, cursor.y};
+  LONG head = 0, end = 0;
+  int action = block_at(view, pt, &head, &end);
+  if (action) show_actions(view, action, head, end);
+  else hide_actions(view);
+}
+
+/* Paint after RichEdit has drawn its text: right-aligned message times, a solid rule beside the
+ * user's own messages, a lighter one beside the block under the pointer, and quotation bars.
+ * Rules give way to Windows high contrast; times are information and keep system colors there.
+ * @param view ui_handle* Conversation or document transcript.
+ * @param target HDC Device context supplied by WM_PRINTCLIENT, or NULL for the window's own surface.
+ * @return void result No return value.
+ * @effect Draws in the left gutter, quotation indents and the free right end of speaker lines.
+ */
+static void paint_rails(ui_handle *view, HDC target)
+{
+  HWND w = view->window;
+  int ruled = !g_contrast && (view->rails || view->row_hot);
+  if (!ruled && !view->stamps) return;
+  RECT box;
+  GetClientRect(w, &box);
+  if (box.bottom <= 0) return;
+  HDC dc = target ? target : GetDC(w);
+  if (!dc) return;
+  int index = g_dark ? 1 : 0, width = max(2, scale(3));
+  LONG gutter = scale(RAIL_GUTTER);
+  if (view->stamps && view->head_count) paint_stamps(view, dc, &box);
+  if (ruled && view->row_hot && view->copy_button) {
+    for (size_t i = 0; i < view->head_count; ++i) {
+      if (view->heads[i].action != view->row_hot) continue;
+      LONG end = i + 1 < view->head_count ? view->heads[i + 1].first : rich_length(w);
+      RECT bar = {gutter - scale(10), line_top(w, view->heads[i].first), 0, 0};
+      bar.right = bar.left + width;
+      bar.bottom = line_bottom(w, max(view->heads[i].first, end - 2));
+      fill_area(dc, &bar, yaca_fx_color(CANVAS, BLUE, 92));
+      break;
+    }
+  }
+  if (ruled && view->rails && view->used) {
+    POINTL corner = {0, 0}, edge = {box.right - 1, box.bottom - 1};
+    LONG from = (LONG)SendMessageW(w, EM_CHARFROMPOS, 0, (LPARAM)&corner);
+    LONG to = (LONG)SendMessageW(w, EM_CHARFROMPOS, 0, (LPARAM)&edge);
+    size_t lo = 0, hi = view->used;
+    while (lo < hi) {
+      size_t mid = lo + (hi - lo) / 2;
+      if (view->spans[mid].last <= from) lo = mid + 1;
+      else hi = mid;
+    }
+    for (size_t i = lo; i < view->used && view->spans[i].first <= to; ++i) {
+      const ui_span *span = view->spans + i;
+      int rail = span->rail[index], quote = span->bar[index];
+      if (rail < 0 && quote < 0) continue;
+      LONG last = max(span->first, span->last - 1);
+      RECT bar = {0, line_top(w, span->first), 0, line_bottom(w, last)};
+      if (rail >= 0) {
+        bar.left = gutter - scale(10);
+        bar.right = bar.left + width;
+        fill_area(dc, &bar, RGB(rail >> 16, rail >> 8, rail));
+      }
+      if (quote >= 0) {
+        LONG line = (LONG)SendMessageW(w, EM_EXLINEFROMCHAR, 0, span->first);
+        POINTL start = {0, 0};
+        SendMessageW(w, EM_POSFROMCHAR, (WPARAM)&start, SendMessageW(w, EM_LINEINDEX, line, 0));
+        bar.left = start.x - scale(11);
+        bar.right = bar.left + width;
+        if (bar.left >= 0) fill_area(dc, &bar, RGB(quote >> 16, quote >> 8, quote));
+      }
+    }
+  }
+  if (!target) ReleaseDC(w, dc);
 }
 
 /* Bind toolbar siblings or retrieve the message currently under their pointer.
@@ -3541,14 +3873,20 @@ static LRESULT CALLBACK transcript_proc(HWND window, UINT message, WPARAM wparam
     ui_handle *view = g_handles + id;
     if (message == WM_MOUSEMOVE || message == WM_LBUTTONDOWN) {
       POINTL pt = {(short)LOWORD(lparam), (short)HIWORD(lparam)};
-      LONG top = 0;
-      int action = message_at(view, pt, &top);
+      int disclosure = disclosure_at(view, pt);
       if (message == WM_MOUSEMOVE) {
-        if (view->row_hot) KillTimer(window, 0x59a1);
-        if (action != view->row_hot) show_actions(view, action, top);
-        if (action < 0) SetCursor(LoadCursorW(NULL, IDC_HAND));
-      } else if (action < 0) {
-        yaca_event_push("ui", id, "disclose", -action, NULL, 0);
+        LONG head = 0, end = 0;
+        int action = block_at(view, pt, &head, &end);
+        if (view->row_hot) {
+          /* Returning from an action button needs a fresh leave notification for the document. */
+          TRACKMOUSEEVENT leave = {sizeof(leave), TME_LEAVE, window, 0};
+          KillTimer(window, 0x59a1);
+          TrackMouseEvent(&leave);
+        }
+        if (action != view->row_hot) show_actions(view, action, head, end);
+        if (disclosure) SetCursor(LoadCursorW(NULL, IDC_HAND));
+      } else if (disclosure) {
+        yaca_event_push("ui", id, "disclose", disclosure, NULL, 0);
         return 0;
       }
     } else if (message == WM_MOUSELEAVE && view->row_hot) {
@@ -3560,8 +3898,16 @@ static LRESULT CALLBACK transcript_proc(HWND window, UINT message, WPARAM wparam
       HWND hit = WindowFromPoint(pt);
       if (hit != g_handles[view->copy_button].window && hit != g_handles[view->info_button].window) hide_actions(view);
       return 0;
-    } else if (message == WM_SIZE || message == WM_SHOWWINDOW || message == WM_VSCROLL ||
-               message == WM_HSCROLL || message == WM_MOUSEWHEEL || message == WM_KEYDOWN) hide_actions(view);
+    } else if (message == WM_TIMER && wparam == 0x59a2) {
+      KillTimer(window, 0x59a2);
+      rehover(view);
+      return 0;
+    } else if (message == WM_VSCROLL || message == WM_MOUSEWHEEL) {
+      /* Sibling buttons do not travel with scrolled text. Find the block again once it settles. */
+      hide_actions(view);
+      SetTimer(window, 0x59a2, 160, NULL);
+    } else if (message == WM_SIZE || message == WM_SHOWWINDOW || message == WM_HSCROLL || message == WM_KEYDOWN)
+      hide_actions(view);
   }
   if (id && (message == WM_PAINT || message == WM_PRINTCLIENT) && !g_handles[id].flag && g_handles[id].theme_due)
     recolor(g_handles + id, g_handles[id].theme_due == 2);
@@ -3631,6 +3977,8 @@ static LRESULT CALLBACK transcript_proc(HWND window, UINT message, WPARAM wparam
   if (id && (message == WM_MOUSEWHEEL || message == WM_VSCROLL || message == WM_HSCROLL ||
       message == WM_KEYUP || message == WM_LBUTTONUP))
     track_reader(id, 0);
+  if (id && (message == WM_PAINT || message == WM_PRINTCLIENT))
+    paint_rails(g_handles + id, message == WM_PRINTCLIENT ? (HDC)wparam : NULL);
   return result;
 }
 
@@ -3906,25 +4254,25 @@ static void rich_colors(CHARFORMAT2W *format, const ui_span *span)
   else format->crBackColor = RGB(back >> 16, back >> 8, back);
 }
 
-/* Rebuild a workspace tree's own three local images for its current palette and DPI.
- * @param window HWND Tree using drive, folder and conversation images.
+/* Rebuild a workspace tree's own four local images for its current palette and DPI.
+ * @param window HWND Tree using drive, folder, conversation and folder-with-chats images.
  * @return void result No return value.
  * @effect Replaces the normal image list without asking the shell to inspect any drive.
  * @ownership Destroys the previous image list after replacement and releases all temporary GDI objects.
  */
 static void workspace_icons(HWND window)
 {
-  static const char *names[] = {"drive", "folder", "chat"};
+  static const char *names[] = {"drive", "folder", "chat", "folder_chat"};
   int side = scale(16), width = side + scale(4);
   COLORREF base = palette(CANVAS, COLOR_WINDOW);
   HDC screen = GetDC(window);
   HDC dc = screen ? CreateCompatibleDC(screen) : NULL;
   HBITMAP bitmap = dc ? CreateCompatibleBitmap(screen, width, side) : NULL;
-  HIMAGELIST images = bitmap ? ImageList_Create(width, side, ILC_COLOR32 | ILC_MASK, 3, 0) : NULL;
+  HIMAGELIST images = bitmap ? ImageList_Create(width, side, ILC_COLOR32 | ILC_MASK, 4, 0) : NULL;
   if (images) {
     HGDIOBJ previous = SelectObject(dc, bitmap);
     RECT area = {0, 0, width, side};
-    for (int i = 0; i < 3; ++i) {
+    for (int i = 0; i < 4; ++i) {
       fill_area(dc, &area, base);
       draw_symbol(dc, names[i], 0, 0, palette(i == 2 ? GRAY70 : BLUE, COLOR_WINDOWTEXT));
       SelectObject(dc, previous);
@@ -4002,11 +4350,25 @@ static LRESULT CALLBACK workspace_proc(HWND window, UINT message, WPARAM wparam,
  */
 static void remember_colors(ui_handle *handle, const ui_span *run)
 {
-  if (run->first >= run->last || (!run->action && !run->mono && run->color[0] < 0 && run->back[0] < 0)) return;
+  int ruled = run->rail[0] >= 0 || run->bar[0] >= 0;
+  if (run->first >= run->last || (!run->action && !run->mono && !ruled && run->color[0] < 0 && run->back[0] < 0)) return;
+  if (ruled) handle->rails = 1;
+  if (run->action > 0) {
+    if (handle->head_count == handle->head_capacity) {
+      size_t capacity = handle->head_capacity ? handle->head_capacity * 2 : 32;
+      ui_head *heads = capacity > (size_t)-1 / sizeof(ui_head) ? NULL :
+          (ui_head *)realloc(handle->heads, capacity * sizeof(ui_head));
+      if (heads) { handle->heads = heads; handle->head_capacity = capacity; }
+    }
+    if (handle->head_count < handle->head_capacity &&
+        (!handle->head_count || handle->heads[handle->head_count - 1].first < run->first))
+      handle->heads[handle->head_count++] = (ui_head){run->first, run->action, {0}};
+  }
   if (handle->used) {
     ui_span *span = &handle->spans[handle->used - 1];
     if (!span->action && !run->action && span->last == run->first && span->mono == run->mono && !memcmp(span->color, run->color, sizeof(span->color)) &&
-        !memcmp(span->back, run->back, sizeof(span->back))) {
+        !memcmp(span->back, run->back, sizeof(span->back)) && !memcmp(span->rail, run->rail, sizeof(span->rail)) &&
+        !memcmp(span->bar, run->bar, sizeof(span->bar))) {
       span->last = run->last;
       return;
     }
@@ -4021,6 +4383,27 @@ static void remember_colors(ui_handle *handle, const ui_span *run)
     handle->capacity = capacity;
   }
   handle->spans[handle->used++] = *run;
+}
+
+/* Attach a right-aligned time to the speaker line that starts at a position.
+ * @param handle ui_handle* Transcript with recorded speaker starts.
+ * @param first LONG UTF-16 position of the speaker label.
+ * @param text const_char* UTF-8 time, at most 23 UTF-16 units are kept.
+ * @return void result No return value.
+ * @effect Stores the time on the newest matching speaker start and marks the view for painting.
+ */
+static void set_stamp(ui_handle *handle, LONG first, const char *text)
+{
+  for (size_t i = handle->head_count; i > 0; --i) {
+    ui_head *head = handle->heads + i - 1;
+    if (head->first < first) return;
+    if (head->first == first) {
+      int units = MultiByteToWideChar(CP_UTF8, 0, text, -1, head->stamp, 24);
+      head->stamp[units > 0 ? min(units, 24) - 1 : 0] = 0;
+      handle->stamps = handle->stamps || head->stamp[0] != 0;
+      return;
+    }
+  }
 }
 
 /* Ask the actual installed RichEdit for its optional text object model.
@@ -4453,9 +4836,9 @@ static int l_ui_create(lua_State *L)
   if (kind == UI_SLIDER) {
     if (SetPropW(window, L"YacaScaleProc", (HANDLE)GetWindowLongPtrW(window, GWLP_WNDPROC)))
       SetWindowLongPtrW(window, GWLP_WNDPROC, (LONG_PTR)scale_proc);
-    SendMessageW(window, TBM_SETRANGE, FALSE, MAKELPARAM(80, 150));
+    SendMessageW(window, TBM_SETRANGE, FALSE, MAKELPARAM(option_int(L, "min", 80), option_int(L, "max", 150)));
     SendMessageW(window, TBM_SETTICFREQ, 10, 0);
-    SendMessageW(window, TBM_SETPAGESIZE, 0, 5);
+    SendMessageW(window, TBM_SETPAGESIZE, 0, option_int(L, "step", 5));
     SendMessageW(window, TBM_SETPOS, TRUE, option_int(L, "value", 100));
   }
   if (kind == UI_BOOK) {
@@ -4537,7 +4920,8 @@ static int l_ui_create(lua_State *L)
     }
     SendMessageW(window, EM_EXLIMITTEXT, 0, g_handles[id].code ? 2097152 : 0x7ffffffe);
     SendMessageW(window, EM_SETBKGNDCOLOR, 0, (LPARAM)palette(CANVAS, COLOR_WINDOW));
-    SendMessageW(window, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELONG(scale(3), scale(3)));
+    SendMessageW(window, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN,
+                 MAKELONG(scale(g_handles[id].chat ? RAIL_GUTTER : 3), scale(3)));
     memset(&format, 0, sizeof(format));
     format.cbSize = sizeof(format);
     format.dwMask = CFM_FACE | CFM_SIZE | CFM_CHARSET;
@@ -4600,6 +4984,7 @@ static int l_ui_destroy(lua_State *L)
       if (g_handles[index].picture) DeleteObject(g_handles[index].picture);
       if (g_handles[index].kind == UI_LOGO) yaca_release_mark();
       free(g_handles[index].spans);
+      free(g_handles[index].heads);
       memset(&g_handles[index], 0, sizeof(ui_handle));
     }
   }
@@ -5500,6 +5885,8 @@ static int l_ui_rich_runs(lua_State *L)
   lua_settop(L, 3);
   yaca_text_run *runs = lua_newuserdatauv(L, sizeof(*runs) * count, 0);
   ui_span *spans = lua_newuserdatauv(L, sizeof(*spans) * count, 0);
+  /* Strings stay anchored by their style tables in argument 2 for the whole call. */
+  const char **stamps = lua_newuserdatauv(L, sizeof(*stamps) * count, 0);
   int size = MulDiv(abs(g_logfont_ui.lfHeight), 144, g_dpi);
   size_t bytes = 0;
   for (size_t i = 0; i < count; ++i) {
@@ -5519,8 +5906,16 @@ static int l_ui_rich_runs(lua_State *L)
     ui_span *span = spans + i;
     style_pair(L, "color", span->color);
     style_pair(L, "back", span->back);
+    style_pair(L, "rail", span->rail);
+    style_pair(L, "bar", span->bar);
     span->mono = option_flag(L, "mono");
     span->action = style_int(L, "action", 0);
+    stamps[i] = NULL;
+    if (span->action > 0 && lua_istable(L, 3)) {
+      lua_getfield(L, 3, "stamp");
+      if (lua_type(L, -1) == LUA_TSTRING) stamps[i] = lua_tostring(L, -1);
+      lua_pop(L, 1);
+    }
     CHARFORMAT2W fmt;
     ZeroMemory(&fmt, sizeof(fmt));
     rich_colors(&fmt, span);
@@ -5572,13 +5967,14 @@ static int l_ui_rich_runs(lua_State *L)
     spans[i].first = start + runs[i].first;
     spans[i].last = start + runs[i].last;
     remember_colors(handle, &spans[i]);
+    if (stamps[i]) set_stamp(handle, spans[i].first, stamps[i]);
   }
   lua_pushboolean(L, 1);
   return 1;
 }
 
 /* Lua: ui_rich_append(id, text, style?) appends styled text to a RichEdit transcript.
- * @param L lua_State* Lua state holding the RichEdit id, UTF-8 text and a style table with optional bold, italic, mono, color, back, scale (percent) and indent (pixels).
+ * @param L lua_State* Lua state holding the RichEdit id, UTF-8 text and a style table with optional bold, italic, mono, color, back, rail, bar, scale (percent), indent and tab (pixels).
  * @return int result 0 values.
  * @effect Inserts text and preserves selections. Follows output when at the bottom without a selection.
  * @error Raises for an invalid control or text that cannot be converted to UTF-16.
@@ -5637,6 +6033,8 @@ static int l_ui_rich_append(lua_State *L)
   if (option_flag(L, "underline")) format.dwEffects |= CFE_UNDERLINE;
   style_pair(L, "color", run.color);
   style_pair(L, "back", run.back);
+  style_pair(L, "rail", run.rail);
+  style_pair(L, "bar", run.bar);
   percent = style_int(L, "scale", 100);
   rich_colors(&format, &run);
   base_twips = MulDiv(g_logfont_ui.lfHeight < 0 ? -g_logfont_ui.lfHeight : g_logfont_ui.lfHeight, 1440, g_dpi);
@@ -5655,12 +6053,23 @@ static int l_ui_rich_append(lua_State *L)
   run.mono = option_flag(L, "mono");
   run.action = style_int(L, "action", 0);
   remember_colors(handle, &run);
+  if (run.action > 0 && lua_istable(L, 3)) {
+    lua_getfield(L, 3, "stamp");
+    if (lua_type(L, -1) == LUA_TSTRING) set_stamp(handle, run.first, lua_tostring(L, -1));
+    lua_pop(L, 1);
+  }
   SendMessageW(handle->window, EM_EXSETSEL, 0, (LPARAM)&range);
   memset(&paragraph, 0, sizeof(paragraph));
   paragraph.cbSize = sizeof(paragraph);
   paragraph.dwMask = PFM_STARTINDENT | PFM_SPACEAFTER;
   paragraph.dySpaceAfter = 28;
   paragraph.dxStartIndent = MulDiv(style_int(L, "indent", 0), 1440, 96);
+  if (style_int(L, "tab", 0) > 0) {
+    /* One explicit stop lines up label and value pairs. Tab stops exist since RichEdit 1.0. */
+    paragraph.dwMask |= PFM_TABSTOPS;
+    paragraph.cTabCount = 1;
+    paragraph.rgxTabs[0] = MulDiv(style_int(L, "tab", 0), 1440, 96);
+  }
   SendMessageW(handle->window, EM_SETPARAFORMAT, 0, (LPARAM)&paragraph);
   range.cpMin = range.cpMax;
   SendMessageW(handle->window, EM_EXSETSEL, 0, (LPARAM)&range);
@@ -5915,6 +6324,9 @@ static int l_ui_rich_truncate(lua_State *L)
   while (handle->used && handle->spans[handle->used - 1].first >= range.cpMin) --handle->used;
   if (handle->used && handle->spans[handle->used - 1].last > range.cpMin)
     handle->spans[handle->used - 1].last = range.cpMin;
+  while (handle->head_count && handle->heads[handle->head_count - 1].first >= range.cpMin) --handle->head_count;
+  if (!handle->head_count) handle->stamps = 0;
+  if (!handle->used) handle->rails = 0;
   SendMessageW(handle->window, EM_EXGETSEL, 0, (LPARAM)&selection);
   LONG first = remember_view(handle->window, &position);
   if (!handle->flag) SendMessageW(handle->window, WM_SETREDRAW, FALSE, 0);
@@ -6248,7 +6660,8 @@ static HBITMAP document_bitmap(lua_State *L)
     return length > 4194304 ? NULL : yaca_picture_data(data, (DWORD)length);
   }
   int id = (int)luaL_checkinteger(L, 2);
-  luaL_argcheck(L, !id || (id >= 401 && id <= 420) || (id >= 501 && id <= 520), 2, "unknown illustration");
+  luaL_argcheck(L, !id || (id >= 401 && id <= 420) || (id >= 501 && id <= 520) || (id >= 601 && id <= 602), 2,
+                "unknown illustration");
   return id ? yaca_picture(id) : NULL;
 }
 

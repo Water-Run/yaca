@@ -129,7 +129,7 @@ tt,pre {font-family:Consolas,monospace} tt { color:#006392 } .field-list {width:
             html = html:gsub(pattern, reference .. ".html")
         end
         assert(native.fs_write(output .. name .. ".txt", text))
-        for image in html:gmatch("%.%. image:: (docs/images/[%w_/-]+%.png)") do
+        for image in html:gmatch("%.%. image:: (docs/[%w_/-]+%.png)") do
             assert(fsx.mkdirs(util.dirname(output .. image)))
             assert(native.fs_write(output .. image, read(image)))
         end

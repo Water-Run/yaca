@@ -26,7 +26,7 @@ local M = {}
 -- Create an agent bound to settings, a session and user interface callbacks.
 --@param settings table Loaded settings.
 --@param session table Conversation record.
---@param ui table Callbacks: optional on_submitted(text, delivery, pictures, item), on_first(ms), on_text(delta), on_reasoning(delta), on_assistant_end(reply), on_tool(call, description), on_tool_result(call, text, failed), on_notice(text, ...), on_error(text), on_busy(busy), on_usage(session), ask(request).
+--@param ui table Callbacks: optional on_submitted(text, delivery, pictures, item), on_first(ms), on_text(delta), on_reasoning(delta), on_assistant_end(reply), on_tool(call, description, state, decision), on_tool_result(call, text, failed, decision, record), on_notice(text, ...), on_error(text), on_busy(busy), on_usage(session), ask(request).
 --@return table Agent state.
 function M.new(settings, session, ui)
     return {
@@ -241,12 +241,15 @@ local function dispatch(agent, context, calls, results)
         if agent.cancelled or agent.steered then
             result.content = "Skipped before execution because the user interrupted the turn."
         else
+            local tick = native.now_ms()
+            result.at = os.time()
             local ok, text, failed = pcall(run_call, agent, call, context, result)
+            result.elapsed = (native.now_ms() - tick) & 0xffffffff
             if not ok then text, failed = "Tool error: " .. tostring(text), true end
             result.content = util.clip_middle(util.valid_utf8(text), tools.RESULT_LIMIT)
             result.is_error = failed or nil
             if not save(agent) then return end
-            agent.ui.on_tool_result(call, result.content, failed, result.decision)
+            agent.ui.on_tool_result(call, result.content, failed, result.decision, result)
         end
     end
     if agent.cancelled or agent.steered then save(agent) end
@@ -460,7 +463,10 @@ local function compact_now(agent, hooks)
     local ok, err = compact.run(agent.session, config.model(agent.settings), agent.settings.context_window, hooks)
     if agent.cancelled then return end
     if ok then
-        if save(agent) then agent.ui.on_notice("compacted") end
+        if save(agent) then
+            agent.ui.on_notice("compacted")
+            require("yaca.sound").play("compacted")
+        end
     else
         agent.ui.on_error("Compaction failed: " .. tostring(err))
     end

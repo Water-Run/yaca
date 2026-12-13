@@ -7,12 +7,43 @@ Description: Read-only libarchive adapter for bounded memory snapshots. Windows 
 
 #include "yaca.h"
 #include <wincrypt.h>
+#include <io.h>
+#include <errno.h>
 #define LIBARCHIVE_STATIC
 #include <archive.h>
 #include <archive_entry.h>
 
 #define READER "yaca.archive"
 #define MEMBER_LIMIT 33554432
+
+/* libarchive's descriptor helpers call _wsopen_s, which the msvcrt.dll of Windows 2000 and XP does
+ * not export. yaca reads archives from memory and never takes that path, but the import alone would
+ * stop the program from loading on those systems. This equivalent uses the original _wsopen.
+ * @param handle int* Receives the descriptor, or -1 on failure.
+ * @param path const_wchar_t* File name.
+ * @param flags int Open flags.
+ * @param share int Sharing mode.
+ * @param mode int Permission bits for a new file.
+ * @return int result Zero on success, otherwise the errno value.
+ */
+static int __cdecl yaca_wsopen_s(int *handle, const wchar_t *path, int flags, int share, int mode)
+{
+  *handle = _wsopen(path, flags, share, mode);
+  return *handle < 0 ? errno : 0;
+}
+
+/* Signature of msvcrt's _wsopen_s import.
+ * @param handle int* Receives the descriptor.
+ * @param path const_wchar_t* File name.
+ * @param flags int Open flags.
+ * @param share int Sharing mode.
+ * @param mode int Permission bits.
+ * @return int result Zero on success, otherwise the errno value.
+ */
+typedef int (__cdecl *yaca_wsopen_s_fn)(int *handle, const wchar_t *path, int flags, int share, int mode);
+
+/* Import slot of the 32-bit build, bound by the linker in place of msvcrt's export. */
+yaca_wsopen_s_fn _imp___wsopen_s = yaca_wsopen_s;
 
 /* Supply the archive library's random bytes through the application's legacy Win32 baseline.
  * @param data void* Requested output buffer.

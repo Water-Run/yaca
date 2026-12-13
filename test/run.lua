@@ -328,7 +328,7 @@ test("markdown", function()
     for _, segment in ipairs(segments) do text[#text + 1] = segment.text end
     local joined = table.concat(text)
     assert(joined:find("Title\n", 1, true), "heading")
-    assert(joined:find("\226\128\162 bold and code\n", 1, true), "bullet with inline styles")
+    assert(joined:find("\226\128\162 bold and \194\160code\194\160\n", 1, true), "bullet with padded inline code")
     assert(joined:find("x = 1\n", 1, true), "code line")
     equal(segments[1].style.bold, true, "heading is bold")
 end)

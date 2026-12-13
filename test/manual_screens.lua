@@ -80,7 +80,9 @@ local function illustrate(root, data)
             end
         end
         assert(samples > w * h // 512, "blank capture on a disconnected desktop: " .. name)
-        png.write(util.join(directory, name .. ".png"), w, h, pixels)
+        -- Figures are stored at 96 DPI with one palette; they are embedded in the executable.
+        w, h, pixels = png.shrink(w, h, pixels, math.max(1, f.op(main, "dpi") // 96))
+        png.write(util.join(directory, name .. ".png"), w, h, png.reduce(w, h, pixels))
     end
     -- Activate an integral settings section and check it belongs to the common settings window.
     --@param command integer Main menu command.

@@ -894,7 +894,7 @@ end
 --@return integer Form handle.
 --@effect Updates valid display choices immediately. Windows high contrast takes precedence.
 function M.appearance(owner, settings, on_saved)
-    local form = kit.form(owner, { text = t("appearance"), resize = true, min_width = 454, min_height = 468 })
+    local form = kit.form(owner, { text = t("appearance"), resize = true, min_width = 454, min_height = 596 })
     local mode_label = kit.create("label", form, { text = t("mode") })
     local mode = kit.radios(form, { t("time"), t("light"), t("dark") }, index_of(appearance.modes, settings.theme))
     local start_label = kit.create("label", form, { text = t("light_start") })
@@ -912,6 +912,11 @@ function M.appearance(owner, settings, on_saved)
     local mono = kit.create("check", form, { text = t("prefer_mono") })
     local animate = kit.create("check", form, { text = t("animations") })
     native.ui_tip(animate, t("animation_hint"))
+    local stamp_label = kit.create("label", form, { text = t("stamp_position") })
+    local stamp = kit.radios(form, { t("stamp_beside"), t("stamp_right") }, settings.stamp_right and 2 or 1)
+    local thought_label = kit.create("label", form, { text = t("reasoning_display") })
+    local thought = kit.radios(form, { t("reasoning_collapsed"), t("reasoning_expanded") }, settings.reasoning_open and 2 or 1)
+    local chat_note = kit.create("label", form, { text = t("conversation_hint"), small = true, muted = true })
     local note = kit.create("label", form, { text = t("theme_hint"), small = true, muted = true })
     -- Track stored choices separately from the fonts currently selected into native controls.
     --@param none No parameters.
@@ -961,8 +966,14 @@ function M.appearance(owner, settings, on_saved)
         kit.place(sans, x, y + 69, half, 24)
         kit.place(mono, right, y + 69, half, 24)
         kit.place(note, x, y + 96, span, 30)
-        local available = math.min(h - 360, 216)
-        x, y, span = kit.group(form, 3, t("preview_group"), 12, 352, w - 24, available)
+        x, y, span = kit.group(form, 3, t("conversation_group"), 12, 352, w - 24, 120)
+        kit.place(stamp_label, x, y + 6, 131, 22)
+        kit.radio_row(stamp, x + 138, y + 2, span - 138, 160)
+        kit.place(thought_label, x, y + 38, 131, 22)
+        kit.radio_row(thought, x + 138, y + 34, span - 138, 160)
+        kit.place(chat_note, x, y + 66, span, 22)
+        local available = math.min(h - 488, 216)
+        x, y, span = kit.group(form, 4, t("preview_group"), 12, 480, w - 24, available)
         local size_px = math.min(140, available - 35)
         kit.place(owner.mark.hero, x, y + (available - 35 - size_px) // 2, size_px, size_px)
         local text_h = math.min(86, available - 36)
@@ -976,6 +987,8 @@ function M.appearance(owner, settings, on_saved)
         font_notice()
         native.ui_zoom(preview, settings.text_scale)
         for i, id in ipairs(mode) do native.ui_checked(id, appearance.modes[i] == settings.theme) end
+        for i, id in ipairs(stamp) do native.ui_checked(id, (i == 2) == (settings.stamp_right == true)) end
+        for i, id in ipairs(thought) do native.ui_checked(id, (i == 2) == (settings.reasoning_open == true)) end
         morning, evening = appearance.minutes(settings.light_start), appearance.minutes(settings.light_end)
         native.ui_flag(range, morning * 2048 + evening)
         native.ui_text(start_label, t("light_start") .. "    " .. appearance.clock(morning, settings.clock12))
@@ -993,7 +1006,8 @@ function M.appearance(owner, settings, on_saved)
         local changes = { theme = theme, animate = native.ui_checked(animate),
             prefer_sans = native.ui_checked(sans), prefer_mono = native.ui_checked(mono),
             text_scale = native.ui_index(size), high_contrast = native.ui_checked(contrast),
-            light_start = from, light_end = until_time }
+            light_start = from, light_end = until_time,
+            stamp_right = kit.radio_index(stamp) == 2, reasoning_open = kit.radio_index(thought) == 2 }
         local different, immediate = false, false
         for key, value in pairs(changes) do
             if settings[key] ~= value then
@@ -1011,6 +1025,8 @@ function M.appearance(owner, settings, on_saved)
     end
     kit.on(form, "reload", reload)
     for _, id in ipairs(mode) do kit.on(id, "click", changed) end
+    for _, id in ipairs(stamp) do kit.on(id, "click", changed) end
+    for _, id in ipairs(thought) do kit.on(id, "click", changed) end
     -- Show the exact thumb position immediately and commit one preference change after the drag.
     --@param event table Native trackbar change, including keyboard steps.
     --@return nil No return value.

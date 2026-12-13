@@ -17,6 +17,8 @@ local M = {}
 local illustrations = { "main", "start", "updates", "connection", "connections", "workspace", "question",
     "approval", "settings", "ssh", "priorities", "history", "markdown", "appearance", "dark", "storage",
     "general", "providers", "shells", "lua" }
+-- The guide is offline and still. A recording appears there as the illustration of its final state.
+local recordings = { task = "main" }
 
 -- Convert the numbered sections of the bundled manual to Markdown, keeping images in source order.
 --@param text string Release manual source in UTF-8.
@@ -46,7 +48,9 @@ function M.chapters(text)
                     parts[#parts + 1] = ""
                 end
             elseif line:match("^%.%. image::") then
-                local name = line:match("/([%w_]+)%.png$")
+                -- Only the still illustrations are packaged. Recordings without a matching still stay online.
+                local name = line:match("docs/images/%a+/([%w_]+)%.png$")
+                    or recordings[line:match("docs/motion/%a+/([%w_]+)%.png$") or ""]
                 if name then
                     local caption = next_line:match(":alt: (.*)") or name
                     page.figures[#page.figures + 1] = { name = name, label = caption }

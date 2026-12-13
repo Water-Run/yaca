@@ -1,0 +1,59 @@
+--[[
+Author: WaterRun
+Date: 2026-12-13
+File: sound.lua
+Description: Notification cues in four groups: tasks, actions, conversation and application. The master switch takes effect after a restart; the volume and every event apply at once and are on by default. Cues are synthesized by the native layer, so no audio file ships with the program.
+]]
+
+local native = require("yaca.native")
+
+local M = {
+    groups = {
+        { "sound_group_task", { "done", "background", "failed", "stopped", "truncated" } },
+        { "sound_group_action", { "approval", "allowed", "denied", "step_failed" } },
+        { "sound_group_chat", { "sent", "reply", "answer", "compacted" } },
+        { "sound_group_app", { "update", "connection_ok", "connection_failed", "copied", "backup" } },
+    },
+    events = {},
+}
+for _, group in ipairs(M.groups) do
+    for _, event in ipairs(group[2]) do M.events[#M.events + 1] = event end
+end
+
+-- Name of an event's key in the [Sound] section of config.ini.
+--@param event string Event identifier such as "step_failed".
+--@return string INI key such as "StepFailed".
+function M.key(event)
+    return (event:gsub("^%l", string.upper):gsub("_(%l)", string.upper))
+end
+
+-- Bind the live preferences that every later cue reads.
+--@param settings table Application preferences, including the startup snapshot in the window.
+--@return nil No return value.
+--@effect Replaces the module's preference reference.
+function M.attach(settings)
+    M.settings = settings
+end
+
+-- Play the cue for an event when sounds were on at startup and the event is selected.
+--@param event string One of M.events.
+--@return boolean True when playback started.
+--@effect Starts asynchronous audio output.
+function M.play(event)
+    local settings = M.settings
+    if not settings then return false end
+    local base = settings.startup or settings
+    if base.sound_enabled == false or settings["sound_" .. event] == false then return false end
+    return native.ui_sound(event, settings.sound_volume or 70) == true
+end
+
+-- Play a cue from the settings page, regardless of the switches, so it can be judged first.
+--@param event string One of M.events.
+--@param volume integer Loudness from 1 to 100.
+--@return boolean True when playback started.
+--@effect Starts asynchronous audio output.
+function M.preview(event, volume)
+    return native.ui_sound(event, math.max(1, volume or 70)) == true
+end
+
+return M

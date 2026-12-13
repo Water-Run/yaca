@@ -509,6 +509,12 @@ void yaca_open_archive(lua_State *L);
  */
 void yaca_open_proc(lua_State *L);
 
+/* Registers the notification sound function into the module table on top of the stack.
+ * @param L lua_State* Lua state whose top value is the module table.
+ * @return void result Adds functions to the table in place.
+ */
+void yaca_open_sound(lua_State *L);
+
 /* Registers the HTTPS client functions into the module table on top of the stack.
  * @param L lua_State* Lua state whose top value is the module table.
  * @return void result Adds functions to the table in place.

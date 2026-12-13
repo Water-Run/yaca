@@ -1,19 +1,41 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!--
 Author: WaterRun
-Date: 2026-12-12
+Date: 2026-12-13
 File: logo.svg
-Description: Two Lua-blue agents looking at each other. Their small white mouths are flattened circles inset from the outer edges.
+Description: Two Lua-blue agents looking at each other. Their small white mouths are flattened circles inset from the outer edges. The groups replay the program's welcome motion: one eased orbit, a glance and two staggered blinks. At rest every group is untransformed, so the circles alone define the icon.
 -->
 <svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
   <title>yaca</title>
+  <style>
+    .travel { transform-origin: 128px 128px; animation: travel 8.88s cubic-bezier(0.45, 0, 0.2, 1) infinite; }
+    .blink { transform-origin: 164.8px 91.2px; animation: blink 8.88s linear infinite; }
+    .wink { transform-origin: 205px 40.5px; animation: wink 8.88s linear infinite; }
+    .look { transform-origin: 164.8px 91.2px; animation: look 8.88s ease-in-out infinite; }
+    .peek { transform-origin: 205px 40.5px; animation: look 8.88s ease-in-out infinite; }
+    @keyframes travel { 0% { transform: rotate(0deg); } 14.4%, 100% { transform: rotate(360deg); } }
+    @keyframes blink { 0%, 17.45%, 19.48%, 100% { transform: scaleY(1); } 18.47% { transform: scaleY(0.08); } }
+    @keyframes wink { 0%, 21.51%, 23.54%, 100% { transform: scaleY(1); } 22.52% { transform: scaleY(0.08); } }
+    @keyframes look { 0%, 16.22%, 28.83%, 100% { transform: rotate(0deg); } 22.52% { transform: rotate(-77deg); } }
+    @media (prefers-reduced-motion: reduce) { g { animation: none; } }
+  </style>
   <circle id="orbit" cx="128" cy="128" r="120" fill="none" stroke="#808080" stroke-width="3" stroke-dasharray="9 7.042345"/>
   <circle id="planet" cx="128" cy="128" r="88" fill="#000080"/>
-  <circle id="eye" cx="164.8" cy="91.2" r="28" fill="#ffffff"/>
-  <circle id="pupil" cx="174.0" cy="82.0" r="12" fill="#000080"/>
+  <g class="blink">
+    <circle id="eye" cx="164.8" cy="91.2" r="28" fill="#ffffff"/>
+    <g class="look">
+      <circle id="pupil" cx="174.0" cy="82.0" r="12" fill="#000080"/>
+    </g>
+  </g>
   <circle id="smile" cx="172" cy="155" r="12" fill="#ffffff" transform="translate(0 62) scale(1 0.6)"/>
-  <circle id="satellite" cx="212.85" cy="43.15" r="28" fill="#000080"/>
-  <circle id="moonEye" cx="205.0" cy="40.5" r="10" fill="#ffffff"/>
-  <circle id="moonPupil" cx="201.5" cy="44.0" r="4.6" fill="#000080"/>
-  <circle id="moonSmile" cx="209" cy="58" r="5.2" fill="#ffffff" transform="translate(0 23.2) scale(1 0.6)"/>
+  <g class="travel">
+    <circle id="satellite" cx="212.85" cy="43.15" r="28" fill="#000080"/>
+    <g class="wink">
+      <circle id="moonEye" cx="205.0" cy="40.5" r="10" fill="#ffffff"/>
+      <g class="peek">
+        <circle id="moonPupil" cx="201.5" cy="44.0" r="4.6" fill="#000080"/>
+      </g>
+    </g>
+    <circle id="moonSmile" cx="209" cy="58" r="5.2" fill="#ffffff" transform="translate(0 23.2) scale(1 0.6)"/>
+  </g>
 </svg>

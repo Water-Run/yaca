@@ -119,7 +119,7 @@ function M.show(view, request, answer, takeover)
     if description:find("\n%s*%S") then preview = preview .. "  …" end
     panel.heading = kit.create("label", root, { strong = true, rail = true, end_ellipsis = true, tip = panel.caption })
     panel.status = kit.create("label", root, { text = t("waiting_approval"), small = true, rail = true, right = true, end_ellipsis = true })
-    panel.summary = kit.create("label", root, { text = preview, end_ellipsis = true, tip = preview })
+    panel.summary = kit.create("label", root, { text = preview, mono = true, end_ellipsis = true, tip = preview })
     panel.explain = kit.create("label", root, { text = panel.reason, muted = true, small = true, end_ellipsis = true, tip = panel.reason })
     panel.details = kit.create("button", root, { text = t("approval_detail"), symbol = "next", flat = true, tip = t("approval_tip") })
     panel.deny = kit.create("button", root, { text = t("deny"), danger = true })

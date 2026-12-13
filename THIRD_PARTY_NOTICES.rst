@@ -51,9 +51,9 @@ The Mbed TLS entropy source is adapted for Windows XP. The certificate
 bundle is the Mozilla root list dated 2026-08-13, distributed by the
 curl project.
 
-The LuaInstaller launcher is adapted for optional Windows entry points
-and compressed relinking materials. zlib is copyright 1995-2026
-Jean-loup Gailly and Mark Adler.
+The LuaInstaller launcher is adapted for optional Windows entry points,
+a compressed Lua bootstrap and compressed relinking materials. zlib is
+copyright 1995-2026 Jean-loup Gailly and Mark Adler.
 
 The connection presets identify DeepSeek, Xiaomi MiMo, OpenAI GPT,
 Anthropic Claude, Google Gemini, Grok, MiniMax, GLM, Qwen, Kimi, Poe
@@ -62,6 +62,16 @@ The service names and icons belong to their respective owners.
 Their use here identifies the service associated with each preset.
 The GitHub mark identifies links to the project on GitHub and belongs
 to GitHub, Inc.
+
+The credits page and the user guide show two project logos without
+alteration. The Lua logo is copyright © 1998 Lua.org, graphic design
+by Alexandre Nakonechnyj, and is used under the `Lua logo terms`_. The
+`MinGW-w64 logo`_ by Dave Gauer is licensed under `CC BY-SA 4.0`_; the
+copy here is a raster of the original SVG.
+
+.. _Lua logo terms: https://www.lua.org/images/
+.. _MinGW-w64 logo: https://github.com/ratfactor/mingw-w64-logo
+.. _CC BY-SA 4.0: https://creativecommons.org/licenses/by-sa/4.0/
 
 .. _Lua: https://www.lua.org/
 .. _zlib: https://zlib.net/zlib_license.html

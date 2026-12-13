@@ -707,6 +707,7 @@ int luaopen_yaca_native(lua_State *L)
   yaca_open_secret(L);
   yaca_open_proc(L);
   yaca_open_net(L);
+  yaca_open_sound(L);
   lua_pushliteral(L, "yaca.native 1");
   lua_setfield(L, -2, "abi");
   lua_pushliteral(L, LUA_RELEASE);

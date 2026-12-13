@@ -115,9 +115,10 @@ function M.row(app, item, compact)
         memo.updated == item.updated and memo.size == item.size then return memo.text, signal end
     local stamp = appearance.stamp(app.settings, item.updated, compact)
     local title = item.title ~= "" and item.title or t("untitled")
-    local text = util.truncate(title:gsub("%c", " "), 330) .. "\n" .. description .. "\t"
-        .. stamp .. "   " .. util.format_size(item.size)
-    text = text .. "   " .. t((compact and "backup_short_" or "backup_") .. status)
+    -- The narrow dock keeps what identifies a chat at a glance. Size and an idle backup state stay in the full list.
+    local text = util.truncate(title:gsub("%c", " "), 330) .. "\n" .. description .. "\t" .. stamp
+    if not compact then text = text .. "   " .. util.format_size(item.size) end
+    if not compact or status ~= "off" then text = text .. "   " .. t((compact and "backup_short_" or "backup_") .. status) end
     text = text .. "\n" .. util.truncate(item.workspace:gsub("%c", " "), 395)
     if not compact then
         item.label_cache = { text = text, state = description, status = status, clock = app.settings.clock12,
@@ -774,13 +775,14 @@ local function context_tree(parent, app, selected, compact)
     --@param label string Display caption.
     --@param item table|nil Catalog entry for child leaves.
     --@param children boolean True for a nonempty workspace.
+    --@param chats boolean|nil True for a folder that holds yaca chats, not only a path to one.
     --@return table Native and logical node information.
     --@effect Inserts one tree item and records the current catalog identity.
-    local function add(owner, path, label, item, children)
+    local function add(owner, path, label, item, children, chats)
         browser.serial = browser.serial + 1
         local node = { path = path, item = item, handle = native.ui_tree(id, "add", owner,
             util.truncate(label:gsub("%c", " "), 420), browser.serial, children,
-            item and 2 or path:match("^%a:\\$") and 0 or 1) }
+            item and 2 or path:match("^%a:\\$") and 0 or chats and 3 or 1) }
         browser.nodes[browser.serial] = node
         return node
     end
@@ -862,7 +864,8 @@ local function context_tree(parent, app, selected, compact)
                     local node = browser.by_path[key]
                     if not node then
                         local registered = branches[key]
-                        node = add(owner, part.path, part.label, nil, part.descendants or registered and #registered.items > 0)
+                        local chats = registered ~= nil and #registered.items > 0
+                        node = add(owner, part.path, part.label, nil, part.descendants or chats, chats)
                         node.group = registered
                         browser.by_path[key] = node
                     end

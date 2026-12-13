@@ -262,7 +262,7 @@ end)
 --@return nil No return value.
 --@effect Uses two inactive loopback records, never submitting a model request.
 --@error Raises for any unexpected edit loss, secret transfer, stuck tray or misassigned field.
-f.case("Provider menu, nine live categories, time, drafts and tray", function(root, data)
+f.case("Provider menu, ten live categories, time, drafts and tray", function(root, data)
     f.configure(data)
     f.start(root, root)
     local main = page()
@@ -350,8 +350,8 @@ f.case("Provider menu, nine live categories, time, drafts and tray", function(ro
     click(general, "Show yaca in the notification area")
     click(general, "Minimize to the notification area")
     local book = field(settings, 1, "SysTabControl32")
-    assert(op(book, "categories") == 9)
-    op(book, "property", 2)
+    assert(op(book, "categories") == 10)
+    op(book, "property", 4)
     local appearance = page("Appearance")
     local effects = button(appearance, "Enable animations")
     assert(op(effects, "checked") == 0)
@@ -398,7 +398,7 @@ f.case("Provider menu, nine live categories, time, drafts and tray", function(ro
         wait(150)
         assert(op(axis, "enabled") == 0)
     end
-    op(book, "property", 5)
+    op(book, "property", 6)
     local input = page("Input and sending")
     local actions = field(input, 1, "ListBox")
     assert(op(actions, "count") == 3)
@@ -406,7 +406,7 @@ f.case("Provider menu, nine live categories, time, drafts and tray", function(ro
     wait(250)
     assert(op(actions, "selection") == 3, "unexpected drop row: " .. op(actions, "selection"))
     click(input, "Swap Enter and Shift+Enter")
-    op(book, "property", 4)
+    op(book, "property", 3)
     local modes = page("Permission modes")
     op(field(modes, 3, "ComboBox"), "choose", 2)
     -- A reviewed write is selectable independently of the built-in modes.
@@ -418,7 +418,7 @@ f.case("Provider menu, nine live categories, time, drafts and tray", function(ro
     op(field(modes, 1, "ComboBox"), "choose", 2)
     click(modes, "DSH")
     op(field(modes), "text", "Keep these instructions when changing tabs")
-    op(book, "property", 3)
+    op(book, "property", 2)
     local connections = page("Model connections")
     click(connections, "Add")
     click(page("Add model"), "Custom")

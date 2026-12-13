@@ -7,7 +7,8 @@ Description: Bilingual, offline project credits separating linked libraries, des
 
 local native = require("yaca.native")
 local i18n = require("yaca.i18n")
-local M = {}
+-- Logos shown only where the owner's terms allow use in acknowledgments. Others are named in text.
+local M = { pictures = { ["yaca:lua"] = 601, ["yaca:mingw"] = 602 } }
 
 -- Compose the credits document from the selected language and the bundled license resource.
 --@param none Uses the live interface language.
@@ -18,6 +19,12 @@ function M.text()
         zh and "感谢以下项目的作者、维护者和贡献者。" or "With thanks to the authors, maintainers and contributors of these projects.",
         zh and "## 程序与构建" or "## Runtime and build",
         "- Lua 5.5.1 · LuaInstaller 1.9.0 · MinGW-w64\n- Mbed TLS · Mozilla CA · libssh2\n- Expat · MD4C · zlib · libarchive",
+        "![Lua](yaca:lua)   " .. (zh and "Lua 标志 © 1998 Lua.org，图形设计 Alexandre Nakonechnyj。"
+            or "Lua logo © 1998 Lua.org. Graphic design by Alexandre Nakonechnyj."),
+        "![MinGW-w64](yaca:mingw)   " .. (zh and "MinGW-w64 标志由 Dave Gauer 设计，依 CC BY-SA 4.0 使用。"
+            or "MinGW-w64 logo by Dave Gauer, used under CC BY-SA 4.0."),
+        zh and "其余项目的标志或未提供，或须另行授权，此处以名称致谢。"
+            or "Other projects either have no logo or require permission for its use, and are credited by name.",
         zh and "## 设计参考" or "## Design references",
         zh and "提示词风格和任务循环参考以下项目。yaca 使用自己的 Windows 工具、权限和会话实现。"
             or "These projects informed the prompt styles and agent loop. Windows tools, permissions and session storage are implemented by yaca.",

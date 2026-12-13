@@ -20,8 +20,8 @@ local M = {}
 
 local SAMPLE = [[## 磁盘使用情况
 当前目录里有两个文件夹占用空间较多：
-- `build`　6.2 GB，主要是编译生成的文件。
-- `logs`　3.1 GB，包含按日期保存的运行日志。
+- `build`：6.2 GB，主要是编译生成的文件。
+- `logs`：3.1 GB，包含按日期保存的运行日志。
 
 可以先按大小查看日志，再决定要保留哪些文件。
 
@@ -130,8 +130,28 @@ function M.ui(app_module, directory)
         local menu = window.MENU
         tabs.caption(app.tabs.active, "检查磁盘空间", "chat")
         window.user_message(view, "请检查当前目录，看看哪些文件夹占用的空间最多。")
-        window.tool_line(view, "list", "工作目录", "running")
-        window.tool_result(view, "build\\    6.2 GB\nlogs\\     3.1 GB", false)
+        window.begin_reply(view)
+        window.stream_delta(view, "reasoning", "先列出工作目录，再查看日志文件夹的大小。")
+        window.stream_delta(view, "text", "先看一下目录结构。")
+        local calls = {
+            { id = "call_1", name = "list", arguments = '{"path":"."}' },
+            { id = "call_2", name = "exec", arguments = '{"command":"dir logs /s /-c"}' },
+            { id = "call_3", name = "read", arguments = '{"path":"logs/missing.log"}' },
+            { id = "call_4", name = "delete", arguments = '{"path":"logs/2026-11.log"}' },
+        }
+        window.end_reply(view, "先看一下目录结构。", { at = now - 6, tool_calls = calls })
+        local results = {
+            { "build\\    6.2 GB\nlogs\\     3.1 GB", false, nil, 240 },
+            { " Directory of C:\\Users\\Admin\\logs\n2026-11.log   1,204,331,008\n2026-12.log   1,938,112,512\n"
+                .. "               2 File(s)  3,142,443,520 bytes\n[exit code 0]", false, "allow", 1830 },
+            { "File not found: logs/missing.log", true, nil, 12 },
+            { "The user denied this action. Do not retry it; ask or choose another way.", true, "deny", nil },
+        }
+        for i, call in ipairs(calls) do
+            local row = results[i]
+            window.tool_line(view, call, row[3] == "deny" and "denied" or "running", row[3])
+            window.tool_result(view, call, row[1], row[2], row[3], { at = now - 5, elapsed = row[4] })
+        end
         window.begin_reply(view)
         window.stream_delta(view, "text", SAMPLE)
         window.end_reply(view, SAMPLE)

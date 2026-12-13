@@ -10,7 +10,7 @@ Description: Small monochrome Win32 symbols, rasterized on an oversampled grid o
 #include <string.h>
 #include <stdlib.h>
 
-#define SYMBOL_LIMIT 48
+#define SYMBOL_LIMIT 64
 #define DETAIL 4
 
 /* The desktop may lack an alpha-capable display driver. A failed blend falls back to vector GDI.
@@ -254,16 +254,28 @@ static int stroke(HDC dc, const char *name, int x, int y, COLORREF color, int si
     MoveToEx(dc, unit(side, 1), unit(side, 12), NULL); LineTo(dc, unit(side, 5), unit(side, 9));
     LineTo(dc, unit(side, 8), unit(side, 11)); LineTo(dc, unit(side, 11), unit(side, 7));
     LineTo(dc, unit(side, 15), unit(side, 11));
-  } else if (strcmp(name, "folder") == 0) {
+  } else if (strcmp(name, "folder") == 0 || strcmp(name, "folder_chat") == 0) {
     MoveToEx(dc, unit(side, 1), unit(side, 13), NULL); LineTo(dc, unit(side, 1), unit(side, 3));
     LineTo(dc, unit(side, 6), unit(side, 3)); LineTo(dc, unit(side, 8), unit(side, 5));
     LineTo(dc, unit(side, 15), unit(side, 5)); LineTo(dc, unit(side, 15), unit(side, 13)); LineTo(dc, unit(side, 1), unit(side, 13));
+    /* A folder that holds yaca chats carries one filled circle, the shape of the logo. */
+    if (name[6] == '_') {
+      SelectObject(dc, GetStockObject(DC_BRUSH));
+      SetDCBrushColor(dc, color);
+      SelectObject(dc, GetStockObject(NULL_PEN));
+      Ellipse(dc, unit(side, 6), unit(side, 7), unit(side, 11), unit(side, 12));
+    }
   } else if (strcmp(name, "send") == 0) {
     MoveToEx(dc, unit(side, 2), unit(side, 8), NULL); LineTo(dc, unit(side, 8), unit(side, 2)); LineTo(dc, unit(side, 14), unit(side, 8));
     MoveToEx(dc, unit(side, 8), unit(side, 2), NULL); LineTo(dc, unit(side, 8), unit(side, 15));
   } else if (strcmp(name, "stop") == 0) {
     RECT box = {unit(side, 3), unit(side, 3), unit(side, 13), unit(side, 13)};
     fill_area(dc, &box, color);
+  } else if (strcmp(name, "play") == 0) {
+    POINT tip[3] = {{unit(side, 4), unit(side, 2)}, {unit(side, 13), unit(side, 8)}, {unit(side, 4), unit(side, 14)}};
+    SelectObject(dc, GetStockObject(DC_BRUSH));
+    SetDCBrushColor(dc, color);
+    Polygon(dc, tip, 3);
   } else if (strcmp(name, "settings") == 0) {
     int row;
     for (row = 0; row < 3; row++) {

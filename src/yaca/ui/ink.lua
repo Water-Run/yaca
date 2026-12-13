@@ -23,6 +23,9 @@ M.code = { 0xF3F5F9, 0x282D3A }
 M.panel = { 0xF4F6FB, -1 }
 M.path = { 0xE7F4FD, 0x1D3448 }
 M.problem = { 0xFFECEF, 0x46232D }
+-- Message and quotation rules painted beside the text, never inserted as characters.
+M.rail = { 0x1A369D, 0x6F8BF0 }
+M.rule = { 0xC9D0DE, 0x4A505E }
 
 local levels = {
     ERROR = M.red, ERR = M.red, FATAL = M.red, FAIL = M.red, FAILED = M.red, CRITICAL = M.red,

@@ -86,6 +86,7 @@ local function message_xml(message, seq)
         delivery = ' decision="' .. message.decision .. '"'
     end
     if message.at then delivery = delivery .. ' at="' .. os.date("!%Y-%m-%dT%H:%M:%SZ", message.at) .. '"' end
+    if message.role == "tool" and message.elapsed then delivery = delivery .. string.format(' elapsed="%d"', message.elapsed) end
     -- Retain only the requested model identifier. Connection addresses and credentials stay out of XML.
     if message.role == "assistant" and message.model and #message.model <= 4096
         and utf8.len(message.model) and not message.model:find("%c") then
@@ -200,6 +201,7 @@ local function message_from(item, index)
     if role == "assistant" and item.attrs.truncated == "true" then message.truncated = true end
     if role == "tool" then
         if outcomes[item.attrs.decision] then message.decision = item.attrs.decision end
+        if item.attrs.elapsed then message.elapsed = count(item.attrs.elapsed) end
         message.tool_call_id = child(item, "CallId").value
         message.name = child(item, "Tool").value
         local failed = child(item, "Failed").value

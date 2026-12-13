@@ -41,7 +41,7 @@ local STRIP = MINGW .. "/strip.exe"
 local CFLAGS = {
     "-std=gnu11", "-Os", "-DNDEBUG", "-march=i686", "-mtune=generic",
     "-D_WIN32_WINNT=0x0501", "-DWINVER=0x0501", "-fno-ident",
-    "-ffunction-sections", "-fdata-sections",
+    "-ffunction-sections", "-fdata-sections", "-fno-asynchronous-unwind-tables", "-fno-unwind-tables",
 }
 
 -- Only the console test host uses the preload hook. LuaInstaller registers the static GUI module.
@@ -339,6 +339,31 @@ local function legacy_target(checkout, entry)
         if (yaca_result != 0) {]])
     stub = replace(stub, "local EXTRACTOR_TEMPLATE = [=[", "local EXTRACTOR_TEMPLATE = [=[\n#ifdef YACA_PACKED_EXPORT\n#include <zlib.h>\n#endif")
     write_file(onefile, stub)
+    -- Store the generated Lua bootstrap deflated and inflate it once before parsing. The text is
+    -- identical after inflation; the temporary copy is released as soon as Lua has compiled it.
+    local launcher = root .. "/src/launcher.lua"
+    local generator = replace(read_file(launcher), '    emitBytes("luai_bootstrap", bootstrap, write)', [=[
+    local packed = require("yaca.test").deflate(bootstrap)
+    write("#include <zlib.h>\n#define YACA_PACKED_BOOTSTRAP " .. #bootstrap .. "UL\n\n")
+    emitBytes("luai_bootstrap", packed, write)]=])
+    generator = replace(generator,
+        '    return luaL_loadbufferx(L, (const char *)luai_bootstrap, luai_bootstrap_size, "@luainstaller-bootstrap", "t");', [=[
+#ifdef YACA_PACKED_BOOTSTRAP
+    uLongf length = YACA_PACKED_BOOTSTRAP;
+    unsigned char *text = (unsigned char *)malloc(length);
+    if (!text || uncompress(text, &length, luai_bootstrap, (uLong)luai_bootstrap_size) != Z_OK
+        || length != YACA_PACKED_BOOTSTRAP) {
+        free(text);
+        lua_pushliteral(L, "damaged application bootstrap");
+        return LUA_ERRSYNTAX;
+    }
+    int status = luaL_loadbufferx(L, (const char *)text, length, "@luainstaller-bootstrap", "t");
+    free(text);
+    return status;
+#else
+    return luaL_loadbufferx(L, (const char *)luai_bootstrap, luai_bootstrap_size, "@luainstaller-bootstrap", "t");
+#endif]=])
+    write_file(launcher, generator)
     return root
 end
 
@@ -738,6 +763,10 @@ local function audit(exe)
     end
     for _, banned in ipairs(BANNED_IMPORTS) do
         if dump:find(banned, 1, true) then die("incompatible static import found: " .. banned) end
+    end
+    -- The msvcrt.dll of Windows 2000 and XP exports none of the secure CRT functions.
+    for name in dump:gmatch("%x+%s+<none>%s+%x+%s+([%w_]+_s)%s") do
+        die("secure CRT import unavailable before Vista: " .. name)
     end
     say("audit", "PE32 GUI " .. major .. "." .. minor .. ", system imports checked")
     return dump

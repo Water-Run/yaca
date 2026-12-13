@@ -259,6 +259,31 @@ schtasks /Delete /TN yacaui /F
 压缩的图标。两个嘴部图层由圆心不变的纵向缩放得到。图层名与几何参数同时用于图标
 生成器和构建脚本生成的 `build/gen/mark.inc`。运行时直接绘制，无需 GIF 文件。
 
+`logo.svg` 的九个圆保持自闭合标签和原有顺序，两个解析器只读这些圆。动效写在
+包裹圆的 `g` 元素上，用 CSS 关键帧重现欢迎页的一圈公转、视线和两次错开的眨眼，
+静止时各组都不带变换，`prefers-reduced-motion` 下停止。
+
+## 文档截图与录像
+
+`build/host/lua.exe test/manual_screens.lua build/out/yaca.exe <新目录>` 在隔离
+程序中生成两种语言各 20 张静态图，复制到 `docs/images/<语言>/`。这些图随 README
+编进程序，供上手导引使用。高 DPI 抓图按整数倍合并像素缩到 96 DPI，再按出现频率
+收敛到 256 色，以调色板 PNG 保存，控制程序体积。
+
+## 体积与自包含
+
+C 代码以 `-fno-asynchronous-unwind-tables -fno-unwind-tables` 编译，程序为纯 C，
+不需要展开表。构建对 luainstaller 生成器打两处补丁：Lua 引导脚本以 zlib 压缩嵌入，
+`luai_load_bootstrap` 解压后交给 `luaL_loadbufferx` 并立即释放副本。导出的
+`launcher.c` 即实际编译的源码，重链接时同样链接 `-lz`。PE 审计除禁用名单外，
+拒绝任何 `_s` 结尾的导入：Windows 2000 与 XP 的 `msvcrt.dll` 不提供安全 CRT。
+
+`build/host/lua.exe test/manual_motion.lua build/out/yaca.exe <新目录>` 录制
+`welcome.png` 和 `task.png` 两段 APNG，复制到 `docs/motion/<语言>/`。录像只用于
+GitHub 和离线 HTML，导引解析器只收 `docs/images/` 下的图。`tools/png.lua` 的
+录制器只保留上一帧，后续帧只存变化的矩形，未变的像素透明并以 OVER 叠加。
+两个脚本都临时占用 `C:\YacaSample`，结束时删除，须在可抓图的桌面上依次运行。
+
 ## 检查用户文档
 
 用户文档是 reStructuredText。改完后用 docutils 渲染一遍，不得有警告。下列选项

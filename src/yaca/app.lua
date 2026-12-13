@@ -24,6 +24,7 @@ local approval = require("yaca.ui.approval")
 local question = require("yaca.ui.question")
 local appearance = require("yaca.ui.appearance")
 local motion = require("yaca.ui.motion")
+local sound = require("yaca.sound")
 local permission = require("yaca.agent.permission")
 local reviewer = require("yaca.agent.review")
 local control = require("yaca.agent.control")
@@ -393,6 +394,7 @@ local function review(chat)
         refresh(chat, t("waiting_approval"))
     end
     panel = approval.show(chat.window, request, answer, take_over)
+    if panel and not request.automatic then sound.play("approval") end
     if not panel then
         window.notice(chat.window, t("approval_unavailable"), true)
         -- Wait until the requesting coroutine has registered its suspension key.
@@ -523,6 +525,8 @@ local function agent_ui(app)
         on_first = function(delay)
             view.first_event = delay
             require("yaca.ui.timeline").refresh(view)
+            -- Once per turn, not for every request of a multi-step task.
+            if not app.replied then app.replied = true sound.play("reply") end
         end,
         -- Show streamed reasoning text.
         --@param text string Delta.
@@ -543,18 +547,27 @@ local function agent_ui(app)
         --@param decision string|nil Explicit reviewer or user verdict for this single operation.
         --@return nil No return value.
         on_tool = function(call, description, state, decision)
-            window.tool_line(view, call.name, description, state, decision)
-            if state == "running" then refresh(app, t("running_tool", call.name)) end
+            window.tool_line(view, call, state, decision)
+            if state == "running" then refresh(app, t("running_tool", window.step_label(call.name))) end
+            app.step_refused = state == "denied"
+            if state == "denied" then sound.play("denied")
+            elseif decision == "allow" or decision == "review_allow" then sound.play("allowed") end
         end,
-        -- Show the head of a tool result.
+        -- Replace the pending step with its outcome and the head of the result.
         --@param call table Tool call.
         --@param text string Result text.
         --@param failed boolean True when the call failed.
         --@param decision string|nil One-time decision already shown on the tool line.
+        --@param record table|nil Saved result with its start time and measured duration.
         --@return nil No return value.
-        on_tool_result = function(call, text, failed, decision)
-            window.tool_result(view, text, failed, decision)
+        on_tool_result = function(call, text, failed, decision, record)
+            window.tool_result(view, call, text, failed, decision, record)
             refresh(app, t("thinking"))
+            if failed and not app.step_refused and not app.agent.cancelled and not app.agent.steered
+                and decision ~= "deny" and decision ~= "review_deny" then
+                sound.play("step_failed")
+            end
+            app.step_refused = nil
         end,
         -- Show a notice; known keys are translated.
         --@param text string Notice key or text.
@@ -577,7 +590,7 @@ local function agent_ui(app)
         --@return nil No return value.
         on_busy = function(busy)
             if app.closed or app.host.quitting then return end
-            if busy then app.failed = nil
+            if busy then app.failed, app.replied = nil, nil
             else
                 retire_approval(app)
                 if not app.tab.selected then
@@ -588,6 +601,10 @@ local function agent_ui(app)
             end
             window.set_busy(view, busy, loop.can_steer(app.agent))
             if not busy and app.failed then motion.react(view, 0, 1) end
+            if not busy then
+                sound.play(app.failed and "failed" or app.agent.cancelled and "stopped"
+                    or app.agent.limited and "truncated" or not app.tab.selected and "background" or "done")
+            end
             refresh(app, busy and t("thinking") or t("ready"))
             if not busy and app.tab.selected and not app.question then native.ui_focus(view.input) end
             if not busy then
@@ -1074,6 +1091,7 @@ local function apply_settings(app)
             else
                 sync(chat)
                 if view.welcome then window.welcome(view, config.missing(chat.settings) ~= nil) end
+                window.restyle(view, chat.session)
             end
             local changed = view.reduced ~= reduced
             view.reduced = reduced
@@ -1294,6 +1312,9 @@ local function on_menu(app, id)
             local runtime = require("yaca.ui.runtime")
             if script then runtime.lua(tab, app, saved) else runtime.shells(tab, app, saved) end
         end
+    elseif id == menu.sounds then
+        local tab = utility(app, "sounds", t("sounds_title"), "light", true)
+        if tab then require("yaca.ui.sounds").show(tab, app, saved) end
     elseif id == menu.modes then
         local tab = utility(app, "modes", t("permission_modes"), "shield", true)
         if tab then dialogs.modes(tab, app.settings, saved) end
@@ -1376,7 +1397,8 @@ local function on_menu(app, id)
             --@return nil No return value.
             --@effect Opens a read-only document without disturbing the credits scroll position.
             local function notices(event) navigate("notices") end
-            reader.show(tab, t("credits"), require("yaca.credits").text(), { link = t("notices"), open = notices })
+            local credits = require("yaca.credits")
+            reader.show(tab, t("credits"), credits.text(), { link = t("notices"), open = notices, pictures = credits.pictures })
         end
     elseif id == menu.about then
         local tab = utility(app, "about", t("about_short"), "info", false)
@@ -1433,6 +1455,7 @@ local function on_menu(app, id)
         if id == menu.copy then
             local copied = native.ui_copy(owner, (util.lf(text):gsub("\n", "\r\n")))
             native.ui_text(chat.window.status, t(copied and "copied" or "copy_failed"))
+            if copied then sound.play("copied") end
         else
             local tab = utility(app, "reply:" .. chat.session.id .. ":" .. util.hex(native.sha256(text)),
                 t("reader_reply"), "chat", false)
@@ -1592,6 +1615,7 @@ local function on_submit(app, chat, text, priority)
         accepted = loop.submit(chat.agent, payload)
     end
     if accepted and pictures and chat.window.images == pictures then attachments.set(chat.window, nil) end
+    if accepted then sound.play("sent") end
     return accepted
 end
 
@@ -1685,7 +1709,7 @@ function M.start(argv)
     end
     i18n.choose(settings.language, language)
     settings.startup = { language = settings.language, text_scale = settings.text_scale, prefer_sans = settings.prefer_sans,
-        prefer_mono = settings.prefer_mono }
+        prefer_mono = settings.prefer_mono, sound_enabled = settings.sound_enabled }
     log.write(settings, "start")
     native.events_set_handler(on_event)
     local app = { settings = settings, profiles = config.profiles(settings), updated = apply_settings, models = models,
@@ -1703,6 +1727,8 @@ function M.start(argv)
     --@return boolean True when consumed.
     --@effect Routes to the originating document.
     app.submit = function(chat, text, priority) return on_submit(app, chat, text, priority) end
+    require("yaca.ui.timeline").prefs = settings
+    sound.attach(settings)
     app.root = window.shell({
         menu = app.menu,
         -- Select a tab by keyboard position; Ctrl+9 selects the last tab.

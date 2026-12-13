@@ -135,7 +135,7 @@ Press `Ctrl+O` to search older records by title, part of a folder name or identi
     { "如何读一条答复", "Reading a reply", [[
 ## 先看是谁说的
 
-**你** 后面是发出的内容。**yaca** 后面是模型的答复。名称旁的时间精确到秒。较早的文件若未记载发送时间，则不会据文件日期推算。
+**你** 后面是发出的内容。**yaca** 后面是模型的答复。名称旁显示时间，当天只有时刻，更早的加日期。外观设置可将时间改为居右。精确到秒的时间在详情中。较早的文件若未记载发送时间，则不会据文件日期推算。
 
 模型服务若另外提供思考文字，答复开始后这部分会收起。点击 **展开思考** 可以在原处重读。底下的正式回答不随开合改变。思考文字供本次查看，重新打开保存的记录时可能已不再提供。
 
@@ -147,7 +147,7 @@ Press `Ctrl+O` to search older records by title, part of a folder name or identi
 ]], [[
 ## Identify the speaker
 
-**You** marks your request and **yaca** marks the reply. Each recorded time includes seconds. Older records without a message timestamp show no invented time.
+**You** marks your request and **yaca** marks the reply. The time beside each name shows the clock today and adds the date for older messages. Appearance settings can align it to the right. Details give the time to the second. Older records without a message timestamp show no invented time.
 
 Some providers stream a separate reasoning section. It folds when the answer begins. Click **Show reasoning** to expand it in place. This changes only the presentation. The extra text belongs to the current view and may be unavailable when you reopen the record.
 

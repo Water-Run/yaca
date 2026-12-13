@@ -40,12 +40,11 @@ function M.ready(target)
 end
 
 -- Resolve a unique, ready SSH endpoint, refusing ambiguous aliases even in a hand-edited INI.
---@param rows table|nil Ordered remote records or a legacy SSH target.
+--@param rows table|nil Ordered remote records.
 --@param alias string Requested alias.
 --@return table|nil Matching endpoint. RDP and unavailable records are never eligible.
 function M.target(rows, alias)
     if not rows or not alias then return nil end
-    if rows.alias then rows = { rows } end
     local found
     for _, row in ipairs(rows) do
         if row.alias:lower() == alias:lower() then

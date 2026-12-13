@@ -61,6 +61,7 @@ function M.run(settings, changed)
         state.detail = reply and t("probe_ok", elapsed) or t("test_failed", require("yaca.i18n").failure(err))
         results[key] = state
         changed(state)
+        require("yaca.sound").play(reply and "connection_ok" or "connection_failed")
     end
     -- Track the native network id separately from a running chat.
     --@param id integer Native HTTP worker.

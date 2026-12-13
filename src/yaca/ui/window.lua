@@ -15,6 +15,7 @@ local ink = require("yaca.ui.ink")
 local permission = require("yaca.agent.permission")
 local i18n = require("yaca.i18n")
 local util = require("yaca.util")
+local json = require("yaca.json")
 
 local t, place = i18n.t, kit.place
 local probe = require("yaca.probe")
@@ -32,13 +33,13 @@ M.MENU = {
     project = 1306, issues = 1307,
     toggle = 1013, more = 1014, check = 1015, admin = 1016,
     marked = 1017, mark = 1018, storage = 1019,
-    add_workspace = 1021, shells = 1211, lua = 1212, editor = 1022, git = 1023,
+    add_workspace = 1021, shells = 1211, lua = 1212, sounds = 1213, editor = 1022, git = 1023,
     config = 1024, move_left = 1025, move_right = 1026,
     zip = 1027, save_form = 1028, restart = 1029, rename = 1030, commands = 1031, notices = 1032,
 }
 
 M.COLORS = {
-    user = ink.sky, assistant = ink.indigo, tool = ink.purple,
+    user = ink.body, assistant = ink.indigo, tool = ink.purple,
     failed = ink.red, notice = ink.gold, reasoning = ink.muted,
 }
 
@@ -163,14 +164,15 @@ function M.shell(handlers)
         } },
         { text = t("menu_settings"), items = {
             { id = M.MENU.options, text = t("general") },
-            { id = M.MENU.appearance, text = t("menu_appearance") },
             { id = M.MENU.connections, text = t("menu_model") .. "\tCtrl+," },
             { id = M.MENU.modes, text = t("permission_modes") },
+            { id = M.MENU.appearance, text = t("menu_appearance") },
+            { id = M.MENU.sounds, text = t("sounds_title") },
             { id = M.MENU.priorities, text = t("send_options") },
             { id = M.MENU.ssh, text = t("ssh_title") },
-            { id = M.MENU.storage, text = t("storage") },
             { id = M.MENU.shells, text = t("shells_title") },
             { id = M.MENU.lua, text = t("lua_title") },
+            { id = M.MENU.storage, text = t("storage") },
             { separator = true },
             { id = M.MENU.config, text = t("open_config") },
             { id = M.MENU.admin, text = t("admin_request") .. "..." },
@@ -401,6 +403,7 @@ function M.create(tab, handlers)
     kit.on(self.send, "click", submit)
     attachments.mount(self, tab, M.layout)
     timeline.mount(self)
+    self.stamp_right, self.reasoning_open = timeline.prefs.stamp_right == true, timeline.prefs.reasoning_open == true
     -- Toggle only reasoning that the provider explicitly streamed into this open chat.
     --@param event table Negative document marker resolved to a positive local disclosure number.
     --@return nil No return value.
@@ -480,7 +483,8 @@ local function arrange(self)
         place(self.approval.id, left, edge, g.width, strip)
     end
     local visible = edge - g.header - 16
-    place(self.transcript, left, g.header + 8, g.width, math.max(1, visible))
+    -- The transcript's left margin holds the message rules, so its text still lines up with the title.
+    place(self.transcript, left - 13, g.header + 8, g.width + 13, math.max(1, visible))
     place(self.latest, (width - 34) // 2, edge - 65, 34, 31)
     self.suppress_latest = visible < 65
     native.ui_show(self.latest, self.detached == true and not show and not self.suppress_latest)
@@ -698,7 +702,9 @@ end
 --@effect Changes the transcript and drops held newlines.
 function M.truncate(self, position)
     self.pending_newlines = nil
-    if position == 0 then self.speakers, self.thoughts = {}, {} end
+    if position == 0 then
+        self.speakers, self.thoughts, self.last_role, self.step, self.after_step, self.waiting_reply = {}, {}, nil, nil, nil, nil
+    end
     local blocks = self.blocks
     if blocks then
         while #blocks > 0 and blocks[#blocks].at >= position do blocks[#blocks] = nil end
@@ -770,20 +776,32 @@ function M.append_runs(self, runs, first, last)
         local parts, bytes = {}, 0
         if runs[i].thought then
             local item = runs[i].thought
-            local label = (item.expanded and "▾  " or "▸  ") .. t(item.expanded and "thought_hide" or "thought_show")
-                .. "    " .. t("elapsed_seconds", item.elapsed // 1000) .. "\n"
-            native.ui_rich_append(self.transcript, (self.pending_newlines or "") .. label,
-                { color = ink.sky, action = -item.index, scale = 94, bold = true })
+            -- Both triangles are in the WGL4 set, so Windows 2000 fonts draw them without substitution.
+            native.ui_rich_append(self.transcript, (self.pending_newlines or "") .. (item.expanded and "▼" or "►"),
+                { color = ink.muted, action = -item.index, scale = 80 })
+            native.ui_rich_append(self.transcript, "  " .. t(item.expanded and "thought_hide" or "thought_show"),
+                { color = ink.sky, scale = 92 })
+            native.ui_rich_append(self.transcript, "   " .. (timeline.span(item.elapsed) or "") .. "\n",
+                { color = ink.muted, scale = 86 })
             self.pending_newlines = nil
             if item.expanded then
-                native.ui_rich_append(self.transcript, item.text .. "\n", { color = ink.muted, indent = 14, scale = 94 })
+                native.ui_rich_append(self.transcript, item.text .. "\n",
+                    { color = ink.muted, indent = 14, scale = 92, bar = ink.rule })
             end
+            i = i + 1
+        elseif runs[i].image then
+            -- A trusted embedded mark, such as a credited project's logo, sits inline in its paragraph.
+            if self.pending_newlines then
+                native.ui_rich_append(self.transcript, self.pending_newlines, {})
+                self.pending_newlines = nil
+            end
+            native.ui_inline(self.transcript, runs[i].image, kit.px(runs[i].width or 40))
             i = i + 1
         elseif runs[i].photo then
             local picture = runs[i].photo
             local caption = t("image_caption", picture.width, picture.height, util.format_size(#picture.bytes))
             native.ui_rich_append(self.transcript, (self.pending_newlines or "") .. caption .. "\n",
-                { color = ink.muted, scale = 90 })
+                { color = ink.muted, scale = 90, rail = runs[i].rail })
             self.pending_newlines = nil
             if attachments.inline(self, picture) then self.pending_newlines = "\n" end
             i = i + 1
@@ -823,7 +841,7 @@ function M.append_runs(self, runs, first, last)
                     end
                 end
                 i = i + 1
-            until i > limit or runs[i].grid or runs[i].photo or runs[i].fence or runs[i].thought
+            until i > limit or runs[i].grid or runs[i].photo or runs[i].fence or runs[i].thought or runs[i].image
                 or #parts >= 2048 or bytes >= 160 * 1024
             if #parts < 4 or not native.ui_rich_runs(self.transcript, parts) then
                 for _, run in ipairs(parts) do native.ui_rich_append(self.transcript, run.text, run.style or {}) end
@@ -858,14 +876,54 @@ end
 function M.speaker(self, who, delivery, item)
     if self.replaying and #self.replaying > 0 or native.ui_rich_length(self.transcript) > 0 then M.append(self, "\n") end
     local name = t(who == "user" and "you" or "assistant")
+    local rail = who == "user" and ink.rail or nil
     self.speakers = self.speakers or {}
     self.speakers[#self.speakers + 1] = item
-    M.append(self, name, { bold = true, color = M.COLORS[who], action = #self.speakers })
-    M.append(self, "    " .. timeline.date(item.at, true) .. (delivery and "" or "\n"), { color = ink.muted, scale = 88 })
+    self.last_role = who
+    if who == "user" then self.waiting_reply = nil end
+    local when = timeline.when(item.at)
+    -- With the right-aligned preference the time is painted at the end of the line, not inserted as text.
+    local right = timeline.prefs.stamp_right == true
+    local parts = { { name, { bold = true, color = M.COLORS[who], action = #self.speakers, rail = rail,
+        stamp = right and when or nil } } }
+    if when and not right then parts[#parts + 1] = { "   " .. when, { color = ink.muted, scale = 86, rail = rail } } end
     if delivery then
         local colors = { guide = ink.sky, insert = ink.orange, queue = ink.purple }
-        M.append(self, "   ·   " .. t("input_" .. delivery) .. "\n", { bold = true, scale = 90, color = colors[delivery] })
+        parts[#parts + 1] = { "   " .. t("input_" .. delivery), { bold = true, scale = 86, color = colors[delivery], rail = rail } }
     end
+    -- The line break travels with visible text. A lone break would be held back and lost when a reply is rewritten.
+    parts[#parts][1] = parts[#parts][1] .. "\n"
+    for _, part in ipairs(parts) do M.append(self, part[1], part[2]) end
+end
+
+-- Return the model's block at the end of the transcript, opening one unless the previous block is already its own.
+-- Consecutive replies of one turn share a label, so text, steps and the final answer read as one response.
+--@param self table Chat view.
+--@param at integer|nil Time of the first reply in a new block.
+--@return table View-only block record holding the joined text, latest metrics and model.
+--@effect May add a speaker label.
+local function reply_block(self, at)
+    if self.last_role ~= "assistant" then
+        -- A reply made only of tool calls lends its time and metrics to the label its first step opens.
+        local waiting = self.waiting_reply or {}
+        M.speaker(self, "assistant", nil, { role = "assistant", content = "", at = at or waiting.at or os.time(),
+            metrics = waiting.metrics, model = waiting.model })
+    end
+    self.waiting_reply = nil
+    return self.speakers[#self.speakers]
+end
+
+-- Fold one model message into its block without changing the saved session record.
+--@param block table View-only block record.
+--@param text string Reply text, possibly empty for a reply made only of tool calls.
+--@param metrics table|nil Request timing and usage.
+--@param model string|nil Model that produced the reply.
+--@return nil No return value.
+--@effect Updates the block's copy text and details.
+local function absorb(block, text, metrics, model)
+    if text ~= "" then block.content = block.content ~= "" and block.content .. "\n\n" .. text or text end
+    if metrics then block.metrics = metrics end
+    if model then block.model = model end
 end
 
 -- Show a user message.
@@ -879,7 +937,7 @@ end
 function M.user_message(self, text, delivery, pictures, item)
     M.speaker(self, "user", delivery, item or { role = "user", content = text, at = os.time() })
     for _, image in ipairs(pictures or {}) do
-        local part = { photo = image }
+        local part = { photo = image, rail = ink.rail }
         if self.replaying then self.replaying[#self.replaying + 1] = part
         else
             native.ui_chat(self.transcript, "begin")
@@ -887,7 +945,7 @@ function M.user_message(self, text, delivery, pictures, item)
             native.ui_chat(self.transcript, "end")
         end
     end
-    M.append(self, text .. "\n")
+    M.append(self, text .. "\n", { rail = ink.rail })
     if not self.replaying then timeline.sync(self) end
 end
 
@@ -897,10 +955,13 @@ end
 --@effect Adds the speaker label and remembers where the reply starts.
 function M.begin_reply(self)
     if self.stream then return end
-    local speaker = { role = "assistant", content = "", at = os.time(), model = self.current_model }
-    M.speaker(self, "assistant", nil, speaker)
+    -- Text that follows steps in the same block starts after a short gap, like a new paragraph.
+    if self.last_role == "assistant" and self.after_step then M.append(self, " \n", { scale = 45 }) end
+    self.after_step = nil
+    local block = reply_block(self)
+    block.model = block.model or self.current_model
     self.stream = { start = native.ui_rich_length(self.transcript), text = {}, pending = {}, reasoning = {},
-        speaker = speaker, tick = native.now_ms() }
+        speaker = block, base = block.content, lead = self.pending_newlines, tick = native.now_ms() }
 end
 
 -- Keep a single local disclosure for this response, never serializing provider reasoning to XML.
@@ -910,7 +971,7 @@ end
 local function seal_reasoning(view)
     local stream = view.stream
     if #stream.reasoning == 0 then return end
-    local item = stream.thought or { index = #view.thoughts + 1 }
+    local item = stream.thought or { index = #view.thoughts + 1, expanded = timeline.prefs.reasoning_open == true }
     item.text = (item.text or "") .. util.lf(table.concat(stream.reasoning))
     item.elapsed = (native.now_ms() - stream.tick) & 0xffffffff
     stream.thought, stream.reasoning = item, {}
@@ -927,7 +988,7 @@ function M.flush_stream(self)
     if stream.cancel then stream.cancel() stream.cancel = nil end
     if #stream.pending > 0 then
         M.append(self, util.lf(table.concat(stream.pending)), stream.mode == "reasoning"
-            and { italic = true, color = M.COLORS.reasoning } or {})
+            and { color = M.COLORS.reasoning, indent = 14, scale = 92, bar = ink.rule } or {})
         stream.pending = {}
     end
 end
@@ -947,6 +1008,7 @@ function M.stream_delta(self, kind, text)
         seal_reasoning(self)
         native.ui_chat(self.transcript, "begin")
         M.truncate(self, stream.start)
+        self.pending_newlines = stream.lead
         if stream.thought then M.append_runs(self, { { thought = stream.thought } }) end
         if #stream.text > 0 then M.append(self, util.lf(table.concat(stream.text))) end
         native.ui_chat(self.transcript, "end")
@@ -986,70 +1048,207 @@ end
 --@effect Rewrites the end of the transcript.
 function M.end_reply(self, text, reply)
     if not self.stream then
-        if text == "" then return end
+        if text == "" then
+            -- A reply made only of tool calls opens its block with the first step, never as an empty label.
+            if reply and reply.tool_calls and #reply.tool_calls > 0 then
+                if self.last_role == "assistant" then absorb(self.speakers[#self.speakers], "", reply.metrics, reply.model)
+                else self.waiting_reply = { at = reply.at, metrics = reply.metrics, model = reply.model } end
+            end
+            return
+        end
         M.begin_reply(self)
     end
     if self.stream.cancel then self.stream.cancel() end
     seal_reasoning(self)
-    self.stream.speaker.content = text
-    self.stream.speaker.metrics = reply and reply.metrics
-    if reply and reply.model then self.stream.speaker.model = reply.model end
+    self.stream.speaker.content = self.stream.base
+    absorb(self.stream.speaker, text, reply and reply.metrics, reply and reply.model)
     self.first_event = nil
     local runs = text ~= "" and markdown.render(util.lf(text)) or {}
     if self.stream.thought then table.insert(runs, 1, { thought = self.stream.thought }) end
     native.ui_chat(self.transcript, "begin")
     M.truncate(self, self.stream.start)
+    self.pending_newlines = self.stream.lead
     M.append_runs(self, runs)
     native.ui_chat(self.transcript, "end")
     self.stream = nil
     timeline.sync(self)
 end
 
--- Show a tool call line.
---@param self table Window object.
---@param name string Tool name.
---@param description string Human description; only its first line is shown.
---@param state string "running" or "denied".
---@param decision string|nil One-time human or model verdict, retained for the timeline only.
---@return nil No return value.
---@effect Changes the transcript.
-function M.tool_line(self, name, description, state, decision)
-    if self.stream then M.end_reply(self, table.concat(self.stream.text)) end
-    local first = util.lf((util.truncate(description, 200))):match("^[^\n]*") or ""
-    if first:sub(1, #name + 1) == name .. " " then first = first:sub(#name + 2) end
-    local verdict = decision == "deny" and "denied" or decision == "allow" and "permitted" or decision
-        or (state == "denied" and "denied")
-    if not self.replaying then native.ui_chat(self.transcript, "begin") end
-    M.append(self, "\194\187 " .. name .. "  ", { bold = true, color = M.COLORS.tool })
-    if verdict then M.append(self, t(verdict) .. "  ", { color = state == "denied" and ink.orange or ink.green, scale = 93 }) end
-    M.append(self, first .. "\n", { mono = true, color = state == "denied" and ink.muted or ink.sky, scale = 94 })
-    if not self.replaying then native.ui_chat(self.transcript, "end") end
+-- Name a tool in the reader's language, falling back to its protocol name.
+--@param name string Tool name sent by the model.
+--@return string Short localized label.
+function M.step_label(name)
+    local key = "step_" .. tostring(name)
+    local label = t(key)
+    return label ~= key and label or tostring(name)
 end
 
+-- Reduce a code or command argument to its first non-blank line, marking omitted lines.
+--@param value any Argument value.
+--@return string Single line, empty for missing or non-text values.
+local function first_line(value)
+    if type(value) ~= "string" then return "" end
+    local text = util.lf(value)
+    local first, last = text:find("[^\n]*%S")
+    if not first then return "" end
+    local line = text:sub(first, last):match("^%s*(.-)$")
+    return text:find("%S", last + 1) and line .. "  …" or line
+end
 
+-- Describe what a call acts on, from the arguments the model actually sent. Live and reopened
+-- conversations use the same text.
+--@param name string Tool name.
+--@param arguments string|table Protocol JSON arguments or an already decoded table.
+--@return string One line naming the target, command or query.
+local function step_detail(name, arguments)
+    local args = arguments
+    if type(args) ~= "table" then args = json.decode(tostring(args or "")) end
+    if type(args) ~= "table" then args = {} end
+    -- Read a non-empty string argument.
+    --@param key string Argument name.
+    --@return string|nil Value, or nil when absent or not text.
+    local function text(key)
+        local value = args[key]
+        return type(value) == "string" and value ~= "" and value or nil
+    end
+    local path = text("path")
+    local detail
+    if name == "list" then detail = (path and path ~= ".") and path or t("step_workspace")
+    elseif name == "read" or name == "delete" then detail = path or ""
+    elseif name == "search" then
+        detail = '"' .. (text("query") or "") .. '"  ·  ' .. ((path and path ~= ".") and path or t("step_workspace"))
+    elseif name == "write" then
+        detail = (path or "") .. "  ·  " .. util.format_size(#(text("content") or ""))
+    elseif name == "edit" then detail = (path or "") .. (args.all == true and "  ·  " .. t("step_all") or "")
+    elseif name == "rename" then detail = (text("from") or "") .. "  →  " .. (text("to") or "")
+    elseif name == "exec" or name == "pwsh" or name == "powershell" then detail = first_line(args.command)
+    elseif name == "lua" then detail = first_line(args.code)
+    elseif name == "ssh" then detail = (text("target") or "") .. "  " .. first_line(args.command)
+    elseif name == "rdp" then detail = text("target") or ""
+    elseif name == "yaca" then detail = (text("action") or "") .. " " .. (text("value") or "")
+    else detail = json.encode(args) or "" end
+    detail = util.lf(detail):gsub("%s*\n%s*", "  ")
+    local clipped, cut = util.truncate(detail, 160)
+    return cut and clipped .. "…" or clipped
+end
 
--- Show the head of a tool result.
---@param self table Window object.
---@param text string Result text.
---@param failed boolean True when the call failed.
---@param decision string|nil Previously displayed verdict for this particular result.
+-- Decide the final appearance of a step from its recorded outcome.
+--@param failed boolean|nil True when the call failed.
+--@param decision string|nil User or reviewer verdict.
+--@param state string|nil Live state reported before the result, "running" or "denied".
+--@return string One of "done", "failed" or "denied".
+local function outcome(failed, decision, state)
+    if decision == "deny" or decision == "review_deny" or state == "denied" then return "denied" end
+    return failed and "failed" or "done"
+end
+
+local DECLINED = {
+    ["The user denied this action. Do not retry it; ask or choose another way."] = true,
+    ["Independent review denied this operation. Do not retry or route around the refusal."] = true,
+}
+
+-- Append one step line: a colored state dot, the localized action, its target and the outcome.
+--@param self table Chat view, possibly replaying a saved conversation.
+--@param call table Tool call with name and arguments.
+--@param state string "running", "done", "failed" or "denied".
+--@param decision string|nil User or reviewer verdict for this operation.
+--@param elapsed integer|nil Measured execution time in milliseconds.
 --@return nil No return value.
 --@effect Changes the transcript.
-function M.tool_result(self, text, failed, decision)
-    if failed and (text == "The user denied this action. Do not retry it; ask or choose another way."
-        or text == "Independent review denied this operation. Do not retry or route around the refusal.") then
-        if decision == "deny" or decision == "review_deny" then return end
-        text = t("tool_declined")
-    end
+local function step_line(self, call, state, decision, elapsed)
+    local dots = { running = ink.sky, done = ink.green, failed = ink.red, denied = ink.orange }
+    M.append(self, "●", { color = dots[state], scale = 76 })
+    M.append(self, "  " .. M.step_label(call.name), { bold = true, color = ink.body, scale = 94 })
+    local detail = step_detail(call.name, call.arguments)
+    if detail ~= "" then M.append(self, "   " .. detail, { mono = true, color = ink.body, scale = 90 }) end
+    local notes = {}
+    if state == "denied" then
+        notes[#notes + 1] = t(decision == "review_deny" and "review_deny" or "denied")
+    elseif state == "failed" then notes[#notes + 1] = t("step_failed")
+    elseif state == "running" then notes[#notes + 1] = t("step_running")
+    elseif decision == "allow" then notes[#notes + 1] = t("permitted")
+    elseif decision == "review_allow" then notes[#notes + 1] = t("review_allow") end
+    if state ~= "running" and state ~= "denied" then notes[#notes + 1] = timeline.span(elapsed) end
+    local tone = state == "denied" and ink.orange or state == "failed" and ink.red or ink.muted
+    M.append(self, (#notes > 0 and "    " .. table.concat(notes, "  ·  ") or "") .. "\n", { color = tone, scale = 86 })
+    self.after_step = true
+end
+
+-- Append the first lines of a result beneath its step, quieter than the reply text.
+--@param self table Chat view.
+--@param text string Result text.
+--@param state string Final step state.
+--@return nil No return value.
+--@effect Changes the transcript.
+local function step_preview(self, text, state)
+    if DECLINED[text] then return end
     local lines = util.lines(util.lf(text))
-    local shown = {}
-    for index = 1, math.min(#lines, 6) do shown[#shown + 1] = util.truncate(lines[index], 160) end
-    if #lines > 6 then shown[#shown + 1] = t("more_lines", #lines - 6) end
-    if not self.replaying then native.ui_chat(self.transcript, "begin") end
-    for _, line in ipairs(shown) do
-        for _, part in ipairs(ink.line(line, failed)) do M.append(self, part.text, part.style) end
+    while #lines > 0 and lines[#lines]:match("^%s*$") do lines[#lines] = nil end
+    local limit = #lines > 6 and 5 or 6
+    for index = 1, math.min(#lines, limit) do
+        local line = util.truncate(lines[index], 160)
+        for _, part in ipairs(ink.line(line, state == "failed")) do
+            local style = {}
+            for key, value in pairs(part.style) do style[key] = value end
+            style.indent, style.scale = 22, 86
+            if style.color == ink.body then style.color = ink.muted end
+            M.append(self, part.text, style)
+        end
     end
-    if not self.replaying then native.ui_chat(self.transcript, "end") end
+    if #lines > limit then
+        M.append(self, t("more_lines", #lines - limit) .. "\n", { color = ink.muted, indent = 22, scale = 84 })
+    end
+end
+
+-- Show a step as soon as it starts, or as refused when it will not run.
+--@param self table Window object.
+--@param call table Tool call with name and arguments.
+--@param state string "running" or "denied".
+--@param decision string|nil One-time human or model verdict.
+--@return nil No return value.
+--@effect Changes the transcript and remembers where the pending line starts.
+function M.tool_line(self, call, state, decision)
+    if self.stream then M.end_reply(self, table.concat(self.stream.text)) end
+    native.ui_chat(self.transcript, "begin")
+    reply_block(self)
+    local pending = self.pending_newlines
+    local start = native.ui_rich_length(self.transcript)
+    step_line(self, call, state == "denied" and "denied" or "running", decision)
+    native.ui_chat(self.transcript, "end")
+    self.step = { call = call, state = state, decision = decision, start = start, pending = pending,
+        after = native.ui_rich_length(self.transcript), tick = native.now_ms() }
+    timeline.sync(self)
+end
+
+-- Replace the pending step with its outcome and show the head of the result.
+--@param self table Window object.
+--@param call table Tool call that produced the result.
+--@param text string Result text.
+--@param failed boolean True when the call failed.
+--@param decision string|nil Verdict already shown for this operation.
+--@param record table|nil Result record with its measured elapsed time.
+--@return nil No return value.
+--@effect Rewrites only the step's own line when nothing has been appended after it.
+function M.tool_result(self, call, text, failed, decision, record)
+    local step = self.step
+    self.step = nil
+    local own = step and step.call == call
+    decision = decision or own and step.decision or nil
+    local state = outcome(failed, decision, own and step.state or nil)
+    local elapsed = record and record.elapsed or own and ((native.now_ms() - step.tick) & 0xffffffff) or nil
+    native.ui_chat(self.transcript, "begin")
+    if own and native.ui_rich_length(self.transcript) == step.after then
+        M.truncate(self, step.start)
+        self.pending_newlines = step.pending
+        step_line(self, call, state, decision, elapsed)
+    else
+        -- Something else was written below the running line, so the outcome gets a line of its own.
+        reply_block(self)
+        step_line(self, call, state, decision, elapsed)
+    end
+    step_preview(self, text, state)
+    native.ui_chat(self.transcript, "end")
+    timeline.sync(self)
 end
 
 -- Show a short system notice.
@@ -1060,7 +1259,7 @@ end
 --@effect Changes the transcript.
 function M.notice(self, text, failed)
     if self.stream then M.end_reply(self, table.concat(self.stream.text)) end
-    M.append(self, text .. "\n", { italic = not failed, bold = failed, color = failed and M.COLORS.failed or M.COLORS.notice })
+    M.append(self, text .. "\n", { bold = failed, color = failed and M.COLORS.failed or M.COLORS.notice, scale = 94 })
 end
 
 -- Clear the transcript and show the welcome text.
@@ -1079,6 +1278,28 @@ function M.welcome(self, setup_needed)
     if self.shown then motion.set(self, "welcome") end
 end
 
+-- Follow a changed conversation display preference in an idle chat.
+--@param self table Chat view.
+--@param session table|nil Conversation shown in the view.
+--@return nil No return value.
+--@effect Flips existing reasoning disclosures in place. A changed time position re-renders the saved
+--messages, so reasoning shown earlier in this tab is not kept, as when the chat is reopened.
+function M.restyle(self, session)
+    local prefs = timeline.prefs
+    local open, right = prefs.reasoning_open == true, prefs.stamp_right == true
+    if self.reasoning_open ~= open then
+        self.reasoning_open = open
+        local shown = false
+        for _, item in pairs(self.thoughts or {}) do item.expanded, shown = open, true end
+        if shown and self.blocks and not self.stream then M.refresh_blocks(self) end
+    end
+    if self.stamp_right ~= right then
+        self.stamp_right = right
+        local messages = session and (session.facts or session.messages)
+        if not self.welcome and not self.stream and messages and #messages > 0 then M.render_conversation(self, messages) end
+    end
+end
+
 -- Render a whole saved conversation.
 --@param self table Window object.
 --@param messages table yaca messages.
@@ -1094,18 +1315,24 @@ function M.render_conversation(self, messages)
         if message.role == "user" then
             M.user_message(self, message.content, message.delivery, message.images, message)
         elseif message.role == "assistant" then
+            if message.content ~= "" or message.tool_calls and #message.tool_calls > 0 then
+                if message.content ~= "" and self.last_role == "assistant" and self.after_step then
+                    M.append(self, " \n", { scale = 45 })
+                end
+                absorb(reply_block(self, message.at), message.content, message.metrics, message.model)
+            end
             if message.content ~= "" then
-                M.speaker(self, "assistant", nil, message)
+                self.after_step = nil
                 M.append_markdown(self, message.content)
             end
             if message.truncated then M.notice(self, t("max_tokens")) end
             proposed = {}
             for _, call in ipairs(message.tool_calls or {}) do proposed[call.id] = call end
         elseif message.role == "tool" then
-            local call = proposed[message.tool_call_id]
-            local refused = message.decision == "deny" or message.decision == "review_deny"
-            if call then M.tool_line(self, call.name, call.arguments, refused and "denied" or "running", message.decision) end
-            M.tool_result(self, message.content, message.is_error, message.decision)
+            local call = proposed[message.tool_call_id] or { name = message.name or "", arguments = "" }
+            local state = outcome(message.is_error, message.decision)
+            step_line(self, call, state, message.decision, message.elapsed)
+            step_preview(self, message.content, state)
         end
         if #self.replaying >= 1024 then
             M.append_runs(self, self.replaying)

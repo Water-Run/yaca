@@ -237,6 +237,7 @@ local function ask(app, view, supplied)
         if not answer then entry.error = t("error", require("yaca.i18n").failure(t(err or "btw_empty"))) end
         entry.status = t(truncated and "max_tokens" or answer and "btw_done" or "btw_failed")
         display(view, view.index, true)
+        if answer then require("yaca.sound").play("answer") end
     end
     return btw.ask(view, app.settings, app.session.messages, partial, text, delta, finish)
 end

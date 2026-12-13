@@ -23,6 +23,23 @@ GDI 按当前 DPI 绘制。PNG 仅用于手册中的完整实机截图。
 | 211 | [Poe](https://psc2.cf2.poecdn.net/assets/favicon.svg) | `a93401185d3a9f055f0ae5de8a32b5ad40d0888fe9c9c39cb445032de1a6276c` |
 | 212 | [阿里云百炼](https://img.alicdn.com/imgextra/i1/O1CN01Es0c28049TL083Vo_!!6000000002263-2-tps-64-64.png) | `fef431b532255d48f5af8d730ce3bfbe32612a062dfabe672af2c93f6bb03d3e` |
 
+## 致谢标志
+
+2026-12-13 逐项核对致谢项目的官方标志及其使用条款。只有条款明确允许展示的
+两项放入 `docs/credits/`，编为资源 601、602，用于项目致谢页和 README 第 12 章。
+两者均未改动图形：Lua 为官方 GIF 的无损 PNG；MinGW-w64 按官方 SVG 的八个方块
+几何光栅化为 256 像素 PNG。署名写在致谢页、README 和第三方声明中。
+
+| 资源 | 原件 | 条款 | 原件 SHA-256 |
+|---|---|---|---|
+| 601 | [lua-logo.gif](https://www.lua.org/images/lua-logo.gif) | [Lua 标志条款](https://www.lua.org/images/)，不得修改，须注明 © 1998 Lua.org 与设计者 | `9c3a3208ef05e12110f9b7b491cef676e650e4ebf3d36c4414268666bcc95d8a` |
+| 602 | [logo.svg](https://www.mingw-w64.org/logo.svg) | [CC BY-SA 4.0](https://github.com/mingw-w64/mingw-w64.github.io/blob/HEAD/LICENSE.md)，作者 Dave Gauer | `35a34070d258d7f89702a59968f84daa6dc1815a263223c6c74adad6c0bfa328` |
+
+其余项目以文字致谢：LuaInstaller、Mbed TLS、Expat、MD4C、libarchive 没有官方标志；
+Claude Code、OpenAI Codex、IBM Carbon 与 Windows 标志须事先授权；zlib、libssh2、
+DeepSeek Harness 和 Mozilla 未给出适用于致谢列表的条款；Codewhale、OpenCode、Pi
+未明确授权致谢用途。条款变化后再评估。
+
 ## 模型预设核对
 
 新增渠道卡片使用小写代表型号。发往服务端的标识取自相应连接。

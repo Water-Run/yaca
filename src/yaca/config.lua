@@ -16,6 +16,7 @@ local http = require("yaca.http")
 local util = require("yaca.util")
 local fsx = require("yaca.fsx")
 local appearance = require("yaca.ui.appearance")
+local sound = require("yaca.sound")
 
 local M = { shell_defaults = { "pwsh", "powershell", "cmd" }, styles = control.options.prompt_style }
 
@@ -179,7 +180,7 @@ local function read_settings(data_dir, document, source)
     local hide = ini.get(document, "Interface", "CloseToTray") == "1"
     local light_start, light_end = appearance.schedule(ini.get(document, "Interface", "LightStart") or appearance.default_start,
         ini.get(document, "Interface", "LightEnd") or appearance.default_end)
-    return {
+    local settings = {
         path = path,
         source = source,
         remotes = remotes,
@@ -187,6 +188,8 @@ local function read_settings(data_dir, document, source)
         control_mode = control.mode(ini.get(document, "Agent", "ApplicationAccess")),
         shell_order = M.order(ini.get(document, "Agent", "ShellOrder"), M.shell_defaults),
         lua_enabled = ini.get(document, "Lua", "OfferTool") ~= "0",
+        sound_enabled = ini.get(document, "Sound", "Enabled") ~= "0",
+        sound_volume = integer(document, "Sound", "Volume", 70, 0, 100),
         lua_libraries = ini.get(document, "Lua", "Libraries") ~= "0",
         lua_timeout = integer(document, "Lua", "TimeoutSeconds", 30, 1, 1800),
         lua_budget = integer(document, "Lua", "InstructionMillions", 200, 1, 1000),
@@ -214,6 +217,8 @@ local function read_settings(data_dir, document, source)
         text_scale = integer(document, "Interface", "TextScale", 100, 80, 150),
         clock12 = ini.get(document, "Interface", "Clock") == "12",
         date_style = integer(document, "Interface", "DateStyle", 1, 1, 4),
+        stamp_right = ini.get(document, "Interface", "MessageTime") == "right",
+        reasoning_open = ini.get(document, "Interface", "Reasoning") == "expanded",
         high_contrast = ini.get(document, "Interface", "HighContrast") == "1",
         prefer_sans = ini.get(document, "Interface", "PreferSans") ~= "0",
         prefer_mono = ini.get(document, "Interface", "PreferMono") ~= "0",
@@ -247,6 +252,10 @@ local function read_settings(data_dir, document, source)
         light_end = light_end or appearance.default_end,
         animate = ini.get(document, "Interface", "Animate") ~= "0",
     }
+    for _, event in ipairs(sound.events) do
+        settings["sound_" .. event] = ini.get(document, "Sound", sound.key(event)) ~= "0"
+    end
+    return settings
 end
 
 -- Save settings in the existing key order, including unknown keys.
@@ -271,6 +280,11 @@ function M.save(settings, fill, preferences_only)
         ini.set(document, "Agent", "ApplicationAccess", control.mode(settings.control_mode))
         ini.set(document, "Agent", "ShellOrder", table.concat(settings.shell_order or M.shell_defaults, ","))
         ini.set(document, "Lua", "OfferTool", settings.lua_enabled == false and "0" or "1")
+        ini.set(document, "Sound", "Enabled", settings.sound_enabled == false and "0" or "1")
+        ini.set(document, "Sound", "Volume", settings.sound_volume or 70)
+        for _, event in ipairs(sound.events) do
+            ini.set(document, "Sound", sound.key(event), settings["sound_" .. event] == false and "0" or "1")
+        end
         ini.set(document, "Lua", "Libraries", settings.lua_libraries == false and "0" or "1")
         ini.set(document, "Lua", "TimeoutSeconds", settings.lua_timeout or 30)
         ini.set(document, "Lua", "InstructionMillions", settings.lua_budget or 200)
@@ -355,6 +369,8 @@ function M.save(settings, fill, preferences_only)
         ini.set(document, "Interface", "TextScale", settings.text_scale or 100)
         ini.set(document, "Interface", "Clock", settings.clock12 and 12 or 24)
         ini.set(document, "Interface", "DateStyle", settings.date_style or 1)
+        ini.set(document, "Interface", "MessageTime", settings.stamp_right and "right" or "beside")
+        ini.set(document, "Interface", "Reasoning", settings.reasoning_open and "expanded" or "collapsed")
         ini.set(document, "Interface", "HighContrast", settings.high_contrast and "1" or "0")
         ini.set(document, "Interface", "PreferSans", settings.prefer_sans == false and "0" or "1")
         ini.set(document, "Interface", "PreferMono", settings.prefer_mono == false and "0" or "1")
@@ -442,7 +458,7 @@ local function validate(bytes)
     local format = ini.get(document, "Yaca", "Format")
     if format and format ~= "2" then return nil, "unsupported format" end
     local known = { Model = true, Agent = true, Interface = true, Input = true, Updates = true,
-        Network = true, Backup = true, Log = true, Remote = true, Lua = true }
+        Network = true, Backup = true, Log = true, Remote = true, Lua = true, Sound = true }
     local recognized = format or #document.order == 1
     for _, name in ipairs(document.order) do
         if name == "SSH" or name:match("^Model%.") or (name:match("^Permission%.") and name ~= "Permission.User") then return nil, "legacy profiles" end
