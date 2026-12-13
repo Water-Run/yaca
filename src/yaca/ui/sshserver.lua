@@ -37,13 +37,13 @@ function M.create(form, settings, group)
     kit.number(form, server.port, "port", t("ssh_port"), sshd.DEFAULT_PORT)
     local generate = kit.create("button", form, { text = t("sshd_generate"), tip = t("sshd_generate_tip") })
     local toggle = kit.create("button", form, { text = t("sshd_start"), primary = true })
-    local lamp = kit.create("button", form, { symbol = "light", text = t("sshd_stopped"), tab = 4 })
+    local lamp = kit.create("button", form, { symbol = "light", text = t("sshd_stopped"), tab = 4, left = true })
     local note = kit.create("label", form, { text = t("sshd_note"), small = true, muted = true })
     local check = kit.create("button", form, { text = t("sshd_check") })
     local check_result = kit.create("label", form, { muted = true, end_ellipsis = true })
     local wall_label = kit.create("label", form, { text = t("sshd_firewall") })
     local wall_state = kit.create("label", form, { muted = true, end_ellipsis = true })
-    local allow = kit.create("button", form, { text = t("sshd_allow"), symbol = "shield", tip = t("sshd_allow_tip") })
+    local allow = kit.create("button", form, { text = t("sshd_allow"), tip = t("sshd_allow_tip") })
     local revoke = kit.create("button", form, { text = t("sshd_revoke"), tip = t("sshd_allow_tip") })
     local model = kit.create("check", form, { text = t("sshd_model") })
     local model_note = kit.create("label", form, { text = t("sshd_model_note"), small = true, muted = true })
@@ -248,7 +248,7 @@ function M.create(form, settings, group)
     function view.place(x, y, w)
         for _, id in ipairs(plain) do native.ui_show(id, true) end
         for _, id in pairs(server) do kit.show_field(id, true) end
-        local gx, gy, span = kit.group(form, group, t("sshd_group"), x, y, w, 330)
+        local gx, gy, span = kit.group(form, group, t("sshd_group"), x, y, w, 302)
         local col = math.min(150, span * 27 // 100)
         local field = math.min(span - col, 360)
         local secret = math.min(span - col - 104, 320)
@@ -265,9 +265,9 @@ function M.create(form, settings, group)
         kit.place(server.fingerprint, gx + col, gy + 150, span - col, 29)
         kit.place(labels.addresses, gx, gy + 191, col - 4, 24)
         kit.place(server.addresses, gx + col, gy + 186, span - col, 29)
-        kit.place(note, gx, gy + 224, span, 60)
-        local top = y + 342
-        gx, gy, span = kit.group(form, group + 1, t("sshd_reach"), x, top, w, 118)
+        kit.place(note, gx, gy + 224, span, 40)
+        local top = y + 314
+        gx, gy, span = kit.group(form, group + 1, t("sshd_reach"), x, top, w, 108)
         kit.place(check, gx, gy, col - 12, 30)
         kit.place(check_result, gx + col, gy + 4, span - col, 24)
         kit.place(wall_label, gx, gy + 45, col - 4, 24)
@@ -275,11 +275,11 @@ function M.create(form, settings, group)
         kit.place(wall_state, gx + col, gy + 45, math.max(80, span - col - buttons - 8), 24)
         kit.place(allow, gx + span - buttons, gy + 40, 96, 30)
         kit.place(revoke, gx + span - 112, gy + 40, 112, 30)
-        top = top + 130
-        gx, gy, span = kit.group(form, group + 2, t("sshd_model_group"), x, top, w, 106)
+        top = top + 120
+        gx, gy, span = kit.group(form, group + 2, t("sshd_model_group"), x, top, w, 104)
         kit.place(model, gx, gy, span, 26)
-        kit.place(model_note, gx, gy + 32, span, 44)
-        return top + 106 - y
+        kit.place(model_note, gx, gy + 30, span, 40)
+        return top + 104 - y
     end
 
     -- Hide every server control and its group boxes.

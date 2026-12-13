@@ -1119,6 +1119,29 @@ local function apply_settings(app)
     end
 end
 
+-- Build the callback that shows a Markdown file formatted, used by the text viewer and the command line.
+--@param app table Application.
+--@param owner integer Main window id for dialogs.
+--@return function Takes a path and opens the formatted reader for it in its own tab.
+local function rendered_reader(app, owner)
+    -- Open the formatted reader for one file.
+    --@param path string Markdown file.
+    --@return nil No return value.
+    --@effect Reuses the tab for this file or creates a new reader.
+    return function(path)
+        -- Keep a local document isolated from any conversation, even when the model is streaming.
+        --@param file string Selected file path.
+        --@param text string Original Markdown text.
+        --@return nil No return value.
+        --@effect Reuses the tab for this file or creates a new reader.
+        local function show_document(file, text)
+            local tab = utility(app, "file:" .. file:lower(), util.basename(file), "folder", false)
+            if tab then reader.show(tab, util.basename(file), text) end
+        end
+        reader.open(owner, path, show_document)
+    end
+end
+
 -- Route shared application commands, tab navigation and chat-only actions.
 --@param app table Outer application.
 --@param id integer Native menu command.
@@ -1150,34 +1173,34 @@ local function on_menu(app, id)
         local at = tabs.position(selected)
         tabs.move(deck, at, at + (id == menu.move_left and -1 or 1))
     elseif id == menu.config then
-        local tab = utility(app, "config", "config.ini", "file", true)
-        if not tab then return end
-        local source = require("yaca.ui.source")
-        -- Publish a local configuration tab without overwriting an ordinary source draft.
-        --@param state table Editor state with original bytes and newline style.
-        --@param path string Fixed portable INI path.
-        --@param text string Edited UTF-8 text with normalized line endings.
-        --@return table|nil New clean document, or nil on validation failure.
-        --@return string|nil Localizable reason for rejecting the edit.
-        --@effect Refreshes clean settings and connections only after a successful atomic write.
-        local function publish(state, path, text)
-            if path ~= app.settings.path or not state.raw then return nil, "code_conflict" end
-            local options = tabs.find(app.tabs, "options")
-            if M.preflight(app) or options and kit.changed(options) then return nil, "pending_ini" end
-            local bytes = require("yaca.text").encode(text:gsub("\n", state.newline), state.encoding)
-            if not bytes then return nil, "invalid_ini" end
-            local ok, err = config.replace(app.settings, state.raw, bytes)
-            if not ok then return nil, err end
-            if options then close_tab(options) end
-            app.profiles, app.new_profile = config.profiles(app.settings), nil
-            appearance.apply(app)
-            backup.configure(app)
-            saved()
-            local latest = assert(source.decode(bytes))
-            latest.path = path
-            return latest
+        -- config.ini opens in the Windows editor. Saved changes are taken over while yaca runs, so a
+        -- later settings change does not write the old text back over them.
+        local ok, err = native.ui_file(owner, app.settings.path, "edit")
+        if not ok then native.ui_message(owner, t("open_config"), tostring(err), "error") return end
+        if app.watch_config then app.watch_config() end
+        local deadline = native.now_ms() + 30 * 60 * 1000
+        -- Look for a saved change every two seconds for half an hour.
+        --@param none Captures the application.
+        --@return nil No return value.
+        --@effect Reloads settings after a valid external change and reports an invalid one once.
+        local function poll()
+            app.watch_config = nil
+            local adopted, problem = config.adopt(app.settings)
+            if adopted then
+                app.profiles, app.new_profile = config.profiles(app.settings), nil
+                local options = tabs.find(app.tabs, "options")
+                if options then close_tab(options) end
+                appearance.apply(app)
+                backup.configure(app)
+                saved()
+                if app.window then native.ui_text(app.window.status, t("config_adopted")) end
+            elseif problem and problem ~= app.config_problem then
+                native.ui_message(owner, t("open_config"), t("config_rejected", t(tostring(problem))), "warning")
+            end
+            app.config_problem = problem
+            if native.now_ms() < deadline and not app.quitting then app.watch_config = sched.after(2000, poll) end
         end
-        source.show(tab, app.settings.path, publish)
+        app.watch_config = sched.after(2000, poll)
     elseif id == menu.toggle then
         app.settings.sidebar = not app.settings.sidebar
         app.save_nav()
@@ -1187,10 +1210,10 @@ local function on_menu(app, id)
     elseif id == menu.more then
         -- The first five entries stay on the first level; the rest open from More.
         local actions = { "new", "workspace", "add_workspace", "about", "updates",
-            "open", "marked", "options", "editor", "document", "git", "help", "shortcuts" }
+            "open", "marked", "options", "editor", "git", "help", "shortcuts" }
         local key = native.ui_popup(deck.more, { t("new"), t("folders"), t("workspace_new"), t("about_short"), t("updates"),
-            t("history"), t("marked"), t("options"), t("editor_title"), t("reader"), t("git_title"), t("guide_title"), t("shortcuts") }, false,
-            { "chat", "folder", "plus", "info", "update", "search", "mark", "settings", "file", "file", "folder", "home", "keyboard" },
+            t("history"), t("marked"), t("options"), t("viewer_title"), t("menu_git"), t("guide_title"), t("shortcuts") }, false,
+            { "chat", "folder", "plus", "info", "update", "search", "mark", "settings", "file", "folder", "home", "keyboard" },
             6, t("more_pages"))
         if actions[key] then navigate(actions[key]) end
     elseif id == menu.admin or id == menu.restart then M.restart(app, chat, id == menu.admin)
@@ -1213,8 +1236,8 @@ local function on_menu(app, id)
         local ok, err = native.ui_file(owner, app.settings.data_dir, "folder")
         if not ok then native.ui_message(owner, t("about_data"), tostring(err), "error") end
     elseif id == menu.editor then
-        local tab = utility(app, "editor", t("editor_title"), "file", true)
-        if tab then require("yaca.ui.source").show(tab) end
+        local tab = utility(app, "viewer", t("viewer_title"), "file", false)
+        if tab then tab.viewer = require("yaca.ui.viewer").show(tab, app.settings, nil, rendered_reader(app, owner)) end
     elseif id == menu.zip then
         local tab = utility(app, "zip", t("zip"), "folder", false)
         if tab then require("yaca.ui.extract").show(tab, app.archive_path) end
@@ -1224,17 +1247,17 @@ local function on_menu(app, id)
         local tab = utility(app, "git:" .. path:lower(), t("git_title"), "folder", false)
         if tab then require("yaca.ui.git").show(tab, path) end
     elseif id == menu.document then
-        -- Keep a local document isolated from any conversation, even when the model is streaming.
-        --@param path string Selected file path.
-        --@param text string Original Markdown text.
-        --@return nil No return value.
-        --@effect Reuses the tab for this file or creates a new reader.
-        local function show_document(path, text)
-            local tab = utility(app, "file:" .. path:lower(), util.basename(path), "folder", false)
-            if tab then reader.show(tab, util.basename(path), text) end
-        end
-        reader.open(owner, app.document, show_document)
+        -- A Markdown file given on the command line opens formatted, any other file in the text viewer.
+        local document = app.document
         app.document = nil
+        if document and require("yaca.ui.ink").language(util.basename(document)) == "md" then
+            rendered_reader(app, owner)(document)
+            return
+        end
+        local tab = utility(app, "viewer", t("viewer_title"), "file", false)
+        if tab then tab.viewer = require("yaca.ui.viewer").show(tab, app.settings, nil, rendered_reader(app, owner)) end
+        local open = deck.active and deck.active.viewer
+        if open then open.open(document) end
     elseif id == menu.options then
         local tab = utility(app, "options", t("general"), "settings", true)
         if tab then dialogs.options(tab, app.settings, saved, navigate) end
@@ -2168,6 +2191,14 @@ function M.start(argv)
         app.archive_path = native.fs_full_path(argv[1])
         on_menu(app, window.MENU.zip)
     elseif extension == "md" or extension == "markdown" or extension == "mdown" then
+        local file = native.fs_full_path(argv[1])
+        local info = file and native.fs_stat(file)
+        if info and not info.dir then
+            app.document = file
+            on_menu(app, window.MENU.document)
+        end
+    elseif argv[1] and argv[1]:sub(1, 2) ~= "--" then
+        -- Any other file dropped on yaca.exe, such as a log, opens in the text viewer.
         local file = native.fs_full_path(argv[1])
         local info = file and native.fs_stat(file)
         if info and not info.dir then

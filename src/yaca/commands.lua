@@ -8,7 +8,7 @@ Description: Single typed registry for local chat commands, completion, argument
 local util = require("yaca.util")
 local t = require("yaca.i18n").t
 -- aliases: other names that complete and run like a registered command, such as /btw for /ask.
-local M = { names = {}, target = {}, records = {}, aliases = { btw = "ask" } }
+local M = { names = {}, target = {}, records = {}, aliases = { btw = "ask", editor = "view", markdown = "view" } }
 local sections = {
     { "menu_chat",
         { "ask", "btw", "cmd_ask", "question" }, { "new", "new", "new" }, { "stop", "stop", "stop" },
@@ -31,7 +31,7 @@ local sections = {
         { "next", "next", "next_tab" }, { "prev", "previous", "previous_tab" },
         { "move", "move", "cmd_move", "index" }, { "follow", "follow", "follow_latest" } },
     { "menu_tools",
-        { "editor", "editor", "editor_title" }, { "markdown", "document", "reader" },
+        { "view", "document", "viewer_title" },
         { "lua", "lua", "lua_title" }, { "zip", "zip", "zip" }, { "git", "git", "git_title" },
         { "data", "data", "open_data" }, { "config", "config", "open_config" } },
     { "options",

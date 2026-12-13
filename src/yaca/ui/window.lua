@@ -169,8 +169,7 @@ function M.shell(handlers)
             { id = M.MENU.permissions, text = t("menu_permissions") },
         } },
         { text = t("menu_tools"), items = {
-            { id = M.MENU.document, text = t("menu_document") .. "\tCtrl+M" },
-            { id = M.MENU.editor, text = t("editor_title") },
+            { id = M.MENU.document, text = t("viewer_title") .. "\tCtrl+M" },
             { id = M.MENU.lua, text = t("lua_title") .. "..." },
             { separator = true },
             { id = M.MENU.zip, text = t("menu_zip") },

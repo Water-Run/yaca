@@ -48,7 +48,7 @@ f.case("Close and restart with a pending editor event", function(root, data)
     f.configure(data, f.wire.listen())
     f.start(root, root)
     local main = f.control(nil, nil, "New chat  -  yaca")
-    for _, spec in ipairs({ {1212, "Lua", "Settings"}, {1022, "Code editor", "Code editor"} }) do
+    for _, spec in ipairs({ {1212, "Lua", "Settings"} }) do
         local form = f.menu(main, spec[1], spec[2])
         local source = f.rich(form)
         local original = op(source, "text")

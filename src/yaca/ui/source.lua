@@ -2,7 +2,7 @@
 Author: WaterRun
 Date: 2026-12-13
 File: source.lua
-Description: Small Unicode code editor with lossless text conversion, delayed syntax coloring, conflict checks and native open and save dialogs. The Lua runner shares the same editor.
+Description: Unicode source buffer with lossless text conversion, delayed syntax coloring, conflict checks and native open and save dialogs, used by the Lua page; the text viewer reuses its lexer.
 ]]
 
 local native = require("yaca.native")
@@ -200,79 +200,6 @@ function M.buffer(owner, form, language)
     kit.on(view.edit, "restyle", edited)
     paint()
     return view
-end
-
--- Open one independent editor document with a minimal native command bar.
---@param owner table Document descriptor.
---@param file string|nil Fixed path of a dedicated configuration tab.
---@param publish function|nil Validated replacement for a fixed-path document.
---@return nil No return value.
---@effect Owns one source buffer and retires its timers on closure.
-function M.show(owner, file, publish)
-    local form = kit.form(owner, { text = t("editor_title"), resize = true, min_width = 415, min_height = 240 })
-    local view = M.buffer(owner, form)
-    local buttons = {}
-    local names = file and { "code_save", "code_reload" } or { "code_new", "code_open", "code_save", "code_as" }
-    view.publish = publish
-    for i, label in ipairs(names) do
-        local id = kit.create("button", form, { text = t(label), primary = label == "code_save" })
-        buttons[i] = id
-        -- Handle a single document command.
-        --@param event table Toolbar click.
-        --@return nil No return value.
-        --@effect Prompts before discarding or overwriting any file.
-        kit.on(id, "click", function(event)
-            if file then
-                if i == 1 then view.save(false) else view.open(false, file) end
-            elseif i <= 2 then view.open(i == 1) else view.save(i == 4) end
-        end)
-    end
-    local label = kit.create("label", form, { text = t(file and "private_ini" or "reopen_encoding"), muted = true, end_ellipsis = true })
-    local selector
-    if not file then
-        selector = kit.create("combo", form)
-        -- Present the decoding used for this file without changing it as a side effect of saving.
-        --@param encoding string Label associated with the loaded bytes.
-        --@param path string|nil Path, or nil for a buffer with no file.
-        --@return nil No return value.
-        --@effect Disables reinterpreting text without an on-disk source.
-        function view.encoding(encoding, path)
-            for index, name in ipairs(codec.names) do
-                if name == encoding then kit.items(selector, codec.names, index) break end
-            end
-            native.ui_enable(selector, path ~= nil)
-        end
-        view.encoding("UTF-8")
-        -- Explicitly reopen a previously loaded file in a different code page.
-        --@param event table Encoding selection notification.
-        --@return nil No return value.
-        --@effect Delegates dirty-buffer handling and decoding to the document.
-        kit.on(selector, "select", function(event) view.reopen(codec.names[native.ui_index(selector)]) end)
-    end
-    -- Keep the editor flush with its document and reserve a file status line at the bottom.
-    --@param w integer Logical page width.
-    --@param h integer Logical page height.
-    --@return nil No return value.
-    --@effect Sizes the editor and its four commands.
-    kit.reflow(form, function(w, h)
-        local width = math.min(99, (w - 38) // 4)
-        for i, control in ipairs(buttons) do kit.place(control, 10 + (i - 1) * (width + 6), 8, width, 29) end
-        local stacked = w < (file and 505 or 743)
-        local x, y = stacked and 12 or 18 + #buttons * (width + 6), stacked and 45 or 8
-        kit.place(label, x, y + 5, w - x - (file and 15 or 150), 23)
-        if selector then kit.place(selector, w - 145, y, 132, 216) end
-        local top = stacked and 81 or 46
-        view.place(12, top, w - 24, h - top - 32)
-        kit.place(view.status, 12, h - 25, w - 24, 23)
-    end)
-    -- Retire the analysis timer after any pending discard confirmation.
-    --@param event table Close notification.
-    --@return nil No return value.
-    --@effect Releases this document.
-    kit.on(form, "close", function(event) view.close() kit.close_modal(form) end)
-    kit.show_modal(form, owner)
-    if file then view.open(false, file) end
-    native.ui_focus(view.edit)
 end
 
 return M

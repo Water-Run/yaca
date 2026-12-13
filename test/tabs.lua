@@ -2,11 +2,12 @@
 Author: WaterRun
 Date: 2026-12-13
 File: tabs.lua
-Description: Verify real tab drag hit testing, native order, focus-independent drafts, illustrated chapter navigation and close behavior in a disposable, private Yaca copy.
+Description: Verify real tab drag hit testing, native order, focus-independent drafts, illustrated chapter navigation, close behavior and text viewer paging in a disposable, private Yaca copy.
 ]]
 
 package.path = "src/?.lua;" .. package.path
 local f = require("test.fixture")
+local native = require("yaca.native")
 local op = f.op
 
 -- Move the oldest document past two tabs without activating it or disturbing a draft.
@@ -82,35 +83,39 @@ f.case("Tab drag, draft and keyboard order", function(root, data)
     f.exit(0)
 end)
 
--- Verify that the Settings link opens an independent editor, not the normal unsaved source tab.
+-- Open a file of about ten pages from the command line and turn pages in the text viewer.
 --@param root string Disposable installation.
 --@param data string Synthetic blank settings directory.
 --@return nil No return value.
---@effect Edits one safe numeric property and checks the visible editor on return.
---@error Raises for a lost draft, incorrect save path or inaccessible INI page.
-f.case("Configuration link and independent editor", function(root, data)
+--@effect Writes one sample file and reads it only through the viewer.
+--@error Raises when the viewer loads the whole file or a page does not change.
+f.case("Text viewer pages through a large file", function(root, data)
     f.configure(data)
-    f.start(root, root)
-    local main = f.control(nil, nil, "New chat  -  yaca")
-    local page = f.menu(main, 1022, "Code editor")
-    local source = f.rich(page)
-    op(source, "text", "local draft = 42")
-    local general = f.menu(main, 1206, "General")
-    f.click(general, "Open configuration file")
-    f.control(nil, nil, "config.ini  -  yaca")
-    local edit = f.rich(main)
-    local raw = op(edit, "text")
-    assert(raw:find("[Yaca]", 1, true))
-    op(edit, "text", (raw:gsub("RecentCount%s*=%s*12", "RecentCount = 27")))
-    f.click(main, "Save")
-    -- Wait for the real editor replacement and typed reload.
-    --@param none Uses the synthetic application directory.
-    --@return boolean True when the changed count is visible on disk.
-    f.until_ready(function() return require("yaca.config").load(data).recent_limit == 27 end, "config editor")
-    f.menu(main, 1022, "Code editor")
-    assert(op(source, "text") == "local draft = 42")
-    op(source, "text", "")
-    f.wait(420)
+    local lines = {}
+    for i = 1, 30000 do lines[i] = string.format("line %05d local value = %d -- note", i, i) end
+    local file = root .. "\\sample.lua"
+    assert(native.fs_write(file, table.concat(lines, "\r\n"), true))
+    f.start(root, file)
+    local main = f.control(nil, nil, "sample.lua  -  yaca")
+    local view = f.rich(main)
+    -- Wait for the first page.
+    --@param none Uses the viewer document.
+    --@return boolean True once the first line is shown.
+    f.until_ready(function() return op(view, "text"):find("^line 00001") ~= nil end, "first page")
+    assert(#op(view, "text") < 200000, "the viewer must not load the whole file")
+    f.click(main, "Next page")
+    -- Wait for the second page, which starts on a later line.
+    --@param none Uses the viewer document.
+    --@return boolean True once the page changed.
+    f.until_ready(function()
+        local first = tonumber(op(view, "text"):match("^line (%d+)"))
+        return first and first > 3000
+    end, "second page")
+    f.click(main, "Previous page")
+    -- Wait for the first page again.
+    --@param none Uses the viewer document.
+    --@return boolean True once the first line is shown again.
+    f.until_ready(function() return op(view, "text"):find("^line 00001") ~= nil end, "back to the first page")
     op(main, "close")
     f.exit(0)
 end)

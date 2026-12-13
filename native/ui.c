@@ -836,8 +836,9 @@ static void paint_link(const ui_handle *handle, const DRAWITEMSTRUCT *item)
     SIZE extent;
     SelectObject(dc, g_font_small ? g_font_small : g_font_ui);
     SetBkMode(dc, TRANSPARENT);
-    /* Right-aligned, so the lamp and caption end under the field's trailing button. */
-    if (GetTextExtentPoint32W(dc, text, length, &extent))
+    /* Right-aligned, so the lamp and caption end under the field's trailing button; a status line
+       created with left = true starts at the left edge instead. */
+    if (!handle->align_left && GetTextExtentPoint32W(dc, text, length, &extent))
       rect.left = max(rect.left + scale(3), rect.right - scale(3) - scale(15) - extent.cx);
     connection_light(dc, &rect, state);
     if (hover && state != 4) SetTextColor(dc, palette(yaca_fx_color(state ? signal_color(state) : GRAY50, BLUE, hover), COLOR_WINDOWTEXT));

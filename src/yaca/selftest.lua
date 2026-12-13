@@ -240,6 +240,9 @@ function M.ui(app_module, directory)
         page(menu.updates, "updates.bmp")
         page(menu.permissions, "permissions.bmp")
         page(menu.ssh, "ssh.bmp")
+        page(menu.sshd, "sshd.bmp")
+        page(menu.prompts, "prompts.bmp")
+        page(menu.editor, "viewer.bmp")
         page(menu.sounds, "sounds.bmp")
         page(menu.lua, "lua.bmp")
         page(menu.credits, "credits.bmp")
@@ -248,8 +251,8 @@ function M.ui(app_module, directory)
         for _, size in ipairs({ { 1024, 768 }, { 800, 600 } }) do
             native.ui_move(app.root, 0, 0, size[1], size[2], true)
             pause(250)
-            for _, key in ipairs({ "options", "connections", "modes", "appearance", "sounds", "priorities", "ssh",
-                "shells", "lua", "storage", "help", "workspace", "about" }) do
+            for _, key in ipairs({ "options", "connections", "modes", "prompts", "appearance", "sounds", "priorities",
+                "ssh", "sshd", "shells", "lua", "storage", "editor", "help", "workspace", "about" }) do
                 app.menu(menu[key])
                 pause(260)
                 audit(key .. "@" .. size[1] .. "x" .. size[2])

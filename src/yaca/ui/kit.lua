@@ -99,6 +99,11 @@ function M.show_field(id, visible, locked)
         if eyes[id].hidden then M.mask(id, false) end
         native.ui_show(eyes[id].button, not eyes[id].hidden)
     end
+    -- A number field's arrows and reset button come and go with it.
+    if numbers[id] then
+        native.ui_show(numbers[id].spin, visible)
+        native.ui_show(numbers[id].reset, visible)
+    end
     native.ui_show(id, visible)
 end
 

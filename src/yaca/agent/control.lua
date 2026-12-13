@@ -8,7 +8,7 @@ Description: Typed application actions combining the portable access preference 
 local permission = require("yaca.agent.permission")
 local M = { modes = { "off", "readonly", "control" } }
 M.pages = { general = "options", appearance = "appearance", models = "connections", permissions = "modes",
-    input = "priorities", remote = "ssh", storage = "storage", shells = "shells", lua = "lua", editor = "editor",
+    input = "priorities", remote = "ssh", storage = "storage", shells = "shells", lua = "lua", viewer = "editor",
     git = "git", help = "help", shortcuts = "shortcuts", credits = "credits", about = "about", history = "open",
     workspaces = "workspace", marked = "marked", updates = "updates", scope = "permissions", zip = "zip",
     commands = "commands", notices = "notices" }

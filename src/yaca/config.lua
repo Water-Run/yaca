@@ -227,6 +227,7 @@ local function read_settings(data_dir, document, source)
         high_contrast = ini.get(document, "Interface", "HighContrast") == "1",
         prefer_sans = ini.get(document, "Interface", "PreferSans") ~= "0",
         prefer_mono = ini.get(document, "Interface", "PreferMono") ~= "0",
+        viewer_highlight = ini.get(document, "Interface", "ViewerHighlight") ~= "0",
         data_dir = data_dir,
         document = document,
         protocol = protocol,
@@ -399,6 +400,7 @@ function M.save(settings, fill, preferences_only)
         ini.set(document, "Interface", "HighContrast", settings.high_contrast and "1" or "0")
         ini.set(document, "Interface", "PreferSans", settings.prefer_sans == false and "0" or "1")
         ini.set(document, "Interface", "PreferMono", settings.prefer_mono == false and "0" or "1")
+        ini.set(document, "Interface", "ViewerHighlight", settings.viewer_highlight == false and "0" or "1")
         -- The temporary SSH server section appears once it has been used. Its password is never saved.
         if (settings.sshd_user or "") ~= "" or ini.get(document, "SSHServer", "Port") or settings.sshd_model == false
             or ini.get(document, "SSHServer", "ModelControl") then
@@ -500,15 +502,12 @@ local function validate(bytes)
     return document
 end
 
--- Check and publish a hand-edited configuration, preserving comments and the original INI ordering.
---@param settings table Live application settings.
---@param original string Original editor bytes used for conflict detection.
---@param bytes string New UTF-8 document, at most one MiB.
---@return boolean|nil True after the locked disk replacement and in-memory refresh.
---@return string|nil Localizable error on invalid values, stale data or failed writes.
---@effect Replaces only the known INI under the same revision lock used by the settings form.
-function M.replace(settings, original, bytes)
-    if settings.source ~= original then return nil, "code_conflict" end
+-- Check a complete INI text and build the settings it describes, keeping session passwords of unchanged remotes.
+--@param settings table Current settings.
+--@param bytes string Candidate config.ini bytes.
+--@return table|nil Fresh settings.
+--@return string|nil "invalid_ini" when the text is not a valid configuration.
+local function candidate(settings, bytes)
     local doc = #bytes <= 1048576 and validate(bytes)
     if not doc or ini.get(doc, "Yaca", "Format") ~= "2" then return nil, "invalid_ini" end
     for _, field in ipairs({ { "Interface", "RecentCount", "recent_limit" }, { "Log", "SizeMB", "log_size" },
@@ -532,6 +531,33 @@ function M.replace(settings, original, bytes)
             old.alias == target.alias and old.user == target.user and old.fingerprint == target.fingerprint and
             old.key == target.key then target.secret = old.secret end
     end
+    return fresh
+end
+
+-- Take over config.ini after it was changed outside yaca, for example in Notepad.
+--@param settings table Live settings, updated in place.
+--@return boolean|nil True when new settings were applied, false when the file is unchanged.
+--@return string|nil "invalid_ini" or a read error when the file cannot be used; the old settings stay.
+function M.adopt(settings)
+    local bytes, err = native.fs_read(settings.path, 1048577)
+    if not bytes then return nil, err end
+    if bytes == settings.source then return false end
+    local fresh, problem = candidate(settings, bytes)
+    if not fresh then return nil, problem end
+    for key, value in pairs(fresh) do settings[key] = value end
+    return true
+end
+
+-- Replace config.ini with edited text, refusing when it changed on disk since it was read.
+--@param settings table Live settings, updated in place on success.
+--@param original string Bytes the edit started from.
+--@param bytes string New file bytes.
+--@return boolean|nil True after the file was written and loaded.
+--@return string|nil User-facing error key or native diagnostic.
+function M.replace(settings, original, bytes)
+    if settings.source ~= original then return nil, "code_conflict" end
+    local fresh, problem = candidate(settings, bytes)
+    if not fresh then return nil, problem end
     -- Recheck the exact file under the exclusive lock to protect concurrent portable instances.
     --@param none Captures the fixed path and the two checked generations.
     --@return boolean|nil True if the file was replaced.
