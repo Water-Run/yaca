@@ -368,6 +368,8 @@ function M.show(tab, settings, keys, navigate)
         kit.on(view.transcript, "chapter", step)
         kit.on(search, "change", filter)
         kit.on(topics, "select", show)
+        -- Selecting a row while the list still has its creation size scrolls past the first heading.
+        layout()
         filter()
     end
     -- Activate the companion page without losing the selected chapter.
@@ -376,7 +378,6 @@ function M.show(tab, settings, keys, navigate)
     --@effect Opens or selects the other tab.
     kit.on(link, "click", function(event) navigate("shortcuts") end)
     kit.on(form, "resize", layout)
-    layout()
     kit.show_modal(form, tab)
     native.ui_focus(search or view.transcript)
 end

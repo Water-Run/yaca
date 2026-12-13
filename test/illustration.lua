@@ -26,6 +26,9 @@ for _, language in ipairs({ "zh", "en" }) do
         local rich = f.rich(page)
         local zoom = t("picture_smaller") .. "  (Esc)"
         f.wait(340)
+        local initial = f.control(page, "ListBox")
+        assert(op(initial, "selection") == 2 and op(initial, "viewport") == 0,
+            "the introduction and the first heading must both be visible")
         for pass = 1, 2 do
             op(rich, "highlight", 3, 8)
             op(rich, "scrollbar", 6)
