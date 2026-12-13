@@ -74,6 +74,24 @@ LPeg、PCRE2、libyaml，并补充 libarchive 新增单元的版权人和 NetBSD
 - 中文提示音页的 `sound_question` 与 `sound_approval` 都显示为“需要确认”，
   英文分别为 Confirmation 和 Approval needed。
 
+以上四处已在 `2a44b62` 修正：导引改为记事本打开配置文件并说明接管方式，命令行
+主题列出压缩包和其他文件，编码说明指向文本查看器状态栏；`Ctrl+M` 标为文本查看器，
+`save_binding` 改为“保存当前设置页或连接”；致谢列表加入四个新库；操作组提示音
+改名“等待批准”。同一提交把标志渲染的缓存改为按尺寸、主题和表情至多保留三份静态
+图层，欢迎页、关于页和外观预览不再互相使对方的缓存失效。
+
+最终构建（`2a44b62` 之后的本机构建，9,408,512 字节）的 Windows Server 2008 SP2 x64
+实机结果：`--selftest-core` 通过；`--lua-stdio` 的扩展模式逐项调用 regex、diff、fmt、
+version、uuid、yaml、toml、hash、`win.reg`（读出 ProductName）、`win.processes`、
+`win.services`、`win.events`（System 日志）、`win.info`、`win.drives`、`pe.read`
+（WOW64 文件重定向下读到 x86 的 kernel32）和 `net.resolve`，全部成功；
+`--selftest-ui` 为 `result=PASS`、`layout issues 0`、`guide chapters 12 + 20`。
+
+已知显示差异：断开的远程桌面会话以 16 位色运行时，经离屏缓冲绘制的控件背景按
+RGB565 截断（画布色 `#0F0F11` 变为 `#080C10`），与直接绘制的背景略有色差，例如
+SSH 页状态灯一行。32 位色下没有差异。如需在 16 位色显示器上完全一致，可把深色
+调色板的背景色改为 RGB565 可精确表示的值。
+
 尚待完成：独立人工语义复核、目标资格验证。XP SP3 与 Windows 7 SP1 仍只做逻辑核对。
 
 ## 2026-12-13 晚间：对话样式与 README 重写
