@@ -1094,7 +1094,7 @@ local function apply_settings(app)
             local view = chat.window
             if chat.agent.running then
                 chat.settings.user_rules, chat.settings.user_prompt = app.settings.user_rules, app.settings.user_prompt
-                for _, key in ipairs({ "shell_order", "remotes", "control_mode", "prompt_style", "review_seconds",
+                for _, key in ipairs({ "shell_order", "remotes", "control_mode", "control_modes", "prompt_style", "review_seconds",
                     "lua_enabled", "lua_libraries", "lua_timeout", "lua_budget" }) do
                     chat.settings[key] = app.settings[key]
                 end
@@ -1757,6 +1757,11 @@ function M.start(argv)
     --@return nil No return value.
     --@effect Executes a tab or conversation command.
     app.menu = function(id) on_menu(app, id) end
+    -- Redraw one chat's mode buttons and status after the yaca tool changed its permission mode.
+    --@param chat table Conversation whose settings changed.
+    --@return nil No return value.
+    --@effect Repaints the chat footer and its tab state.
+    app.refresh_chat = function(chat) refresh(chat) end
     -- Submit a message from the specific chat that generated the event.
     --@param chat table Document state.
     --@param text string User input.

@@ -1072,7 +1072,7 @@ end
 --@effect Updates connection priority without requiring a second confirmation after each edit.
 function M.connections(owner, app, edit, publish)
     local title = t("connections")
-    local dialog = kit.form(owner, { text = title, resize = true, min_width = 476, min_height = 451 })
+    local dialog = kit.form(owner, { text = title, resize = true, min_width = 476, min_height = 487 })
     local empty = kit.create("label", dialog, { text = t("connection_empty"), heading = true })
     local first = kit.create("label", dialog, { text = t("connection_first"), muted = true })
     local hint = kit.create("label", dialog, { text = t("order_hint"), muted = true })
@@ -1082,6 +1082,8 @@ function M.connections(owner, app, edit, publish)
     local limits = kit.create("label", dialog, { muted = true, small = true })
     local detail = kit.create("label", dialog, { muted = true, end_ellipsis = true })
     local check = kit.create("button", dialog, { text = t("test"), symbol = "light" })
+    local key_state = kit.create("label", dialog, { muted = true, end_ellipsis = true })
+    local lock = kit.create("button", dialog, { text = t("key_unlock") })
     local up = kit.create("button", dialog, { text = t("move_up") })
     local down = kit.create("button", dialog, { text = t("move_down") })
     local add = kit.create("button", dialog, { text = t("add_connection"), symbol = "plus", primary = true })
@@ -1097,10 +1099,10 @@ function M.connections(owner, app, edit, publish)
     local function arrange(w, h)
         local count = #app.profiles
         last_width, last_height, last_count = w, h, count
-        local bottom = h - 135
+        local bottom = h - 171
         local x, y, span = kit.group(dialog, 1, title, 12, 6, w - 24, count == 0 and 151 or bottom - 16)
         local edge = x + span - 112
-        for _, control in ipairs({ hint, list, modify, remove, up, down, note, check, detail, summary, limits }) do
+        for _, control in ipairs({ hint, list, modify, remove, up, down, note, check, detail, summary, limits, key_state }) do
             native.ui_show(control, count > 0)
         end
         native.ui_show(empty, count == 0)
@@ -1120,12 +1122,14 @@ function M.connections(owner, app, edit, publish)
         kit.place(down, edge, y + 190, 112, 30)
         kit.place(list, x, y + 30, span - 124, bottom - y - 96)
         kit.place(note, x, bottom - 56, span, 38)
-        x, y, span = kit.group(dialog, 2, t("selected_connection"), 12, bottom, w - 24, 124)
+        x, y, span = kit.group(dialog, 2, t("selected_connection"), 12, bottom, w - 24, 160)
         kit.place(summary, x, y, span, 23)
         kit.place(limits, x, y + 24, span, 32)
+        kit.place(key_state, x, y + 63, span - 132, 24)
+        kit.place(lock, x + span - 124, y + 58, 124, 30)
         local test_width = math.min(174, span * 38 // 100)
-        kit.place(check, x, y + 60, test_width, 31)
-        kit.place(detail, x + test_width + 12, y + 63, span - test_width - 12, 25)
+        kit.place(check, x, y + 96, test_width, 31)
+        kit.place(detail, x + test_width + 12, y + 99, span - test_width - 12, 25)
     end
     kit.reflow(dialog, arrange)
     -- Keep a pending probe local while allowing a completed test to be reused by any view.
@@ -1156,6 +1160,16 @@ function M.connections(owner, app, edit, publish)
         native.ui_text(detail, state.detail or t("probe_hint"))
         native.ui_tip(detail, state.detail or t("probe_hint"))
         native.ui_enable(check, selected ~= nil and not running)
+        -- Storage and, for a password record, whether this run has already unlocked it.
+        local method = selected and secret.mode(selected) or "plain"
+        local stored = selected and ((selected.protected_key or "") ~= "" or (selected.api_key or "") ~= "")
+        local state_key = not selected and "" or not stored and "key_state_none" or method == "password"
+            and (secret.locked(selected) and "key_state_locked" or "key_state_open") or "key_state_" .. method
+        native.ui_text(key_state, state_key == "" and "" or t(state_key))
+        native.ui_tip(key_state, state_key == "" and "" or t(state_key))
+        native.ui_show(lock, method == "password" and #rows > 0)
+        native.ui_text(lock, t(selected and secret.locked(selected) and "key_unlock" or "key_lock"))
+        native.ui_enable(lock, method == "password" and not running)
     end
     -- Refresh available names, icons and latency without disclosing credential values or URL queries.
     --@param event table|nil Activation or update notification.
@@ -1174,6 +1188,19 @@ function M.connections(owner, app, edit, publish)
         app.saved_profile = nil
         selection()
     end
+    -- Unlock a password-protected key on request, or lock it again so the next use asks for the password.
+    --@param event table Button click.
+    --@return nil No return value.
+    --@effect Opens the password prompt or drops the key from this process; never writes the record.
+    kit.on(lock, "click", function(event)
+        if running or not selected or secret.mode(selected) ~= "password" then return end
+        if secret.locked(selected) then
+            if keys.ready(owner.root, selected, selection) then selection() end
+        else
+            secret.forget(selected)
+            selection()
+        end
+    end)
     -- Start a synthetic ping from the list without entering an editor.
     --@param event table Test click.
     --@return nil No return value.
@@ -1371,6 +1398,9 @@ function M.options(owner, settings, saved, navigate)
     local app_modes = require("yaca.agent.control").modes
     local access = kit.radios(form, { t("app_off"), t("app_read"), t("app_control") }, index_of(app_modes, settings.control_mode))
     local access_hint = kit.create("label", form, { text = t("app_access_note"), muted = true, small = true })
+    local mode_switch = kit.create("check", form, { text = t("app_modes") })
+    native.ui_checked(mode_switch, settings.control_modes == true)
+    native.ui_enable(mode_switch, settings.control_mode == "control")
     local count = kit.create("edit", form, { text = tostring(settings.recent_limit) })
     kit.number(form, count, "recent_limit", t("recent_limit"), 12)
     local note = kit.create("label", form, { text = t("recent_hint"), small = true, muted = true })
@@ -1421,7 +1451,7 @@ function M.options(owner, settings, saved, navigate)
         kit.place(note, wide and x or rx + 286, wide and y + 38 or ry,
             wide and span or span - 286, 38)
         local stack = wide and 0 or 30
-        native.ui_extent(form, 786 + offset + stack)
+        native.ui_extent(form, 818 + offset + stack)
         x, y, span = kit.group(form, 5, t("data_files"), 12, 438 + offset, page, 235 + stack)
         local links = i18n.language == "zh" and 276 or 386
         kit.place(directory, x, y + 3, wide and span - links - 8 or span, 22)
@@ -1435,9 +1465,10 @@ function M.options(owner, settings, saved, navigate)
         kit.place(spot_note, x, y + 68, span, 40)
         kit.place(move, x, y + 112, 160, 32)
         kit.place(reset, x + span - 180, y + 112, 180, 32)
-        x, y, span = kit.group(form, 6, t("app_access"), 12, 683 + offset + stack, page, 96)
+        x, y, span = kit.group(form, 6, t("app_access"), 12, 683 + offset + stack, page, 128)
         kit.radio_row(access, x, y, span, 142)
         kit.place(access_hint, x, y + 30, span, 37)
+        kit.place(mode_switch, x, y + 66, span, 26)
     end
     kit.reflow(form, arrange)
     -- Persist independent general choices and reject an out-of-range recent count.
@@ -1449,6 +1480,7 @@ function M.options(owner, settings, saved, navigate)
         local n = config.number("recent_limit", native.ui_text(count))
         local ok, err = config.change(settings, { recent_limit = n, language = LANGUAGES[kit.radio_index(languages)],
             control_mode = app_modes[kit.radio_index(access)],
+            control_modes = native.ui_checked(mode_switch),
             date_style = native.ui_index(date), clock12 = kit.radio_index(clock) == 2,
             tray = native.ui_checked(icon), close_to_tray = kit.radio_index(tray) == 2,
             confirm_exit = native.ui_checked(warning),
@@ -1462,8 +1494,10 @@ function M.options(owner, settings, saved, navigate)
             local dpi = native.ui_scale(96)
             native.ui_layout(form, arrange, w * 96 // dpi, h * 96 // dpi)
         end
+        native.ui_enable(mode_switch, settings.control_mode == "control")
         if ok then saved() end
     end
+    kit.on(mode_switch, "click", apply)
     for _, choices in ipairs({ languages, clock, access, tray }) do
         for _, button in ipairs(choices) do kit.on(button, "click", apply) end
     end

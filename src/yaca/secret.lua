@@ -20,7 +20,7 @@ function M.mode(row)
     local data = row.protected_key or ""
     if data == "" then return "plain" end
     if data:match("^win1:%x+$") then return "windows" end
-    if data:match("^pw1:%x+$") then return "password" end
+    if data:match("^pw[12]:%x+$") then return "password" end
     return "invalid"
 end
 
@@ -72,6 +72,13 @@ function M.forget(row)
     if row.protected_key and row.protected_key ~= "" then active[identity(row)] = nil end
 end
 
+-- Tell whether a password-protected key is still locked in this run.
+--@param row table Saved profile.
+--@return boolean True for a password record whose key has not been unlocked yet.
+function M.locked(row)
+    return M.mode(row) == "password" and active[identity(row)] == nil
+end
+
 -- Check the current logon session with a nonsecret round trip, since a service token may lack a usable profile.
 --@param none No arguments.
 --@return boolean True only when the current user can both seal and open a test value.
@@ -106,7 +113,8 @@ end
 --@param row table Private candidate for encryption or immutable profile for unlocking.
 --@param password string User-entered UTF-8 password.
 --@param key string|nil API key for encryption or nil to open an existing blob.
---@param done function Receives success without exposing password or key as UI data.
+--@param done function Receives success, and on failure the reason when the record tells it: "password" for a
+-- wrong password, "damaged" for a correct password with altered or foreign key data. Never the key itself.
 --@return function|nil Cancellation callback or nil on immediate validation failure.
 --@effect Publishes a new envelope only on success. Passwords are never assigned to profile fields.
 function M.password(row, password, key, done)
@@ -116,7 +124,9 @@ function M.password(row, password, key, done)
     local digest = binding(row, "password")
     local entropy = key and native.random_bytes(28) or nil
     if not digest or not input or (key and not entropy) or (not key and M.mode(row) ~= "password") then return nil end
-    local id = native.secret_start(input, password, digest, entropy)
+    -- New records use the v2 envelope, whose check value separates a wrong password from damaged data.
+    local checked = key ~= nil or (row.protected_key or ""):sub(1, 4) == "pw2:"
+    local id = native.secret_start(input, password, digest, entropy, checked)
     if not id then return nil end
     -- Stop receiving worker notifications after user cancellation or retirement.
     --@param none Uses the unique job id.
@@ -129,8 +139,11 @@ function M.password(row, password, key, done)
     --@effect Stores a verified credential only in this process and finishes the requesting dialog.
     sched.on("secret", id, function(event)
         detach()
-        if event.type ~= "done" or not event.data then done(false) return end
-        if key then row.api_key, row.protected_key = "", "pw1:" .. util.hex(event.data) end
+        if event.type ~= "done" or not event.data then
+            done(false, (event.type == "password" or event.type == "damaged") and event.type or nil)
+            return
+        end
+        if key then row.api_key, row.protected_key = "", "pw2:" .. util.hex(event.data) end
         active[identity(row)] = key or event.data
         done(true)
     end)

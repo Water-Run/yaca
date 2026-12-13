@@ -16,7 +16,9 @@ local read = { "status", "help", "tabs", "settings", "models", "recent", "marked
     "view", "commands", "find_chat" }
 local write = { "open", "theme", "navigation", "mark", "new_chat", "select_tab", "move_tab", "close_tab",
     "previous", "next", "back", "set", "reorder", "fold", "select_model", "reasoning", "open_chat", "follow",
-    "topic", "zoom", "preview", "test_model", "filter", "open_marked", "open_id", "rename", "workspace" }
+    "topic", "zoom", "preview", "test_model", "filter", "open_marked", "open_id", "rename", "workspace", "mode" }
+-- Permission modes the tool may select, by the names the user sees on the buttons and commands.
+M.permission_names = { std = "standard", standard = "standard", readonly = "readonly", yolo = "yolo", user = "user" }
 M.switches = { animate = true, high_contrast = true, prefer_sans = true, prefer_mono = true, clock12 = true,
     reverse = true, tray = true, close_to_tray = true, confirm_exit = true, automatic = true, sidebar = true }
 M.bounds = { text_scale = { 80, 150 }, recent_limit = { 1, 100 }, date_style = { 1, 4 },
@@ -101,6 +103,9 @@ function M.capability(settings, action, value)
     if action == "theme" and (value == "light" or value == "dark" or value == "time") then return "write" end
     if (action == "navigation" or action == "mark") and (value == "on" or value == "off") then return "write" end
     if action == "new_chat" then return "write" end
+    -- Switching the permission mode is a separate opt-in, off by default, so the model cannot widen its
+    -- own tool rights through this tool unless the user has allowed it.
+    if action == "mode" and settings.control_modes and M.permission_names[arg] then return "write" end
 end
 
 -- List only the operations available in this session.
@@ -111,7 +116,9 @@ function M.actions(settings)
     if not settings or not settings.control_mode then return result end
     if M.capability(settings, "status") then result = { table.unpack(read) } end
     if M.capability(settings, "new_chat") then
-        for _, name in ipairs(write) do result[#result + 1] = name end
+        for _, name in ipairs(write) do
+            if name ~= "mode" or settings.control_modes then result[#result + 1] = name end
+        end
     end
     return result
 end
@@ -124,6 +131,9 @@ function M.help(settings)
         "Operate the portable Windows application Yaca with this tool. Use action and optional string value.",
         "Chats have independent workspaces, drafts, permissions and reasoning. Never approve tools, change permission rules or request credentials.",
     }
+    if settings and settings.control_modes and M.capability(settings, "mode", "std") then
+        info[#info + 1] = "mode(std|readonly|yolo|user) switches the requesting chat's permission mode. Use it only when the user asks for that mode. Yolo may need the user's confirmation."
+    end
     if M.capability(settings, "status") then
         info[#info + 1] = "Read status for the requesting chat, view for the displayed page and tabs for tab positions. view also lists open dialogs and message boxes, the transcript's painting state and recent interface errors; check it after any action. Use commands for local shortcuts or find_chat with a title fragment for IDs."
     end

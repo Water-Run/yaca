@@ -289,7 +289,7 @@ local function contract(agent, context)
     local style, standing = frozen.style or settings.prompt_style, frozen.rules or settings.prompt_rules
     local extra = frozen.user or settings.user_prompt
     if context.mode == settings.permission and context.user_rules == settings.user_rules
-        and context.control_mode == settings.control_mode
+        and context.control_mode == settings.control_mode and context.control_modes == settings.control_modes
         and context.ssh == settings.remotes and context.shell_order == settings.shell_order
         and context.lua_enabled == settings.lua_enabled and context.lua_budget == settings.lua_budget
         and context.lua_libraries == settings.lua_libraries
@@ -301,7 +301,7 @@ local function contract(agent, context)
     context.lua_enabled, context.lua_budget, context.lua_timeout = settings.lua_enabled, settings.lua_budget, settings.lua_timeout
     context.lua_libraries = settings.lua_libraries
     context.prompt_style = style
-    context.control_mode = settings.control_mode
+    context.control_mode, context.control_modes = settings.control_mode, settings.control_modes
     context.mode = settings.permission
     local rules = permission.matrix(context.mode, settings.user_rules)
     context.shells = tools.shells(rules.Shell ~= "deny")

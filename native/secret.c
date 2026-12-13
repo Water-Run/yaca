@@ -93,12 +93,13 @@ static int windows_secret(lua_State *L)
  * @field secret_size size_t Length of the UTF-8 password.
  * @field secret unsigned_char[1024] Temporary password bytes.
  * @field binding unsigned_char[32] Hash of version and service identity.
- * @field envelope unsigned_char[8240] Salt, nonce, authentication tag and ciphertext.
+ * @field checked int Nonzero for the v2 envelope, which also stores a password check value.
+ * @field envelope unsigned_char[8240] Salt, nonce, optional check value, authentication tag and ciphertext.
  * @field key_text unsigned_char[8192] Plaintext storage until the result is queued.
  */
 typedef struct secret_job {
   LONG id;
-  int open;
+  int open, checked;
   size_t size, secret_size;
   unsigned char secret[1024], binding[32], envelope[8240], key_text[8192];
 } secret_job;
@@ -106,6 +107,8 @@ typedef struct secret_job {
 static LONG serial;
 
 /* Derive the envelope key and authenticate all bytes before revealing plaintext.
+ * A v2 envelope also keeps 16 bytes of the derived material, so a wrong password ("password") can be
+ * told apart from a correct password with damaged or foreign data ("damaged").
  * @param context LPVOID Owned secret_job pointer.
  * @return DWORD result Always zero after queueing success or failure.
  * @effect Sends only a verified result to the registered Lua completion callback.
@@ -114,30 +117,42 @@ static LONG serial;
 static DWORD WINAPI derive(LPVOID context)
 {
   secret_job *job = context;
-  unsigned char key[32];
-  unsigned char *salt = job->envelope, *nonce = salt + 16, *tag = nonce + 12, *cipher = tag + 16;
+  unsigned char derived[48];
+  unsigned char *salt = job->envelope, *nonce = salt + 16, *check = nonce + 12;
+  unsigned char *tag = job->checked ? check + 16 : check, *cipher = tag + 16;
+  const char *outcome = "failed";
   mbedtls_gcm_context gcm;
   mbedtls_gcm_init(&gcm);
   int status = mbedtls_pkcs5_pbkdf2_hmac_ext(MBEDTLS_MD_SHA256, job->secret, job->secret_size,
-                                            salt, 16, 600000, sizeof(key), key);
-  if (!status) status = mbedtls_gcm_setkey(&gcm, MBEDTLS_CIPHER_ID_AES, key, 256);
-  if (!status && job->open)
+                                            salt, 16, 600000, job->checked ? 48 : 32, derived);
+  if (!status && job->checked && job->open) {
+    unsigned char difference = 0;
+    for (int i = 0; i < 16; ++i) difference |= (unsigned char)(check[i] ^ derived[32 + i]);
+    if (difference) { status = -1; outcome = "password"; }
+  }
+  if (!status) status = mbedtls_gcm_setkey(&gcm, MBEDTLS_CIPHER_ID_AES, derived, 256);
+  if (!status && job->open) {
     status = mbedtls_gcm_auth_decrypt(&gcm, job->size, nonce, 12, job->binding, 32, tag, 16, cipher, job->key_text);
-  else if (!status)
+    if (status && job->checked) outcome = "damaged";
+  } else if (!status) {
+    if (job->checked) memcpy(check, derived + 32, 16);
     status = mbedtls_gcm_crypt_and_tag(&gcm, MBEDTLS_GCM_ENCRYPT, job->size, nonce, 12, job->binding, 32,
                                        job->key_text, cipher, 16, tag);
+  }
   mbedtls_gcm_free(&gcm);
-  mbedtls_platform_zeroize(key, sizeof(key));
+  mbedtls_platform_zeroize(derived, sizeof(derived));
   const unsigned char *result = job->open ? job->key_text : job->envelope;
-  yaca_event_push("secret", job->id, status ? "failed" : "done", 0,
-                  status ? NULL : (const char *)result, status ? 0 : job->size + (job->open ? 0 : 44));
+  size_t overhead = job->checked ? 60 : 44;
+  yaca_event_push("secret", job->id, status ? outcome : "done", 0,
+                  status ? NULL : (const char *)result, status ? 0 : job->size + (job->open ? 0 : overhead));
   mbedtls_platform_zeroize(job, sizeof(*job));
   free(job);
   return 0;
 }
 
-/* Lua: secret_start(bytes, password, binding, random) protects or unlocks a v1 record.
- * @param L lua_State* Payload, password, service digest and 28 fresh random bytes for encryption or nil for decryption.
+/* Lua: secret_start(bytes, password, binding, random, checked) protects or unlocks a portable record.
+ * @param L lua_State* Payload, password, service digest, 28 fresh random bytes for encryption or nil for
+ *                    decryption, and true for the v2 envelope with a password check value.
  * @return int result One asynchronous request id, or nil plus an error.
  * @effect Starts one CPU-bound worker after checking lengths and random input.
  * @ownership Transfers one temporary input copy to the worker and closes the thread handle.
@@ -150,8 +165,8 @@ static int start_secret(lua_State *L)
   const char *pass = luaL_checklstring(L, 2, &pass_len);
   const char *binding = luaL_checklstring(L, 3, &bind_len);
   const char *random = lua_isnoneornil(L, 4) ? NULL : luaL_checklstring(L, 4, &rand_len);
-  int open = !random;
-  size_t overhead = open ? 44 : 0;
+  int open = !random, checked = lua_toboolean(L, 5);
+  size_t overhead = open ? (checked ? 60 : 44) : 0;
   if (size <= overhead || size > 8192 + overhead || !pass_len || pass_len > 1024 ||
       bind_len != 32 || (!open && rand_len != 28)) { lua_pushnil(L); return 1; }
   secret_job *job = calloc(1, sizeof(*job));
@@ -159,6 +174,7 @@ static int start_secret(lua_State *L)
   LONG id = InterlockedIncrement(&serial);
   job->id = id;
   job->open = open;
+  job->checked = checked;
   job->size = size - overhead;
   job->secret_size = pass_len;
   memcpy(job->binding, binding, 32);

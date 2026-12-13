@@ -241,6 +241,16 @@ test("application tool and conversation permissions", function()
     equal(control.capability(s, "open", "admin"), nil)
     equal(control.capability(s, "permission", "yolo"), nil)
     equal(control.capability(s, "navigation", "arbitrary"), nil)
+    -- Switching permission modes stays unavailable until the separate setting allows it.
+    equal(s.control_modes, false)
+    equal(control.capability(s, "mode", "yolo"), nil)
+    for _, name in ipairs(control.actions(s)) do assert(name ~= "mode", "mode listed without opt-in") end
+    assert(config.change(s, { control_modes = true }))
+    equal(assert(config.load(s.data_dir)).control_modes, true)
+    equal(control.capability(s, "mode", "yolo"), "write")
+    equal(control.capability(s, "mode", "std"), "write")
+    equal(control.capability(s, "mode", "root"), nil)
+    assert(config.change(s, { control_modes = false }))
     equal(control.mode("unexpected"), "off")
     for _, mode in ipairs({ "off", "readonly", "control" }) do
         assert(config.change(s, { control_mode = mode }))

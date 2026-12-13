@@ -85,28 +85,39 @@ void yaca_surface_end(HDC dest, HDC paint, RECT area)
   surface.saved = 0;
 }
 
-/* Apply a group of sibling moves. No child is activated or moved in the stacking order.
- * @param moves const_yaca_placement* Final client coordinates, all under the same parent.
+/* Window position flags for one placement: its move, repaint and visibility change.
+ * @param m const_yaca_placement* Requested placement.
+ * @return UINT result Flags for DeferWindowPos or SetWindowPos.
+ */
+static UINT placement_flags(const yaca_placement *m)
+{
+  UINT flags = SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOOWNERZORDER | (m->fresh ? SWP_NOCOPYBITS : 0);
+  if (m->still) flags |= SWP_NOMOVE | SWP_NOSIZE;
+  if (m->visible > 0) flags |= SWP_SHOWWINDOW;
+  else if (m->visible < 0) flags |= SWP_HIDEWINDOW;
+  return flags;
+}
+
+/* Apply a group of sibling moves and visibility changes in one transaction, so Windows repaints the
+ * parent once. No child is activated or moved in the stacking order.
+ * @param moves const_yaca_placement* Final client coordinates and visibility, all under the same parent.
  * @param count int Number of changed controls.
  * @return int result True after a complete transaction or successful sequential fallback.
- * @effect Uses the native deferred-position API, replaying every move if a handle allocation fails.
+ * @effect Uses the native deferred-position API, replaying every change if a handle allocation fails.
  */
 int yaca_place_siblings(const yaca_placement *moves, int count)
 {
-  const UINT flags = SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOOWNERZORDER;
   if (!count) return 1;
   HDWP batch = count > 1 ? BeginDeferWindowPos(count) : NULL;
   for (int i = 0; batch && i < count; ++i) {
     const yaca_placement *m = moves + i;
-    batch = DeferWindowPos(batch, m->child, NULL, m->x, m->y, m->width, m->height,
-                           flags | (m->fresh ? SWP_NOCOPYBITS : 0));
+    batch = DeferWindowPos(batch, m->child, NULL, m->x, m->y, m->width, m->height, placement_flags(m));
   }
   int committed = batch && EndDeferWindowPos(batch);
   int ok = 1;
   for (int i = 0; i < count; ++i) {
     const yaca_placement *m = moves + i;
-    if (!committed && !SetWindowPos(m->child, NULL, m->x, m->y, m->width, m->height,
-                      flags | (m->fresh ? SWP_NOCOPYBITS : 0))) ok = 0;
+    if (!committed && !SetWindowPos(m->child, NULL, m->x, m->y, m->width, m->height, placement_flags(m))) ok = 0;
     if (m->fresh) InvalidateRect(m->child, NULL, TRUE);
   }
   return ok;

@@ -188,6 +188,7 @@ local function read_settings(data_dir, document, source)
         remotes = remotes,
         prompt_style = style,
         control_mode = control.mode(ini.get(document, "Agent", "ApplicationAccess")),
+        control_modes = ini.get(document, "Agent", "ApplicationModes") == "1",
         shell_order = M.order(ini.get(document, "Agent", "ShellOrder"), M.shell_defaults),
         lua_enabled = ini.get(document, "Lua", "OfferTool") ~= "0",
         sound_enabled = ini.get(document, "Sound", "Enabled") ~= "0",
@@ -290,6 +291,7 @@ function M.save(settings, fill, preferences_only)
         remote.write(document, settings.remotes or {})
         ini.set(document, "Agent", "PromptStyle", settings.prompt_style or "Codewhale")
         ini.set(document, "Agent", "ApplicationAccess", control.mode(settings.control_mode))
+        ini.set(document, "Agent", "ApplicationModes", settings.control_modes and "1" or "0")
         ini.set(document, "Agent", "ShellOrder", table.concat(settings.shell_order or M.shell_defaults, ","))
         ini.set(document, "Lua", "OfferTool", settings.lua_enabled == false and "0" or "1")
         ini.set(document, "Sound", "Enabled", settings.sound_enabled == false and "0" or "1")

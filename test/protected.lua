@@ -57,7 +57,7 @@ f.case("Windows key defaults, password hint, cancel, retry and single delivery",
         op(confirm, "text", bad)
         f.click(page, "Save")
         f.control(page, "Static", "Enter a password of 3 to 36 characters.")
-        assert(not native.fs_read(data .. "\\config.ini"):find("pw1:", 1, true))
+        assert(not native.fs_read(data .. "\\config.ini"):find("pw2:", 1, true))
     end
     op(first, "text", password)
     op(confirm, "text", password)
@@ -72,7 +72,7 @@ f.case("Windows key defaults, password hint, cancel, retry and single delivery",
     -- Wait for authenticated encryption and the subsequent INI write to finish.
     --@param none Uses only the synthetic installation.
     --@return boolean True when the encrypted record is present.
-    f.until_ready(function() return native.fs_read(data .. "\\config.ini"):find("pw1:", 1, true) ~= nil end, "seal password")
+    f.until_ready(function() return native.fs_read(data .. "\\config.ini"):find("pw2:", 1, true) ~= nil end, "seal password")
     local settings = assert(config.load(data))
     assert(settings.api_key == "" and settings.key_hint == "fixture note" and secret.mode(settings) == "password")
     assert(not settings.source:find(api_key, 1, true) and not settings.source:find(password, 1, true))
@@ -93,7 +93,7 @@ f.case("Windows key defaults, password hint, cancel, retry and single delivery",
     local input = f.control(box, "Edit")
     op(input, "text", "invalid")
     f.click(box, "OK")
-    f.control(box, "Static", "Incorrect password or modified key. Try again.")
+    f.control(box, "Static", "Incorrect password. Try again.")
     -- The failed request must re-enable input without releasing any network action.
     --@param none Uses the password editor.
     --@return boolean True when another attempt is possible.

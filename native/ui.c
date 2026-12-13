@@ -5348,8 +5348,16 @@ static void place_control(ui_handle *handle, RECT box)
     width -= scale(14);
     height -= padding * 2;
   }
-  yaca_placement move = { handle->window, x, y, max(1, width), max(1, height), fresh };
+  yaca_placement move = { handle->window, x, y, max(1, width), max(1, height), fresh, 0, 0 };
   if (g_arranging && g_arranging->parent == handle->parent) {
+    /* A visibility change queued earlier in this pass travels with the move. */
+    for (int i = 0; i < g_arranging->count; ++i) {
+      if (g_arranging->moves[i].child == handle->window) {
+        move.visible = g_arranging->moves[i].visible;
+        g_arranging->moves[i] = move;
+        return;
+      }
+    }
     if (g_arranging->count == 128) commit_layout(g_arranging);
     g_arranging->moves[g_arranging->count++] = move;
   } else if (!yaca_place_siblings(&move, 1)) handle->placed = 0;
@@ -5601,8 +5609,29 @@ static int l_ui_show(lua_State *L)
 {
   ui_handle *handle = check_handle(L, 1);
   int visible = lua_toboolean(L, 2);
-  if (handle->kind != UI_WINDOW && handle->kind != UI_DIALOG &&
-      ((GetWindowLongW(handle->window, GWL_STYLE) & WS_VISIBLE) != 0) == visible) return 0;
+  /* Inside a layout pass the change joins the same window-position transaction as the moves, so the
+     page is repainted once instead of after every control. */
+  int batched = g_arranging && g_arranging->parent == handle->parent && handle->kind != UI_WINDOW &&
+                handle->kind != UI_DIALOG && handle->kind != UI_PAGE;
+  int pending = -1;
+  for (int i = 0; batched && i < g_arranging->count; ++i)
+    if (g_arranging->moves[i].child == handle->window) pending = i;
+  if (handle->kind != UI_WINDOW && handle->kind != UI_DIALOG) {
+    /* A change already queued in this pass is the state to compare with, not the stale window style. */
+    int current = pending >= 0 && g_arranging->moves[pending].visible
+                      ? g_arranging->moves[pending].visible > 0
+                      : (GetWindowLongW(handle->window, GWL_STYLE) & WS_VISIBLE) != 0;
+    if (current == visible) return 0;
+  }
+  if (batched) {
+    if (!IsRectEmpty(&handle->field) && handle->parent)
+      InvalidateRect(g_handles[handle->parent].window, &handle->field, FALSE);
+    if (pending >= 0) { g_arranging->moves[pending].visible = visible ? 1 : -1; return 0; }
+    if (g_arranging->count == 128) commit_layout(g_arranging);
+    yaca_placement change = { handle->window, 0, 0, 0, 0, 0, visible ? 1 : -1, 1 };
+    g_arranging->moves[g_arranging->count++] = change;
+    return 0;
+  }
   ShowWindow(handle->window, visible ? SW_SHOW : SW_HIDE);
   if (!IsRectEmpty(&handle->field) && handle->parent)
     InvalidateRect(g_handles[handle->parent].window, &handle->field, FALSE);

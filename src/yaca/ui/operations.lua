@@ -18,6 +18,7 @@ local window = require("yaca.ui.window")
 local appearance = require("yaca.ui.appearance")
 local navigation = require("yaca.ui.navigation")
 local preferences = require("yaca.ui.preferences")
+local t = require("yaca.i18n").t
 local M = {}
 
 -- Resolve positions to live objects without reading credentials, editable text or conversation bodies.
@@ -123,6 +124,11 @@ local function current_view(host)
     for i, item in ipairs(native.ui_dialogs(host.root)) do
         local text = item.text ~= "" and (": " .. util.truncate(item.text:gsub("%s+", " "), 300)) or ""
         rows[#rows + 1] = "dialog." .. i .. "=" .. item.kind .. " " .. item.title .. text
+    end
+    local issues = native.ui_audit(host.root)
+    rows[#rows + 1] = "layout_issues=" .. #issues
+    for i = 1, math.min(3, #issues) do
+        rows[#rows + 1] = "layout." .. i .. "=" .. issues[i].kind .. " '" .. util.truncate(issues[i].text, 80) .. "'"
     end
     local errors = host.errors or {}
     rows[#rows + 1] = "errors=" .. #errors
@@ -250,7 +256,18 @@ function M.perform(chat, action, value)
     if not chat.tab.selected and chat.controlled ~= deck.active then return "Select the originating chat first.", true end
     local pos, active = tonumber(value), deck.active
     local ok, err = true, nil
-    if action == "set" then
+    if action == "mode" then
+        local mode = control.permission_names[value]
+        if not mode or not host.settings.control_modes then return "Switching permission modes is not allowed.", true end
+        if mode == chat.settings.permission then return "Already " .. mode .. ".", false end
+        if mode == "yolo" and host.settings.confirm_yolo and
+            native.ui_message(host.root, "Yolo", t("mode_confirm"), "yesno") ~= "yes" then
+            return "The user declined Yolo.", true
+        end
+        chat.settings.permission = mode
+        if host.refresh_chat then host.refresh_chat(chat) end
+        return "Permission mode is now " .. mode .. ". It applies from the next request.", false
+    elseif action == "set" then
         local key, setting = control.preference(value)
         if not key then return "Unknown preference.", true end
         ok, err = change(host, key, setting)

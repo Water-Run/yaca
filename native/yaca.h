@@ -264,10 +264,12 @@ int yaca_insert_runs(lua_State *L, HWND window, yaca_text_run *runs, int count, 
  * @field width int Requested width in pixels.
  * @field height int Requested height, including popup space for a combo box.
  * @field fresh int Repaint when a control moves across siblings or a width-dependent caption changes bounds.
+ * @field visible int One to show, minus one to hide, zero to keep the current visibility.
+ * @field still int Nonzero when only the visibility changes and the bounds are kept.
  */
 typedef struct yaca_placement {
   HWND child;
-  int x, y, width, height, fresh;
+  int x, y, width, height, fresh, visible, still;
 } yaca_placement;
 
 /* Commit the positions of siblings with no activation or z-order changes.

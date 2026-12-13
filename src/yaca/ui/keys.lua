@@ -57,14 +57,15 @@ local function unlock(owner, row, complete)
     end
     -- Keep a failed unlock open so the user can retry or cancel.
     --@param success boolean Whether authentication and key derivation succeeded.
+    --@param reason string|nil "password" or "damaged" when the record can tell the cause apart.
     --@return nil No return value.
     --@effect Restores entry controls on failure or resumes the exact pending operation.
-    local function finished(success)
+    local function finished(success, reason)
         detach = nil
         if closed then return end
         if success then close() complete() return end
         for _, id in ipairs({ submit, password }) do kit.enable(id, true) end
-        native.ui_text(status, t("key_wrong"))
+        native.ui_text(status, t(reason == "password" and "key_wrong_password" or reason == "damaged" and "key_damaged" or "key_wrong"))
         native.ui_focus(password)
     end
     -- Verify repeated entry and rule out placing a credential in a plain hint.

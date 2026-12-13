@@ -96,7 +96,7 @@ for _, language in ipairs({ "zh", "en" }) do
         op(f.control(page, "Edit", nil, 7), "text", "test-only")
         press(page, t("save"))
         f.control(main, nil, t("connections"))
-        assert(config.load(data).protected_key:match("^pw1:"))
+        assert(config.load(data).protected_key:match("^pw2:"))
         op(main, "close")
         f.exit(0)
     end)
