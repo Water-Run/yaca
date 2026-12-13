@@ -30,9 +30,10 @@ end
 
 -- Resolve the data folder for this run and remove a --data argument from the command line.
 --@param argv table Command line arguments; a --data pair is taken out.
---@return table {mode = portable|device|custom, dir, reason = argument|found|pointer|first, others, candidates}.
+--@param probe boolean|nil True for a command-line query: create nothing and return nil when no data folder exists.
+--@return table|nil {mode = portable|device|custom, dir, reason = argument|found|pointer|first, others, candidates}; nil only when probing finds nothing.
 --@effect May create the portable folder on a first run, and records the result in M.current.
-function M.locate(argv)
+function M.locate(argv, probe)
     local places, result = M.candidates(), nil
     for i = 1, #argv - 1 do
         if argv[i] == "--data" then
@@ -47,7 +48,7 @@ function M.locate(argv)
     if not result then
         local text = native.fs_read(places.pointer, 4096)
         local path = text and util.trim(text:match("^[^\r\n]*") or "")
-        if path and util.is_absolute(path) and (folder(path) or fsx.mkdirs(path)) then
+        if path and util.is_absolute(path) and (folder(path) or not probe and fsx.mkdirs(path)) then
             result = { mode = "custom", dir = util.canonical(path), reason = "pointer" }
         elseif path then
             -- A pointer to a folder that cannot be reached is skipped and reported, never fatal.
@@ -55,6 +56,8 @@ function M.locate(argv)
         end
     end
     if not result and folder(places.device) then result = { mode = "device", dir = places.device, reason = "found" } end
+    -- A query from the command line never creates a data folder; there is nothing to report yet.
+    if not result and probe then return nil end
     if not result then
         -- First run: beside the program when its folder is writable, otherwise for this Windows user.
         if fsx.mkdirs(places.portable) or not places.device then

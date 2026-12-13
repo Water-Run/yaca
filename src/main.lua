@@ -19,8 +19,11 @@ if argv[1] == "--version" or argv[1] == "--help" or argv[1] == "--status" or arg
             table.concat(control.page_names(), " "), "\n")
     elseif argv[1] == "--version" then io.write("yaca ", version, " x86\n")
     else
+        -- Find the data folder the way a normal start does, honoring --data, but never create one.
+        local place = require("yaca.datadir").locate(argv, true)
+        if not place then os.exit(1) end
         local config = require("yaca.config")
-        local settings = config.load(config.data_dir())
+        local settings = config.load(place.dir)
         if not settings or control.mode(settings.control_mode) == "off" then os.exit(1) end
         if argv[1] == "--commands" then
             require("yaca.i18n").choose(settings.language, native.sys_info().ui_language)

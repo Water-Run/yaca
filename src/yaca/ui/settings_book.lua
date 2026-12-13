@@ -28,6 +28,9 @@ M.rules = {
     mask_secrets = {
         "文件或输出中出现的密码、API Key、令牌和私钥，一律遮盖后再显示。",
         "Show passwords, API keys, tokens and private keys found in files or output only in masked form." },
+    prefer_lua = {
+        "计数、解析、比较文件、统计日志、处理结构化数据和批量改文本时，写一段有界的 Lua 脚本，而不是连串调用命令；只有 Lua 做不到的程序和系统命令才交给命令解释器。",
+        "For counting, parsing, comparing files, log statistics, structured data and batch text edits, write one bounded Lua script instead of a series of shell commands; use the shell only for programs and system commands Lua cannot reach." },
     brief = {
         "答复只给结果、关键证据和下一步，不主动展开背景。",
         "Reply with the result, the key evidence and the next step, without background unless asked." },
