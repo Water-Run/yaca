@@ -2,7 +2,8 @@
 
 ## 定位
 
-单个 32 位 `yaca.exe`，配置与对话放在程序旁边的 `__yaca__`。兼容设计以
+单个 32 位 `yaca.exe`，配置与对话默认放在程序旁边的 `__yaca__`，也可由用户改到
+本机用户目录或自选文件夹（见“便携数据与恢复”）。兼容设计以
 Windows 2000 为下限，原有 XP SP3 至 Windows 11 的兼容要求不变，验证范围见
 [状态页](STATUS.md)。Agent 循环参考 Claude Code、Codex、OpenCode 和 Pi。
 每个对话标签使用独立的 Agent 循环。工具注册、权限、上下文和项目说明由相同模块处理。
@@ -13,21 +14,26 @@ Windows 2000 为下限，原有 XP SP3 至 Windows 11 的兼容要求不变，�
 ┌────────────────────────────── yaca.exe ──────────────────────────────┐
 │ Lua 应用（src/）                                                       │
 │   app.lua ─ 控制器：设置、工作目录、会话、菜单、对话框                   │
-│   ui/      tabs · window · layout · dialogs · reader · appearance · motion │
-│   agent/   loop · history · tools · permission · prompt · compact · btw│
+│   ui/      tabs · window · layout · dialogs · reader · viewer · prompts │
+│            remote · sshserver · help · handbook · *_book · motion       │
+│   agent/   loop · history · tools · scriptlib(+scriptlib/) · control    │
+│            permission · prompt · compact · review · btw                 │
 │   model.lua + providers/openai · anthropic ─ 流式协议适配               │
 │   http.lua（请求、SSE）· sched.lua（协程调度）· config · sessions      │
-│   json · ini · util · fsx · i18n · secret                              │
+│   datadir · sshd · sound · json · ini · util · fsx · i18n · secret     │
 ├──────────────────────────────────────────────────────────────────────┤
 │ 原生层（native/，静态模块 yaca.native，由启动器预载）                  │
 │   core.c  事件队列、UTF-8/UTF-16、定时器、随机数、代码页转换            │
 │   ui.c · mark.c  Win32 窗口、GDI、RichEdit、剪贴板、截图和图标动画       │
-│   fs.c    宽字符文件 API、系统信息                                      │
+│   fs.c    宽字符文件 API、按偏移读取、系统信息                          │
 │   secret.c 系统用户保护和密码加密                                      │
 │   proc.c  无窗口子进程、合并输出、作业对象结束进程树                    │
 │   net.c   Winsock + Mbed TLS 的 HTTP/1.1 客户端（工作线程）             │
+│   sshd.c  可选的临时 SSH 服务器（Mbed TLS 原语，cmd.exe 经管道）         │
+│   scriptlib.c · scriptlib_sys.c  Lua 扩展库的原生绑定和只读系统查询      │
 ├──────────────────────────────────────────────────────────────────────┤
 │ Lua 5.5.1 · Mbed TLS 3.6.7（XP 补丁）· Mozilla CA 证书 · MinGW 运行时   │
+│ libssh2 · Expat · MD4C · libarchive · SQLite · LPeg · PCRE2 · libyaml   │
 └──────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -54,7 +60,8 @@ HTTP 结束、进程退出、用户在对话中确认、定时器到期都会 `s
 工作目录、草稿、权限模式、RichEdit、任务队列、随问和 Agent。切换标签只改变
 可见性和焦点，隐藏时暂停图标动画，后台回复仍写回原标签。
 
-十类设置共用设置标签，模型连接列表是类别入口。新增时先选渠道再配置，编辑从列表直接进入。
+十一类设置共用设置标签（`ui/preferences.lua` 的 `categories`），模型连接列表是类别入口。
+新增时先选渠道再配置，编辑从列表直接进入。
 仅保存时提交连接。测试不写回，返回按来源逐级处理。切离密钥页时恢复遮挡。
 历史、关于和帮助等页面按名称复用，Markdown 文件按路径复用。
 每条模型连接独立成页。选择、勾选和拖动立即生效，文本停顿 260 毫秒后校验，
@@ -72,17 +79,23 @@ HTTP 结束、进程退出、用户在对话中确认、定时器到期都会 `s
 | `ui/window.lua` | 组织导航、工作目录栏、欢迎页、RichEdit、输入区和状态提示。切换时隐藏不用的控件 |
 | `ui/dialogs.lua` | 模型设置、连接测试和对话检索。有效设置原子写入后更新共享状态 |
 | `ui/question.lua` | 随问窗口单独保存输入、最近八项临时答复和正在进行的请求。复用问题只填写空白草稿，关闭释放窗口及计时器 |
-| `agent/control.lua`、`ui/operations.lua` | 按实时策略解释具名操作，复用标签、设置和阅读器的控制器。窗口句柄、凭据、提权和审批入口不对模型开放 |
-| `ui/source.lua`、`text.lua` | 共用 RichEdit 源码缓冲区，行号列读取可见行的实际位置。原编码往返不一致时拒绝覆盖 |
+| `agent/control.lua`、`ui/operations.lua` | 按实时策略解释具名操作，复用标签、设置和阅读器的控制器。窗口句柄、凭据、提权和审批入口不对模型开放。`mode` 动作另需常规页的单独开关（默认关闭），`ssh_server` 动作受服务器标签的开关约束（默认开启），启动服务器还要求 Shell 未被禁止。`view` 报告打开的对话框、正文绘制状态、截断的控件和近期界面错误 |
+| `ui/source.lua`、`text.lua` | 共用 RichEdit 源码缓冲区，供 Lua 页和文本查看器使用，行号列读取可见行的实际位置。原编码往返不一致时拒绝覆盖 |
+| `ui/viewer.lua` | 只读文本查看器，取代原代码编辑器。按约 128 KB 在换行处分页，按偏移读取当前页；后台每次读 1 MiB 统计行数和页起点。高亮自动、关闭或指定语言，过长的页面不着色。二进制文件拒绝打开，Markdown 可切到排版阅读器，命令行或拖放的非 Markdown、非压缩包文件在这里打开 |
+| `ui/prompts.lua`、`agent/prompt.lua` | 提示词页：五种风格、`prompt.RULES` 常设规则、上下文压缩阈值（50–95 %，默认 75 %，即时生效）和只读的本机环境提示。风格、规则和 User 附加提示词在启动时冻结进 `settings.startup.prompt`，运行期间提示词前缀不变，服务端可复用缓存 |
 | `ui/runtime.lua`、`remote.lua` | 控制 Lua 运行预算、扩展库、解释器顺序和多个远程配置。按别名隔离附加说明 |
+| `ui/remote.lua`、`ui/sshserver.lua`、`sshd.lua`、`native/sshd.c` | 远程连接页分为连接列表和临时 SSH 服务器两个标签。服务器只在点击或模型动作后启动，端口和用户名存入 `[SSHServer]`，密码只在内存，主机密钥存为数据文件夹的 `sshd_host_key`。curve25519、ECDSA P-256、AES-CTR 与 HMAC-SHA-256，至多两个会话、每连接三次密码、空闲 10 分钟断开。可用性检查连接本机回环，防火墙规则经提权的 `netsh` 增删，退出程序时停止 |
+| `datadir.lua` | 数据位置：`--data`、程序旁 `__yaca__`、`yaca-data.txt` 指针、`%LOCALAPPDATA%\yaca` 依次查找，首次运行在程序目录可写时用原地。切换时复制数据、原标准目录改名为 `.moved-时间` 后重启；恢复出厂设置把 `config.ini` 改名为 `.reset-时间`。数据在可移动磁盘时，同盘工作目录记为 `CONTEXT\~`。命令行查询只查找、不创建 |
+| `agent/scriptlib.lua`、`agent/scriptlib/`、`native/scriptlib*.c` | Lua 工具私有 `require` 的扩展库：sqlite、lpeg 与 re、regex（PCRE2，无 JIT）、csv、date、dump、xml、json、ini、text、path、hash、zlib、base64、diff、glob、archive、pe、只读 win、net、yaml、toml、fmt、url、version、uuid。较大的模块按需从 `scriptlib/` 载入，不搜索路径、不加载 DLL。sqlite 默认只读 |
 | `archive.lua`、`native/archive.c`、`ui/extract.lua` | ZIP 走专用校验，RAR、RAR5、CAB、TAR、TGZ 走静态 libarchive。统一检查路径和容量，在临时目录完成后一次改名 |
 | `git.lua` | 只读本地 SHA-1 松散对象和 v2 包索引，限定历史长度与解压上限 |
 | `ui/navigation.lua`、`native/navigation.c` | 管理标记、最近对话、可折叠工作树和右键菜单。工作树按 Context 登记项分组，含对话的文件夹用带实心圆的图标，只是路径上级的文件夹用普通图标。新建工作目录时由后台枚举文件系统，丢弃迟到结果 |
-| `ui/help.lua`、`native/picture.c` | 按手册章节建立索引，按需从内存资源解码一幅截图。GDI+ 动态探测，不可用时保留文字 |
+| `ui/help.lua`、`native/picture.c` | 入门由内嵌的 README 逐章转换（12 章，20 幅插图，`task` 录像以 `main` 静态图代替），按需从内存资源解码一幅截图。GDI+ 动态探测，不可用时保留文字 |
+| `ui/handbook.lua`、`ui/advanced.lua`、`ui/settings_book.lua`、`ui/reference_book.lua`、`ui/diagnostics_book.lua` | 进阶 20 个主题，顺序由 `handbook.ORDER` 固定。预设、接口地址、工具、常设规则、应用动作和界面提示从运行时注册表生成，命令示例随命令符改写。`handbook.gaps()` 报告未写入导引的工具、规则、动作和提示，单元测试据此失败 |
 | `backup.lua`、`native/backup.c` | 自选 XML 镜像。按电脑名和数据源目录区分实例，后台核对字节、加锁、校验、替换。配置、工作文件和日志不进入副本 |
 | `log.lua`、`ui/storage.lua` | 只追加固定事件名、时间、编号和数值。按天、小时或容量轮转，写锁竞争时采用独立文件 |
 | `ui/appearance.lua` | 按本机墙钟解释浅色时段。自动模式每分钟重读时间，固定模式撤销计时器 |
-| `sound.lua`、`ui/sounds.lua`、`native/sound.c` | 四组 18 种提示音在内存中合成为 22.05 kHz 正弦音，经运行时加载的 `winmm.dll` 的 `PlaySoundW` 异步播放，不嵌入音频文件，缺少音频组件时静默。总开关取启动时的值，音量与各事件即时生效且默认全开，试听不受开关限制。“开始答复”每轮只响一次，用户停止与模型自主判断不触发对应提示 |
+| `sound.lua`、`ui/sounds.lua`、`native/sound.c` | 四组 22 种提示音在内存中合成为 22.05 kHz 正弦音，经运行时加载的 `winmm.dll` 的 `PlaySoundW` 异步播放，不嵌入音频文件，缺少音频组件时静默。总开关取启动时的值，音量与各事件即时生效。`sound.quiet` 中的消息已发送、开始答复、随问答复、上下文已压缩和已复制默认关闭，其余默认开启，试听不受开关限制。`sound.messages()` 替换 `ui_message`，按消息框类型播放提示信息、确认或警告音并抑制系统声音；临时 SSH 服务器有人登录时播放登录音。“开始答复”每轮只响一次，用户停止与模型自主判断不触发对应提示 |
 | `ui/motion.lua`、`native/mark.c` | 以经过时间计算卫星、瞳孔、眼睑和嘴的位置。在目标像素尺寸绘制圆形图层，只刷新图标区域 |
 | `ui/question.lua`、`agent/btw.lua` | 非模态随问窗口与独立的一次性请求，不持有主任务的审批或取消句柄 |
 | `native/ui.c` | 保留系统窗口、菜单、编辑框和列表框。GDI 绘制按钮、图标、列表行、分隔线和输入框轮廓。字体取自系统，在高对比度下使用系统颜色 |
@@ -121,9 +134,10 @@ RichEdit 区间可带 `rail` 和 `bar` 两种竖线。`rail` 画在正文左边�
 空间不足时不显示。左边距以浅色竖线标出所属的块。滚动时先隐藏，停止 160 毫秒后
 按光标重新定位。按钮是同级窗口，不随文字滚动。
 
-标题右侧是两列四项：开始时间与运行或用时，工具步骤数与上次请求的上下文占用。
-上下文按服务报告的 `lastInput` 与连接的上下文窗口计算，未报告时显示横线；窄标题
-只保留时间一列。底部速率在请求结束后为服务报告的输出量除以首个输出到流结束的
+标题右侧是两列四项：开始时间与运行或用时，工具步骤数与上次请求的上下文占用；
+宽标题另加第三列，显示整段对话的令牌数和 XML 文件大小。上下文按服务报告的
+`lastInput` 与连接的上下文窗口计算，未报告时显示横线；窄标题只保留时间一列。
+代码块上悬停时出现“复制代码”按钮，复制该块的原文。底部速率在请求结束后为服务报告的输出量除以首个输出到流结束的
 用时；流式输出期间按已收到的文字估算（ASCII 四字节、其他三字节各算一个），标
 “≈”，工具参数片段也计入。服务未报告用量时保留估算值，XML 的 `estimate` 属性
 记录它。
@@ -237,7 +251,9 @@ yaca 的调度由 Win32 事件和 Lua 协程完成。
 
 ## 便携数据与恢复
 
-程序以自身目录下的 `__yaca__` 为数据根。INI 补全保留原有注释、顺序和未识别字段。
+数据根由 `datadir.lua` 在启动最早阶段确定（见上表），默认是程序目录下的 `__yaca__`。
+INI 补全保留原有注释、顺序和未识别字段。打开配置文件交给 Windows 编辑器，随后半小时
+每两秒检查一次，有效的外部修改由 `config.adopt` 接管，无效时提示一次。
 不兼容的条目须经确认才会移入 `Archive` 的独立目录。取消时不删除也不改写原文件。
 目录链接、权限不足和 I/O 失败不触发自动重建。
 
@@ -278,7 +294,8 @@ GitHub 后自行下载。程序不下载或覆盖自身，不写入安装目录�
 
 ## 单文件打包
 
-- `liblua.a` 保留 Lua 原版 `linit.c`。原生模块、Mbed TLS、Expat、MD4C、libarchive、libssh2 和 CA 证书归档为
+- `liblua.a` 保留 Lua 原版 `linit.c`。原生模块、Mbed TLS、Expat、MD4C、libarchive、libssh2、SQLite、
+  LPeg、PCRE2（8 位解释器，无 JIT）、libyaml 和 CA 证书归档为
   `libyaca.a`。两者静态链接到单个 exe，不需要随附 DLL。GDI 和公共控件直接链接。
 - `build/host/lua.exe` 是运行打包工具和单元测试的 32 位解释器。
   `tools/preload.c` 调用原版库初始化函数后，向 `package.preload` 注册 `yaca.native`。

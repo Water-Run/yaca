@@ -26,7 +26,7 @@ English | `简体中文 <README-zh.rst>`__
 
 yaca, short for Yet Another Coding Agent, is a general-purpose AI agent
 built as a traditional Windows program. A single ``yaca.exe`` of about
-13 MB holds the program, a Lua 5.5.1 interpreter and an illustrated
+9 MB holds the program, a Lua 5.5.1 interpreter and an illustrated
 guide. It runs without installation on Windows XP SP3 through Windows 11.
 Copy it to a USB drive and it is ready on any computer you visit.
 
@@ -63,8 +63,8 @@ trial. The figures show Windows 11 with a local test service.
 =============  =============================================================
 Windows        One program for 32-bit and 64-bit Windows. Windows XP SP3
                and Windows 7 SP1 have not been tested on hardware.
-Storage        A writable program folder with room for settings and
-               conversations.
+Storage        A writable data folder with room for settings and
+               conversations, beside the program by default (section 9.1).
 Model          An OpenAI-compatible service or an Anthropic Messages
                service that supports streaming and tool calls.
 Connection     Direct access to the service or an HTTP proxy. HTTPS
@@ -86,9 +86,12 @@ to hide the navigation pane. Settings pages scroll when they do not fit.
 Put ``yaca.exe`` in a writable folder such as ``D:\yaca`` and
 double-click it. Lua, Python and .NET are not required.
 
-On first start, yaca creates ``__yaca__\config.ini`` beside the
-program. Later starts read the file and add any missing defaults. If
-yaca reports an incompatible format, see section 9.
+On first start, yaca creates the data folder ``__yaca__`` beside the
+program, with ``config.ini`` inside. If the program folder is not
+writable, yaca uses the local application data folder of the current
+Windows user instead (section 9.1). Later starts read the settings and
+add any missing defaults. If yaca reports an incompatible format, see
+section 9.2.
 
 2.3 Working with tabs
 ~~~~~~~~~~~~~~~~~~~~~
@@ -102,8 +105,9 @@ conversation.
    :align: center
 
 Click **+** or press ``Ctrl+T`` for another conversation. The arrow
-beside **+** opens **All chats**, **Workspaces**, **Settings** and other
-pages. Each chat keeps its own workspace, draft, mode, model and
+beside **+** lists **New chat**, **Workspaces**, **Add workspace**,
+**About** and **Check for updates**, with the other pages under
+**More**. Each chat keeps its own workspace, draft, mode, model and
 reasoning level.
 
 To refer to files, click **+** below the editor and choose **Insert
@@ -134,10 +138,11 @@ entries, or press ``Ctrl+Up`` and ``Ctrl+Down``, to set their order.
 The order is saved as you move them.
 
 The workspace tree below shows drive letters and folders. Point to a
-node for its full path. Click a heading to fold its section, and the
+node for its full path; on a folder or drive a plus appears, which
+starts a new chat there. Click a heading to fold its section, and the
 arrow in a square to open the full list in a tab. Drag a divider to
-change the pane width or the height of the recent list. Press ``Ctrl+B``
-to hide or show the pane. It folds away on narrow windows.
+change the pane width or the height of the recent list. Press
+``Ctrl+B`` to hide or show the pane. It folds away on narrow windows.
 
 Drag a tab by its title and release it in the gap between two other
 tabs. ``Esc`` cancels the move. ``Ctrl+Shift+PgUp`` and
@@ -165,12 +170,15 @@ reopens the current saved chat.
 2.4 Finding your way around
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-Press ``F1`` for **Getting started**. Its contents run from **Basics**
-to **Advanced**, and the search covers both. Basics has illustrated
-instructions and exercises. Advanced describes settings, conversations,
-tools and models. Click a figure to enlarge it, and click **Zoom out**
-or press ``Esc`` to return to your place. **Previous** and **Next**
-follow the list on the left.
+Press ``F1`` for **Getting started**. Its contents are divided into
+**Basics** and **Advanced**, and the search covers both. Basics holds
+the chapters of this guide with the same figures. Advanced has twenty
+topics covering on-site routine, older Windows, how a task runs, long
+conversations, the settings, keys, prompts, the data location, tools
+and permission rules, ``config.ini``, command-line options and the
+handling of common messages. Click a
+figure to enlarge it, and click **Zoom out** or press ``Esc`` to return
+to your place. **Previous** and **Next** follow the list on the left.
 
 In the main window, check three things before sending a task: the
 workspace below the title, the mode below the editor and the model
@@ -178,23 +186,30 @@ beside **Send**. Relative paths start in the workspace. A task keeps
 running when you switch to another tab.
 
 ========  =================================================================
-File      Start or open a chat, choose a workspace, restart or exit.
+File      Start, open or close a chat, choose a workspace, open the data
+          folder, restart or exit.
 Edit      Undo, cut, copy, paste, delete, select all or find text.
 View      Show the navigation pane, focus the editor or switch tabs.
 Chat      Ask a side question, mark a chat, stop or resume a task, inspect
           permissions or copy a reply.
-Tools     Open Markdown, the editor, Lua, ZIP, Git or remote connections.
-Settings  Configure models, appearance, permissions, input, SSH and backups.
-Help      Read Getting started, review shortcuts or check for updates.
+Tools     Open the text viewer, Lua, the archive tool, the Git repository
+          viewer or the temporary SSH server.
+Settings  Open each settings category or the configuration file, or
+          restart as administrator.
+Help      Read Getting started, review commands and shortcuts or check for
+          updates.
 ========  =================================================================
 
 Choose **Settings > General**, or click the settings icon at the right
-of the tab strip. Pick a category at the top of the page, or from a
-drop-down list on a narrow window. Changes take effect at once.
-Addresses and times apply when they are complete and valid.
+of the tab strip. The eleven categories are General, Model connections,
+Permission modes, Prompts, Appearance, Sounds, Input and sending,
+Remote connections, Command shells, Lua, and Backup and logs. Pick one
+at the top of the page, or from a drop-down list on a narrow window.
+Changes take effect at once. Addresses and times apply when they are
+complete and valid.
 
 .. image:: docs/images/en/general.png
-   :alt: General preferences for language, time, date and navigation
+   :alt: General settings: language, dates, window, navigation, data location
    :align: center
 
 For **Language**, choose **Windows language**, **简体中文** or
@@ -205,10 +220,14 @@ change.
 
 The arrows beside a number adjust it, and the curved arrow restores
 the default. Invalid input shows the allowed range and keeps the last
-valid value. **Settings > Open configuration file** shows
-``__yaca__\config.ini`` in a built-in editor tab, which checks the
-format before saving. If the file changed elsewhere, compare before
-reloading. Keep the keys in it private.
+valid value.
+
+**Settings > Open configuration file** opens ``config.ini`` in the
+Windows text editor, usually Notepad. For half an hour after opening,
+the running program takes over each valid change you save; if the
+content is invalid, yaca names the problem and keeps the previous
+settings. For a longer edit, exit yaca first. Keep the keys in the file
+private.
 
 2.5 Checking for updates
 ~~~~~~~~~~~~~~~~~~~~~~~~
@@ -227,7 +246,8 @@ repository and the issue tracker.
 yaca only checks and notifies. It never downloads, installs or replaces
 files. To update, click **Open GitHub Releases** and download
 ``yaca.exe`` in your browser. Compare its SHA-256 with the release
-notes, exit yaca, back up ``__yaca__`` and replace ``yaca.exe`` by hand.
+notes, exit yaca, back up the data folder and replace ``yaca.exe`` by
+hand.
 
 
 3. Connecting a model
@@ -267,9 +287,10 @@ before starting a task.
 3. Set **Default reasoning** and **Key storage**, then enter the API
    key. A preset supplies the protocol and endpoint. For a local server
    or your organization's gateway, choose **Custom**.
-4. Click **Test connection**. Green means the service replied. Point to
-   the button for the round-trip time. To check tool support, try the
-   sample log in section 4.
+4. Click **Test connection** below the API key. A green light means
+   the service replied, and the time taken appears beside it; on
+   failure, the reason is shown. To check tool support, try the sample
+   log in section 4.
 5. Click **Save**. The back button at the top right returns to the list
    when editing, or to the services when adding. Switching tabs hides
    any key or password you revealed.
@@ -293,11 +314,19 @@ used. You can retry or cancel without sending a model request.
    keys out of them. The password itself is not saved. If you forget
    it, obtain a key from the provider and choose **Replace key**.
 
+Select a row in the connection list, and the **Selected connection**
+group shows how its key is stored. A password-encrypted connection has
+an **Unlock key** button for entering the password before a long task;
+once unlocked, it becomes **Lock key**, which discards the key opened
+in this run, for example before you leave the computer. A wrong
+password and damaged key data give different messages. For damaged
+data, choose **Edit** and **Replace key** and enter the key again.
+
 **Plain text (not recommended)** stores the key as is in
-``__yaca__\config.ini``, for carrying or editing it directly. Anyone
-who can read the file can use the key. Existing plain-text connections
-stay as they are until you choose **Edit** and change the protection.
-Check older backups and archives for unprotected copies too.
+``config.ini``, for carrying or editing it directly. Anyone who can
+read the file can use the key. Existing plain-text connections stay as
+they are until you choose **Edit** and change the protection. Check
+older backups and archives for unprotected copies too.
 
 A custom service needs its complete endpoint. Leave the key blank for a
 local service that does not require one. ``127.0.0.1`` means the
@@ -381,20 +410,26 @@ create it.
    08:30:05  INFO   Backup stopped
 
 Press ``Ctrl+Shift+O`` for the registered workspaces, or click the plus
-beside the workspace tree. Paste a full path and press ``Enter`` to use
-it directly, or click a subfolder and choose **Add and use**.
-Double-click to browse inside. For a folder that does not exist yet,
-check the path and click **Create and use**. The example uses
-``C:\YacaSample``.
+beside the workspace tree to add one. The picker works much like
+Explorer: the left pane has three groups, **Drives**, **Places** and
+**Workspaces**; the right pane lists the folders at the current
+location, where a click chooses a folder and a double-click opens it;
+**Back**, **Forward** and **Up** sit above. You can also paste a full
+path and press ``Enter``. Confirm the destination and click **Add and
+use**. For a folder that does not exist yet, check the path and click
+**Create and use**. The example uses ``C:\YacaSample``.
 
 .. image:: docs/images/en/workspace.png
-   :alt: A registered workspace and the list of its conversations
+   :alt: The registered YacaSample workspace, with no chats yet
    :align: center
 
-The tree follows ``__yaca__\CONTEXT`` and shows each workspace with its
-conversations. A folder with a dot holds conversations; a plain folder
-only leads to one. Click **+** to add a local or shared folder. Select a
-workspace and click **Use this folder** to work there.
+The tree follows ``CONTEXT`` in the data folder and shows each
+workspace with its conversations. A folder or drive whose icon has a
+dot holds conversations; a plain folder only leads to one. While a chat
+below it runs, the dot slowly brightens and dims, unless animations are
+off. The shortcut menu starts with **New chat**. Click **+** to add a
+local or shared folder. Select a workspace and click **Use this
+folder** to work there.
 
 If a folder was moved or renamed, right-click its old entry and choose
 **Relocate**. Select the new location and check the chat count. Only
@@ -520,41 +555,38 @@ with care.
 
 **Chat > Permissions** shows the workspace and the active rules. They
 govern tools only. yaca still connects to the model and writes settings
-and chats to ``__yaca__``.
+and chats to the data folder.
 
 5.2 Configure User mode
 ~~~~~~~~~~~~~~~~~~~~~~~
 
 .. image:: docs/images/en/settings.png
-   :alt: Default mode, prompt style and User rules
+   :alt: Default mode, mode order and User rules on the Permission modes page
    :align: center
 
 In **Settings > Permission modes**, set each **User mode** rule to
 **Allowed**, **Model review**, **Ask each time** or **Blocked**. The
-settings shown allow reads, ask before writes and block deletion,
-commands, Lua and access outside the workspace.
+settings shown are the initial ones: reads are allowed, deletion asks
+each time and the model reviews everything else.
 
 A rename needs both write and delete permission. A path through a link
 inside the workspace also counts as outside access. Where several rules
-apply, the strictest wins, so the example above blocks renames.
+apply, the strictest wins, so a rename asks each time as well.
 
-**Prompt style** defaults to **Codewhale**, which plans the work and
-checks results. **DSH** gathers evidence step by step. **OpenCode**
-follows project conventions. **Pi** handles clear requests directly and
-answers briefly. **CodeX** stresses reproduction, impact, testing and
-review. Styles do not change permissions. **User** starts with the
-rules of **Std**, and rules you have set are kept.
+**User** starts with the rules of **Std**, and rules you have set are
+kept.
 
 **Additional instructions for User mode** hold preferences such as
 “Explain each change before making it.” They apply only in **User**
 mode and cannot grant tools. Click **U** in the chat to use them, and
-check the result in **Chat > Permissions**.
+check the result in **Chat > Permissions**. Like the prompt settings in
+section 5.5, a change to them takes effect after a restart.
 
 **Model review** sends the task, folder, tool and arguments to the same
 model in a separate request without tools. This may incur a charge.
 The remaining time appears in the chat. If the answer is unclear or
 time runs out, you decide. **Review timeout** accepts 3 to 120 seconds,
-15 by default, and a change applies to the next review.
+36 by default, and a change applies to the next review.
 
 The pending action appears above the editor in monospace, as the model
 wrote it. **Details** shows the folder, the targets and the full
@@ -566,12 +598,12 @@ repeated three or more times in a row always needs your confirmation.
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 A shield appears at the right of the tab strip only when yaca runs as
-administrator. Windows still checks file and service access after you
-approve a tool.
+administrator; click it for an explanation. Windows still checks file
+and service access after you approve a tool.
 
-To elevate, let all tasks finish and choose **Settings > Request
-administrator privileges**, then follow the Windows prompt. The command
-is unavailable when yaca is already elevated. yaca lists running tasks,
+To elevate, let all tasks finish and choose **Settings > Restart as
+administrator**, then follow the Windows prompt. The command is
+unavailable when yaca is already elevated. yaca lists running tasks,
 side questions, scripts and backups before restarting, and cancelling
 leaves the window open. The restart reopens the workspace and the saved
 chat without replaying commands. Other tabs, drafts, side questions and
@@ -599,15 +631,80 @@ Each chat's own permissions still apply.
 Try “Move the third tab to the left end.” This counts as a write, so a
 chat in **Readonly** can only query. The tool cannot read keys, approve
 actions or grant permissions. File, command and Lua tools keep their
-own rules from section 5.2.
+own rules from section 5.2. When the model inspects the current page,
+it also sees open dialogs and message boxes, whether the transcript is
+painting normally, controls with clipped captions and recent interface
+errors.
+
+**Allow the model to switch permission modes (S, R, Y, U)**, in the
+same group, is clear initially and available only with **Control**.
+When selected, the model can switch the permission mode of the current
+chat at your request, effective from the next request; switching to
+Yolo still asks according to **Confirm before switching to Yolo**. The
+temporary SSH server has a switch of its own, described in section 6.4.
 
 On the command line, ``yaca.exe --help`` lists the pages. With read or
 control access, ``yaca.exe --status`` summarizes the saved settings,
 and ``yaca.exe --status --json`` adds the default mode and available
 actions for scripts. ``yaca.exe --commands`` lists local commands, and
-``yaca.exe --commands rename`` filters them. With control access,
-``yaca.exe --page models`` opens the connection list in a new window.
-Text output can be redirected to a file.
+``yaca.exe --commands rename`` filters them. These queries find the
+data folder as a normal start does and accept ``--data``, but never
+create a data folder. With control access, ``yaca.exe --page models``
+opens the connection list in a new window. Text output can be
+redirected to a file.
+
+5.5 Prompts
+~~~~~~~~~~~
+
+**Settings > Prompts** controls the adjustable parts of the system
+prompt. Changes to the style and rules take effect after a restart: the
+prompt stays the same throughout a run, so the service can reuse its
+cache. When the service reports cache hits, the **Info** of a message
+lists the cached tokens.
+
+**Prompt style** governs how the model organizes its work and reports
+results, and changes no permission. The default is **Codewhale**. Each
+style is named after the coding agent whose approach it follows. yaca
+writes the prompts and has no affiliation with these projects.
+
+==============  ==========================================================
+Style           Approach
+==============  ==========================================================
+**Codewhale**   Sets a short plan with checkpoints, keeps independent
+                investigations apart and closes with a record of changes,
+                tests and remaining risks.
+**DSH**         Follows DeepSeek Harness. Keeps a stable objective,
+                gathers evidence in small batches and interprets each
+                result before choosing the next step.
+**OpenCode**    Reads the immediate context, follows project conventions,
+                makes focused edits and runs the closest checks.
+**Pi**          Starts a clear request with the smallest useful action,
+                answers briefly and widens the investigation only when
+                the evidence calls for it.
+**CodeX**       Follows OpenAI Codex. Reproduces the problem or defines an
+                acceptance check, fixes the cause and reviews all changes
+                at the end.
+==============  ==========================================================
+
+**Standing rules** are included in every request and apply to all
+chats and modes. **Protect the user folder**, **Protect system
+folders**, **Guard PowerShell variables and deletions** and **Back up
+before editing configuration** are on by default. **Do not download
+and run programs**, **Mask keys and passwords**, **Use Lua more
+actively**, **Brief replies** and **Always reply in Chinese** are off.
+Point to a check box for the text sent to the model. The rules govern
+how the model works but are not permissions: a rule cannot allow a
+blocked operation, and yaca does not block operations because of one.
+
+**About this computer** shows, read-only, the notes yaca adds to the
+prompt for this computer. An older release such as Windows XP, a
+system without PowerShell, 1 GB of memory or less, or an ANSI code page
+such as GBK or Big5 each add a note, for example to read large files
+in pages or to parse and count with the built-in Lua. Without such
+conditions the box reads "This computer needs no extra environment
+notes."
+
+**Context compaction** on the same page is described in section 7.4.
 
 
 6. Files and commands
@@ -651,9 +748,10 @@ Windows version. Commands run in the background without input, so avoid
 programs that wait for a password or an answer.
 
 **Settings > Command shells** sets the order, by default pwsh, Windows
-PowerShell, then CMD. Drag entries or use the move buttons. Only shells
-present on the computer are offered. Turning off the two PowerShell
-tools does not restrict programs started through CMD.
+PowerShell, then CMD. Drag entries or use the move buttons. The model
+is offered only the shells installed on the computer. To keep the
+model from running commands, set **Shell and Lua** to **Blocked** in
+**User** mode, or use **Readonly**.
 
 The **Interactive terminal** below the list is for your own commands.
 Select an interpreter, type a command and press ``Enter``. The process
@@ -695,10 +793,14 @@ and can be disabled for the model on its own. It works on machines
 without PowerShell.
 
 **Enable extension libraries**, on by default, applies to your scripts
-and to model calls. ``require`` loads ``path``, ``text``, ``ini``,
-``json``, ``hash`` and ``zlib``. For example,
-``require("hash").sha256("abc")`` returns a SHA-256 digest. Without
-the extensions, the base functions, strings, tables, math and ``fs``
+and to model calls. ``require`` loads the bundled libraries: SQLite
+databases, PCRE2 regular expressions and LPeg; CSV, JSON, XML, YAML,
+TOML and INI parsing; dates, differences and file matching; ZIP and
+other archives and EXE or DLL details; read-only queries of the
+registry, processes, services and event logs; and DNS lookups and TCP
+port checks. For example, ``require("hash").sha256("abc")`` returns a
+SHA-256 digest. SQLite databases open read-only by default. Without the
+extensions, the base functions, strings, tables, math and ``fs``
 remain.
 
 In **Settings > Lua**, open a script or type code and check its syntax.
@@ -742,7 +844,7 @@ starting Remote Desktop. Notes stay local. Keep passwords and keys out
 of both.
 
 .. image:: docs/images/en/ssh.png
-   :alt: SSH host, fingerprint, private key and temporary password fields
+   :alt: A new SSH profile: alias, host, fingerprint, key path, password
    :align: center
 
 The ``ssh`` tool then runs noninteractive commands. If the host has
@@ -763,35 +865,83 @@ The Shell rule applies. Windows opens ``mstsc.exe`` for you to sign
 in. The model sees neither the credentials, nor the remote screen, nor
 whether sign-in succeeded.
 
-6.5 Code editor
+The second tab of the same page is the **Temporary SSH server**, also
+opened by **Tools > Temporary SSH server**. It lets another computer
+sign in to this one over SSH for a while and work at a command prompt,
+which suits remote assistance on a local network.
+
+1. Check the **Port** (2222 by default) and the **User name** (the
+   current Windows account by default). Click **Generate** for a random
+   12-character password, or enter your own; if the field is empty, a
+   password is generated at start.
+2. Click **Start**. The status light shows the port in use and, once
+   someone signs in, the number of sessions.
+3. Give the other person one of the **Addresses** with the port, user
+   name, password and **Host fingerprint**, and have them check the
+   fingerprint on the first connection.
+
+Port and user name are saved when the server starts; the password is
+kept in memory only. These fields cannot be changed while the server
+runs, and the server stops when yaca exits. A signed-in user gets a
+``cmd.exe`` command prompt, or can append one command to the ``ssh``
+command line. At most two sessions run at a time. The server accepts
+password sign-in only, offers no file transfer or port forwarding, and
+full-screen programs do not work.
+
+**Check availability** connects to the server from this computer to
+confirm that it answers. If this computer can connect but others
+cannot, see the **Windows Firewall** line. **Allow** and **Remove rule**
+need administrator rights, and Windows asks for confirmation.
+
+**Allow the model to configure and start the SSH server** is selected
+by default. While it is selected, the model can use the ``yaca`` tool
+to read the state, change the port and user name, and start or stop
+the server; starting also requires that the **Shell and Lua** rule of
+the current chat is not blocked. A password generated when the model starts
+the server appears in the chat and is saved with the conversation file.
+
+   **Warning**  Anyone who knows the password can run any command over
+   the network as the account running yaca; when yaca runs as
+   administrator, SSH sessions have administrator rights too. Start the
+   server only when needed, stop it as soon as you are done, and never
+   open the port on an untrusted network.
+
+6.5 Text viewer
 ~~~~~~~~~~~~~~~
 
-**Tools > Code editor** opens code or a text file of up to 2 MB with
-line numbers and basic highlighting for common scripts and sources.
-Large files are highlighted less.
+**Tools > Text viewer**, or ``Ctrl+M``, shows a text file read-only
+with line numbers and never changes it. A large file is shown in pages
+of about 128 KB; turn them with the arrows at the bottom right. Lines
+are counted in the background, and the status line shows the path,
+encoding, size, current line range and counting progress. Binary files
+cannot be opened.
 
-The editor reads UTF-8, UTF-16 with a byte order mark and the local
-Windows code page. For Chinese text, **Reopen with encoding** offers
-GBK and Big5. ``Ctrl+S`` saves in the original encoding, and **Save
-as** keeps new characters in UTF-8. If another program changed the
-file, use **Save as** and compare the two copies.
+**Highlight** offers **Automatic**, **Off** or a chosen language;
+automatic highlighting follows the file type. **Highlight in the text
+viewer automatically** in **Settings > Appearance** sets the initial
+choice. Very long pages stay plain. To change the file, click **Open in
+Notepad**. For a Markdown file, **Formatted view** opens the reader
+described in section 7.5.
+
+A file dropped on ``yaca.exe`` or named on the command line also opens
+here.
 
 6.6 Git repository
 ~~~~~~~~~~~~~~~~~~
 
-**Tools > Git repository** shows the branch, commit IDs and up to 100
-first-parent commits of a local SHA-1 repository without Git
+**Tools > Git repository viewer** shows the branch, commit IDs and up
+to 100 first-parent commits of a local SHA-1 repository without Git
 installed. Check the path and click **Refresh**. The view is read-only.
 It does not commit, push or synchronize.
 
 6.7 Extracting an archive
 ~~~~~~~~~~~~~~~~~~~~~~~~~
 
-Choose **Tools > Extract archive** and click **Open archive**. Single-
-volume ZIP, RAR, RAR5, TAR, TGZ and CAB files are accepted. For older
-Chinese ZIP names, select **GBK** or **Big5**. Check the list, name a
-new local folder and click **Extract**. Existing folders are never
-overwritten.
+Choose **Tools > Archive tool** and click **Open archive**. Single-
+volume ZIP, RAR, RAR5, TAR, TGZ and CAB files are accepted. An archive
+dropped on ``yaca.exe`` opens here too. For older Chinese ZIP names,
+select **GBK** or **Big5**. Check the list, name a new local folder and
+click **Extract**. Existing folders are never overwritten.
 
 An archive may be up to 64 MB with 4096 entries, 32 MB per extracted
 file and 256 MB in total. Encrypted and split archives, ZIP64, links
@@ -896,11 +1046,12 @@ Each message shows its sender and time. Times from today show the clock
 only, yesterday's are labelled, and older ones add the date. The header
 shows when the conversation started, how long its last task took, how
 many tool steps it has taken and how much of the model's context the
-last request used. Point anywhere in a message and **Copy** and
-**Info** appear after its time, while a light rule in the margin marks
-the message they belong to. **Info** opens exact times, the model,
-timing and token use.
-Provider reasoning folds when the answer begins, and you can expand it.
+last request used; a wide window adds the tokens of the whole chat and
+the size of its XML file. Point to an item for details. Point anywhere
+in a message and **Copy** and **Info** appear after its time, while a
+light rule in the margin marks the message they belong to. **Info**
+opens exact times, the model, timing and token use. Provider reasoning
+folds when the answer begins, and you can expand it.
 
 The footer shows elapsed time, token totals, the time to first output
 (TTFT) and the output rate. While a reply streams, the rate is
@@ -921,11 +1072,16 @@ file while it is open in yaca.
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 **Chat > Copy last reply** copies the last reply as Markdown. To copy
-part of the displayed text, select it and press ``Ctrl+C``.
+part of the displayed text, select it and press ``Ctrl+C``. Point to a
+code block in a reply and **Copy code** appears, which copies the
+source of that block.
 
-For long conversations, yaca gives the model a summary of earlier
-messages. **Chat > Compact context** makes one at once. The original
-messages stay in the XML file.
+When a request is estimated to exceed 75% of the context window, yaca
+first summarizes the earlier conversation before handing it to the
+model, and the chat shows the approximate token count before and after.
+**Context compaction** in **Settings > Prompts** sets this share from
+50% to 95%, effective at once. **Chat > Compact context** makes a
+summary at any time. The original messages stay in the XML file.
 
 To delete a conversation, select it in **All chats**, click **Delete**
 and confirm. Changes made to files and the system remain.
@@ -933,22 +1089,24 @@ and confirm. Changes made to files and the system remain.
 7.5 Reading Markdown
 ~~~~~~~~~~~~~~~~~~~~
 
-**Chat > View last reply** opens the reply in its own tab. **Tools >
-Open Markdown file**, or ``Ctrl+M``, opens a local document. You can
-also drop a ``.md`` file on ``yaca.exe`` or give its path at startup.
-UTF-8 and local ANSI files up to 2 MiB are supported.
+**Chat > View last reply** opens the reply in its own tab. After a
+``.md`` file is opened in the text viewer, **Formatted view** shows it
+here as well. A ``.md`` file dropped on ``yaca.exe`` or named at
+startup opens formatted directly. UTF-8 and local ANSI files up to
+2 MiB are supported.
 
 .. code:: bat
 
    yaca.exe "C:\YacaSample\backup.md"
 
 .. image:: docs/images/en/markdown.png
-   :alt: A monochrome Markdown document with a table, tasks and a quote
+   :alt: The Markdown viewer with a heading, table, tasks, quote and log block
    :align: center
 
-The viewer sets the text in one color. **Show source** reveals the
-markup and **Copy source** copies the whole text. Documents stay local.
-Images appear as descriptions and addresses, and nothing is fetched.
+The viewer sets the body text in one color. **Show source** reveals
+the markup and **Copy source** copies the whole text. Documents stay
+local. Images appear as descriptions and addresses, and nothing is
+fetched.
 
 
 8. Appearance and keyboard shortcuts
@@ -965,13 +1123,14 @@ the arrow keys to move by a minute. The interval may span midnight.
 Double-click the time bar or the text size slider to restore it.
 
 .. image:: docs/images/en/appearance.png
-   :alt: Light and dark settings, time interval and animation
+   :alt: Colors, time interval, display, conversation and viewer options
    :align: center
 
 **High contrast** strengthens text and borders. **Text size** ranges
 from 80% to 150%. yaca prefers sans-serif text and monospace code and
 falls back to the fonts available. A star marks a font or size change
-until yaca restarts or the choice is restored.
+until yaca restarts or the choice is restored. **Highlight in the text
+viewer automatically** is selected by default; see section 6.5.
 
 Under **Conversation**, **Message time** places the time beside the
 sender's name or at the right end of that line. **Reasoning** folds the
@@ -1003,9 +1162,11 @@ The words stay visible in every case.
 8.2 Notification sounds
 ~~~~~~~~~~~~~~~~~~~~~~~
 
-**Settings > Sounds** assigns a short tone to each of 18 events in four
+**Settings > Sounds** assigns a short tone to each of 22 events in four
 groups. **Play notification sounds** takes effect after a restart; the
-volume and each event apply at once. All events are on by default.
+volume and each event apply at once. Message sent, reply started, side
+answer, context compacted and copied are off by default; all other
+events are on.
 
 ==============  ==========================================================
 Group           Events
@@ -1016,14 +1177,18 @@ Actions         Approval needed, action allowed, action denied, step
                 failed
 Conversation    Message sent, reply started, side answer, context
                 compacted
-Application     Update available, connection test passed or failed,
-                copied, backup finished
+Application     Information, confirmation, warning or error, update
+                available, connection test passed or failed, copied,
+                backup finished, SSH sign-in
 ==============  ==========================================================
 
-Point to an event for a description. **Preview** plays its tone at the
-current volume, even while the event is switched off. Approval needed
-sounds only when you decide; model review stays silent. The tones are
-generated by the program, so no sound files are needed.
+The first three application events sound when an information,
+confirmation or warning message box appears, in place of the Windows
+sound; with these tones off, Windows plays its own. Approval needed
+sounds only when you decide; model review stays silent. Point to an
+event for a description. **Preview** plays its tone at the current
+volume, even while the event is switched off. The tones are generated
+by the program, so no sound files are needed.
 
 8.3 Keyboard shortcuts
 ~~~~~~~~~~~~~~~~~~~~~~
@@ -1033,7 +1198,7 @@ lists the shortcuts with your current send actions.
 
 ===================  =======================================================
 ``Ctrl+N``           Open a new chat tab, also ``Ctrl+T``
-``Ctrl+S``           Save the connection or document
+``Ctrl+S``           Save the connection being edited
 ``F2``               Rename the current conversation
 ``Ctrl+W``           Close the current tab
 ``Ctrl+Tab``         Next tab
@@ -1047,7 +1212,7 @@ lists the shortcuts with your current send actions.
 ``Ctrl+,``           Open the model connection list
 ``Ctrl+L``           Focus the task editor
 ``Ctrl+J``           Open a side question
-``Ctrl+M``           Open a Markdown file
+``Ctrl+M``           Open the text viewer
 ``Enter``            First send action by default, see section 7
 ``Ctrl+Enter``       Second send action
 ``Alt+Enter``        Third send action
@@ -1092,7 +1257,7 @@ command as plain text, start it with two slashes, as in ``//model 2``.
 ``/rename Check log``       Rename this conversation
 ``/tab 2``, ``/move 1``     Choose tab two or move this tab to the start
 ``/theme dark``             Use dark colors
-``/lua``                    Open the script page
+``/view``, ``/lua``         Open the text viewer or the Lua page
 ``/zip``, ``/git``          Open the archive reader or Git history
 ==========================  ==============================================
 
@@ -1103,16 +1268,53 @@ command as plain text, start it with two slashes, as in ``//model 2``.
 9.1 The data folder
 ~~~~~~~~~~~~~~~~~~~
 
-**File > Open data folder** shows the contents of ``__yaca__``.
+yaca keeps its settings, conversations, logs and archives in one data
+folder. **Data location** under **Settings > General** shows the folder
+in use and can change it, and **File > Open data folder** opens it in
+Explorer.
 
-=========================  =================================================
-``__yaca__\config.ini``    Connections, permission level, language,
-                           appearance and last workspace
-``__yaca__\CONTEXT``       One XML file per chat, organized by workspace
-``__yaca__\Archive``       Older files archived with your confirmation
-``__yaca__\LOG``           Activity logs, split by time or size
-``__yaca__\AGENTS.md``     Optional instructions for all workspaces
-=========================  =================================================
+- **Beside the program**: ``__yaca__`` next to ``yaca.exe``, the
+  default. Program and data can be copied together or carried on a USB
+  drive.
+- **For this Windows user**: ``yaca`` in the local application data
+  folder of the current user, such as ``%LOCALAPPDATA%\yaca``. It stays
+  with the current account on this computer. Suitable when the program
+  sits in a read-only place.
+- **Chosen folder**: any full path, recorded in ``yaca-data.txt`` beside
+  the program. Suitable for keeping the data on another disk.
+
+At startup, yaca looks in turn for a folder given with ``--data`` on
+the command line, ``__yaca__`` beside the program, the folder named in
+``yaca-data.txt`` and the folder of the current user. ``--data``
+applies to that run only. If none is found, the start is treated as the
+first one (section 2.2).
+
+To change the location, select it under **Data location**, enter the
+full path for a chosen folder and click **Switch and restart**. yaca
+copies the data to the new place, or uses the yaca data already there.
+The old ``__yaca__`` or user folder is renamed "name.moved-date-time"
+and kept as a backup, a chosen folder is left as it is, and yaca
+restarts. Once the new location is verified, you may delete the
+backup.
+
+**Restore defaults…** renames ``config.ini`` to
+"config.ini.reset-date-time" and restarts. All settings, including
+model connections and keys, return to their initial values; chats, logs
+and archives remain. Both actions wait until tasks, side questions and
+backups have finished.
+
+The table uses the default ``__yaca__`` as an example.
+
+============================  ==============================================
+``__yaca__\config.ini``       Connections, permission level, language,
+                              appearance and last workspace
+``__yaca__\CONTEXT``          One XML file per chat, organized by workspace
+``__yaca__\Archive``          Older files archived with your confirmation
+``__yaca__\LOG``              Activity logs, split by time or size
+``__yaca__\AGENTS.md``        Optional instructions for all workspaces
+``__yaca__\sshd_host_key``    Host key of the temporary SSH server, created
+                              on its first start
+============================  ==============================================
 
 For a workspace at ``C:\Logs``, the XML files are in
 ``__yaca__\CONTEXT\C\Logs``, and a share at ``\\server\share`` maps to
@@ -1144,9 +1346,17 @@ one too. Check the path before you copy it or choose **New chat and
 send**. Only the text shown is sent. Without a model connection, the
 prompt waits in a new draft.
 
-To move settings and chats to another computer, copy ``__yaca__`` with
-the program. To uninstall, exit yaca and delete it, after backing up
-any data you need.
+To move settings and chats to another computer, copy the data folder
+with the program. When the data is on a USB drive or another removable
+disk, workspaces on the same disk are recorded relative to it, so the
+chats stay with their workspaces on another computer even if the drive
+letter changes. A key under **Windows protection** opens only for the
+original account on the original computer; use **Password encryption**
+for a key you carry.
+
+To uninstall, exit yaca and delete ``yaca.exe``, the data folder,
+``yaca-data.txt`` and any backups left by a location switch, after
+backing up any data you need.
 
    **Warning**  ``config.ini`` and archived settings may hold plain-text
    API keys, and chats can hold command output and file contents.
@@ -1191,8 +1401,8 @@ chat leaves its backup in place.
 
 To restore a conversation, close every window using this data folder.
 Copy the XML from the backup's ``CONTEXT`` folder to the same place
-under ``__yaca__\CONTEXT``, after moving any file of the same name
-aside. Start yaca, press ``Ctrl+O`` and check the conversation.
+under ``CONTEXT`` in the data folder, after moving any file of the same
+name aside. Start yaca, press ``Ctrl+O`` and check the conversation.
 
    **Caution**  Backups exclude model settings, activity logs and
    workspace files, but a conversation can hold code, logs and tool
@@ -1202,8 +1412,8 @@ aside. Start yaca, press ``Ctrl+O`` and check the conversation.
 ~~~~~~~~~~~~~~~~~
 
 Logging is on by default. yaca appends records to text files in
-``__yaca__\LOG``. In **Settings > Backup and logs**, click **Open log
-folder** and open a ``.txt`` file in Notepad.
+``LOG`` in the data folder. In **Settings > Backup and logs**, click
+**Open log folder** and open a ``.txt`` file in Notepad.
 
 Each line gives the local time, an event name and the conversation
 reference, or a dash when no chat is involved. Copy a reference from a
@@ -1229,6 +1439,8 @@ Model required                Enter the endpoint, model and any required key,
 ``cannot connect``            Check the port, the service and any proxy.
                               For a remote model, check the host address.
 ``certificate check failed``  Check the system clock and the certificate.
+Saved key reported damaged    Choose **Edit** and **Replace key**, then enter
+                              the API key again.
 Unable to change files        Check that the model supports tool calls, the
                               mode allows writing and your Windows account
                               can write to the folder.
@@ -1238,6 +1450,9 @@ Model did not change          Use the list beside **Send**. A running task
                               keeps the model it started with.
 SSH tool unavailable          Check the mode, alias and fingerprint. A
                               password is needed again after each start.
+SSH server unreachable        Confirm with **Check availability** that this
+                              computer can connect, then allow the port on
+                              the **Windows Firewall** line.
 Settings or chats not saved   Check write access, free space and XML size.
                               If another window changed the file, keep a
                               copy of your draft before reopening it.
@@ -1276,11 +1491,11 @@ in ``.develope-docs\BUILD.md``.
    :align: left
 
 The program and its build use Lua, LuaInstaller, MinGW-w64, Mbed TLS,
-Mozilla CA, libssh2, Expat, MD4C, libarchive and zlib. The Lua logo is
-copyright © 1998 Lua.org, graphic design by Alexandre Nakonechnyj. The
-MinGW-w64 logo by Dave Gauer is licensed under CC BY-SA 4.0. Other
-projects either have no logo or ask for permission, and are credited by
-name.
+Mozilla CA, libssh2, Expat, MD4C, libarchive, zlib, SQLite, LPeg, PCRE2
+and libyaml. The Lua logo is copyright © 1998 Lua.org, graphic design
+by Alexandre Nakonechnyj. The MinGW-w64 logo by Dave Gauer is licensed
+under CC BY-SA 4.0. Other projects either have no logo or ask for
+permission, and are credited by name.
 
 Codewhale, DeepSeek Harness, OpenCode, Pi, Claude Code and OpenAI Codex
 informed the prompt styles and the agent loop. Windows Common Controls

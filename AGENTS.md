@@ -20,7 +20,10 @@
 - Windows XP SP3 和 Windows 7 SP1 只做逻辑验证。旧系统实机验证使用 Windows
   Server 2008，通过 `ssh jump` 后执行 `ssh win2008` 登录。
 - 不引入需要安装的运行库，不改成运行时解包。原生代码进静态 Lua 库，不做成 DLL。
-- 配置、会话等数据只写在 exe 旁边的 `__yaca__`。
+- 数据默认写在 exe 旁边的 `__yaca__`。用户可在常规设置中改为本机
+  （`%LOCALAPPDATA%\yaca`）或自定义文件夹（exe 旁的 `yaca-data.txt` 记录路径），
+  `--data` 只对单次运行有效。除这一指针文件、用户选定的备份目录和工作文件外，
+  不在数据文件夹之外写入。
 
 # 文档风格
 
@@ -58,6 +61,10 @@
   无需安装；便携，U 盘即用；能承担长时间开发，但更常用于现场排障修复。
   名称虽是 Coding Agent，内容不要写成“又一个编程 Agent”。
 - 两种语言的 README 章节编号与内容一一对应。
+- 上手导引的“入门”由 README 构建：须恰有 20 幅插图（`docs/images` 下 19 幅，
+  加上以 `main` 代替的 `task` 录像），`:alt:` 只占一行。进阶主题按编号和标题引用
+  第 3、5、6、9 章及 3.1、4.1、5.1、5.2、5.4、6.4、7.1 至 7.5 节，改动时同步
+  `src/yaca/ui/` 下的 `advanced.lua` 和 `*_book.lua`。
 - 发布状态：未发布时 README.rst 与 THIRD_PARTY_NOTICES.rst 的“Status”字段须含
   “Target qualification pending”，README-zh.rst 的“状态”字段须含
   “目标资格验证待完成”。目前靠人工检查。
@@ -67,4 +74,6 @@
 # 版本
 
 版本号采用 x.y.z，当前为 1.0.0。修改版本时同步 `src/yaca/app.lua`、`native/yaca.rc`、
-`native/yaca.manifest`、`src/yaca/http.lua` 的 User-Agent，以及三份用户文档的标题。
+`native/yaca.manifest`、`src/yaca/http.lua` 的 User-Agent、`native/sshd.c` 的 SSH 标识
+（`SSH-2.0-yaca_x.y`），三份用户文档的标题，以及两份 README 第 11 章的发行路径。
+`src/yaca/context.lua` 的 `VERSION` 是对话目录的格式版本，不随程序版本改动。

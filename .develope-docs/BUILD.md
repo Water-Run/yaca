@@ -31,13 +31,15 @@ lua55 tools/build.lua clean    # 清理构建产物，保留下载缓存和便�
 
 构建脚本依次：
 
-1. 下载并按 `tools/deps.lua` 的 SHA-256 校验 Lua、Mbed TLS、CA 证书、Expat、MD4C、libarchive 和 libssh2。按标签和提交
-   克隆 luainstaller。缓存在 `build/cache/`。
+1. 下载并按 `tools/deps.lua` 的 SHA-256 校验 Lua、Mbed TLS、CA 证书、Expat、MD4C、libarchive、libssh2、
+   SQLite 3.53.4、LPeg 1.1.0、PCRE2 10.49 和 libyaml 0.2.5。按标签和提交克隆 luainstaller。
+   缓存在 `build/cache/`。SQLite 停在 3.53：3.54 起导入 `GetTickCount64`，XP 没有。
 2. 解压并校验 `third_party/patches/` 中的 Mbed TLS 兼容补丁和 libssh2 公钥编码补丁。
    归档或补丁摘要改变时重新解压。依赖对象缓存同时核对编译器路径、版本及编译选项。
 3. 编译 Lua（去掉 `lua.c`、`luac.c`），保留原版初始化代码，生成
-   `build/prefix/lib/liblua.a`。原生模块、Mbed TLS、libssh2、Expat、MD4C、libarchive 读取模块和 CA 证书
-   单独归档为 `build/prefix/lib/libyaca.a`。
+   `build/prefix/lib/liblua.a`。原生模块、Mbed TLS、libssh2、Expat、MD4C、libarchive 读取模块、SQLite、
+   LPeg、PCRE2（8 位解释器，不编译 JIT、DFA 等单元）、libyaml 和 CA 证书单独归档为
+   `build/prefix/lib/libyaca.a`。LPeg 的 `re.lua` 在构建时从校验过的归档嵌入。
 4. 用这两个静态库和 `tools/preload.c` 链接 32 位控制台解释器 `build/host/lua.exe`。
 5. 通过 LuaInstaller 的静态模块、GUI、UTF-8 参数、资源和系统库接口打包 `src/main.lua`（`--file-mode no-extract`）。
 6. 在 `build/obj/package/` 内 strip 并审计 PE。审计通过后安装到 `build/out/`，
@@ -164,6 +166,8 @@ build/host/lua.exe test/shells.lua
 | `test/transport.lua` | HTTP 分块、断流、空正文、代理、连接失败，以及两种模型协议的 503 重试、401 和不完整响应 |
 | `test/large_context.lua` | 记录 XML 大小、目录扫描、读取及保存耗时，不含排版 |
 | `test/shells.lua` | 运行本机可用的 Windows PowerShell 和 pwsh |
+| `test/sshd.lua` | 用 Windows 自带的 OpenSSH 客户端连接只监听 127.0.0.1 的临时 SSH 服务器：正确密码下经 exec 运行命令并核对主机指纹，拒绝错误密码，分别在有无伪终端时打开 shell。需要本机有 `ssh.exe` |
+| `test/codecopy.lua` | 对话中代码块的“复制代码”按钮：初始隐藏，指针停在代码块上时出现，移开后隐藏，不触碰剪贴板 |
 
 可选的 SSH 集成测试单独编译。在 i686 环境准备好 libssh 和所需运行库后执行以下命令。
 测试服务只监听回环地址，验证主机指纹、口令、临时 RSA 密钥、固定应答与退出码。
@@ -181,7 +185,8 @@ build/host/ssh_fixture.exe
 |---|---|
 | `yaca.exe --selftest-core <目录> <报告>` | 在临时目录里检查本地基础工具：中文路径、编辑、搜索、`cmd` 输出、超时终止、Lua |
 | `yaca.exe --selftest-net <URL> <报告> [代理]` | 内置 HTTPS 客户端完成一次 GET |
-| `yaca.exe --selftest-ui <目录>` | 捕获 22 张窗口及标签页 BMP，解码 40 幅导引配图并写出报告 |
+| `yaca.exe --selftest-ui <目录>` | 捕获主窗口、各设置页、文本查看器等窗口及标签页 BMP 并逐张做布局审计，核对导引“入门 12 章 + 进阶 20 个主题”、解码 40 幅配图，报告写出 `guide chapters`、`layout issues` 和 `result=` 行 |
+| `yaca.exe --lua-stdio <指令上限> [extended]` | Lua 工具的子进程入口：从标准输入读取脚本，`extended` 时开放扩展库。可直接用于在目标机上验证 sqlite、re、csv、date 等模块 |
 | `yaca.exe --selftest-agent <接口> <openai\|anthropic> <目录> <报告>` | 对一个模型接口跑完整一轮：流式、工具调用、确认、回传结果 |
 
 `--selftest-agent` 会自动批准所有操作，只能指向测试服务。
@@ -220,9 +225,10 @@ schtasks /Delete /TN yacaui /F
 等到 `report.txt` 写出后再删除本次创建的计划任务。检查 `welcome.bmp`、
 `main.bmp`、`shells.bmp`、`approval.bmp`、`history.bmp`、`guide.bmp`、
 `appearance.bmp`、`permissions.bmp`、`btw.bmp`、`options.bmp`、`priorities.bmp`、
-`updates.bmp`、`about.bmp`、`connections.bmp`、`ssh.bmp`、`markdown.bmp`、
-`modes.bmp`、`shortcuts.bmp`、`storage.bmp`、`marked.bmp`、`workspace.bmp` 和
-`add-workspace.bmp`。
+`updates.bmp`、`about.bmp`、`connections.bmp`、`ssh.bmp`、`sshd.bmp`、
+`prompts.bmp`、`viewer.bmp`、`sounds.bmp`、`lua.bmp`、`credits.bmp`、`notices.bmp`、
+`markdown.bmp`、`modes.bmp`、`shortcuts.bmp`、`storage.bmp`、`marked.bmp`、
+`workspace.bmp` 和 `add-workspace.bmp`，并确认报告中 `layout issues 0`。
 断开桌面后，系统有时会返回有标题和边框但缺少 RichEdit 正文的图片。
 自检单独检查当前页内非空只读文本的客户区。若为单色，使用该控件的
 [EM_FORMATRANGE](https://learn.microsoft.com/en-us/windows/win32/controls/em-formatrange)
@@ -272,6 +278,11 @@ schtasks /Delete /TN yacaui /F
 程序中生成两种语言各 20 张静态图，复制到 `docs/images/<语言>/`。这些图随 README
 编进程序，供上手导引使用。高 DPI 抓图按整数倍合并像素缩到 96 DPI，再按出现频率
 收敛到 256 色，以调色板 PNG 保存，控制程序体积。
+
+常规设置页的配图显示数据文件夹的完整路径，即测试夹具在当前目录 `build\qa-<随机>`
+下建立的私有副本。不要在含用户名或开发机目录的位置运行：先建一个中性的目录联接，
+例如 `mklink /J D:\yaca <仓库根目录>`，在 `D:\yaca` 中运行两个脚本，结束后用
+`rmdir D:\yaca` 只删除联接。图中不得出现真实密钥和个人路径。
 
 ## 体积与自包含
 
