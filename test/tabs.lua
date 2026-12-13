@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-12
+Date: 2026-12-13
 File: tabs.lua
 Description: Verify real tab drag hit testing, native order, focus-independent drafts, illustrated chapter navigation and close behavior in a disposable, private Yaca copy.
 ]]
@@ -66,12 +66,17 @@ f.case("Tab drag, draft and keyboard order", function(root, data)
     op(main, "menu", 1101)
     f.wait(180)
     assert(op(shrink, "visible") == 0 and op(text, "first_line") == line)
+    local last_row = op(topics, "count")
+    local chapters = last_row - 2
+    assert(chapters >= 100 and op(topics, "selection") == 2)
     f.click(guide, "Next")
-    assert(op(topics, "selection") == 2)
+    f.control(guide, "Static", "2 / " .. chapters)
+    assert(op(topics, "selection") == 3)
     f.click(guide, "Previous")
-    assert(op(topics, "selection") == 1)
-    op(topics, "row", 12)
-    f.wait(200)
+    f.control(guide, "Static", "1 / " .. chapters)
+    assert(op(topics, "selection") == 2)
+    op(topics, "row", last_row)
+    f.control(guide, "Static", chapters .. " / " .. chapters)
     assert(op(f.control(guide, "Button", "Next"), "enabled") == 0)
     op(main, "close")
     f.exit(0)

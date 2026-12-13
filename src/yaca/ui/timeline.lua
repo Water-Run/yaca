@@ -34,36 +34,45 @@ end
 
 -- Show the selected message's own records in a separate, read-only window.
 --@param view table Owning chat view.
---@param item table Completed user or assistant display entry.
+--@param index integer Visible speaker index. A user's entry can have an adjacent completed reply.
 --@return nil No return value.
 --@effect Creates a transient owned window. No model calls or credential reads are performed.
-local function details(view, item)
-    local session = view.session
-    if not session then return end
+local function details(view, index)
+    local session, item = view.session, view.speakers[index]
+    if not session or not item then return end
     local dialog = kit.form(view.window, { text = t("message_info"), width = 550, height = 394,
         resize = true, min_width = 332, min_height = 255 })
     local doc = kit.create("rich", dialog)
     local close = kit.create("button", dialog, { text = t("close"), primary = true })
-    local metrics = item.metrics
+    local reply = item.role == "assistant" and item or view.speakers[index + 1]
+    if reply and (reply.role ~= "assistant" or view.stream and view.stream.speaker == reply) then reply = nil end
+    local metrics = reply and reply.metrics
     local history = session.facts or session.messages
+    local bytes = #item.content
+    for _, image in ipairs(item.images or {}) do bytes = bytes + #image.bytes end
     local rows = {
         { t("message_info"), t(item.role == "user" and "you" or "assistant") .. "   " .. M.date(item.at) },
-        { t("message_size"), util.format_size(#item.content) },
+        { t("message_size"), util.format_size(bytes) },
         { t("started_at"), M.date(history[1] and history[1].at or session.created) },
         { t("ended_at"), M.date(session.finished) },
-        { t("model_name"), item.model or "—" },
-        { t("message_metrics"), metrics and M.measure(metrics) or "—" },
-        { t("message_tokens"), metrics and t("tokens", tostring(metrics.input or "—"), tostring(metrics.output or "—")) or "—" },
-        { t("total_tokens"), t("tokens", tostring(session.usage.input), tostring(session.usage.output)) },
-        { t("workspace_path"), session.workspace }, { "ID", session.hash or "—" },
     }
+    if reply then
+        if reply ~= item then rows[#rows + 1] = { t("assistant"), M.date(reply.at) } end
+        rows[#rows + 1] = { t("model_name"), reply.model or "—" }
+        rows[#rows + 1] = { t("message_metrics"), metrics and M.measure(metrics) or "—" }
+        rows[#rows + 1] = { t("message_tokens"), metrics and
+            t("tokens", tostring(metrics.input or "—"), tostring(metrics.output or "—")) or "—" }
+    end
+    rows[#rows + 1] = { t("total_tokens"), t("tokens", tostring(session.usage.input), tostring(session.usage.output)) }
+    rows[#rows + 1] = { t("workspace_path"), session.workspace }
+    rows[#rows + 1] = { "ID", session.hash or "—" }
     native.ui_reading(doc, true)
     native.ui_rich_append(doc, (session.title ~= "" and session.title or t("untitled")) .. "\n\n", { bold = true, scale = 122 })
     for _, pair in ipairs(rows) do
         native.ui_rich_append(doc, pair[1] .. "    ", { bold = true })
         native.ui_rich_append(doc, pair[2] .. "\n", {})
     end
-    native.ui_rich_append(doc, "\n" .. t("metrics_tip"), { scale = 90 })
+    if metrics then native.ui_rich_append(doc, "\n" .. t("metrics_tip"), { scale = 90 }) end
     native.ui_reading(doc, false, 0)
     -- Keep the close button below a scrollable text area.
     --@param w integer Width in logical pixels.
@@ -121,8 +130,7 @@ function M.mount(view)
     --@return nil No return value.
     --@effect Opens the information window only while its message still exists.
     kit.on(view.info_message, "click", function(event)
-        local item = view.speakers[native.ui_actions(view.transcript)]
-        if item then details(view, item) end
+        details(view, native.ui_actions(view.transcript))
     end)
     M.sync(view)
 end

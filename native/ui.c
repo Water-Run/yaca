@@ -3385,6 +3385,10 @@ static void track_reader(int id, int direction)
   if (!view->chat || view->flag || view->sizing || !GetScrollInfo(view->window, SB_VERT, &info)) return;
   int end = max(info.nMin, info.nMax - max(0, (int)info.nPage - 1));
   int paused = info.nPage && end > info.nMin && (direction < 0 || info.nPos < end - scale(3));
+  /* After the scrollbar disappears, RichEdit can retain the range of the small creation
+     rectangle. A click on a single screen of text must not suspend later streaming. */
+  if (paused && info.nPos == info.nMin && !(GetWindowLongW(view->window, GWL_STYLE) & WS_VSCROLL))
+    paused = 0;
   SCROLLINFO horizontal = {.cbSize = sizeof(horizontal), .fMask = SIF_POS | SIF_PAGE};
   if (GetScrollInfo(view->window, SB_HORZ, &horizontal) && horizontal.nPage && horizontal.nPos > 0)
     paused = 1;

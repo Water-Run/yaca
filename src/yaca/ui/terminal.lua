@@ -88,7 +88,7 @@ function M.create(owner, form, app, names, installed)
     local function launch(row)
         local path = installed[row.name]
         if not path or path:find('"', 1, true) then return false end
-        local options = row.name == "cmd" and " /D /Q" or " -NoLogo -NoProfile -NoExit -Command -"
+        local options = row.name == "cmd" and ' /D /Q /K "prompt $P$G$S"' or " -NoLogo -NoProfile -NoExit -Command -"
         row.cwd = app.workspace
         local id, reason = native.proc_start('"' .. path .. '"' .. options, row.cwd, nil, true)
         if not id then append(row, tostring(reason) .. "\n") return false end
@@ -143,7 +143,8 @@ function M.create(owner, form, app, names, installed)
         if not ok then append(row, tostring(reason) .. "\n") return end
         row.writing = true
         flush(row)
-        append(row, "> " .. text .. "\n")
+        local prompt = row.name == "cmd" and row.log:match("> $") and "" or "> "
+        append(row, prompt .. text .. "\n")
         if text ~= "" and row.history[#row.history] ~= text then
             row.history[#row.history + 1] = text
             if #row.history > 60 then table.remove(row.history, 1) end
