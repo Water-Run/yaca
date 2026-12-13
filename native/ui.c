@@ -1478,6 +1478,10 @@ static LRESULT CALLBACK rows_proc(HWND window, UINT message, WPARAM wparam, LPAR
     refresh_list_row(window, g_handles[id].row_hot);
     g_handles[id].row_hot = 0;
   }
+  /* Windows scrolls a list by moving the painted pixels and repainting only the uncovered strip, which
+     also moves hover tints and clipped edges painted for the old position. Any change of the top row
+     repaints the whole list instead; a dozen owner-drawn rows cost little even on old hardware. */
+  LRESULT top = SendMessageW(window, LB_GETTOPINDEX, 0, 0);
   if (id && g_handles[id].clearable && message == WM_LBUTTONDOWN) {
     /* LB_ITEMFROMPOINT sets the high word when the point lies below the last row. */
     LRESULT hit = SendMessageW(window, LB_ITEMFROMPOINT, 0, lparam);
@@ -1491,6 +1495,8 @@ static LRESULT CALLBACK rows_proc(HWND window, UINT message, WPARAM wparam, LPAR
     }
   }
   LRESULT result = CallWindowProcW(original, window, message, wparam, lparam);
+  if (message != WM_NCDESTROY && message != WM_DESTROY && SendMessageW(window, LB_GETTOPINDEX, 0, 0) != top)
+    InvalidateRect(window, NULL, FALSE);
   if (id && (message == WM_MOUSEMOVE || message == WM_MOUSEWHEEL || message == WM_VSCROLL || message == WM_KEYDOWN))
     list_hover(window, &g_handles[id]);
   if (id && (message == LB_RESETCONTENT || message == WM_SHOWWINDOW)) g_handles[id].row_hot = 0;
