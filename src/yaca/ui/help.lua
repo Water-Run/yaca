@@ -87,7 +87,7 @@ local function reference(settings)
     if settings.reverse then enter, newline = newline, enter end
     local groups = {
         { t("navigation"), { "Ctrl+N / Ctrl+T", "new" }, { "Ctrl+D", "key_mark" }, { "Ctrl+O", "history" }, { "Ctrl+Shift+O", "folders" },
-            { "Ctrl+B", "navigation" }, { "Ctrl+M", "reader" }, { "Ctrl+,", "connections" },
+            { "Ctrl+B", "navigation" }, { "Ctrl+M", "viewer_title" }, { "Ctrl+,", "connections" },
             { "F2", "rename_chat" }, { "Ctrl+S", "save_binding" }, { "Ctrl+W", "close_tab" }, { "Ctrl+Tab", "next_tab" }, { "Ctrl+Shift+Tab", "previous_tab" },
             { "Ctrl+Shift+PgUp", "tab_left" }, { "Ctrl+Shift+PgDn", "tab_right" },
             { "Ctrl+1…8 / Ctrl+9", "key_tab" }, { "Alt+F4", "key_close" } },

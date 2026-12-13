@@ -172,10 +172,10 @@ commands".
 初始为 80，可设 1 至 1000。
 
 ## 编辑文件
-**设置 > 打开配置文件** 在内置编辑器中打开它。保存时，程序检查语法、`[Yaca]` 节
-的 `Format=2` 和主要数值的范围，不合格时拒绝保存；有任务在运行或设置页有未完成
-的修改时，也要先处理完。改用其他编辑器时，请先退出 yaca；程序保存设置之前会
-核对文件是否在别处改过，以免覆盖较新的内容。
+**设置 > 打开配置文件** 用记事本打开它。此后半小时内，程序每两秒检查一次文件；
+保存的内容通过检查（语法、`[Yaca]` 节的 `Format=2` 和主要数值的范围）即载入，
+打开的设置页随之关闭。不合格时程序说明原因，原有设置保持不变。超过半小时再编辑，
+或改用其他编辑器时，请先退出 yaca，以免运行中的程序保存设置时覆盖你的修改。
 
 无法识别的项目原样保留，超出范围的数值按初始值处理。明文密钥写在 `ApiKey`，
 加密的密钥写在 `ProtectedKey`，密码提示写在 `KeyHint`；不要把加密记录粘贴进
@@ -216,12 +216,13 @@ of model requests in one turn; the initial value is 80, and the range is 1 to
 1000.
 
 ## Editing the file
-**Settings > Open configuration file** opens it in the built-in editor. On
-saving, yaca checks the syntax, `Format=2` in the `[Yaca]` section and the
-ranges of the main numbers, and refuses to save a file that fails; running
-tasks and unfinished changes on the settings pages must be dealt with first.
-To use another editor, exit yaca first. Before saving settings, yaca checks
-whether the file was changed elsewhere, so newer contents are not overwritten.
+**Settings > Open configuration file** opens it in Notepad. For the next
+half hour yaca checks the file every two seconds; saved contents that pass the
+check (syntax, `Format=2` in the `[Yaca]` section and the ranges of the main
+numbers) are taken over, and an open settings page closes. If the check fails,
+yaca says why and keeps the current settings. To edit later or in another
+editor, exit yaca first, so the running program does not write over the change
+when it saves settings.
 
 Unknown entries are kept as they are, and out-of-range numbers fall back to
 their initial values. A plain-text key is stored in `ApiKey`, an encrypted key
@@ -243,7 +244,9 @@ conversations.
 | 参数 | 作用 |
 | --- | --- |
 | `文件夹路径` | 以该文件夹为工作目录启动 |
-| `文件.md` | 在 Markdown 查看器中打开文档 |
+| `文件.md` | 以排版视图打开 Markdown 文档 |
+| `压缩包` | 在解压缩工具中打开 ZIP、RAR、TAR、CAB 等压缩包 |
+| `其他文件` | 在文本查看器中打开，例如日志 |
 | `--data 文件夹` | 本次运行使用指定的数据文件夹 |
 | `--version` | 输出版本号 |
 | `--help` | 输出用法和可以打开的页面名 |
@@ -252,7 +255,7 @@ conversations.
 | `--page 名称` | 在新窗口中打开指定页面 |
 
 **Yaca 内置工具** 为 **关闭** 时，`--status` 和 `--commands` 不输出内容；`--page`
-要求它为 **控制**。把文件夹或 `.md` 文件拖到 `yaca.exe` 上，效果与给出路径相同。
+要求它为 **控制**。把文件夹或文件拖到 `yaca.exe` 上，效果与给出路径相同。
 
 **另请参阅**  数据位置与恢复出厂设置；入门 5.4“让模型操作 yaca”。
 ]] },
@@ -264,7 +267,9 @@ prompt, text output can be redirected to a file, for example
 | Argument | Effect |
 | --- | --- |
 | `folder` | Starts with that folder as the workspace |
-| `file.md` | Opens the document in the Markdown viewer |
+| `file.md` | Opens the Markdown document formatted |
+| `archive` | Opens a ZIP, RAR, TAR, CAB or similar archive in the archive tool |
+| `other file` | Opens it in the text viewer, for example a log |
 | `--data folder` | Uses the given data folder for this run |
 | `--version` | Prints the version |
 | `--help` | Prints the usage and the page names that can be opened |
@@ -273,8 +278,8 @@ prompt, text output can be redirected to a file, for example
 | `--page name` | Opens the named page in a new window |
 
 `--status` and `--commands` print nothing while **Yaca tool access** is
-**Off**, and `--page` requires **Control**. Dragging a folder or an `.md` file
-onto `yaca.exe` has the same effect as giving its path.
+**Off**, and `--page` requires **Control**. Dragging a folder or a file onto
+`yaca.exe` has the same effect as giving its path.
 
 **See also**  Data location and factory reset; Basics, section 5.4, "Letting
 the model operate yaca".

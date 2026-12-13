@@ -86,22 +86,42 @@ static void draw_circle(DWORD *pixels, int size, mark_circle circle, double open
   }
 }
 
-/* The active mark owns one reusable pair of planes on the UI thread. A change
-   of size, theme or mood rebuilds the background, orbit and planet only. */
-static DWORD *planes;
-static int cached_edge, cached_tone;
-static COLORREF cached_background;
+/* @struct mark_slot One cached static layer: background, orbit and planet for a size, theme and mood.
+ * @field base DWORD* Pixels of the static layer, or NULL for a free slot.
+ * @field edge int Edge length in pixels.
+ * @field tone int Mood the planet color belongs to.
+ * @field background COLORREF Control background the layer was filled with.
+ * @field used unsigned Use counter for replacing the least recently used slot.
+ */
+typedef struct mark_slot {
+  DWORD *base;
+  int edge, tone;
+  COLORREF background;
+  unsigned used;
+} mark_slot;
 
-/* Retire the shared artwork cache on control destruction.
+/* The welcome page, About and the appearance preview show the mark at different sizes. Three slots keep
+   each one's static layer, so switching pages never redraws them; the moving parts are drawn on a single
+   shared frame plane. Memory stays bounded at three layers plus one frame. */
+static mark_slot slots[3];
+static DWORD *frame;
+static size_t frame_count;
+static unsigned uses;
+
+/* Retire the artwork cache on control destruction.
  * @param none No arguments.
  * @return void result No return value.
- * @ownership Releases both planes. Other logo controls rebuild them on their next paint.
+ * @ownership Releases every cached layer and the frame plane. Other logo controls rebuild them on their next paint.
  */
 void yaca_release_mark(void)
 {
-  free(planes);
-  planes = NULL;
-  cached_edge = 0;
+  for (int i = 0; i < 3; ++i) {
+    free(slots[i].base);
+    ZeroMemory(&slots[i], sizeof(slots[i]));
+  }
+  free(frame);
+  frame = NULL;
+  frame_count = 0;
 }
 
 /* Draw one frame from the same circles used to create the static icon.
@@ -111,7 +131,7 @@ void yaca_release_mark(void)
  * @param background COLORREF Control background.
  * @return void result No return value. An invalid size or failed allocation leaves the background intact.
  * @effect Paints the complete frame in one transfer to avoid partially drawn faces.
- * @ownership Reuses the two UI-thread planes until the mark is destroyed or resized.
+ * @ownership Reuses the cached layers and the frame plane until the mark is destroyed.
  */
 void yaca_draw_mark(HDC dc, int size, const yaca_pose *pose, COLORREF background)
 {
@@ -124,26 +144,43 @@ void yaca_draw_mark(HDC dc, int size, const yaca_pose *pose, COLORREF background
   size_t i;
   if (size < 1 || size > 512) return;
   size_t count = (size_t)size * size;
-  if (size != cached_edge) {
-    DWORD *larger = realloc(planes, 2 * count * sizeof(DWORD));
+  if (frame_count < count) {
+    DWORD *larger = realloc(frame, count * sizeof(DWORD));
     if (!larger) return;
-    planes = larger;
-    cached_edge = size;
-    cached_tone = -1;
+    frame = larger;
+    frame_count = count;
   }
   DWORD ink = pose->tone == 1 ? 0xb52436 : pose->tone == 2 ? 0xb9580a :
               pose->tone == 3 ? 0x5a6474 : artwork[1].ink;
-  if (cached_background != background || cached_tone != pose->tone) {
+  /* Prefer an exact layer, then a slot of the same size to repaint, then the least recently used one. */
+  mark_slot *slot = NULL;
+  for (int k = 0; k < 3 && !slot; ++k)
+    if (slots[k].base && slots[k].edge == size && slots[k].tone == pose->tone && slots[k].background == background)
+      slot = &slots[k];
+  int fresh = slot == NULL;
+  for (int k = 0; k < 3 && !slot; ++k) if (slots[k].base && slots[k].edge == size) slot = &slots[k];
+  for (int k = 0; k < 3 && !slot; ++k) if (!slots[k].base) slot = &slots[k];
+  for (int k = 0; k < 3 && !slot; ++k) if (!slot || slots[k].used < slot->used) slot = &slots[k];
+  if (!slot) slot = &slots[0];
+  if (slot->edge != size || !slot->base) {
+    DWORD *layer = realloc(slot->base, count * sizeof(DWORD));
+    if (!layer) return;
+    slot->base = layer;
+    slot->edge = size;
+    fresh = 1;
+  }
+  if (fresh) {
     mark_circle planet = artwork[1];
     planet.ink = ink;
-    for (i = 0; i < count; ++i) planes[i] = base;
-    draw_circle(planes, size, artwork[0], 1, 0);
-    draw_circle(planes, size, planet, 1, dark);
-    cached_tone = pose->tone;
-    cached_background = background;
+    for (i = 0; i < count; ++i) slot->base[i] = base;
+    draw_circle(slot->base, size, artwork[0], 1, 0);
+    draw_circle(slot->base, size, planet, 1, dark);
+    slot->tone = pose->tone;
+    slot->background = background;
   }
-  pixels = planes + count;
-  memcpy(pixels, planes, count * sizeof(DWORD));
+  slot->used = ++uses;
+  pixels = frame;
+  memcpy(pixels, slot->base, count * sizeof(DWORD));
   for (i = 2; i < sizeof(artwork) / sizeof(artwork[0]); ++i) {
     mark_circle layer = artwork[i];
     if (i == 3 || i == 5 || i == 7) layer.ink = ink;

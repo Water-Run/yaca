@@ -75,7 +75,7 @@ M.topics = {
 - **Lua**：是否向模型提供 Lua 工具，扩展库，运行限制，手动运行脚本。
 - **备份与日志**：对话备份的目录和状态，运行日志的分文件方式。
 
-**设置** 菜单底部的 **打开配置文件** 在内置编辑器中显示 `config.ini`。
+**设置** 菜单底部的 **打开配置文件** 用记事本打开 `config.ini`，保存后的修改经检查即载入。
 
 **另请参阅**  提示词；数据位置与恢复出厂设置；config.ini 参考。
 ]] },
@@ -108,8 +108,8 @@ restart.
 - **Backup and logs**: conversation backup folder and status, rotation of the
   activity log.
 
-**Open configuration file**, at the bottom of the **Settings** menu, shows
-`config.ini` in the built-in editor.
+**Open configuration file**, at the bottom of the **Settings** menu, opens
+`config.ini` in Notepad; saved changes are checked and taken over.
 
 **See also**  Prompts; Data location and factory reset; config.ini reference.
 ]] } },

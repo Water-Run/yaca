@@ -30,8 +30,8 @@ the search box on the left to go straight to its entry.
             "这份对话来自旧版本的文件格式，可以阅读。继续发送时，程序另存为新的 XML 文件，原文件保持不变。",
             "This conversation uses the file format of an earlier version and can be read. When you continue it, yaca saves a new XML file and leaves the original unchanged." },
           { "invalid_ini",
-            "在内置编辑器中保存配置文件时，内容没有通过检查。核对每节标题的方括号、每行只写一项、等号为半角；`[Yaca]` 节须有 `Format=2`，文件不超过 1 MiB，数值在允许的范围内，例如 `RecentCount` 为 1 至 100、`ContextWindow` 为 4096 至 10000000。",
-            "The configuration file failed the check when saved in the built-in editor. Check the brackets around each section name, one entry per line and plain equals signs; the `[Yaca]` section must contain `Format=2`, the file must not exceed 1 MiB and numbers must lie in range, for example 1 to 100 for `RecentCount` and 4096 to 10000000 for `ContextWindow`." },
+            "保存的配置文件没有通过检查，修改未生效。核对每节标题的方括号、每行只写一项、等号为半角；`[Yaca]` 节须有 `Format=2`，文件不超过 1 MiB，数值在允许的范围内，例如 `RecentCount` 为 1 至 100、`ContextWindow` 为 4096 至 10000000。",
+            "The saved configuration file failed the check, so the change was not applied. Check the brackets around each section name, one entry per line and plain equals signs; the `[Yaca]` section must contain `Format=2`, the file must not exceed 1 MiB and numbers must lie in range, for example 1 to 100 for `RecentCount` and 4096 to 10000000 for `ContextWindow`." },
           { "pending_ini",
             "打开或保存配置文件之前，先让各对话的任务结束、关闭随问，并保存或放弃设置页中未完成的修改。",
             "Before the configuration file can be opened or saved, let running tasks finish, close side questions, and save or discard unfinished changes on the settings pages." },
@@ -157,12 +157,12 @@ message.
 
     { id = "trouble_tools",
       zh = { "排错：操作确认、文件与工具", [[
-下列提示出现在操作确认、代码编辑器、Markdown 查看器、解压缩、交互式终端和 Lua
-页面中。
+下列提示出现在操作确认、文本查看器、Markdown 排版视图、解压缩、交互式终端和
+Lua 页面中。
 ]] },
       en = { "Troubleshooting: approvals, files and tools", [[
-These messages appear during approvals and in the code editor, Markdown
-viewer, archive tool, interactive terminal and Lua page.
+These messages appear during approvals and in the text viewer, the formatted
+Markdown view, the archive tool, the interactive terminal and the Lua page.
 ]] },
       entries = {
           { "review_timeout",
@@ -178,8 +178,8 @@ viewer, archive tool, interactive terminal and Lua page.
             "操作的完整内容无法显示，程序已直接拒绝。查看对话中最近的工具结果，请模型改为范围更小、能够完整核对的操作。",
             "The full operation could not be displayed, so yaca refused it. Look at the latest tool results and ask the model for a smaller operation that can be checked in full." },
           { "code_limit",
-            "代码编辑器只打开不超过 2 MB 的文本文件。大日志请让模型按行分段读取，或用内置 Lua 统计；需要编辑时，先另存一份只含所需部分的样本。",
-            "The code editor opens text files of up to 2 MB. Have the model read a large log in ranges of lines or count with the built-in Lua; to edit, save a sample containing only the part you need." },
+            "Lua 页面只打开不超过 2 MB 的脚本。查看大文件请用 **工具 > 文本查看器**，它按页读取；也可以让模型按行分段读取，或用内置 Lua 统计。",
+            "The Lua page opens scripts of up to 2 MB. To look at a large file, use **Tools > Text viewer**, which reads it in pages, or have the model read it in ranges of lines or count with the built-in Lua." },
           { "code_conflict",
             "打开之后，磁盘上的文件被其他程序或模型改动或删除了。用 **另存为** 把编辑内容保存为新文件，再比较两份内容。",
             "The file on disk was changed or deleted by another program or by the model after you opened it. Use **Save as** to keep your edits in a new file, then compare the two." },
@@ -211,8 +211,8 @@ viewer, archive tool, interactive terminal and Lua page.
             "在交互式终端中，当前解释器的代码页无法表示命令里的某些字符，常见于在 CMD 中输入其他语言的文字。改用 pwsh，或把文件名等内容改写为 ASCII 字符。",
             "In the interactive terminal, the code page of the current shell cannot represent some characters of the command, which is common when typing other languages in CMD. Switch to pwsh, or write names in ASCII." },
           { "terminal_limit",
-            "一条命令的输出超过了 4 MiB，进程已停止。缩小范围，或者把输出重定向到文件，再用编辑器查看。",
-            "The output of a command exceeded 4 MiB and the process was stopped. Narrow the command, or redirect its output to a file and open that in an editor." },
+            "一条命令的输出超过了 4 MiB，进程已停止。缩小范围，或者把输出重定向到文件，再用文本查看器查看。",
+            "The output of a command exceeded 4 MiB and the process was stopped. Narrow the command, or redirect its output to a file and open that in the text viewer." },
           { "lua_unavailable",
             "**设置 > Lua** 中的工作目录无法访问。核对路径和磁盘连接，或改用一个现有的文件夹。",
             "The working folder on the **Settings > Lua** page cannot be reached. Check the path and the disk connection, or choose an existing folder." },
@@ -265,7 +265,7 @@ side questions and update checks.
             "Another program is holding the clipboard. Wait a moment and copy again; if it still fails, close the program that is using the clipboard." },
           { "btw_no_tools",
             "随问中的模型试图调用工具，但随问不执行任何操作。需要读取文件或运行命令时，回到主输入框提出要求。",
-            "The model in the side question tried to use a tool, but side questions perform no operations. To read files or run commands, make the request in the main editor." },
+            "The model in the side question tried to use a tool, but side questions perform no operations. To read files or run commands, make the request in the main chat." },
           { "btw_busy",
             "上一次随问还在作答。等它结束，或者停止它之后再提问。",
             "The previous side question is still being answered. Wait for it to finish, or stop it, before asking again." },

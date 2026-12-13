@@ -86,8 +86,8 @@ Windows XP 和 Windows Server 2003 通常没有 PowerShell，Windows 7 自带的
 ## 文字编码
 没有字节顺序标记的文本通常使用本机的 ANSI 代码页：简体中文系统为 GBK，繁体
 中文系统为 Big5。程序会把代码页告诉模型。读取旧日志出现乱码时，在要求中注明
-编码，例如“按 GBK 读取 backup.log”。在代码编辑器中，可以用 **按编码重新打开**
-核对。
+编码，例如“按 GBK 读取 backup.log”。文本查看器的状态栏显示它识别出的编码，可以
+用来核对。
 
 ## 64 位 Windows 上的文件和注册表视图
 yaca 是 32 位程序，它的文件工具和它启动的命令都在 32 位视图中工作。在 64 位
@@ -123,8 +123,8 @@ the built-in Lua instead of long batch commands.
 Text without a byte order mark usually uses the ANSI code page of the system:
 GBK on Simplified Chinese Windows and Big5 on Traditional Chinese Windows.
 yaca tells the model the code page. If an old log appears garbled, name the
-encoding in your request, for example "read backup.log as GBK". In the code
-editor, check the text with **Reopen with encoding**.
+encoding in your request, for example "read backup.log as GBK". The text
+viewer shows the encoding it detected in its status line.
 
 ## File and registry views on 64-bit Windows
 yaca is a 32-bit program, so its file tools and the commands it starts work in
