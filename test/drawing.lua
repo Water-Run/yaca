@@ -75,7 +75,7 @@ f.case("Drawing and follow", function(root, data)
     local tail = f.stream("openai", string.rep("second part\n", 50) .. "END_OF_SAMPLE")
     f.answer(peer, partial, 200, tail)
     f.expect(main, "A short paragraph")
-    local text = f.find(main, "RICHEDIT50W") or f.control(main, "RichEdit20W")
+    local text = f.rich(main)
     -- Confirm that streaming followed the most recent line before simulating a user scroll.
     --@param none Uses the active transcript.
     --@return boolean True once the output extends past the viewport.
