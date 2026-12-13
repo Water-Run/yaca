@@ -12,7 +12,8 @@ local M = {
         { "sound_group_task", { "done", "background", "failed", "stopped", "truncated" } },
         { "sound_group_action", { "approval", "allowed", "denied", "step_failed" } },
         { "sound_group_chat", { "sent", "reply", "answer", "compacted" } },
-        { "sound_group_app", { "update", "connection_ok", "connection_failed", "copied", "backup" } },
+        { "sound_group_app", { "notice", "question", "warning", "update", "connection_ok", "connection_failed",
+            "copied", "backup", "ssh_signin" } },
     },
     events = {},
     -- Frequent confirmations that would sound on almost every action stay off until chosen.
@@ -47,6 +48,28 @@ function M.play(event)
     local base = settings.startup or settings
     if base.sound_enabled == false or settings["sound_" .. event] == false then return false end
     return native.ui_sound(event, settings.sound_volume or 70) == true
+end
+
+-- Give every message box a cue from the same set. One hook covers all call sites of ui_message.
+--@param none Replaces the native function once.
+--@return nil No return value.
+--@effect A box that gets a yaca cue is shown without the Windows sound; with yaca cues off, Windows plays its own.
+function M.messages()
+    if M.message_box then return end
+    local show = native.ui_message
+    M.message_box = show
+    -- Play the cue that matches the box, then show it.
+    --@param owner integer|nil Owner window id.
+    --@param title string Caption.
+    --@param text string Body.
+    --@param kind string|nil info, warning, error, yesno, yesnocancel, okcancel or restart.
+    --@return string The button chosen.
+    native.ui_message = function(owner, title, text, kind)
+        local cue = (kind == "warning" or kind == "error") and "warning"
+            or (kind == "yesno" or kind == "yesnocancel" or kind == "okcancel" or kind == "restart") and "question"
+            or "notice"
+        return show(owner, title, text, kind, M.play(cue))
+    end
 end
 
 -- Play a cue from the settings page, regardless of the switches, so it can be judged first.

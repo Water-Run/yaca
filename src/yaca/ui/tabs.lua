@@ -313,7 +313,14 @@ function M.create(root, callbacks, menu)
     deck.next = button("next_tab", "next", menu.next)
     if native.sys_admin() == true then
         deck.badge = kit.create("button", root, { tab = 3, symbol = "uac" })
-        native.ui_enable(deck.badge, false)
+        native.ui_tip(deck.badge, t("admin_running"))
+        -- Explain what running as administrator means for the tools.
+        --@param event table Click on the shield.
+        --@return nil No return value.
+        --@effect Shows an information box.
+        kit.on(deck.badge, "click", function(event)
+            native.ui_message(root, t("admin_running"), t("admin_running_detail"), "info")
+        end)
     end
     native.ui_menu_enable(root, menu.admin, deck.badge == nil)
     deck.settings = button("options", "settings", menu.options)

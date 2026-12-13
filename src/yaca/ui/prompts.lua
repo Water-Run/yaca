@@ -2,7 +2,7 @@
 Author: WaterRun
 Date: 2026-12-14
 File: prompts.lua
-Description: Settings page for the system prompt: the working approach, standing rules that can be switched on or off, and a read-only view of what yaca tells the model about this computer. Changes apply after a restart, so the prompt stays identical during a run.
+Description: Settings page for the system prompt: the working approach, standing rules that can be switched on or off, the context compaction threshold, and a read-only view of what yaca tells the model about this computer. Prompt changes apply after a restart, so the prompt stays identical during a run; the threshold applies at once.
 ]]
 
 local native = require("yaca.native")
@@ -29,7 +29,7 @@ end
 --@effect Writes the configuration whenever a choice changes; the running prompt is unchanged until a restart.
 function M.show(owner, app, saved)
     local settings = app.settings
-    local form = kit.form(owner, { text = t("prompts_title"), resize = true, min_width = 560, min_height = 560 })
+    local form = kit.form(owner, { text = t("prompts_title"), resize = true, min_width = 560, min_height = 690 })
     local style = kit.radios(form, config.styles, position(config.styles, settings.prompt_style))
     local style_help = kit.create("label", form, { small = true, muted = true })
     for i, id in ipairs(style) do native.ui_tip(id, t("style_" .. config.styles[i])) end
@@ -38,6 +38,12 @@ function M.show(owner, app, saved)
         rules[i] = { key = rule[1], check = kit.create("check", form, { text = t("rule_" .. rule[1]) }) }
         native.ui_tip(rules[i].check, rule[3])
     end
+    local threshold_label = kit.create("label", form, { text = t("compact_threshold") })
+    local threshold = kit.create("slider", form, { min = 50, max = 95, value = settings.compact_percent or config.COMPACT_PERCENT,
+        default = config.COMPACT_PERCENT })
+    local threshold_value = kit.create("label", form, { right = true })
+    local threshold_note = kit.create("label", form, { text = t("compact_note"), small = true, muted = true })
+    native.ui_text(threshold_value, (settings.compact_percent or config.COMPACT_PERCENT) .. "%")
     local environment = kit.create("multiline", form, { readonly = true })
     local note = kit.create("label", form, { small = true, muted = true })
     local _, info = prompt.system_line()
@@ -73,6 +79,17 @@ function M.show(owner, app, saved)
         reload()
         if ok then saved() end
     end
+    -- Save the compaction threshold as the slider moves; it applies from the next request.
+    --@param event table Slider notification.
+    --@return nil No return value.
+    --@effect Writes [Agent] CompactPercent.
+    kit.on(threshold, "select", function(event)
+        local percent = native.ui_index(threshold)
+        native.ui_text(threshold_value, percent .. "%")
+        if percent == settings.compact_percent then return end
+        local ok, err = config.change(settings, { compact_percent = percent })
+        if ok then saved() else native.ui_text(threshold_value, tostring(err)) end
+    end)
     for _, id in ipairs(style) do kit.on(id, "click", changed) end
     for _, row in ipairs(rules) do kit.on(row.check, "click", changed) end
     -- Approach on top, the standing rules in two columns, then the environment summary.
@@ -93,6 +110,12 @@ function M.show(owner, app, saved)
             kit.place(row.check, x + column * (half + 16), y + line * 32, half, 26)
         end
         local top = 120 + 42 + rows * 32
+        x, y, span = kit.group(form, 4, t("compact_group"), 12, top, w - 24, 104)
+        kit.place(threshold_label, x, y + 4, 96, 24)
+        kit.place(threshold, x + 100, y, math.max(120, span - 170), 30)
+        kit.place(threshold_value, x + span - 60, y + 4, 60, 24)
+        kit.place(threshold_note, x, y + 34, span, 40)
+        top = top + 116
         x, y, span = kit.group(form, 3, t("prompt_environment"), 12, top, w - 24, math.max(120, h - top - 58))
         kit.place(environment, x, y, span, math.max(60, h - top - 96))
         kit.place(note, 14, h - 48, w - 28, 40)

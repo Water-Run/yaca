@@ -289,7 +289,7 @@ local function contract(agent, context)
     local style, standing = frozen.style or settings.prompt_style, frozen.rules or settings.prompt_rules
     local extra = frozen.user or settings.user_prompt
     if context.mode == settings.permission and context.user_rules == settings.user_rules
-        and context.control_mode == settings.control_mode and context.control_modes == settings.control_modes
+        and context.control_mode == settings.control_mode and context.control_modes == settings.control_modes and context.sshd_model == settings.sshd_model
         and context.ssh == settings.remotes and context.shell_order == settings.shell_order
         and context.lua_enabled == settings.lua_enabled and context.lua_budget == settings.lua_budget
         and context.lua_libraries == settings.lua_libraries
@@ -302,6 +302,7 @@ local function contract(agent, context)
     context.lua_libraries = settings.lua_libraries
     context.prompt_style = style
     context.control_mode, context.control_modes = settings.control_mode, settings.control_modes
+    context.sshd_model = settings.sshd_model
     context.mode = settings.permission
     local rules = permission.matrix(context.mode, settings.user_rules)
     context.shells = tools.shells(rules.Shell ~= "deny")
@@ -406,13 +407,16 @@ local function turn(agent, hooks)
     for step = 1, settings.max_steps do
         if hooks.cancelled() then return end
         contract(agent, context)
-        if not compact_failed and compact.needed(session, settings.context_window, context.overhead) then
-            agent.ui.on_notice("compacting")
-            local ok, err = compact.run(session, model_settings, settings.context_window, hooks)
+        local trigger = compact.trigger(settings)
+        if not compact_failed and compact.needed(session, settings.context_window, context.overhead, trigger) then
+            agent.ui.on_notice("compacting_auto", math.floor(trigger * 100 + 0.5))
+            local ok, err = compact.run(session, model_settings, settings.context_window, hooks, trigger)
             agent.http_id = nil
             if hooks.cancelled() then return end
             if ok then
                 if not save(agent) then return end
+                agent.ui.on_notice("compacted_sizes", compact.amount(err.before), compact.amount(err.after))
+                require("yaca.sound").play("compacted")
             else
                 compact_failed = true
                 agent.ui.on_notice("Compaction failed: " .. tostring(err))
@@ -470,11 +474,12 @@ end
 --@effect Requests a summary and saves the session if it was installed.
 local function compact_now(agent, hooks)
     agent.ui.on_notice("compacting")
-    local ok, err = compact.run(agent.session, config.model(agent.settings), agent.settings.context_window, hooks)
+    local ok, err = compact.run(agent.session, config.model(agent.settings), agent.settings.context_window, hooks,
+        compact.trigger(agent.settings))
     if agent.cancelled then return end
     if ok then
         if save(agent) then
-            agent.ui.on_notice("compacted")
+            agent.ui.on_notice("compacted_sizes", compact.amount(err.before), compact.amount(err.after))
             require("yaca.sound").play("compacted")
         end
     else

@@ -70,7 +70,7 @@ function M.show(tab, app, initial, scan)
     local parent = kit.create("button", form, { text = t("up_folder"), symbol = "up", tab = 3 })
     local address = kit.create("edit", form, { tip = t("workspace_path") })
     local side = kit.create("list", form, { row_height = 30 })
-    local folders = kit.create("list", form, { row_height = 30 })
+    local folders = kit.create("list", form, { row_height = 30, clearable = true })
     local empty = kit.create("label", form, { text = t("workspace_empty_folder"), center = true, muted = true })
     local note = kit.create("label", form, { text = t("workspace_tip"), small = true, muted = true })
     local dismiss = kit.create("button", form, { text = t("cancel") })
@@ -125,8 +125,10 @@ function M.show(tab, app, initial, scan)
         section(t("side_drives"), M.drives(app))
         section(t("side_places"), M.places())
         local spaces = {}
-        for _, path in ipairs(app.paths or {}) do
-            spaces[#spaces + 1] = { path = path, text = path, icon = ICON.folder_chats }
+        -- One line per registered workspace: its full path, with the chat count in the trailing column.
+        for _, group in ipairs(app.groups or {}) do
+            spaces[#spaces + 1] = { path = group.path, text = group.path .. "\t" .. t("workspace_count", #group.items),
+                icon = #group.items > 0 and ICON.folder_chats or ICON.folder }
         end
         section(t("side_workspaces"), spaces)
         kit.items(side, labels, 0, flags)
@@ -276,7 +278,9 @@ function M.show(tab, app, initial, scan)
     --@effect Updates the destination without issuing another disk read.
     kit.on(folders, "select", function(event)
         local child = children and children[native.ui_index(folders)]
-        if child then display(child) status(t("workspace_target", child)) end
+        if child then display(child) status(t("workspace_target", child)) return end
+        -- A click on the empty area clears the selection; the destination returns to the folder on screen.
+        if current then display(current) status(t("workspace_target", current)) end
     end)
     -- Open a folder, as Explorer does on a double-click.
     --@param event table Child activation.

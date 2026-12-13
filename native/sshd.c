@@ -11,6 +11,7 @@ Description: Optional temporary SSH server on the statically linked Mbed TLS pri
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <shellapi.h>
 #include <tlhelp32.h>
 
 #include "mbedtls/aes.h"
@@ -2243,11 +2244,220 @@ static int l_sshd_fingerprint(lua_State *L)
   return 1;
 }
 
+/* Wait until a socket can be read or written, or a time limit passes.
+ * @param s SOCKET Connecting or connected socket.
+ * @param writing int Nonzero to wait for a completed connection.
+ * @param milliseconds int Time limit.
+ * @return int result One when ready, zero on timeout or a reported socket failure.
+ */
+static int probe_wait(SOCKET s, int writing, int milliseconds)
+{
+  fd_set ready, failed;
+  FD_ZERO(&ready);
+  FD_SET(s, &ready);
+  FD_ZERO(&failed);
+  FD_SET(s, &failed);
+  struct timeval limit = { milliseconds / 1000, (milliseconds % 1000) * 1000 };
+  if (select(0, writing ? NULL : &ready, writing ? &ready : NULL, &failed, &limit) <= 0) return 0;
+  return FD_ISSET(s, &ready) && !FD_ISSET(s, &failed);
+}
+
+/* Lua: sshd_probe(port) connects to 127.0.0.1 and reads the server identification line.
+ * @param L lua_State* Local port number.
+ * @return int result The identification line, or nil and "refused", "no answer", "closed" or "not ssh".
+ * @effect Opens and closes one loopback connection, waiting at most about three seconds.
+ */
+static int l_sshd_probe(lua_State *L)
+{
+  lua_Integer port = luaL_checkinteger(L, 1);
+  luaL_argcheck(L, port > 0 && port < 65536, 1, "port");
+  WSADATA data;
+  if (WSAStartup(MAKEWORD(2, 2), &data) != 0) {
+    lua_pushnil(L);
+    lua_pushliteral(L, "network unavailable");
+    return 2;
+  }
+  const char *reason = NULL;
+  char line[256];
+  int used = 0;
+  SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+  if (s == INVALID_SOCKET) reason = "network unavailable";
+  else {
+    u_long nonblocking = 1;
+    struct sockaddr_in to;
+    ioctlsocket(s, FIONBIO, &nonblocking);
+    ZeroMemory(&to, sizeof(to));
+    to.sin_family = AF_INET;
+    to.sin_port = htons((u_short)port);
+    to.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    if ((connect(s, (struct sockaddr *)&to, sizeof(to)) == SOCKET_ERROR && WSAGetLastError() != WSAEWOULDBLOCK) ||
+        !probe_wait(s, 1, 1500))
+      reason = "refused";
+    while (!reason && used < (int)sizeof(line) - 1 && !memchr(line, '\n', used)) {
+      if (!probe_wait(s, 0, 1500)) { reason = "no answer"; break; }
+      int n = recv(s, line + used, (int)sizeof(line) - 1 - used, 0);
+      if (n <= 0) { reason = "closed"; break; }
+      used += n;
+    }
+    closesocket(s);
+  }
+  WSACleanup();
+  if (!reason) {
+    line[used] = 0;
+    line[strcspn(line, "\r\n")] = 0;
+    if (strncmp(line, "SSH-", 4) != 0) reason = "not ssh";
+  }
+  if (reason) {
+    lua_pushnil(L);
+    lua_pushstring(L, reason);
+    return 2;
+  }
+  lua_pushstring(L, line);
+  return 1;
+}
+
+/* Lua: sshd_addresses() lists the IPv4 addresses other computers can use to reach this one.
+ * @param L lua_State* No arguments.
+ * @return int result One array of dotted addresses, loopback excluded; empty when none is known.
+ * @effect Resolves the local host name only; no network traffic leaves the computer.
+ */
+static int l_sshd_addresses(lua_State *L)
+{
+  WSADATA data;
+  char name[256];
+  lua_newtable(L);
+  if (WSAStartup(MAKEWORD(2, 2), &data) != 0) return 1;
+  if (gethostname(name, sizeof(name)) == 0) {
+    struct hostent *host = gethostbyname(name);
+    for (int i = 0; host && host->h_addrtype == AF_INET && host->h_addr_list[i] && i < 16; ++i) {
+      struct in_addr address;
+      memcpy(&address, host->h_addr_list[i], sizeof(address));
+      if ((ntohl(address.s_addr) >> 24) == 127) continue;
+      lua_pushstring(L, inet_ntoa(address));
+      lua_rawseti(L, -2, (lua_Integer)lua_rawlen(L, -2) + 1);
+    }
+  }
+  WSACleanup();
+  return 1;
+}
+
+/* @struct firewall_job An elevated netsh run whose exit code is reported to Lua.
+ * @field process HANDLE Elevated command interpreter.
+ * @field id int Request id returned to Lua.
+ */
+typedef struct firewall_job {
+  HANDLE process;
+  int id;
+} firewall_job;
+
+static LONG g_firewall_serial;
+
+/* Wait for the elevated command and publish its exit code.
+ * @param context LPVOID Owned firewall_job pointer.
+ * @return DWORD result Always zero.
+ * @effect Pushes one "sshd_firewall" event and frees the job.
+ */
+static DWORD WINAPI firewall_wait(LPVOID context)
+{
+  firewall_job *job = context;
+  DWORD code = 1;
+  WaitForSingleObject(job->process, INFINITE);
+  if (!GetExitCodeProcess(job->process, &code)) code = 1;
+  CloseHandle(job->process);
+  yaca_event_push("sshd_firewall", job->id, "exit", (long long)code, NULL, 0);
+  free(job);
+  return 0;
+}
+
+/* Lua: sshd_firewall(action, port) adds or removes the inbound Windows Firewall rule for this program.
+ * The command line is fixed here, so Lua can only choose the action and the port.
+ * @param L lua_State* "allow" or "remove", and the server port.
+ * @return int result A request id whose "sshd_firewall" event carries netsh's exit code, or nil and
+ *                    "cancelled", "unsupported" or a Windows error.
+ * @effect Asks for administrator rights through the standard prompt, then runs netsh hidden.
+ */
+static int l_sshd_firewall(lua_State *L)
+{
+  static const char *const actions[] = { "allow", "remove", NULL };
+  int remove = luaL_checkoption(L, 1, NULL, actions);
+  lua_Integer port = luaL_checkinteger(L, 2);
+  luaL_argcheck(L, port > 0 && port < 65536, 2, "port");
+  DWORD version = GetVersion();
+  int major = LOBYTE(LOWORD(version)), minor = HIBYTE(LOWORD(version));
+  if (major < 5 || (major == 5 && minor == 0)) {
+    lua_pushnil(L);
+    lua_pushliteral(L, "unsupported");
+    return 2;
+  }
+  WCHAR system[MAX_PATH], exe[MAX_PATH], shell[MAX_PATH + 16], params[2048];
+  UINT length = GetSystemDirectoryW(system, MAX_PATH);
+  DWORD exe_length = GetModuleFileNameW(NULL, exe, MAX_PATH);
+  if (!length || length >= MAX_PATH - 16 || !exe_length || exe_length >= MAX_PATH)
+    return yaca_push_win_error(L, "firewall", ERROR_PATH_NOT_FOUND);
+  _snwprintf(shell, MAX_PATH + 16, L"%s\\cmd.exe", system);
+  if (major >= 6) {
+    if (remove)
+      _snwprintf(params, 2048, L"/s /c \"\"%s\\netsh.exe\" advfirewall firewall delete rule name=\"yaca SSH\"\"", system);
+    else
+      _snwprintf(params, 2048,
+                 L"/s /c \"\"%s\\netsh.exe\" advfirewall firewall delete rule name=\"yaca SSH\" >nul 2>nul & "
+                 L"\"%s\\netsh.exe\" advfirewall firewall add rule name=\"yaca SSH\" dir=in action=allow protocol=TCP "
+                 L"localport=%d program=\"%s\" enable=yes\"",
+                 system, system, (int)port, exe);
+  } else {
+    _snwprintf(params, 2048, remove
+               ? L"/s /c \"\"%s\\netsh.exe\" firewall delete portopening protocol=TCP port=%d\""
+               : L"/s /c \"\"%s\\netsh.exe\" firewall add portopening protocol=TCP port=%d name=\"yaca SSH\" mode=ENABLE\"",
+               system, (int)port);
+  }
+  params[2047] = 0;
+  SHELLEXECUTEINFOW action;
+  ZeroMemory(&action, sizeof(action));
+  action.cbSize = sizeof(action);
+  action.hwnd = GetForegroundWindow();
+  action.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_FLAG_NO_UI | SEE_MASK_NOASYNC;
+  action.lpVerb = L"runas";
+  action.lpFile = shell;
+  action.lpParameters = params;
+  action.nShow = SW_HIDE;
+  if (!ShellExecuteExW(&action) || !action.hProcess) {
+    DWORD code = GetLastError();
+    if (code == ERROR_CANCELLED) {
+      lua_pushnil(L);
+      lua_pushliteral(L, "cancelled");
+      return 2;
+    }
+    return yaca_push_win_error(L, "firewall", code ? code : ERROR_ACCESS_DENIED);
+  }
+  firewall_job *job = calloc(1, sizeof(*job));
+  if (!job) {
+    CloseHandle(action.hProcess);
+    return yaca_push_win_error(L, "firewall", ERROR_OUTOFMEMORY);
+  }
+  int id = (int)InterlockedIncrement(&g_firewall_serial);
+  job->process = action.hProcess;
+  job->id = id;
+  /* The worker owns and frees the job from here on. */
+  HANDLE thread = CreateThread(NULL, 0, firewall_wait, job, 0, NULL);
+  if (!thread) {
+    DWORD code = GetLastError();
+    CloseHandle(job->process);
+    free(job);
+    return yaca_push_win_error(L, "firewall", code);
+  }
+  CloseHandle(thread);
+  lua_pushinteger(L, id);
+  return 1;
+}
+
 static const luaL_Reg sshd_functions[] = {
   {"sshd_start", l_sshd_start},
   {"sshd_stop", l_sshd_stop},
   {"sshd_status", l_sshd_status},
   {"sshd_fingerprint", l_sshd_fingerprint},
+  {"sshd_probe", l_sshd_probe},
+  {"sshd_addresses", l_sshd_addresses},
+  {"sshd_firewall", l_sshd_firewall},
   {NULL, NULL}
 };
 

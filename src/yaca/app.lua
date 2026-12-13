@@ -335,6 +335,7 @@ local function refresh(app, state)
     elseif app.deferred or app.pending_approval then state = t("waiting_approval")
     elseif #app.agent.guides + #app.agent.queue > 0 then state = t("waiting_input", #app.agent.guides, #app.agent.queue) end
     app.window.context_window = app.settings.context_window
+    app.window.compact_percent = app.settings.compact_percent
     window.set_status(app.window, state, configured and app.settings.model or t("connect"), usage, app.settings.permission)
     local title = session.title ~= "" and session.title or app.start_title
     local symbol = #session.messages > 0 and "chat" or "home"
@@ -1094,7 +1095,7 @@ local function apply_settings(app)
             local view = chat.window
             if chat.agent.running then
                 chat.settings.user_rules, chat.settings.user_prompt = app.settings.user_rules, app.settings.user_prompt
-                for _, key in ipairs({ "shell_order", "remotes", "control_mode", "control_modes", "prompt_style", "review_seconds",
+                for _, key in ipairs({ "shell_order", "remotes", "control_mode", "control_modes", "sshd_model", "prompt_style", "review_seconds", "compact_percent",
                     "lua_enabled", "lua_libraries", "lua_timeout", "lua_budget" }) do
                     chat.settings[key] = app.settings[key]
                 end
@@ -1184,12 +1185,13 @@ local function on_menu(app, id)
         menu_state(app)
         strip_state(app)
     elseif id == menu.more then
-        local actions = { "new", "open", "marked", "workspace", "add_workspace", "options",
-            "editor", "document", "git", "help", "shortcuts", "updates", "about" }
-        local key = native.ui_popup(deck.more, { t("new"), t("history"), t("marked"), t("folders"), t("workspace_new"),
-            t("options"), t("editor_title"), t("reader"), t("git_title"), t("guide_title"), t("shortcuts"), t("updates"), t("about_short") }, false,
-            { "chat", "search", "mark", "folder", "plus", "settings", "file", "file", "folder", "home", "keyboard", "update", "info" },
-            7, t("more_pages"))
+        -- The first five entries stay on the first level; the rest open from More.
+        local actions = { "new", "workspace", "add_workspace", "about", "updates",
+            "open", "marked", "options", "editor", "document", "git", "help", "shortcuts" }
+        local key = native.ui_popup(deck.more, { t("new"), t("folders"), t("workspace_new"), t("about_short"), t("updates"),
+            t("history"), t("marked"), t("options"), t("editor_title"), t("reader"), t("git_title"), t("guide_title"), t("shortcuts") }, false,
+            { "chat", "folder", "plus", "info", "update", "search", "mark", "settings", "file", "file", "folder", "home", "keyboard" },
+            6, t("more_pages"))
         if actions[key] then navigate(actions[key]) end
     elseif id == menu.admin or id == menu.restart then M.restart(app, chat, id == menu.admin)
     elseif id == menu.restart_now then M.restart(app, chat, false, true)
@@ -1317,9 +1319,12 @@ local function on_menu(app, id)
             end
             dialogs.connections(tab, app, edit, order)
         end
-    elseif id == menu.ssh then
+    elseif id == menu.ssh or id == menu.sshd then
         local tab = utility(app, "ssh", t("ssh_title"), "monitor", true)
         if tab then require("yaca.ui.remote").show(tab, app.settings, saved) end
+        -- Tools > Temporary SSH server opens the same page on its server tab.
+        local section = preferences.find(app, "ssh")
+        if section and section.select_view then section.select_view(id == menu.sshd and 2 or nil) end
     elseif id == menu.lua or id == menu.shells then
         local script = id == menu.lua
         local tab = utility(app, script and "lua" or "shells", t(script and "lua_title" or "shells_title"), "file", true)
@@ -1771,6 +1776,7 @@ function M.start(argv)
     app.submit = function(chat, text, priority) return on_submit(app, chat, text, priority) end
     require("yaca.ui.timeline").prefs = settings
     sound.attach(settings)
+    sound.messages()
     app.root = window.shell({
         menu = app.menu,
         -- Select a tab by keyboard position; Ctrl+9 selects the last tab.

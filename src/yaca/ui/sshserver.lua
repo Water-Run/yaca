@@ -1,0 +1,306 @@
+--[[
+Author: WaterRun
+Date: 2026-12-14
+File: sshserver.lua
+Description: The temporary SSH server view of the Remote connections page: account and password, start and stop
+with a status lamp, host fingerprint and local addresses, a reachability check, the Windows Firewall rule, and
+whether the model may configure and start the server.
+]]
+
+local native = require("yaca.native")
+local config = require("yaca.config")
+local sshd = require("yaca.sshd")
+local kit = require("yaca.ui.kit")
+local util = require("yaca.util")
+local t = require("yaca.i18n").t
+local M = {}
+
+-- Readable reasons for a failed loopback check.
+local REASONS = { refused = "sshd_reason_refused", ["no answer"] = "sshd_reason_silent", closed = "sshd_reason_closed",
+    ["not ssh"] = "sshd_reason_other", ["network unavailable"] = "sshd_reason_network" }
+
+-- Create the server controls on a settings form. The Remote connections page places, shows and hides them.
+--@param form integer Scrolling settings form.
+--@param settings table Shared preferences with the [SSHServer] values.
+--@param group integer First of the three group-box numbers this view may use.
+--@return table View with place(x, y, w), hide(), refresh(full) and close().
+--@effect Creates controls and registers their handlers. Never starts the server by itself.
+function M.create(form, settings, group)
+    local server, labels = {}, {}
+    for _, field in ipairs({ "port", "user", "password", "fingerprint", "addresses" }) do
+        local key = field == "password" and "sshd_password" or field == "fingerprint" and "sshd_fingerprint"
+            or field == "addresses" and "sshd_addresses" or "ssh_" .. field
+        labels[field] = kit.create("label", form, { text = t(key) })
+        server[field] = kit.create("edit", form, { password = field == "password", eye = field == "password",
+            readonly = field == "fingerprint" or field == "addresses", tip = t(key) })
+    end
+    kit.number(form, server.port, "port", t("ssh_port"), sshd.DEFAULT_PORT)
+    local generate = kit.create("button", form, { text = t("sshd_generate"), tip = t("sshd_generate_tip") })
+    local toggle = kit.create("button", form, { text = t("sshd_start"), primary = true })
+    local lamp = kit.create("button", form, { symbol = "light", text = t("sshd_stopped"), tab = 4 })
+    local note = kit.create("label", form, { text = t("sshd_note"), small = true, muted = true })
+    local check = kit.create("button", form, { text = t("sshd_check") })
+    local check_result = kit.create("label", form, { muted = true, end_ellipsis = true })
+    local wall_label = kit.create("label", form, { text = t("sshd_firewall") })
+    local wall_state = kit.create("label", form, { muted = true, end_ellipsis = true })
+    local allow = kit.create("button", form, { text = t("sshd_allow"), symbol = "shield", tip = t("sshd_allow_tip") })
+    local revoke = kit.create("button", form, { text = t("sshd_revoke"), tip = t("sshd_allow_tip") })
+    local model = kit.create("check", form, { text = t("sshd_model") })
+    local model_note = kit.create("label", form, { text = t("sshd_model_note"), small = true, muted = true })
+    native.ui_text(server.port, tostring(settings.sshd_port or sshd.DEFAULT_PORT))
+    native.ui_text(server.user, (settings.sshd_user or "") ~= "" and settings.sshd_user or sshd.default_user())
+    native.ui_text(server.password, sshd.password)
+    native.ui_checked(model, settings.sshd_model ~= false)
+    local plain = { generate, toggle, lamp, note, check, check_result, wall_label, wall_state, allow, revoke, model, model_note }
+    for _, id in pairs(labels) do plain[#plain + 1] = id end
+    local view, failure, closed, busy = {}, nil, false, false
+
+    -- Port the checks and the firewall rule refer to: the running one, else the entered one.
+    --@param none Reads the server state and the port field.
+    --@return integer Port number.
+    local function current_port()
+        local state = sshd.status()
+        if state.running then return state.port end
+        return config.number("port", native.ui_text(server.port)) or settings.sshd_port or sshd.DEFAULT_PORT
+    end
+
+    -- Show what Windows Firewall does with this program's rule.
+    --@param none Uses the current port.
+    --@return nil No return value.
+    --@effect Runs netsh without administrator rights and updates the firewall line when it answers.
+    local function firewall_refresh()
+        native.ui_text(wall_state, t("sshd_fw_checking"))
+        local port = current_port()
+        -- Show the answer unless the page has closed meanwhile.
+        --@param state string allowed, other_port, missing, unsupported or unknown.
+        --@return nil No return value.
+        --@effect Updates the firewall line and the two rule buttons.
+        sshd.firewall_state(port, function(state)
+            if closed then return end
+            native.ui_text(wall_state, t("sshd_fw_" .. state, port))
+            native.ui_tip(wall_state, t("sshd_fw_" .. state, port))
+            native.ui_enable(allow, state ~= "unsupported" and not busy)
+            native.ui_enable(revoke, (state == "allowed" or state == "other_port") and not busy)
+        end)
+    end
+
+    -- Show the listener state with its lamp, lock the fields while it runs and show fingerprint and addresses.
+    --@param full boolean|nil True to also re-read the firewall rule, which starts a short netsh run.
+    --@return nil No return value.
+    --@effect Updates captions and enabled states without changing the server.
+    function view.refresh(full)
+        if closed then return end
+        local state = sshd.status()
+        local flag, text = 0, t("sshd_stopped")
+        if state.running then
+            flag = state.sessions > 0 and 4 or 1
+            text = state.sessions > 0 and t("sshd_sessions", state.sessions, state.port) or t("sshd_listening", state.port)
+        elseif failure or state.last_error ~= "" then
+            flag, text = 3, failure or t("sshd_failed", state.last_error)
+        end
+        native.ui_flag(lamp, flag)
+        native.ui_text(lamp, text)
+        native.ui_tip(lamp, state.note ~= "" and text .. "  ·  " .. state.note or text)
+        native.ui_text(toggle, t(state.running and "sshd_stop" or "sshd_start"))
+        -- The running password stays revealable so it can be read out; editing waits for Stop.
+        for _, id in ipairs({ server.port, server.user, server.password, generate }) do
+            kit.enable(id, not state.running, toggle, id == server.password)
+        end
+        native.ui_text(server.fingerprint, sshd.fingerprint(settings) or t("sshd_key_pending"))
+        local addresses = sshd.addresses()
+        native.ui_text(server.addresses, #addresses > 0 and table.concat(addresses, ", ") or t("sshd_no_address"))
+        native.ui_checked(model, settings.sshd_model ~= false)
+        if full then firewall_refresh() end
+    end
+
+    -- Report an invalid server field next to the lamp and move the caret there.
+    --@param text string Localized problem.
+    --@param field integer Edit control to correct.
+    --@return nil No return value.
+    --@effect Leaves the server stopped.
+    local function refuse(text, field)
+        failure = text
+        view.refresh()
+        native.ui_focus(field)
+    end
+
+    -- Start with the entered port and account, or stop and disconnect every client.
+    --@param event table Start or Stop click.
+    --@return nil No return value.
+    --@effect Saves Port and User in [SSHServer], never the password, then starts or stops the native listener.
+    kit.on(toggle, "click", function(event)
+        failure = nil
+        if sshd.status().running then
+            sshd.stop()
+            view.refresh()
+            return
+        end
+        local port = config.number("port", native.ui_text(server.port))
+        local user = util.trim(native.ui_text(server.user))
+        local password = native.ui_text(server.password)
+        if not port then refuse(t("port_bad"), server.port) return end
+        if user == "" or user:find("%c") then refuse(t("sshd_user_bad"), server.user) return end
+        if password == "" then
+            password = sshd.generate()
+            native.ui_text(server.password, password)
+            kit.mask(server.password, true)
+        end
+        if port ~= settings.sshd_port or user ~= settings.sshd_user then
+            config.change(settings, { sshd_port = port, sshd_user = user })
+        end
+        local ok, err = sshd.start(settings, port, user, password)
+        if not ok then failure = t("sshd_failed", tostring(err)) end
+        view.refresh(true)
+    end)
+
+    -- Replace the password with a random one and reveal it so it can be passed on.
+    --@param event table Generate click.
+    --@return nil No return value.
+    --@effect Changes only the password field.
+    kit.on(generate, "click", function(event)
+        native.ui_text(server.password, sshd.generate())
+        kit.mask(server.password, true)
+        native.ui_focus(server.password)
+    end)
+
+    -- Re-read the server state on request.
+    --@param event table Lamp click.
+    --@return nil No return value.
+    --@effect Updates the status line.
+    kit.on(lamp, "click", function(event) view.refresh() end)
+
+    -- Connect to the listener from this computer and read the firewall rule.
+    --@param event table Check click.
+    --@return nil No return value.
+    --@effect Opens one loopback connection when the server runs, then refreshes the firewall line.
+    kit.on(check, "click", function(event)
+        local state = sshd.status()
+        if not state.running then
+            native.ui_text(check_result, t("sshd_check_stopped"))
+        else
+            local banner, reason = sshd.check(state.port)
+            local text = banner and t("sshd_check_ok", banner, state.port)
+                or t("sshd_check_fail", t(REASONS[reason] or "sshd_reason_network"))
+            native.ui_text(check_result, text)
+            native.ui_tip(check_result, text)
+        end
+        firewall_refresh()
+    end)
+
+    -- Add or remove the inbound rule through an elevated netsh run.
+    --@param action string "allow" or "remove".
+    --@return nil No return value.
+    --@effect Shows the Windows elevation prompt, then re-reads the rule when netsh exits.
+    local function change_firewall(action)
+        if busy then return end
+        -- Re-read the rule once the elevated command has finished.
+        --@param ok boolean True when netsh reported success.
+        --@return nil No return value.
+        --@effect Clears the busy state and refreshes the firewall line.
+        local started, err = sshd.firewall(action, current_port(), function(ok)
+            busy = false
+            if closed then return end
+            if not ok then native.ui_text(wall_state, t("sshd_fw_failed")) end
+            firewall_refresh()
+        end)
+        if not started then
+            native.ui_text(wall_state, t(err == "cancelled" and "sshd_fw_cancelled" or err == "unsupported"
+                and "sshd_fw_unsupported" or "sshd_fw_failed"))
+            return
+        end
+        busy = true
+        native.ui_text(wall_state, t("sshd_fw_checking"))
+        native.ui_enable(allow, false)
+        native.ui_enable(revoke, false)
+    end
+    -- Allow inbound connections to the server port.
+    --@param event table Allow click.
+    --@return nil No return value.
+    --@effect Starts the elevated netsh run.
+    kit.on(allow, "click", function(event) change_firewall("allow") end)
+    -- Remove the rule added by Allow.
+    --@param event table Remove click.
+    --@return nil No return value.
+    --@effect Starts the elevated netsh run.
+    kit.on(revoke, "click", function(event) change_firewall("remove") end)
+
+    -- Save whether the model may use the yaca tool to configure and start the server.
+    --@param event table Checkbox click.
+    --@return nil No return value.
+    --@effect Writes [SSHServer] ModelControl; open chats pick it up with their next request.
+    kit.on(model, "click", function(event)
+        local ok, err = config.change(settings, { sshd_model = native.ui_checked(model) })
+        if not ok then native.ui_checked(model, settings.sshd_model ~= false) native.ui_text(check_result, tostring(err)) end
+    end)
+
+    -- Refresh after a connection, sign-in, rejected password or disconnect.
+    --@param event table Native "sshd" event.
+    --@return nil No return value.
+    --@effect Updates the status line while this page exists.
+    sshd.watch(function(event) view.refresh() end)
+
+    -- Position the three groups and return the height they use.
+    --@param x integer Left edge in logical pixels.
+    --@param y integer Top edge in logical pixels.
+    --@param w integer Available width.
+    --@return integer Logical height of the view.
+    --@effect Shows every server control.
+    function view.place(x, y, w)
+        for _, id in ipairs(plain) do native.ui_show(id, true) end
+        for _, id in pairs(server) do kit.show_field(id, true) end
+        local gx, gy, span = kit.group(form, group, t("sshd_group"), x, y, w, 330)
+        local col = math.min(150, span * 27 // 100)
+        local field = math.min(span - col, 360)
+        local secret = math.min(span - col - 104, 320)
+        for i, name in ipairs({ "port", "user", "password" }) do
+            kit.place(labels[name], gx, gy + (i - 1) * 36 + 5, col - 4, 24)
+        end
+        kit.place(server.port, gx + col, gy, 148, 29)
+        kit.place(server.user, gx + col, gy + 36, field, 29)
+        kit.place(server.password, gx + col, gy + 72, secret, 29)
+        kit.place(generate, gx + col + secret + 8, gy + 72, 96, 29)
+        kit.place(toggle, gx, gy + 112, col - 12, 30)
+        kit.place(lamp, gx + col, gy + 115, math.min(span - col, 460), 24)
+        kit.place(labels.fingerprint, gx, gy + 155, col - 4, 24)
+        kit.place(server.fingerprint, gx + col, gy + 150, span - col, 29)
+        kit.place(labels.addresses, gx, gy + 191, col - 4, 24)
+        kit.place(server.addresses, gx + col, gy + 186, span - col, 29)
+        kit.place(note, gx, gy + 224, span, 60)
+        local top = y + 342
+        gx, gy, span = kit.group(form, group + 1, t("sshd_reach"), x, top, w, 118)
+        kit.place(check, gx, gy, col - 12, 30)
+        kit.place(check_result, gx + col, gy + 4, span - col, 24)
+        kit.place(wall_label, gx, gy + 45, col - 4, 24)
+        local buttons = 96 + 8 + 112
+        kit.place(wall_state, gx + col, gy + 45, math.max(80, span - col - buttons - 8), 24)
+        kit.place(allow, gx + span - buttons, gy + 40, 96, 30)
+        kit.place(revoke, gx + span - 112, gy + 40, 112, 30)
+        top = top + 130
+        gx, gy, span = kit.group(form, group + 2, t("sshd_model_group"), x, top, w, 106)
+        kit.place(model, gx, gy, span, 26)
+        kit.place(model_note, gx, gy + 32, span, 44)
+        return top + 106 - y
+    end
+
+    -- Hide every server control and its group boxes.
+    --@param none Uses the controls created above.
+    --@return nil No return value.
+    --@effect Leaves the server running if it was started.
+    function view.hide()
+        for _, id in ipairs(plain) do native.ui_show(id, false) end
+        for _, id in pairs(server) do kit.show_field(id, false) end
+        for i = group, group + 2 do native.ui_group(form, i, "", 0, 0, 0, 0) end
+    end
+
+    -- Stop receiving events before the page is destroyed. The server keeps running.
+    --@param none No arguments.
+    --@return nil No return value.
+    --@effect Removes the event sink and ignores late firewall results.
+    function view.close()
+        closed = true
+        sshd.watch(nil)
+    end
+    return view
+end
+
+return M

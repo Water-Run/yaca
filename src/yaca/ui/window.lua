@@ -33,7 +33,7 @@ M.MENU = {
     project = 1306, issues = 1307,
     toggle = 1013, more = 1014, check = 1015, admin = 1016,
     marked = 1017, mark = 1018, storage = 1019,
-    add_workspace = 1021, shells = 1211, lua = 1212, sounds = 1213, prompts = 1214, editor = 1022, git = 1023,
+    add_workspace = 1021, shells = 1211, lua = 1212, sounds = 1213, prompts = 1214, sshd = 1215, editor = 1022, git = 1023,
     config = 1024, move_left = 1025, move_right = 1026,
     zip = 1027, save_form = 1028, restart = 1029, rename = 1030, commands = 1031, notices = 1032,
     restart_now = 1033,
@@ -173,9 +173,9 @@ function M.shell(handlers)
             { id = M.MENU.editor, text = t("editor_title") },
             { id = M.MENU.lua, text = t("lua_title") .. "..." },
             { separator = true },
-            { id = M.MENU.zip, text = t("zip") },
-            { id = M.MENU.git, text = t("git_title") },
-            { id = M.MENU.ssh, text = t("ssh_title") .. "..." },
+            { id = M.MENU.zip, text = t("menu_zip") },
+            { id = M.MENU.git, text = t("menu_git") },
+            { id = M.MENU.sshd, text = t("sshd_group") },
         } },
         { text = t("menu_settings"), items = {
             { id = M.MENU.options, text = t("general") },
@@ -244,9 +244,9 @@ function M.create(tab, handlers)
     navigation(self)
     self.title = kit.create("label", root, { heading = true, end_ellipsis = true })
     self.workspace_path = kit.create("label", root, { ellipsis = true, muted = true })
-    -- Header facts: started and running time on the left, tool steps and context use on the right.
+    -- Header facts in three columns: start and running time, tool steps and context use, tokens and XML size.
     self.facts = {}
-    for i = 1, 4 do
+    for i = 1, 6 do
         self.facts[i] = { key = kit.create("label", root, { small = true, muted = true }),
             value = kit.create("label", root, { small = true, end_ellipsis = true }) }
     end
@@ -492,13 +492,12 @@ local function arrange(self)
     local header_setup = self.needs_setup and self.welcome and room < 48
     local inset = self.welcome and 0 or g.header - 10
     self.short_header = g.width < 700
-    -- One column of facts in a narrow header, two otherwise; labels take the width of the language.
-    local columns = self.welcome and 0 or self.short_header and 1 or 2
+    -- One column of facts in a narrow header, up to three in a wide one; labels take the width of the language.
+    local columns = self.welcome and 0 or self.short_header and 1 or g.width < 1000 and 2 or 3
     local key_width = require("yaca.i18n").language == "zh" and 44 or 62
-    local value_width = { key_width >= 62 and 104 or 112, 50 }
-    local stamp_width = columns == 0 and 0
-        or columns == 1 and key_width + 6 + value_width[1]
-        or 2 * (key_width + 6) + value_width[1] + 18 + value_width[2]
+    local value_width = { key_width >= 62 and 104 or 112, 50, 72 }
+    local stamp_width = 0
+    for column = 1, columns do stamp_width = stamp_width + key_width + 6 + value_width[column] + (column > 1 and 18 or 0) end
     local action_left = right - (header_stop and 84 or self.resumable and 126 or 0)
     local text_width = action_left - left - stamp_width - (header_setup and 178 or 12)
     local fact_x = action_left - stamp_width - 5
@@ -508,7 +507,8 @@ local function arrange(self)
         native.ui_show(fact.key, shown)
         native.ui_show(fact.value, shown)
         if shown then
-            local x = fact_x + (column - 1) * (key_width + 6 + value_width[1] + 18)
+            local x = fact_x
+            for before = 1, column - 1 do x = x + key_width + 6 + value_width[before] + 18 end
             place(fact.key, x, head_y + 2 + row * 23, key_width, 22)
             place(fact.value, x + key_width + 6, head_y + 2 + row * 23, value_width[column], 22)
         end

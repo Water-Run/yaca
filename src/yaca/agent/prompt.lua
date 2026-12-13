@@ -23,9 +23,11 @@ local styles = {
 M.RULES = {
     { "protect_home", true, "Never delete, move, rename or empty the user's profile folder, its top-level folders (Desktop, Documents, Downloads, AppData) or a drive root, even when a task seems to need it. Confirm the exact path before any recursive deletion elsewhere." },
     { "protect_system", true, "Do not change the Windows or Program Files folders, boot files, drivers, services or machine-wide registry keys unless the user names that exact change." },
+    { "powershell_vars", true, "In PowerShell, never assign to automatic variables such as $HOME, $PWD, $PROFILE, $Host, $Error, $Input, $Args, $_ or $PSScriptRoot: an assignment to a read-only one fails, the old value stays and a later command acts on the user's folder. Use distinct names such as $target. Before Remove-Item, Move-Item or any recursive change, set $ErrorActionPreference = 'Stop', confirm the path variable is not empty and resolves where intended, and stop if an earlier step failed." },
     { "backup_first", true, "Before editing an existing configuration file or script, keep a copy beside it with a .bak suffix and say where it is." },
-    { "no_downloads", true, "Do not download and run programs, installers or scripts from the internet. Ask the user to obtain them." },
-    { "mask_secrets", true, "Never repeat passwords, API keys, tokens or private keys found in files or output; show them masked." },
+    { "no_downloads", false, "Do not download and run programs, installers or scripts from the internet. Ask the user to obtain them." },
+    { "mask_secrets", false, "Never repeat passwords, API keys, tokens or private keys found in files or output; show them masked." },
+    { "prefer_lua", false, "Use the built-in lua tool actively: for counting, parsing, comparing files, statistics over logs, structured data and batch text edits, write one bounded Lua script instead of a series of shell commands. Use the shell for programs and system commands that Lua cannot reach." },
     { "brief", false, "Keep replies short: the result, the key evidence and the next step. Skip background unless asked." },
     { "chinese", false, "Always reply in Simplified Chinese, whatever the language of the request." },
 }

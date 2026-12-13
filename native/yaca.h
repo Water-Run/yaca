@@ -323,6 +323,17 @@ void yaca_symbols_reset(void);
  */
 void yaca_symbol(HDC dc, const char *name, int x, int y, int side, COLORREF ink);
 
+/* Draw only the corner badge of folder_chat and drive_chat, for example in a dimmer color.
+ * @param dc HDC Destination.
+ * @param x int Left edge of the icon box in pixels.
+ * @param y int Top edge of the icon box in pixels.
+ * @param side int Width of the icon grid in device pixels.
+ * @param color COLORREF Badge color.
+ * @return void result No return value.
+ * @effect Paints one filled circle.
+ */
+void yaca_symbol_badge(HDC dc, int x, int y, int side, COLORREF color);
+
 #define YACA_HOVER 1
 #define YACA_SELECT 2
 #define YACA_FOCUS 3

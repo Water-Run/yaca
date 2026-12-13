@@ -18,6 +18,10 @@ Description: Win32 UI binding, including DPI-scaled drawing for native buttons a
 #include <string.h>
 
 #define UI_MAX_HANDLES 1024
+/* Workspace tree badge breathing: fading steps, rows per tree and the timer id. */
+#define BREATH_LEVELS 5
+#define BREATH_ITEMS 32
+#define BREATH_TIMER 0x5a11
 #define UI_FIRST_ID 100
 #ifndef WM_DPICHANGED
 #define WM_DPICHANGED 0x02E0
@@ -167,6 +171,8 @@ typedef struct ui_head {
  * @field reverse int Use Shift+Enter for primary submission and Enter for a newline.
  * @field reorder int Enables the dedicated priority-list renderer and drag handler.
  * @field keycaps int Use a monospace face only for actual key combinations in the trailing field.
+ * @field line_base int Gutter only: number of lines before the first shown line, for a paged document.
+ * @field clearable int A click on the empty area below the rows clears the selection, as in Explorer.
  * @field history int Three-line conversation entry with its own workspace path.
  * @field pinned int Accept drag and keyboard reorder without opening the item on press.
  * @field drag_edge int Direction of the short-lived bookmark edge-scroll timer.
@@ -240,7 +246,7 @@ typedef struct ui_handle {
   RECT composer;
   int editing;
   int composing;
-  int reverse, reorder, keycaps, drag_from;
+  int reverse, reorder, keycaps, drag_from, clearable, line_base;
   int history, pinned, drag_edge, drag_origin, landing;
   int drag_to, drag_grip, drag_top;
   int row_hot, row_action, row_press;
@@ -755,7 +761,13 @@ static void paint_tab(const ui_handle *handle, const DRAWITEMSTRUCT *item)
     }
     fill_area(dc, &line, ink);
   } else if (handle->tab == 3) {
-    /* Standalone icon actions sit on a band or over text, not in the tab strip: no baseline rule. */
+    /* Icon actions inside the tab strip continue its baseline rule; elsewhere they sit on a band or
+       over text and have none. */
+    const ui_handle *band = handle->parent ? &g_handles[handle->parent] : NULL;
+    if (band && band->strip > 0 && handle->requested.bottom <= band->strip + edge) {
+      line.top = line.bottom - edge;
+      fill_area(dc, &line, palette(GRAY30, COLOR_WINDOWTEXT));
+    }
     if (on && !g_contrast) outline(dc, rect, yaca_fx_color(HOVER, BLUE, 96), 1);
     else if (hover && !g_contrast) outline(dc, rect, yaca_fx_color(face, GRAY30, hover), 1);
   } else {
@@ -1465,6 +1477,18 @@ static LRESULT CALLBACK rows_proc(HWND window, UINT message, WPARAM wparam, LPAR
     refresh_list_row(window, g_handles[id].row_hot);
     g_handles[id].row_hot = 0;
   }
+  if (id && g_handles[id].clearable && message == WM_LBUTTONDOWN) {
+    /* LB_ITEMFROMPOINT sets the high word when the point lies below the last row. */
+    LRESULT hit = SendMessageW(window, LB_ITEMFROMPOINT, 0, lparam);
+    if (HIWORD(hit)) {
+      SetFocus(window);
+      if (SendMessageW(window, LB_GETCURSEL, 0, 0) != LB_ERR) {
+        SendMessageW(window, LB_SETCURSEL, (WPARAM)-1, 0);
+        SendMessageW(GetParent(window), WM_COMMAND, MAKEWPARAM(GetDlgCtrlID(window), LBN_SELCHANGE), (LPARAM)window);
+      }
+      return 0;
+    }
+  }
   LRESULT result = CallWindowProcW(original, window, message, wparam, lparam);
   if (id && (message == WM_MOUSEMOVE || message == WM_MOUSEWHEEL || message == WM_VSCROLL || message == WM_KEYDOWN))
     list_hover(window, &g_handles[id]);
@@ -1866,7 +1890,7 @@ static void paint_numbers(const ui_handle *h, const DRAWITEMSTRUCT *item)
     if (p.y >= area.bottom) break;
     RECT box = { area.left, p.y, area.right, p.y + tm.tmHeight + scale(2) };
     WCHAR number[16];
-    wsprintfW(number, L"%d", line + 1);
+    wsprintfW(number, L"%d", line + 1 + h->line_base);
     SetTextColor(dc, palette(line == current ? BLUE : GRAY70, COLOR_BTNTEXT));
     DrawTextW(dc, number, -1, &box, DT_SINGLELINE | DT_VCENTER | DT_RIGHT | DT_NOPREFIX);
   }
@@ -1886,6 +1910,11 @@ static LRESULT CALLBACK source_proc(HWND window, UINT message, WPARAM wparam, LP
   if (!old) return DefWindowProcW(window, message, wparam, lparam);
   if (message == WM_NCDESTROY) RemovePropW(window, L"YacaSourceProc");
   LRESULT result = CallWindowProcW(old, window, message, wparam, lparam);
+  /* A read-only source view, such as the text viewer, shows no caret. */
+  if ((message == WM_SETFOCUS || message == WM_LBUTTONDOWN || message == WM_LBUTTONUP || message == WM_KEYDOWN ||
+       message == WM_KEYUP || message == WM_LBUTTONDBLCLK) && GetFocus() == window &&
+      (GetWindowLongW(window, GWL_STYLE) & ES_READONLY))
+    HideCaret(window);
   if (message == WM_PAINT || message == WM_MOUSEWHEEL || message == WM_VSCROLL ||
       message == WM_KEYUP || message == WM_LBUTTONUP || message == WM_SIZE) {
     int id = handle_id(window);
@@ -3381,7 +3410,20 @@ static LRESULT CALLBACK top_proc(HWND window, UINT message, WPARAM wparam, LPARA
         if (chosen) paint->nmcd.uItemState &= ~(CDIS_SELECTED | CDIS_FOCUS);
         paint->clrTextBk = chosen ? GRAY20 : CANVAS;
         paint->clrText = chosen ? BLUE : INK;
-        return CDRF_NEWFONT;
+        int marked = g_handles[child].row_action && (int)paint->nmcd.lItemlParam == g_handles[child].row_action;
+        return CDRF_NEWFONT | (marked ? CDRF_NOTIFYPOSTPAINT : 0);
+      }
+      if (paint->nmcd.dwDrawStage == CDDS_ITEMPOSTPAINT) {
+        int chosen = TreeView_GetSelection(note->hwndFrom) == (HTREEITEM)paint->nmcd.dwItemSpec;
+        RECT client, box = paint->nmcd.rc;
+        int side = scale(16);
+        GetClientRect(note->hwndFrom, &client);
+        box.left = client.right - scale(28);
+        box.right = client.right;
+        fill_area(paint->nmcd.hdc, &box, chosen ? GRAY20 : CANVAS);
+        draw_symbol(paint->nmcd.hdc, "plus", client.right - scale(22),
+                    box.top + (box.bottom - box.top - side) / 2, BLUE);
+        return CDRF_DODEFAULT;
       }
       return CDRF_DODEFAULT;
     }
@@ -4248,6 +4290,12 @@ static LRESULT CALLBACK transcript_proc(HWND window, UINT message, WPARAM wparam
     return 0;
   }
   LRESULT result = CallWindowProcW(g_transcript_proc, window, message, wparam, lparam);
+  /* A read-only document shows no caret. Selecting and copying still work; RichEdit shows the caret
+     again after focus, clicks and keys, so it is hidden after each of them. */
+  if ((message == WM_SETFOCUS || message == WM_LBUTTONDOWN || message == WM_LBUTTONUP || message == WM_KEYDOWN ||
+       message == WM_KEYUP || message == WM_LBUTTONDBLCLK) && GetFocus() == window &&
+      (GetWindowLongW(window, GWL_STYLE) & ES_READONLY))
+    HideCaret(window);
   if (id && (message == WM_MOUSEWHEEL || message == WM_VSCROLL || message == WM_HSCROLL ||
       message == WM_KEYUP || message == WM_LBUTTONUP))
     track_reader(id, 0);
@@ -4542,7 +4590,7 @@ static void workspace_icons(HWND window)
   HDC screen = GetDC(window);
   HDC dc = screen ? CreateCompatibleDC(screen) : NULL;
   HBITMAP bitmap = dc ? CreateCompatibleBitmap(screen, width, side) : NULL;
-  HIMAGELIST images = bitmap ? ImageList_Create(width, side, ILC_COLOR32 | ILC_MASK, 5, 0) : NULL;
+  HIMAGELIST images = bitmap ? ImageList_Create(width, side, ILC_COLOR32 | ILC_MASK, 5 + 2 * BREATH_LEVELS, 0) : NULL;
   if (images) {
     HGDIOBJ previous = SelectObject(dc, bitmap);
     RECT area = {0, 0, width, side};
@@ -4557,6 +4605,22 @@ static void workspace_icons(HWND window)
       }
       SelectObject(dc, bitmap);
     }
+    /* Breathing frames: the same icon with the badge fading towards the background. */
+    for (int kind = 0; images && kind < 2; ++kind) {
+      for (int level = 1; level <= BREATH_LEVELS; ++level) {
+        RECT spot = {MulDiv(side, 10, 16), MulDiv(side, 10, 16), side, side};
+        fill_area(dc, &area, base);
+        draw_symbol(dc, names[3 + kind], 0, 0, palette(BLUE, COLOR_WINDOWTEXT));
+        fill_area(dc, &spot, base);
+        yaca_symbol_badge(dc, 0, 0, side, yaca_fx_color(base, palette(BLUE, COLOR_WINDOWTEXT), 256 - level * 44));
+        SelectObject(dc, previous);
+        if (ImageList_AddMasked(images, bitmap, base) < 0) {
+          ImageList_Destroy(images);
+          images = NULL;
+        }
+        SelectObject(dc, bitmap);
+      }
+    }
     SelectObject(dc, previous);
     if (images) {
       HIMAGELIST prior = TreeView_SetImageList(window, images, TVSIL_NORMAL);
@@ -4568,13 +4632,118 @@ static void workspace_icons(HWND window)
   if (screen) ReleaseDC(window, screen);
 }
 
-/* Report a hovered node through the event pump without selecting it or touching the filesystem.
+/* @struct breath_set Tree rows whose chat badge breathes while a conversation below them runs.
+ * @field tree HWND Owning tree, or NULL for a free slot.
+ * @field items HTREEITEM[32] Rows that show folder_chat or drive_chat.
+ * @field count int Number of rows in use.
+ * @field phase int Animation step, from zero to twice BREATH_LEVELS.
+ */
+typedef struct breath_set {
+  HWND tree;
+  HTREEITEM items[BREATH_ITEMS];
+  int count, phase;
+} breath_set;
+
+static breath_set g_breath[4];
+
+/* Find the breathing rows of a tree.
+ * @param tree HWND Workspace tree.
+ * @param create int Nonzero to take a free slot when the tree has none.
+ * @return breath_set* result Slot, or NULL when none is available.
+ */
+static breath_set *breath_find(HWND tree, int create)
+{
+  breath_set *free_slot = NULL;
+  for (int i = 0; i < 4; ++i) {
+    if (g_breath[i].tree == tree) return &g_breath[i];
+    if (!g_breath[i].tree && !free_slot) free_slot = &g_breath[i];
+  }
+  if (create && free_slot) {
+    ZeroMemory(free_slot, sizeof(*free_slot));
+    free_slot->tree = tree;
+  }
+  return create ? free_slot : NULL;
+}
+
+/* Map an image index to the base badge image, folder_chat (3) or drive_chat (4).
+ * @param image int Current image index of a row.
+ * @return int result 3 or 4, or -1 for an image without a badge.
+ */
+static int breath_base(int image)
+{
+  if (image == 3 || (image >= 5 && image < 5 + BREATH_LEVELS)) return 3;
+  if (image == 4 || (image >= 5 + BREATH_LEVELS && image < 5 + 2 * BREATH_LEVELS)) return 4;
+  return -1;
+}
+
+/* Show one animation level on every row of a set.
+ * @param set breath_set* Rows of one tree.
+ * @param level int Zero for the full badge, up to BREATH_LEVELS for the faintest.
+ * @return void result No return value.
+ * @effect Changes the row images; the tree repaints only those icons.
+ */
+static void breath_show(breath_set *set, int level)
+{
+  for (int i = 0; i < set->count; ++i) {
+    TVITEMW row = {0};
+    row.mask = TVIF_IMAGE | TVIF_HANDLE;
+    row.hItem = set->items[i];
+    if (!SendMessageW(set->tree, TVM_GETITEMW, 0, (LPARAM)&row)) continue;
+    int base = breath_base(row.iImage);
+    if (base < 0) continue;
+    row.mask = TVIF_IMAGE | TVIF_SELECTEDIMAGE | TVIF_HANDLE;
+    row.iImage = row.iSelectedImage = level ? 5 + (base - 3) * BREATH_LEVELS + level - 1 : base;
+    SendMessageW(set->tree, TVM_SETITEMW, 0, (LPARAM)&row);
+  }
+}
+
+/* Put the full badge back on every row of a set.
+ * @param set breath_set* Rows of one tree.
+ * @return void result No return value.
+ */
+static void breath_restore(breath_set *set)
+{
+  breath_show(set, 0);
+}
+
+/* Advance the breathing of one tree by a step.
+ * @param tree HWND Tree that received the timer.
+ * @return void result No return value.
+ * @effect Stops the timer when the set is empty or animations are off.
+ */
+static void breath_step(HWND tree)
+{
+  breath_set *set = breath_find(tree, 0);
+  if (!set || !set->count || !g_motion) {
+    if (set) breath_restore(set);
+    KillTimer(tree, BREATH_TIMER);
+    return;
+  }
+  set->phase = (set->phase + 1) % (2 * BREATH_LEVELS);
+  breath_show(set, set->phase <= BREATH_LEVELS ? set->phase : 2 * BREATH_LEVELS - set->phase);
+}
+
+/* Forget a tree's breathing rows before any of them may be deleted.
+ * @param tree HWND Workspace tree.
+ * @return void result No return value.
+ * @effect Stops the timer. Lua sends the current set again after it rebuilds the rows.
+ */
+static void breath_drop(HWND tree)
+{
+  breath_set *set = breath_find(tree, 0);
+  if (!set) return;
+  KillTimer(tree, BREATH_TIMER);
+  set->tree = NULL;
+  set->count = 0;
+}
+
+/* Subclass procedure of the workspace tree: hover tracking, the new-chat plus and breathing badges.
  * @param window HWND Workspace tree.
- * @param message UINT Tree window message.
+ * @param message UINT Window message.
  * @param wparam WPARAM Standard message argument.
  * @param lparam LPARAM Client pointer position or standard argument.
- * @return LRESULT result Original tree procedure's result.
- * @effect Clears stale tips while scrolling and emits an event only when the item changes.
+ * @return LRESULT result Original tree procedure's result, or zero for a handled plus click or timer.
+ * @effect Reports hover changes, clears stale tips, starts chats from the plus and steps the badge animation.
  * @ownership Releases the tree's private image list at destruction.
  */
 static LRESULT CALLBACK workspace_proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
@@ -4594,7 +4763,8 @@ static LRESULT CALLBACK workspace_proc(HWND window, UINT message, WPARAM wparam,
       TVITEMW node = {0};
       node.mask = TVIF_PARAM;
       node.hItem = TreeView_HitTest(window, &hit);
-      if (node.hItem && (hit.flags & TVHT_ONITEM) && SendMessageW(window, TVM_GETITEMW, 0, (LPARAM)&node))
+      if (node.hItem && (hit.flags & (TVHT_ONITEM | TVHT_ONITEMRIGHT | TVHT_ONITEMINDENT)) &&
+          SendMessageW(window, TVM_GETITEMW, 0, (LPARAM)&node))
         serial = (int)node.lParam;
     }
     if (h->row_hot != serial) {
@@ -4607,6 +4777,30 @@ static LRESULT CALLBACK workspace_proc(HWND window, UINT message, WPARAM wparam,
       yaca_event_push("ui", id, "hover", serial, NULL, 0);
     }
   }
+  /* The plus on the hovered folder row starts a new chat there without selecting the row. */
+  if (id && message == WM_LBUTTONDOWN && !g_contrast && g_handles[id].row_action) {
+    POINT at = {(short)LOWORD(lparam), (short)HIWORD(lparam)};
+    RECT client;
+    GetClientRect(window, &client);
+    if (at.x >= client.right - scale(30)) {
+      TVHITTESTINFO hit = {0};
+      TVITEMW node = {0};
+      hit.pt = at;
+      node.mask = TVIF_PARAM;
+      node.hItem = TreeView_HitTest(window, &hit);
+      if (node.hItem && SendMessageW(window, TVM_GETITEMW, 0, (LPARAM)&node) &&
+          (int)node.lParam == g_handles[id].row_action) {
+        yaca_event_push("ui", id, "add_chat", node.lParam, NULL, 0);
+        return 0;
+      }
+    }
+  }
+  if (message == WM_TIMER && wparam == BREATH_TIMER) {
+    breath_step(window);
+    return 0;
+  }
+  /* Deleting any item may delete breathing items with it, so the set is dropped and sent again. */
+  if (message == TVM_DELETEITEM || message == WM_DESTROY) breath_drop(window);
   if (message == WM_DESTROY) {
     HIMAGELIST images = TreeView_SetImageList(window, NULL, TVSIL_NORMAL);
     if (images) ImageList_Destroy(images);
@@ -5017,7 +5211,8 @@ static int l_ui_create(lua_State *L)
   case UI_RICH:
     class_name = g_rich_class;
     style |= WS_CLIPSIBLINGS | WS_TABSTOP | WS_VSCROLL | ES_MULTILINE | ES_AUTOVSCROLL | ES_NOHIDESEL;
-    style |= WS_HSCROLL | (option_flag(L, "code") ? ES_AUTOHSCROLL : ES_READONLY);
+    style |= WS_HSCROLL | (option_flag(L, "code") ? ES_AUTOHSCROLL | (option_flag(L, "readonly") ? ES_READONLY : 0)
+                                                    : ES_READONLY);
     break;
   case UI_COMBO:
     class_name = L"COMBOBOX";
@@ -5142,6 +5337,7 @@ static int l_ui_create(lua_State *L)
     g_handles[id].density = option_int(L, "row_height", 0);
     g_handles[id].reorder = option_flag(L, "reorder");
     g_handles[id].keycaps = option_flag(L, "keycaps");
+    g_handles[id].clearable = option_flag(L, "clearable");
     g_handles[id].history = option_flag(L, "history");
     g_handles[id].pinned = g_handles[id].history && option_flag(L, "pinned");
     SendMessageW(window, LB_SETITEMHEIGHT, 0, scale(g_handles[id].density ? g_handles[id].density :
@@ -5569,6 +5765,22 @@ static int l_ui_focus_id(lua_State *L)
 {
   lua_pushinteger(L, handle_id(GetFocus()));
   return 1;
+}
+
+/* Lua: ui_gutter_base(id, base) numbers a line gutter from base + 1, for a page of a larger document.
+ * @param L lua_State* Gutter handle and the count of lines before the page.
+ * @return int result No values.
+ * @effect Repaints the gutter.
+ * @error Raises for an invalid window or a negative base.
+ */
+static int l_ui_gutter_base(lua_State *L)
+{
+  ui_handle *gutter = check_handle(L, 1);
+  lua_Integer base = luaL_checkinteger(L, 2);
+  luaL_argcheck(L, base >= 0 && base < 0x7fffffff, 2, "base");
+  gutter->line_base = (int)base;
+  InvalidateRect(gutter->window, NULL, FALSE);
+  return 0;
 }
 
 /* Lua: ui_segment(id, active) sets the selected member of the mode strip.
@@ -6777,8 +6989,10 @@ static int l_ui_menu_enable(lua_State *L)
   return 0;
 }
 
-/* Lua: ui_message(owner_id, title, text, kind) shows a modal message box.
- * @param L lua_State* Owner id (zero for none), title, body and kind including restart for an application-branded confirmation.
+/* Lua: ui_message(owner_id, title, text, kind, quiet) shows a modal message box.
+ * @param L lua_State* Owner id (zero for none), title, body, kind including restart for an application-branded
+ *                    confirmation, and true when yaca has already played its own cue. The box then shows the
+ *                    same system icon without the system sound, so the user does not hear two cues.
  * @return int result 1 value: "ok", "yes", "no" or "cancel".
  * @effect Runs a nested modal loop; queued events wait until it returns.
  */
@@ -6796,7 +7010,19 @@ static int l_ui_message(lua_State *L)
   else if (strcmp(kind, "yesno") == 0) flags = MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2;
   else if (strcmp(kind, "yesnocancel") == 0) flags = MB_YESNOCANCEL | MB_ICONQUESTION;
   else if (strcmp(kind, "okcancel") == 0) flags = MB_OKCANCEL | MB_ICONQUESTION;
-  if (!strcmp(kind, "restart")) {
+  if (strcmp(kind, "restart") && lua_toboolean(L, 5)) {
+    MSGBOXPARAMSW box = {0};
+    UINT icon = flags & MB_ICONMASK;
+    box.cbSize = sizeof(box);
+    box.hwndOwner = owner;
+    box.hInstance = NULL;
+    box.lpszText = text;
+    box.lpszCaption = title;
+    box.dwStyle = (flags & ~MB_ICONMASK) | MB_USERICON;
+    box.lpszIcon = icon == MB_ICONWARNING ? IDI_WARNING : icon == MB_ICONERROR ? IDI_ERROR
+                 : icon == MB_ICONQUESTION ? IDI_QUESTION : IDI_INFORMATION;
+    answer = MessageBoxIndirectW(&box);
+  } else if (!strcmp(kind, "restart")) {
     MSGBOXPARAMSW box = {0};
     box.cbSize = sizeof(box);
     box.hwndOwner = owner;
@@ -6829,6 +7055,33 @@ static int l_ui_tree(lua_State *L)
   luaL_argcheck(L, control->kind == UI_TREE, 1, "expected tree");
   HWND tree = control->window;
   const char *verb = luaL_checkstring(L, 2);
+  if (!strcmp(verb, "action")) {
+    int serial = (int)luaL_optinteger(L, 3, 0);
+    if (control->row_action != serial) {
+      control->row_action = serial;
+      InvalidateRect(tree, NULL, FALSE);
+    }
+    return 0;
+  }
+  if (!strcmp(verb, "live")) {
+    luaL_checktype(L, 3, LUA_TTABLE);
+    breath_set *set = breath_find(tree, 1);
+    if (!set) return 0;
+    breath_restore(set);
+    set->count = 0;
+    for (lua_Integer i = 1; set->count < BREATH_ITEMS; ++i) {
+      if (lua_rawgeti(L, 3, i) == LUA_TNIL) { lua_pop(L, 1); break; }
+      set->items[set->count++] = (HTREEITEM)(INT_PTR)lua_tointeger(L, -1);
+      lua_pop(L, 1);
+    }
+    set->phase = 0;
+    if (set->count && g_motion) SetTimer(tree, BREATH_TIMER, 160, NULL);
+    else {
+      KillTimer(tree, BREATH_TIMER);
+      if (!set->count) set->tree = NULL;
+    }
+    return 0;
+  }
   HTREEITEM item = (HTREEITEM)(INT_PTR)luaL_optinteger(L, 3, 0);
   if (!strcmp(verb, "add")) {
     TVINSERTSTRUCTW line;
@@ -7888,6 +8141,7 @@ static const luaL_Reg ui_functions[] = {
   {"ui_fold", l_ui_fold},
   {"ui_popup", l_ui_popup},
   {"ui_file", l_ui_file},
+  {"ui_gutter_base", l_ui_gutter_base},
   {"ui_rdp", l_ui_rdp},
   {"ui_tokens", l_ui_tokens},
   {"ui_tray", l_ui_tray},

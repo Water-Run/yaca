@@ -63,11 +63,30 @@ end
 --@param session table Session with messages and the last reported input token count.
 --@param context_window integer Model context window in tokens.
 --@param system_tokens integer Estimated size of the system prompt and tools.
+--@param trigger number|nil Share of the window that starts compaction; M.TRIGGER when nil.
 --@return boolean True when the estimated request exceeds the trigger share of the window.
-function M.needed(session, context_window, system_tokens)
+function M.needed(session, context_window, system_tokens, trigger)
     local estimate = M.estimate(session.messages) + system_tokens
     if session.last_input and session.last_input > estimate then estimate = session.last_input end
-    return estimate > context_window * M.TRIGGER and M.can_compact(session.messages)
+    return estimate > context_window * (trigger or M.TRIGGER) and M.can_compact(session.messages)
+end
+
+-- Write a token count briefly, such as 950, 12.3k or 1.2M.
+--@param value integer Token count.
+--@return string Short form for notices.
+function M.amount(value)
+    value = value or 0
+    if value >= 999950 then return (string.format("%.1fM", value / 1000000):gsub("%.0M$", "M")) end
+    if value >= 1000 then return (string.format("%.1fk", value / 1000):gsub("%.0k$", "k")) end
+    return tostring(value)
+end
+
+-- Read the compaction threshold from the settings.
+--@param settings table|nil Preferences with compact_percent.
+--@return number Share of the context window between 0.5 and 0.95.
+function M.trigger(settings)
+    local percent = settings and settings.compact_percent or M.TRIGGER * 100
+    return math.min(95, math.max(50, percent)) / 100
 end
 
 -- Render messages as a plain transcript for the summarizer.
@@ -100,13 +119,15 @@ end
 --@param model_settings table Model call settings.
 --@param context_window integer Model context window in tokens.
 --@param hooks table Optional on_start(request_id) and cancelled() callbacks.
+--@param trigger number|nil Share of the window that starts compaction; M.TRIGGER when nil.
 --@return boolean|nil True when the history was compacted, nil on failure or cancellation.
---@return string|nil Error message on failure.
+--@return string|table Error message on failure, or {before, after} estimated tokens on success.
 --@effect Sends history to the model without streaming its response to the transcript.
 -- Retains the original transcript, replaces the model view and resets the previous input estimate after success.
-function M.run(session, model_settings, context_window, hooks)
+function M.run(session, model_settings, context_window, hooks, trigger)
     local messages = session.messages
     if not M.can_compact(messages) then return nil, "nothing to compact" end
+    local before = math.max(M.estimate(messages), session.last_input or 0)
     local user, newest = boundaries(messages)
     local older, tail = {}, {}
     for index = 1, user - 1 do older[#older + 1] = messages[index] end
@@ -114,7 +135,7 @@ function M.run(session, model_settings, context_window, hooks)
     -- Preserve the entire current exchange whenever summarizing previous turns is enough.
     local only_summary = #older == 2 and older[1].summary
     if newest > user + 1 and (#older == 0 or only_summary
-        or M.estimate(tail) > context_window * M.TRIGGER) then
+        or M.estimate(tail) > context_window * (trigger or M.TRIGGER)) then
         for index = user, newest - 1 do older[#older + 1] = messages[index] end
         tail = { messages[user] }
         for index = newest, #messages do tail[#tail + 1] = messages[index] end
@@ -139,7 +160,7 @@ function M.run(session, model_settings, context_window, hooks)
     for _, old in ipairs(older) do old.continuation, old.continuation_key = nil, nil end
     session.messages = rebuilt
     session.last_input = nil
-    return true
+    return true, { before = before, after = M.estimate(rebuilt) }
 end
 
 return M

@@ -100,9 +100,10 @@ local function steps(view, messages)
     return total
 end
 
--- Fill the header's two columns: when the conversation started and how long it ran, then how
--- many tool steps it took and how much of the model's context the last request used.
---@param view table Chat page with its four header fact rows.
+-- Fill the header's three columns: when the conversation started and how long it ran; how many
+-- tool steps it took and how much of the model's context the last request used; the tokens of the
+-- whole conversation and the size of its XML file.
+--@param view table Chat page with its six header fact rows.
 --@param session table Attached conversation.
 --@param messages table Complete history.
 --@param elapsed integer|nil Running or recorded task length in milliseconds.
@@ -129,13 +130,23 @@ local function facts(view, session, messages, elapsed)
     values[3] = { t("facts_steps"), tostring(count), t("facts_steps_tip", count, #messages) }
     local window, used = view.context_window, session.last_input
     if window and window > 0 and used then
-        local trigger = math.floor(require("yaca.agent.compact").TRIGGER * 100 + 0.5)
+        local trigger = view.compact_percent or math.floor(require("yaca.agent.compact").TRIGGER * 100 + 0.5)
         local share = math.min(999, (used * 100 + window // 2) // window)
         values[4] = { t("facts_context"), (share < 1 and used > 0 and "<1" or tostring(share)) .. "%",
             t("facts_context_tip", amount(used), amount(window), trigger) }
     else
         values[4] = { t("facts_context"), "—", t("facts_context_none") }
     end
+    local usage = session.usage or {}
+    local spent = (usage.input or 0) + (usage.output or 0)
+    values[5] = { t("facts_tokens"), spent > 0 and amount(spent) or "—",
+        t("facts_tokens_tip", amount(usage.input or 0), amount(usage.output or 0)) }
+    -- The file size changes only when the conversation is saved, so it is read once per save.
+    if view.xml_stamp ~= session.updated or view.xml_id ~= session.id then
+        local stat = session.id and native.fs_stat(util.join(require("yaca.config").data_dir(), "CONTEXT\\" .. session.id .. ".xml"))
+        view.xml_size, view.xml_stamp, view.xml_id = stat and stat.size, session.updated, session.id
+    end
+    values[6] = { t("facts_xml"), view.xml_size and util.format_size(view.xml_size) or "—", t("facts_xml_tip") }
     for i, row in ipairs(rows) do
         native.ui_text(row.key, values[i][1])
         native.ui_text(row.value, values[i][2])

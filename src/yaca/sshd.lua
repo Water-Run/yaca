@@ -8,6 +8,7 @@ Description: Control of the optional temporary SSH server. Wraps the native list
 local native = require("yaca.native")
 local sched = require("yaca.sched")
 local util = require("yaca.util")
+local sound = require("yaca.sound")
 
 local M = { DEFAULT_PORT = 2222, KEY_NAME = "sshd_host_key", password = "" }
 
@@ -97,12 +98,88 @@ function M.shutdown()
     native.sshd_stop()
 end
 
+-- Connect to the listener from this computer and read its identification line.
+--@param port integer Listening port.
+--@return string|nil Identification line such as SSH-2.0-yaca.
+--@return string|nil "refused", "no answer", "closed", "not ssh" or "network unavailable" on failure.
+function M.check(port)
+    return native.sshd_probe(port)
+end
+
+-- List the IPv4 addresses other computers can use to reach this one.
+--@param none No arguments.
+--@return table Dotted addresses, loopback excluded.
+function M.addresses()
+    return native.sshd_addresses()
+end
+
+-- Find out whether Windows Firewall has the inbound rule for this program, without administrator rights.
+--@param port integer Port the rule should open.
+--@param done function Receives "allowed", "other_port", "missing", "unsupported" or "unknown".
+--@return nil No return value.
+--@effect Runs netsh once in the background; Windows 2000 has no built-in firewall.
+function M.firewall_state(port, done)
+    local info = native.sys_info()
+    local major, minor = info.major or 0, info.minor or 0
+    if major < 5 or major == 5 and minor == 0 then done("unsupported") return end
+    local system = (os.getenv("SystemRoot") or "C:\\Windows") .. "\\System32"
+    local modern = major >= 6
+    local command = '"' .. system .. '\\netsh.exe" ' ..
+        (modern and 'advfirewall firewall show rule name="yaca SSH" verbose' or "firewall show portopening")
+    local id = native.proc_start(command, system)
+    if not id then done("unknown") return end
+    local output = {}
+    -- Collect the listing and decide when netsh exits.
+    --@param event table Native proc event ("data" or "exit").
+    --@return nil No return value.
+    --@effect Calls done exactly once.
+    sched.on("proc", id, function(event)
+        if event.type == "data" then
+            if #output < 256 then output[#output + 1] = event.data end
+        elseif event.type == "exit" then
+            sched.off("proc", id)
+            local text = table.concat(output)
+            local listed = modern and event.number == 0 or not modern and text:find("yaca SSH", 1, true)
+            if not listed then done("missing") return end
+            done(text:find("%f[%d]" .. port .. "%f[%D]") and "allowed" or "other_port")
+        end
+    end)
+end
+
+-- Add or remove the inbound firewall rule through an elevated netsh run.
+--@param action string "allow" or "remove".
+--@param port integer Server port.
+--@param done function Receives true when netsh reported success.
+--@return boolean|nil True when the elevated run started.
+--@return string|nil "cancelled", "unsupported" or a Windows error.
+--@effect Shows the Windows elevation prompt.
+function M.firewall(action, port, done)
+    local id, err = native.sshd_firewall(action, port)
+    if not id then return nil, err end
+    -- Report the exit code of the elevated command.
+    --@param event table Native "sshd_firewall" event with the exit code in number.
+    --@return nil No return value.
+    sched.on("sshd_firewall", id, function(event)
+        sched.off("sshd_firewall", id)
+        done(event.number == 0)
+    end)
+    return true
+end
+
 -- Deliver connect, login, reject and disconnect events to one listener, replacing any previous one.
 --@param sink function|nil Called as sink(event); nil removes the listener.
 --@return nil No return value.
 --@effect Registers or removes the scheduler sink for the "sshd" source.
 function M.watch(sink)
-    if sink then sched.on("sshd", 0, sink) else sched.off("sshd", 0) end
+    M.sink = sink
+    -- One permanent dispatcher: a sign-in sounds even when the settings page is closed.
+    --@param event table Native "sshd" event.
+    --@return nil No return value.
+    --@effect Plays the sign-in cue and forwards the event to the page, if one listens.
+    sched.on("sshd", 0, function(event)
+        if event.type == "login" then sound.play("ssh_signin") end
+        if M.sink then M.sink(event) end
+    end)
 end
 
 return M

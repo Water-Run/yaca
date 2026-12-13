@@ -129,6 +129,24 @@ static void badge(HDC dc, int side, COLORREF color)
   Ellipse(dc, unit(side, 10), unit(side, 10), unit(side, 16), unit(side, 16));
 }
 
+/* Draw only the corner badge of folder_chat and drive_chat, for example in a dimmer color.
+ * @param dc HDC Destination.
+ * @param x int Left edge of the icon box in pixels.
+ * @param y int Top edge of the icon box in pixels.
+ * @param side int Width of the icon grid in device pixels.
+ * @param color COLORREF Badge color.
+ * @return void result No return value.
+ * @effect Paints one filled circle and restores the device context.
+ */
+void yaca_symbol_badge(HDC dc, int x, int y, int side, COLORREF color)
+{
+  int saved = SaveDC(dc);
+  if (!saved) return;
+  OffsetViewportOrgEx(dc, x, y, NULL);
+  badge(dc, side, color);
+  RestoreDC(dc, saved);
+}
+
 /* Draw a compact line icon without relying on a particular symbol font.
  * @param dc HDC Device context with a saved outer state.
  * @param name const_char* ASCII icon name supplied by the view.

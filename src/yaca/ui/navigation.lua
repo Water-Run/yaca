@@ -385,18 +385,19 @@ end
 --@effect Offers a dedicated browser, Windows Explorer and a clipboard operation.
 function M.folder_context(app, path, event, registered)
     if not path then return end
-    local labels = { t("visit_folder"), t("show_folder"), t("copy_folder"), t("new") }
+    -- A new chat in this folder is the most frequent action, so it comes first.
+    local labels = { t("new"), "", t("visit_folder"), t("show_folder"), t("copy_folder") }
     if registered then
-        labels[5], labels[6], labels[7], labels[8] = "", t("workspace_new"), t("relocate"), t("workspace_delete")
+        labels[6], labels[7], labels[8], labels[9] = "", t("workspace_new"), t("relocate"), t("workspace_delete")
     end
     local choice = native.ui_popup(event.id, labels, event.data ~= "key")
-    if choice == 1 then app.visit(path)
-    elseif choice == 2 then external(app, path, "folder")
-    elseif choice == 3 then external(app, path, "copy")
-    elseif choice == 4 then app.new_folder(path)
-    elseif choice == 6 then app.add_workspace()
-    elseif choice == 7 then app.relocate(path)
-    elseif choice == 8 then app.remove_workspace(path) end
+    if choice == 1 then app.new_folder(path)
+    elseif choice == 3 then app.visit(path)
+    elseif choice == 4 then external(app, path, "folder")
+    elseif choice == 5 then external(app, path, "copy")
+    elseif choice == 7 then app.add_workspace()
+    elseif choice == 8 then app.relocate(path)
+    elseif choice == 9 then app.remove_workspace(path) end
 end
 
 -- Populate the two start-page lists, retaining empty states as ordinary labels.
@@ -783,6 +784,7 @@ local function context_tree(parent, app, selected, compact)
         local node = { path = path, item = item, handle = native.ui_tree(id, "add", owner,
             util.truncate(label:gsub("%c", " "), 420), browser.serial, children,
             item and 2 or path:match("^%a:\\$") and (chats and 4 or 0) or chats and 3 or 1) }
+        node.badged = not item and chats == true
         browser.nodes[browser.serial] = node
         return node
     end
@@ -795,6 +797,7 @@ local function context_tree(parent, app, selected, compact)
         native.ui_tip(id, "")
         browser.nodes, browser.current, browser.generation = {}, nil, nil
         browser.pending, browser.workspace, browser.live = nil, nil, {}
+        browser.breathing = nil
     end
     -- Follow the foreground chat without moving keyboard focus away from its input.
     --@param key string|nil Context address or nil outside a chat.
@@ -843,6 +846,30 @@ local function context_tree(parent, app, selected, compact)
         end
         if browser.hover then native.ui_tip(id, M.tree_hint(app, browser.hover)) end
         browser.live = live
+        -- A badge breathes while a chat in that folder or below it runs.
+        local running = {}
+        for _, tab in ipairs(app.tabs.items) do
+            local chat = tab.chat
+            if chat and not chat.closed and chat.agent and chat.agent.running then
+                running[#running + 1] = chat.session.workspace:lower()
+            end
+        end
+        local handles = {}
+        for _, node in pairs(browser.nodes) do
+            if node.badged and #running > 0 then
+                local root = node.path:lower()
+                local prefix = root:sub(-1) == "\\" and root or root .. "\\"
+                for _, path in ipairs(running) do
+                    if path == root or path:sub(1, #prefix) == prefix then handles[#handles + 1] = node.handle break end
+                end
+            end
+        end
+        table.sort(handles)
+        local key = table.concat(handles, ",")
+        if key ~= browser.breathing then
+            browser.breathing = key
+            native.ui_tree(id, "live", handles)
+        end
     end
     -- Refresh roots after registration, deletion or a completed conversation.
     --@param path string|nil Optional target for explicit navigation.
@@ -891,6 +918,16 @@ local function context_tree(parent, app, selected, compact)
         local node = browser.nodes[event.number]
         browser.hover = node
         native.ui_tip(id, node and M.tree_hint(app, node) or "")
+        -- Folder and drive rows offer a plus that starts a new chat there.
+        native.ui_tree(id, "action", node and not node.item and event.number or 0)
+    end)
+    -- Start a new chat in the folder whose plus was clicked.
+    --@param event table Serial of the row in number.
+    --@return nil No return value.
+    --@effect Opens a new chat tab in that folder.
+    kit.on(id, "add_chat", function(event)
+        local node = browser.nodes[event.number]
+        if node and not node.item and node.path then app.new_folder(node.path) end
     end)
     -- Insert just the conversations belonging directly to the requested root.
     --@param event table Expansion notification.

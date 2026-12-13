@@ -21,8 +21,10 @@ local sound = require("yaca.sound")
 local M = { shell_defaults = { "pwsh", "powershell", "cmd" }, styles = control.options.prompt_style }
 
 M.REVIEW_SECONDS = 36
+-- Compaction starts when a request is estimated to fill this share of the context window, in percent.
+M.COMPACT_PERCENT = 75
 M.LIMITS = { context_window = { 4096, 10000000 }, max_tokens = { 0, 1000000 }, timeout = { 10, 3600 },
-    review_seconds = control.bounds.review_seconds,
+    review_seconds = control.bounds.review_seconds, compact_percent = control.bounds.compact_percent,
     recent_limit = { 1, 100 }, log_size = { 1, 1024 }, lua_timeout = { 1, 1800 }, lua_budget = { 1, 1000 },
     port = { 1, 65535 } }
 
@@ -245,6 +247,7 @@ local function read_settings(data_dir, document, source)
         user_prompt = (ini.get(document, "Permission.User", "SystemPrompt") or ""):gsub("%%0A", "\n"):gsub("%%25", "%%"),
         max_steps = integer(document, "Agent", "MaxSteps", 80, 1, 1000),
         review_seconds = integer(document, "Agent", "ReviewSeconds", M.REVIEW_SECONDS, table.unpack(M.LIMITS.review_seconds)),
+        compact_percent = integer(document, "Agent", "CompactPercent", M.COMPACT_PERCENT, table.unpack(M.LIMITS.compact_percent)),
         workspace = util.trim(ini.get(document, "Agent", "Workspace") or ""),
         proxy = util.trim(ini.get(document, "Network", "ProxyUrl") or ""),
         timeout = integer(document, "Network", "TimeoutSeconds", 300, table.unpack(M.LIMITS.timeout)),
@@ -255,6 +258,7 @@ local function read_settings(data_dir, document, source)
         animate = ini.get(document, "Interface", "Animate") ~= "0",
         sshd_port = integer(document, "SSHServer", "Port", 2222, table.unpack(M.LIMITS.port)),
         sshd_user = util.trim(ini.get(document, "SSHServer", "User") or ""),
+        sshd_model = ini.get(document, "SSHServer", "ModelControl") ~= "0",
     }
     settings.prompt_rules = {}
     for _, rule in ipairs(require("yaca.agent.prompt").RULES) do
@@ -376,6 +380,9 @@ function M.save(settings, fill, preferences_only)
         ini.set(document, "Permission.User", "SystemPrompt", (util.lf(settings.user_prompt):gsub("%%", "%%25"):gsub("\n", "%%0A")))
         ini.set(document, "Agent", "MaxSteps", settings.max_steps)
         ini.set(document, "Agent", "ReviewSeconds", settings.review_seconds or M.REVIEW_SECONDS)
+        if (settings.compact_percent or M.COMPACT_PERCENT) ~= M.COMPACT_PERCENT or ini.get(document, "Agent", "CompactPercent") then
+            ini.set(document, "Agent", "CompactPercent", settings.compact_percent or M.COMPACT_PERCENT)
+        end
         ini.set(document, "Agent", "Workspace", settings.workspace)
         ini.set(document, "Network", "ProxyUrl", settings.proxy)
         ini.set(document, "Network", "TimeoutSeconds", settings.timeout)
@@ -393,9 +400,11 @@ function M.save(settings, fill, preferences_only)
         ini.set(document, "Interface", "PreferSans", settings.prefer_sans == false and "0" or "1")
         ini.set(document, "Interface", "PreferMono", settings.prefer_mono == false and "0" or "1")
         -- The temporary SSH server section appears once it has been used. Its password is never saved.
-        if (settings.sshd_user or "") ~= "" or ini.get(document, "SSHServer", "Port") then
+        if (settings.sshd_user or "") ~= "" or ini.get(document, "SSHServer", "Port") or settings.sshd_model == false
+            or ini.get(document, "SSHServer", "ModelControl") then
             ini.set(document, "SSHServer", "Port", settings.sshd_port or 2222)
             ini.set(document, "SSHServer", "User", settings.sshd_user or "")
+            ini.set(document, "SSHServer", "ModelControl", settings.sshd_model == false and "0" or "1")
         end
     end
     local source = settings.source

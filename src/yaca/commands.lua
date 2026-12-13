@@ -7,7 +7,8 @@ Description: Single typed registry for local chat commands, completion, argument
 
 local util = require("yaca.util")
 local t = require("yaca.i18n").t
-local M = { names = {}, target = {}, records = {} }
+-- aliases: other names that complete and run like a registered command, such as /btw for /ask.
+local M = { names = {}, target = {}, records = {}, aliases = { btw = "ask" } }
 local sections = {
     { "menu_chat",
         { "ask", "btw", "cmd_ask", "question" }, { "new", "new", "new" }, { "stop", "stop", "stop" },
@@ -104,6 +105,10 @@ function M.match(text, prefix)
     for _, command in ipairs(M.names) do
         if command:sub(1, #fragment) == fragment then matches[#matches + 1] = command end
     end
+    -- An alias appears once the typed part could only be the alias, so /a still lists /ask first.
+    for alias in pairs(M.aliases) do
+        if #fragment > 0 and alias:sub(1, #fragment) == fragment then matches[#matches + 1] = alias end
+    end
     return matches
 end
 
@@ -118,7 +123,7 @@ function M.suggest(text, prefix, chat)
     local command, query = text:match("^.([%a]+)[ \t]+([^%s]*)$")
     if not command then
         for _, name in ipairs(M.match(text, prefix)) do
-            rows[#rows + 1] = { value = prefix .. name, label = M.label(name) }
+            rows[#rows + 1] = { value = prefix .. name, label = M.label(M.aliases[name] or name) }
         end
         return rows
     end

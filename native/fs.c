@@ -40,6 +40,61 @@ static lua_Integer unix_seconds(const FILETIME *time)
   return (lua_Integer)((value.QuadPart / 10000000ULL) - 11644473600ULL);
 }
 
+/* Lua: fs_read_at(path, offset, count) reads one part of a file, for viewing large files in pages.
+ * @param L lua_State* Path, zero-based byte offset and the number of bytes wanted (at most 16 MiB).
+ * @return int result 2 values: the bytes read (fewer at the end of the file) and the file size, or nil and an error.
+ * @error Raises for an invalid path, offset or count, or insufficient memory for the buffer.
+ */
+static int l_fs_read_at(lua_State *L)
+{
+  lua_Integer offset = luaL_checkinteger(L, 2);
+  lua_Integer count = luaL_checkinteger(L, 3);
+  luaL_argcheck(L, offset >= 0, 2, "offset");
+  luaL_argcheck(L, count >= 0 && count <= 16 * 1024 * 1024, 3, "count");
+  WCHAR *path = yaca_check_wide(L, 1);
+  HANDLE file = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                            NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SEQUENTIAL_SCAN, NULL);
+  free(path);
+  if (file == INVALID_HANDLE_VALUE) return yaca_push_win_error(L, "open", GetLastError());
+  LARGE_INTEGER size, at;
+  SetLastError(ERROR_SUCCESS);
+  size.LowPart = GetFileSize(file, (DWORD *)&size.HighPart);
+  if (size.LowPart == INVALID_FILE_SIZE && GetLastError() != ERROR_SUCCESS) {
+    DWORD code = GetLastError();
+    CloseHandle(file);
+    return yaca_push_win_error(L, "stat", code);
+  }
+  at.QuadPart = offset;
+  if (offset > size.QuadPart) at.QuadPart = size.QuadPart;
+  if (!SetFilePointerEx(file, at, NULL, FILE_BEGIN)) {
+    DWORD code = GetLastError();
+    CloseHandle(file);
+    return yaca_push_win_error(L, "seek", code);
+  }
+  DWORD want = (DWORD)min((LONGLONG)count, size.QuadPart - at.QuadPart), got = 0;
+  char *buffer = (char *)malloc(want > 0 ? want : 1);
+  if (!buffer) {
+    CloseHandle(file);
+    return luaL_error(L, "out of memory reading file");
+  }
+  while (got < want) {
+    DWORD chunk = 0;
+    if (!ReadFile(file, buffer + got, want - got, &chunk, NULL)) {
+      DWORD code = GetLastError();
+      free(buffer);
+      CloseHandle(file);
+      return yaca_push_win_error(L, "read", code);
+    }
+    if (chunk == 0) break;
+    got += chunk;
+  }
+  CloseHandle(file);
+  lua_pushlstring(L, buffer, got);
+  free(buffer);
+  lua_pushinteger(L, (lua_Integer)size.QuadPart);
+  return 2;
+}
+
 /* Lua: fs_read(path, max_bytes?) reads a whole file or its first max_bytes bytes.
  * @param L lua_State* Lua state holding the path and optional byte limit.
  * @return int result 2 values: bytes and a truncated flag, or nil and an error message.
@@ -722,6 +777,7 @@ static int l_sys_info(lua_State *L)
 
 static const luaL_Reg fs_functions[] = {
   {"fs_read", l_fs_read},
+  {"fs_read_at", l_fs_read_at},
   {"fs_open_read", l_fs_open_read},
   {"fs_write", l_fs_write},
   {"fs_locked", l_fs_locked},
