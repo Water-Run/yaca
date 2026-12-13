@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-13
+Date: 2026-12-14
 File: config.lua
 Description: Locates the portable data folder next to yaca.exe and loads or saves __yaca__/config.ini as a typed settings table.
 ]]
@@ -252,6 +252,8 @@ local function read_settings(data_dir, document, source)
         light_start = light_start or appearance.default_start,
         light_end = light_end or appearance.default_end,
         animate = ini.get(document, "Interface", "Animate") ~= "0",
+        sshd_port = integer(document, "SSHServer", "Port", 2222, table.unpack(M.LIMITS.port)),
+        sshd_user = util.trim(ini.get(document, "SSHServer", "User") or ""),
     }
     settings.prompt_rules = {}
     for _, rule in ipairs(require("yaca.agent.prompt").RULES) do
@@ -388,6 +390,11 @@ function M.save(settings, fill, preferences_only)
         ini.set(document, "Interface", "HighContrast", settings.high_contrast and "1" or "0")
         ini.set(document, "Interface", "PreferSans", settings.prefer_sans == false and "0" or "1")
         ini.set(document, "Interface", "PreferMono", settings.prefer_mono == false and "0" or "1")
+        -- The temporary SSH server section appears once it has been used. Its password is never saved.
+        if (settings.sshd_user or "") ~= "" or ini.get(document, "SSHServer", "Port") then
+            ini.set(document, "SSHServer", "Port", settings.sshd_port or 2222)
+            ini.set(document, "SSHServer", "User", settings.sshd_user or "")
+        end
     end
     local source = settings.source
     local bytes = source and source ~= "" and ini.merge(source, document, fill) or ini.serialize(document, M.HEADER)
@@ -472,7 +479,7 @@ local function validate(bytes)
     local format = ini.get(document, "Yaca", "Format")
     if format and format ~= "2" then return nil, "unsupported format" end
     local known = { Model = true, Agent = true, Interface = true, Input = true, Updates = true,
-        Network = true, Backup = true, Log = true, Remote = true, Lua = true, Sound = true, Prompt = true }
+        Network = true, Backup = true, Log = true, Remote = true, Lua = true, Sound = true, Prompt = true, SSHServer = true }
     local recognized = format or #document.order == 1
     for _, name in ipairs(document.order) do
         if name == "SSH" or name:match("^Model%.") or (name:match("^Permission%.") and name ~= "Permission.User") then return nil, "legacy profiles" end
@@ -495,7 +502,7 @@ function M.replace(settings, original, bytes)
     if not doc or ini.get(doc, "Yaca", "Format") ~= "2" then return nil, "invalid_ini" end
     for _, field in ipairs({ { "Interface", "RecentCount", "recent_limit" }, { "Log", "SizeMB", "log_size" },
         { "Lua", "TimeoutSeconds", "lua_timeout" }, { "Lua", "InstructionMillions", "lua_budget" },
-        { "Network", "TimeoutSeconds", "timeout" } }) do
+        { "Network", "TimeoutSeconds", "timeout" }, { "SSHServer", "Port", "port" } }) do
         local value = ini.get(doc, field[1], field[2])
         if value and not M.number(field[3], value) then return nil, "invalid_ini" end
     end
@@ -589,7 +596,7 @@ function M.load(data_dir)
                     if not recognized then conflicts[#conflicts + 1] = item.name end
                 end
             end
-        elseif name ~= "agents.md" and name ~= "config.ini.lock" then
+        elseif name ~= "agents.md" and name ~= "config.ini.lock" and name ~= "sshd_host_key" then
             extra[#extra + 1] = item.name
         end
     end

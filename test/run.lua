@@ -536,6 +536,28 @@ test("settings save failure", function()
     equal(config.load(directory).model, "original")
 end)
 
+-- The temporary SSH server keeps its port and user in [SSHServer] only after first use and never stores a password.
+--@param none No arguments.
+--@return nil No return value.
+--@effect Creates and rewrites a configuration under the scratch directory.
+--@error Raises if the section appears early, loses a value or contains a password.
+test("ssh server settings", function()
+    local directory = util.join(scratch, "sshd-settings")
+    local settings = config.load(directory)
+    equal(settings.sshd_port, 2222, "default port")
+    equal(settings.sshd_user, "", "default user")
+    assert(not ini.get(settings.document, "SSHServer", "Port"), "section written before use")
+    assert(config.change(settings, { sshd_port = 2345, sshd_user = "Admin" }))
+    local loaded = config.load(directory)
+    equal(loaded.sshd_port, 2345)
+    equal(loaded.sshd_user, "Admin")
+    assert(not loaded.source:find("Password", 1, true), "password key written")
+    local edited, count = loaded.source:gsub("Port = 2345", "Port = 70000")
+    equal(count, 1, "port line")
+    assert(native.fs_write(loaded.path, edited))
+    equal(config.load(directory).sshd_port, 2222, "out-of-range port")
+end)
+
 -- Compare literal text after streamed formatting, append, recolor, Unicode truncation and fallback.
 --@param none Uses an invisible RichEdit from this test process.
 --@return nil No return value.

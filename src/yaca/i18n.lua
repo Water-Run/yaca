@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-13
+Date: 2026-12-14
 File: i18n.lua
 Description: User interface strings in Simplified Chinese and English. The language follows the Windows UI language unless config.ini sets one.
 ]]
@@ -80,6 +80,20 @@ local STRINGS = {
         port_bad = "端口范围为 1 至 65535。",
         remote_active = "SSH 已可用。",
         remote_password = "需要密码或私钥才能调用 SSH。",
+        sshd_group = "临时 SSH 服务器",
+        sshd_password = "密码",
+        sshd_generate = "生成",
+        sshd_generate_tip = "生成 12 位随机密码并显示",
+        sshd_start = "启动",
+        sshd_stop = "停止",
+        sshd_stopped = "未运行",
+        sshd_listening = "正在监听端口 %d",
+        sshd_sessions = "%d 个会话已登录，端口 %d",
+        sshd_fingerprint = "主机指纹",
+        sshd_key_pending = "首次启动时生成",
+        sshd_user_bad = "请输入登录用户名。",
+        sshd_failed = "无法启动：%s",
+        sshd_note = "知道密码的人可通过网络以当前 Windows 用户身份执行命令。密码不保存，退出程序时服务器随之停止。首次启动时 Windows 防火墙可能请求许可。",
         shells_title = "命令解释器",
         shell_priority = "使用顺序",
         shell_installed = "可用",
@@ -957,6 +971,20 @@ local STRINGS = {
         port_bad = "Port must be between 1 and 65535.",
         remote_active = "SSH is ready.",
         remote_password = "A password or key is required for SSH.",
+        sshd_group = "Temporary SSH server",
+        sshd_password = "Password",
+        sshd_generate = "Generate",
+        sshd_generate_tip = "Generate and show a random 12-character password",
+        sshd_start = "Start",
+        sshd_stop = "Stop",
+        sshd_stopped = "Stopped",
+        sshd_listening = "Listening on port %d",
+        sshd_sessions = "%d sessions signed in on port %d",
+        sshd_fingerprint = "Host fingerprint",
+        sshd_key_pending = "Created on the first start",
+        sshd_user_bad = "Enter the user name for sign-in.",
+        sshd_failed = "Cannot start: %s",
+        sshd_note = "Anyone on the network who knows the password can run commands as this Windows user. The password is not saved, and the server stops when yaca exits. Windows Firewall may ask for permission on the first start.",
         shells_title = "Command shells",
         shell_priority = "Preference order",
         shell_installed = "Available",
@@ -1781,7 +1809,7 @@ function M.choose(setting, ui_language)
 end
 
 local singular = { code_lines = "%d line", workspace_count = "%d chat", folder_count = "%d item",
-    more_lines = "… %d more line" }
+    more_lines = "… %d more line", sshd_sessions = "%d session signed in on port %d" }
 
 -- Retrieve a fixed diagnostic for the offline index without changing the language of open windows.
 --@param language string Language of the requested book.
