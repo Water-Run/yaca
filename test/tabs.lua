@@ -69,7 +69,7 @@ f.case("Tab drag, draft and keyboard order", function(root, data)
     assert(op(shrink, "visible") == 0 and op(text, "first_line") == line)
     local last_row = op(topics, "count")
     local chapters = last_row - 2
-    assert(chapters >= 100 and op(topics, "selection") == 2)
+    assert(chapters == f.guide_topics("en") and op(topics, "selection") == 2)
     f.click(guide, "Next")
     f.control(guide, "Static", "2 / " .. chapters)
     assert(op(topics, "selection") == 3)

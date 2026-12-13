@@ -297,4 +297,20 @@ function M.session(data, root, title)
     return session
 end
 
+-- Count the chapters the guide must list: the numbered chapters of the bundled manual plus the handbook topics.
+--@param language string "zh" for the Chinese manual, anything else for the English one.
+--@return integer Selectable topics, excluding the two group headings.
+--@error Raises when the manual cannot be read from the repository root.
+function M.guide_topics(language)
+    local file = assert(io.open(language == "zh" and "README-zh.rst" or "README.rst", "rb"))
+    local text = file:read("a"):gsub("\r\n", "\n")
+    file:close()
+    local count, previous = 0, nil
+    for line in (text .. "\n"):gmatch("([^\n]*)\n") do
+        if previous and previous:match("^%d+%. ") and line:match("^%-%-+$") then count = count + 1 end
+        previous = line
+    end
+    return count + #require("yaca.ui.handbook").ORDER
+end
+
 return M

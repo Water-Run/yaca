@@ -386,16 +386,13 @@ function M.show(tab, settings, keys, navigate)
     native.ui_focus(search or view.transcript)
 end
 
--- Build a fresh searchable index from the packaged manual, examples and current public registries.
+-- Build a fresh searchable index: the packaged manual as Basics and the handbook topics as Advanced.
 --@param manual string Embedded RST in the requested language.
 --@param language string Interface language code.
 --@param prefix string|nil Active command prefix, or slash when running standalone checks.
 --@return table Exactly two ordered chapter arrays. Section headings are not selectable chapters.
 function M.books(manual, language, prefix)
-    local basic = M.chapters(manual)
-    local advanced = require("yaca.ui.advanced").chapters(language)
-    require("yaca.ui.handbook").extend(basic, advanced, language == "zh", prefix or "/")
-    return { basic, advanced }
+    return { M.chapters(manual), require("yaca.ui.handbook").chapters(language, prefix or "/") }
 end
 
 return M

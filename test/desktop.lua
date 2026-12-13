@@ -622,19 +622,62 @@ test("independent tray and close preferences", function()
     assert(not current.tray and current.close_to_tray)
 end)
 
--- Ensure the lessons and a mixed-style grid use native text with no dependence on HTML.
+-- Count the lines of a Markdown body that start with a given pattern.
+--@param body string Markdown text.
+--@param pattern string Lua pattern anchored at the start of a line.
+--@return integer Number of matching lines.
+local function lines_starting(body, pattern)
+    local count = 0
+    for line in ("\n" .. body):gmatch("\n([^\n]*)") do
+        if line:find("^" .. pattern) then count = count + 1 end
+    end
+    return count
+end
+
+-- Ensure both guide books are complete, render as native text and correspond line for line in structure.
 --@param none No arguments.
 --@return nil No return value.
---@error Rejects missing chapters, uneven rows or lost escaped pipes.
-test("advanced books and selectable Markdown tables", function()
+--@error Rejects undocumented registry entries, unfilled placeholders, unequal structure, a broken prefix,
+-- an ambiguous troubleshooting search, uneven grid rows or lost escaped pipes.
+test("guide topics and selectable Markdown tables", function()
     local markdown = require("yaca.ui.markdown")
+    local handbook = require("yaca.ui.handbook")
+    local i18n = require("yaca.i18n")
+    equal(table.concat(handbook.gaps(), ", "), "")
+    local books = {}
     for _, language in ipairs({ "en", "zh" }) do
-        local chapters = require("yaca.ui.advanced").chapters(language)
-        equal(#chapters, 10)
-        for _, chapter in ipairs(chapters) do
-            local runs, issue = markdown.render(chapter.body, true)
-            assert(not issue and #runs > 3 and #chapter.figures == 0)
+        local chapters = handbook.chapters(language, "/")
+        equal(#chapters, #handbook.ORDER)
+        for i, chapter in ipairs(chapters) do
+            assert(chapter.title:find("^" .. i .. "%. %S"), chapter.title)
+            assert(not chapter.body:find("<<", 1, true), chapter.title)
+            local runs, issue = markdown.render(chapter.body, true, nil, true)
+            assert(not issue and #runs > 3 and #chapter.figures == 0, chapter.title)
         end
+        books[language] = chapters
+    end
+    for i, zh in ipairs(books.zh) do
+        local en = books.en[i]
+        -- Headings, bullets, steps, table rows, callout labels and code fences; wrapped lines may differ.
+        for _, pattern in ipairs({ "## ", "%- ", "%d+%. ", "|", "> %*%*", "~~~" }) do
+            equal(lines_starting(zh.body, pattern), lines_starting(en.body, pattern))
+        end
+    end
+    local slash = table.concat({ books.en[4].body, books.en[1].body })
+    assert(slash:find("`/compact`", 1, true) and slash:find("`/rename`", 1, true))
+    local dotted = handbook.chapters("en", ".")
+    assert(dotted[4].body:find("`.compact`", 1, true) and not dotted[4].body:find("`/compact`", 1, true))
+    for _, language in ipairs({ "en", "zh" }) do
+        local message, found = i18n.diagnostic(language, "repair_kept"), 0
+        for _, chapter in ipairs(books[language]) do
+            if chapter.body:find(message, 1, true) then found = found + 1 end
+        end
+        equal(found, 1)
+        local loop = 0
+        for _, chapter in ipairs(books[language]) do
+            if chapter.body:find("Agent Loop", 1, true) then loop = loop + 1 end
+        end
+        assert(loop >= 1)
     end
     local block = markdown.render("| A | B | C |\n|:--|:--:|--:|\n| **一**\\|二 | | 三 |")[1]
     equal(block.columns, 3)

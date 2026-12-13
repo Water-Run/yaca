@@ -471,7 +471,7 @@ f.case("Provider menu, eleven live categories, time, drafts and tray", function(
     click(updates, option)
     f.close(main, updates)
     local guide = menu(main, 1302, "Getting started")
-    assert(op(field(guide, 1, "ListBox"), "count") >= 68)
+    assert(op(field(guide, 1, "ListBox"), "count") == 2 + f.guide_topics("en"))
     click(guide, "Keyboard shortcuts")
     page("Keyboard shortcuts")
     op(main, "menu", 1005)
