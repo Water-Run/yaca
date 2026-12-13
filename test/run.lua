@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-13
+Date: 2026-12-14
 File: run.lua
 Description: Unit tests for the pure-Lua parts of yaca and the file-system native functions. Run with the 32-bit interpreter the build produces: build\host\lua.exe test\run.lua
 ]]
@@ -747,6 +747,128 @@ test("lua workspace file helpers", function()
     ]] })
     assert(not failed, text)
     equal(native.fs_read(util.join(directory, "副本.txt")), "pay")
+end)
+
+-- The SQLite module creates, fills and queries a workspace database, and a default connection never writes.
+--@param none No arguments.
+--@return nil No return value.
+--@effect Creates a database with a Unicode name in a test workspace.
+--@error Raises when a query result, parameter binding or the read-only refusal is wrong.
+test("lua sqlite library", function()
+    local directory = util.join(scratch, "SQLite 库")
+    assert(fsx.mkdirs(directory))
+    local text, failed = tools.lua.run({ workspace = directory }, { code = [==[
+        local sqlite = require("sqlite")
+        assert(sqlite.version:match("^3%.53%."), sqlite.version)
+        local missing, message = sqlite.open("missing.db")
+        assert(missing == nil and message:find("missing.db", 1, true), message)
+        local db = assert(sqlite.open("数据.db", "rw"))
+        db:exec("CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT, score REAL, data BLOB); -- schema\nCREATE INDEX t_name ON t(name);")
+        assert(db:exec("INSERT INTO t (name, score) VALUES (?, ?)", 'a,"b"', 1.5) == 1)
+        assert(db:last_insert_rowid() == 1)
+        local insert = db:prepare("INSERT INTO t (name, score, data) VALUES (:name, :score, :data)")
+        db:exec("BEGIN")
+        for i = 1, 3 do assert(insert:exec({ name = "n" .. i, score = i, data = "x\0y" }) == 1) end
+        db:exec("COMMIT")
+        insert:close()
+        assert(db:value("SELECT count(*) FROM t") == 4)
+        assert(db:value("SELECT name FROM t WHERE id = ?", 1) == 'a,"b"')
+        assert(math.type(db:value("SELECT id FROM t WHERE id = 3")) == "integer")
+        assert(math.type(db:value("SELECT score FROM t WHERE id = 3")) == "float")
+        local names = {}
+        for row in db:rows("SELECT id, name, data FROM t WHERE score >= ? ORDER BY id", 1) do
+            names[#names + 1] = row.name .. (row.data and #row.data or 0)
+        end
+        assert(table.concat(names, " ") == 'a,"b"0 n13 n23 n33', table.concat(names, " "))
+        for _ in db:rows("SELECT name FROM t") do break end
+        assert(db:exec("UPDATE t SET score = score + 1 WHERE id > ?", 1) == 3 and db:changes() == 3)
+        assert(db:value("SELECT typeof(data) FROM t WHERE id = 2") == "blob")
+        assert(db:value("SELECT NULL") == nil and db:value("SELECT 1 WHERE 0") == nil)
+        assert(not pcall(db.exec, db, "SELECT ?", 1, 2))
+        assert(not pcall(db.rows, db, "SELECT 1; SELECT 2"))
+        db:close()
+        assert(not pcall(db.value, db, "SELECT 1"))
+        local ro <close> = assert(sqlite.open("数据.db"))
+        assert(ro:value("SELECT sum(score) FROM t") == 10.5)
+        local ok, err = pcall(ro.exec, ro, "INSERT INTO t (name) VALUES ('x')")
+        assert(not ok and err:find("readonly"), err)
+        assert(not pcall(ro.exec, ro, "VACUUM INTO 'copy.db'"))
+        assert(not pcall(ro.exec, ro, "ATTACH 'other.db' AS other"))
+        assert(not fs.stat("copy.db") and not fs.stat("other.db"))
+        assert(ro:value("SELECT count(*) FROM t") == 4)
+        local memory = assert(sqlite.open())
+        memory:exec("CREATE TABLE k (v)")
+        assert(memory:value("SELECT sqrt(16)") == 4.0)
+        print("sqlite OK")
+    ]==] })
+    assert(not failed and text:find("sqlite OK", 1, true), text)
+end)
+
+-- LPeg, re, CSV, dates, dumps, XML and Base64 behave as described to the model.
+--@param none No arguments.
+--@return nil No return value.
+--@effect Writes one XML file in the test workspace.
+--@error Raises when a match, round trip, timestamp, dump or parse result differs.
+test("lua pattern and data libraries", function()
+    local text, failed = tools.lua.run({ workspace = scratch }, { code = [==[
+        local lpeg, re = require("lpeg"), require("re")
+        local digits = lpeg.C(lpeg.R("09") ^ 1)
+        local items = lpeg.Ct(digits * ("," * digits) ^ 0):match("10,20,30")
+        assert(#items == 3 and items[3] == "30")
+        assert(re.match("key = value", "{%w+} %s* '=' %s* %w+") == "key")
+        assert(re.find("abc123", "[0-9]+") == 4)
+        assert(re.gsub("a1b22", "[0-9]+", "#") == "a#b#")
+        local key, value = re.compile("{[a-z]+} '=' {[0-9]+}"):match("x=42")
+        assert(key == "x" and value == "42")
+        assert(not pcall(require, "lpeg.so"))
+
+        local csv = require("csv")
+        local rows = { { "name", "note" }, { "a,b", 'say "hi"' }, { "multi\nline", "" }, { "" } }
+        local encoded = csv.format(rows)
+        assert(encoded == 'name,note\r\n"a,b","say ""hi"""\r\n"multi\nline",\r\n""\r\n', encoded)
+        local back = csv.parse(encoded)
+        assert(#back == 4 and back[2][1] == "a,b" and back[2][2] == 'say "hi"')
+        assert(back[3][1] == "multi\nline" and back[3][2] == "" and #back[4] == 1 and back[4][1] == "")
+        local records, names = csv.parse('\239\187\191id;city\r\n1;"Lyon; FR"\n\n2;Oslo', { sep = ";", header = true })
+        assert(#records == 2 and records[1].city == "Lyon; FR" and records[2].id == "2" and names[2] == "city")
+        assert(csv.format(records, { sep = ";", header = names }) == 'id;city\r\n1;"Lyon; FR"\r\n2;Oslo\r\n')
+        assert(#csv.parse("a\tb\n", "\t")[1] == 2 and not pcall(csv.parse, '"open'))
+
+        local date = require("date")
+        local t = assert(date.parse("2026-12-14 08:30:00"))
+        assert(t == 1797237000 and math.type(t) == "integer", t)
+        for _, other in ipairs({ "2026-12-14T08:30:00Z", "2026-12-14T16:30:00+08:00", "14/Dec/2026:16:30:00 +0800",
+            "[14/Dec/2026:08:30:00 +0000]", "Mon, 14 Dec 2026 08:30:00 GMT", "2026/12/14 03:30:00 -0500" }) do
+            assert(date.parse(other) == t, other)
+        end
+        assert(date.parse("2026-12-14 08:30:00.25") == t + 0.25)
+        assert(date.diff("2026-12-15 00:00:00", "2026-12-14 23:59:30") == 30)
+        assert(date.diff("2024-03-01", "2024-02-28") == 2 * 86400)
+        assert(date.format(t) == "2026-12-14 08:30:00" and date.format(t, "%d/%m/%Y") == "14/12/2026")
+        assert(date.parse("2026-02-30") == nil and date.parse("yesterday") == nil)
+        assert(not pcall(date.diff, "nope", 0))
+
+        local dump = require("dump")
+        local sample = { 1, "two", { x = 1 }, name = "n", ["key with space"] = true, nested = { deep = { deeper = { {} } } } }
+        sample.self = sample
+        local shown = dump(sample, { depth = 3 })
+        assert(shown == '{\n  1,\n  "two",\n  { x = 1 },\n  ["key with space"] = true,\n  name = "n",\n'
+            .. '  nested = {\n    deep = {\n      deeper = {...},\n    },\n  },\n  self = <cycle>,\n}', shown)
+        assert(dump({ 1, 2, 3, 4, 5, 6, 7, 8, 9, 10 }, { items = 3 }) == "{\n  1,\n  2,\n  3,\n  -- 7 more\n}")
+        assert(dump(string.rep("a", 300), { text = 4 }) == '"aaaa"..(300 bytes)' and dump("a\nb") == '"a\\nb"')
+
+        local xml, base64 = require("xml"), require("base64")
+        local root = xml.parse('<?xml version="1.0" encoding="ISO-8859-1"?><?style x?><log level="2"><e id="1">caf\233</e>text<e id="2"/><b>bold</b></log>')
+        assert(root.name == "log" and root.attrs.level == "2" and root.children[2] == "text")
+        local entries = xml.all(root, "e")
+        assert(#entries == 2 and entries[1].value == "café" and entries[2].attrs.id == "2" and #xml.all(root) == 3)
+        assert(not pcall(xml.parse, '<!DOCTYPE x [<!ENTITY a "b">]><x>&a;</x>'))
+        assert(fs.write("doc.xml", "\239\187\191<a><b>1</b><b>2</b></a>"))
+        assert(#xml.all(xml.read("doc.xml"), "b") == 2)
+        assert(base64.encode("中文\0") == "5Lit5paHAA==" and base64.decode("5Lit\r\n5paHAA==") == "中文\0")
+        print("data OK")
+    ]==] })
+    assert(not failed and text:find("data OK", 1, true), text)
 end)
 
 -- Sessions round-trip through the XML mirror, and list() reads titles from the head.

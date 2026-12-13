@@ -1,8 +1,8 @@
 /*
 Author: WaterRun
-Date: 2026-12-13
+Date: 2026-12-14
 File: xml.c
-Description: Bounded YacaContext text encoder and streaming Expat reader. Computes SHA-256 while reading and rejects DTDs, processing instructions and mixed content.
+Description: Bounded YacaContext text encoder and streaming Expat reader. Computes SHA-256 while reading and rejects DTDs, processing instructions and mixed content. A general mode for the lua tool accepts mixed content, processing instructions and Expat's built-in encodings.
 */
 
 #include "yaca.h"
@@ -22,6 +22,7 @@ Description: Bounded YacaContext text encoder and streaming Expat reader. Comput
  * @field capacity size_t Allocated leaf buffer size.
  * @field nodes unsigned Number of XML elements seen.
  * @field depth unsigned Number of open elements.
+ * @field general int Nonzero for ordinary XML: mixed content becomes string children and limits are wider.
  * @field error const_char* First rejected construct, or NULL.
  */
 typedef struct document_reader {
@@ -31,6 +32,7 @@ typedef struct document_reader {
   char *text;
   size_t used, capacity;
   unsigned nodes, depth;
+  int general;
   const char *error;
 } document_reader;
 
@@ -87,22 +89,41 @@ static int blank(document_reader *r)
   return 1;
 }
 
+/* Attach the pending text of mixed content to the element on top of the Lua stack.
+ * @param r document_reader* Active document in general mode with nonblank pending text.
+ * @return void result No return value.
+ * @effect Appends one string to the open element's children and empties the text buffer.
+ */
+static void append_text(document_reader *r)
+{
+  lua_State *L = r->L;
+  lua_getfield(L, -1, "children");
+  lua_pushlstring(L, r->text, r->used);
+  lua_rawseti(L, -2, (lua_Integer)lua_rawlen(L, -2) + 1);
+  lua_pop(L, 1);
+  r->used = 0;
+}
+
 /* Begin a child element in the bounded Lua tree.
  * @param data void* Active document_reader.
  * @param name const_char* Borrowed UTF-8 element name.
  * @param attributes const_char** Borrowed alternating attribute names and values.
  * @return void result No return value.
  * @effect Pushes one Lua element table. Slot four collects the few Base64 leaves for later validation.
+ * In general mode, text before the element becomes a string child of its parent.
  */
 static void start_element(void *data, const char *name, const char **attributes)
 {
   document_reader *r = data;
   lua_State *L = r->L;
+  int general = r->general;
   if (r->error) return;
-  if (++r->depth > 16 || ++r->nodes > 300000 || strlen(name) > 64 || !blank(r)) {
+  if (++r->depth > (general ? 256u : 16u) || ++r->nodes > (general ? 4000000u : 300000u)
+      || strlen(name) > (general ? 256u : 64u) || (!general && !blank(r)) || !lua_checkstack(L, 8)) {
     reject(r, "XML structure or limit");
     return;
   }
+  if (!blank(r)) append_text(r);
   r->used = 0;
   lua_createtable(L, 0, 4);
   lua_pushstring(L, name);
@@ -112,11 +133,12 @@ static void start_element(void *data, const char *name, const char **attributes)
   lua_newtable(L);
   int carrier = 0;
   for (int i = 0; attributes[i]; i += 2) {
-    if (i >= 64 || strlen(attributes[i]) > 64 || strlen(attributes[i + 1]) > 4096) {
+    if (i >= (general ? 512 : 64) || strlen(attributes[i]) > (general ? 256u : 64u)
+        || strlen(attributes[i + 1]) > (general ? 1048576u : 4096u)) {
       reject(r, "XML attribute limit");
       return;
     }
-    if (!strcmp(attributes[i], "representation")) carrier = 1;
+    if (!general && !strcmp(attributes[i], "representation")) carrier = 1;
     lua_pushstring(L, attributes[i + 1]);
     lua_setfield(L, -2, attributes[i]);
   }
@@ -141,7 +163,10 @@ static void end_element(void *data, const char *name)
   lua_getfield(L, -1, "children");
   int nested = lua_rawlen(L, -1) > 0;
   lua_pop(L, 1);
-  if (nested && !blank(r)) { reject(r, "mixed XML content"); return; }
+  if (nested && !blank(r)) {
+    if (!r->general) { reject(r, "mixed XML content"); return; }
+    append_text(r);
+  }
   lua_pushlstring(L, r->text ? r->text : "", nested ? 0 : r->used);
   lua_setfield(L, -2, "value");
   r->used = 0;
@@ -216,8 +241,8 @@ static void declaration(void *data, const char *version, const char *encoding, i
     reject(data, "expected UTF-8 XML 1.0");
 }
 
-/* Lua: xml_parse(input, hash_only) reads UTF-8 bytes or a borrowed binary Lua file in 64 KiB blocks.
- * @param L lua_State* Stack with a string or open file and an optional digest-only flag.
+/* Lua: xml_parse(input, hash_only, general) reads XML bytes or a borrowed binary Lua file in 64 KiB blocks.
+ * @param L lua_State* Stack with a string or open file, an optional digest-only flag and an optional general-mode flag.
  * @return int result Root table or nil, binary digest and list of encoded leaves.
  * @ownership The caller closes the file. The close slot owns all other resources.
  * @error Raises on I/O failure, oversized data, invalid XML or allocation failure.
@@ -229,6 +254,7 @@ static int l_xml_parse(lua_State *L)
   FILE *file = NULL;
   const char *input = NULL;
   int only_hash = lua_toboolean(L, 2);
+  int general = lua_toboolean(L, 3);
   if (lua_type(L, 1) == LUA_TSTRING) input = lua_tolstring(L, 1, &size);
   else {
     luaL_Stream *stream = luaL_checkudata(L, 1, LUA_FILEHANDLE);
@@ -240,6 +266,7 @@ static int l_xml_parse(lua_State *L)
   document_reader *r = lua_newuserdatauv(L, sizeof(*r), 0);
   memset(r, 0, sizeof(*r));
   r->L = L;
+  r->general = general;
   mbedtls_sha256_init(&r->hash);
   /* @metatable yaca.xml.reader Native parser lifetime for one parse operation.
    * @field __close function Frees the parser, hash and scratch memory on return or error.
@@ -255,14 +282,16 @@ static int l_xml_parse(lua_State *L)
   lua_toclose(L, 3);
   lua_newtable(L);
   if (!only_hash) {
-    r->parser = XML_ParserCreate("UTF-8");
+    r->parser = XML_ParserCreate(general ? NULL : "UTF-8");
     if (!r->parser) return luaL_error(L, "cannot allocate Expat parser");
     XML_SetUserData(r->parser, r);
     XML_SetElementHandler(r->parser, start_element, end_element);
     XML_SetCharacterDataHandler(r->parser, characters);
     XML_SetStartDoctypeDeclHandler(r->parser, doctype);
-    XML_SetProcessingInstructionHandler(r->parser, instruction);
-    XML_SetXmlDeclHandler(r->parser, declaration);
+    if (!general) {
+      XML_SetProcessingInstructionHandler(r->parser, instruction);
+      XML_SetXmlDeclHandler(r->parser, declaration);
+    }
   } else lua_pushnil(L);
   unsigned char block[65536], digest[32];
   if (mbedtls_sha256_starts(&r->hash, 0)) return luaL_error(L, "SHA-256 init failed");
@@ -271,7 +300,7 @@ static int l_xml_parse(lua_State *L)
     const unsigned char *chunk = file ? block : (const unsigned char *)input + offset;
     if (file && ferror(file)) return luaL_error(L, "Context read failed");
     offset += n;
-    if (offset > limit) return luaL_error(L, "Context exceeds 32 MiB");
+    if (offset > limit) return luaL_error(L, general ? "XML exceeds 32 MiB" : "Context exceeds 32 MiB");
     if (mbedtls_sha256_update(&r->hash, chunk, n)) return luaL_error(L, "SHA-256 read failed");
     if (r->parser && XML_Parse(r->parser, (const char *)chunk, (int)n, n == 0) != XML_STATUS_OK)
       return luaL_error(L, "XML line %d: %s", (int)XML_GetCurrentLineNumber64(r->parser),
