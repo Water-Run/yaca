@@ -56,8 +56,8 @@ function M.show(owner, title, source, options)
         if type(owner) == "table" then owner.zoom_value = value end
         native.ui_zoom(view.transcript, zoom, true)
         native.ui_text(restore, zoom .. "%")
-        native.ui_enable(smaller, zoom > 80)
-        native.ui_enable(larger, zoom < 150)
+        kit.enable(smaller, zoom > 80, restore)
+        kit.enable(larger, zoom < 150, restore)
         return true
     end
     if type(owner) == "table" then owner.zoom = set_zoom end
@@ -87,12 +87,10 @@ function M.show(owner, title, source, options)
         local dpi = kit.px(96)
         w, h = (w * 96) // dpi, (h * 96) // dpi
         native.ui_frame(dialog, 0, kit.px(h - 60))
-        local title_x = back and 198 or 20
-        local gap = link and 216 or mode and 170 or 20
-        if back then kit.place(back, 16, 12, 166, 32) end
-        kit.place(heading, title_x, 12, w - gap - title_x, 32)
+        local gap = (link or back) and 216 or mode and 170 or 20
+        kit.place(heading, 20, 12, w - gap - 20, 32)
         if mode then kit.place(mode, w - 156, 14, 140, 28) end
-        if link then kit.place(link, w - 200, 12, 184, 31) end
+        if link or back then kit.place(link or back, w - 200, 12, 184, 31) end
         kit.place(view.transcript, 20, 58, w - 40, h - 132)
         local x = w - (copy and 323 or 155)
         kit.place(status, 20, h - 42, x - 27, 24)

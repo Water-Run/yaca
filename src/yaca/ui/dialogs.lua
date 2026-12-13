@@ -1035,8 +1035,8 @@ function M.connections(owner, app, edit, publish)
         local i, rows = native.ui_index(list), app.profiles
         selected = rows[i]
         if last_count ~= #rows then native.ui_layout(dialog, arrange, last_width, last_height) end
-        native.ui_enable(up, i > 1)
-        native.ui_enable(down, i > 0 and i < #rows)
+        kit.enable(up, i > 1, list)
+        kit.enable(down, i > 0 and i < #rows, list)
         native.ui_enable(add, #rows < 128)
         native.ui_enable(modify, selected ~= nil)
         native.ui_enable(remove, selected ~= nil)
@@ -1443,8 +1443,8 @@ function M.modes(owner, settings, saved)
     --@effect Enables valid order changes only.
     local function selection(event)
         local i = native.ui_index(modes)
-        native.ui_enable(up, i > 1)
-        native.ui_enable(down, i > 0 and i < 4)
+        kit.enable(up, i > 1, modes)
+        kit.enable(down, i > 0 and i < 4, modes)
     end
     -- Rebuild the order list after one move.
     --@param selected integer Position of the moved mode.

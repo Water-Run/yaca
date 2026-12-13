@@ -85,8 +85,8 @@ local function buttons(view)
     native.ui_enable(view.send, not active and draft)
     native.ui_enable(view.copy, not active and entry ~= nil and entry.answer ~= nil)
     native.ui_enable(view.reuse, not active and not draft and entry ~= nil)
-    native.ui_enable(view.previous, not active and view.index > 1)
-    native.ui_enable(view.following, not active and view.index < #view.records)
+    kit.enable(view.previous, not active and view.index > 1, view.input)
+    kit.enable(view.following, not active and view.index < #view.records, view.input)
     for _, id in ipairs(view.examples) do native.ui_enable(id, not draft) end
 end
 

@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-12
+Date: 2026-12-13
 File: runtime.lua
 Description: Interpreter preferences and a manual Lua console. A task in the editor runs from the displayed snapshot and holds no connection to the model or an agent session.
 ]]
@@ -40,8 +40,8 @@ function M.shells(owner, settings, saved)
         local index = native.ui_index(list)
         local name = settings.shell_order[index]
         native.ui_text(path, installed[name] or t("shell_no"))
-        native.ui_enable(up, index > 1)
-        native.ui_enable(down, index > 0 and index < 3)
+        kit.enable(up, index > 1, list)
+        kit.enable(down, index > 0 and index < 3, list)
     end
     -- Rebuild the three rows using the last committed priority order.
     --@param index integer Selection to retain.

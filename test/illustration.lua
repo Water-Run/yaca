@@ -47,6 +47,7 @@ for _, language in ipairs({ "zh", "en" }) do
         f.control(page, "Static", "2 / 12")
         assert(op(f.control(page, "Button", t("prev_topic")), "point", 1) == 1)
         f.control(page, "Static", "1 / 12")
+        assert(op(f.control(page, "ListBox"), "focus") == 1, "first chapter lost focus")
         op(main, "close")
         f.exit(0)
     end)

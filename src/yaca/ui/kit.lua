@@ -546,12 +546,14 @@ function M.number_default(id, value)
     native.ui_text(state.reset, title)
 end
 
--- Apply one enabled state to an edit and both of its numeric companions.
---@param id integer Editable field, numeric or ordinary.
+-- Apply one enabled state to a control and any numeric or reveal companions.
+--@param id integer Native control being updated.
 --@param enabled boolean True while the whole field can be edited.
+--@param fallback integer|nil Live keyboard target when disabling the currently focused button.
 --@return nil No return value.
---@effect Disables arrows and reset together with the underlying input.
-function M.enable(id, enabled)
+--@effect Moves focus before Windows drops it, then updates the control and related buttons.
+function M.enable(id, enabled, fallback)
+    if not enabled and fallback and native.ui_focus_id() == id then native.ui_focus(fallback) end
     native.ui_enable(id, enabled)
     if eyes[id] then native.ui_enable(eyes[id].button, enabled) end
     if numbers[id] then

@@ -271,8 +271,8 @@ function M.show(tab, settings, keys, navigate)
         local function show(event)
             local at = native.ui_index(topics)
             local item = matches[at]
-            native.ui_enable(previous, at > 1)
-            native.ui_enable(following, at > 0 and at < #matches)
+            kit.enable(previous, at > 1, topics)
+            kit.enable(following, at > 0 and at < #matches, topics)
             tab.topic_index, tab.topic_count = item and at or 0, #matches
             native.ui_text(counter, item and (at .. " / " .. #matches) or "")
             if runs and current == item then return end

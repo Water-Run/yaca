@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-12
+Date: 2026-12-13
 File: studio.lua
 Description: Desktop runtime regressions with a private workspace, local script source, no model configuration and no interactive remote connections.
 ]]
@@ -66,6 +66,10 @@ f.case("Integrated Lua, editor and shell preferences", function(root, data)
     assert(op(priority, "count") == 3)
     f.click(shells, "Move down")
     assert(config.load(data).shell_order[1] == "powershell")
+    local down = f.control(shells, "Button", "Move down")
+    assert(op(down, "point", 1) == 1)
+    f.wait(240)
+    assert(op(down, "enabled") == 0 and op(priority, "focus") == 1, "bottom shell lost keyboard focus")
     local form = f.menu(main, 1212, "Lua")
     f.click(form, "Offer the built-in Lua tool to the model")
     -- Await the desktop's atomic configuration write before testing the independent editor.

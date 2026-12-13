@@ -2648,6 +2648,16 @@ static LRESULT paint_page_action(const DRAWITEMSTRUCT *item)
   SetTextColor(dc, ink);
   SetBkMode(dc, TRANSPARENT);
   DrawTextW(dc, row->label, -1, &area, DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX);
+  /* Windows draws the native arrow after WM_DRAWITEM. Provide contrast for a
+     dark system glyph without drawing a second arrow beneath it. */
+  if (submenu && g_dark && !g_contrast && !hot && GetRValue(GetSysColor(COLOR_MENUTEXT)) < 120) {
+    int x = area.right - scale(9), y = (area.top + area.bottom) / 2;
+    int radius = scale(6);
+    SelectObject(dc, GetStockObject(DC_BRUSH));
+    SelectObject(dc, GetStockObject(NULL_PEN));
+    SetDCBrushColor(dc, GRAY60);
+    Ellipse(dc, x - radius, y - radius, x + radius + 1, y + radius + 1);
+  }
   RestoreDC(dc, saved);
   return TRUE;
 }
@@ -4286,6 +4296,10 @@ static void place_control(ui_handle *handle, RECT box)
   int fresh = g_handles[handle->parent].kind == UI_FORM && handle->kind != UI_PAGE &&
               handle->kind != UI_RICH && (!handle->placed || handle->requested.left != box.left ||
               handle->requested.top != box.top);
+  /* A narrowed RichEdit reflows its text but can retain a clipped glyph in its
+     three-pixel right margin if Windows copies the old client surface. */
+  if (handle->placed && handle->kind == UI_RICH &&
+      handle->requested.right - handle->requested.left > box.right - box.left) fresh = 1;
   if (handle->placed && (handle->kind == UI_LIST || handle->kind == UI_LABEL ||
       handle->kind == UI_BUTTON || handle->kind == UI_LOGO || handle->kind == UI_COMBO ||
       handle->kind == UI_CHECK || handle->kind == UI_STEPPER || handle->kind == UI_SLIDER) &&

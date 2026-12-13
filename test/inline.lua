@@ -140,10 +140,22 @@ for _, language in ipairs({ "en", "zh" }) do
             assert(edge <= input_y, "approval covers editor")
             shot(main, language .. "-strip" .. i)
         end
-        f.menu(main, 1001)
+        local switch_tick = native.now_ms()
+        assert(op(main, "menu", 1001) == 1)
+        -- Verify the destination independently of the approval, even when a busy desktop delays the menu command.
+        --@param none Observes only the main caption and editor identity of this private instance.
+        --@return boolean True once the new document owns a different visible editor.
+        --@effect Samples each dispatch without dismissing or modifying the original request.
+        f.until_ready(function()
+            local active = f.find(main, "Edit")
+            return active ~= nil and active ~= editor and op(main, "text") == t("new") .. "  -  yaca"
+        end, "new chat activation while reviewing")
+        print("switched editors ms", (native.now_ms() - switch_tick) & 0xffffffff)
+        assert(op(panel, "exists"), "approval was discarded when leaving its owner")
         assert(not f.find(main, "YacaWindow", t("approval_title")), "request followed a different chat")
         f.menu(main, 1008)
         assert(f.control(main, nil, t("approval_title")) == panel)
+        assert(f.control(main, "Edit") == editor, "approval returned to a different editor")
         assert(op(reachable(panel, "approval_detail"), "point", 1) == 1)
         local more = f.control(nil, nil, t("approval_title_full"))
         f.expect(more, "END OF PROPOSAL")
