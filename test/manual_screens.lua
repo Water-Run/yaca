@@ -205,9 +205,10 @@ local function illustrate(root, data)
     shot("history")
     f.close(main, history)
     local updates = show(1303, "updates")
-    local releases = f.control(updates, "ListBox")
+    local check = f.control(updates, "Button", t("update_check"))
     local start = native.now_ms()
-    while f.op(releases, "count") < 2 and (native.now_ms() - start) & 0xffffffff < 23000 do f.wait(100) end
+    while f.op(check, "enabled") == 0
+        and (native.now_ms() - start) & 0xffffffff < 23000 do f.wait(100) end
     shot("updates")
     f.op(main, "close")
     f.exit(0)

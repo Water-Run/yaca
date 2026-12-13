@@ -120,12 +120,17 @@ You can also move the current tab with ``Ctrl+Shift+PgUp`` or
 Saved conversations remain available. Stop a running task before
 closing its tab. Closing the last tab opens a new chat.
 
-Minimizing keeps the program on the taskbar. Closing the window exits
-by default. To keep working in the background, open **Settings >
-General** and select **Minimize to the notification area** under
-**On close**. Click the tray icon to restore the window. Right-click
-it to start a chat or exit. If the tray is unavailable, the window
-stays on the taskbar. Tasks continue and wait for any approval.
+While yaca reads a large collection, the welcome page shows the number
+of conversations checked. You can start typing during the scan.
+
+Minimizing keeps the window on the taskbar. By default the tray icon
+is off and closing the window exits yaca. To work in the background,
+open **Settings > General**. Select **Show yaca in the notification
+area**, then **Minimize to the notification area** under **On close**.
+Click the icon to restore the window. Right-click it to open a marked
+or recent chat, workspaces, connections or settings. If the tray is
+unavailable, the window stays on the taskbar. Tasks continue and wait
+for any approval.
 Choose **File > Exit** to quit. **Ask before exiting** adds a prompt
 even when there are no drafts or running tasks. **File > Restart
 application** checks pending work and reopens the current saved chat.
@@ -133,7 +138,9 @@ application** checks pending work and reopens the current saved chat.
 2.4 Finding your way around
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-Press ``F1`` to open **Getting started**. Choose a chapter on the left
+Press ``F1`` to open **Getting started**. Select **Basics** for illustrated
+instructions or **Advanced** for configuration files, conversation
+records and the way yaca performs a task. Choose a chapter on the left
 or search for a term such as “backup”. The instructions and figures
 appear on the right. Click a figure to enlarge it. Click **Zoom out**
 or press ``Esc`` to return to your reading position. **Previous** and
@@ -181,17 +188,19 @@ changed elsewhere, compare the changes before reloading. Keep keys private.
 ~~~~~~~~~~~~~~~~~~~~~~~~
 
 By default, yaca checks for a stable release at startup.
-**Help > Software updates** shows the installed version and source.
-Opening this page retrieves recent releases from GitHub. Previews have
-a separate label. You can turn off the startup check or use **Check now**
-to refresh the list. Local models still work when GitHub is unavailable.
+**Help > Check for available updates** shows the packaging time and
+recent releases. Dates are local. The page compares the newest publication
+with your build and labels previews separately. Turn off the startup
+check or use **Check now** to refresh the list. Local models still work
+when GitHub is unavailable. The **Help** menu also provides links to
+the repository and the issue tracker.
 
 .. image:: docs/images/en/updates.png
-   :alt: Software updates with automatic checks disabled
+   :alt: Available updates with automatic checks disabled
    :align: center
 
 yaca only checks for new versions and notifies you. It never downloads,
-installs or replaces files automatically. To update, click **Open GitHub**
+installs or replaces files automatically. Click **Open GitHub Releases**
 and download ``yaca.exe`` in your browser. Check its SHA-256 against
 the release notes, close yaca, back up ``__yaca__`` and manually
 replace ``yaca.exe``.
@@ -215,9 +224,12 @@ to open the list. Your draft stays in the editor until you send it again.
 
 Each card shows a representative model. **Poe** and **Alibaba Cloud
 Bailian** offer models from several providers. **Qwen** lists the
-Qwen family. The two Alibaba Cloud presets use the pay-as-you-go
-endpoint in Beijing. For a different region or a dedicated endpoint,
-choose **Custom**.
+Qwen family. Choose the **Service region** that issued your key.
+For Qwen and Bailian, use the original Beijing address or select a region
+and enter your **Workspace ID**. MiniMax, GLM and Kimi offer mainland
+China and international endpoints. Kimi K2.8 Preview uses a Kimi Code
+key and the model ID ``kimi-for-coding``. Enter a new key after changing
+hosts. Model availability depends on your region and account.
 
 In longer lists, enter a publisher or part of a name in **Filter models**.
 Filtering keeps your selection until you choose another model. The Poe
@@ -922,7 +934,9 @@ the text size slider to restore its default.
 **High contrast** increases contrast for text and borders. Drag the
 **Text size** slider to choose 80% to 150%. By default, yaca prefers
 sans-serif fonts for text and monospace fonts for code. It falls back
-to available system fonts when needed.
+to available system fonts when needed. Drag the slider to preview text
+size. A star marks a changed font or text size
+preference until you restart yaca or restore the original choice.
 
 The satellite orbits once at startup. The icon responds to typing
 and incoming replies. Its usual blue briefly changes to orange for

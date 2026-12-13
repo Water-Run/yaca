@@ -453,7 +453,7 @@ function M.list(data_dir, limit, folders, cooperate)
     if not info or info.reparse or not info.dir then return {} end
     local result, stack, fresh = {}, { "" }, {}
     while #stack > 0 do
-        if cooperate then cooperate() end
+        if cooperate then cooperate(#result) end
         local relative = table.remove(stack)
         local parent = util.join(root, relative)
         local entries = native.fs_list(parent)
@@ -461,7 +461,7 @@ function M.list(data_dir, limit, folders, cooperate)
         local key = workspace and workspace:lower()
         if key and folders and entries and #entries == 0 then folders[key] = workspace end
         for i, entry in ipairs(entries or {}) do
-            if cooperate and i % 8 == 0 then cooperate() end
+            if cooperate and i % 8 == 0 then cooperate(#result) end
             if not entry.reparse then
                 if entry.dir and valid(entry.name) then
                     stack[#stack + 1] = relative .. entry.name .. "\\"

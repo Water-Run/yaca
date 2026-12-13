@@ -164,7 +164,7 @@ function M.settings(owner, settings, on_saved, navigate)
         for i, id in ipairs(ids) do
             local icon, _, check = catalog.describe(provider, id)
             icons[i] = icon
-            options[i] = (keep and i == 1 and t("keep_model", id) or id)
+            options[i] = (keep and i == 1 and t("keep_model", id) or catalog.label(provider, id))
                 .. (check and "  ·  " .. t("model_unverified") or "")
         end
         options[#options + 1] = t("custom_model")
@@ -211,6 +211,28 @@ function M.settings(owner, settings, on_saved, navigate)
     local protect = kit.create("button", form, { text = t("key_unlock") })
     local replace = kit.create("button", form, { text = t("key_replace") })
     local advice = kit.create("label", form, { text = t("key_choices"), small = true, muted = true })
+    local target = catalog.resolve(settings.endpoint, settings.protocol or "openai")
+    local regions, selected_region, workspace = catalog.regions(provider, chosen, target)
+    local region, space
+    if #regions > 0 then
+        region = property("region", "service_region", "combo")
+        if #regions > 2 then space = property("space", "service_space", "edit", { text = workspace }) end
+    end
+    -- Always show the actual host family in the selector, including the separate Kimi Code service.
+    --@param none Reads the selected model and service region.
+    --@return nil No return value.
+    --@effect Replaces the choices without changing the selected region.
+    local function region_labels()
+        if not region then return end
+        local captions = {}
+        for i, id in ipairs(regions) do
+            local url = catalog.destination(provider, chosen, i, "id")
+            local host = url:match("^https://([^/]+)"):gsub("^id%.", "")
+            captions[i] = t(id) .. "  ·  " .. host
+        end
+        kit.items(region, captions, selected_region)
+    end
+    region_labels()
     local privacy = kit.create("label", form, { muted = true, small = true })
     local fields = { { "context_window", "context_window" }, { "max_tokens", "max_output" }, { "timeout", "timeout" } }
     local defaults = { context_window = catalog.context_size(provider, chosen), max_tokens = 0, timeout = 300 }
@@ -245,6 +267,7 @@ function M.settings(owner, settings, on_saved, navigate)
         width, height = w, h
         local stacked = w < 743
         local rows = (service and (custom_name and 4 or 3) or 5) + (filter and 1 or 0)
+        if region then rows = rows + (space and selected_region > 1 and 2 or 1) end
         local creating = not locked and method == "password"
         if creating then rows = rows + (stacked and 3 or 2) end
         local height = 94 + rows * 36 + (stacked and 61 or 0)
@@ -254,6 +277,11 @@ function M.settings(owner, settings, on_saved, navigate)
         kit.place(heading, 17, 9, w - 214, 30)
         kit.place(list, w - 185, 8, 168, 30)
         kit.show_field(key, true, locked)
+        if provider == 10 then
+            native.ui_text(advice, t(chosen == "kimi-for-coding" and "kimi_code_key" or "kimi_platform_key"))
+        elseif region then
+            native.ui_text(advice, t("region_key"))
+        end
         native.ui_text(labels.key, t(locked and "api_key_locked" or "api_key"))
         if filter then
             local space = math.min(410, body - caption - 158)
@@ -263,9 +291,10 @@ function M.settings(owner, settings, on_saved, navigate)
             kit.place(count_label, x + caption + space + 44, y + 6, 112, 22)
             y = y + 36
         end
-        for _, id in ipairs({ "protocol", "endpoint", "model", "name", "storage", "key" }) do
+        for _, id in ipairs({ "protocol", "endpoint", "model", "name", "region", "space", "storage", "key" }) do
             if inputs[id] then
                 local show = id ~= "name" or not service or custom_name == true
+                if id == "space" then show = selected_region > 1 end
                 native.ui_show(inputs[id], show)
                 native.ui_show(labels[id], show)
                 if show then
@@ -277,7 +306,7 @@ function M.settings(owner, settings, on_saved, navigate)
                         kit.place(effort, stacked and x + caption or ex + 148, ey, stacked and body - caption or 131, 220)
                     end
                     kit.place(inputs[id], x + caption, y, body - caption - (id == "storage" and not stacked and 291 or id == "key" and locked and 240 or 0),
-                        id == "model" and filter and 330 or (id == "protocol" or id == "model" or id == "storage") and 220 or 31)
+                        id == "model" and filter and 330 or (id == "protocol" or id == "model" or id == "storage" or id == "region") and 220 or 31)
                     if id == "key" then
                         native.ui_show(protect, locked)
                         native.ui_show(replace, locked)
@@ -325,10 +354,28 @@ function M.settings(owner, settings, on_saved, navigate)
     --@param url string Editable endpoint.
     --@return string|nil Normalized authority.
     local function origin(url)
+        if not url or url == "" then return nil end
         local address = http.parse_url(util.trim(url))
         if address then return address.scheme .. "://" .. address.host:lower() .. ":" .. address.port end
     end
     local authority = origin(settings.endpoint)
+    -- A locked blob, a revealed key and a draft password all belong to the previous authority.
+    --@param none Uses the selected model, region and optional workspace.
+    --@return nil No return value.
+    --@effect Clears the draft credentials on a host transition, leaving the saved row untouched.
+    local function retarget()
+        if not region then return end
+        local url = catalog.destination(provider, chosen, selected_region, space and native.ui_text(space))
+        if origin(target) ~= origin(url) then
+            locked, replacing = false, true
+            kit.mask(key, false)
+            for _, field in ipairs({ key, password, repeat_key, reminder }) do native.ui_text(field, "") end
+            native.ui_enable(storage, true)
+            kit.enable(key, true)
+        end
+        target = url or ""
+        native.ui_tip(region, url or t("invalid_space"))
+    end
     -- Validate a complete form without changing the previous working record.
     --@param none Reads this editor only.
     --@return table|nil Connection snapshot.
@@ -337,7 +384,8 @@ function M.settings(owner, settings, on_saved, navigate)
     --@effect Clears the previous key after a custom server origin change.
     local function collect()
         local selected_protocol = service and (service.protocol or "openai") or PROTOCOLS[native.ui_index(protocol)]
-        local url = service and settings.endpoint or native.ui_text(endpoint)
+        if region and target == "" then return nil, t("invalid_space"), space end
+        local url = service and target or native.ui_text(endpoint)
         local candidate = { protocol = selected_protocol, endpoint = catalog.resolve(url, selected_protocol),
             variant = service and service.variant or "",
             effort = levels[native.ui_index(effort)] or "default",
@@ -514,12 +562,13 @@ function M.settings(owner, settings, on_saved, navigate)
         changed(event)
     end)
     if service then
-        -- Changing a model within one service retains its API key and never substitutes another host.
+        -- Preserve the region and discard credentials only when the service host changes.
         --@param event table Model selection notification.
         --@return nil No return value.
         --@effect Shows manual entry only on the explicit Other choice and validates current fields.
         kit.on(model, "select", function(event)
             chosen = ids[native.ui_index(model)]
+            if provider == 10 then region_labels() retarget() end
             custom_name = not chosen
             if filter then refill(native.ui_text(filter)) end
             local _, _, needs_check = catalog.describe(provider, chosen or "")
@@ -545,6 +594,21 @@ function M.settings(owner, settings, on_saved, navigate)
             changed(event)
         end)
     else kit.on(protocol, "select", changed) end
+    if region then
+        native.ui_tip(region, target)
+        -- Switch to the selected billing region and reveal the workspace field when required.
+        --@param event table Selection change or workspace edit.
+        --@return nil No return value.
+        --@effect Invalidates previous test results and clears credentials bound to another host.
+        local function switch(event)
+            selected_region = native.ui_index(region)
+            retarget()
+            native.ui_layout(form, layout, width, height)
+            changed(event)
+        end
+        kit.on(region, "select", switch)
+        if space then kit.on(space, "change", switch) end
+    end
     -- Switch storage only after deliberate plaintext confirmation. A locked key must be opened first.
     --@param event table Selection change.
     --@return nil No return value.
@@ -849,6 +913,19 @@ function M.appearance(owner, settings, on_saved)
     local animate = kit.create("check", form, { text = t("animations") })
     native.ui_tip(animate, t("animation_hint"))
     local note = kit.create("label", form, { text = t("theme_hint"), small = true, muted = true })
+    -- Track stored choices separately from the fonts currently selected into native controls.
+    --@param none No parameters.
+    --@return nil No return value.
+    --@effect Removes each asterisk as soon as its setting is restored.
+    local function font_notice()
+        local base = settings.startup or settings
+        local a, b = base.prefer_sans ~= settings.prefer_sans, base.prefer_mono ~= settings.prefer_mono
+        local resized = base.text_scale ~= settings.text_scale
+        native.ui_text(size_label, t("reading_size") .. (resized and " *" or ""))
+        native.ui_text(sans, t("prefer_sans") .. (a and " *" or ""))
+        native.ui_text(mono, t("prefer_mono") .. (b and " *" or ""))
+        native.ui_text(note, (a or b or resized) and "*  " .. t("restart_saved") or t("theme_hint"))
+    end
     local preview = kit.create("rich", form)
     owner.mark = { hero = kit.create("logo", form), shown = true, reduced = not settings.animate }
     native.ui_checked(contrast, settings.high_contrast)
@@ -896,6 +973,8 @@ function M.appearance(owner, settings, on_saved)
     --@return nil No return value.
     --@effect Preserves an incomplete schedule while reformatting valid values.
     local function reload(event)
+        font_notice()
+        native.ui_zoom(preview, settings.text_scale)
         for i, id in ipairs(mode) do native.ui_checked(id, appearance.modes[i] == settings.theme) end
         morning, evening = appearance.minutes(settings.light_start), appearance.minutes(settings.light_end)
         native.ui_flag(range, morning * 2048 + evening)
@@ -915,14 +994,20 @@ function M.appearance(owner, settings, on_saved)
             prefer_sans = native.ui_checked(sans), prefer_mono = native.ui_checked(mono),
             text_scale = native.ui_index(size), high_contrast = native.ui_checked(contrast),
             light_start = from, light_end = until_time }
-        local different = false
-        for key, value in pairs(changes) do if settings[key] ~= value then different = true end end
+        local different, immediate = false, false
+        for key, value in pairs(changes) do
+            if settings[key] ~= value then
+                different = true
+                if not settings.startup or settings.startup[key] == nil then immediate = true end
+            end
+        end
         if not different then return end
         local ok, err = config.change(settings, changes)
         if not ok then owner.invalid = true native.ui_text(hint, tostring(err)) return end
         owner.invalid = false
         native.ui_text(hint, t("axis_hint"))
-        on_saved()
+        font_notice()
+        if immediate then on_saved() end
     end
     kit.on(form, "reload", reload)
     for _, id in ipairs(mode) do kit.on(id, "click", changed) end
@@ -1058,7 +1143,7 @@ function M.connections(owner, app, edit, publish)
         for i, item in ipairs(app.profiles) do
             local result, brand = status(item), catalog.index(item)
             icons[i] = (brand < catalog.custom and 200 + brand or 0) + result.flag * 65536
-            local label = service_name(catalog.rows[brand]) .. "     " .. item.model
+            local label = service_name(catalog.rows[brand]) .. "     " .. catalog.label(brand, item.model)
             rows[i] = i .. "     " .. util.truncate(label, 320) .. "\t" .. (result.flag > 0 and result.text or "")
             if (app.saved_profile or selected) == item then index = i end
         end
@@ -1176,9 +1261,11 @@ function M.options(owner, settings, saved, navigate)
     local date = kit.create("combo", form)
     kit.items(date, { "yyyy-MM-dd", "yyyy/MM/dd", "dd/MM/yyyy", "MM/dd/yyyy" }, settings.date_style)
     local sample = kit.create("label", form, { muted = true })
-    local restart = kit.create("label", form, { text = "*  " .. t("restart_language"), small = true, muted = true })
+    local restart = kit.create("label", form, { text = "*  " .. t("restart_saved"), small = true, muted = true })
+    local icon = kit.create("check", form, { text = t("system_tray"), tip = t("tray_tip") })
+    native.ui_checked(icon, settings.tray)
     local behavior = kit.create("label", form, { text = t("close_action") })
-    local tray = kit.radios(form, { t("close_exit"), t("tray") }, settings.tray and 2 or 1)
+    local tray = kit.radios(form, { t("close_exit"), t("tray") }, settings.close_to_tray and 2 or 1)
     local warning = kit.create("check", form, { text = t("confirm_exit") })
     native.ui_checked(warning, settings.confirm_exit)
     local sidebar = kit.create("check", form, { text = t("show_sidebar") })
@@ -1215,17 +1302,20 @@ function M.options(owner, settings, saved, navigate)
     --@param h integer Logical page height.
     --@return nil No return value.
     --@effect Keeps controls near their captions and preserves a readable width for long paths.
-    kit.reflow(form, function(w, h)
+    local function arrange(w, h)
         local page = w - 24
         local wide = w >= 824
-        local x, y, span = kit.group(form, 1, t("language") .. " *", 12, 6, page, 88)
+        local pending = settings.startup and settings.language ~= settings.startup.language
+        local extra = pending and 28 or 0
+        local x, y, span = kit.group(form, 1, t("language") .. (pending and " *" or ""), 12, 6, page, 62 + extra)
         kit.radio_row(languages, x, y, span, 184)
+        native.ui_show(restart, not not pending)
         kit.place(restart, x, y + 30, span, 26)
         local col = 122
         local half = (span - 22) // 2
         local right = x + math.max(446, half + 22)
         local remaining = x + span - right
-        x, y, span = kit.group(form, 2, t("dates"), 12, 103, page, 110)
+        x, y, span = kit.group(form, 2, t("dates"), 12, 77 + extra, page, 110)
         kit.place(clock_label, x, y + 5, col, 21)
         kit.place(clock[1], x + col, y + 2, 122, 25)
         kit.place(clock[2], x + col + 128, y + 2, math.min(194, span - col - 128), 25)
@@ -1234,13 +1324,18 @@ function M.options(owner, settings, saved, navigate)
         kit.place(date, dx + col, dy, wide and math.min(188, remaining - col) or 142, 180)
         local sx = wide and x + col or x + col + 152
         kit.place(sample, sx, y + 43, x + span - sx, 23)
-        local offset = 8
-        x, y, span = kit.group(form, 3, t("window_options"), 12, 222, page, 98)
-        kit.place(behavior, x, y + 4, col, 24)
-        kit.place(tray[1], x + col, y, 110, 25)
-        kit.place(tray[2], x + col + 114, y, span - col - 114, 25)
-        kit.place(warning, x, y + 33, half, 25)
-        kit.place(startup, wide and right or x + half + 22, y + 33, wide and remaining or half, 25)
+        local hide_row = settings.tray and 33 or 0
+        local offset = -18 + extra + hide_row
+        x, y, span = kit.group(form, 3, t("window_options"), 12, 196 + extra, page, 98 + hide_row)
+        kit.place(icon, x, y, span, 25)
+        for _, control in ipairs({ behavior, tray[1], tray[2] }) do native.ui_show(control, settings.tray) end
+        if settings.tray then
+            kit.place(behavior, x, y + 37, col, 24)
+            kit.place(tray[1], x + col, y + 33, 102, 25)
+            kit.place(tray[2], x + col + 105, y + 33, span - col - 105, 25)
+        end
+        kit.place(warning, x, y + 33 + hide_row, half, 25)
+        kit.place(startup, wide and right or x + half + 22, y + 33 + hide_row, wide and remaining or half, 25)
         x, y, span = kit.group(form, 4, t("navigation"), 12, 321 + offset, page, 108)
         kit.place(sidebar, x, y, wide and half or span, 26)
         local rx, ry = wide and right or x, wide and y or y + 35
@@ -1249,7 +1344,7 @@ function M.options(owner, settings, saved, navigate)
         kit.place(note, wide and x or rx + 286, wide and y + 38 or ry,
             wide and span or span - 286, 38)
         local stack = wide and 0 or 30
-        native.ui_extent(form, 624 + stack)
+        native.ui_extent(form, 616 + offset + stack)
         x, y, span = kit.group(form, 5, t("data_files"), 12, 438 + offset, page, 65 + stack)
         local links = i18n.language == "zh" and 276 or 386
         kit.place(directory, x, y + 3, wide and span - links - 8 or span, 22)
@@ -1260,21 +1355,30 @@ function M.options(owner, settings, saved, navigate)
         x, y, span = kit.group(form, 6, t("app_access"), 12, 513 + offset + stack, page, 96)
         kit.radio_row(access, x, y, span, 142)
         kit.place(access_hint, x, y + 30, span, 37)
-    end)
+    end
+    kit.reflow(form, arrange)
     -- Persist independent general choices and reject an out-of-range recent count.
     --@param event table|nil Direct selection or completed typing.
     --@return nil No return value.
     --@effect Updates navigation visibility and tray behavior without changing the active chat.
     local function apply(event)
+        local before, language = settings.tray, settings.language
         local n = config.number("recent_limit", native.ui_text(count))
         local ok, err = config.change(settings, { recent_limit = n, language = LANGUAGES[kit.radio_index(languages)],
             control_mode = app_modes[kit.radio_index(access)],
             date_style = native.ui_index(date), clock12 = kit.radio_index(clock) == 2,
-            tray = kit.radio_index(tray) == 2, confirm_exit = native.ui_checked(warning),
+            tray = native.ui_checked(icon), close_to_tray = kit.radio_index(tray) == 2,
+            confirm_exit = native.ui_checked(warning),
             automatic = native.ui_checked(startup), sidebar = native.ui_checked(sidebar) })
         native.ui_text(sample, appearance.stamp(settings, os.time()))
         owner.invalid = not ok or not n
         native.ui_text(note, ok and t(n and "recent_hint" or "bad_count") or tostring(err))
+        if not ok then native.ui_checked(icon, settings.tray) end
+        if before ~= settings.tray or language ~= settings.language then
+            local w, h = native.ui_size(form)
+            local dpi = native.ui_scale(96)
+            native.ui_layout(form, arrange, w * 96 // dpi, h * 96 // dpi)
+        end
         if ok then saved() end
     end
     for _, choices in ipairs({ languages, clock, access, tray }) do
@@ -1283,6 +1387,7 @@ function M.options(owner, settings, saved, navigate)
     native.ui_text(sample, appearance.stamp(settings, os.time()))
     kit.on(date, "select", apply)
     kit.on(warning, "click", apply)
+    kit.on(icon, "click", apply)
     kit.on(startup, "click", apply)
     kit.on(sidebar, "click", apply)
     -- Validate the entire number after typing settles.
@@ -1297,6 +1402,11 @@ function M.options(owner, settings, saved, navigate)
     kit.on(form, "reload", function(event)
         native.ui_checked(sidebar, settings.sidebar)
         native.ui_checked(startup, settings.automatic)
+        native.ui_checked(icon, settings.tray)
+        for i, id in ipairs(tray) do native.ui_checked(id, i == (settings.close_to_tray and 2 or 1)) end
+        local w, h = native.ui_size(form)
+        local dpi = native.ui_scale(96)
+        native.ui_layout(form, arrange, w * 96 // dpi, h * 96 // dpi)
     end)
     kit.show_modal(form, owner)
     native.ui_focus(languages[kit.radio_index(languages)])
@@ -1572,7 +1682,8 @@ function M.updates(owner, state)
     if type(owner) == "table" then owner.mark = mark end
     native.ui_frame(dialog, 0, kit.px(420))
     local heading = child(dialog, "label", { text = t("update_installed", state.current), heading = true }, 22, 12, 580, 32)
-    local source = child(dialog, "label", { text = t("source") .. "    https://github.com/Water-Run/yaca/releases", muted = true },
+    local source = child(dialog, "label", { text = native.packed_at and t("update_built",
+        os.date("%Y-%m-%d %H:%M:%S", native.packed_at)) or t("unpacked", native.lua_release), muted = true },
         22, 50, 580, 24)
     local status = child(dialog, "label", {}, 22, 80, 580, 34)
     local versions = child(dialog, "label", { text = t("versions"), strong = true }, 22, 119, 580, 24)
@@ -1594,11 +1705,12 @@ function M.updates(owner, state)
         kit.place(heading, x + 100, 13, span - 100, 30)
         kit.place(source, x + 100, 46, span - 100, 29)
         kit.place(status, x + 100, 76, span - 100, 36)
-        kit.place(versions, x, 116, span, 24)
-        kit.place(list, x - 7, 143, span + 14, h - 291)
+        local top = w < 690 and 162 or 144
+        kit.place(versions, x, 116, span, top - 117)
+        kit.place(list, x - 7, top, span + 14, h - top - 148)
         kit.place(automatic, x, h - 142, span, 27)
         kit.place(note, x, h - 108, span, 50)
-        kit.place(page, w - 324, h - 44, 160, 34)
+        kit.place(page, w - 374, h - 44, 210, 34)
         kit.place(check, w - 153, h - 44, 135, 34)
     end)
     -- Draw stable check results separately from the list of published releases.
@@ -1609,15 +1721,19 @@ function M.updates(owner, state)
         native.ui_checked(automatic, state.settings.automatic)
         local was = mark.activity
         mark.activity = (state.busy or state.list_busy) and "searching" or
-            (state.error or state.list_error) and "offline" or
+            ((state.error and state.error ~= "update_empty") or state.list_error) and "offline" or
             updates.newer(state.settings.latest, state.current) and "found" or "current"
         motion.set(mark, mark.activity)
         if was ~= mark.activity and mark.activity == "offline" then motion.react(mark, 0, 3) end
         native.ui_text(status, updates.status(state))
+        local comparison = updates.difference(not state.list_busy and state.versions or nil, native.packed_at)
+        native.ui_text(versions, comparison)
+        native.ui_tip(versions, comparison)
         native.ui_enable(check, not state.busy and not state.list_busy)
         local labels = {}
         for i, item in ipairs(state.versions or {}) do
-            labels[i] = item.date .. "      " .. t(item.preview and "preview_version" or "stable_version") .. "      " .. item.tag
+            local date = item.time and os.date("%Y-%m-%d %H:%M", item.time) or item.date
+            labels[i] = date .. "      " .. t(item.preview and "preview_version" or "stable_version") .. "      " .. item.tag
         end
         if state.list_busy then labels = { t("update_busy") }
         elseif #labels == 0 then labels[1] = t(state.list_error or "list_empty") end
@@ -1669,7 +1785,10 @@ function M.updates(owner, state)
     kit.on(dialog, "reload", function(event) native.ui_checked(automatic, state.settings.automatic) end)
     state.display()
     kit.show_modal(dialog, owner)
-    if not state.versions then updates.list(state) end
+    if not state.versions then
+        if not state.error and (state.settings.latest or "") == "" then updates.check(state) end
+        updates.list(state)
+    end
     native.ui_focus(page)
     return dialog
 end
@@ -1688,7 +1807,8 @@ function M.about(owner, version, directory, navigate, animate)
     owner.mark = { hero = mark, shown = true, reduced = not animate }
     local title = kit.create("label", form, { text = "yaca " .. version, title = true, center = true })
     local name = kit.create("label", form, { text = "Yet Another Coding Agent", strong = true, center = true })
-    local runtime = kit.create("label", form, { text = t("app_type") .. "    ·    " .. native.lua_release,
+    local runtime = kit.create("label", form, { text = native.packed_at and t("packed_at",
+        os.date("%Y-%m-%d %H:%M:%S", native.packed_at), native.lua_release) or t("unpacked", native.lua_release),
         muted = true, center = true })
     local copyright = kit.create("label", form, { text = t("about_license"), muted = true, center = true })
     local caption = kit.create("label", form, { text = t("about_data"), muted = true, small = true, center = true })

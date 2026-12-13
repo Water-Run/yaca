@@ -132,6 +132,9 @@ local function describe(settings)
             if type(value) == "table" then value = table.concat(value, ",") end
             if type(value) == "boolean" then value = value and "on" or "off" end
             fields[#fields + 1] = name .. "=" .. tostring(value)
+            if settings.startup and settings.startup[name] ~= nil and settings.startup[name] ~= settings[name] then
+                fields[#fields + 1] = "restart_required." .. name .. "=on"
+            end
         end
     end
     table.sort(fields)

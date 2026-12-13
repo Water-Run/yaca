@@ -14,6 +14,7 @@ local config = require("yaca.config")
 local backup = require("yaca.backup")
 local log = require("yaca.log")
 local appearance = require("yaca.ui.appearance")
+local motion = require("yaca.ui.motion")
 local t = require("yaca.i18n").t
 local M = {}
 
@@ -191,12 +192,13 @@ end
 --@effect Reads context headers cooperatively. A later explicit refresh supersedes the unfinished snapshot.
 function M.initialize(app)
     local mirrors, began = {}, native.now_ms()
+    local last = began
     -- Yield only between reads. Keep one small installation synchronous during startup.
-    --@param none Captures this slice's start tick.
+    --@param count integer Number of conversation headers already inspected.
     --@return nil No return value.
     --@effect Gives the message pump an opportunity to dispatch input before the next group.
-    local function slice()
-        if ((native.now_ms() - began) & 0xffffffff) >= 10 then coroutine.yield() end
+    local function slice(count)
+        if ((native.now_ms() - began) & 0xffffffff) >= 8 then coroutine.yield(count) end
     end
     -- Produce the initial sorted headers without modifying controls during a partial scan.
     --@param none Captures the application's data root and a private directory table.
@@ -213,6 +215,7 @@ function M.initialize(app)
     --@effect Publishes the final result once and schedules checks for an already active backup queue.
     --@error Propagates a catalog parser error to the application's protected event boundary.
     local function advance()
+        sched.off("catalog", app.root)
         if app.quitting or app.indexing ~= job then return end
         began = native.now_ms()
         local ok, result = coroutine.resume(job)
@@ -222,8 +225,17 @@ function M.initialize(app)
             publish(app, result, mirrors, true)
             if app.settings.backup and app.backups then backup.request(app, result, false) end
         else
+            app.scanned = result
             if not app.catalog then publish(app, {}, {}, true) end
-            sched.after(1, advance)
+            if ((began - last) & 0xffffffff) >= 120 then
+                last = began
+                local current = app.tabs.active and app.tabs.active.chat
+                if current and current.window.welcome then
+                    native.ui_text(current.window.greeting, t("scanning_sessions", result))
+                end
+            end
+            sched.on("catalog", app.root, advance)
+            native.ui_catalog_idle(app.root)
         end
     end
     advance()
@@ -369,6 +381,12 @@ end
 --@return nil No return value.
 --@effect Updates only the in-memory list controls.
 function M.fill(app, view)
+    if view.welcome and (app.indexing or view.indexing) then
+        view.indexing = app.indexing ~= nil
+        native.ui_text(view.greeting, view.indexing and t("scanning_sessions", app.scanned or 0)
+            or t(view.needs_setup and "welcome_setup" or "welcome_title"))
+        motion.set(view, view.indexing and "searching" or "welcome")
+    end
     local count = math.max(#app.rows, #app.paths)
     local resize = view.recent_count ~= count or view.has_chats ~= (#app.rows > 0) or view.has_folders ~= (#app.paths > 0)
     view.recent_count = count

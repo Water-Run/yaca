@@ -173,6 +173,8 @@ local function read_settings(data_dir, document, source)
     local rotation = ini.get(document, "Log", "Rotation")
     if rotation ~= "hourly" and rotation ~= "size" then rotation = "daily" end
     if theme ~= "light" and theme ~= "dark" then theme = "time" end
+    local tray = ini.get(document, "Interface", "SystemTray")
+    local hide = ini.get(document, "Interface", "CloseToTray") == "1"
     local light_start, light_end = appearance.schedule(ini.get(document, "Interface", "LightStart") or appearance.default_start,
         ini.get(document, "Interface", "LightEnd") or appearance.default_end)
     return {
@@ -194,7 +196,8 @@ local function read_settings(data_dir, document, source)
         backup_dir = ini.get(document, "Backup", "Directory") or "C:\\YACABAK",
         prefix = M.prefix(ini.get(document, "Input", "CommandPrefix")),
         confirm_yolo = ini.get(document, "Agent", "ConfirmYolo") ~= "0",
-        tray = ini.get(document, "Interface", "CloseToTray") == "1",
+        tray = tray == "1" or (tray == nil and hide),
+        close_to_tray = hide,
         confirm_exit = ini.get(document, "Interface", "ConfirmExit") == "1",
         sidebar = ini.get(document, "Interface", "Navigation") ~= "0",
         nav_width = integer(document, "Interface", "NavWidth", 224, 174, 580),
@@ -306,7 +309,8 @@ function M.save(settings, fill, preferences_only)
         ini.set(document, "Agent", "DefaultMode", mode == "standard" and "Std" or mode:sub(1, 1):upper() .. mode:sub(2))
         ini.set(document, "Input", "CommandPrefix", M.prefix(settings.prefix))
         ini.set(document, "Agent", "ConfirmYolo", settings.confirm_yolo == false and "0" or "1")
-        ini.set(document, "Interface", "CloseToTray", settings.tray and "1" or "0")
+        ini.set(document, "Interface", "SystemTray", settings.tray and "1" or "0")
+        ini.set(document, "Interface", "CloseToTray", settings.close_to_tray and "1" or "0")
         ini.set(document, "Interface", "ConfirmExit", settings.confirm_exit and "1" or "0")
         ini.set(document, "Interface", "Navigation", settings.sidebar == false and "0" or "1")
         ini.set(document, "Interface", "NavWidth", settings.nav_width or 224)

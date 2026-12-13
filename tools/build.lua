@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-12
+Date: 2026-12-13
 File: build.lua
 Description: Builds the single-file yaca.exe: verifies pinned sources, builds stock Lua 5.5 and a static yaca.native module including Mbed TLS, packages src/ with luainstaller (no-extract single file) and audits the result for Windows XP compatibility.
 ]]
@@ -39,7 +39,7 @@ local OBJDUMP = MINGW .. "/objdump.exe"
 local STRIP = MINGW .. "/strip.exe"
 
 local CFLAGS = {
-    "-std=gnu11", "-O2", "-DNDEBUG", "-march=i686", "-mtune=generic",
+    "-std=gnu11", "-Os", "-DNDEBUG", "-march=i686", "-mtune=generic",
     "-D_WIN32_WINNT=0x0501", "-DWINVER=0x0501", "-fno-ident",
     "-ffunction-sections", "-fdata-sections",
 }
@@ -683,6 +683,16 @@ local function package(luainstaller, lua)
     local staging = OBJ .. "/package"
     rmtree(staging)
     mkdir(staging)
+    -- Stamp only the staged entry point. Copying the executable must not change its age.
+    local source = staging .. "/src"
+    run({ "xcopy.exe", (ROOT .. "/src"):gsub("/", "\\"), source:gsub("/", "\\"), "/E", "/I", "/Q", "/Y" },
+        "stage application sources")
+    local entry = source .. "/main.lua"
+    local binding = 'local native = require("yaca.native")'
+    local original = read_file(entry)
+    local _, at = original:find(binding, 1, true)
+    if not at then die("missing native binding in staged entry point") end
+    write_file(entry, original:sub(1, at) .. "\nnative.packed_at = " .. os.time() .. original:sub(at + 1))
     local compiler = GCC
     local options = {
         "--static-module " .. quote("yaca.native=" .. PREFIX .. "/lib/libyaca.a"),
@@ -699,7 +709,7 @@ local function package(luainstaller, lua)
         "--max-deps 200",
         table.concat(options, " "),
         "-o " .. quote(staging .. "/yaca"),
-        quote(ROOT .. "/src/main.lua"),
+        quote(entry),
     }, " ")
     say("luainstaller", PREVIEW and ("preview from " .. luainstaller) or deps.luainstaller.version)
     if not os.execute('cd /d "' .. ROOT:gsub("/", "\\") .. '" && ' .. command) then die("luainstaller failed") end

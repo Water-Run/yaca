@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-12
+Date: 2026-12-13
 File: appearance.lua
 Description: Resolves local light hours, including intervals spanning midnight. Only scheduled mode needs a one-shot clock timer.
 ]]
@@ -89,9 +89,10 @@ end
 function M.apply(app)
     M.stop(app)
     local now = os.date("*t")
+    local fonts = app.settings.startup or app.settings
     app.dark = native.ui_theme(M.dark(app.settings, now.hour * 60 + now.min),
-        app.settings.high_contrast, app.settings.text_scale or 100, app.settings.animate ~= false,
-        app.settings.prefer_sans ~= false, app.settings.prefer_mono ~= false)
+        app.settings.high_contrast, fonts.text_scale or 100, app.settings.animate ~= false,
+        fonts.prefer_sans ~= false, fonts.prefer_mono ~= false)
     if app.settings.theme == "time" then
         -- Re-read local time rather than counting elapsed minutes.
         --@param none No arguments.

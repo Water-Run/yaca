@@ -717,7 +717,7 @@ end
 M.lua = {
     name = "lua",
     kind = "lua",
-    description = "Run Lua 5.5 code for calculations, text processing or file work. print() output is returned. fs.read, fs.write, fs.list and fs.stat accept UTF-8 paths relative to the workspace or absolute paths. For standard io and os calls, use the absolute workspace path in the workspace variable.",
+    description = "First choice for local computation, counts, log analysis, parsing and multi-file comparisons. Run one bounded Lua 5.5 script and print a compact result. fs.read, fs.write, fs.list and fs.stat accept UTF-8 paths relative to the workspace or absolute paths. For standard io and os calls, use the absolute workspace path in the workspace variable.",
     parameters = schema({
         code = { type = "string", description = "Lua source code." },
     }, { "code" }),

@@ -15,8 +15,8 @@ local styles = {
     ins = { underline = true, color = ink.green }, mark = { bold = true, color = ink.yellow, back = ink.highlight },
     code = { mono = true, back = ink.path, color = ink.sky, scale = 96 },
     a = { color = ink.sky, underline = true }, image = { color = ink.purple, italic = true },
-    quote = { italic = true, color = ink.muted }, th = { mono = true, bold = true, color = ink.indigo, back = ink.code },
-    td = { mono = true }, footnote = { color = ink.muted, scale = 92 },
+    quote = { italic = true, color = ink.muted }, th = { bold = true, color = ink.indigo },
+    td = {}, footnote = { color = ink.muted, scale = 92 },
 }
 local alert_colors = { note = ink.sky, tip = ink.green, important = ink.purple, warning = ink.orange, caution = ink.red }
 
@@ -31,46 +31,31 @@ local function combine(parent, changes)
     return style
 end
 
--- Count approximate monospace cells, retaining full-width CJK alignment.
---@param text string UTF-8 cell content.
---@return integer Display columns, excluding common combining marks.
-local function columns(text)
-    local width = 0
-    for _, c in utf8.codes(text) do
-        if c >= 0x1100 and (c <= 0x115f or c >= 0x2e80 and c <= 0xa4cf
-            or c >= 0xac00 and c <= 0xd7a3 or c >= 0xf900 and c <= 0xfaff
-            or c >= 0xff01 and c <= 0xff60 or c >= 0x1f300) then width = width + 2
-        elseif c < 0x300 or c > 0x36f then width = width + 1 end
-    end
-    return width
-end
-
--- Align all cells after measuring a table. Keep each cell's styled runs intact.
---@param rows table Parsed rows containing cells and their segment lists.
---@param out table Parent document runs.
+-- Keep an entire table in one insertion so measured columns survive batch boundaries.
+--@param rows table MD4C rows with a list of styled runs per cell.
+--@param out table Destination document segments.
 --@return nil No return value.
---@effect Appends aligned heading and body rows to out.
+--@effect Retains a delimited text representation for older controls and oversized tables.
 local function table_rows(rows, out)
-    local widths = {}
-    for _, row in ipairs(rows) do
-        for i, cell in ipairs(row) do
-            cell.width = 0
-            for _, part in ipairs(cell) do cell.width = cell.width + columns(part.text) end
-            widths[i] = math.min(56, math.max(widths[i] or 0, cell.width))
-        end
-    end
-    for _, row in ipairs(rows) do
-        for i, cell in ipairs(row) do
-            local gap = math.max(0, widths[i] - cell.width)
-            local left = cell.align == 3 and gap or cell.align == 2 and gap // 2 or 0
-            if left > 0 then out[#out + 1] = { text = string.rep(" ", left), style = cell.style } end
-            for _, part in ipairs(cell) do out[#out + 1] = part end
-            if i < #row then
-                out[#out + 1] = { text = string.rep(" ", gap - left + 3), style = cell.style }
+    if #rows == 0 or #rows[1] == 0 then return end
+    local grid, lines = {}, {}
+    for r, row in ipairs(rows) do
+        local cells = {}
+        for c, cell in ipairs(row) do
+            local text = {}
+            if #cell == 0 then cell[1] = { text = " ", style = cell.style } end
+            for k, part in ipairs(cell) do
+                local value = part.text:gsub("[\t\r\n]", " ")
+                local style = combine(part.style, { column = k == 1 and c or 0, align = cell.align or 0 })
+                grid[#grid + 1] = { text = value, style = style }
+                text[k] = value
             end
+            cells[c] = table.concat(text)
         end
-        out[#out + 1] = { text = "\n", style = {} }
+        lines[r] = "│ " .. table.concat(cells, " │ ") .. " │"
     end
+    out[#out + 1] = { text = table.concat(lines, "\n") .. "\n", style = { mono = true },
+        grid = grid, columns = #rows[1] }
 end
 
 -- Decode a numeric entity that was not in the named entity table.
@@ -95,7 +80,7 @@ function M.render(text, plain, pictures, reference)
     if not events then return { { text = text, style = { mono = true } } }, reason end
     local out, parents, lists, style = {}, {}, {}, {}
     local rows, cell, code, language, destination, label
-    local at_start, item_start = true, false
+    local at_start, item_start, soft = true, false, false
     -- Add text to the current document or table cell, coalescing same-style fragments.
     --@param value string Literal display text.
     --@param extra table|nil Additional formatting for this fragment.
@@ -103,14 +88,29 @@ function M.render(text, plain, pictures, reference)
     --@effect Appends a run and records line state for subsequent paragraph breaks.
     local function emit(value, extra)
         if value == "" then return end
+        local target = cell or out
+        local last = target[#target]
+        if soft then
+            soft = false
+            local previous = last and last.text or ""
+            local tail = utf8.offset(previous, -1)
+            local left = tail and utf8.codepoint(previous, tail) or 0
+            local right = utf8.codepoint(value)
+            if not at_start and value:sub(1, 1) ~= "\n" and not
+                (left >= 0x2e80 and left <= 0xffef and right >= 0x2e80 and right <= 0xffef) then
+                if last and last.style == style and not last.grid then value = " " .. value
+                else
+                    target[#target + 1] = { text = " ", style = {} }
+                    last = nil
+                end
+            end
+        end
         if label then
             label[#label + 1] = value
             if pictures and pictures[destination] and not cell then return end
         end
-        local target = cell or out
         local format = extra and combine(style, extra) or style
-        local last = target[#target]
-        if last and last.style == format and #last.text < 4096 then
+        if last and not last.grid and last.style == format and #last.text < 4096 then
             last.text = last.text .. value
         else
             target[#target + 1] = { text = value, style = format }
@@ -132,7 +132,7 @@ function M.render(text, plain, pictures, reference)
             elseif key == "raw" and value:lower():match("^<br%s*/?>$") then newline()
             elseif key == "raw" then emit(value, { color = ink.muted, mono = true })
             else emit(value) end
-        elseif key == "soft" then emit(" ")
+        elseif key == "soft" then soft = true
         elseif key == "br" then emit("\n")
         elseif key:sub(1, 1) ~= "/" then
             parents[#parents + 1] = style
@@ -153,7 +153,7 @@ function M.render(text, plain, pictures, reference)
                     emit(value:upper(), { color = alert_colors[value:lower()] or ink.indigo, bold = true })
                     newline()
                 else
-                    emit("│ ", { color = ink.sky, bold = true })
+                    emit("│ ", { color = ink.sky, bold = true, italic = false })
                     item_start = true
                 end
             elseif key == "ol" or key == "ul" then
@@ -228,6 +228,9 @@ function M.render(text, plain, pictures, reference)
             local copy = combine(part.style, {})
             copy.color, copy.back = nil, nil
             part.style = copy
+            for _, segment in ipairs(part.grid or {}) do
+                segment.style.color, segment.style.back = nil, nil
+            end
         end
     end
     return out

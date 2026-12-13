@@ -135,6 +135,7 @@ function M.show(tab, settings, keys, navigate)
     local link = kit.create("button", form, { text = t("shortcuts") })
     local view = { transcript = kit.create("rich", form) }
     local topics, search, label, preview, redraw
+    local part = kit.radios(form, { t("guide_basic"), t("guide_advanced") }, 1)
     local previous, following, shrink, counter
     local expanded = false
     -- Position the chapter index beside the text and keep all key rows vertically scrollable.
@@ -144,16 +145,17 @@ function M.show(tab, settings, keys, navigate)
     local function layout(event)
         local w, h = native.ui_size(form)
         w, h = w * 96 // kit.px(96), h * 96 // kit.px(96)
-        local x = math.max(160, math.min(254, w // 3))
+        local x = math.max(192, math.min(254, w // 3))
         do
-            kit.place(label, 14, 14, x - 28, 22)
-            kit.place(search, 14, 40, x - 28, 28)
-            kit.place(topics, 6, 78, x - 16, h - 92)
+            kit.radio_row(part, 12, 12, x - 22, 115)
+            kit.place(label, 14, 47, x - 28, 22)
+            kit.place(search, 14, 72, x - 28, 28)
+            kit.place(topics, 6, 110, x - 16, h - 124)
         end
         kit.place(title, x, 14, w - x - 184, 34)
         kit.place(link, w - 174, 14, 158, 31)
         do
-            for _, id in ipairs({ label, search, topics, title, link, view.transcript, previous, following, counter }) do
+            for _, id in ipairs({ part[1], part[2], label, search, topics, title, link, view.transcript, previous, following, counter }) do
                 native.ui_show(id, not expanded)
             end
             native.ui_show(preview, expanded)
@@ -173,6 +175,8 @@ function M.show(tab, settings, keys, navigate)
     end
     do
         local chapters = M.chapters(native.ui_manual(i18n.language == "zh"))
+        local books = { chapters, require("yaca.ui.advanced").chapters(i18n.language) }
+        local bookmarks, section = {}, 1
         local matches = {}
         label = kit.create("label", form, { text = t("find_help"), strong = true })
         search = kit.create("edit", form)
@@ -286,19 +290,33 @@ function M.show(tab, settings, keys, navigate)
         -- Search complete chapters using literal text, including non-ASCII words.
         --@param event table|nil Search field edit.
         --@return nil No return value.
-        --@effect Filters the chapter list and shows the first match.
+        --@effect Preserves a matching chapter or restores the last chapter read in the chosen section.
         local function filter(event)
             local query, labels = util.trim(native.ui_text(search)):lower(), {}
+            local at = 1
             tab.filter_text = query
             matches = {}
             for _, item in ipairs(chapters) do
                 if (item.title .. "\n" .. item.body):lower():find(query, 1, true) then
                     labels[#labels + 1], matches[#matches + 1] = item.title, item
+                    if item == current or not event and item == bookmarks[section] then at = #matches end
                 end
             end
-            kit.items(topics, labels, 1)
+            kit.items(topics, labels, at)
             show()
         end
+        -- Keep the search term and independent chapter positions when moving between books.
+        --@param event table Activation of a guide section radio button.
+        --@return nil No return value.
+        --@effect Refreshes the chapter list and reuses the previous scroll position.
+        local function switch(event)
+            local next_section = kit.radio_index(part)
+            if next_section == section then return end
+            if current then bookmarks[section] = current end
+            section, chapters = next_section, books[next_section]
+            filter()
+        end
+        for _, id in ipairs(part) do kit.on(id, "click", switch) end
         -- Advance within the actual search result, preserving the position on the previous page.
         --@param event table Previous or next button activation.
         --@return nil No return value.

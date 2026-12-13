@@ -544,6 +544,94 @@ test("release listing", function()
     equal(updates.parse_list({ status = 404 }), nil)
 end)
 
+-- Verify UTC arithmetic independently of daylight saving, local time and release order.
+--@param none No arguments.
+--@return nil No return value.
+--@error Rejects a reversed time comparison, invalid calendar dates or a stale stable-only choice.
+test("release publication and build age", function()
+    local rows = assert(updates.parse_list({ status = 200, body = json.encode({
+        { draft = false, prerelease = false, tag_name = "v1", published_at = "1970-01-01T00:00:00Z" },
+        { draft = false, prerelease = true, tag_name = "v2", published_at = "2024-02-29T00:00:00Z" },
+        { draft = false, prerelease = true, tag_name = "bad", published_at = "2026-02-29T00:00:00Z" }
+    }) }))
+    equal(rows[1].time, 0)
+    equal(rows[2].time, 1709164800)
+    equal(rows[3].time, nil)
+    local t = require("yaca.i18n").t
+    equal(updates.difference(rows, rows[2].time - 90060), t("published_later", "v2", t("interval", 1, 1, 1)))
+    equal(updates.difference(rows, rows[2].time + 3), t("published_earlier", "v2", t("short_interval")))
+    equal(updates.difference({}, 0), t("versions"))
+end)
+
+-- Keep model routing, effort and account identity on the same service when editing a profile.
+--@param none No arguments.
+--@return nil No return value.
+--@error Rejects a malformed workspace label or a region lost on reopen.
+test("regional providers and Kimi Code", function()
+    for _, provider in ipairs({ 7, 8, 9, 10, 12 }) do
+        local row = catalog.defaults(provider)
+        local regions = catalog.regions(provider, row.model, row.endpoint)
+        for i = 1, #regions do
+            row.endpoint = assert(catalog.destination(provider, row.model, i, "ws-17"))
+            equal(catalog.index(row), provider)
+            local _, which, workspace = catalog.regions(provider, row.model, row.endpoint)
+            equal(which, i)
+            if #regions > 2 and i > 1 then equal(workspace, "ws-17") end
+        end
+    end
+    for _, bad in ipairs({ "", "../x", "a.b", "-bad", "bad space", "a/host", "a@b", ("a"):rep(64) }) do
+        equal(catalog.destination(12, "test", 2, bad), nil)
+    end
+    local row = catalog.defaults(10)
+    row.model, row.effort = "kimi-for-coding", "max"
+    for i, host in ipairs({ "api.kimi.com", "api.kimi.ai" }) do
+        row.endpoint = catalog.destination(10, row.model, i)
+        equal(row.endpoint, "https://" .. host .. "/coding/v1/chat/completions")
+        equal(catalog.index(row), 10)
+        local body = {}
+        catalog.adapt(body, row)
+        equal(body.reasoning_effort, "max")
+    end
+    equal(catalog.filter(10, catalog.models(10), "K2.8")[1], row.model)
+end)
+
+-- Migrate an existing close-to-tray installation and retain the preference while the icon is off.
+--@param none No arguments.
+--@return nil No return value.
+--@effect Writes a synthetic INI inside the test tree.
+--@error Rejects an unsolicited tray icon or the loss of an existing opt-in.
+test("independent tray and close preferences", function()
+    local data = temp("tray")
+    local current = assert(config.load(data))
+    assert(not current.tray and not current.close_to_tray)
+    assert(native.fs_write(current.path, "[Interface]\r\nCloseToTray=1\r\n", false))
+    current = assert(config.load(data))
+    assert(current.tray and current.close_to_tray)
+    assert(config.change(current, { tray = false }))
+    current = assert(config.load(data))
+    assert(not current.tray and current.close_to_tray)
+end)
+
+-- Ensure the lessons and a mixed-style grid use native text with no dependence on HTML.
+--@param none No arguments.
+--@return nil No return value.
+--@error Rejects missing chapters, uneven rows or lost escaped pipes.
+test("advanced books and selectable Markdown tables", function()
+    local markdown = require("yaca.ui.markdown")
+    for _, language in ipairs({ "en", "zh" }) do
+        local chapters = require("yaca.ui.advanced").chapters(language)
+        equal(#chapters, 10)
+        for _, chapter in ipairs(chapters) do
+            local runs, issue = markdown.render(chapter.body, true)
+            assert(not issue and #runs > 3 and #chapter.figures == 0)
+        end
+    end
+    local block = markdown.render("| A | B | C |\n|:--|:--:|--:|\n| **一**\\|二 | | 三 |")[1]
+    equal(block.columns, 3)
+    assert(block.grid[1].style.bold and block.grid[2].style.align == 2 and block.grid[3].style.align == 3)
+    assert(block.text:find("一|二", 1, true))
+end)
+
 -- Exercise all fold masks and persisted marks without rewriting a conversation.
 --@param none No arguments.
 --@return nil No return value.

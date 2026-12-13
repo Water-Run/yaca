@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-12
+Date: 2026-12-13
 File: motion.lua
 Description: Time-based logo poses for startup, idle glances, waiting and streamed speech. Uses at most one pending timer per visible mark and never queues one frame per token.
 ]]
@@ -102,6 +102,7 @@ end
 --@effect Samples the current clock and schedules only the next required logo repaint.
 function M.set(view, mode)
     if not view.shown or view.minimized then return end
+    if view.welcome and view.indexing and not view.busy then mode = "searching" end
     if view.reduced and view.motion == "static" then return end
     local now = native.now_ms()
     if mode == "speaking" then view.last_word = now end

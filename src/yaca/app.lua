@@ -133,8 +133,8 @@ local function models(chat)
     local rows, labels, images = chat.host.profiles, {}, {}
     local index = 1
     for i, row in ipairs(rows) do
-        labels[i] = row.model
         local brand = catalog.index(row)
+        labels[i] = catalog.label(brand, row.model)
         images[i] = brand < catalog.custom and 200 + brand or 0
         if chat.choice == row then index = i end
     end
@@ -159,13 +159,47 @@ local function models(chat)
     return active
 end
 
--- Set up the native notification icon only if the user enabled minimize-to-tray.
+-- Keep the icon independent from the action of the window close button.
 --@param app table Application frame.
 --@param notice string|nil Optional notification about pending work.
 --@return nil No return value.
 --@effect Updates only the running process, without persistent shell registration.
 local function tray(app, notice)
-    native.ui_tray(app.root, app.settings.tray, "yaca", t("restore"), t("new"), t("exit_short"), notice)
+    app.tray_ready = native.ui_tray(app.root, app.settings.tray, app.settings.close_to_tray, notice)
+end
+
+-- Resolve tray choices against this snapshot, even if the catalog changes while the menu is open.
+--@param app table Main window with its current pinned and recent conversations.
+--@return nil No return value.
+--@effect Restores the main window before routing an action through the normal page or chat checks.
+local function tray_menu(app)
+    if not app.settings.tray or kit.modal() then return end
+    local items = { t("restore"), t("new"), t("history"), t("marked"), t("folders"), "" }
+    local icons = { "home", "plus", "search", "mark", "folder", "" }
+    local actions = { [2] = "new", [3] = "open", [4] = "marked", [5] = "workspace" }
+    local sessions_by_item, used = {}, {}
+    for group, list in ipairs({ app.marked, app.recent }) do
+        local added = 0
+        for _, row in ipairs(list) do
+            if not used[row.id] then
+                local name = row.title ~= "" and row.title or t("untitled")
+                items[#items + 1] = util.truncate(name:gsub("%c", " "), 54)
+                icons[#items] = group == 1 and "mark" or "chat"
+                sessions_by_item[#items], used[row.id] = row.id, true
+                added = added + 1
+                if added == 4 then break end
+            end
+        end
+    end
+    if #items > 6 then items[#items + 1], icons[#icons + 1] = "", "" end
+    for _, row in ipairs({ { "connections", "connections", "settings" }, { "options", "options", "settings" },
+        { "help", "guide_title", "info" }, { "exit", "exit_short", "close" } }) do
+        items[#items + 1] = t(row[2])
+        actions[#items], icons[#items] = row[1], row[3]
+    end
+    local choice = native.ui_popup(app.root, items, true, icons, 0, nil, true)
+    if sessions_by_item[choice] then app.open(sessions_by_item[choice])
+    elseif actions[choice] then app.menu(window.MENU[actions[choice]]) end
 end
 
 -- Offer a specific corrective action before a missing prerequisite could redirect the user.
@@ -1025,6 +1059,9 @@ local function on_menu(app, id)
     --@effect Opens a document or runs a shared shell action.
     local function navigate(key) on_menu(app, menu[key]) end
     if id == menu.exit then M.quit(app)
+    elseif id == menu.project or id == menu.issues then
+        local ok, reason = native.ui_open_releases(owner, id == menu.project and "project" or "issues")
+        if not ok then native.ui_message(owner, t("about_short"), tostring(reason), "error") end
     elseif id == menu.save_form then
         local section = selected and selected.current
         if section and section.save then section.save() end
@@ -1582,6 +1619,8 @@ function M.start(argv)
         return nil
     end
     i18n.choose(settings.language, language)
+    settings.startup = { language = settings.language, text_scale = settings.text_scale, prefer_sans = settings.prefer_sans,
+        prefer_mono = settings.prefer_mono }
     log.write(settings, "start")
     native.events_set_handler(on_event)
     local app = { settings = settings, profiles = config.profiles(settings), updated = apply_settings, models = models,
@@ -1896,6 +1935,11 @@ function M.start(argv)
     app.storage = function() app.menu(window.MENU.storage) end
     backup.configure(app)
     tray(app)
+    -- Build the tray menu lazily from current session titles.
+    --@param event table Native notification area context request.
+    --@return nil No return value.
+    --@effect Dispatches at most one menu command.
+    kit.on(app.root, "tray", function(event) tray_menu(app) end)
     -- Keep animations and foreground approvals suspended while minimized.
     --@param event table Minimize or restore notification.
     --@return nil No return value.

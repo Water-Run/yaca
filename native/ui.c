@@ -2538,8 +2538,7 @@ static void reveal_field(HWND form, HWND field)
 #define YACA_TRAY_EVENT (WM_APP + 23)
 static UINT taskbar_created;
 static HWND tray_owner;
-static int tray_enabled, tray_visible;
-static WCHAR tray_labels[4][96];
+static int tray_enabled, tray_visible, tray_hide;
 
 /* Maintain a notification icon only while the user has minimized to the tray.
  * @param owner HWND Main application frame.
@@ -2558,7 +2557,7 @@ static int tray_icon(HWND owner, int add, const WCHAR *notice)
   item.uCallbackMessage = YACA_TRAY_EVENT;
   item.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
   item.hIcon = LoadIconW(GetModuleHandleW(NULL), MAKEINTRESOURCEW(1));
-  lstrcpynW(item.szTip, tray_labels[0], 128);
+  lstrcpynW(item.szTip, L"yaca", 128);
   if (notice && tray_visible) {
     item.uFlags = NIF_INFO;
     item.dwInfoFlags = NIIF_INFO;
@@ -2576,23 +2575,19 @@ static int tray_icon(HWND owner, int add, const WCHAR *notice)
 
 /* Restore before delivering a tray action so confirmation prompts cannot be hidden.
  * @param owner HWND Main frame.
- * @param action int One for Restore, two for New, three for Exit.
  * @return void result No return value.
- * @effect Removes the tray icon, restores the main frame and dispatches a regular command.
+ * @effect Brings the frame forward without changing the size of a visible maximized frame.
  */
-static void restore_tray(HWND owner, int action)
+static void restore_tray(HWND owner)
 {
-  tray_icon(owner, 0, NULL);
-  ShowWindow(owner, SW_RESTORE);
+  if (IsIconic(owner) || !IsWindowVisible(owner)) ShowWindow(owner, SW_RESTORE);
   SetForegroundWindow(owner);
-  if (action == 2) PostMessageW(owner, WM_COMMAND, 1001, 0);
-  if (action == 3) PostMessageW(owner, WM_COMMAND, 1005, 0);
 }
 
-/* Lua: ui_tray(root, enabled, tip, restore, new, exit, notice) updates the current process only.
- * @param L lua_State* Frame handle, flag, localized captions and optional task notification.
- * @return int result No values.
- * @effect Registers the Explorer restart message and may display a status notification.
+/* Lua: ui_tray(root, enabled, hide_on_close, notice) manages one persistent icon.
+ * @param L lua_State* Frame handle, independent options and optional task notification.
+ * @return int result One boolean indicating whether the requested icon state was reached.
+ * @effect Never leaves the last restore target hidden when removing the icon.
  * @error Raises for invalid localized strings or an unknown frame.
  */
 static int l_ui_tray(lua_State *L)
@@ -2600,18 +2595,16 @@ static int l_ui_tray(lua_State *L)
   tray_owner = check_handle(L, 1)->window;
   if (!taskbar_created) taskbar_created = RegisterWindowMessageW(L"TaskbarCreated");
   tray_enabled = lua_toboolean(L, 2);
-  for (int i = 0; i < 4; ++i) {
-    WCHAR *caption = yaca_check_wide(L, i + 3);
-    lstrcpynW(tray_labels[i], caption, 96);
-    free(caption);
-  }
-  if (!tray_enabled && tray_visible) restore_tray(tray_owner, 1);
-  if (tray_visible && lua_isstring(L, 7)) {
-    WCHAR *notice = yaca_check_wide(L, 7);
+  tray_hide = tray_enabled && lua_toboolean(L, 3);
+  if (!tray_enabled && tray_visible && !IsWindowVisible(tray_owner)) restore_tray(tray_owner);
+  tray_icon(tray_owner, tray_enabled, NULL);
+  if (tray_visible && lua_isstring(L, 4)) {
+    WCHAR *notice = yaca_check_wide(L, 4);
     tray_icon(tray_owner, 1, notice);
     free(notice);
   }
-  return 0;
+  lua_pushboolean(L, !tray_enabled || tray_visible);
+  return 1;
 }
 
 /* @struct page_action One entry of the short-lived native page chooser.
@@ -2647,7 +2640,9 @@ static LRESULT paint_page_action(const DRAWITEMSTRUCT *item)
   SelectObject(dc, g_font_ui);
   SetTextColor(dc, ink);
   SetBkMode(dc, TRANSPARENT);
-  DrawTextW(dc, row->label, -1, &area, DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX);
+  area.right -= scale(12);
+  DrawTextW(dc, row->label, -1, &area, DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
+  area.right += scale(12);
   /* Windows draws the native arrow after WM_DRAWITEM. Provide contrast for a
      dark system glyph without drawing a second arrow beneath it. */
   if (submenu && g_dark && !g_contrast && !hot && GetRValue(GetSysColor(COLOR_MENUTEXT)) < 120) {
@@ -2662,10 +2657,10 @@ static LRESULT paint_page_action(const DRAWITEMSTRUCT *item)
   return TRUE;
 }
 
-/* Lua: ui_popup(button, captions, pointer, symbols, firstExtra, extraTitle) opens a native menu.
- * @param L lua_State* Anchor, captions, optional pointer flag, line icons and optional submenu boundary and title.
+/* Lua: ui_popup(button, captions, pointer, symbols, firstExtra, extraTitle, fromTray) opens a native menu.
+ * @param L lua_State* Anchor, captions, pointer flag, icons, submenu boundary and title, optional tray source.
  * @return int result One-based selection or zero when dismissed.
- * @effect Runs the native popup below its anchor. There is no nested Lua dispatch.
+ * @effect Opens the popup at the anchor or cursor. Tray actions restore the frame before returning.
  * @ownership Destroys the native menu and releases converted captions.
  * @error Raises on invalid handles or strings.
  */
@@ -2707,9 +2702,15 @@ static int l_ui_popup(lua_State *L)
     free(caption);
     lua_pop(L, 1);
   }
+  int from_tray = button == tray_owner && tray_enabled && lua_toboolean(L, 7);
+  if (from_tray) SetForegroundWindow(button);
   int index = menu ? TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, r.left, r.bottom, 0,
       GetAncestor(button, GA_ROOT), NULL) : 0;
   if (menu) DestroyMenu(menu);
+  if (from_tray) {
+    PostMessageW(button, WM_NULL, 0, 0);
+    if (index) restore_tray(button);
+  }
   page_count = 0;
   lua_pushinteger(L, index);
   return 1;
@@ -2915,26 +2916,15 @@ static LRESULT CALLBACK top_proc(HWND window, UINT message, WPARAM wparam, LPARA
     else if (query.Flags & FR_FINDNEXT) find_next(window);
     return 0;
   }
-  if (window == tray_owner && taskbar_created && message == taskbar_created && tray_visible) {
+  if (window == tray_owner && taskbar_created && message == taskbar_created && tray_enabled) {
     tray_visible = 0;
-    if (!tray_icon(window, 1, NULL)) restore_tray(window, 1);
+    if (!tray_icon(window, 1, NULL) && !IsWindowVisible(window)) restore_tray(window);
     return 0;
   }
   if (message == YACA_TRAY_EVENT && window == tray_owner && tray_visible) {
-    if (lparam == WM_LBUTTONUP || lparam == NIN_BALLOONUSERCLICK) restore_tray(window, 1);
-    else if (lparam == WM_RBUTTONUP || lparam == WM_CONTEXTMENU) {
-      POINT pt;
-      GetCursorPos(&pt);
-      HMENU menu = CreatePopupMenu();
-      if (menu) {
-        for (int n = 1; n <= 3; ++n) AppendMenuW(menu, MF_STRING, n, tray_labels[n]);
-        SetForegroundWindow(window);
-        int command = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, window, NULL);
-        DestroyMenu(menu);
-        PostMessageW(window, WM_NULL, 0, 0);
-        if (command > 0) restore_tray(window, command);
-      }
-    }
+    if (lparam == WM_LBUTTONUP || lparam == NIN_BALLOONUSERCLICK) restore_tray(window);
+    else if ((lparam == WM_RBUTTONUP || lparam == WM_CONTEXTMENU) && IsWindowEnabled(window))
+      yaca_event_push("ui", id, "tray", 0, NULL, 0);
     return 0;
   }
   switch (message) {
@@ -3164,7 +3154,6 @@ static LRESULT CALLBACK top_proc(HWND window, UINT message, WPARAM wparam, LPARA
         g_handles[id].iconic = wparam == SIZE_MINIMIZED;
         yaca_event_push("ui", id, "minimized", g_handles[id].iconic, NULL, 0);
       }
-      if (wparam != SIZE_MINIMIZED && tray_visible) tray_icon(window, 0, NULL);
     }
     if (id && g_handles[id].form) { fit_form(&g_handles[id]); return 0; }
     if (id && wparam != SIZE_MINIMIZED) {
@@ -3201,9 +3190,10 @@ static LRESULT CALLBACK top_proc(HWND window, UINT message, WPARAM wparam, LPARA
     if (LOWORD(wparam) != WA_INACTIVE) g_active_top = window;
     break;
   case WM_CLOSE:
-    if (window == tray_owner && tray_enabled) {
+    if (window == tray_owner && tray_hide) {
+      int available = tray_icon(window, 1, NULL);
       ShowWindow(window, SW_MINIMIZE);
-      if (tray_icon(window, 1, NULL)) ShowWindow(window, SW_HIDE);
+      if (available) ShowWindow(window, SW_HIDE);
       return 0;
     }
     yaca_event_push("ui", id, "close", 0, NULL, 0);
@@ -3212,7 +3202,7 @@ static LRESULT CALLBACK top_proc(HWND window, UINT message, WPARAM wparam, LPARA
     if (id && g_handles[id].resize_queued) KillTimer(window, 0x593f);
     yaca_menu_release(window);
     if (id && g_handles[id].kind == UI_WINDOW) yaca_surface_reset();
-    if (tray_owner == window) { tray_icon(window, 0, NULL); tray_owner = NULL; }
+    if (tray_owner == window) { tray_icon(window, 0, NULL); tray_owner = NULL; tray_enabled = tray_hide = 0; }
     if (g_active_top == window) g_active_top = NULL;
     break;
   default:
@@ -3273,6 +3263,9 @@ static void track_reader(int id, int direction)
   if (!view->chat || view->flag || view->sizing || !GetScrollInfo(view->window, SB_VERT, &info)) return;
   int end = max(info.nMin, info.nMax - max(0, (int)info.nPage - 1));
   int paused = end > info.nMin && (direction < 0 || info.nPos < end - scale(3));
+  SCROLLINFO horizontal = {.cbSize = sizeof(horizontal), .fMask = SIF_POS | SIF_PAGE};
+  if (GetScrollInfo(view->window, SB_HORZ, &horizontal) && horizontal.nPage && horizontal.nPos > 0)
+    paused = 1;
   if (view->paused != paused) {
     view->paused = paused;
     yaca_event_push("ui", id, "scroll", paused, NULL, 0);
@@ -3362,13 +3355,28 @@ static LRESULT CALLBACK transcript_proc(HWND window, UINT message, WPARAM wparam
     if (change) yaca_event_push("ui", id, "zoom", change, NULL, 0);
     return 0;
   }
+  /* RichEdit leaves Shift+wheel to the host. Preserve the vertical anchor of a wide grid. */
+  if (id && ((message == WM_MOUSEWHEEL && (LOWORD(wparam) & MK_SHIFT)) || message == 0x020e)) {
+    SCROLLINFO info = {.cbSize = sizeof(info), .fMask = SIF_RANGE | SIF_PAGE | SIF_POS};
+    if (GetScrollInfo(window, SB_HORZ, &info) && info.nPage && info.nMax >= (int)info.nPage) {
+      POINT pt;
+      remember_view(window, &pt);
+      int delta = MulDiv((short)HIWORD(wparam), scale(64), WHEEL_DELTA);
+      int right = info.nMax - (int)info.nPage + 1;
+      pt.x = min(right, max(0, info.nPos + (message == WM_MOUSEWHEEL ? -delta : delta)));
+      SendMessageW(window, EM_SETSCROLLPOS, 0, (LPARAM)&pt);
+      track_reader(id, 0);
+      return 0;
+    }
+  }
   if (id && message == WM_MOUSEWHEEL && !(LOWORD(wparam) & (MK_CONTROL | MK_SHIFT))) {
     int move = document_wheel(g_handles + id, (short)HIWORD(wparam));
     if (move) track_reader(id, move);
     return 0;
   }
   LRESULT result = CallWindowProcW(g_transcript_proc, window, message, wparam, lparam);
-  if (id && (message == WM_MOUSEWHEEL || message == WM_VSCROLL || message == WM_KEYUP || message == WM_LBUTTONUP))
+  if (id && (message == WM_MOUSEWHEEL || message == WM_VSCROLL || message == WM_HSCROLL ||
+      message == WM_KEYUP || message == WM_LBUTTONUP))
     track_reader(id, 0);
   return result;
 }
@@ -4008,7 +4016,7 @@ static int l_ui_create(lua_State *L)
   case UI_RICH:
     class_name = g_rich_class;
     style |= WS_CLIPSIBLINGS | WS_TABSTOP | WS_VSCROLL | ES_MULTILINE | ES_AUTOVSCROLL | ES_NOHIDESEL;
-    style |= option_flag(L, "code") ? WS_HSCROLL | ES_AUTOHSCROLL : ES_READONLY;
+    style |= WS_HSCROLL | (option_flag(L, "code") ? ES_AUTOHSCROLL : ES_READONLY);
     break;
   case UI_COMBO:
     class_name = L"COMBOBOX";
@@ -4167,6 +4175,7 @@ static int l_ui_create(lua_State *L)
       SendMessageW(window, EM_SETUNDOLIMIT, 200, 0);
     }
     if (!g_handles[id].code) {
+      SendMessageW(window, EM_SETTARGETDEVICE, 0, 0);
       SendMessageW(window, EM_SETUNDOLIMIT, 0, 0);
       g_handles[id].chat = option_flag(L, "chat");
       g_transcript_proc = (WNDPROC)GetWindowLongPtrW(window, GWLP_WNDPROC);
@@ -5061,8 +5070,57 @@ static void style_pair(lua_State *L, const char *name, int *pair)
   lua_pop(L, 1);
 }
 
-/* Lua: ui_rich_runs(id, runs) coalesces styled inserts within an existing redraw transaction.
- * @param L lua_State* Read-only RichEdit id and a nonempty array of validated text/style pairs.
+/* Measure full cells before the first row, including fallback fonts and mixed code runs.
+ * @param window HWND Destination control providing the screen metrics.
+ * @param runs const_yaca_text_run* Validated text fragments grouped by column markers.
+ * @param count size_t Number of fragments in this table.
+ * @param columns int Number of columns, from one through 63.
+ * @param stops int* Zero-filled array of 64 entries receiving right edges in twips.
+ * @return int result Nonzero if the table fits the RichEdit coordinate range.
+ * @ownership Releases the borrowed window DC and local text buffer before returning.
+ * @effect Measures glyph extents without modifying the document.
+ */
+static int grid_widths(HWND window, const yaca_text_run *runs, size_t count, int columns, int *stops)
+{
+  int longest = 0, col = 0, width = 0, valid = 1;
+  for (size_t i = 0; i < count; ++i) longest = max(longest, runs[i].bytes);
+  WCHAR *wide = malloc((size_t)longest * sizeof(WCHAR));
+  if (!wide) return 0;
+  HDC dc = GetDC(window);
+  if (!dc) { free(wide); return 0; }
+  HGDIOBJ previous = GetCurrentObject(dc, OBJ_FONT);
+  for (size_t i = 0; i < count; ++i) {
+    const yaca_text_run *part = runs + i;
+    if (part->column) {
+      if (part->column != col % columns + 1) { valid = 0; break; }
+      width = 0;
+      col = part->column;
+    }
+    int units = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, part->text, part->bytes, wide, longest);
+    SIZE extent;
+    SelectObject(dc, part->mono ? g_font_mono : (part->effects & CFE_BOLD) ? g_font_strong : g_font_ui);
+    if (!col || !units || !GetTextExtentPoint32W(dc, wide, units, &extent) || extent.cx > scale(2000)) {
+      valid = 0;
+      break;
+    }
+    width += extent.cx;
+    stops[col - 1] = max(stops[col - 1], width);
+  }
+  SelectObject(dc, previous);
+  ReleaseDC(window, dc);
+  free(wide);
+  if (!valid || col != columns) return 0;
+  int edge = 90;
+  for (int j = 0; j < columns; ++j) {
+    edge += max(620, MulDiv(stops[j], 1540, g_dpi) + 320);
+    if (edge > 31500) return 0;
+    stops[j] = edge;
+  }
+  return 1;
+}
+
+/* Lua: ui_rich_runs(id, runs, columns?) coalesces styled inserts within an existing redraw transaction.
+ * @param L lua_State* Read-only RichEdit id, nonempty text/style pairs and optional grid column count.
  * @return int result One boolean. False selects the ordinary insertion path without retaining a partial batch.
  * @ownership Pins the run table and temporary span arrays for the duration of the synchronous call.
  * @effect Appends one escaped stream, verifies its UTF-16 boundaries and retains theme information.
@@ -5073,7 +5131,12 @@ static int l_ui_rich_runs(lua_State *L)
   ui_handle *handle = check_handle(L, 1);
   luaL_checktype(L, 2, LUA_TTABLE);
   size_t count = lua_rawlen(L, 2);
-  if (!handle->flag || handle->kind != UI_RICH || handle->code || !count || count > 4096) {
+  int columns = (int)luaL_optinteger(L, 3, 0), stops[64] = {0};
+  if (columns < 0 || columns > 63 || (columns && !wcscmp(g_rich_class, L"RichEdit20W"))) {
+    lua_pushboolean(L, 0);
+    return 1;
+  }
+  if (!handle->flag || handle->kind != UI_RICH || handle->code || !count || count > (columns ? 16384u : 4096u)) {
     lua_pushboolean(L, 0);
     return 1;
   }
@@ -5108,14 +5171,25 @@ static int l_ui_rich_runs(lua_State *L)
     int font = MulDiv(size, style_int(L, "scale", 100), 100);
     runs[i] = (yaca_text_run){part, (int)len, effects, fmt.dwEffects & CFE_AUTOCOLOR ? CLR_INVALID : fmt.crTextColor,
         fmt.dwEffects & CFE_AUTOBACKCOLOR ? CLR_INVALID : fmt.crBackColor, span->mono, max(1, min(512, font)),
-        MulDiv(style_int(L, "indent", 0), 1440, 96), 0, 0};
+        MulDiv(style_int(L, "indent", 0), 1440, 96), 0, 0,
+        columns ? style_int(L, "column", 0) : 0, columns ? style_int(L, "align", 0) : 0};
   }
   HWND window = handle->window;
+  if (columns && !grid_widths(window, runs, count, columns, stops)) {
+    lua_pushboolean(L, 0);
+    return 1;
+  }
   LONG start = rich_length(window);
   CHARRANGE selection = {start, start};
   SendMessageW(window, EM_EXSETSEL, 0, (LPARAM)&selection);
-  int ok = yaca_insert_runs(L, window, runs, (int)count, g_logfont_ui.lfFaceName, g_mono_face);
+  int ok = yaca_insert_runs(L, window, runs, (int)count, g_logfont_ui.lfFaceName, g_mono_face,
+                            columns ? stops : NULL, palette(GRAY30, COLOR_WINDOWTEXT));
   LONG end = rich_length(window);
+  if (columns && ok && end > start) {
+    /* Embedded row delimiters vary with the RichEdit version. Do not reuse linear text offsets. */
+    lua_pushboolean(L, 1);
+    return 1;
+  }
   if (!ok || end - start != runs[count - 1].last) {
     if (end > start) {
       selection.cpMax = -1;
@@ -5153,7 +5227,8 @@ static int l_ui_rich_append(lua_State *L)
   CHARRANGE range, selection;
   LONG start, first = -1;
   ui_span run;
-  int at_bottom = 0, percent, base_twips;
+  int at_bottom = 0, percent, base_twips, offscreen = 0;
+  RECT area = {0};
   WCHAR *cursor;
   if (wide == NULL) return luaL_argerror(L, 2, "expected valid UTF-8 text");
   /* Callers pass LF line ends (Lua normalizes CRLF); RichEdit's paragraph mark is CR. */
@@ -5172,6 +5247,12 @@ static int l_ui_rich_append(lua_State *L)
     SendMessageW(handle->window, EM_EXGETSEL, 0, (LPARAM)&selection);
     if (!at_bottom || selection.cpMin != selection.cpMax)
       first = remember_view(handle->window, &position);
+    if (handle->chat && handle->paused && !GetUpdateRect(handle->window, NULL, FALSE) &&
+        GetClientRect(handle->window, &area)) {
+      POINTL end_point = {0, 0};
+      SendMessageW(handle->window, EM_POSFROMCHAR, (WPARAM)&end_point, rich_length(handle->window));
+      offscreen = end_point.y > area.bottom + scale(64);
+    }
     SendMessageW(handle->window, WM_SETREDRAW, FALSE, 0);
   }
   start = rich_length(handle->window);
@@ -5218,10 +5299,20 @@ static int l_ui_rich_append(lua_State *L)
     SendMessageW(handle->window, EM_EXSETSEL, 0, (LPARAM)&selection);
     at_bottom = 0;
   }
-  SendMessageW(handle->window, WM_SETREDRAW, TRUE, 0);
   if (!at_bottom) restore_view(handle->window, &position, first);
+  else follow_bottom(handle);
+  SendMessageW(handle->window, WM_SETREDRAW, TRUE, 0);
+  if (offscreen) {
+    RECT after;
+    POINT anchor;
+    if (GetClientRect(handle->window, &after) && EqualRect(&area, &after) &&
+        remember_view(handle->window, &anchor) == first && anchor.x == position.x && anchor.y == position.y) {
+      /* No previous damage, new text below the viewport and no reflow of the visible rectangle. */
+      ValidateRect(handle->window, NULL);
+      return 0;
+    }
+  }
   InvalidateRect(handle->window, NULL, FALSE);
-  if (at_bottom) follow_bottom(handle);
   return 0;
 }
 
@@ -5245,15 +5336,16 @@ static int l_ui_chat(lua_State *L)
   } else if (!strcmp(op, "end")) {
     int selection = handle->saved_range.cpMin != handle->saved_range.cpMax;
     if (selection) SendMessageW(window, EM_EXSETSEL, 0, (LPARAM)&handle->saved_range);
-    handle->flag = 0;
-    SendMessageW(window, WM_SETREDRAW, TRUE, 0);
     if (selection || handle->paused) restore_view(window, &handle->saved_scroll, handle->saved_line);
     else follow_bottom(handle);
+    handle->flag = 0;
+    SendMessageW(window, WM_SETREDRAW, TRUE, 0);
     InvalidateRect(window, NULL, FALSE);
   } else if (!strcmp(op, "tail") || !strcmp(op, "follow")) {
     if (handle->paused) yaca_event_push("ui", (int)lua_tointeger(L, 1), "scroll", 0, NULL, 0);
     handle->paused = 0;
     handle->wheel = 0;
+    if (GetWindowLongW(window, GWL_STYLE) & WS_HSCROLL) SendMessageW(window, WM_HSCROLL, SB_LEFT, 0);
     if (!strcmp(op, "tail")) { follow_bottom(handle); return 0; }
     SendMessageW(window, EM_SETSEL, (WPARAM)-1, -1);
     SCROLLINFO info = {0};
@@ -6176,6 +6268,21 @@ static int l_ui_open_releases(lua_State *L)
   return 1;
 }
 
+static int catalog_idle;
+
+/* Request a single scan continuation after pending input, timers and paint have drained.
+ * @param L lua_State* Main window handle used as the scheduler's catalog key.
+ * @return int result No values.
+ * @effect Coalesces repeated requests for the same application. No repeating timer is installed.
+ * @error Raises if the supplied window was destroyed.
+ */
+static int l_ui_catalog_idle(lua_State *L)
+{
+  check_handle(L, 1);
+  catalog_idle = (int)lua_tointeger(L, 1);
+  return 0;
+}
+
 /* Lua: ui_run() runs the message loop until ui_quit is called.
  * @param L lua_State* Lua state used for event delivery.
  * @return int result 1 value: the exit code passed to ui_quit.
@@ -6188,7 +6295,16 @@ static int l_ui_run(lua_State *L)
   BOOL received;
   yaca_set_main_state(L);
   yaca_events_dispatch();
-  while ((received = GetMessageW(&message, NULL, 0, 0)) > 0) {
+  for (;;) {
+    if (catalog_idle && !PeekMessageW(&message, NULL, 0, 0, PM_NOREMOVE)) {
+      int target = catalog_idle;
+      catalog_idle = 0;
+      yaca_event_push("catalog", target, "scan", 0, NULL, 0);
+      yaca_events_dispatch();
+      continue;
+    }
+    received = GetMessageW(&message, NULL, 0, 0);
+    if (received <= 0) break;
     if (quiet_tip && message.message == WM_MOUSEMOVE && !GetCapture() &&
         (abs(message.pt.x - quiet_point.x) > scale(2) || abs(message.pt.y - quiet_point.y) > scale(2))) {
       SendMessageW(quiet_tip, TTM_ACTIVATE, TRUE, 0);
@@ -6289,6 +6405,7 @@ static int l_ui_run(lua_State *L)
     DispatchMessageW(&message);
   }
   DWORD message_error = received == -1 ? GetLastError() : 0;
+  catalog_idle = 0;
   if (tray_owner) tray_icon(tray_owner, 0, NULL);
   yaca_symbols_reset();
   release_provider_icons();
@@ -6314,6 +6431,7 @@ static const luaL_Reg ui_functions[] = {
   {"ui_restart", l_ui_restart},
   {"ui_open_releases", l_ui_open_releases},
   {"ui_init", l_ui_init},
+  {"ui_catalog_idle", l_ui_catalog_idle},
   {"ui_create", l_ui_create},
   {"ui_frame", l_ui_frame},
   {"ui_orbit", l_ui_orbit},

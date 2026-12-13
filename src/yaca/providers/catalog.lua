@@ -38,6 +38,61 @@ M.rows = {
         gateway = true, variant = "bailian" },
 }
 M.custom = #M.rows + 1
+M.coding_url = "https://api.kimi.com/coding/v1/chat/completions"
+local overseas = { [7] = "api.minimax.io", [8] = "api.z.ai", [10] = "api.moonshot.ai" }
+local datacenters = { "cn-beijing", "ap-southeast-1", "us-east-1", "cn-hongkong", "ap-northeast-1", "eu-central-1" }
+
+-- Construct a known regional endpoint. A workspace is one DNS label, never a URL.
+--@param index integer Provider template.
+--@param model string|nil Wire identifier. Kimi Code has its own key service.
+--@param region integer One-based selector position, with the original host first.
+--@param space string|nil Alibaba Cloud workspace id from the console.
+--@return string|nil Exact completion URL, or nil for an invalid workspace or region.
+function M.destination(index, model, region, space)
+    local row = M.rows[index]
+    if not row then return nil end
+    if index == 10 and model == "kimi-for-coding" then
+        if region == 1 then return M.coding_url end
+        if region == 2 then return "https://api.kimi.ai/coding/v1/chat/completions" end
+        return nil
+    end
+    if region == 1 then return row.base .. row.path end
+    if region == 2 and overseas[index] then return "https://" .. overseas[index] .. row.path end
+    if (index == 9 or index == 12) and datacenters[region - 1] then
+        local id = util.trim(space or ""):lower()
+        if #id < 1 or #id > 63 or id:find("[^a-z0-9%-]") or id:find("^%-") or id:find("%-$") then return nil end
+        return "https://" .. id .. "." .. datacenters[region - 1] .. ".maas.aliyuncs.com" .. row.path
+    end
+end
+
+-- Restore both region and workspace from the saved URL without inferring location from Windows.
+--@param index integer Active provider template.
+--@param model string|nil Model id selected in the editor.
+--@param endpoint string Saved URL or a newly selected template's default.
+--@return table Ordered region caption identifiers, empty for single-host providers.
+--@return integer Matching selector index.
+--@return string Saved workspace id or an empty edit.
+function M.regions(index, model, endpoint)
+    local names, selected, space = {}, 1, ""
+    if overseas[index] then names = { "mainland", "international" }
+    elseif index == 9 or index == 12 then
+        names = { "legacy_beijing", table.unpack(datacenters) }
+        space = endpoint:match("^https://([%w%-]+)%.[%w%-]+%.maas%.aliyuncs%.com/") or ""
+    end
+    for i = 2, #names do
+        if endpoint == M.destination(index, model, i, space) then selected = i break end
+    end
+    return names, selected, space
+end
+
+-- Keep the Kimi Code service name visible without sending it as the model id.
+--@param index integer Service template number.
+--@param id string Exact model identifier used on the wire.
+--@return string Label for the picker or saved connection.
+function M.label(index, id)
+    if index == 10 and id == "kimi-for-coding" then return "Kimi K2.8 Preview  ·  " .. id end
+    return id
+end
 
 -- Only advertised chat models are listed. Legacy, account-specific and future model ids remain selectable.
 local other_models = {
@@ -50,7 +105,7 @@ local other_models = {
     { "MiniMax-M3.1-Flash" },
     { "glm-5.3", "glm-5.3-flash", "glm-5.3-flashx" },
     { "qwen4-35b-a3b", "qwen3.8-max", "qwen3.8-flash", "qwen3.8-2.4t-a95b", "qwen3.8-27b", "qwen3.7-plus" },
-    { "kimi-k3.1-pro-highspeed" },
+    { "kimi-k3.1-pro-highspeed", "kimi-for-coding" },
     {},
     { "deepseek-v4-pro-0813", "deepseek-v4-flash-0731", "qwen4-max", "qwen4-35b-a3b", "qwen3.8-max",
       "qwen3.8-flash", "qwen3.8-2.4t-a95b", "qwen3.8-27b", "qwen3.7-plus", "glm-5.4", "glm-5.3",
@@ -128,7 +183,7 @@ function M.filter(index, names, query)
     for token in query:lower():gmatch("%S+") do terms[#terms + 1] = token end
     for _, id in ipairs(names) do
         local _, publisher = M.describe(index, id)
-        local text = (id .. " " .. publisher):lower()
+        local text = (M.label(index, id) .. " " .. publisher):lower()
         local match = true
         for _, term in ipairs(terms) do
             if not text:find(term, 1, true) then match = false break end
@@ -163,6 +218,26 @@ function M.resolve(url, protocol)
     local origin, path = value:match("^([Hh][Tt][Tt][Pp][Ss]://[^/?#]+)(.*)$")
     if origin and not path:find("[?#]") then
         path = path:gsub("/+$", "")
+        if protocol == "openai" then
+            local host = origin:lower()
+            if (host == "https://api.kimi.com" or host == "https://api.kimi.ai")
+                and (path == "/coding/v1" or path == "/coding/v1/chat/completions") then
+                return host .. "/coding/v1/chat/completions", 10
+            end
+            for i, domain in pairs(overseas) do
+                local suffix = M.rows[i].path
+                if host == "https://" .. domain and (path == "" or path == suffix or path == suffix:gsub("/chat/completions$", "")) then
+                    return host .. suffix, i
+                end
+            end
+            local space = host:match("^https://([%w%-]+)%.[%w%-]+%.maas%.aliyuncs%.com$")
+            if space and (path == "/compatible-mode/v1" or path == M.rows[9].path) then
+                local url = host .. M.rows[9].path
+                for i = 2, #datacenters + 1 do
+                    if url == M.destination(9, nil, i, space) then return url, 9 end
+                end
+            end
+        end
         for i, row in ipairs(M.rows) do
             if origin:lower() == row.base and (row.protocol or "openai") == protocol then
                 local prefix = row.path:gsub("/chat/completions$", ""):gsub("/messages$", "")

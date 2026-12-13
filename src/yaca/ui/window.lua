@@ -27,6 +27,7 @@ M.MENU = {
     stop = 1101, compact = 1102, resume = 1103, copy = 1104, btw = 1105, preview = 1106,
     standard = 1202, readonly = 1203, permissions = 1204, appearance = 1205, options = 1206, yolo = 1207, user = 1208, connections = 1209, ssh = 1210,
     about = 1301, help = 1302, updates = 1303, shortcuts = 1304, credits = 1305,
+    project = 1306, issues = 1307,
     toggle = 1013, more = 1014, check = 1015, admin = 1016,
     marked = 1017, mark = 1018, storage = 1019,
     add_workspace = 1021, shells = 1211, lua = 1212, editor = 1022, git = 1023,
@@ -176,7 +177,11 @@ function M.shell(handlers)
             { id = M.MENU.help, text = t("menu_guide") .. "\tF1" },
             { id = M.MENU.commands, text = t("cmd_reference") },
             { id = M.MENU.shortcuts, text = t("shortcuts") .. "\tCtrl+F1" },
+            { separator = true },
+            { id = M.MENU.issues, text = t("issues_link") },
+            { id = M.MENU.project, text = t("github_link") },
             { id = M.MENU.updates, text = t("menu_updates") },
+            { separator = true },
             { id = M.MENU.credits, text = t("credits") },
             { id = M.MENU.about, text = t("menu_about") },
         } },
@@ -233,6 +238,7 @@ function M.create(tab, handlers)
     --@effect Shows a compact action without moving the surrounding text.
     kit.on(self.transcript, "scroll", function(event)
         self.detached = event.number == 1
+        if not self.detached and self.stream then M.flush_stream(self) end
         native.ui_show(self.latest, self.detached and not self.welcome and not self.suppress_latest)
     end)
     -- Resume automatic scrolling at the last visible paragraph.
@@ -242,6 +248,7 @@ function M.create(tab, handlers)
     kit.on(self.latest, "click", function(event)
         self.detached = false
         native.ui_chat(self.transcript, "follow")
+        if self.stream then M.flush_stream(self) end
         native.ui_show(self.latest, false)
         native.ui_focus(self.input)
     end)
@@ -448,8 +455,8 @@ local function arrange(self)
     end
     local visible = edge - g.header - 16
     place(self.transcript, left, g.header + 8, g.width, math.max(1, visible))
-    place(self.latest, (width - 34) // 2, edge - 45, 34, 31)
-    self.suppress_latest = visible < 40
+    place(self.latest, (width - 34) // 2, edge - 65, 34, 31)
+    self.suppress_latest = visible < 65
     native.ui_show(self.latest, self.detached == true and not show and not self.suppress_latest)
     local w = math.min(890, g.width)
     local x = (left + right - w) // 2
@@ -662,23 +669,33 @@ function M.append_runs(self, runs, first, last)
     local i, limit = first or 1, last or #runs
     while i <= limit do
         local parts, bytes = {}, 0
-        repeat
-            local run = runs[i]
-            local text = run.text
-            if text ~= "" then
-                if text:match("^\n+$") then self.pending_newlines = (self.pending_newlines or "") .. text
-                else
-                    if self.pending_newlines then
-                        text, self.pending_newlines = self.pending_newlines .. text, nil
-                        run = { text = text, style = run.style }
-                    end
-                    parts[#parts + 1], bytes = run, bytes + #text
-                end
+        if runs[i].grid then
+            local block = runs[i]
+            if native.ui_rich_runs(self.transcript, block.grid, block.columns) then
+                self.pending_newlines = nil
+            else
+                M.append(self, block.text, block.style)
             end
             i = i + 1
-        until i > limit or #parts >= 2048 or bytes >= 160 * 1024
-        if #parts < 4 or not native.ui_rich_runs(self.transcript, parts) then
-            for _, run in ipairs(parts) do native.ui_rich_append(self.transcript, run.text, run.style or {}) end
+        else
+            repeat
+                local run = runs[i]
+                local text = run.text
+                if text ~= "" then
+                    if text:match("^\n+$") then self.pending_newlines = (self.pending_newlines or "") .. text
+                    else
+                        if self.pending_newlines then
+                            text, self.pending_newlines = self.pending_newlines .. text, nil
+                            run = { text = text, style = run.style }
+                        end
+                        parts[#parts + 1], bytes = run, bytes + #text
+                    end
+                end
+                i = i + 1
+            until i > limit or runs[i].grid or #parts >= 2048 or bytes >= 160 * 1024
+            if #parts < 4 or not native.ui_rich_runs(self.transcript, parts) then
+                for _, run in ipairs(parts) do native.ui_rich_append(self.transcript, run.text, run.style or {}) end
+            end
         end
     end
 end
@@ -740,7 +757,7 @@ end
 --@param self table Chat window whose transcript receives the batch.
 --@return nil No return value.
 --@effect Clears the pending timer and transfers buffered text in order.
-local function flush_stream(self)
+function M.flush_stream(self)
     local stream = self.stream
     if not stream then return end
     if stream.cancel then stream.cancel() stream.cancel = nil end
@@ -761,19 +778,30 @@ function M.stream_delta(self, kind, text)
     if kind == "text" then motion.set(self, "speaking") end
     M.begin_reply(self)
     local stream = self.stream
-    if stream.mode ~= kind then flush_stream(self) end
+    if stream.mode ~= kind then M.flush_stream(self) end
     if stream.mode == "reasoning" and kind == "text" then M.append(self, "\n") end
     stream.mode = kind
     if kind == "text" then stream.text[#stream.text + 1] = text end
     stream.pending[#stream.pending + 1] = text
     if not stream.cancel then
+        -- Let a reader scroll through the accumulated reply without repainting for every token.
+        local paused = self.detached
         -- Flush the active generation only, ignoring a stopped or replaced stream.
         --@param none Captures the visible reply.
         --@return nil No return value.
         --@effect Appends one burst without adding a timer for every token.
-        stream.cancel = sched.after(self.shown and not self.minimized and 24 or 110, function()
+        stream.cancel = sched.after(paused and 850 or self.shown and not self.minimized and 24 or 110, function()
             stream.cancel = nil
-            if self.stream == stream then flush_stream(self) end
+            if self.stream ~= stream then return end
+            if self.detached and not paused then
+                -- The user scrolled up after a foreground flush had already been scheduled.
+                --@param none Captures this generation's pending text.
+                --@return nil No return value.
+                --@effect Appends one coalesced batch if this stream is still active.
+                stream.cancel = sched.after(850, function()
+                    if self.stream == stream then M.flush_stream(self) end
+                end)
+            else M.flush_stream(self) end
         end)
     end
 end
@@ -865,7 +893,7 @@ function M.welcome(self, setup_needed)
     M.truncate(self, 0)
     self.stream = nil
     self.welcome, self.needs_setup = true, setup_needed
-    native.ui_text(self.greeting, t(setup_needed and "welcome_setup" or "welcome_title"))
+    if not self.indexing then native.ui_text(self.greeting, t(setup_needed and "welcome_setup" or "welcome_title")) end
     native.ui_text(self.intro, t(setup_needed and "need_setup" or "welcome_body"))
     M.layout(self)
     if self.shown then motion.set(self, "welcome") end

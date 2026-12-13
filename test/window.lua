@@ -311,6 +311,7 @@ f.case("Provider menu, nine live categories, time, drafts and tray", function(ro
     assert(op(button(general, "Control"), "checked") == 0)
     assert(op(button(general, "12-hour clock (AM / PM)"), "checked") == 1)
     op(field(general, 1, "ComboBox"), "choose", 3)
+    click(general, "Show yaca in the notification area")
     click(general, "Minimize to the notification area")
     local book = field(settings, 1, "SysTabControl32")
     assert(op(book, "categories") == 9)
@@ -353,6 +354,8 @@ f.case("Provider menu, nine live categories, time, drafts and tray", function(ro
     --@return boolean True when the saved start matches the default.
     check(function() return config.load(data).light_start == "07:15" end, "restore time interval")
     click(appearance, "High contrast")
+    click(appearance, "Prefer monospace for code")
+    click(appearance, "Prefer monospace for code *")
     click(appearance, "Prefer monospace for code")
     for _, label in ipairs({ "Light", "Dark" }) do
         click(appearance, label)
@@ -425,8 +428,8 @@ f.case("Provider menu, nine live categories, time, drafts and tray", function(ro
     print(tray and "Tray restore verified" or "Taskbar fallback verified")
     op(editor, "text", "")
     menu(main, 1301, "About")
-    f.control(main, "Button", "GitHub")
-    local updates = menu(main, 1303, "Software updates")
+    f.control(main, "Button", "GitHub repository")
+    local updates = menu(main, 1303, "Check for available updates")
     local option = "Check for updates at startup"
     assert(op(button(updates, option), "checked") == 0)
     click(updates, option)
@@ -447,7 +450,7 @@ f.case("Provider menu, nine live categories, time, drafts and tray", function(ro
     assert(prefs.mode_order[1] == "readonly", "mode order: " .. table.concat(prefs.mode_order, ","))
     assert(prefs.reverse, "Enter inversion")
     assert(prefs.order[3] == "guide", "input order: " .. table.concat(prefs.order, ","))
-    assert(prefs.tray and prefs.high_contrast and not prefs.prefer_mono and prefs.clock12 and prefs.recent_limit == 7)
+    assert(prefs.tray and prefs.close_to_tray and prefs.high_contrast and not prefs.prefer_mono and prefs.clock12 and prefs.recent_limit == 7)
     assert(prefs.theme == "dark" and prefs.light_start == "07:15" and prefs.light_end == "18:45")
     assert(prefs.user_prompt == "Keep these instructions when changing tabs")
 end)

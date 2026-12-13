@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-12
+Date: 2026-12-13
 File: updates.lua
 Description: Check published stable yaca releases over the built-in HTTPS transport. No API keys, model settings, workspace or remote executable URLs are transmitted or used.
 ]]
@@ -11,6 +11,44 @@ local sched = require("yaca.sched")
 local native = require("yaca.native")
 local t = require("yaca.i18n").t
 local M = { URL = "https://api.github.com/repos/Water-Run/yaca/releases/latest" }
+
+-- Read the UTC timestamp supplied by GitHub without relying on the local time zone or DST.
+--@param value string|nil RFC 3339 UTC timestamp in whole seconds.
+--@return integer|nil Seconds since 1970, or nil for absent or invalid dates.
+local function utc(value)
+    if type(value) ~= "string" then return nil end
+    local year, month, day, hour, minute, second = value:match("^(%d%d%d%d)%-(%d%d)%-(%d%d)T(%d%d):(%d%d):(%d%d)Z$")
+    if not year then return nil end
+    year, month, day = tonumber(year), tonumber(month), tonumber(day)
+    hour, minute, second = tonumber(hour), tonumber(minute), tonumber(second)
+    if year < 1970 or year > 2999 or hour > 23 or minute > 59 or second > 59 then return nil end
+    local leap = year % 4 == 0 and (year % 100 ~= 0 or year % 400 == 0)
+    local lengths = { 31, leap and 29 or 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31 }
+    if not lengths[month] or day < 1 or day > lengths[month] then return nil end
+    local prior = year - 1
+    local days = (year - 1970) * 365 + prior // 4 - prior // 100 + prior // 400 - 477 + day - 1
+    for i = 1, month - 1 do days = days + lengths[i] end
+    return ((days * 24 + hour) * 60 + minute) * 60 + second
+end
+
+-- Compare release publication and local packaging independently of semantic version precedence.
+--@param items table|nil Public release records, including previews.
+--@param packed integer|nil Timestamp embedded in the executable, absent for the development host.
+--@return string Localized signed difference or the ordinary release list heading.
+function M.difference(items, packed)
+    local latest
+    for _, item in ipairs(items or {}) do
+        if item.time and (not latest or latest.time < item.time) then latest = item end
+    end
+    if not latest or not packed then return t("versions") end
+    local delta = latest.time - packed
+    if delta == 0 then return t("published_same", latest.tag) end
+    local n = math.abs(delta) // 60
+    local age = n == 0 and t("short_interval") or n < 60 and t("interval_minutes", n)
+        or n < 1440 and t("interval_hours", n // 60, n % 60)
+        or t("interval", n // 1440, (n // 60) % 24, n % 60)
+    return t(delta > 0 and "published_later" or "published_earlier", latest.tag, age)
+end
 
 -- Parse a stable three-part version with an optional lowercase tag prefix.
 --@param value any Local version or release tag.
@@ -62,7 +100,9 @@ end
 --@param state table Update state associated with this window.
 --@return string Localized display text.
 function M.status(state)
-    if state.busy then return t("update_busy") end
+    if state.busy or state.list_busy then return t("update_busy") end
+    if state.list_error then return t(state.list_error) end
+    if state.error == "update_empty" and state.versions and #state.versions > 0 then return t("update_previews") end
     if state.error then return t(state.error) end
     if M.newer(state.settings.latest, state.current) then return t("update_available", state.settings.latest) end
     if version(state.settings.latest) then return t("update_current", state.settings.latest) end
@@ -91,8 +131,9 @@ function M.parse_list(response)
     for _, entry in ipairs(entries) do
         if json.is_object(entry) and entry.draft == false and type(entry.prerelease) == "boolean"
             and type(entry.tag_name) == "string" and #entry.tag_name <= 100 and entry.tag_name:match("^[%w%._%+%-]+$") then
-            local date = type(entry.published_at) == "string" and entry.published_at:match("^%d%d%d%d%-%d%d%-%d%d")
-            result[#result + 1] = { tag = entry.tag_name, preview = entry.prerelease, date = date or "" }
+            local time = utc(entry.published_at)
+            result[#result + 1] = { tag = entry.tag_name, preview = entry.prerelease,
+                time = time, date = time and entry.published_at:sub(1, 10) or "" }
         end
     end
     return result
@@ -195,7 +236,7 @@ function M.schedule(state)
     --@effect Starts the check if still due.
     state.cancel = sched.after(1600, function()
         state.cancel = nil
-        if settings.automatic then M.check(state) end
+        if settings.automatic and not state.versions and not state.error then M.check(state) end
     end)
 end
 

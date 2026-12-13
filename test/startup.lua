@@ -52,6 +52,10 @@ f.case("Repeated startup and catalog", function(root, data)
     local count = math.tointeger(tonumber(arg[2]) or 500)
     assert(count and count >= 5 and count <= 10000)
     f.configure(data)
+    if arg[3] then
+        local config = require("yaca.config")
+        assert(config.change(assert(config.load(data)), { animate = true }))
+    end
     for pass = 1, 5 do
         if pass == 4 then populate(root, data, count) end
         local tick = native.now_ms()
@@ -61,6 +65,11 @@ f.case("Repeated startup and catalog", function(root, data)
         op(compose, "sync")
         local initial, cpu = elapsed(tick), op(main, "cpu")
         if pass >= 4 then
+            if pass == 4 and arg[3] then
+                f.wait(230)
+                local w, h, rgb = f.wire.capture(main)
+                require("tools.png").write(arg[3], w, h, rgb)
+            end
             local dock = f.control(main, nil, "Navigation")
             local list = f.control(dock, "ListBox")
             -- Wait for the requested catalog without assuming a synchronous initial scan.
