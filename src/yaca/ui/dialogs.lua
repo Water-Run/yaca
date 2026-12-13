@@ -1304,9 +1304,10 @@ end
 --@param settings table Portable preferences.
 --@param saved function Applies valid changes to all views.
 --@param navigate function Dispatches a named application command.
+--@param restart_check function|nil Returns why a restart is impossible now, then any unsaved work it would discard.
 --@return nil No return value.
 --@effect Updates only general settings, leaving model and permission drafts untouched.
-function M.options(owner, settings, saved, navigate)
+function M.options(owner, settings, saved, navigate, restart_check)
     local form = kit.form(owner, { text = t("general"), resize = true, min_width = 510, min_height = 660 })
     local languages = kit.radios(form, { t("language_auto"), "简体中文", "English" }, index_of(LANGUAGES, settings.language))
     local clock_label = kit.create("label", form, { text = t("time_format") })
@@ -1378,7 +1379,10 @@ function M.options(owner, settings, saved, navigate)
         local path = mode == "custom" and util.trim(native.ui_text(spot_path)) or nil
         local shown = mode == "custom" and path or mode == "device" and where.candidates and where.candidates.device
             or where.candidates and where.candidates.portable or ""
-        if native.ui_message(form, t("data_files"), t("data_switch_confirm", shown), "yesno") ~= "yes" then return end
+        local blocked, pending = restart_check and restart_check()
+        if blocked then native.ui_message(form, t("data_files"), blocked, "info") return end
+        local text = t("data_switch_confirm", shown) .. (pending and "\n\n" .. pending or "")
+        if native.ui_message(form, t("data_files"), text, "yesno") ~= "yes" then return end
         local target, outcome, detail = datadir.relocate(mode, path)
         if not target then
             native.ui_message(form, t("data_files"), t("data_switch_failed", outcome .. (detail and (": " .. detail) or "")), "error")
@@ -1392,7 +1396,10 @@ function M.options(owner, settings, saved, navigate)
     --@return nil No return value.
     --@effect Renames config.ini and restarts after confirmation.
     kit.on(reset, "click", function(event)
-        if native.ui_message(form, t("factory_reset"), t("factory_reset_confirm"), "yesno") ~= "yes" then return end
+        local blocked, pending = restart_check and restart_check()
+        if blocked then native.ui_message(form, t("factory_reset"), blocked, "info") return end
+        local text = t("factory_reset_confirm") .. (pending and "\n\n" .. pending or "")
+        if native.ui_message(form, t("factory_reset"), text, "yesno") ~= "yes" then return end
         local ok, err = datadir.reset(settings)
         if not ok then native.ui_message(form, t("factory_reset"), t("factory_reset_failed", err), "error") return end
         navigate("restart_now")

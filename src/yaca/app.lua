@@ -1260,7 +1260,13 @@ local function on_menu(app, id)
         if open then open.open(document) end
     elseif id == menu.options then
         local tab = utility(app, "options", t("general"), "settings", true)
-        if tab then dialogs.options(tab, app.settings, saved, navigate) end
+        -- The General page asks this before it moves data or resets settings, so nothing changes on disk
+        -- while a task, an approval or a backup would refuse the restart that follows.
+        --@param none Uses the application.
+        --@return string|nil Why a restart is not possible now.
+        --@return string|nil Unsaved drafts or settings that the restart would discard.
+        local function restart_check() return M.preflight(app) end
+        if tab then dialogs.options(tab, app.settings, saved, navigate, restart_check) end
     elseif id == menu.connections then
         -- Open one model editor per live record. An incomplete new record never replaces an existing model.
         --@param row table|nil Selected profile, nil to start a new one.
