@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-12
+Date: 2026-12-14
 File: deps.lua
 Description: Pinned third-party inputs of the yaca build. Every archive is verified by SHA-256 before use; luainstaller is pinned by tag and commit.
 ]]
@@ -56,6 +56,23 @@ return {
         file = "md4c-0.6.0.tar.gz",
         sha256 = "4d151298125a81da3b2efa2e0eed8bdb7a9318569804e4fa4d7a2375ab83ef70",
         directory = "md4c-0.6.0",
+        license = "MIT",
+    },
+    -- 3.53.4 is the final release line with Windows XP support. 3.54.0 and later require Vista.
+    sqlite = {
+        version = "3.53.4",
+        url = "https://www.sqlite.org/2026/sqlite-amalgamation-3530400.zip",
+        file = "sqlite-amalgamation-3530400.zip",
+        sha256 = "1e71ddf93849c6a6ecf58b827c0692073d2dd7ee40196158068f7b29f422e87d",
+        directory = "sqlite-amalgamation-3530400",
+        license = "blessing",
+    },
+    lpeg = {
+        version = "1.1.0",
+        url = "https://www.inf.puc-rio.br/~roberto/lpeg/lpeg-1.1.0.tar.gz",
+        file = "lpeg-1.1.0.tar.gz",
+        sha256 = "4b155d67d2246c1ffa7ad7bc466c1ea899bbc40fef0257cc9c03cecbaed4352a",
+        directory = "lpeg-1.1.0",
         license = "MIT",
     },
     cacert = {

@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-13
+Date: 2026-12-14
 File: tools.lua
 Description: The agent's tools (list, read, search, write, edit, rename, delete, exec, lua): JSON schemas sent to the model, the paths each call touches for permission checks, a human description for approval prompts, and the implementations.
 ]]
@@ -16,6 +16,7 @@ local connections = require("yaca.remote")
 local control = require("yaca.agent.control")
 local documents = require("yaca.agent.documents")
 local codec = require("yaca.text")
+local scriptlib = require("yaca.agent.scriptlib")
 local encoding_field = { type = "string", description = "Optional file encoding for unsigned input. Auto, UTF-8, UTF-8 BOM, UTF-16 LE, UTF-16 BE, ANSI, GBK or Big5. Signed files retain their format." }
 
 local M = {}
@@ -717,7 +718,7 @@ end
 M.lua = {
     name = "lua",
     kind = "lua",
-    description = "First choice for local computation, counts, log analysis, parsing and multi-file comparisons. Run one bounded Lua 5.5 script and print a compact result. fs.read, fs.write, fs.list and fs.stat accept UTF-8 paths relative to the workspace or absolute paths. For standard io and os calls, use the absolute workspace path in the workspace variable.",
+    description = "First choice for local computation, counts, log analysis, parsing and multi-file comparisons. Run one bounded Lua 5.5 script and print a compact result. fs.read, fs.write, fs.list and fs.stat accept UTF-8 paths relative to the workspace or absolute paths. For standard io and os calls, use the absolute workspace path in the workspace variable. When extension libraries are enabled, require(name) loads only bundled modules: sqlite (query or change SQLite databases; read-only unless opened with \"rw\"), lpeg and re (PEG parsing), csv, date (parse timestamps, differences), dump (readable nested tables), xml, json, ini, text (GBK and Big5), path, hash, zlib and base64.",
     parameters = schema({
         code = { type = "string", description = "Lua source code." },
     }, { "code" }),
@@ -753,32 +754,6 @@ M.lua = {
         environment.utf8, environment.os, environment.io = utf8, os, io
         environment.workspace = context.workspace
         environment._VERSION = _VERSION
-        if context.lua_libraries ~= false then
-            local modules = {
-                path = { join = util.join, dirname = util.dirname, basename = util.basename, canonical = util.canonical },
-                text = require("yaca.text"), ini = require("yaca.ini"), json = require("yaca.json"),
-                zlib = { compress = native.deflate, decompress = native.inflate },
-                hash = {
-                    -- Present the built-in binary digest as conventional hexadecimal text.
-                    --@param value string Bytes supplied by the script.
-                    --@return string Lowercase SHA-256 digest.
-                    sha256 = function(value) return util.hex(native.sha256(value)):lower() end,
-                    -- Compute a CRC for a small local buffer.
-                    --@param value string Input through four MiB.
-                    --@return integer Unsigned CRC-32.
-                    --@error Rejects a larger buffer.
-                    crc32 = function(value) return native.deflate(value, true) end,
-                },
-            }
-            -- Resolve only the bundled script modules. No filesystem or DLL search paths are used.
-            --@param name string Public module name.
-            --@return table Library exported to the isolated script.
-            --@error Rejects unavailable or unlisted libraries.
-            environment.require = function(name)
-                if not modules[name] then error("Unknown built-in module: " .. tostring(name), 2) end
-                return modules[name]
-            end
-        end
         environment.fs = {
             read = workspace_fs(context, native.fs_read),
             write = workspace_fs(context, native.fs_write),
@@ -792,6 +767,16 @@ M.lua = {
             local parts = {}
             for index = 1, select("#", ...) do parts[index] = tostring((select(index, ...))) end
             output[#output + 1] = table.concat(parts, "\t")
+        end
+        if context.lua_libraries ~= false then
+            -- Resolve library paths exactly like the fs helpers. Only bundled modules load; no search path is used.
+            --@param path string Relative or absolute UTF-8 path.
+            --@return string Canonical absolute path.
+            --@error Raises on an empty path or one containing NUL.
+            environment.require = scriptlib.loader(function(path)
+                assert(type(path) == "string" and path ~= "", "expected a nonempty file path")
+                return resolve(context, path)
+            end, environment.print)
         end
         local chunk, err = load(tostring(args.code or ""), "=lua", "t", environment)
         if not chunk then return "Syntax error: " .. tostring(err), true end

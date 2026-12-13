@@ -1,6 +1,6 @@
 /*
 Author: WaterRun
-Date: 2026-12-13
+Date: 2026-12-14
 File: yaca.h
 Description: Shared declarations for the yaca native layer: UTF-8/UTF-16 helpers, the cross-thread event queue and per-subsystem Lua registration.
 */
@@ -516,6 +516,13 @@ void yaca_open_proc(lua_State *L);
  * @return void result Adds functions to the table in place.
  */
 void yaca_open_sound(lua_State *L);
+
+/* Registers the lua tool libraries (SQLite, LPeg and the re source) into the module table on top of the stack.
+ * @param L lua_State* Lua state whose top value is the module table.
+ * @return void result Adds functions and strings to the table in place.
+ * @effect Registers the SQLite connection and statement metatables.
+ */
+void yaca_open_scriptlib(lua_State *L);
 
 /* Registers the HTTPS client functions into the module table on top of the stack.
  * @param L lua_State* Lua state whose top value is the module table.
