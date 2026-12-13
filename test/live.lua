@@ -20,6 +20,7 @@ local managing = arg[2] == "manage"
 local encoded = arg[2] == "encoding"
 local recalling = arg[2] == "recall"
 local repairing = arg[2] == "repair"
+local calculation = arg[2] == "calculation"
 local op = f.op
 
 -- Copy just the protected credential for this one fixed HTTPS origin into the disposable profile.
@@ -63,6 +64,10 @@ local function permitted(chat, tool)
             if #calls ~= 1 or calls[1].name ~= tool then return false end
             local a = json.decode(calls[1].arguments)
             if type(a) ~= "table" then return false end
+            if calculation then
+                local code = type(a.code) == "string" and a.code:gsub("%s+", "") or ""
+                return tool == "lua" and (code == "print(1729*4967)" or code == "return1729*4967")
+            end
             if encoded then
                 return tool == "edit" and a.path == "诊断.ini" and a.old == "状态=待检查"
                     and a.new == "状态=已核对" and not a.all
@@ -335,6 +340,14 @@ f.case("DeepSeek live desktop", function(root, data)
         return
     end
     local main = f.control(nil, nil, "New chat  -  yaca")
+    if calculation then
+        local prompt = "请用本机的计算工具精确核算 1729 × 4967。只返回十进制整数，不加千位分隔符。不要读写文件。"
+        local chat = turn(main, data, prompt, "lua", tostring(1729 * 4967))
+        assert(chat.messages[#chat.messages].role == "assistant")
+        op(main, "close")
+        f.exit(0)
+        return
+    end
     if repairing then
         repair(main, data, work, marker)
         op(main, "close")
