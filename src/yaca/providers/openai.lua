@@ -88,7 +88,7 @@ end
 --@param state table Stream state from new_state.
 --@param event_name string SSE event name (unused by this protocol).
 --@param data string SSE data payload.
---@param emit function Receives live deltas: {type="text"|"reasoning", text=} and {type="tool", name=}.
+--@param emit function Receives live deltas: {type="text"|"reasoning"|"arguments", text=} and {type="tool", name=}.
 --@return string|nil Error message for a malformed payload or provider failure.
 --@effect Updates state and emits live deltas to the caller.
 function M.feed(state, event_name, data, emit)
@@ -141,7 +141,11 @@ function M.feed(state, event_name, data, emit)
                 call.name = call.name .. fn.name
                 emit({ type = "tool", name = call.name })
             end
-            if type(json.value(fn.arguments)) == "string" then call.arguments[#call.arguments + 1] = fn.arguments end
+            if type(json.value(fn.arguments)) == "string" then
+                call.arguments[#call.arguments + 1] = fn.arguments
+                -- Count argument bytes toward the live output rate; no view displays them.
+                emit({ type = "arguments", text = fn.arguments })
+            end
         end
     end
     local finish = json.value(choice.finish_reason)

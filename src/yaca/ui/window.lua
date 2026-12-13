@@ -228,14 +228,18 @@ function M.create(tab, handlers)
     navigation(self)
     self.title = kit.create("label", root, { heading = true, end_ellipsis = true })
     self.workspace_path = kit.create("label", root, { ellipsis = true, muted = true })
-    self.opened = kit.create("label", root, { right = true, small = true, muted = true })
+    -- Header facts: started and running time on the left, tool steps and context use on the right.
+    self.facts = {}
+    for i = 1, 4 do
+        self.facts[i] = { key = kit.create("label", root, { small = true, muted = true }),
+            value = kit.create("label", root, { small = true, end_ellipsis = true }) }
+    end
     self.resume = action(self, M.MENU.resume, { text = t("resume"), primary = true })
     self.transcript = kit.create("rich", root, { chat = true })
     self.latest = kit.create("button", root, { text = t("follow_latest"), symbol = "down", tab = 3 })
     native.ui_show(self.latest, false)
     native.ui_flag(self.latest, 1)
     native.ui_tip(self.latest, t("follow_latest"))
-    self.progress = kit.create("label", root, { right = true, small = true, muted = true })
     -- The transcript alone decides whether the reader has scrolled to an earlier message.
     --@param event table One when detached from the bottom, zero on return.
     --@return nil No return value.
@@ -456,13 +460,27 @@ local function arrange(self)
     local header_setup = self.needs_setup and self.welcome and room < 48
     local inset = self.welcome and 0 or g.header - 10
     self.short_header = g.width < 700
-    local stamp_width = self.welcome and 0 or self.short_header and 145 or 244
+    -- One column of facts in a narrow header, two otherwise; labels take the width of the language.
+    local columns = self.welcome and 0 or self.short_header and 1 or 2
+    local key_width = require("yaca.i18n").language == "zh" and 44 or 62
+    local value_width = { key_width >= 62 and 104 or 112, 50 }
+    local stamp_width = columns == 0 and 0
+        or columns == 1 and key_width + 6 + value_width[1]
+        or 2 * (key_width + 6) + value_width[1] + 18 + value_width[2]
     local action_left = right - (header_stop and 84 or self.resumable and 126 or 0)
     local text_width = action_left - left - stamp_width - (header_setup and 178 or 12)
-    native.ui_show(self.opened, not self.welcome)
-    native.ui_show(self.progress, not self.welcome)
-    place(self.opened, action_left - stamp_width - 5, head_y + 2, math.max(1, stamp_width), 22)
-    place(self.progress, action_left - stamp_width - 5, head_y + 25, math.max(1, stamp_width), 22)
+    local fact_x = action_left - stamp_width - 5
+    for i, fact in ipairs(self.facts) do
+        local column, row = (i + 1) // 2, (i - 1) % 2
+        local shown = column <= columns
+        native.ui_show(fact.key, shown)
+        native.ui_show(fact.value, shown)
+        if shown then
+            local x = fact_x + (column - 1) * (key_width + 6 + value_width[1] + 18)
+            place(fact.key, x, head_y + 2 + row * 23, key_width, 22)
+            place(fact.value, x + key_width + 6, head_y + 2 + row * 23, value_width[column], 22)
+        end
+    end
     place(self.title, left + inset, head_y, text_width - inset, 25)
     place(self.workspace_path, left + inset, head_y + 26, text_width - inset, 20)
     place(self.resume, right - 120, head_y + 6, 120, 34)
@@ -644,7 +662,7 @@ end
 --@effect Changes captions and disables session and configuration changes while busy.
 function M.set_busy(self, busy, steer)
     if self.cancel_clock then self.cancel_clock() self.cancel_clock = nil end
-    if busy and not self.busy then self.started, self.first_event = native.now_ms(), nil end
+    if busy and not self.busy then self.started, self.first_event, self.sample = native.now_ms(), nil, nil end
     self.busy = busy
     if busy then
         -- Refresh just the elapsed time and activity indicator, skipping inactive pages.

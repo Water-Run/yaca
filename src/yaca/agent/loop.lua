@@ -26,7 +26,7 @@ local M = {}
 -- Create an agent bound to settings, a session and user interface callbacks.
 --@param settings table Loaded settings.
 --@param session table Conversation record.
---@param ui table Callbacks: optional on_submitted(text, delivery, pictures, item), on_first(ms), on_text(delta), on_reasoning(delta), on_assistant_end(reply), on_tool(call, description, state, decision), on_tool_result(call, text, failed, decision, record), on_notice(text, ...), on_error(text), on_busy(busy), on_usage(session), ask(request).
+--@param ui table Callbacks: optional on_submitted(text, delivery, pictures, item), on_first(ms, sample), on_text(delta), on_reasoning(delta), on_assistant_end(reply), on_tool(call, description, state, decision), on_tool_result(call, text, failed, decision, record), on_notice(text, ...), on_error(text), on_busy(busy), on_usage(session), ask(request).
 --@return table Agent state.
 function M.new(settings, session, ui)
     return {
@@ -325,12 +325,16 @@ local function complete(agent, settings, context, hooks)
         agent.request = sample
         local reply, err, delay = model.complete(settings, context.system, agent.session.messages, context.definitions, hooks)
         agent.request = nil
+        sample.done = true
         if reply then
             local duration = (native.now_ms() - sample.tick) & 0xffffffff
+            -- Generation runs from the first output to the end of the stream, so a reply delivered
+            -- in one burst still has a measurable span.
+            local span = sample.first and duration - sample.first
             reply.at = sample.at or os.time()
             reply.model = settings.name
-            reply.metrics = { ttft = sample.first, duration = duration,
-                generation = sample.first and sample.last and sample.last - sample.first or nil,
+            reply.metrics = { ttft = sample.first, duration = duration, generation = span and span > 0 and span or nil,
+                estimate = sample.estimate and math.floor(sample.estimate + 0.5) or nil,
                 output = reply.usage and reply.usage.output or nil, input = reply.usage and reply.usage.input or nil }
         end
         agent.http_id = nil
@@ -501,9 +505,15 @@ local function start(agent, operation)
             local sample = agent.request
             if sample and (delta.type == "tool" or delta.text and delta.text ~= "") then
                 sample.last = (native.now_ms() - sample.tick) & 0xffffffff
+                -- Approximate tokens for the live rate: four ASCII bytes or three other bytes each.
+                -- The provider's reported count replaces this once the request ends.
+                if delta.text then
+                    local _, ascii = delta.text:gsub("[%z\1-\127]", "")
+                    sample.estimate = (sample.estimate or 0) + ascii / 4 + (#delta.text - ascii) / 3
+                end
                 if not sample.first then
                     sample.first, sample.at = sample.last, os.time()
-                    if agent.ui.on_first then agent.ui.on_first(sample.first) end
+                    if agent.ui.on_first then agent.ui.on_first(sample.first, sample) end
                 end
             end
             if delta.type == "text" then agent.ui.on_text(delta.text)

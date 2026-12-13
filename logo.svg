@@ -3,9 +3,9 @@
 Author: WaterRun
 Date: 2026-12-13
 File: logo.svg
-Description: Two Lua-blue agents looking at each other. Their small white mouths are flattened circles inset from the outer edges. The groups replay the program's welcome motion: one eased orbit, a glance and two staggered blinks. At rest every group is untransformed, so the circles alone define the icon.
+Description: Two Lua-blue agents looking at each other. Their small white mouths are flattened circles inset from the outer edges. The groups replay the program's welcome motion: one eased orbit, a glance and two staggered blinks. At rest every group is untransformed, so the circles alone define the icon. The canvas extends 24 units past the 256-unit artwork on every side, so the satellite stays inside it throughout the orbit.
 -->
-<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+<svg xmlns="http://www.w3.org/2000/svg" width="304" height="304" viewBox="-24 -24 304 304">
   <title>yaca</title>
   <style>
     .travel { transform-origin: 128px 128px; animation: travel 8.88s cubic-bezier(0.45, 0, 0.2, 1) infinite; }

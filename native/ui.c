@@ -4254,25 +4254,25 @@ static void rich_colors(CHARFORMAT2W *format, const ui_span *span)
   else format->crBackColor = RGB(back >> 16, back >> 8, back);
 }
 
-/* Rebuild a workspace tree's own four local images for its current palette and DPI.
- * @param window HWND Tree using drive, folder, conversation and folder-with-chats images.
+/* Rebuild a workspace tree's own five local images for its current palette and DPI.
+ * @param window HWND Tree using drive, folder and conversation images, and badged drives and folders holding chats.
  * @return void result No return value.
  * @effect Replaces the normal image list without asking the shell to inspect any drive.
  * @ownership Destroys the previous image list after replacement and releases all temporary GDI objects.
  */
 static void workspace_icons(HWND window)
 {
-  static const char *names[] = {"drive", "folder", "chat", "folder_chat"};
+  static const char *names[] = {"drive", "folder", "chat", "folder_chat", "drive_chat"};
   int side = scale(16), width = side + scale(4);
   COLORREF base = palette(CANVAS, COLOR_WINDOW);
   HDC screen = GetDC(window);
   HDC dc = screen ? CreateCompatibleDC(screen) : NULL;
   HBITMAP bitmap = dc ? CreateCompatibleBitmap(screen, width, side) : NULL;
-  HIMAGELIST images = bitmap ? ImageList_Create(width, side, ILC_COLOR32 | ILC_MASK, 4, 0) : NULL;
+  HIMAGELIST images = bitmap ? ImageList_Create(width, side, ILC_COLOR32 | ILC_MASK, 5, 0) : NULL;
   if (images) {
     HGDIOBJ previous = SelectObject(dc, bitmap);
     RECT area = {0, 0, width, side};
-    for (int i = 0; i < 4; ++i) {
+    for (int i = 0; i < 5; ++i) {
       fill_area(dc, &area, base);
       draw_symbol(dc, names[i], 0, 0, palette(i == 2 ? GRAY70 : BLUE, COLOR_WINDOWTEXT));
       SelectObject(dc, previous);

@@ -775,14 +775,14 @@ local function context_tree(parent, app, selected, compact)
     --@param label string Display caption.
     --@param item table|nil Catalog entry for child leaves.
     --@param children boolean True for a nonempty workspace.
-    --@param chats boolean|nil True for a folder that holds yaca chats, not only a path to one.
+    --@param chats boolean|nil True for a folder or drive root that holds yaca chats, not only a path to one.
     --@return table Native and logical node information.
     --@effect Inserts one tree item and records the current catalog identity.
     local function add(owner, path, label, item, children, chats)
         browser.serial = browser.serial + 1
         local node = { path = path, item = item, handle = native.ui_tree(id, "add", owner,
             util.truncate(label:gsub("%c", " "), 420), browser.serial, children,
-            item and 2 or path:match("^%a:\\$") and 0 or chats and 3 or 1) }
+            item and 2 or path:match("^%a:\\$") and (chats and 4 or 0) or chats and 3 or 1) }
         browser.nodes[browser.serial] = node
         return node
     end

@@ -113,6 +113,22 @@ static void fill_area(HDC dc, const RECT *r, COLORREF color)
   FillRect(dc, r, (HBRUSH)GetStockObject(DC_BRUSH));
 }
 
+/* Fill the corner badge that marks a folder or drive holding yaca chats: one solid circle,
+ * the shape of the logo, flush with the right edge and centered on the bottom edge.
+ * @param dc HDC Destination whose pen and brush may be replaced; the caller restores its state.
+ * @param side int Width of the vector grid in device pixels.
+ * @param color COLORREF Fill color.
+ * @return void result No return value.
+ * @effect Selects the device brush and the null pen, then paints the circle.
+ */
+static void badge(HDC dc, int side, COLORREF color)
+{
+  SelectObject(dc, GetStockObject(DC_BRUSH));
+  SetDCBrushColor(dc, color);
+  SelectObject(dc, GetStockObject(NULL_PEN));
+  Ellipse(dc, unit(side, 10), unit(side, 10), unit(side, 16), unit(side, 16));
+}
+
 /* Draw a compact line icon without relying on a particular symbol font.
  * @param dc HDC Device context with a saved outer state.
  * @param name const_char* ASCII icon name supplied by the view.
@@ -254,17 +270,16 @@ static int stroke(HDC dc, const char *name, int x, int y, COLORREF color, int si
     MoveToEx(dc, unit(side, 1), unit(side, 12), NULL); LineTo(dc, unit(side, 5), unit(side, 9));
     LineTo(dc, unit(side, 8), unit(side, 11)); LineTo(dc, unit(side, 11), unit(side, 7));
     LineTo(dc, unit(side, 15), unit(side, 11));
-  } else if (strcmp(name, "folder") == 0 || strcmp(name, "folder_chat") == 0) {
+  } else if (strcmp(name, "folder") == 0) {
     MoveToEx(dc, unit(side, 1), unit(side, 13), NULL); LineTo(dc, unit(side, 1), unit(side, 3));
     LineTo(dc, unit(side, 6), unit(side, 3)); LineTo(dc, unit(side, 8), unit(side, 5));
     LineTo(dc, unit(side, 15), unit(side, 5)); LineTo(dc, unit(side, 15), unit(side, 13)); LineTo(dc, unit(side, 1), unit(side, 13));
-    /* A folder that holds yaca chats carries one filled circle, the shape of the logo. */
-    if (name[6] == '_') {
-      SelectObject(dc, GetStockObject(DC_BRUSH));
-      SetDCBrushColor(dc, color);
-      SelectObject(dc, GetStockObject(NULL_PEN));
-      Ellipse(dc, unit(side, 6), unit(side, 7), unit(side, 11), unit(side, 12));
-    }
+  } else if (strcmp(name, "folder_chat") == 0) {
+    /* The outline stops short of the corner badge, leaving a clear gap around it. */
+    MoveToEx(dc, unit(side, 8), unit(side, 13), NULL); LineTo(dc, unit(side, 1), unit(side, 13));
+    LineTo(dc, unit(side, 1), unit(side, 3)); LineTo(dc, unit(side, 6), unit(side, 3));
+    LineTo(dc, unit(side, 8), unit(side, 5)); LineTo(dc, unit(side, 15), unit(side, 5)); LineTo(dc, unit(side, 15), unit(side, 9));
+    badge(dc, side, color);
   } else if (strcmp(name, "send") == 0) {
     MoveToEx(dc, unit(side, 2), unit(side, 8), NULL); LineTo(dc, unit(side, 8), unit(side, 2)); LineTo(dc, unit(side, 14), unit(side, 8));
     MoveToEx(dc, unit(side, 8), unit(side, 2), NULL); LineTo(dc, unit(side, 8), unit(side, 15));
@@ -299,6 +314,12 @@ static int stroke(HDC dc, const char *name, int x, int y, COLORREF color, int si
     LineTo(dc, unit(side, 15), unit(side, 9));
     Rectangle(dc, unit(side, 1), unit(side, 9), unit(side, 15) + 1, unit(side, 14) + 1);
     MoveToEx(dc, unit(side, 10), unit(side, 11), NULL); LineTo(dc, unit(side, 13), unit(side, 11));
+  } else if (!strcmp(name, "drive_chat")) {
+    /* The badge takes the place of the indicator; the case stops short of it. */
+    MoveToEx(dc, unit(side, 8), unit(side, 14), NULL); LineTo(dc, unit(side, 1), unit(side, 14));
+    LineTo(dc, unit(side, 1), unit(side, 9)); LineTo(dc, unit(side, 3), unit(side, 3));
+    LineTo(dc, unit(side, 13), unit(side, 3)); LineTo(dc, unit(side, 15), unit(side, 9)); LineTo(dc, unit(side, 1), unit(side, 9));
+    badge(dc, side, color);
   } else if (strcmp(name, "disk") == 0) {
     Ellipse(dc, unit(side, 1), unit(side, 1), unit(side, 15), unit(side, 15));
     MoveToEx(dc, unit(side, 8), unit(side, 1), NULL); LineTo(dc, unit(side, 8), unit(side, 8)); LineTo(dc, unit(side, 15), unit(side, 8));

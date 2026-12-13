@@ -96,7 +96,7 @@ end
 --@param state table Stream state from new_state.
 --@param event_name string SSE event name such as content_block_delta.
 --@param data string SSE data payload.
---@param emit function Receives live deltas: {type="text"|"reasoning", text=} and {type="tool", name=}.
+--@param emit function Receives live deltas: {type="text"|"reasoning"|"arguments", text=} and {type="tool", name=}.
 --@return string|nil Error message for a malformed payload or provider failure.
 --@effect Updates state and emits live deltas to the caller.
 function M.feed(state, event_name, data, emit)
@@ -137,6 +137,8 @@ function M.feed(state, event_name, data, emit)
                 return "Unexpected Messages tool arguments."
             end
             block.json[#block.json + 1] = delta.partial_json
+            -- Count argument bytes toward the live output rate; no view displays them.
+            emit({ type = "arguments", text = delta.partial_json })
         end
     elseif kind == "content_block_stop" then
         local index = math.tointeger(json.value(event.index) or 0)

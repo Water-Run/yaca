@@ -2,7 +2,7 @@
 Author: WaterRun
 Date: 2026-12-13
 File: timeline.lua
-Description: Per-message actions, timestamps, response timing and source-only copying. All measurements come from this conversation or the provider's own usage report.
+Description: Per-message actions, timestamps, response timing, the header's conversation facts and source-only copying. Measurements come from this conversation or the provider's own usage report; a rate marked ≈ is estimated from streamed text until the provider reports its count, or when it never does.
 ]]
 
 local native = require("yaca.native")
@@ -53,14 +53,95 @@ function M.span(ms)
 end
 
 -- Compute request latency and post-first-event output rate, excluding waits between tool calls.
---@param metrics table|nil Timing and usage for one provider request.
---@return string First event latency and output speed, with unavailable values left blank.
+--@param metrics table|nil Timing and usage for one provider request, or a live sample.
+--@return string First event latency and output speed. A reported token count gives an exact
+-- rate, an estimate is marked ≈, and a dash means there is not enough data.
 function M.measure(metrics)
     if not metrics then return "" end
     local first = metrics.ttft and string.format("%.2f s", metrics.ttft / 1000) or "—"
-    local speed = metrics.output and metrics.output > 0 and metrics.generation and metrics.generation > 0
-        and string.format("%.1f", metrics.output * 1000 / metrics.generation) or "—"
+    local span = metrics.generation and metrics.generation > 0 and metrics.generation
+    local speed = "—"
+    if span and metrics.output and metrics.output > 0 then
+        speed = string.format("%.1f", metrics.output * 1000 / span)
+    elseif span and metrics.estimate and metrics.estimate >= 1 then
+        speed = "≈" .. string.format("%.0f", metrics.estimate * 1000 / span)
+    end
     return "TTFT " .. first .. "    " .. speed .. " tok/s"
+end
+
+-- Abbreviate a token count for a narrow label.
+--@param value integer Token count.
+--@return string Plain below a thousand, then thousands or millions with one decimal.
+local function amount(value)
+    if value >= 999950 then return (string.format("%.1fM", value / 1000000):gsub("%.0M$", "M")) end
+    if value >= 1000 then return (string.format("%.1fk", value / 1000):gsub("%.0k$", "k")) end
+    return tostring(value)
+end
+
+-- Format a running or finished task length to the second.
+--@param ms integer Milliseconds.
+--@return string Seconds below a minute, then minutes and seconds.
+local function length(ms)
+    local seconds = ms // 1000
+    if seconds < 60 then return t("elapsed_seconds", seconds) end
+    return t("duration_minutes", seconds // 60, seconds % 60)
+end
+
+-- Count the tool steps of a conversation, caching the result per message count.
+--@param view table Chat page that owns the cache.
+--@param messages table Complete history.
+--@return integer Number of tool calls the model has made.
+local function steps(view, messages)
+    local cache = view.step_cache
+    if cache and cache.messages == messages and cache.count == #messages then return cache.steps end
+    local total = 0
+    for _, message in ipairs(messages) do total = total + #(message.tool_calls or {}) end
+    view.step_cache = { messages = messages, count = #messages, steps = total }
+    return total
+end
+
+-- Fill the header's two columns: when the conversation started and how long it ran, then how
+-- many tool steps it took and how much of the model's context the last request used.
+--@param view table Chat page with its four header fact rows.
+--@param session table Attached conversation.
+--@param messages table Complete history.
+--@param elapsed integer|nil Running or recorded task length in milliseconds.
+--@return nil No return value.
+--@effect Updates captions and hints of the header fact labels.
+local function facts(view, session, messages, elapsed)
+    local rows = view.facts
+    if not rows then return end
+    local first = messages[1] and messages[1].at or session.created
+    local finished = session.finished or session.updated
+    local values = {
+        { t("started_at"), M.when(first) or "—", t("started_at") .. "  " .. M.date(first) },
+    }
+    if view.busy then
+        local text = elapsed and length(elapsed) or "—"
+        values[2] = { t("status_running"), text, t("status_running") .. "  " .. text }
+    elseif elapsed then
+        values[2] = { t("facts_duration"), length(elapsed), t("ended_at") .. "  " .. M.date(finished) }
+    else
+        local label = session.finished and t("ended_at") or t("updated_at")
+        values[2] = { label, M.when(finished) or "—", label .. "  " .. M.date(finished) }
+    end
+    local count = steps(view, messages)
+    values[3] = { t("facts_steps"), tostring(count), t("facts_steps_tip", count, #messages) }
+    local window, used = view.context_window, session.last_input
+    if window and window > 0 and used then
+        local trigger = math.floor(require("yaca.agent.compact").TRIGGER * 100 + 0.5)
+        local share = math.min(999, (used * 100 + window // 2) // window)
+        values[4] = { t("facts_context"), (share < 1 and used > 0 and "<1" or tostring(share)) .. "%",
+            t("facts_context_tip", amount(used), amount(window), trigger) }
+    else
+        values[4] = { t("facts_context"), "—", t("facts_context_none") }
+    end
+    for i, row in ipairs(rows) do
+        native.ui_text(row.key, values[i][1])
+        native.ui_text(row.value, values[i][2])
+        native.ui_tip(row.key, values[i][3])
+        native.ui_tip(row.value, values[i][3])
+    end
 end
 
 -- Show the selected message's own records in a separate, read-only window.
@@ -178,21 +259,22 @@ function M.refresh(view)
     local session = view.session
     if not session then return end
     local messages = session.facts or session.messages or {}
-    local first = messages[1] and messages[1].at or session.created
     local timing = session.metrics
-    if view.busy and view.first_event then timing = { ttft = view.first_event } end
+    if view.busy then
+        -- While a request streams, estimate its rate from the text so far. Between requests show
+        -- the last one completed in this task, and nothing before the task's first output.
+        local sample = view.sample
+        if sample and sample.first and not sample.done then
+            local span = ((native.now_ms() - sample.tick) & 0xffffffff) - sample.first
+            timing = { ttft = sample.first, estimate = sample.estimate, generation = span >= 300 and span or nil }
+        elseif not sample then
+            timing = nil
+        end
+    end
     local elapsed = view.busy and view.started and ((native.now_ms() - view.started) & 0xffffffff) or session.elapsed
     local time = elapsed and t("elapsed_seconds", elapsed // 1000) or ""
     local status = view.busy and "running" or session.state or "done"
-    if #messages > 0 then
-        native.ui_text(view.opened, t("started_at") .. "  " .. (M.when(first) or "—"))
-        local end_label = session.finished and t("ended_at") or t("updated_at")
-        local line = view.busy and t("status_running") .. "  " .. time
-            or end_label .. "  " .. (M.when(session.finished or session.updated) or "—")
-        native.ui_text(view.progress, line)
-        native.ui_tip(view.opened, t("started_at") .. "  " .. M.date(first))
-        native.ui_tip(view.progress, view.busy and line or end_label .. "  " .. M.date(session.finished or session.updated))
-    end
+    if #messages > 0 then facts(view, session, messages, elapsed) end
     local state = view.state_text or ""
     if #messages > 0 and time ~= "" then
         if not view.busy and state == t("ready") then state = t("status_" .. status) end

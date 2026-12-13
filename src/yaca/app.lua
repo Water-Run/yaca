@@ -335,6 +335,7 @@ local function refresh(app, state)
     if app.reviewing then state = t("status_review")
     elseif app.deferred or app.pending_approval then state = t("waiting_approval")
     elseif #app.agent.guides + #app.agent.queue > 0 then state = t("waiting_input", #app.agent.guides, #app.agent.queue) end
+    app.window.context_window = app.settings.context_window
     window.set_status(app.window, state, configured and app.settings.model or t("connect"), usage, app.settings.permission)
     local title = session.title ~= "" and session.title or app.start_title
     local symbol = #session.messages > 0 and "chat" or "home"
@@ -520,10 +521,11 @@ local function agent_ui(app)
         end,
         -- Record the first actual output rather than connection or header arrival.
         --@param delay integer Milliseconds since the current request was issued.
+        --@param sample table|nil Live request record with its start tick, estimated tokens and completion flag.
         --@return nil No return value.
-        --@effect Updates the live latency indicator.
-        on_first = function(delay)
-            view.first_event = delay
+        --@effect Updates the live latency and rate indicators.
+        on_first = function(delay, sample)
+            view.first_event, view.sample = delay, sample
             require("yaca.ui.timeline").refresh(view)
             -- Once per turn, not for every request of a multi-step task.
             if not app.replied then app.replied = true sound.play("reply") end

@@ -132,7 +132,9 @@ local function record(root, data)
     local chunks = pieces(text.reply, language == "zh" and 9 or 18)
     local events = {}
     for i, part in ipairs(chunks) do events[i] = f.stream("openai", part, nil, true) end
-    local tail = f.stream("openai", nil, nil, false)
+    -- End with a usage report, as a service does, so the footer settles on a measured rate.
+    local tail = 'data: {"choices":[{"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":2841,"completion_tokens":'
+        .. #text.reply // 3 .. '}}\n\ndata: [DONE]\n\n'
     local total = #tail
     for _, event in ipairs(events) do total = total + #event end
     assert(f.wire.respond(second, "HTTP/1.1 200 Fixture\r\nContent-Type: text/event-stream\r\nContent-Length: " .. total

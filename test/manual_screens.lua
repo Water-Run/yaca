@@ -155,7 +155,15 @@ local function illustrate(root, data)
     f.answer(read, f.stream("openai", nil, { { "read", { path = "backup.log" }, "read_log" } }))
     local reply, question = f.request()
     assert(question.messages[#question.messages].content:find("Access denied", 1, true))
-    f.answer(reply, f.stream("openai", text.reply))
+    -- Stream the answer in two parts and end with a usage report, as a service does, so the
+    -- footer shows a measured rate and the header a context share.
+    local cut = utf8.offset(text.reply, utf8.len(text.reply) // 2)
+    local tail = f.stream("openai", text.reply:sub(cut), nil, true)
+        .. 'data: {"choices":[{"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":2841,"completion_tokens":'
+        .. #text.reply // 3 .. '}}\n\ndata: [DONE]\n\n'
+    f.answer(reply, f.stream("openai", text.reply:sub(1, cut - 1), nil, true), 200, tail)
+    f.wait(900)
+    assert(f.wire.respond(reply, tail, false))
     f.expect(main, "orders.zip")
     f.wait(350)
     f.menu(main, 1018)

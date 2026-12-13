@@ -3,7 +3,7 @@ yaca 1.0.0
 
 .. image:: logo.svg
    :alt: yaca logo, a Lua-blue planet and its satellite looking at each other
-   :width: 144
+   :width: 171
    :align: right
 
 **Yet Another Coding Agent**, a portable AI agent for Windows.
@@ -894,15 +894,19 @@ remain available.
 
 Each message shows its sender and time. Times from today show the clock
 only, yesterday's are labelled, and older ones add the date. The header
-shows when the conversation started and last finished. Point anywhere
-in a message and **Copy** and **Info** appear after its time, while
-a light rule in the margin marks the message they belong to. **Info**
-opens exact times, the model, timing and token use.
+shows when the conversation started, how long its last task took, how
+many tool steps it has taken and how much of the model's context the
+last request used. Point anywhere in a message and **Copy** and
+**Info** appear after its time, while a light rule in the margin marks
+the message they belong to. **Info** opens exact times, the model,
+timing and token use.
 Provider reasoning folds when the answer begins, and you can expand it.
 
-The footer shows elapsed time, token totals and the time to first
-output (TTFT). The output rate uses reported tokens and streaming time.
-A dash marks missing data, such as times absent from older records.
+The footer shows elapsed time, token totals, the time to first output
+(TTFT) and the output rate. While a reply streams, the rate is
+estimated from the text received and marked with ≈; the reported token
+count replaces it when the request ends. A dash marks missing data,
+such as times absent from older records.
 
 An entry waiting for approval says so. Open it, check the action and
 allow or deny it. “Paused” means the saved history can be sent back to
