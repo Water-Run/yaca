@@ -194,7 +194,8 @@ function M.ui(app_module, directory)
                     local chapters = books[1]
                     local count = 0
                     for _, chapter in ipairs(chapters) do count = count + #chapter.figures end
-                    assert(#chapters + #books[2] >= 100 and count == 20, "incomplete embedded manual")
+                    assert(#chapters >= 12 and #books[2] == #require("yaca.ui.handbook").ORDER and count == 20,
+                        "incomplete embedded manual")
                     for _, group in ipairs(books) do
                         for _, item in ipairs(group) do
                             local parts, problem = require("yaca.ui.markdown").render(item.body, true, nil, true)

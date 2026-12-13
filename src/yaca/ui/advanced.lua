@@ -1,472 +1,346 @@
 --[[
 Author: WaterRun
-Date: 2026-12-13
+Date: 2026-12-14
 File: advanced.lua
-Description: Offline advanced lessons for the built-in guide. Each topic uses the same Markdown renderer and navigation as the illustrated introductory book.
+Description: Bilingual text of the guide topics about working with yaca: a routine for on-site work, older Windows releases, the course of a task, long conversations and their files, and copying from replies. The handbook module numbers and assembles the topics.
 ]]
 
 local M = {}
 
-local zh = {
-    { "从一项检查说起", [[
-有一项每天夜间执行的备份，昨晚没有生成压缩包。现有一份
-`backup.log` 和一份计划任务的说明。怎样请 yaca 帮忙？
+-- Each record holds a topic id and, per language, the title and the Markdown body.
+-- Placeholders such as <<rules>> are filled by the handbook from the live registries.
+M.topics = {
+    { id = "routine",
+      zh = { "现场排障的工作顺序", [[
+到现场检查一台陌生的电脑时，可以按下面的顺序使用 yaca。每一步都会留在
+对话里，事后可以复查，也便于交给同事接手。
 
-## 先划定范围
+1. **划定范围。** 新建对话，把问题所在的文件夹设为工作目录，例如某项服务的
+   日志目录。点击输入框下方的 **R** 切换到 **Readonly**，只允许在工作目录内
+   列出、读取和搜索。
+2. **先取证据。** 请 yaca 读取日志、列出目录或统计错误次数，并引用文件名和
+   行号。在没有 PowerShell 的旧系统上，计数和比对交给内置 Lua。
+3. **分开事实与推测。** 要求它把观察到的现象和可能的原因分别列出，并说明还缺
+   哪些信息。只想弄清一个细节时用随问，主任务不受影响。
+4. **准备修改。** 确定要改的对象之后再放宽权限：切换到 **Std**，或在 **User**
+   模式中只放开需要的那一项。常设规则 **修改配置前先备份** 默认开启，模型会在
+   原文件旁留一份 `.bak` 副本。
+5. **核对结果。** 修改后要求重新读取文件或重新运行检查，不以“已完成”之类的
+   答复为准。确认无误后切回 **Readonly**。
+6. **留下记录。** 用 `/rename` 给对话起一个能辨认的标题，按 `Ctrl+D` 标记。
+   需要交接时，请 yaca 写一段摘要：已核实的事实、做过的改动及恢复办法、尚未
+   解决的问题。
 
-将这两个文件的副本放在 `C:\YacaSample`。打开新对话，选择这个目录，
-切换到 **Readonly**。先核对窗口上方的路径，再输入下列文字。
+> **注意**  命令和 Lua 以当前 Windows 账户的权限运行，可以访问工作目录以外的
+> 位置。在服务器或客户的电脑上，请逐项核对待确认的操作，再选择 **允许**。
 
-> 只查本目录。读 backup.log，列出昨晚最后一次成功和第一次失败的时间。
-> 引用日志行号。资料不足的地方请注明。
-
-若结果指出“拒绝访问”，再问“哪一行说明了运行账号？若没有，请说明
-还要查什么”。这样可以区分日志所载的事实和有待核实的原因。
-
-## 留下可复查的记录
-
-输入 `/rename 夜间备份检查`，然后按 `Ctrl+D` 标记对话。关闭标签后，
-从标记列表再打开它。核对标题、目录、原问题和引文。下面各节沿用这个
-例子，说明程序怎样保存记录和办理一项任务。
+**另请参阅**  在旧版 Windows 上工作；模型工具与权限规则。
 ]] },
-    { "程序、数据与工作目录", [[
-## 三处位置各有用途
+      en = { "A routine for on-site work", [[
+When you examine an unfamiliar computer on site, the following routine keeps
+the work orderly. Every step stays in the conversation, where it can be
+reviewed later or handed over to a colleague.
 
-| 位置 | 用途 |
+1. **Set the scope.** Start a new chat in the folder where the problem lies,
+   such as the log folder of a service. Click **R** below the editor to
+   select **Readonly**, which allows listing, reading and searching inside
+   the workspace only.
+2. **Gather evidence first.** Ask yaca to read logs, list folders or count
+   errors, quoting file names and line numbers. On older systems without
+   PowerShell, leave counting and comparison to the built-in Lua.
+3. **Separate facts from theories.** Ask for the observations and the
+   possible causes in separate lists, together with the information still
+   missing. Use a side question for a single detail; the main task continues.
+4. **Prepare the change.** Widen the permissions only once the target is
+   known: select **Std**, or allow just the required action in **User** mode.
+   The standing rule **Back up before editing configuration** is on by
+   default, so the model leaves a `.bak` copy beside the original file.
+5. **Verify the result.** After a change, ask for a fresh reading or a repeat
+   of the check rather than relying on a reply that says the work is done.
+   Return to **Readonly** afterwards.
+6. **Keep a record.** Give the chat a recognizable title with `/rename` and
+   mark it with `Ctrl+D`. For a handover, ask yaca for a summary of the
+   verified facts, the changes made and how to undo them, and open questions.
+
+> **Caution**  Commands and Lua run with the rights of the current Windows
+> account and can reach locations outside the workspace. On a server or a
+> customer's computer, choose **Allow** only after checking each pending
+> operation.
+
+**See also**  Working on older Windows; Model tools and permission rules.
+]] } },
+
+    { id = "legacy",
+      zh = { "在旧版 Windows 上工作", [[
+yaca 在 Windows XP SP3 至 Windows 11 上使用同一个程序。HTTPS 所需的 TLS 实现
+和根证书已经内置，旧系统无需另装组件。其他差别由程序写进提示词提醒模型，
+**设置 > 提示词** 的 **本机环境提示** 显示这台电脑适用的内容。以下几点也需要
+你留意。
+
+## 没有 PowerShell 时
+Windows XP 和 Windows Server 2003 通常没有 PowerShell，Windows 7 自带的是 2.0
+版，许多新命令和参数都不能用。yaca 只向模型提供本机找得到的命令解释器，
+**设置 > 命令解释器** 显示各自的状态。只有 `cmd.exe` 时，程序建议模型把解析、
+计数、编码转换和日期计算交给内置 Lua，而不是拼接冗长的批处理命令。
+
+## 文字编码
+没有字节顺序标记的文本通常使用本机的 ANSI 代码页：简体中文系统为 GBK，繁体
+中文系统为 Big5。程序会把代码页告诉模型。读取旧日志出现乱码时，在要求中注明
+编码，例如“按 GBK 读取 backup.log”。在代码编辑器中，可以用 **按编码重新打开**
+核对。
+
+## 64 位 Windows 上的文件和注册表视图
+yaca 是 32 位程序，它的文件工具和它启动的命令都在 32 位视图中工作。在 64 位
+Windows 上，访问 `C:\Windows\System32` 时多数文件会被转到
+`C:\Windows\SysWOW64`，注册表的 `HKLM\SOFTWARE` 会被转到
+`HKLM\SOFTWARE\WOW6432Node`。检查 64 位程序的配置时，可以要求通过
+`%SystemRoot%\Sysnative\cmd.exe` 运行命令，以 64 位视图查看。这一路径适用于
+Windows Vista 及以后的 64 位系统。
+
+## 内存、磁盘与网络共享
+物理内存不超过 1 GB 时，程序提示模型分页读取大文件、控制输出长度。旧硬盘、
+U 盘和网络共享读取较慢，可以先让模型读一小段样本，确定方向后再扩大范围。
+
+**另请参阅**  提示词；入门第 6 章“文件与命令”。
+]] },
+      en = { "Working on older Windows", [[
+yaca runs the same program on Windows XP SP3 through Windows 11. The TLS
+implementation and root certificates needed for HTTPS are built in, so older
+systems need no extra components. yaca tells the model about the remaining
+differences in its prompt, and **About this computer** under **Settings >
+Prompts** shows what applies to this computer. The following points also
+deserve your attention.
+
+## Without PowerShell
+Windows XP and Windows Server 2003 usually have no PowerShell, and Windows 7
+ships version 2.0, which lacks many newer commands and parameters. yaca offers
+the model only the shells it finds on the computer; **Settings > Command
+shells** shows their state. When only `cmd.exe` is present, yaca advises the
+model to leave parsing, counting, encoding conversion and date arithmetic to
+the built-in Lua instead of long batch commands.
+
+## Text encodings
+Text without a byte order mark usually uses the ANSI code page of the system:
+GBK on Simplified Chinese Windows and Big5 on Traditional Chinese Windows.
+yaca tells the model the code page. If an old log appears garbled, name the
+encoding in your request, for example "read backup.log as GBK". In the code
+editor, check the text with **Reopen with encoding**.
+
+## File and registry views on 64-bit Windows
+yaca is a 32-bit program, so its file tools and the commands it starts work in
+the 32-bit view. On 64-bit Windows, most requests for `C:\Windows\System32`
+are redirected to `C:\Windows\SysWOW64`, and the registry key `HKLM\SOFTWARE`
+is redirected to `HKLM\SOFTWARE\WOW6432Node`. To inspect the settings of a
+64-bit program, ask for commands to run through
+`%SystemRoot%\Sysnative\cmd.exe`, which sees the 64-bit view. This path is
+available on 64-bit Windows Vista and later.
+
+## Memory, disks and network shares
+With 1 GB of physical memory or less, yaca asks the model to read large files
+in pages and keep its output short. Old disks, USB drives and network shares
+are slow; ask the model to read a small sample first and widen the scope once
+the direction is clear.
+
+**See also**  Prompts; Basics, chapter 6, "Files and commands".
+]] } },
+
+    { id = "loop",
+      zh = { "一次任务的经过", [[
+从发出一条消息到答复完成，称为一轮任务。一轮任务通常包含模型与工具之间的多次
+往返，这一循环称为 **Agent Loop**。
+
+1. 程序把系统提示词、对话记录和本轮可用工具的说明交给所选模型。
+2. 模型直接作答，或提出一项或几项操作，例如读取某个文件。
+3. yaca 按当前权限模式检查每项操作：允许的立即执行；需要判断的另请模型审阅；
+   需要确认的显示在输入框上方，等你决定；禁止的直接拒绝。
+4. 操作结果连同原请求交回模型，模型据此继续检查，或写出答复。
+5. 模型不再提出操作时，本轮结束。
+
+答复中“准备读取某文件”之类的话只是计划。对话里出现相应的步骤和返回内容，才说明
+操作确实执行过。操作失败时，模型会看到错误信息，通常能够自行修正参数再试。
+
+## 内置的界限
+- 一轮任务最多向模型请求 80 次，可在 `config.ini` 的 `[Agent] MaxSteps` 中改为
+  1 至 1000。达到上限时任务停下，对话状态显示 **可继续**。
+- 服务暂时不可用（HTTP 408、429、500、502、503、504 或 529），且答复尚未开始
+  时，程序等待片刻后自动重试，最多两次。等待期间可以停止任务。
+
+停止和继续任务的方法见入门 7.1 和 7.2。
+
+**另请参阅**  长对话与对话文件；入门第 5 章“权限与操作范围”。
+]] },
+      en = { "How a task runs", [[
+A turn runs from the moment you send a message until the reply is complete.
+It usually involves several exchanges between the model and the tools. This
+cycle is called the **Agent Loop**.
+
+1. yaca sends the system prompt, the conversation and descriptions of the
+   tools available in this turn to the selected model.
+2. The model answers, or proposes one or more operations, such as reading a
+   file.
+3. yaca checks each operation against the current permission mode. Allowed
+   operations run at once; operations under review go to a separate model
+   request; operations that need your decision wait above the editor; blocked
+   operations are refused.
+4. The results return to the model with the original request, and the model
+   continues the investigation or writes its answer.
+5. The turn ends when the model proposes no further operation.
+
+A sentence such as "I will read the file" is only a plan. An operation has run
+when its step and result appear in the conversation. When an operation fails,
+the model sees the error and can usually correct its arguments and try again.
+
+## Built-in limits
+- A turn sends at most 80 requests to the model. Change this with
+  `[Agent] MaxSteps` in `config.ini`, from 1 to 1000. At the limit the task
+  stops and the chat shows **Paused**.
+- When the service is temporarily unavailable (HTTP 408, 429, 500, 502, 503,
+  504 or 529) before a reply has started, yaca waits and retries, up to two
+  times. You can stop the task while it waits.
+
+Stopping and resuming a task are described in Basics, sections 7.1 and 7.2.
+
+**See also**  Long conversations and conversation files; Basics, chapter 5,
+"Permissions and approval".
+]] } },
+
+    { id = "context",
+      zh = { "长对话与对话文件", [[
+## 上下文与压缩
+模型一次能处理的内容有限。每次请求除了对话本身，还包括系统提示词、工具说明和
+近来的工具结果。会话上方的 **上下文** 显示上次请求占上下文长度的比例。
+
+估计下一次请求将超过上下文长度的 75% 时，程序先把较早的消息概括为摘要，再继续
+任务；也可以随时选择 **对话 > 压缩上下文**，或输入 `/compact`。摘要分为目标、
+已完成的工作、当前状态和关键事实四部分，最近一次请求及其最新的工具结果原样
+保留。原始消息仍完整地保存在对话文件中。
+
+摘要难免省略细节。需要准确引用时，请模型重新读取原文件，并写明行号或时间。对话
+很长、工作告一段落时，不妨新建对话，在第一条消息中说明下一步和要查的资料。
+
+## 缓存
+一次运行期间，系统提示词保持不变，服务端可以复用缓存，减少用量和首个输出的
+等待时间。服务报告缓存数据时，消息 **信息** 中的 **缓存命中** 显示本次输入有
+多少令牌来自缓存。提示词设置的改动要在重新启动后才生效，原因就在于此。
+
+## 对话文件
+每段对话保存为数据文件夹 `CONTEXT` 下的一个 XML 文件，按工作目录分层存放。文件
+由以下几部分组成：
+
+| 元素 | 内容 |
 | --- | --- |
-| `yaca.exe` 所在目录 | 存放程序和随附的数据文件夹 |
-| `__yaca__` | 本机设置、对话和运行日志 |
-| `C:\YacaSample` | 本次检查的工作文件 |
+| `YacaContext` | 根元素，记录格式版本和保存代数 `generation` |
+| `Header` | 名称、标题、编号 `Id`、时间和状态 |
+| `Session` | 思考等级和累计用量 |
+| `Facts` | 全部原始消息和工具往返 |
+| `ModelView` | 压缩后交给模型的摘要和保留消息的序号 |
 
-对话中提到的相对路径从工作目录算起。工作目录可以和程序分开放置。
-把程序装在 U 盘上，不会使硬盘上的项目文件也随盘移动。
+`Id` 是对话的固定编号，改名不会改变它。两个窗口先后保存同一段对话时，后保存的
+一方若发现磁盘上的代数已经变化，会停止覆盖，以免丢失另一方的内容。单个文件
+不能超过 32 MiB，接近上限时请新建对话。
 
-程序把会话按工作目录分组。在本例中，可从 **关于 yaca** 打开数据
-文件夹，再查看 `CONTEXT\C\YacaSample`。文件夹的层次便于查找原项目。
-网络共享另列在 `CONTEXT\UNC` 下。
+> **注意**  对话文件含有消息、命令输出和文件内容。请勿在 yaca 打开对话时修改
+> 文件；需要查看时，在对话列表的右键菜单中选择 **打开 XML**。
 
-## 换用另一台机器
-
-先退出程序，复制所需资料。新机器的盘符可能不同。先核对目录和账号，
-再继续原任务。Windows 保护的密钥可能需要重新输入。搬动数据文件夹前，
-另存一份完整副本。
+**另请参阅**  一次任务的经过；入门第 9 章“便携数据与项目说明”。
 ]] },
-    { "读懂 config.ini", [[
-`config.ini` 是按用途分节的文本文件。方括号内是节名，等号左边是
-项目名，右边是值。下面摘录了几项，供对照本机设置。
+      en = { "Long conversations and conversation files", [[
+## Context and compaction
+A model can handle only a limited amount of text at once. Besides the
+conversation, each request carries the system prompt, tool descriptions and
+recent tool results. **Context** above the conversation shows the share of the
+context window used by the last request.
 
-```ini
-[Interface]
-SystemTray=1
-CloseToTray=0
-RecentCount=12
+When the next request is estimated to exceed 75% of the context window, yaca
+first condenses earlier messages into a summary and then continues. You can
+also choose **Chat > Compact context**, or enter `/compact`, at any time. The
+summary has four parts: goal, work done, current state and key facts. The
+latest request and its most recent tool results are kept as they are, and the
+original messages remain in full in the conversation file.
 
-[Lua]
-OfferTool=1
-Libraries=1
-```
+A summary may omit details. When accuracy matters, ask the model to read the
+source again and give the line number or time. When a long conversation
+reaches a natural break, consider starting a new chat and stating the next
+step and the material to check in its first message.
 
-此例显示托盘图标。按窗口的关闭按钮会退出程序。若将第二项改成
-`1`，关闭窗口会把程序收到托盘。关闭托盘功能时，原来的选择仍然保留。
+## Caching
+The system prompt stays the same throughout a run, so the service can reuse
+its cache, which reduces usage and the wait for the first output. When the
+service reports it, **Cache hits** in the **Info** of a message shows how many
+input tokens came from the cache. This is also why changes to prompt settings
+take effect only after a restart.
 
-## 试一试
-
-在 **设置 > 常规** 修改最近对话的数量，再打开配置文件，查找
-`RecentCount`。程序把选择写进了文件。标有星号的项目在下次启动时
-才采用新值，改回原值时星号消失。
-
-日常调整宜用设置窗口。直接编辑前先备份，避免用旧副本覆盖刚保存的
-设置。向别人说明故障时，只摘录所需的节，删去密钥、代理和账号资料。
-]] },
-    { "读懂会话 XML", [[
-每段已保存的对话各占一份 XML。可用 **工具 > 代码编辑器** 打开副本，
-查找下列名称。尖括号内的名称指出一项资料的开始和结束。
-
-| 项目 | 记录的内容 |
-| --- | --- |
-| `YacaContext` | 文件格式和本次保存的代数 |
-| `Header` | 名称、标题、编号、日期和状态 |
-| `Session` | 模型用量和思考等级 |
-| `Facts` | 用户、模型和工具的原始记录 |
-| `ModelView` | 压缩后采用的摘要和原记录序号 |
-
-## 为什么要有编号
-
-两个目录都可以有一段叫“夜间备份检查”的对话。改名时，程序保留原有的
-`Id`，另行处理 Windows 文件名中的保留字、符号和重名。任务正在写入时，
-改名可推迟到保存时办理。请在程序中改名。
-
-`generation` 是保存次数的标记。两个窗口先后编辑同一份记录时，
-后保存的窗口若发现磁盘上的版本已经改变，会停止覆盖。此时先保留
-两边的内容，再重新打开磁盘上的一份核对。
-]] },
-    { "一次任务怎样进行", [[
-这段反复进行的工作称为 **Agent Loop**。一次发送可以有数次往返。
-
-1. 程序把本次要求、可用工具的说明和有关的谈话记录交给所选模型。
-2. 模型可以直接回答，也可以提出一个操作，例如读取 `backup.log`。
-3. yaca 核对参数、目录和权限。需要确认时，对话中会列出操作。
-4. 工具把结果交还程序。程序将结果和原请求配成一对，交给模型。
-5. 模型根据结果继续检查，或写出答复。若达到步数限制，程序会停下。
-
-## 怎样看出是否办妥
-
-“准备读取”只说明计划。看到工具名称和返回的行文，才知道实际
-读到了什么。若读到的是“找不到文件”，下一步应核对目录和文件名。
-工具报告失败，模型仍有机会根据错误改正参数。
-
-同一项工作若反复失败，可以按 `Esc` 停止，补充线索后再继续。
-停止不会撤销已经写入磁盘的内容。
-]] },
-    { "权限和操作确认", [[
-## 先核对将要执行的操作
-
-**Readonly** 适合查阅，**Std** 适合一般工作。**User** 可以分别指定
-各类操作的处理方法。执行脚本和命令时，还要考虑当前 Windows 账号本来
-具有的权限。
-
-遇到确认请求时，请先看操作名称、路径和命令。需要核对完整参数时，
-点击 **详情**。选择拒绝后，可以请模型改用只读办法。
-
-## 自主判断
-
-按设置需要自动判断的操作，会交给另一次模型请求审阅。横线随剩余时间
-缩短。等待时间可在权限设置中调整。若没有取得可用的判断，请看对话中
-留下的提示，决定如何处理。
-
-在备份检查中，读取错误行和改写计划任务是两件事。若只需查明原因，
-就不必授权改写。管理员身份也不能代替对操作范围的核对。
-]] },
-    { "长对话与上下文", [[
-模型一次能读的内容有限。每次交给模型的文字还包括工具说明、项目约定
-和前几次操作的结果。窗口下方的用量可供估计。
-
-## 压缩怎样工作
-
-程序估计下次请求将达到上下文容量的四分之三时，会尝试整理较早的
-记录。也可输入 `/compact`。摘要交代目标、已办事项和未决问题，
-近来的请求和工具结果仍供下次使用。原文留在 XML 的 `Facts` 中。
-
-摘要会有遗漏。要核对某一行的具体内容，请让模型重新读取文件，
-并写明日期和行号。对话文件本身有大小限制。工作告一段落时，
-可另开新对话，在第一条消息中说明下一步和应查的资料。
-
-## 继续上次的工作
-
-先读最后一条工具结果，再输入 `/resume`。断线前若正写文件，
-应先检查磁盘上的结果，避免把已经完成的步骤重做一次。
-]] },
-    { "用 Lua 核对数字", [[
-一份日志有许多重复的记录。只要知道错误次数时，可以请模型用内置
-Lua 在本机统计，只交回计数和少数例子。启用工具后仍须遵守权限设置。
-
-## 手工核算
-
-在 **设置 > Lua** 核对工作目录，输入下列脚本，先作语法检查，再运行。
-
-```lua
-local s = assert(fs.read("backup.log", 65536))
-local total = 0
-for line in s:gmatch("[^\r\n]+") do
-    if line:find("ERROR", 1, true) then
-        total = total + 1
-    end
-end
-print(total)
-```
-
-此例只统计文件开头至多 65536 字节内含有大写 ERROR 的非空行。
-一行中出现两次也只算一行。换成整份日志前，请先核对大小和编码。
-
-`fs` 使用工作目录。启用附加库后可用 `require("json")` 读取 JSON，
-或用 `require("text")` 转换文字编码。单次运行有时间和指令数限制。
-]] },
-    { "连接、地区和工具", [[
-连接保存了模型名称、接口、密钥和用量限制。服务商可能把境内和
-境外账号分开管理，也可能把不同业务空间分开计费。请选择签发密钥的
-地区。切换地址时，旧密钥会从编辑框中清除。
-
-## 建议的检查顺序
-
-1. 先用 **测试连接** 确认服务有答复。
-2. 新建对话，请它说出当前目录中一个已知文件的名称。
-3. 再要求读取该文件的第一行。核对工具记录和实际内容。
-4. 若能聊天却没有工具记录，请核对模型是否支持工具调用，以及当前
-   权限和工具开关。
-
-模型服务与远程连接各有用途。前者产生答复，后者指定某次操作应去的
-机器。使用远程连接时，请注明别名。核对远端目录后再操作。
-]] },
-    { "追查一次故障", [[
-## 先把故障缩小到一步
-
-| 现象 | 先查什么 |
-| --- | --- |
-| 能发送，读不到文件 | 窗口上方的工作目录和工具返回的路径 |
-| 读取中文出现乱码 | 用编辑器查看编码，再指定 GBK、Big5 或 UTF-8 |
-| 接口拒绝请求 | 账号地区、型号、密钥和代理 |
-| 对话不能保存 | 程序目录的写入权限、剩余空间和其他窗口 |
-
-对话 XML 记录工作经过。`LOG` 中的日志用来按时间查找程序事件。
-自动备份只复制对话 XML。工作目录中的原文件要另行备份。
-
-## 报告问题
-
-从 **帮助 > 关于 yaca** 记下版本和打包时间。说明 Windows 版本、
-显示比例、所选语言，以及能够重新出现问题的最短操作步骤。
-从 **帮助 > 问题反馈** 打开仓库的问题页。提交前遮住截图中的
-密钥、密码、私人路径和对话内容。
-]] },
-}
-
-local en = {
-    { "A first investigation", [[
-A nightly backup produced no archive. You have a copy of `backup.log`
-and a description of the scheduled task. How should you start?
-
-## Set the limits
-
-Put both copies in `C:\YacaSample`. Start a chat in that folder. Select
-**Readonly** and check the path at the top of the window. Enter the following.
-
-> Read backup.log in this folder only. Give the times of the last success
-> and the first failure last night. Quote line numbers. Point out any gaps.
-
-If the answer mentions access denied, ask which line identifies the
-account running the job. If the log does not say, ask what to check next.
-Keep the observations separate from possible explanations.
-
-## Keep a record
-
-Enter `/rename Nightly backup` and press `Ctrl+D` to mark the chat.
-Close the tab and reopen it from the marked list. Check the title, path,
-original request and references. The following lessons use this example.
-]] },
-    { "Three locations", [[
-| Location | Purpose |
-| --- | --- |
-| Folder containing `yaca.exe` | Program and portable data folder |
-| `__yaca__` | Settings, conversations and program logs |
-| `C:\YacaSample` | Working files for this investigation |
-
-Relative file names start in the workspace. You can keep yaca on a USB
-drive and work on files on a local disk. Moving the drive leaves those
-files on the original computer.
-
-Open the data folder from **About yaca**. Look in `CONTEXT\C\YacaSample`.
-The folder names follow the original path. Network shares have their
-own branch under `CONTEXT\UNC`.
-
-## Changing computers
-
-Close yaca and make a separate copy of the data before moving it.
-Drive letters can change. Check the workspace and account before
-resuming a task. A key protected by Windows may need to be entered again.
-]] },
-    { "Reading config.ini", [[
-Brackets enclose the section name. In each line the setting appears
-on the left of the equals sign and its value on the right. Compare the
-following extract with your own file.
-
-```ini
-[Interface]
-SystemTray=1
-CloseToTray=0
-RecentCount=12
-
-[Lua]
-OfferTool=1
-Libraries=1
-```
-
-This example keeps an icon in the notification area. Closing the window
-exits yaca. Change the second value to `1` to send the window to the
-notification area instead. Turning off the icon retains the preference.
-
-## Try it
-
-Change the number of recent chats under **Settings > General**. Open
-the configuration file and look for `RecentCount`. A star in the settings
-window indicates a saved choice that will take effect at the next start.
-Restore the original value to clear the star.
-
-Use the settings window for routine changes. Before editing the file,
-make a copy. An older copy may lack recent changes. Remove keys, proxy
-details and account names from any excerpt you send to others.
-]] },
-    { "Inside a conversation", [[
-Each saved conversation occupies one XML file. Open a copy in
-**Tools > Code editor**. Look for the following names between angle brackets.
+## Conversation files
+Each conversation is saved as one XML file under `CONTEXT` in the data folder,
+arranged by workspace. The file consists of the following parts:
 
 | Element | Contents |
 | --- | --- |
-| `YacaContext` | File format and save generation |
-| `Header` | Name, title, identity, dates and state |
-| `Session` | Usage and reasoning effort |
-| `Facts` | Original messages and tool exchanges |
-| `ModelView` | Summary and references to retained messages |
+| `YacaContext` | Root element with the format version and the save `generation` |
+| `Header` | Name, title, permanent `Id`, times and state |
+| `Session` | Reasoning level and cumulative usage |
+| `Facts` | Every original message and tool exchange |
+| `ModelView` | Summary given to the model and numbers of retained messages |
 
-## Why keep a number?
+The `Id` identifies a conversation permanently and does not change when it is
+renamed. If two windows save the same conversation, the later one stops when
+it finds a newer generation on disk, so neither loses the other's work. A file
+cannot exceed 32 MiB; start a new chat as it approaches the limit.
 
-Two folders can each contain a chat called Nightly backup. Renaming a
-chat preserves its `Id`. The program handles reserved names, punctuation
-and collisions. A requested rename may wait for a running task to save.
-Use the rename command inside yaca.
+> **Caution**  Conversation files contain messages, command output and file
+> contents. Do not edit a file while its conversation is open in yaca. To
+> inspect it, choose **Open XML** from the context menu of the chat list.
 
-The `generation` attribute changes with each save. When two windows
-edit a chat, the second writer checks for a newer generation on disk.
-If the versions differ, keep both sets of work and reopen the disk copy
-before proceeding.
+**See also**  How a task runs; Basics, chapter 9, "Portable data and project
+instructions".
+]] } },
+
+    { id = "copying",
+      zh = { "复制答复", [[
+对话中的文字可以按不同的范围复制。复制的内容一律使用 Windows 的换行方式，可以
+直接粘贴到记事本。
+
+- **一段代码**：指针停在代码块上，点击出现的 **复制代码**。得到代码原文，不含
+  语言标记。
+- **一条消息**：指向消息，点击时间后面的 **复制**。得到这条消息的 Markdown 原文，
+  不含操作记录和思考过程。
+- **上次答复**：选择 **对话 > 复制上次答复**，或按 `Ctrl+Shift+C`。得到最近一次
+  答复的 Markdown 原文。
+- **部分文字**：选中后按 `Ctrl+C`，得到显示出来的文字。
+- **整篇答复的原文**：选择 **对话 > 查看上次答复**，在查看器中点击 **复制原文**。
+
+复制成功时，状态栏给出提示，并播放 **已复制** 提示音。剪贴板被其他程序占用时，
+稍等片刻再试。
+
+代码块按开头的语言标记着色，例如 `bat`、`ps1`、`lua`、`ini` 和 `json`。请模型
+给出命令时，可以要求它为每段代码标明语言，便于阅读和复制。
+
+**另请参阅**  入门 7.3 至 7.5。
 ]] },
-    { "Following the Agent Loop", [[
-One request may involve several exchanges. The sequence is called
-the **Agent Loop**.
+      en = { "Copying replies", [[
+Text in a conversation can be copied at several levels. Copied text always
+uses Windows line endings and can be pasted directly into Notepad.
 
-1. The program sends the request, relevant conversation and descriptions
-   of available tools to the selected model.
-2. The model may answer directly or propose an operation such as reading
-   `backup.log`.
-3. yaca checks the arguments, location and permissions. An operation
-   requiring approval appears in the conversation.
-4. The tool reports its result. The program matches it to the request
-   and passes the result back to the model.
-5. The model can investigate further or give its answer. The program
-   stops if the step limit is reached.
+- **A code block**: rest the pointer on the block and click **Copy code** when
+  it appears. You get the code as written, without the language tag.
+- **A message**: point to the message and click **Copy** after its time. You
+  get the Markdown source of that message, without steps or reasoning.
+- **The last reply**: choose **Chat > Copy last reply**, or press
+  `Ctrl+Shift+C`. You get the Markdown source of the latest reply.
+- **Part of the text**: select it and press `Ctrl+C` to copy the text as
+  displayed.
+- **The source of a whole reply**: choose **Chat > View last reply** and click
+  **Copy source** in the viewer.
 
-## Checking the result
+The status bar confirms a successful copy and the **Copied** sound plays. If
+another program is holding the clipboard, wait a moment and try again.
 
-An intention to read a file is only a plan. Check the tool entry for
-the actual lines returned. If the file was missing, check the path.
-The model can often correct an argument after seeing an error.
+Code blocks are colored according to their language tag, such as `bat`,
+`ps1`, `lua`, `ini` or `json`. When asking for commands, you can ask the
+model to label each block with its language for easier reading and copying.
 
-Press `Esc` if an operation fails repeatedly. Supply the missing detail
-before continuing. Stopping leaves completed changes in place.
-]] },
-    { "Permission decisions", [[
-Use **Readonly** for an inspection and **Std** for general work. **User**
-allows a separate rule for each kind of action. Commands and scripts
-also have the rights of the Windows account running them.
-
-## When asked for a decision
-
-Read the operation, path and command. Choose **Details** to see the
-arguments. After declining, you can ask for another method.
-
-## Automatic review
-
-For actions subject to automatic review, a separate request asks the
-model to examine the proposal. The line shortens as time runs out.
-Adjust the waiting period in permission settings. If no usable decision
-arrives, read the message attached to the operation.
-
-Reading the failed backup entry and changing the scheduled task are
-separate operations. You can investigate the failure without approving
-a change. Check the scope even when running as an administrator.
-]] },
-    { "Long conversations", [[
-A model can accept only a limited amount of material at once. Tool
-definitions, project instructions and recent results also take space.
-The usage display helps you judge the size of a conversation.
-
-## Compaction
-
-When the estimated request reaches three quarters of the context
-window, yaca tries to summarize earlier work. You can also enter
-`/compact`. The summary records the goal, results and outstanding work.
-Recent requests and tool exchanges remain available. The original
-messages stay in the `Facts` section of the XML file.
-
-A summary may omit a detail. Ask for a fresh reading of a particular
-line when accuracy matters. Give the date and line number. The XML
-file has its own size limit. Start a new chat at a convenient break
-and give the next step and the sources to check.
-
-## Resuming
-
-Read the last tool result before entering `/resume`. If the connection
-failed during a write, check the file on disk first to avoid repeating
-a completed operation.
-]] },
-    { "Checking a count in Lua", [[
-To count recurring errors in a log, ask the model to use the built-in
-Lua interpreter locally. Request the total and a few examples. Permission
-rules still apply when the tool is enabled.
-
-## A manual check
-
-Open **Settings > Lua** and check the workspace. Enter this script,
-check the syntax and run it.
-
-```lua
-local s = assert(fs.read("backup.log", 65536))
-local total = 0
-for line in s:gmatch("[^\r\n]+") do
-    if line:find("ERROR", 1, true) then
-        total = total + 1
-    end
-end
-print(total)
-```
-
-The sample examines up to 65536 bytes from the start. It counts each
-nonempty line containing uppercase ERROR once. Check the size and
-encoding before adapting it to the whole file.
-
-The `fs` functions use the workspace. With the extra libraries enabled,
-`require("json")` provides a JSON reader and `require("text")` provides
-encoding conversion. Time and instruction limits apply to each run.
-]] },
-    { "Connections and tools", [[
-A connection holds a model name, endpoint, key and limits. Providers
-may keep separate accounts in different regions or bill each workspace
-separately. Select the region that issued the key. Changing hosts
-clears the key field.
-
-## Suggested checks
-
-1. Use **Test connection** to check for a reply.
-2. Start a chat and ask for the name of a known file in the workspace.
-3. Ask to read its first line. Compare the tool entry with the file.
-4. If the model answers without a tool entry, check its tool support,
-   the current permissions and the tool settings.
-
-A model connection supplies answers. A remote connection identifies
-the computer for an operation. Name the remote alias explicitly and
-check its working directory before proceeding.
-]] },
-    { "Tracing a fault", [[
-## Isolate one step
-
-| Symptom | Check first |
-| --- | --- |
-| File missing | Workspace and path returned by the tool |
-| Garbled text | Editor encoding, then GBK, Big5 or UTF-8 |
-| Service refuses a request | Region, model, key and proxy |
-| Cannot save a conversation | Folder permissions, disk space and other windows |
-
-The XML records what happened in a chat. The files in `LOG` help you
-locate program events by time. Automatic backups copy the conversation
-XML. Make a separate backup of the working files.
-
-## Reporting a problem
-
-Note the version and packaging time under **Help > About yaca**.
-Include the Windows version, display scale, language and the shortest
-sequence of steps that reproduces the problem. Choose **Help > Report
-an issue** to open the issue tracker. Conceal passwords, keys, private
-paths and conversation text before attaching pictures.
-]] },
+**See also**  Basics, sections 7.3 to 7.5.
+]] } },
 }
-
--- Build independent topic records so a reading position belongs only to its current guide.
---@param language string Active interface language.
---@return table Numbered titles, Markdown bodies and empty illustration lists.
-function M.chapters(language)
-    local result = {}
-    for i, entry in ipairs(language == "zh" and zh or en) do
-        result[i] = { title = i .. ". " .. entry[1], body = entry[2], figures = {} }
-    end
-    return result
-end
 
 return M

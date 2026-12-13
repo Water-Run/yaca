@@ -49,7 +49,7 @@ for _, language in ipairs({ "zh", "en" }) do
         assert(op(f.control(page, "Button", t("next_topic")), "point", 1) == 1)
         local topics = f.control(page, "ListBox")
         local total = op(topics, "count") - 2
-        assert(total >= 100 and op(topics, "option", 1) == t("guide_basic"))
+        assert(total == f.guide_topics(language) and op(topics, "option", 1) == t("guide_basic"))
         f.control(page, "Static", "2 / " .. total)
         assert(op(f.control(page, "Button", t("prev_topic")), "point", 1) == 1)
         f.control(page, "Static", "1 / " .. total)
