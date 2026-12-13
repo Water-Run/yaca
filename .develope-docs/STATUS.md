@@ -1,6 +1,80 @@
 # 当前状态
 
-更新日期：2026-12-13。版本 `1.0.0`（正式版未发布）。
+更新日期：2026-12-14。版本 `1.0.0`（正式版未发布）。
+
+## 2026-12-14 功能扩充后的文档与验收
+
+自 12 月 13 日晚间节点以来新增或改写的模块：
+
+- 设置为十一类：常规、模型连接、权限模式、提示词、外观、提示音、发送方式、远程连接、
+  命令解释器、Lua、备份与日志（`ui/preferences.lua`）。
+- 提示词页（`ui/prompts.lua`、`agent/prompt.lua`）：五种风格，九条常设规则（保护用户
+  主目录、保护系统目录、PowerShell 变量与删除防护、修改配置前先备份默认开启，其余五条
+  默认关闭），只读的本机环境提示，上下文压缩阈值 50–95 %（默认 75 %，即时生效）。
+  风格、规则和 User 附加提示词在启动时冻结，改动重启后生效。
+- 临时 SSH 服务器（`native/sshd.c`、`sshd.lua`、`ui/sshserver.lua`，远程连接页第二个
+  标签，工具菜单直达）：默认端口 2222，密码只在内存，主机密钥 `sshd_host_key`，
+  至多两个会话、每连接三次密码、空闲 10 分钟断开；本机回环可用性检查，经提权
+  `netsh` 增删防火墙规则；“允许模型配置和启动 SSH 服务器”默认开启。
+- 文本查看器（`ui/viewer.lua`）取代代码编辑器：约 128 KB 分页、后台统计行数、高亮
+  自动/关闭/指定语言、外观页“文本查看器自动高亮”、用记事本打开、Markdown 排版视图，
+  拒绝二进制文件。拖放或命令行给出的普通文件在此打开。配置文件改由 Windows 编辑器
+  打开，半小时内的有效保存由运行中的程序接管。
+- 数据位置（`datadir.lua`，常规页）：原地、本机（`%LOCALAPPDATA%\yaca`）、自定义
+  （`yaca-data.txt` 指针）和 `--data`；切换时复制并把原目录改名为 `.moved-时间`，
+  恢复出厂设置把 `config.ini` 改名为 `.reset-时间`，两者都先做重启检查。可移动磁盘
+  上的同盘工作目录记为 `CONTEXT\~`。`--status`、`--commands` 只查找、不创建数据文件夹。
+- Lua 扩展库（`agent/scriptlib.lua`、`agent/scriptlib/`、`native/scriptlib*.c`）：
+  sqlite、lpeg 与 re、regex、csv、date、dump、xml、json、ini、text、path、hash、zlib、
+  base64、diff、glob、archive、pe、只读 win、net、yaml、toml、fmt、url、version、uuid。
+  新依赖 SQLite 3.53.4、LPeg 1.1.0、PCRE2 10.49（无 JIT）、libyaml 0.2.5，均在
+  `tools/deps.lua` 按 SHA-256 锁定；libarchive 另编入 ZIP、ISO 9660 和 raw 读取单元。
+- 提示音 22 种，新增提示信息、确认、警告（代替消息框的系统声音）和 SSH 登录；消息已
+  发送、开始答复、随问答复、上下文已压缩、已复制默认关闭。
+- 密码加密的密钥区分输错密码与数据损坏；连接列表显示密钥状态，提供解锁和取消解锁。
+  `yaca` 工具新增 `mode`（单独开关，默认关闭）和 `ssh_server` 动作，`view` 报告对话框、
+  绘制状态、截断控件和近期界面错误。
+- 上手导引：入门由 README 构建（12 章、20 幅插图），进阶改写为 20 个主题
+  （`ui/handbook.lua`、`advanced.lua`、`settings_book.lua`、`reference_book.lua`、
+  `diagnostics_book.lua`）。
+
+今日实机证据：Windows Server 2008 SP2 x64 上 `--selftest-core` 通过，`--lua-stdio`
+加载 sqlite、re、csv、date 通过，`--selftest-ui` 在 Session 0 与交互桌面均为
+`result=PASS`、`layout issues 0`。构建 `0da25eb…` 曾在启动时因列表重绘检查递归
+溢出而崩溃，`8df68c9` 修复后的构建通过。Windows 11 本机中英文界面自检通过，
+112 项单元测试通过，注释检查 0 违规。
+
+文档同步：两份 README 按当前程序改写并保持章节一一对应（提示词 5.5 节、临时 SSH
+服务器、文本查看器 6.5 节、数据位置 9.1 节、22 种提示音等）；第三方声明加入 SQLite、
+LPeg、PCRE2、libyaml，并补充 libarchive 新增单元的版权人和 NetBSD 红黑树声明；
+`AGENTS.md` 的数据位置约束和版本同步清单更新；两种语言的 40 张配图和 4 段录像
+在中性路径（`D:\yaca` 目录联接）下用 `test/manual_screens.lua`、
+`test/manual_motion.lua` 重拍，常规页不再出现开发机路径。
+
+文档验证（Windows 11，192 DPI，本节文档对应的构建 9,407,488 字节，SHA-256
+`3d70cb72122eda6abb86e9e66036e4ad32e513ef15344298a4a6434c7a943a53`）：三份 RST
+经 docutils 0.23.1 HTML4 渲染 0 警告，正文无残留的行内标记，按中文两列计算无超过
+78 列的行，两份 README 的 49 个编号标题与 24 处图片一一对应；PE 审计通过；
+112 项单元测试通过；注释检查 190 个文件、2,722 项声明，0 违规；中英文配置各运行
+一次 `--selftest-ui`，均为 `guide chapters 12 + 20`、40 幅配图解码、`layout issues 0`、
+`result=PASS`，各 31 张 BMP。按 `credits.notices()` 的解析方式核对了新声明在离线
+致谢页中的分节。
+
+文档核对中发现、尚未修改程序的不一致：
+
+- 进阶导引仍按旧界面描述配置文件和代码编辑器：`settings_book.lua` 的设置一览、
+  `reference_book.lua` 的 config.ini 参考写“在内置编辑器中打开”，
+  `diagnostics_book.lua` 第 33–34、160–164、181–182 行和 `advanced.lua` 第 89 行
+  仍提到内置编辑器或代码编辑器；命令行参数主题只列出 `.md` 文件，未说明其他文件
+  进入文本查看器、压缩包进入解压缩工具。
+- 快捷键页把 `Ctrl+M` 标为“Markdown 查看器”（`help.lua` 使用 `reader` 字符串），
+  实际打开文本查看器；`save_binding` 仍写“保存连接或当前文档”。
+- 项目致谢页的“程序与构建”列表（`credits.lua`）没有 SQLite、LPeg、PCRE2 和
+  libyaml；同页的离线声明取自 `THIRD_PARTY_NOTICES.rst`，已包含它们。
+- 中文提示音页的 `sound_question` 与 `sound_approval` 都显示为“需要确认”，
+  英文分别为 Confirmation 和 Approval needed。
+
+尚待完成：独立人工语义复核、目标资格验证。XP SP3 与 Windows 7 SP1 仍只做逻辑核对。
 
 ## 2026-12-13 晚间：对话样式与 README 重写
 
