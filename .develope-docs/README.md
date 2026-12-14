@@ -15,6 +15,7 @@
 | [CODING-STANDARD.md](CODING-STANDARD.md) | 文件头与注释约束（验收要求） |
 | [RELEASE.md](RELEASE.md) | GitHub Release 命名、附件、旧版兼容与回退 |
 | [STATUS.md](STATUS.md) | 当前状态、已做的验证、待办 |
+| [IMPLEMENTATION-20261214.md](IMPLEMENTATION-20261214.md) | Win2008 拖动与性能实测、Logo 提示、单文件体积、AgentLoop 实现与缺口 |
 | [REVIEW-1.0.0.md](REVIEW-1.0.0.md) | 窗口重构复核范围、早期快照及源码摘要 |
 | [coding-style.txt](coding-style.txt) | 通用代码风格参考 |
 

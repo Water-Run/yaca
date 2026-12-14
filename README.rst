@@ -126,8 +126,10 @@ accept text only.
    the conversation XML and its backups. Later requests may include
    them. Check the picture and its file details before sending.
 
-Replies keep arriving while you read earlier messages. Click the down
-arrow to return to the end. Read a wide table with the horizontal
+Replies keep arriving while you read earlier messages. Scroll up to
+pause automatic scrolling. Click the down arrow to return to the end.
+Clicking a short chat that fits on one screen keeps automatic scrolling
+on. Read a wide table with the horizontal
 scroll bar, or hold ``Shift`` and turn the mouse wheel.
 
 **Recent and marked** lists each chat once, marked chats first, then
@@ -141,7 +143,8 @@ The workspace tree below shows drive letters and folders. Point to a
 node for its full path; on a folder or drive a plus appears, which
 starts a new chat there. Click a heading to fold its section, and the
 arrow in a square to open the full list in a tab. Drag a divider to
-change the pane width or the height of the recent list. Press
+change the pane width or the height of the recent list. Release the
+mouse button to apply the new size or press ``Esc`` to cancel. Press
 ``Ctrl+B`` to hide or show the pane. It folds away on narrow windows.
 
 Drag a tab by its title and release it in the gap between two other

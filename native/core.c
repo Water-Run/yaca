@@ -396,9 +396,13 @@ void yaca_events_dispatch(void)
       lua_setfield(L, -2, "data");
       if (!strcmp(event->source, "secret")) mbedtls_platform_zeroize(event->data, event->size);
     }
+    int dropped = !strcmp(event->source, "ui") &&
+        (!strcmp(event->type, "drop") || !strcmp(event->type, "tabdrop")) ? event->id : 0;
     free(event->data);
     free(event);
-    if (lua_pcall(L, 1, 0, base + 1) != LUA_OK) {
+    int status = lua_pcall(L, 1, 0, base + 1);
+    if (dropped) yaca_ui_finish_drop(dropped);
+    if (status != LUA_OK) {
       WCHAR *wide;
       size_t length = 0;
       const char *message = lua_tolstring(L, -1, &length);

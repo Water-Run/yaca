@@ -1,6 +1,6 @@
 /*
 Author: WaterRun
-Date: 2026-12-13
+Date: 2026-12-14
 File: driver.c
 Description: Test-host-only Win32 bridge for disposable yaca builds. Drives only the child started here and listens only on an ephemeral IPv4 loopback address. Not linked into the GUI.
 */
@@ -315,6 +315,7 @@ static int reachable(HWND window, POINT point)
  * @return int result A scalar or no value for ordinary actions. A sweep returns samples and the selected row.
  *   Viewport returns the full 32-bit position, last valid offset and visible page size.
  *   Highlighted returns the selection endpoints. Bounds returns the four screen edges.
+ *   Split_drag returns the preview and immediate release coordinates. A true fourth argument cancels.
  *   Point checks or clicks an unobscured client point and returns success as an integer.
  *   Children returns a table of direct visible window identifiers. Class returns a control class.
  *   Option reads a bounded fixture list or combo caption. Expanded checks a combo's native popup state.
@@ -570,7 +571,13 @@ static int operate(lua_State *L)
       send_control(window, WM_MOUSEMOVE, MK_LBUTTON, MAKELPARAM(x + MulDiv(arg,i,32) - rc.left,15));
     }
     GetWindowRect(window, &rc);
-    result = send_control(window, WM_LBUTTONUP, 0, MAKELPARAM(x + arg - rc.left, 15));
+    int cancel = lua_toboolean(L, 4);
+    lua_pushinteger(L, rc.left);
+    if (cancel) send_control(window, WM_CANCELMODE, 0, 0);
+    else send_control(window, WM_LBUTTONUP, 0, MAKELPARAM(x + arg - rc.left, 15));
+    if (!GetWindowRect(window, &rc)) return luaL_error(L, "divider vanished on release");
+    lua_pushinteger(L, rc.left);
+    return 2;
   } else if (!strcmp(action, "tab_drop")) {
     HWND dest = (HWND)(INT_PTR)luaL_checkinteger(L, 3);
     luaL_argcheck(L, owned(dest) && GetParent(window) == GetParent(dest), 3, "invalid destination tab");

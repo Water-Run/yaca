@@ -130,6 +130,13 @@ void yaca_events_dispatch(void);
  */
 void yaca_discard_ui_events(const unsigned char *retired, size_t count);
 
+/* Retire drag previews once the application has committed or declined the drop.
+ * @param id int Source handle from a divider or tab drop event.
+ * @return void result No return value.
+ * @effect Restores the committed geometry and releases a matching tab overlay.
+ */
+void yaca_ui_finish_drop(int id);
+
 /* Returns the hidden notify window used for wake-ups and timers.
  * @param none No arguments.
  * @return HWND result Notify window, or NULL before yaca_events_init succeeded.

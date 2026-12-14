@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-13
+Date: 2026-12-14
 File: workflow.lua
 Description: Real desktop workflows for navigation, local commands, stable XML names, queued rename, backup selection, remote tool permissions and read-only help.
 ]]
@@ -43,7 +43,11 @@ f.case("Hover actions, live rename, list selection and documentation", function(
     assert(config.load(data).marked[list[1].hash] and op(main, "text") == "New chat  -  yaca")
     local splitter = f.control(main, "Button", "Resize navigation pane")
     local width = op(dock, "width")
-    op(splitter, "split_drag", 72)
+    local origin = op(splitter, "left")
+    local moved, cancelled = op(splitter, "split_drag", 72, true)
+    assert(moved > origin and cancelled == origin, "cancelled divider did not return")
+    local preview, released = op(splitter, "split_drag", 72)
+    assert(preview > origin and math.abs(preview - released) <= 1, "divider snapped back at release")
     f.wait(350)
     assert(op(dock, "width") > width)
     send(main, "/commands tab")

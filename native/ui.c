@@ -1,6 +1,6 @@
 /*
 Author: WaterRun
-Date: 2026-12-13
+Date: 2026-12-14
 File: ui.c
 Description: Win32 UI binding, including DPI-scaled drawing for native buttons and history rows, keyboard navigation, Unicode clipboard access and RichEdit rendering.
 */
@@ -1524,7 +1524,9 @@ static LRESULT CALLBACK history_proc(HWND window, UINT message, WPARAM wparam, L
   if (id && h->tip && (message == WM_LBUTTONDOWN || message == WM_LBUTTONUP || message == WM_MOUSEWHEEL ||
       message == WM_VSCROLL || message == WM_SIZE)) SendMessageW(h->tip, TTM_POP, 0, 0);
   if (id && h->pinned) {
-    if (message == WM_PAINT && (h->drag_to || yaca_fx_value(window, YACA_SETTLE, 0))) { paint_order(h); return 0; }
+    /* Keep the same buffered row renderer across press, drag, release and settlement. */
+    if (message == WM_ERASEBKGND) return TRUE;
+    if (message == WM_PAINT) { paint_order(h); return 0; }
     if (h->drag_from && (message == WM_CAPTURECHANGED || message == WM_CANCELMODE || message == WM_SHOWWINDOW ||
         message == LB_RESETCONTENT || message == WM_DESTROY || message == WM_MOUSEWHEEL || message == WM_VSCROLL))
       stop_bookmark_drag(h);
@@ -1752,7 +1754,7 @@ static void paint_order(ui_handle *h)
   int first = (int)SendMessageW(window, LB_GETTOPINDEX, 0, 0);
   int count = (int)SendMessageW(window, LB_GETCOUNT, 0, 0);
   int selected = (int)SendMessageW(window, LB_GETCURSEL, 0, 0);
-  int from = h->drag_from - 1;
+  int from = h->drag_to ? h->drag_from - 1 : -1;
   int gap = yaca_fx_value(window, YACA_REORDER, (h->drag_to - 1) * height);
   int settle = yaca_fx_value(window, YACA_SETTLE, 0);
   int floating = from >= 0 ? from : settle ? (h->pinned ? h->landing - 1 : selected) : -1;
@@ -2091,6 +2093,28 @@ static void finish_strip(void)
   drag_count = 0;
 }
 
+/* Hand a finished preview back to the real controls after the queued drop handler has run.
+ * @param id int Source of the completed drop, possibly retired by the handler.
+ * @return void result No return value.
+ * @effect Reveals the committed tab order or reconciles a clamped, unchanged or rejected divider move.
+ */
+void yaca_ui_finish_drop(int id)
+{
+  if (id < UI_FIRST_ID || id >= UI_MAX_HANDLES) return;
+  ui_handle *h = g_handles + id;
+  if (!h->window || h->drag_from) return;
+  if (drag_layer && drag_count && drag_tabs[drag_source].id == id) {
+    finish_strip();
+  } else if (!strcmp(h->symbol, "split") || !strcmp(h->symbol, "divider")) {
+    RECT actual;
+    if (!GetWindowRect(h->window, &actual)) return;
+    MapWindowPoints(NULL, GetParent(h->window), (POINT *)&actual, 2);
+    if (actual.left != h->requested.left || actual.top != h->requested.top)
+      SetWindowPos(h->window, NULL, h->requested.left, h->requested.top, 0, 0,
+                   SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOSIZE);
+  }
+}
+
 /* Collect the visible, variable-width controls once, in visual order.
  * @param source HWND Captured document title.
  * @return int result True if a nonactivating drag layer was created.
@@ -2363,7 +2387,10 @@ static LRESULT CALLBACK button_proc(HWND window, UINT message, WPARAM wparam, LP
   if (id && g_handles[id].tab == 1) {
     ui_handle *tab = &g_handles[id];
     POINT pt = { (short)LOWORD(lparam), (short)HIWORD(lparam) };
+    if (message == WM_DESTROY && drag_layer && drag_count && drag_tabs[drag_source].id == id)
+      finish_strip();
     if (message == WM_LBUTTONDOWN && (wparam & MK_LBUTTON)) {
+      if (drag_layer) finish_strip();
       SetCapture(window);
       if (GetCapture() == window) {
         g_tab_down = pt;
@@ -2389,7 +2416,7 @@ static LRESULT CALLBACK button_proc(HWND window, UINT message, WPARAM wparam, LP
         RECT face;
         GetClientRect(window, &face);
         tab->drag_from = 0;
-        finish_strip();
+        if (!target) finish_strip();
         ReleaseCapture();
         if (target) yaca_event_push("ui", id, "tabdrop", target, NULL, 0);
         else if (!moving && PtInRect(&face, pt)) yaca_event_push("ui", id, "click", 0, NULL, 0);
@@ -2432,13 +2459,16 @@ static LRESULT CALLBACK button_proc(HWND window, UINT message, WPARAM wparam, LP
       pos = vertical ? max(scale(46), min(bounds.bottom - scale(36), pos)) :
             max(scale(190), min(min(scale(580), bounds.right - scale(520)), pos));
       /* Only the six-pixel grip moves until drop. Avoid rewrapping the document and tree at pointer frequency. */
-      if (message == WM_MOUSEMOVE && split->drag_top != pos) {
+      if (split->drag_top != pos) {
         split->drag_top = pos;
         SetWindowPos(window, NULL, vertical ? split->requested.left : pos, vertical ? pos : split->requested.top,
                      0, 0, SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOSIZE);
       }
       if (message == WM_LBUTTONUP) {
+        /* ReleaseCapture sends WM_CAPTURECHANGED synchronously. Only cancellation restores the origin. */
+        split->drag_from = 0;
         ReleaseCapture();
+        InvalidateRect(window, NULL, FALSE);
         yaca_event_push("ui", id, "drop", MulDiv(pos, 96, g_dpi), NULL, 0);
       }
       return 0;
@@ -3364,10 +3394,15 @@ static LRESULT CALLBACK top_proc(HWND window, UINT message, WPARAM wparam, LPARA
     if (id) {
       PAINTSTRUCT ps;
       HDC target = BeginPaint(window, &ps);
-      if (!IsRectEmpty(&ps.rcPaint)) {
-        HDC dc = yaca_surface_begin(target, ps.rcPaint);
-        paint_window(&g_handles[id], dc);
-        yaca_surface_end(target, dc, ps.rcPaint);
+      /* Tile tall divider trails and large invalidations to stay inside the shared bitmap limit. */
+      for (int top = ps.rcPaint.top; top < ps.rcPaint.bottom; top += 256) {
+        for (int left = ps.rcPaint.left; left < ps.rcPaint.right; left += 2560) {
+          RECT band = {left, top, min(left + 2560, ps.rcPaint.right), min(top + 256, ps.rcPaint.bottom)};
+          HDC dc = yaca_surface_begin(target, band);
+          paint_window(&g_handles[id], dc);
+          yaca_surface_end(target, dc, band);
+          if (dc == target) break;
+        }
       }
       EndPaint(window, &ps);
       return 0;
@@ -3698,10 +3733,15 @@ static void track_reader(int id, int direction)
   if (!view->chat || view->flag || view->sizing || !GetScrollInfo(view->window, SB_VERT, &info)) return;
   int end = max(info.nMin, info.nMax - max(0, (int)info.nPage - 1));
   int paused = info.nPage && end > info.nMin && (direction < 0 || info.nPos < end - scale(3));
-  /* After the scrollbar disappears, RichEdit can retain the range of the small creation
-     rectangle. A click on a single screen of text must not suspend later streaming. */
-  if (paused && info.nPos == info.nMin && !(GetWindowLongW(view->window, GWL_STYLE) & WS_VSCROLL))
-    paused = 0;
+  /* Older RichEdit can report a nonzero thumb and an obsolete page size after a short reply.
+     Use actual document geometry if both ends fit, even when the style still has WS_VSCROLL. */
+  if (paused && SendMessageW(view->window, EM_GETFIRSTVISIBLELINE, 0, 0) == 0) {
+    RECT client;
+    POINTL end_point = {0, -1};
+    SendMessageW(view->window, EM_POSFROMCHAR, (WPARAM)&end_point, rich_length(view->window));
+    if (GetClientRect(view->window, &client) && end_point.y >= 0 &&
+        end_point.y + scale(20) <= client.bottom) paused = 0;
+  }
   SCROLLINFO horizontal = {.cbSize = sizeof(horizontal), .fMask = SIF_POS | SIF_PAGE};
   if (GetScrollInfo(view->window, SB_HORZ, &horizontal) && horizontal.nPage && horizontal.nPos > 0)
     paused = 1;
@@ -5173,7 +5213,7 @@ static int l_ui_create(lua_State *L)
     break;
   case UI_BUTTON:
     class_name = L"BUTTON";
-    style |= WS_TABSTOP | BS_OWNERDRAW;
+    style |= WS_TABSTOP | BS_OWNERDRAW | WS_CLIPSIBLINGS;
     break;
   case UI_GUTTER:
   case UI_LOGO:
@@ -5183,7 +5223,7 @@ static int l_ui_create(lua_State *L)
   case UI_TREE:
     class_name = WC_TREEVIEWW;
     if (option_flag(L, "workspace_tree")) style |= TVS_NOTOOLTIPS;
-    style |= WS_TABSTOP | TVS_HASBUTTONS | TVS_HASLINES | TVS_LINESATROOT | TVS_SHOWSELALWAYS | TVS_DISABLEDRAGDROP;
+    style |= WS_TABSTOP | WS_CLIPSIBLINGS | TVS_HASBUTTONS | TVS_HASLINES | TVS_LINESATROOT | TVS_SHOWSELALWAYS | TVS_DISABLEDRAGDROP;
     break;
   case UI_BOOK:
     class_name = WC_TABCONTROLW;
@@ -5200,7 +5240,7 @@ static int l_ui_create(lua_State *L)
   case UI_LIST:
     class_name = L"LISTBOX";
     if (option_flag(L, "multiple")) style |= LBS_EXTENDEDSEL;
-    style |= WS_TABSTOP | WS_VSCROLL | LBS_NOTIFY | LBS_HASSTRINGS | LBS_OWNERDRAWFIXED | LBS_NOINTEGRALHEIGHT;
+    style |= WS_TABSTOP | WS_CLIPSIBLINGS | WS_VSCROLL | LBS_NOTIFY | LBS_HASSTRINGS | LBS_OWNERDRAWFIXED | LBS_NOINTEGRALHEIGHT;
     break;
   case UI_LABEL:
     class_name = L"STATIC";
@@ -5444,6 +5484,7 @@ static int l_ui_destroy(lua_State *L)
   for (index = UI_FIRST_ID; index < UI_MAX_HANDLES; index++) {
     HWND candidate = g_handles[index].window;
     if (candidate != NULL && (candidate == window || IsChild(window, candidate))) {
+      if (drag_layer && drag_count && drag_tabs[drag_source].id == index) finish_strip();
       yaca_fx_cancel(candidate, 0);
       if (g_handles[index].kind == UI_WINDOW) yaca_fx_owner(NULL);
       retired[index] = 1;
