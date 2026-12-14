@@ -108,7 +108,7 @@ f.case("Hover actions, live rename, list selection and documentation", function(
     send(main, "/rename 服务器日志")
     assert(sessions.path(data, before.id))
     f.answer(peer, f.stream("openai", "RESULT_READY"))
-    f.expect(main, "RESULT_READY")
+    f.finished(main, "RESULT_READY")
     -- Wait for deferred renaming after completion, independently of machine speed.
     --@param none Captures the fixture data directory.
     --@return table|nil Matching post-rename catalog row.
@@ -159,7 +159,7 @@ f.case("RDP alias, additional instructions and user denial", function(root, data
     local final, answer = f.request()
     assert(answer.messages[#answer.messages].content:find("denied", 1, true))
     f.answer(final, f.stream("openai", "RDP_DENIED"))
-    f.expect(main, "RDP_DENIED")
+    f.finished(main, "RDP_DENIED")
     op(main, "close")
     f.exit(0)
 end)

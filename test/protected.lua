@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-13
+Date: 2026-12-14
 File: protected.lua
 Description: Real Win32 model protection tests. A private fixture uses fake credentials with a synthetic server and checks cancellation, wrong passwords and resuming exactly once.
 ]]
@@ -106,7 +106,7 @@ f.case("Windows key defaults, password hint, cancel, retry and single delivery",
     assert(header:find("Bearer " .. api_key, 1, true), "protected credential was not applied")
     assert(bytes:find(message, 1, true), "draft was not resumed")
     f.answer(peer, f.stream("openai", "KEY_ACCEPTED"))
-    f.expect(main, "KEY_ACCEPTED")
+    f.finished(main, "KEY_ACCEPTED")
     assert(not wire.request(200))
     assert(op(editor, "text") == "")
     op(main, "close")
@@ -155,7 +155,7 @@ if secret.windows_available() then
         local peer, header = wire.request(15000)
         assert(peer and header:find("Bearer " .. key, 1, true))
         f.answer(peer, f.stream("openai", "LOCAL_ACCEPTED"))
-        f.expect(main, "LOCAL_ACCEPTED")
+        f.finished(main, "LOCAL_ACCEPTED")
         assert(not wire.request(200))
         op(main, "close")
         f.exit(0)

@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-13
+Date: 2026-12-14
 File: recovery.lua
 Description: Verify archival consent, untouched XML, local repair draft creation and an explicitly requested loopback conversation from a recovery window.
 ]]
@@ -43,7 +43,7 @@ f.case("Recovery after a damaged INI", function(root, data)
     local private = f.wire.private_paste()
     if private then
         assert(op(f.control(dialog, "Button", t("repair_copy")), "point", 1) == 1)
-        f.control(dialog, "Button", t("copied"))
+        f.control(dialog, "Static", t("prompt_copied"))
     end
     assert(op(f.control(dialog, "Button", t("repair_draft")), "point", 1) == 1)
     f.wait(300)
@@ -89,7 +89,7 @@ f.case("Unreadable XML repair chat", function(root, data)
     assert(value == require("yaca.util").lf(shown) and value:find("context.lua", 1, true))
     assert(not value:find("PRIVATE_RECOVERY_MARKER", 1, true))
     f.answer(peer, f.stream("openai", "CHECK_ONLY"))
-    f.expect(main, "CHECK_ONLY")
+    f.finished(main, "CHECK_ONLY")
     assert(native.fs_read(path) == damaged and op(original, "text") == "Retain original draft")
     op(original, "text", "")
     f.wait(240)

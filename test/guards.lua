@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-13
+Date: 2026-12-14
 File: guards.lua
 Description: Verify that the native close and restart paths examine live editor content even when the deferred syntax pass has not run. No restart is accepted and no elevation is requested.
 ]]
@@ -77,7 +77,7 @@ f.case("Close and restart with a pending editor event", function(root, data)
     dismiss("Restart application", "Finish or stop the following work", 1)
     f.answer(peer, f.stream("openai", "BUSY_DONE"))
     f.menu(main, 1008)
-    f.expect(main, "BUSY_DONE")
+    f.finished(main, "BUSY_DONE")
     op(main, "close")
     f.exit(0)
 end)

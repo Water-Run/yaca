@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-13
+Date: 2026-12-14
 File: tasks.lua
 Description: Verify overlapping model requests, side questions, approval routing and independent editor state using a real private GUI, two protocols and synthetic loopback replies.
 ]]
@@ -66,7 +66,7 @@ f.case("Concurrent tabs, deferred approval, XML, history, overflow", function(ro
     local peer, other = f.request()
     verify(other, "SECOND", false)
     f.answer(peer, f.stream("openai", "SECOND_DONE"))
-    assert(not f.expect(main, "SECOND_DONE"):find("FIRST"))
+    assert(not f.finished(main, "SECOND_DONE"):find("FIRST"))
     op(second, "text", "unsent draft")
     f.answer(pending, f.stream("openai", nil, calls))
     local attention = "Approval needed · FIRST"
@@ -81,7 +81,7 @@ f.case("Concurrent tabs, deferred approval, XML, history, overflow", function(ro
     local tail, result = f.request()
     verify(result, "FIRST", true)
     f.answer(tail, f.stream("openai", "FIRST_DONE"))
-    assert(not f.expect(main, "FIRST_DONE"):find("SECOND"))
+    assert(not f.finished(main, "FIRST_DONE"):find("SECOND"))
     assert(not native.fs_stat(root .. "\\proof.txt"))
     local scope = menu(main, 1204, "Permissions")
     f.control(scope, "Static", "Std")
@@ -180,7 +180,7 @@ for _, protocol in ipairs({ "openai", "anthropic" }) do
         assert(not f.expect(main, "MAIN_PENDING"):find("SIDE_"))
         op(side, "close")
         assert(wire.respond(primary, tail))
-        f.expect(main, "MAIN_FINISHED")
+        f.finished(main, "MAIN_FINISHED")
         local records = sessions.list(data)
         assert(#records == 1)
         local history = assert(sessions.load(data, records[1].id)).messages

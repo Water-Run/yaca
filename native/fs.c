@@ -1,6 +1,6 @@
 /*
 Author: WaterRun
-Date: 2026-12-13
+Date: 2026-12-14
 File: fs.c
 Description: UTF-8 file system and system information functions built on wide-character Win32 APIs, so non-ASCII paths work on every supported Windows version.
 */
@@ -253,53 +253,187 @@ static HANDLE create_sibling_temp(const WCHAR *path, WCHAR *temporary)
   return INVALID_HANDLE_VALUE;
 }
 
-/* Lua: fs_write(path, bytes, exclusive) commits a file through a sibling temporary file.
- * @param L lua_State* Lua path and bytes, with an optional true flag to forbid replacement.
- * @return int result 1 on success (true), 2 on failure (nil, message).
- * @effect Creates, flushes and renames a temporary file; leaves the old file intact on failure.
- * @error Raises on invalid arguments or insufficient memory for the temporary name.
+/* Publish a full file on either the Lua thread or a checkpoint worker.
+ * @param path const_WCHAR* Final file name.
+ * @param data const_char* Immutable content for the duration of the call.
+ * @param size size_t Number of bytes to write.
+ * @param exclusive int Nonzero to require an unused destination name.
+ * @param stage const_char** Receives the failed operation for diagnostics.
+ * @return DWORD result Zero if committed, otherwise a Windows error code.
+ * @effect Flushes a new sibling file before renaming it into place.
+ * @ownership Releases the temporary path and closes the output handle on all paths.
  */
-static int l_fs_write(lua_State *L)
+static DWORD publish_bytes(const WCHAR *path, const char *data, size_t size, int exclusive, const char **stage)
 {
-  size_t size = 0;
-  const char *data = luaL_checklstring(L, 2, &size);
-  WCHAR *path = yaca_check_wide(L, 1);
   size_t length = wcslen(path);
   WCHAR *temporary = (WCHAR *)malloc((length + 40) * sizeof(WCHAR));
-  HANDLE file;
-  if (temporary == NULL) {
-    free(path);
-    return luaL_error(L, "out of memory");
-  }
-  file = create_sibling_temp(path, temporary);
+  *stage = "create";
+  if (!temporary) return ERROR_NOT_ENOUGH_MEMORY;
+  HANDLE file = create_sibling_temp(path, temporary);
   if (file == INVALID_HANDLE_VALUE) {
     DWORD code = GetLastError();
-    free(path);
     free(temporary);
-    return yaca_push_win_error(L, "create", code);
+    return code;
   }
+  *stage = "write";
   if (!yaca_write_all(file, data, size) || !FlushFileBuffers(file)) {
     DWORD code = GetLastError();
     CloseHandle(file);
     DeleteFileW(temporary);
-    free(path);
     free(temporary);
-    return yaca_push_win_error(L, "write", code);
+    return code ? code : ERROR_WRITE_FAULT;
   }
   CloseHandle(file);
+  *stage = "replace";
   DWORD flags = MOVEFILE_WRITE_THROUGH;
-  if (!lua_isboolean(L, 3) || !lua_toboolean(L, 3)) flags |= MOVEFILE_REPLACE_EXISTING;
+  if (!exclusive) flags |= MOVEFILE_REPLACE_EXISTING;
   if (!MoveFileExW(temporary, path, flags)) {
     DWORD code = GetLastError();
     DeleteFileW(temporary);
-    free(path);
     free(temporary);
-    return yaca_push_win_error(L, "replace", code);
+    return code;
   }
-  free(path);
   free(temporary);
+  return 0;
+}
+
+/* Lua: fs_write(path, bytes, exclusive) commits a file through a sibling temporary file.
+ * @param L lua_State* Lua path and bytes, with an optional true flag to forbid replacement.
+ * @return int result 1 on success (true), 2 on failure (nil, message).
+ * @effect Creates, flushes and renames a temporary file, keeping the old file intact on failure.
+ * @error Raises on invalid arguments or insufficient memory for path conversion.
+ */
+static int l_fs_write(lua_State *L)
+{
+  size_t size;
+  const char *data = luaL_checklstring(L, 2, &size), *stage;
+  WCHAR *path = yaca_check_wide(L, 1);
+  DWORD code = publish_bytes(path, data, size, lua_isboolean(L, 3) && lua_toboolean(L, 3), &stage);
+  free(path);
+  if (code) return yaca_push_win_error(L, stage, code);
   lua_pushboolean(L, 1);
   return 1;
+}
+
+/* @struct checkpoint_job One existing conversation being replaced under its exclusive XML lock.
+ * @field id LONG Scheduler key independent of window handles.
+ * @field path WCHAR* Owned absolute XML path validated by the mirror resolver.
+ * @field lock HANDLE Delete-on-close writer lock acquired under the workspace lock.
+ * @field expected unsigned_char[32] Last published SHA-256 from the caller.
+ * @field size size_t Bounded serialized XML length.
+ * @field bytes char[] Private snapshot with no references into the Lua heap.
+ */
+typedef struct checkpoint_job {
+  LONG id;
+  WCHAR *path;
+  HANDLE lock;
+  unsigned char expected[32];
+  size_t size;
+  char bytes[];
+} checkpoint_job;
+
+/* Verify the previous generation without parsing XML or touching the Lua state.
+ * @param job const_checkpoint_job* Snapshot and revision protected by the per-file writer lock.
+ * @return DWORD result Zero for an exact match, ERROR_REVISION_MISMATCH for a conflict or a read error.
+ * @effect Reads up to 32 MiB from the current file, rejecting directories and reparse points.
+ * @ownership Releases the input handle and incremental hash context.
+ */
+static DWORD verify_checkpoint(const checkpoint_job *job)
+{
+  HANDLE file = CreateFileW(job->path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING,
+                            FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_SEQUENTIAL_SCAN, NULL);
+  if (file == INVALID_HANDLE_VALUE) return GetLastError();
+  BY_HANDLE_FILE_INFORMATION info;
+  DWORD error = ERROR_REVISION_MISMATCH;
+  unsigned char block[65536], digest[32];
+  mbedtls_sha256_context hash;
+  mbedtls_sha256_init(&hash);
+  if (GetFileInformationByHandle(file, &info) && !info.nFileSizeHigh && info.nFileSizeLow <= 32u * 1024 * 1024 &&
+      !(info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) &&
+      !mbedtls_sha256_starts(&hash, 0)) {
+    DWORD n;
+    while (ReadFile(file, block, sizeof(block), &n, NULL)) {
+      if (!n) {
+        if (!mbedtls_sha256_finish(&hash, digest) && !memcmp(digest, job->expected, 32)) error = 0;
+        break;
+      }
+      if (mbedtls_sha256_update(&hash, block, n)) break;
+    }
+  }
+  mbedtls_sha256_free(&hash);
+  CloseHandle(file);
+  return error;
+}
+
+/* Commit an immutable snapshot and notify the waiting turn only after releasing its lock.
+ * @param argument LPVOID Owned checkpoint_job, never a Lua object.
+ * @return DWORD result Thread exit status zero. The event carries the actual result.
+ * @effect Checks both digests and atomically replaces the XML only on a revision match.
+ * @ownership Disposes of the snapshot, path and delete-on-close handle on every exit.
+ */
+static DWORD WINAPI checkpoint_worker(LPVOID argument)
+{
+  checkpoint_job *job = argument;
+  unsigned char digest[32];
+  const char *stage = "verify";
+  DWORD code = verify_checkpoint(job);
+  if (!code && mbedtls_sha256((const unsigned char *)job->bytes, job->size, digest, 0)) code = ERROR_INVALID_DATA;
+  if (!code) code = publish_bytes(job->path, job->bytes, job->size, 0, &stage);
+  LONG id = job->id;
+  CloseHandle(job->lock);
+  free(job->path);
+  free(job);
+  yaca_event_push("commit", id, code ? stage : "saved", code, code ? NULL : (const char *)digest, code ? 0 : 32);
+  return 0;
+}
+
+/* Lua: fs_checkpoint(path, bytes, revision) transfers an existing-file write to a worker.
+ * @param L lua_State* Absolute path, complete XML and previous raw SHA-256, under the workspace lock.
+ * @return int result One job id on success, or nil and an error message on failure.
+ * @effect Acquires the per-file lock before returning control to the Lua scheduler.
+ * @ownership Transfers the lock and copies of both strings to the worker only after thread creation.
+ * @error Raises for malformed arguments, excessive length or an invalid digest.
+ */
+static int l_fs_checkpoint(lua_State *L)
+{
+  static LONG sequence;
+  size_t size, length;
+  const char *bytes = luaL_checklstring(L, 2, &size);
+  const char *revision = luaL_checklstring(L, 3, &length);
+  luaL_argcheck(L, size && size <= 32u * 1024 * 1024, 2, "invalid checkpoint length");
+  luaL_argcheck(L, length == 32, 3, "invalid checkpoint revision");
+  WCHAR *path = yaca_check_wide(L, 1);
+  WCHAR *side = malloc((wcslen(path) + 12) * sizeof(WCHAR));
+  checkpoint_job *job = malloc(sizeof(*job) + size);
+  DWORD code = ERROR_NOT_ENOUGH_MEMORY;
+  if (side && job) {
+    wcscpy(side, path);
+    wcscat(side, L".yaca-lock");
+    job->lock = CreateFileW(side, GENERIC_WRITE | DELETE, 0, NULL, CREATE_NEW,
+                            FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE, NULL);
+    code = GetLastError();
+    if (job->lock != INVALID_HANDLE_VALUE) {
+      LONG id = InterlockedIncrement(&sequence);
+      job->id = id;
+      job->path = path;
+      job->size = size;
+      memcpy(job->bytes, bytes, size);
+      memcpy(job->expected, revision, 32);
+      HANDLE thread = CreateThread(NULL, 0, checkpoint_worker, job, 0, NULL);
+      if (thread) {
+        CloseHandle(thread);
+        free(side);
+        lua_pushinteger(L, id);
+        return 1;
+      }
+      code = GetLastError();
+      CloseHandle(job->lock);
+    }
+  }
+  free(side);
+  free(job);
+  free(path);
+  return yaca_push_win_error(L, "start checkpoint", code);
 }
 
 /* Run a non-yielding storage transaction while holding an exclusive temporary file.
@@ -780,6 +914,7 @@ static const luaL_Reg fs_functions[] = {
   {"fs_read_at", l_fs_read_at},
   {"fs_open_read", l_fs_open_read},
   {"fs_write", l_fs_write},
+  {"fs_checkpoint", l_fs_checkpoint},
   {"fs_locked", l_fs_locked},
   {"sha256", l_sha256},
   {"base64", l_base64},

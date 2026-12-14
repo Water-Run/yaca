@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-13
+Date: 2026-12-14
 File: timeline.lua
 Description: Drive a split provider response to verify timestamps, measured streaming speed, transient reasoning disclosure and message actions without writing to the user clipboard.
 ]]
@@ -42,7 +42,7 @@ f.case("Conversation timing and disclosure", function(root, data)
     f.expect(main, "synthetic reasoning sample")
     f.wait(1090)
     assert(f.wire.respond(peer, tail, false))
-    f.expect(main, "Show reasoning")
+    f.finished(main, "Show reasoning")
     f.wait(300)
     local rich = f.rich(main)
     local text = op(rich, "text")

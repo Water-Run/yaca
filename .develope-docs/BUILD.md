@@ -165,6 +165,7 @@ build/host/lua.exe test/shells.lua
 | `test/cli.lua` | 重定向三种访问级别下的状态、JSON 和过滤后命令，检查敏感字段缺席 |
 | `test/transport.lua` | HTTP 分块、断流、空正文、代理、连接失败，以及两种模型协议的 503 重试、401 和不完整响应 |
 | `test/large_context.lua` | 记录 XML 大小、目录扫描、读取及保存耗时，不含排版 |
+| `test/checkpoints.lua` | 大会话分段编码和后台提交时的计时器响应，验证过期版本、插入和停止时序 |
 | `test/shells.lua` | 运行本机可用的 Windows PowerShell 和 pwsh |
 | `test/sshd.lua` | 用 Windows 自带的 OpenSSH 客户端连接只监听 127.0.0.1 的临时 SSH 服务器：正确密码下经 exec 运行命令并核对主机指纹，拒绝错误密码，分别在有无伪终端时打开 shell。需要本机有 `ssh.exe` |
 | `test/codecopy.lua` | 对话中代码块的“复制代码”按钮：初始隐藏，指针停在代码块上时出现，移开后隐藏，不触碰剪贴板 |

@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-13
+Date: 2026-12-14
 File: app.lua
 Description: Application frame, independent conversation agents and embedded utility pages. Shared preferences propagate between turns while live permissions stay local to each chat.
 ]]
@@ -1677,6 +1677,7 @@ end
 --@return nil No return value.
 --@effect Cancels outstanding work, releases timers and terminates the native event loop.
 function M.quit(app, confirmed)
+    if app.quitting then return end
     local extracting = tabs.find(app.tabs, "zip")
     if extracting and extracting.running then
         tabs.select(extracting)
@@ -1716,7 +1717,20 @@ function M.quit(app, confirmed)
             if chat.agent.running then loop.cancel(chat.agent) end
         end
     end
-    native.ui_quit(0)
+    -- Keep dispatching worker completions until already accepted generations have been published.
+    --@param none Examines the closing application's live conversations.
+    --@return nil No return value.
+    --@effect Defers exit while a checkpoint owns its file, without initiating another model request.
+    local function exit_when_saved()
+        for _, tab in ipairs(app.tabs.items) do
+            if tab.chat and tab.chat.agent.saving then
+                sched.after(30, exit_when_saved)
+                return
+            end
+        end
+        native.ui_quit(0)
+    end
+    exit_when_saved()
 end
 
 -- Recent interface errors, newest last, readable through the application tool's view.

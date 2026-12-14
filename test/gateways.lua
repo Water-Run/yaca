@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-13
+Date: 2026-12-14
 File: gateways.lua
 Description: Verify that interrupted provider output cannot dispatch incomplete work, that pending input returns to its draft and that retry after reopening keeps one complete tool exchange.
 ]]
@@ -40,7 +40,7 @@ for _, protocol in ipairs({ "openai", "anthropic" }) do
         if protocol == "openai" then stream = stream:gsub('"finish_reason":"tool_calls"', '"finish_reason":"aborted"')
         else stream = stream:gsub('"stop_reason":"tool_use"', '"stop_reason":"pause_turn"') end
         f.answer(peer, stream)
-        f.expect(main, "Error")
+        f.finished(main, "Error")
         assert(not f.wire.request(180) and not f.find(main, "YacaWindow", "Approval needed"))
         assert(not native.fs_stat(root .. "\\never.txt"))
         local previous = assert(sessions.list(data)[1])
@@ -64,7 +64,7 @@ for _, protocol in ipairs({ "openai", "anthropic" }) do
         assert(content:find("LOCAL_READBACK", 1, true))
         local final = "\239\187\191" .. f.stream(protocol, "FINAL_ANSWER"):gsub("\n", "\r")
         f.answer(follow, final)
-        f.expect(main, "FINAL_ANSWER")
+        f.finished(main, "FINAL_ANSWER")
         op(main, "close")
         f.exit(0)
         local item = assert(sessions.list(data)[1])
@@ -113,7 +113,7 @@ for _, protocol in ipairs({ "openai", "anthropic" }) do
         local tail = req.messages[#req.messages]
         assert(tail.role == "user" and not req.messages[#req.messages - 1].tool_calls)
         f.answer(next_peer, f.stream(protocol, "PART_TWO"))
-        f.expect(main, "PART_TWO")
+        f.finished(main, "PART_TWO")
         op(main, "close")
         f.exit(0)
         local saved = assert(sessions.load(data, item.id))
@@ -141,7 +141,7 @@ f.case("Reflected credential and pending draft", function(root, data)
     op(input, "text", "Keep this draft")
     f.click(main, "Send")
     f.answer(peer, '{"error":{"message":"Unexpected key ' .. marker .. '"}}', 401)
-    local seen = f.expect(main, "HTTP 401")
+    local seen = f.finished(main, "HTTP 401")
     assert(not seen:find(marker, 1, true))
     assert(not f.wire.request(350), "queued text submitted during a failed turn")
     assert(op(input, "text") == "Keep this draft")

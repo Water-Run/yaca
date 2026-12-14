@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-13
+Date: 2026-12-14
 File: review.lua
 Description: Exercise real application windows, the review countdown and both network conversations on isolated loopback endpoints. Only a synthetic marker can be written inside the fixture.
 ]]
@@ -80,9 +80,14 @@ for _, row in ipairs(cases) do
                 f.answer(reviewer, "", 200, body)
                 if scenario ~= "early" then
                     local started = native.now_ms()
-                    f.control(dialog, "Static", "Review timed out. Confirm this action.")
+                    local target = scenario == "short" and 3000 or require("yaca.config").REVIEW_SECONDS * 1000
+                    -- The default review period is longer than the general fixture timeout.
+                    --@param none Uses the active review strip.
+                    --@return integer|nil Handle of the timeout notice once the reviewer has retired.
+                    f.until_ready(function()
+                        return f.find(dialog, "Static", "Review timed out. Confirm this action.")
+                    end, "review timeout notice", target + 3000)
                     local elapsed = (native.now_ms() - started) & 0xffffffff
-                    local target = scenario == "short" and 3000 or 15000
                     assert(elapsed >= target - 1100 and elapsed < target + 3000, elapsed)
                     assert(not native.fs_stat(marker))
                 end
@@ -100,7 +105,7 @@ for _, row in ipairs(cases) do
         local next_peer, next_body = f.request()
         assert(next_body.tools and next_body.messages[#next_body.messages].role == "tool")
         f.answer(next_peer, f.stream("openai", "REVIEW_FINISHED"))
-        f.expect(main, "REVIEW_FINISHED")
+        f.finished(main, "REVIEW_FINISHED")
         assert(not f.find(main, "YacaWindow", "Approval needed"))
         if scenario == "allow" then f.expect(main, "Allowed by review") end
         assert(not f.wire.request(150))

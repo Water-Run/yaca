@@ -594,8 +594,10 @@ time runs out, you decide. **Review timeout** accepts 3 to 120 seconds,
 The pending action appears above the editor in monospace, as the model
 wrote it. **Details** shows the folder, the targets and the full
 arguments, and stops any automatic review. Close it and choose
-**Allow** to run the action once or **Deny** to skip it. An action
-repeated three or more times in a row always needs your confirmation.
+**Allow** to run the action once or **Deny** to skip it. The third
+consecutive request for the same action or the third repetition of a
+pair of alternating actions requires confirmation, as do subsequent
+repetitions. Prohibited actions remain blocked.
 
 5.3 Windows account permissions
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -1085,6 +1087,10 @@ model, and the chat shows the approximate token count before and after.
 **Context compaction** in **Settings > Prompts** sets this share from
 50% to 95%, effective at once. **Chat > Compact context** makes a
 summary at any time. The original messages stay in the XML file.
+Before sending a request, yaca includes new instructions in the estimate
+and limits the reply to the space available. If no room appears to
+remain for a reply, the task stops. Compact the context or start a new
+conversation.
 
 To delete a conversation, select it in **All chats**, click **Delete**
 and confirm. Changes made to files and the system remain.
@@ -1326,6 +1332,11 @@ are, including the ``.yaca-workspace`` markers that keep folders added
 by hand in the tree before their first chat. Each XML file may grow to
 32 MiB. Start a new conversation as it approaches the limit. Compacting
 the model context keeps the original messages.
+
+During a task, yaca checks and saves existing conversations in the
+background. It saves each tool result before starting the next action.
+If saving fails, the task stops. If another window has changed the
+conversation, reopen it and check the outcome of the last action.
 
 The instructions in ``__yaca__\AGENTS.md`` apply to every workspace. In
 the current workspace, yaca also looks for ``AGENTS.md``, ``CLAUDE.md``

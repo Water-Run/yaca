@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-13
+Date: 2026-12-14
 File: fixture.lua
 Description: Shared Lua test client for private Win32 instances, real controls, temporary Context data and synthetic local HTTP streams. No existing settings or external model is used.
 ]]
@@ -107,17 +107,18 @@ end
 -- Poll a child state instead of relying on the speed of the host display driver.
 --@param predicate function Returns a truthy value on completion.
 --@param description string Failure message on timeout.
+--@param timeout integer|nil Explicit deadline in milliseconds for deliberately slow fixtures.
 --@return any Predicate result on success.
---@effect Polls in short intervals with a 25-second deadline, allowing slower target machines to finish drawing.
+--@effect Polls in short intervals with a default deadline of 25 seconds.
 --@error Raises if the test child exits or the condition remains unmet.
-function M.until_ready(predicate, description)
+function M.until_ready(predicate, description, timeout)
     local start = native.now_ms()
     repeat
         local value = predicate()
         if value then return value end
         local status = driver.wait(35)
         assert(not status, "test child exited " .. tostring(status) .. ": " .. description)
-    until (native.now_ms() - start) & 0xffffffff > 25000
+    until (native.now_ms() - start) & 0xffffffff > (timeout or 25000)
     error("timeout: " .. description)
 end
 
@@ -209,6 +210,23 @@ function M.expect(parent, marker)
         if text and text:find(marker, 1, true) then return text end
     end
     return M.until_ready(read, marker)
+end
+
+-- Wait for a complete foreground turn before checking its XML, resuming it or closing its frame.
+--@param parent integer Main window containing the selected chat, with no side window.
+--@param marker string Required reply fragment or error, which may arrive before the save finishes.
+--@return string Transcript including the requested fragment.
+--@effect Polls only the private frame, without advancing a pending approval.
+--@error Fails on an absent marker, an unfinished task or unexpected application exit.
+function M.finished(parent, marker)
+    local text = M.expect(parent, marker)
+    -- The Stop button stays visible through the last checkpoint, including XML failure handling.
+    --@param none Uses the main window of the isolated application.
+    --@return boolean True after the active task has returned to idle.
+    M.until_ready(function()
+        return not driver.find(parent, "Button", "Stop") and not driver.find(parent, "Button", "停止")
+    end, "turn completion after " .. marker)
+    return text
 end
 
 -- Receive one test-only JSON request, without involving a real service.

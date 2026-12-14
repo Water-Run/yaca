@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-13
+Date: 2026-12-14
 File: loop.lua
 Description: The agent loop. One user message starts a turn in a coroutine: call the model, stream its reply, check permission for each tool call, run the tool, feed results back and repeat until the model answers without tools, the step limit is reached or the user stops it.
 ]]
@@ -33,7 +33,7 @@ function M.new(settings, session, ui)
         settings = settings,
         session = session,
         ui = ui,
-        guides = {}, queue = {},
+        guides = {}, queue = {}, inserts = {},
         running = false,
         cancelled = false,
         http_id = nil,
@@ -164,10 +164,15 @@ local function run_call(agent, call, context, result)
         if instructions then return instructions, false end
     end
     -- Count equivalent calls across steps. Repeated actions require review even in an unattended mode.
-    local signature = tool.name .. "\n" .. json.encode(args)
-    context.repeats = signature == context.signature and context.repeats + 1 or 1
-    context.signature = signature
-    if context.repeats >= 3 and decision ~= "deny" then
+    local signature = native.sha256(tool.name .. "\n" .. json.encode(args))
+    local recent = context.recent or {}
+    context.recent = recent
+    table.insert(recent, 1, signature)
+    recent[7] = nil
+    local repeated = recent[1] == recent[2] and recent[1] == recent[3]
+    local alternating = recent[1] == recent[3] and recent[1] == recent[5]
+        and recent[2] == recent[4] and recent[2] == recent[6]
+    if (repeated or alternating) and decision ~= "deny" then
         decision, reason = "ask", "repeated"
     end
     if decision == "deny" then
@@ -212,12 +217,18 @@ end
 -- Publish a complete generation before the next action.
 --@param agent table Agent state.
 --@return boolean True when it is safe to proceed.
---@effect Reports any failure and stops an active turn before the next tool.
+--@effect Waits for scheduled UI checkpoints. Reports failures before allowing another tool.
 local function save(agent)
     if agent.turn_tick then
         agent.session.elapsed = (native.now_ms() - agent.turn_tick) & 0xffffffff
     end
-    local ok, err = sessions.save(agent.settings.data_dir, agent.session)
+    local started = native.now_ms()
+    agent.saving = true
+    local called, ok, err = pcall(sessions.save, agent.settings.data_dir, agent.session, nil,
+        agent.ui.yield_batch and agent.running)
+    agent.saving = false
+    agent.last_save_ms = (native.now_ms() - started) & 0xffffffff
+    if not called then ok, err = nil, ok end
     if not ok then
         agent.save_failed = true
         if agent.running then agent.cancelled = true end
@@ -327,9 +338,19 @@ local function complete(agent, settings, context, hooks)
     for attempt = 1, 3 do
         if hooks.cancelled() then return nil, "cancelled" end
         contract(agent, context)
+        local free = agent.settings.context_window - context.overhead - compact.estimate(agent.session.messages)
+        if free < 1 then return nil, "The estimated request exceeds the context window. Compact the conversation or start a new one." end
+        local requested = settings.max_tokens or 0
+        if requested == 0 and settings.protocol == "anthropic" then requested = 8192 end
+        local options = settings
+        if requested > free then
+            options = {}
+            for k, v in pairs(settings) do options[k] = v end
+            options.max_tokens = free
+        end
         local sample = { tick = native.now_ms() }
         agent.request = sample
-        local reply, err, delay = model.complete(settings, context.system, agent.session.messages, context.definitions, hooks)
+        local reply, err, delay = model.complete(options, context.system, agent.session.messages, context.definitions, hooks)
         agent.request = nil
         sample.done = true
         if reply then
@@ -388,6 +409,7 @@ end
 --@effect Removes pending instructions only after a successful save.
 local function guide(agent)
     while #agent.guides > 0 do
+        if agent.cancelled or agent.steered then return false end
         if not append_user(agent, agent.guides[1], "guide") then return false end
         table.remove(agent.guides, 1)
     end
@@ -405,7 +427,7 @@ local function turn(agent, hooks)
     local model_settings = config.model(settings)
     local compact_failed = false
     for step = 1, settings.max_steps do
-        if hooks.cancelled() then return end
+        if hooks.cancelled() or not guide(agent) or hooks.cancelled() then return end
         contract(agent, context)
         local trigger = compact.trigger(settings)
         if not compact_failed and compact.needed(session, settings.context_window, context.overhead, trigger) then
@@ -422,7 +444,8 @@ local function turn(agent, hooks)
                 agent.ui.on_notice("Compaction failed: " .. tostring(err))
             end
         end
-        if not guide(agent) then return end
+        -- A second instruction may have arrived while waiting for the summary.
+        if hooks.cancelled() or not guide(agent) then return end
         local reply, err = complete(agent, model_settings, context, hooks)
         if not reply then
             if not hooks.cancelled() then
@@ -490,9 +513,10 @@ end
 -- Run a turn or manual compaction with one cancellation scope and one route back to idle.
 --@param agent table Idle agent.
 --@param operation function Scheduled operation taking the agent and model callbacks.
+--@param initial string|table|nil Input to publish inside the coroutine when resuming an existing UI conversation.
 --@return nil No return value.
 --@effect Sets the busy state, runs the operation and clears all pending handles on exit.
-local function start(agent, operation)
+local function start(agent, operation, initial)
     agent.running, agent.cancelled, agent.steered = true, false, false
     agent.failed, agent.limited, agent.save_failed = false, false, false
     if operation == turn then
@@ -540,7 +564,7 @@ local function start(agent, operation)
     --@return nil No return value.
     --@effect Releases pending operation references and reports the final status to the UI.
     local function finish(message)
-        agent.running, agent.accepts_input = false, false
+        agent.accepts_input = false
         local last = agent.session.messages[#agent.session.messages]
         if operation == turn and not agent.save_failed and last and last.role ~= "assistant"
             and (message or agent.failed or agent.cancelled) then
@@ -549,8 +573,10 @@ local function start(agent, operation)
             agent.session.finished = os.time()
             save(agent)
         end
+        agent.running = false
+        for i = #agent.inserts, 1, -1 do table.insert(agent.guides, 1, agent.inserts[i]) end
         if agent.ui.on_return then agent.ui.on_return(agent.guides, agent.queue) end
-        agent.guides, agent.queue = {}, {}
+        agent.guides, agent.queue, agent.inserts = {}, {}, {}
         agent.turn_tick, agent.request = nil, nil
         agent.http_id, agent.canceller, agent.pending_question, agent.retry = nil, nil, nil, nil
         if message then agent.ui.on_error("Internal error: " .. message)
@@ -563,9 +589,19 @@ local function start(agent, operation)
     --@effect Runs a turn or compaction and returns the UI to idle on success.
     --@error The scheduler reports exceptions through finish.
     local function run()
+        if initial and not append_user(agent, initial) then
+            table.insert(agent.inserts, 1, initial)
+            finish()
+            return
+        end
         repeat
             agent.steered = false
-            operation(agent, hooks)
+            while #agent.inserts > 0 and not agent.cancelled do
+                if not append_user(agent, agent.inserts[1], "insert") then break end
+                table.remove(agent.inserts, 1)
+                agent.steered = false
+            end
+            if not agent.cancelled then operation(agent, hooks) end
             if not agent.cancelled and not agent.failed and not agent.limited and not agent.steered and operation == turn then
                 if #agent.guides > 0 then
                     agent.steered = guide(agent)
@@ -574,6 +610,7 @@ local function start(agent, operation)
                     if agent.steered then table.remove(agent.queue, 1) end
                 end
             end
+            if #agent.inserts > 0 and not agent.cancelled then agent.steered = true end
         until not agent.steered or agent.cancelled
         finish()
     end
@@ -592,12 +629,17 @@ end
 --@param text string|table New text or user message carrying images.
 --@param mode string|nil guide (default), insert or queue.
 --@return boolean True if the message was accepted.
---@effect Queues the instruction, or immediately saves it and cancels interruptible work for insert.
+--@effect Queues guidance or work. An insert interrupts the turn but waits for an in-flight checkpoint.
 function M.steer(agent, text, mode)
     if not M.can_steer(agent) then return false end
     if mode ~= "insert" then
         local pending = mode == "queue" and agent.queue or agent.guides
         pending[#pending + 1] = text
+        return true
+    end
+    if agent.saving then
+        agent.inserts[#agent.inserts + 1] = text
+        agent.steered = true
         return true
     end
     local accepted = append_user(agent, text, "insert")
@@ -643,6 +685,10 @@ end
 function M.submit(agent, text)
     if agent.running then return false end
     if not agent.session.effort then agent.session.effort = agent.settings.effort or "default" end
+    if agent.ui.yield_batch and agent.session.revision then
+        start(agent, turn, text)
+        return true
+    end
     if not append_user(agent, text) then return false end
     start(agent, turn)
     return true

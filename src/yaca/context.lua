@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-13
+Date: 2026-12-14
 File: context.lua
 Description: Versioned YacaContext XML. Original messages form the durable facts. The model view stores a summary and references to the retained messages. Older terminal documents are read as import sources only.
 ]]
@@ -132,9 +132,11 @@ end
 --@param name string Filename stem of the target context.
 --@param generation integer Next generation number.
 --@param updated integer UTC seconds for the new generation.
+--@param progress function|nil Optional cooperative yield after each sufficiently large block of facts.
 --@return string UTF-8 XML with Windows line endings.
 --@error Raises for malformed messages, detached model-view entries or excessive document size.
-function M.encode(session, name, generation, updated)
+--@effect Invokes progress only while no filesystem locks are held by the asynchronous caller.
+function M.encode(session, name, generation, updated, progress)
     local facts, view = session.facts or session.messages, session.messages
     local status = M.status(session)
     local time_format = "!%Y-%m-%dT%H:%M:%SZ"
@@ -151,7 +153,7 @@ function M.encode(session, name, generation, updated)
             session.last_input and (' lastInput="' .. session.last_input .. '"') or ""),
         "  <Facts>" }
     local indices = {}
-    local fact_bytes = 0
+    local fact_bytes, next_block = 0, 262144
     for seq, message in ipairs(facts) do
         assert(message.role == "assistant" or message.role == "tool" or message.role == "user", "invalid role")
         if session.facts then indices[message] = seq end
@@ -159,6 +161,10 @@ function M.encode(session, name, generation, updated)
         fact_bytes = fact_bytes + #record + 2
         assert(fact_bytes <= xml.LIMIT, "Context exceeds 32 MiB")
         out[#out + 1] = record
+        if progress and fact_bytes >= next_block then
+            next_block = fact_bytes + 262144
+            progress()
+        end
     end
     out[#out + 1] = "  </Facts>"
     if session.facts then

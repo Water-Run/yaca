@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-10
+Date: 2026-12-14
 File: sched.lua
 Description: Cooperative scheduler joining Lua coroutines with native events. Long work (an agent turn) runs in a coroutine and waits on keys; event sinks route HTTP, process and timer events and wake the waiting coroutine.
 ]]
@@ -144,6 +144,7 @@ end
 --@effect Calls sinks and may resume coroutines.
 function M.dispatch(event)
     if event.source == "tick" then return M.wake("tick:" .. event.id) end
+    if event.source == "commit" then return M.wake("commit:" .. event.id, event) end
     local sink = sinks[event.source .. ":" .. event.id]
     if sink then
         sink(event)

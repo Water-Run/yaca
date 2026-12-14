@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-13
+Date: 2026-12-14
 File: inline.lua
 Description: Test a conversation-owned permission request under resize, tab switching, keyboard entry and inspection. Sample the actual painted countdown pixels in a private application instance.
 ]]
@@ -169,7 +169,7 @@ for _, language in ipairs({ "en", "zh" }) do
         local tail, answer = f.request()
         assert(answer.messages[#answer.messages].content:find("denied", 1, true))
         f.answer(tail, f.stream("openai", "COMPLETED_LOCAL_TEST"))
-        f.expect(main, "COMPLETED_LOCAL_TEST")
+        f.finished(main, "COMPLETED_LOCAL_TEST")
         assert(not native.fs_stat(root .. "\\" .. file) and not f.find(main, "YacaWindow", t("approval_title")))
         op(main, "close")
         f.exit(0)

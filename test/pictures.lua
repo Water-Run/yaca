@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-13
+Date: 2026-12-14
 File: pictures.lua
 Description: Exercise image selection, draft isolation, preview, removal, model delivery and XML history through an isolated process. Both model protocols use loopback only.
 ]]
@@ -42,11 +42,27 @@ local function choose(main, file, path_only)
     op(menu, "key", 13)
     local picker = f.control(nil, "#32770", title)
     f.wait(320)
+    -- Server 2008 can remember the first disposable directory after the fixture has removed it.
+    local missing = f.find(0, "#32770", "位置不可用") or f.find(0, "#32770", "Location is not available")
+    if missing and op(picker, "enabled") == 0 then
+        op(missing, "menu", 1)
+        -- Wait for the file picker to regain control after the missing-directory notice.
+        --@param none Uses the fixture-owned common dialog.
+        --@return boolean True after Windows accepts filename input again.
+        f.until_ready(function() return op(picker, "enabled") == 1 end, "file picker enabled")
+    end
     local path = assert(filename(picker) or f.find(picker, "Edit"), "missing filename edit")
     op(path, "text", file)
     op(picker, "menu", 1)
-    f.wait(280)
-    if not path_only then f.control(main, "Button", "Preview image 1") end
+    if path_only then
+        local input = f.control(main, "Edit")
+        -- Wait until Windows has returned the path to the composer before checking its exact selection.
+        --@param none Uses the private input and chosen file.
+        --@return integer|nil Position of the file in the draft, or nil while the picker is closing.
+        f.until_ready(function() return (op(input, "text"):find(file, 1, true)) end, "file path inserted")
+    else
+        f.control(main, "Button", "Preview image 1")
+    end
 end
 
 for _, protocol in ipairs({ "openai", "anthropic" }) do
@@ -116,7 +132,7 @@ for _, protocol in ipairs({ "openai", "anthropic" }) do
         end
         if protocol == "openai" then
             f.answer(peer, '{"error":{"message":"unsupported image"}}', 400)
-            f.expect(main, "HTTP 400")
+            f.finished(main, "HTTP 400")
             f.wait(280)
             f.menu(main, 1103)
             local retry, resent = f.request()
@@ -125,7 +141,7 @@ for _, protocol in ipairs({ "openai", "anthropic" }) do
             peer = retry
         end
         f.answer(peer, f.stream(protocol, "TEST_BLUE"))
-        f.expect(main, "TEST_BLUE")
+        f.finished(main, "TEST_BLUE")
         if arg[2] then
             f.wait(230)
             local w, h, rgb = f.wire.capture(main)

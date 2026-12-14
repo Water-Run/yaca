@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-13
+Date: 2026-12-14
 File: agent_loop.lua
 Description: Drives the actual agent scheduler, permission checks and on-disk sessions against deterministic model decisions, including interrupted and redirected turns.
 ]]
@@ -112,7 +112,8 @@ local decisions, requests
 --@error Raises when a scenario requests an unexpected decision.
 model.complete = function(settings, system, messages, definitions, hooks)
     local last = messages[#messages]
-    requests[#requests + 1] = { count = #messages, content = last.content, role = last.role, system = system, tools = #definitions }
+    requests[#requests + 1] = { count = #messages, content = last.content, role = last.role,
+        system = system, tools = #definitions, limit = settings.max_tokens }
     local decision = assert(table.remove(decisions, 1), "unexpected model request")
     if decision == "retry" then return nil, "HTTP 503", 10 end
     if decision.wait then sched.wait(decision.wait) end
@@ -244,6 +245,45 @@ test("agent repeated action", function()
     assert(agent.session.messages[7].is_error)
     equal(#agent.ui.errors, 0)
     equal(#requests, 4)
+end)
+
+-- Require confirmation at the end of the third alternating pair, even for two ordinary reads.
+--@param none Uses the local fixture and six synthetic calls.
+--@return nil No return value.
+--@effect Saves five list results and a denial in an isolated conversation.
+--@error Rejects early confirmation, silent repetition or a lost tool result.
+test("agent alternating calls", function()
+    local agent = fixture()
+    local a, b = "{}", '{"path":"."}'
+    decisions, requests = { reply(call("1", "list", a), call("2", "list", b)),
+        reply(call("3", "list", a), call("4", "list", b)),
+        reply(call("5", "list", a), call("6", "list", b)), reply() }, {}
+    assert(loop.submit(agent, "alternating directory requests"))
+    equal(#requests, 3)
+    equal(#agent.ui.approvals, 1)
+    equal(agent.ui.approvals[1].reason, "repeated")
+    loop.answer(agent, agent.pending_question, "deny")
+    assert(agent.session.messages[10].is_error and not agent.running)
+end)
+
+-- Reject an oversized protected tail before sending it and bound the requested output separately.
+--@param none Uses an otherwise valid connection with synthetic capacity limits.
+--@return nil No return value.
+--@effect Saves the unsent task and checks the captured request for an independent small task.
+--@error Raises if an overfull request is sent or the connection default is changed.
+test("agent last request budget", function()
+    local agent = fixture()
+    agent.settings.context_window = 4096
+    decisions, requests = {}, {}
+    assert(loop.submit(agent, string.rep("over budget ", 1200)))
+    equal(#requests, 0)
+    assert(agent.failed and loop.can_resume(agent))
+    agent = fixture()
+    agent.settings.max_tokens = 128000
+    decisions = { reply() }
+    assert(loop.submit(agent, "short request"))
+    assert(requests[1].limit > 0 and requests[1].limit < 128000)
+    equal(agent.settings.max_tokens, 128000)
 end)
 
 -- A late tool-bearing reply must not run after the user redirected the request.

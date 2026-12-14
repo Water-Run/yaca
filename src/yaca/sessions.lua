@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-13
+Date: 2026-12-14
 File: sessions.lua
 Description: Private XML contexts in a mirror of the workspace under __yaca__\CONTEXT. A logical path is the address, not a persistent session id. No separate index or credentials are stored.
 ]]
@@ -9,6 +9,7 @@ local native = require("yaca.native")
 local util = require("yaca.util")
 local context = require("yaca.context")
 local xml = require("yaca.xml")
+local sched = require("yaca.sched")
 
 local M = {}
 local catalog = {}
@@ -341,14 +342,67 @@ function M.relocate(directory, workspace, expected, destination)
     return retire_workspace(directory, workspace, expected, destination)
 end
 
+-- Save a live turn to a known filename without blocking the event loop on file I/O.
+--@param directory string Private conversation root.
+--@param session table Single-writer conversation, stable until this coroutine resumes.
+--@param name string Existing verified file stem.
+--@param generation integer Successor to the durable generation.
+--@param now integer UTC update timestamp.
+--@param ref string Persistent conversation identifier.
+--@return boolean|nil True after the native worker has committed the replacement.
+--@return string|nil Diagnostic for an invalid path, lock conflict, encoding or I/O failure.
+--@effect Yields between encoding blocks and while verifying, hashing and flushing the file.
+local function checkpoint(directory, session, name, generation, now, ref)
+    local document = {}
+    for k, v in pairs(session) do document[k] = v end
+    document.title, document.hash = name, ref
+    local tick = native.now_ms()
+    -- Allow repaint and cancellation between blocks of the immutable history.
+    --@param none Uses the time of the previous yield.
+    --@return nil No return value.
+    --@effect May suspend the current turn, before acquiring any writer lock.
+    local function progress()
+        if ((native.now_ms() - tick) & 0xffffffff) >= 10 then
+            sched.tick()
+            tick = native.now_ms()
+        end
+    end
+    local ok, bytes = pcall(context.encode, document, name, generation, now, progress)
+    if not ok then return nil, tostring(bytes) end
+    local path
+    -- Resolve again after any yields and secure the per-file lock before releasing the mirror.
+    --@param none Uses the frozen id, bytes and expected revision.
+    --@return integer|nil Worker identifier, or nil if the operation could not start.
+    --@return string|nil Diagnostic from the path resolver or native writer.
+    --@effect Launches a worker owning a private copy of the encoded generation.
+    local function launch()
+        local problem
+        path, problem = resolve(directory, document.id, false)
+        if not path then return nil, problem end
+        return native.fs_checkpoint(path, bytes, document.revision)
+    end
+    local job, err = native.fs_locked(util.join(physical(directory), "CONTEXT\\.workspace-lock"), launch)
+    if not job then return nil, err end
+    bytes = nil
+    local event = sched.wait("commit:" .. job)
+    if event.type == "verify" then return nil, "Context changed or was removed. Reopen it before continuing." end
+    if event.type ~= "saved" then return nil, ("Context %s failed (Windows %d)"):format(event.type, event.number) end
+    session.updated, session.title, session.name, session.hash = now, name, name, ref
+    session.generation, session.revision = generation, event.data
+    session.state = context.status(document)
+    catalog[path] = nil
+    return true
+end
+
 -- Save one complete generation. First writes and explicit renames resolve a safe title under the mirror lock.
 --@param data_dir string Absolute portable data directory.
 --@param session table In-memory session with its last published revision fingerprint.
 --@param requested string|nil Explicit rename. Auto-generated placeholder names follow the title on the next save.
+--@param background boolean|nil Permit yielding for existing unchanged addresses in a scheduled UI turn.
 --@return boolean|nil True on successful publication.
 --@return string|nil Diagnostic on failure, leaving the prior file intact.
---@effect Serializes under a short-lived writer lock, then updates the in-memory generation after commit.
-function M.save(data_dir, session, requested)
+--@effect Serializes under a writer lock, optionally awaiting a worker. Updates the generation only after commit.
+function M.save(data_dir, session, requested, background)
     if #session.messages == 0 then return true end
     local id, old = session.id, session.id
     local parent, previous = M.location(id)
@@ -366,6 +420,10 @@ function M.save(data_dir, session, requested)
     end
     local directory = M.mirror(session.workspace)
     if not directory then return nil, "Invalid workspace" end
+    if background and generation > 1 and not requested and not placeholder and session.revision
+        and directory .. "\\" .. name == old and coroutine.isyieldable() then
+        return checkpoint(data_dir, session, name, generation, now, session.hash or M.hash(old))
+    end
     local prior, err = resolve(data_dir, id, generation == 1)
     if not prior then return nil, err end
     local path, revision
