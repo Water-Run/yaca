@@ -286,6 +286,32 @@ test("agent last request budget", function()
     equal(agent.settings.max_tokens, 128000)
 end)
 
+-- Preserve the editor's ownership of text rejected before the first asynchronous wait.
+--@param none Uses a saved conversation and an intentionally absent mirror root.
+--@return nil No return value.
+--@effect Persists a baseline generation and records any attempt to restore a duplicate draft.
+--@error Fails on accepted input, duplicate restoration, changed timing or model dispatch.
+test("agent immediate checkpoint failure keeps the original draft", function()
+    local agent = fixture()
+    agent.session.messages = { { role = "user", content = "original task" } }
+    agent.session.state, agent.session.finished, agent.session.elapsed = "stopped", os.time(), 250
+    assert(sessions.save(data, agent.session))
+    agent.settings.data_dir = util.join(root, "absent-" .. util.hex(native.random_bytes(6)))
+    agent.ui.yield_batch = true
+    local count
+    -- Report only the undelivered messages handed back by the scheduler.
+    --@param guides table Unconsumed guidance and any deferred inserts.
+    --@param queue table Pending follow-up requests.
+    --@return nil No return value.
+    --@effect Records the number of extra drafts.
+    agent.ui.on_return = function(guides, queue) count = #guides + #queue end
+    decisions, requests = {}, {}
+    assert(not loop.submit(agent, "keep this draft"))
+    assert(not agent.running and agent.save_failed and count == 0 and #requests == 0)
+    assert(#agent.session.messages == 1 and agent.session.state == "stopped" and agent.session.finished)
+    equal(agent.session.elapsed, 250)
+end)
+
 -- A late tool-bearing reply must not run after the user redirected the request.
 --@param none No arguments.
 --@return nil No return value.

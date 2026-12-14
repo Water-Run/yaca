@@ -514,9 +514,11 @@ end
 --@param agent table Idle agent.
 --@param operation function Scheduled operation taking the agent and model callbacks.
 --@param initial string|table|nil Input to publish inside the coroutine when resuming an existing UI conversation.
---@return nil No return value.
+--@return boolean False if the initial input failed before control returned to its editor.
 --@effect Sets the busy state, runs the operation and clears all pending handles on exit.
 local function start(agent, operation, initial)
+    local handed_off, rejected = false, false
+    local prior_state, prior_finish, prior_elapsed = agent.session.state, agent.session.finished, agent.session.elapsed
     agent.running, agent.cancelled, agent.steered = true, false, false
     agent.failed, agent.limited, agent.save_failed = false, false, false
     if operation == turn then
@@ -590,7 +592,10 @@ local function start(agent, operation, initial)
     --@error The scheduler reports exceptions through finish.
     local function run()
         if initial and not append_user(agent, initial) then
-            table.insert(agent.inserts, 1, initial)
+            agent.session.state, agent.session.finished, agent.session.elapsed = prior_state, prior_finish, prior_elapsed
+            -- An immediate failure still has the original draft in its editor. Only restore it
+            -- from the queue if submission already returned and the editor has cleared it.
+            if handed_off then table.insert(agent.inserts, 1, initial) else rejected = true end
             finish()
             return
         end
@@ -615,6 +620,8 @@ local function start(agent, operation, initial)
         finish()
     end
     sched.spawn(run, finish)
+    handed_off = true
+    return not rejected
 end
 
 -- Tell whether a new user message can redirect the turn at the next tool boundary.
@@ -686,8 +693,7 @@ function M.submit(agent, text)
     if agent.running then return false end
     if not agent.session.effort then agent.session.effort = agent.settings.effort or "default" end
     if agent.ui.yield_batch and agent.session.revision then
-        start(agent, turn, text)
-        return true
+        return start(agent, turn, text)
     end
     if not append_user(agent, text) then return false end
     start(agent, turn)
