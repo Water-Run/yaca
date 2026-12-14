@@ -177,6 +177,20 @@ function M.encode(session, name, generation, updated, progress)
     else
         out[#out + 1] = "  <ModelView/>"
     end
+    if session.workers and #session.workers > 0 then
+        out[#out + 1] = "  <Subagents>"
+        for _, job in ipairs(session.workers) do
+            local row = "    <Child>" .. leaf("Title", job.title) .. leaf("Task", job.task)
+                .. leaf("State", job.state) .. leaf("Mode", job.mode) .. leaf("Requested", job.requested)
+                .. leaf("Started", job.at) .. leaf("Finished", job.finished or 0)
+                .. leaf("Steps", job.steps) .. leaf("Trace", job.trace) .. leaf("Answer", job.answer)
+                .. "</Child>"
+            fact_bytes = fact_bytes + #row
+            assert(fact_bytes <= xml.LIMIT, "Context exceeds 32 MiB")
+            out[#out + 1] = row
+        end
+        out[#out + 1] = "  </Subagents>"
+    end
     out[#out + 1] = "</YacaContext>\r\n"
     local bytes = table.concat(out, "\r\n")
     assert(#bytes <= xml.LIMIT, "Context exceeds 32 MiB")
@@ -240,6 +254,23 @@ end
 function M.decode(bytes)
     local root = type(bytes) == "table" and bytes or xml.parse(bytes)
     local session = metadata(root)
+    local archive = child(root, "Subagents", true)
+    if archive then
+        session.workers = {}
+        for i, node in ipairs(archive.children) do
+            assert(node.name == "Child", "invalid subagent record")
+            local state = child(node, "State").value
+            if state == "running" or state == "wait" then state = "interrupted" end
+            assert(({ done = true, error = true, stopped = true, paused = true, interrupted = true })[state],
+                "invalid subagent status")
+            local finished = count(child(node, "Finished").value)
+            session.workers[i] = { title = child(node, "Title").value, task = child(node, "Task").value,
+                state = state, mode = child(node, "Mode").value, requested = child(node, "Requested").value,
+                at = count(child(node, "Started").value), finished = finished > 0 and finished or nil,
+                steps = count(child(node, "Steps").value), trace = child(node, "Trace").value,
+                answer = child(node, "Answer").value }
+        end
+    end
     local options = child(root, "Session").attrs
     session.effort = options.effort
     local facts, view = child(root, "Facts").children, child(root, "ModelView").children

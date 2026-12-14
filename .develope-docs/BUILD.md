@@ -167,6 +167,9 @@ build/host/lua.exe test/shells.lua
 | `test/control_targets.lua` | 在对话批准已打开文档的操作。等待期间改变位置时拒绝关闭错位的标签 |
 | `test/cli.lua` | 重定向三种访问级别下的状态、JSON 和过滤后命令，检查敏感字段缺席 |
 | `test/transport.lua` | HTTP 分块、断流、空正文、代理、连接失败，以及两种模型协议的 503 重试、401 和不完整响应 |
+| `test/surface.lua` | 重复启动、文件转交、时钟、声音末项、空白草稿与 Markdown 返回 |
+| `test/trial.lua` | 临时对话、连接别名、URL 补全、自定义思考等级与历史隔离。第二参数为协议 |
+| `test/subagents.lua` | 第二参数为 openai 或 anthropic。并行请求、单项和整体停止、继承上限、只读切换、审批、XML、重启及禁用时的历史 |
 | `test/large_context.lua` | 记录 XML 大小、目录扫描、读取及保存耗时，不含排版 |
 | `test/checkpoints.lua` | 大会话分段编码和后台提交时的计时器响应，验证过期版本、插入和停止时序 |
 | `test/shells.lua` | 运行本机可用的 Windows PowerShell 和 pwsh |
@@ -230,7 +233,7 @@ schtasks /Delete /TN yacaui /F
 `main.bmp`、`shells.bmp`、`approval.bmp`、`history.bmp`、`guide.bmp`、
 `appearance.bmp`、`permissions.bmp`、`btw.bmp`、`options.bmp`、`priorities.bmp`、
 `updates.bmp`、`about.bmp`、`connections.bmp`、`ssh.bmp`、`sshd.bmp`、
-`prompts.bmp`、`viewer.bmp`、`sounds.bmp`、`lua.bmp`、`credits.bmp`、`notices.bmp`、
+`prompts.bmp`、`viewer.bmp`、`sounds.bmp`、`subagents.bmp`、`lua.bmp`、`credits.bmp`、`notices.bmp`、
 `markdown.bmp`、`modes.bmp`、`shortcuts.bmp`、`storage.bmp`、`marked.bmp`、
 `workspace.bmp` 和 `add-workspace.bmp`，并确认报告中 `layout issues 0`。
 断开桌面后，系统有时会返回有标题和边框但缺少 RichEdit 正文的图片。

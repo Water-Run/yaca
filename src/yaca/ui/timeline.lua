@@ -102,6 +102,16 @@ local function steps(view, messages)
     return total
 end
 
+-- Preserve seconds in a narrow header; the tooltip carries its complete calendar date.
+--@param stamp integer|nil Time of the recorded event.
+--@return string Local clock or a dash for an unavailable timestamp.
+local function header_time(stamp)
+    if not stamp then return "—" end
+    local ok, fields = pcall(os.date, "*t", stamp)
+    if not ok or not fields then return "—" end
+    return appearance.clock(fields.hour * 60 + fields.min, M.prefs.clock12, fields.sec)
+end
+
 -- Fill the timer, last reply, file size, step count and context and usage columns.
 --@param view table Chat page with its eight header facts.
 --@param session table Attached conversation.
@@ -119,7 +129,7 @@ local function facts(view, session, messages, elapsed)
         if messages[i].role == "assistant" and (messages[i].content or "") ~= "" then last = messages[i].at break end
     end
     local values = {
-        { t("started_at"), M.when(first) or "—", t("started_at") .. "  " .. M.date(first) },
+        { t("started_at"), header_time(first), t("started_at") .. "  " .. M.date(first) },
     }
     if view.busy then
         local text = elapsed and length(elapsed) or "—"
@@ -128,7 +138,7 @@ local function facts(view, session, messages, elapsed)
         values[2] = { t("facts_duration"), length(elapsed), t("ended_at") .. "  " .. M.date(finished) }
     else
         local label = session.finished and t("ended_at") or t("updated_at")
-        values[2] = { label, M.when(finished) or "—", label .. "  " .. M.date(finished) }
+        values[2] = { label, header_time(finished), label .. "  " .. M.date(finished) }
     end
     local count = steps(view, messages)
     values[3] = { t("facts_steps"), tostring(count), t("facts_steps_tip", count, #messages) }
@@ -153,7 +163,7 @@ local function facts(view, session, messages, elapsed)
     values[6] = { t("facts_xml"), view.xml_size and util.format_size(view.xml_size) or "—", t("facts_xml_tip") }
     values[7], values[8] = values[5], { t("facts_messages"), tostring(#messages), t("facts_steps_tip", count, #messages) }
     values[5], values[6] = values[3], values[4]
-    values[3], values[4] = { t("last_reply"), M.when(last) or "—", t("last_reply") .. "  " .. M.date(last) }, values[6]
+    values[3], values[4] = { t("last_reply"), header_time(last), t("last_reply") .. "  " .. M.date(last) }, values[6]
     for i, row in ipairs(rows) do
         native.ui_text(row.key, values[i][1])
         native.ui_text(row.value, values[i][2])

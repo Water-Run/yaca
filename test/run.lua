@@ -1657,6 +1657,59 @@ test("portable appearance", function()
     assert(not settings.animate and settings.theme == "dark" and settings.light_end == "04:30")
 end)
 
+-- Keep launch-time switches, explicit-only mode and authority separate from a model's suggested mode.
+--@param none Uses synthetic rows only, without requesting network access.
+--@return nil No return value.
+--@error Rejects nested delegation, unavailable actions, implicit delegation or a higher effective permission.
+test("subagent settings, requests and ceilings", function()
+    local delegate = require("yaca.agent.delegate")
+    local parent = { permission = "standard", subagents = false, startup = { subagents = true } }
+    assert(delegate.enabled(parent))
+    assert(not delegate.enabled({ subagents = true, startup = { subagents = false } }))
+    assert(not delegate.enabled({ child = true, subagents = true }))
+    equal(delegate.access(parent, "yolo"), "standard")
+    equal(delegate.access(parent, "readonly"), "readonly")
+    parent.sub_policy = "inherit"
+    equal(delegate.access(parent, "readonly"), "standard")
+    parent.sub_policy, parent.sub_mode = "fixed", "yolo"
+    parent.permission = "readonly"
+    equal(delegate.access(parent, "yolo"), "readonly")
+    parent.permission = "user"
+    parent.user_rules = { Read = "allow", Write = "deny", Delete = "deny", Shell = "confirm", OutsideWorkspace = "deny" }
+    local _, rules = delegate.access(parent, "yolo")
+    equal(rules.Write, "deny")
+    equal(rules.Shell, "confirm")
+    assert(delegate.explicit({ { role = "user", content = "请使用两个子代理" } }))
+    assert(delegate.explicit({ { role = "user", content = "Use two subagents." } }))
+    assert(not delegate.explicit({ { role = "user", content = "What are subagents?" } }))
+    assert(not delegate.explicit({ { role = "user", content = "不要用子代理" }, { role = "tool", content = "use subagents" } }))
+    local tasks = json.array({})
+    for i = 1, 5 do tasks[i] = { task = "job " .. i } end
+    assert(delegate.valid(tasks, 5) and not delegate.valid(tasks, 3))
+    tasks[6] = { task = "too many" }
+    assert(not delegate.valid(tasks, 9))
+    assert(not delegate.valid({ { task = "bad", mode = "admin" } }, 3))
+end)
+
+-- A history-only child must never become a live request on XML decode.
+--@param none Uses a synthetic task record, with deliberately unfinished child status.
+--@return nil No return value.
+--@error Rejects lost history, accidentally retained control fields or changed request pairing.
+test("interrupted subagent archive", function()
+    local record = sessions.new("C:\\Sample")
+    record.title = "Sample"
+    record.messages = { { role = "user", content = "work" } }
+    record.workers = { { title = "Child", task = "sample & trace", answer = "", trace = "read",
+        requested = "inherit", mode = "readonly", state = "wait", steps = 1, at = os.time(), preview = "TEMP_PREVIEW" } }
+    local context = require("yaca.context")
+    local bytes = context.encode(record, record.title, 1, os.time())
+    assert(not bytes:find("TEMP_PREVIEW"))
+    local saved = context.decode(bytes)
+    equal(saved.workers[1].state, "interrupted")
+    equal(saved.workers[1].task, "sample & trace")
+    equal(#saved.messages, 1)
+end)
+
 -- Check custom wire choices, URL completion and preservation of nonstandard routes.
 --@param none Uses example authorities without contacting any service.
 --@return nil No return value.

@@ -11,6 +11,7 @@ local util = require("yaca.util")
 local fsx = require("yaca.fsx")
 local sched = require("yaca.sched")
 local permission = require("yaca.agent.permission")
+local delegate = require("yaca.agent.delegate")
 local ssh = require("yaca.agent.ssh")
 local connections = require("yaca.remote")
 local control = require("yaca.agent.control")
@@ -33,7 +34,7 @@ local function schema(properties, required)
         additionalProperties = false }
 end
 
--- Check arguments against the same flat schemas used to advertise the tools to the model.
+-- Check arguments against the same schemas used to advertise the tools to the model.
 --@param tool table Registered tool with a parameters schema.
 --@param encoded string JSON arguments assembled from the complete stream.
 --@return table|nil Decoded arguments with optional nulls removed, or nil for an invalid request.
@@ -53,6 +54,8 @@ function M.arguments(tool, encoded)
         if not field then return nil, "Unknown argument: " .. name end
         if value == json.null then
             args[name] = nil
+        elseif field.type == "array" and tool == M.delegate then
+            if not delegate.valid(value, delegate.MAX) then return nil, "Expected one to five task objects." end
         elseif field.type == "integer" then
             if type(value) ~= "number" or not math.tointeger(value) then return nil, name .. " must be an integer." end
         elseif type(value) ~= field.type then
@@ -879,7 +882,37 @@ M.yaca = {
     end,
 }
 
-M.ORDER = { "list", "read", "search", "write", "edit", "rename", "delete", "pwsh", "powershell", "exec", "lua", "ssh", "rdp", "yaca" }
+M.delegate = {
+    name = "delegate", kind = "read",
+    description = "Delegate independent tasks and wait for their results.",
+    parameters = schema({ tasks = { type = "array", minItems = 1, maxItems = delegate.MAX,
+        items = schema({ task = { type = "string", maxLength = 12000 },
+            title = { type = "string", maxLength = 80 },
+            mode = { type = "string", enum = json.array({ "inherit", "readonly", "standard", "user", "yolo" }) }
+        }, { "task" }) } }, { "tasks" }),
+    -- A batch has no direct file targets. Each child operation resolves its own paths.
+    --@param context table Parent workspace context.
+    --@param args table Validated task descriptions.
+    --@return table Empty path list.
+    paths = function(context, args) return {} end,
+    -- Summarize the proposed batch for the primary transcript and any permission prompt.
+    --@param context table Parent turn.
+    --@param args table Validated child specifications.
+    --@return string Number and first task, without including any result.
+    describe = function(context, args) return #args.tasks .. "  ·  " .. util.truncate(args.tasks[1].task, 160) end,
+    -- Delegate only through the current agent. A direct or nested call cannot mint its own context.
+    --@param context table Turn with optional delegation function.
+    --@param args table Validated child tasks.
+    --@return string Ordered results or denial reason.
+    --@return boolean Whether any request failed or was denied.
+    --@effect May start independent requests and authorized tools, then waits for the batch to settle.
+    run = function(context, args)
+        if not context.delegate then return "Delegation unavailable.", true end
+        return context.delegate(args)
+    end,
+}
+
+M.ORDER = { "list", "read", "search", "write", "edit", "rename", "delete", "pwsh", "powershell", "exec", "lua", "ssh", "rdp", "yaca", "delegate" }
 
 -- Return the tool definitions sent to the model.
 --@param mode string|boolean Permission key or compatibility flag for the read-only profile.
@@ -905,8 +938,15 @@ function M.definitions(mode, user, shells, remote, settings)
         if name == "ssh" then available = #aliases > 0 end
         if name == "rdp" then available = #desktops > 0 end
         if name == "lua" and settings and settings.lua_enabled == false then available = false end
-        if name == "yaca" then
-            local actions = control.actions(settings)
+        if name == "delegate" then
+            if delegate.enabled(settings) and settings.offer_children ~= false and matrix.Read ~= "deny" then
+                local spec = tool.parameters.properties.tasks
+                result[#result + 1] = { name = name, description = delegate.description(settings),
+                    parameters = schema({ tasks = { type = "array", minItems = 1,
+                        maxItems = math.min(delegate.MAX, settings.sub_limit or 3), items = spec.items } }, { "tasks" }) }
+            end
+        elseif name == "yaca" then
+            local actions = settings and settings.child and {} or control.actions(settings)
             if #actions > 0 then
                 result[#result + 1] = { name = name, description = control.help(settings),
                     parameters = schema({ action = { type = "string", enum = json.array(actions) },

@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-13
+Date: 2026-12-14
 File: tabs.lua
 Description: Document strip for the Win32 shell. Each page owns its child windows, focus and callbacks. A narrow window scrolls the strip without destroying hidden documents.
 ]]
@@ -27,10 +27,11 @@ end
 --@param first integer Previous leading tab.
 --@param pages table|nil Optional page descriptors with native caption measurements.
 --@param elevated boolean|nil Reserve one shield only for an elevated process.
+--@param workers boolean|nil Reserve the optional subagent toggle next to Settings.
 --@return table Strip geometry, including the selected tab even when the strip overflows.
-function M.measure(width, count, selected, first, pages, elevated)
+function M.measure(width, count, selected, first, pages, elevated, workers)
     local compact = width < 810
-    local actions = 38 + (elevated and 34 or 0)
+    local actions = 38 + (elevated and 34 or 0) + (workers and 38 or 0)
     local available = width - actions - 102
     local minimum = 112
     local overflow = count * minimum > available
@@ -103,7 +104,7 @@ local function arrange(deck)
         deck.measured_dpi = dpi
     end
     local width = w * 96 // dpi
-    local g = M.measure(width, #deck.items, index(deck, deck.active), deck.first, deck.items, deck.badge ~= nil)
+    local g = M.measure(width, #deck.items, index(deck, deck.active), deck.first, deck.items, deck.badge ~= nil, deck.children ~= nil)
     deck.first = g.first
     local height = M.height
     native.ui_frame(deck.root, kit.px(height), 0)
@@ -125,11 +126,15 @@ local function arrange(deck)
     kit.place(deck.more, g.plus + 36, 0, 24, height)
     local x = g.actions
     if deck.badge then kit.place(deck.badge, x, 0, 34, height) x = x + 34 end
+    if deck.children then kit.place(deck.children, x, 0, 38, height) x = x + 38 end
     kit.place(deck.settings, x, 0, 38, height)
     local below = math.max(1, h - kit.px(height))
+    local panel = deck.workers and deck.workers.place(deck.active.chat, width, height, below * 96 // dpi) or 0
     local offset = deck.dock and native.ui_layout(deck.dock.page, deck.dock.layout,
-        width, below * 96 // dpi, height, deck.active.key == "options") or 0
-    native.ui_move(deck.active.page, kit.px(offset), kit.px(height), w - kit.px(offset), below)
+        width - panel, below * 96 // dpi, height, deck.active.key == "options") or 0
+    local covered = panel == width
+    native.ui_move(deck.active.page, covered and -w or kit.px(offset), kit.px(height),
+        covered and w or w - kit.px(offset) - kit.px(panel), below)
 end
 
 -- Commit the tab strip and its selected page in one native window operation.
@@ -323,6 +328,10 @@ function M.create(root, callbacks, menu)
         end)
     end
     native.ui_menu_enable(root, menu.admin, deck.badge == nil)
+    if callbacks.workers then
+        deck.children = button("subagents", "agents", menu.children)
+        native.ui_tip(deck.children, t("workers_toggle"))
+    end
     deck.settings = button("options", "settings", menu.options)
     native.ui_tip(deck.settings, t("options"))
     native.ui_tip(deck.more, t("new_page"))

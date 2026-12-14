@@ -119,6 +119,7 @@ function M.create(form, settings, group)
             waiting, view.query_port = nil, nil
             view.visible(view.shown == true)
             if port ~= current_port() then firewall_refresh() return end
+            view.checked_at, view.last_port = native.now_ms(), port
             native.ui_text(wall_state, t("sshd_fw_" .. state, port))
             native.ui_tip(wall_state, t("sshd_fw_" .. state, port))
             native.ui_enable(allow, state ~= "unsupported" and not busy)
@@ -159,7 +160,7 @@ function M.create(form, settings, group)
         local addresses = sshd.addresses()
         native.ui_text(server.addresses, #addresses > 0 and table.concat(addresses, ", ") or t("sshd_no_address"))
         native.ui_checked(model, settings.sshd_model ~= false)
-        if full then firewall_refresh() end
+        if full and (not view.checked_at or view.last_port ~= current_port() or ((native.now_ms() - view.checked_at) & 0xffffffff) > 10000) then firewall_refresh() end
     end
 
     -- Report an invalid server field next to the lamp and move the caret there.

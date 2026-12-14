@@ -36,7 +36,7 @@ M.MENU = {
     add_workspace = 1021, shells = 1211, lua = 1212, sounds = 1213, prompts = 1214, sshd = 1215, editor = 1022, git = 1023,
     config = 1024, move_left = 1025, move_right = 1026,
     zip = 1027, save_form = 1028, restart = 1029, rename = 1030, commands = 1031, notices = 1032,
-    restart_now = 1033,
+    restart_now = 1033, subagents = 1216, children = 1034,
 }
 
 M.COLORS = {
@@ -183,6 +183,7 @@ function M.shell(handlers)
             { id = M.MENU.connections, text = t("menu_model") .. "\tCtrl+," },
             { id = M.MENU.modes, text = t("permission_modes") },
             { id = M.MENU.prompts, text = t("prompts_title") },
+            { id = M.MENU.subagents, text = t("subagents") },
             { id = M.MENU.appearance, text = t("menu_appearance") },
             { id = M.MENU.sounds, text = t("sounds_title") },
             { id = M.MENU.priorities, text = t("send_options") },
@@ -1228,6 +1229,8 @@ local function step_detail(name, arguments)
     elseif name == "exec" or name == "pwsh" or name == "powershell" then detail = first_line(args.command)
     elseif name == "lua" then detail = first_line(args.code)
     elseif name == "ssh" then detail = (text("target") or "") .. "  " .. first_line(args.command)
+    elseif name == "delegate" and type(args.tasks) == "table" and type(args.tasks[1]) == "table" then
+        detail = #args.tasks .. "  ·  " .. first_line(args.tasks[1].title or args.tasks[1].task)
     elseif name == "rdp" then detail = text("target") or ""
     elseif name == "yaca" then detail = (text("action") or "") .. " " .. (text("value") or "")
     else detail = json.encode(args) or "" end

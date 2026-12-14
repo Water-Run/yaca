@@ -60,6 +60,7 @@ M.topics = {
 排在页面上方，窗口较窄时改为下拉列表。设置即改即存，写入 `config.ini`；标有星号的
 项目在重新启动后生效。
 
+- **子代理**：总开关、同时运行数、使用积极性和权限。总开关重启后生效。子任务共享主对话的权限上限。
 - **常规**：界面语言，日期和时间格式，托盘与关闭方式，启动时检查更新，导航栏和
   最近对话条数，数据位置，Yaca 内置工具。
 - **模型连接**：已保存的连接及其顺序，测试连接，密钥状态与解锁。
@@ -86,6 +87,7 @@ top and become a drop-down list in a narrow window. Changes are saved to
 `config.ini` as you make them; items marked with a star take effect after a
 restart.
 
+- **Subagents** controls the launch-time switch, concurrency, initiative and permission ceiling.
 - **General**: interface language, date and time formats, notification area
   and close behavior, update check at startup, navigation pane and number of
   recent chats, data location, Yaca tool access.

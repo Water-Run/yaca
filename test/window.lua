@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-13
+Date: 2026-12-14
 File: window.lua
 Description: Exercise one private copy at a time, including startup recovery, native documents, live property pages, asynchronous workspaces, independent tasks, shortcuts and side questions.
 ]]
@@ -262,7 +262,7 @@ end)
 --@return nil No return value.
 --@effect Uses two inactive loopback records, never submitting a model request.
 --@error Raises for any unexpected edit loss, secret transfer, stuck tray or misassigned field.
-f.case("Provider menu, eleven live categories, time, drafts and tray", function(root, data)
+f.case("Provider menu, twelve live categories, time, drafts and tray", function(root, data)
     f.configure(data)
     f.start(root, root)
     local main = page()
@@ -350,7 +350,7 @@ f.case("Provider menu, eleven live categories, time, drafts and tray", function(
     click(general, "Show yaca in the notification area")
     click(general, "Minimize to the notification area")
     local book = field(settings, 1, "SysTabControl32")
-    assert(op(book, "categories") == 11)
+    assert(op(book, "categories") == 12)
     op(book, "property", 5)
     local appearance = page("Appearance")
     local effects = button(appearance, "Enable animations")
@@ -433,8 +433,12 @@ f.case("Provider menu, eleven live categories, time, drafts and tray", function(
     wait(130)
     local up = button(connections, "Move up")
     assert(op(up, "point", 1) == 1)
-    wait(250)
-    assert(op(up, "enabled") == 0 and op(profiles, "focus") == 1, "top connection lost keyboard focus")
+    -- Wait for the INI commit and the focus handoff on a slow profile volume.
+    --@param none Captures the disabled move button and the ordered connection list.
+    --@return boolean True only after the selected profile is first and the list owns keyboard focus.
+    check(function()
+        return op(up, "enabled") == 0 and op(profiles, "selection") == 1 and op(profiles, "focus") == 1
+    end, "top connection lost keyboard focus")
     f.close(main, settings)
     active(main, "New chat")
     assert(op(editor, "text") == draft)

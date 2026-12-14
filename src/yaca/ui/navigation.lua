@@ -785,6 +785,7 @@ function M.tree_hint(app, node)
         return node.path .. (node.group and "\n" .. t("workspace_count", #node.group.items) or "")
     end
     local state = timed_status(app, item, M.activity(app, item))
+    if item.transient then return item.title .. "\n" .. state .. "\n" .. item.workspace end
     local mark = app.settings.marked[item.hash] and "  ·  " .. t("marked") or ""
     return table.concat({ item.title ~= "" and item.title:gsub("%c", " ") or t("untitled"),
         state .. mark .. "  ·  " .. t("backup_" .. backup.status(app, item)),

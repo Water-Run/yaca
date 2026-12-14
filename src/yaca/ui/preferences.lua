@@ -19,7 +19,7 @@ M.categories = {
     { "modes", "permission_modes", "shield" }, { "prompts", "prompts_title", "chat" }, { "appearance", "appearance", "home" },
     { "sounds", "sounds_title", "light" }, { "priorities", "send_options", "keyboard" },
     { "ssh", "ssh_title", "monitor" }, { "shells", "shells_title", "monitor" }, { "lua", "lua_title", "file" },
-    { "storage", "storage", "disk" },
+    { "storage", "storage", "disk" }, { "subagents", "subagents", "chat" },
 }
 
 -- Return the embedded page, if it has already been opened.

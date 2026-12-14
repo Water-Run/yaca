@@ -210,12 +210,12 @@ Help      Read Getting started, review commands and shortcuts or check for
 ========  =================================================================
 
 Choose **Settings > General**, or click the settings icon at the right
-of the tab strip. The eleven categories are General, Model connections,
+of the tab strip. The twelve categories are General, Model connections,
 Permission modes, Prompts, Appearance, Sounds, Input and sending,
-Remote connections, Command shells, Lua, and Backup and logs. Pick one
-at the top of the page, or from a drop-down list on a narrow window.
-Changes take effect at once. Addresses and times apply when they are
-complete and valid.
+Remote connections, Command shells, Lua, Backup and logs, and
+Subagents. Select a category at the top of the page or use the list on
+a narrow window. Starred changes take effect after a restart. Other
+values apply when complete and valid.
 
 .. image:: docs/images/en/general.png
    :alt: General settings: language, dates, window, navigation, data location
@@ -519,6 +519,27 @@ the answer and keeps what has arrived. The arrow buttons recall the
 last eight questions, and **Edit again** puts a question back in an
 empty editor. **Copy reply** keeps an answer. This history stays out of
 the conversation file and is cleared when the window closes.
+
+**Subagents** help the main chat with independent tasks. To turn them
+off, use **Settings > Subagents** and restart. The default limit is
+three at a time, adjustable from one to five. **Initiative** offers
+**Only on explicit request**, **Default**, **More often** and **Very
+often**. For the first option, ask for subagents by name in your
+request. Each task uses the parent connection and adds to model usage.
+
+By default, the primary model chooses permissions for each task. You
+can instead inherit the parent mode or fix the mode at ``Std``,
+``Readonly``, ``Yolo`` or ``User``. The parent chat limits all modes.
+Changing permissions invalidates affected approvals. The next action
+uses the new rules. Changes already made remain in place.
+
+Click **Subagents** beside the settings icon to see tasks and replies.
+Model requests can run concurrently. Local actions and approvals run
+one at a time. Stop a selected task from the right pane. Hiding the
+pane or switching tabs leaves work running. Stopping the parent stops
+its children. Reopening a conversation restores records without
+replaying interrupted actions. **Settings > Subagents** provides
+access to previous records even when subagents are off.
 
 4.4 Review a file change
 ~~~~~~~~~~~~~~~~~~~~~~~~

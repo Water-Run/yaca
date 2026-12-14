@@ -26,6 +26,7 @@ local appearance = require("yaca.ui.appearance")
 local motion = require("yaca.ui.motion")
 local sound = require("yaca.sound")
 local permission = require("yaca.agent.permission")
+local delegate = require("yaca.agent.delegate")
 local reviewer = require("yaca.agent.review")
 local control = require("yaca.agent.control")
 local commands = require("yaca.commands")
@@ -368,6 +369,10 @@ local function review(chat)
     local request = chat.deferred
     if not request or not chat.tab.selected or chat.closed or chat.host.minimized then return end
     chat.deferred = nil
+    if chat.children_open and native.ui_size(chat.host.root) < kit.px(780) then
+        chat.children_open = false
+        chat.host.reflow()
+    end
     if chat.agent.pending_question ~= request.key or chat.agent.cancelled then return end
     local panel
     -- Consume the authorization before waking the agent, which may immediately ask about its next action.
@@ -650,6 +655,24 @@ local function agent_ui(app)
             refresh(app, t("waiting_approval"))
             review(app)
         end,
+        -- Reflect child progress in its originating chat only. Do not steal focus from another tab.
+        --@param none Captures the current chat controller.
+        --@return nil No return value.
+        --@effect Opens the first batch on wide displays unless the user has explicitly hidden it.
+        children = function()
+            if app.closed or app.host.quitting then return end
+            local deck = app.host.tabs
+            if app.children_open == nil and app.agent.children and native.ui_size(app.host.root) >= kit.px(780) then
+                app.children_open = true
+                if app.tab.selected then app.host.reflow() end
+            end
+            if deck.workers then deck.workers.refresh(app) end
+        end,
+        -- Withdraw an obsolete child request before waking its original waiter.
+        --@param none Uses only the parent that owns this callback.
+        --@return nil No return value.
+        --@effect Cancels the independent review and destroys its inline approval panel.
+        dismiss_child = function() retire_approval(app) end,
         yield_batch = true,
     }
 end
@@ -1102,7 +1125,7 @@ local function apply_settings(app)
             if chat.agent.running then
                 chat.settings.user_rules, chat.settings.user_prompt = app.settings.user_rules, app.settings.user_prompt
                 for _, key in ipairs({ "shell_order", "remotes", "control_mode", "control_modes", "sshd_model", "prompt_style", "review_seconds", "compact_percent",
-                    "lua_enabled", "lua_libraries", "lua_timeout", "lua_budget" }) do
+                    "lua_enabled", "lua_libraries", "lua_timeout", "lua_budget", "sub_limit", "sub_policy", "sub_mode", "sub_use" }) do
                     chat.settings[key] = app.settings[key]
                 end
                 chat.settings.order, chat.settings.reverse = app.settings.order, app.settings.reverse
@@ -1113,6 +1136,7 @@ local function apply_settings(app)
                 if view.welcome then window.welcome(view, config.missing(chat.settings) ~= nil) end
                 window.restyle(view, chat.session)
             end
+            delegate.revise(chat.agent)
             local changed = view.reduced ~= reduced
             view.reduced = reduced
             view.effects = not reduced
@@ -1374,6 +1398,11 @@ local function on_menu(app, id)
             local runtime = require("yaca.ui.runtime")
             if script then runtime.lua(tab, app, saved) else runtime.shells(tab, app, saved) end
         end
+    elseif id == menu.children then
+        if deck.workers then deck.workers.toggle(selected and selected.chat) end
+    elseif id == menu.subagents then
+        local tab = utility(app, "subagents", t("subagents"), "chat", true)
+        if tab then require("yaca.ui.subagents").show(tab, app, saved) end
     elseif id == menu.sounds then
         local tab = utility(app, "sounds", t("sounds_title"), "light", true)
         if tab then require("yaca.ui.sounds").show(tab, app, saved) end
@@ -1532,6 +1561,7 @@ local function on_menu(app, id)
             if id == menu[mode] and mode ~= chat.settings.permission then
                 if mode ~= "yolo" or not app.settings.confirm_yolo or native.ui_message(owner, "Yolo", t("mode_confirm"), "yesno") == "yes" then
                     chat.settings.permission = mode
+                    delegate.revise(chat.agent)
                 end
             end
         end
@@ -1805,7 +1835,7 @@ function M.start(argv)
         return nil
     end
     i18n.choose(settings.language, language)
-    settings.startup = { language = settings.language, text_scale = settings.text_scale, prefer_sans = settings.prefer_sans,
+    settings.startup = { subagents = settings.subagents, language = settings.language, text_scale = settings.text_scale, prefer_sans = settings.prefer_sans,
         prefer_mono = settings.prefer_mono, sound_enabled = settings.sound_enabled,
         prompt = { style = settings.prompt_style, user = settings.user_prompt, rules = settings.prompt_rules } }
     log.write(settings, "start")
@@ -1824,7 +1854,7 @@ function M.start(argv)
     --@param chat table Conversation whose settings changed.
     --@return nil No return value.
     --@effect Repaints the chat footer and its tab state.
-    app.refresh_chat = function(chat) refresh(chat) end
+    app.refresh_chat = function(chat) delegate.revise(chat.agent) refresh(chat) end
     -- Submit a message from the specific chat that generated the event.
     --@param chat table Document state.
     --@param text string User input.
@@ -1877,7 +1907,7 @@ function M.start(argv)
         end
     end)
     app.tabs = tabs.create(app.root, {
-        menu = app.menu, leave = leave, close = close_tab,
+        menu = app.menu, leave = leave, close = close_tab, workers = delegate.enabled(settings),
         -- Restore presentation and permission checks on a selected document.
         --@param tab table Activated page.
         --@return nil No return value.
@@ -2151,6 +2181,7 @@ function M.start(argv)
     navigation.initialize(app)
     app.nav = navigation.dock(app, window.MENU)
     app.tabs.dock = app.nav
+    app.tabs.workers = require("yaca.ui.subagents").panel(app)
     app.reflow()
     navigation.paint(app)
     -- Repaint backup states in the open catalogs only.
@@ -2176,6 +2207,7 @@ function M.start(argv)
     --@effect Refreshes the visible mark and any deferred action on restoration.
     kit.on(app.root, "minimized", function(event)
         app.minimized = event.number ~= 0
+        if app.tabs.workers then app.reflow() end
         local item = app.tabs.active
         if item and item.current and item.current.visibility then item.current.visibility(not app.minimized) end
         local view = item and (item.chat and item.chat.window or item.mark)

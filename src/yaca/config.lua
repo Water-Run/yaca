@@ -25,7 +25,7 @@ M.REVIEW_SECONDS = 36
 M.COMPACT_PERCENT = 75
 M.LIMITS = { context_window = { 4096, 10000000 }, max_tokens = { 0, 1000000 }, timeout = { 10, 3600 },
     review_seconds = control.bounds.review_seconds, compact_percent = control.bounds.compact_percent,
-    recent_limit = { 1, 100 }, log_size = { 1, 1024 }, lua_timeout = { 1, 1800 }, lua_budget = { 1, 1000 },
+    sub_limit = { 1, 5 }, sub_use = { 1, 4 }, recent_limit = { 1, 100 }, log_size = { 1, 1024 }, lua_timeout = { 1, 1800 }, lua_budget = { 1, 1000 },
     port = { 1, 65535 } }
 
 -- Parse an explicit decimal value using the bounds shared by settings and the INI reader.
@@ -202,6 +202,11 @@ local function read_settings(data_dir, document, source)
         lua_libraries = ini.get(document, "Lua", "Libraries") ~= "0",
         lua_timeout = integer(document, "Lua", "TimeoutSeconds", 30, 1, 1800),
         lua_budget = integer(document, "Lua", "InstructionMillions", 200, 1, 1000),
+        subagents = ini.get(document, "Subagents", "Enabled") ~= "0",
+        sub_limit = integer(document, "Subagents", "Limit", 3, 1, 5),
+        sub_use = integer(document, "Subagents", "Initiative", 2, 1, 4),
+        sub_policy = ({ auto = "auto", inherit = "inherit", fixed = "fixed" })[ini.get(document, "Subagents", "Policy")] or "auto",
+        sub_mode = profiles.mode(ini.get(document, "Subagents", "Mode") or "Readonly"),
         automatic = ini.get(document, "Updates", "Automatic") ~= "0",
         logging = ini.get(document, "Log", "Enabled") ~= "0",
         log_mode = rotation,
@@ -294,6 +299,11 @@ function M.save(settings, fill, preferences_only)
     local document = settings.document and ini.parse(ini.serialize(settings.document)) or ini.new()
     ini.set(document, "Updates", "Automatic", settings.automatic == false and "0" or "1")
     if not preferences_only then
+        ini.set(document, "Subagents", "Enabled", settings.subagents == false and "0" or "1")
+        ini.set(document, "Subagents", "Limit", settings.sub_limit or 3)
+        ini.set(document, "Subagents", "Initiative", settings.sub_use or 2)
+        ini.set(document, "Subagents", "Policy", settings.sub_policy or "auto")
+        ini.set(document, "Subagents", "Mode", settings.sub_mode == "standard" and "Std" or settings.sub_mode or "readonly")
         ini.set(document, "Yaca", "Format", "2")
         ini.set(document, "Log", "Enabled", settings.logging == false and "0" or "1")
         ini.set(document, "Log", "Rotation", settings.log_mode or "daily")
@@ -535,6 +545,10 @@ local function candidate(settings, bytes)
                 if value and value ~= "" and not M.number(key, value) then return nil, "invalid_ini" end
             end
         end
+    end
+    for _, key in ipairs({ "Limit", "Initiative" }) do
+        local value = ini.get(doc, "Subagents", key)
+        if value and not M.number(key == "Limit" and "sub_limit" or "sub_use", value) then return nil, "invalid_ini" end
     end
     local fresh = read_settings(settings.data_dir, doc, bytes)
     for i, target in ipairs(fresh.remotes) do

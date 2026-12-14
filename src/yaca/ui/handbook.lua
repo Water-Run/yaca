@@ -153,6 +153,7 @@ end
 local function tool_rule(name, language)
     local kind = tools[name].kind
     local read, write = caption(language, "axis_Read"), caption(language, "axis_Write")
+    if name == "delegate" then return language == "zh" and "主对话权限上限" or "Parent permissions" end
     if name == "yaca" then return join({ read, write }, language) end
     if kind == "read" then return read end
     if kind == "exec" or kind == "lua" then return caption(language, "axis_Shell") end

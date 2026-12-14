@@ -9,6 +9,7 @@ local M = {}
 
 -- Short purpose of each model tool, keyed by the tool name in tools.ORDER. Kept brief for a table cell.
 M.tools = {
+    delegate = { "将独立任务交给子代理，汇总答复", "Runs independent subtasks and collects their answers" },
     list = { "列出名称、大小和修改时间，最多 3 层", "Names, sizes and dates, up to 3 levels" },
     read = { "按行读取文本，默认每次 400 行", "Reads text by line, 400 lines by default" },
     search = { "按内容或文件名查找", "Finds text in files, or file names" },
