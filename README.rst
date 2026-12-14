@@ -1490,6 +1490,16 @@ unit tests. ``lua55 tools\build.lua dist`` checks the version and stages
 ``build\release\v1.0.0\yaca.exe``. The source tree describes the details
 in ``.develope-docs\BUILD.md``.
 
+To relink the program, export the materials to an existing local
+directory. For example, create ``C:\YacaBuild`` and run:
+
+.. code:: bat
+
+   yaca.exe --luainstaller-extract C:\YacaBuild
+
+See ``.luai\build\RELINKING.adoc`` in the new subdirectory. For normal
+use, ``yaca.exe`` runs on its own without exporting these files.
+
 
 12. License and credits
 -----------------------

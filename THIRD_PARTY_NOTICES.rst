@@ -57,7 +57,9 @@ bundle is the Mozilla root list dated 2026-08-13, distributed by the
 curl project.
 
 The LuaInstaller launcher is adapted for optional Windows entry points,
-a compressed Lua bootstrap and compressed relinking materials. zlib is
+a compressed Lua bootstrap and compressed relinking materials. On export,
+the launcher can reconstruct the bootstrap array and the resource object
+from data already present in the executable. zlib is
 copyright 1995-2026 Jean-loup Gailly and Mark Adler.
 
 LPeg, PCRE2, libyaml and SQLite serve the extension libraries of the

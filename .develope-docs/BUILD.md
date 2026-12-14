@@ -288,10 +288,34 @@ schtasks /Delete /TN yacaui /F
 ## 体积与自包含
 
 C 代码以 `-fno-asynchronous-unwind-tables -fno-unwind-tables` 编译，程序为纯 C，
-不需要展开表。构建对 luainstaller 生成器打两处补丁：Lua 引导脚本以 zlib 压缩嵌入，
+不需要展开表。构建调整 luainstaller 生成器。Lua 引导脚本以 zlib 压缩嵌入，
 `luai_load_bootstrap` 解压后交给 `luaL_loadbufferx` 并立即释放副本。导出的
 `launcher.c` 即实际编译的源码，重链接时同样链接 `-lz`。PE 审计除禁用名单外，
 拒绝任何 `_s` 结尾的导入：Windows 2000 与 XP 的 `msvcrt.dll` 不提供安全 CRT。
+
+`tools/relink.lua` 在嵌入导出材料前记录所有原件的 SHA-256，写到
+`build/obj/package/relink.sha256`。只有格式匹配的十六进制初始化器和经初次
+链接比对的单节 i386 资源对象允许复用。其他布局仍逐文件压缩。
+`tools/relink.c` 仅在显式导出时还原初始化器和 COFF 重定位前的资源字节，
+校验长度和 CRC。重新生成的普通 `payload.inc` 不依赖复用逻辑。
+
+在目标机创建新的本地目录，执行 `yaca.exe --luainstaller-extract 目录`。
+进入输出的标识目录，用 `sha256sum -c 清单绝对路径` 对照同次构建的清单。
+核对文件数后把材料完整带回构建机。下面的 PowerShell 命令从仓库根目录
+执行，`$root` 是标识目录的绝对路径，PATH 以 i686 工具链目录开头。
+
+```powershell
+$src = Join-Path $root '.luai/build'
+lua55 "$src/generate-onefile-payload.lua" $root "$src/payload.inc"
+gcc -Os -std=gnu11 -march=i686 -static -static-libgcc -mwindows `
+  '-Wl,--major-os-version,5,--minor-os-version,0,--major-subsystem-version,5,--minor-subsystem-version,0,--gc-sections' `
+  "$src/no-extract.c" "$src/application.o" "$src/module-1.a" `
+  build/prefix/lib/liblua.a -lws2_32 -lole32 -luuid -lgdi32 -lcomctl32 `
+  -lcomdlg32 -lz -s -o "$root/yaca.exe"
+```
+
+对重链接的程序再运行核心自检、导出和清单核对。此复核产物使用完整数组，
+大小不代表发行程序。常规构建不会自动导出材料。
 
 `build/host/lua.exe test/manual_motion.lua build/out/yaca.exe <新目录>` 录制
 `welcome.png` 和 `task.png` 两段 APNG，复制到 `docs/motion/<语言>/`。录像只用于

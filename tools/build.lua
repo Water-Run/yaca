@@ -302,28 +302,26 @@ local function legacy_target(checkout, entry)
                             keep_owner ? NULL : token_user->User.Sid, NULL, private_dacl, NULL);]])
     stub = replace(stub, "if (!SetFilePointerEx(handle, start, NULL, FILE_BEGIN)) return -1;",
         "if (SetFilePointer(handle, start.LowPart, NULL, FILE_BEGIN) != 0) return -1;")
-    -- Compress the export-only copies, never the launcher or files used for normal startup.
-    -- The original lengths and payload identity still describe the exact material that users recover.
-    stub = replace(stub, "    emitFileArrays(files, write)", [=[
-    local lengths = {}
-    local deflate = require("yaca.test").deflate
-    for i, file in ipairs(files) do
-        local packed = deflate(file.content)
-        if #packed < #file.content then file.content = packed end
-        lengths[i] = tostring(#file.content)
-    end
-    write("#define YACA_PACKED_EXPORT 1\nstatic const unsigned long yaca_packed_sizes[] = {" ..
-        table.concat(lengths, ",") .. "};\n")
-    emitFileArrays(files, write)]=])
+    -- Compare the preliminary link with windres before sharing the resource body. The plain
+    -- payload generator exported for future relinks does not need the build-only module.
+    stub = replace(stub, "    local removed, remove_error = fs.removeFile(staged.executable)",
+        "    local linked = readFile(staged.executable, limit or 134217728)\n" ..
+        "    local removed, remove_error = fs.removeFile(staged.executable)")
+    stub = replace(stub, "local function generatePayloadInclude(files, payload_id, write)",
+        "local function generatePayloadInclude(files, payload_id, write, linked)")
+    stub = replace(stub, "        generatePayloadInclude(files, identity, write)",
+        "        generatePayloadInclude(files, identity, write, linked)")
+    stub = replace(stub, "    emitFileArrays(files, write)",
+        ("    local prepare = dofile(%q)\n    prepare(files, write, linked, %q)\n    emitFileArrays(files, write)")
+        :format(ROOT .. "/tools/relink.lua", OBJ .. "/package/relink.sha256"))
     stub = replace(stub, "        if (luai_write_file(pins, bundle_dir, luai_files[i].path,", [=[
         const unsigned char *bytes = luai_files[i].data;
         unsigned char *temporary = NULL;
 #ifdef YACA_PACKED_EXPORT
-        if (yaca_packed_sizes[i] < luai_files[i].size) {
+        if (yaca_exports[i][0] < luai_files[i].size) {
             unsigned long length = (unsigned long)luai_files[i].size;
             temporary = (unsigned char *)malloc(length);
-            if (!temporary || uncompress(temporary, &length, bytes, yaca_packed_sizes[i]) != Z_OK ||
-                length != luai_files[i].size) {
+            if (!temporary || !yaca_restore_export(i, temporary)) {
                 free(temporary);
                 extract_result = -1;
                 break;
@@ -337,7 +335,7 @@ local function legacy_target(checkout, entry)
                             luai_files[i].executable);
         free(temporary);
         if (yaca_result != 0) {]])
-    stub = replace(stub, "local EXTRACTOR_TEMPLATE = [=[", "local EXTRACTOR_TEMPLATE = [=[\n#ifdef YACA_PACKED_EXPORT\n#include <zlib.h>\n#endif")
+    stub = replace(stub, "#include <sddl.h>", "#include <sddl.h>\n" .. read_file(ROOT .. "/tools/relink.c"))
     write_file(onefile, stub)
     -- Store the generated Lua bootstrap deflated and inflate it once before parsing. The text is
     -- identical after inflation; the temporary copy is released as soon as Lua has compiled it.

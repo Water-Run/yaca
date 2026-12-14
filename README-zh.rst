@@ -1261,6 +1261,16 @@ yaca 把设置、对话、日志和归档保存在一个数据文件夹中。**�
 ``build\release\v1.0.0\yaca.exe``。详细说明见源码中的
 ``.develope-docs\BUILD.md``。
 
+如需重新链接程序，可将材料导出到已有的本地目录。例如，先建立
+``C:\YacaBuild``，再运行：
+
+.. code:: bat
+
+   yaca.exe --luainstaller-extract C:\YacaBuild
+
+在新建的子目录中查看 ``.luai\build\RELINKING.adoc``。正常使用
+时只需 ``yaca.exe``，无需导出这些文件。
+
 
 12. 许可与致谢
 --------------
