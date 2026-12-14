@@ -316,6 +316,33 @@ function M.refresh(app, cached)
     if same then M.paint(app) else publish(app, list, mirrors, true) end
 end
 
+-- Merge one committed generation without reopening every conversation directory at each tool boundary.
+--@param app table Owning application with a sorted disk snapshot.
+--@param session table Generation just written by this conversation.
+--@return nil No return value.
+--@effect Updates the visible catalog and tree. An unfinished scan or missing target falls back to a rescan.
+function M.committed(app, session)
+    if app.indexing or not app.catalog or not session.hash or not session.generation then return M.refresh(app) end
+    local path = sessions.path(app.settings.data_dir, session.id)
+    local info = path and native.fs_stat(path)
+    if not info or info.reparse or info.dir then return M.refresh(app) end
+    local row = { id = session.id, hash = session.hash, stable = true, workspace = session.workspace,
+        size = info.size, stamp = info.stamp, title = session.title, state = session.state,
+        created = session.created, updated = session.updated, elapsed = session.elapsed, finished = session.finished }
+    local next_list, inserted = {}, false
+    for _, item in ipairs(app.catalog) do
+        if item.id ~= row.id then
+            if not inserted and sessions.newer(row, item) then
+                next_list[#next_list + 1], inserted = row, true
+            end
+            next_list[#next_list + 1] = item
+        end
+    end
+    if not inserted then next_list[#next_list + 1] = row end
+    app.mirrors[session.workspace:lower()] = session.workspace
+    publish(app, next_list, app.mirrors, true)
+end
+
 -- Update one mark by stable Context path hash without rewriting the original XML.
 --@param app table Shared application.
 --@param item table Selected summary or conversation with an id.

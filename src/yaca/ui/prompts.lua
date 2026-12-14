@@ -46,6 +46,12 @@ function M.show(owner, app, saved)
     native.ui_text(threshold_value, (settings.compact_percent or config.COMPACT_PERCENT) .. "%")
     local environment = kit.create("multiline", form, { readonly = true })
     local note = kit.create("label", form, { small = true, muted = true })
+    local restart = kit.create("button", form, { text = t("restart") })
+    -- Apply a pending prompt change only through the ordinary checked restart command.
+    --@param event table User click.
+    --@return nil No return value.
+    --@effect Checks for active jobs and unsaved work before presenting the restart confirmation.
+    kit.on(restart, "click", function(event) app.menu(require("yaca.ui.window").MENU.restart) end)
     local _, info = prompt.system_line()
     local text = prompt.environment(info)
     native.ui_text(environment, ((text ~= "" and text or t("prompt_env_none")):gsub("\n", "\r\n")))
@@ -64,7 +70,8 @@ function M.show(owner, app, saved)
             if was == nil then was = prompt.RULES[i][2] end
             if was ~= chosen then pending = true end
         end
-        native.ui_text(style_help, (pending and "*  " .. t("restart_saved") .. "  " or "") .. t("style_" .. settings.prompt_style))
+        native.ui_show(restart, pending)
+        native.ui_text(style_help, (pending and "*  " or "") .. t("style_" .. settings.prompt_style))
         native.ui_text(note, pending and "*  " .. t("restart_saved") or t("prompt_restart_note"))
     end
     -- Commit the visible choices.
@@ -120,7 +127,8 @@ function M.show(owner, app, saved)
         top = top + 116
         x, y, span = kit.group(form, 3, t("prompt_environment"), 12, top, w - 24, math.max(120, h - top - 58))
         kit.place(environment, x, y, span, math.max(60, h - top - 96))
-        kit.place(note, 14, h - 48, w - 28, 40)
+        kit.place(note, 14, h - 48, w - 186, 40)
+        kit.place(restart, w - 164, h - 47, 150, 32)
     end)
     kit.on(form, "reload", reload)
     reload()

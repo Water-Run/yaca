@@ -40,7 +40,8 @@ static int isolate(lua_State *L)
     HWINSTA original = GetProcessWindowStation();
     SetLastError(0);
     image_station = CreateWindowStationW(desktop_name, 0,
-        WINSTA_ACCESSCLIPBOARD | WINSTA_CREATEDESKTOP | WINSTA_READATTRIBUTES | WINSTA_ENUMDESKTOPS, NULL);
+        WINSTA_ACCESSCLIPBOARD | WINSTA_ACCESSGLOBALATOMS | WINSTA_CREATEDESKTOP |
+        WINSTA_READATTRIBUTES | WINSTA_ENUMDESKTOPS, NULL);
     if (!image_station || GetLastError() == ERROR_ALREADY_EXISTS || image_station == original)
       return luaL_error(L, "private station creation failed (%d)", (int)GetLastError());
     if (!SetProcessWindowStation(image_station))

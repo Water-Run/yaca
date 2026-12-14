@@ -51,12 +51,19 @@ function M.show(owner, app, saved)
     local guard = kit.create("label", form, { text = t("workers_guard"), muted = true, small = true })
     local feedback = kit.create("label", form, { small = true, muted = true })
     local history = kit.create("button", form, { text = t("workers_open"), symbol = "next" })
+    local restart = kit.create("button", form, { text = t("restart") })
+    -- Use the existing restart preflight to protect work in both parent and child agents.
+    --@param event table Explicit restart click.
+    --@return nil No return value.
+    --@effect Invokes the ordinary application restart confirmation.
+    kit.on(restart, "click", function(event) app.menu(require("yaca.ui.window").MENU.restart) end)
     -- Keep the launch-time value visible until an actual restart.
     --@param event table|nil Property activation.
     --@return nil No return value.
     --@effect Refreshes pending markers, mode availability and history access.
     local function refresh(event)
         local pending = delegate.enabled(s) ~= s.subagents
+        native.ui_show(restart, pending)
         native.ui_checked(enabled, s.subagents)
         native.ui_text(enabled, t("workers_enabled") .. (pending and " *" or ""))
         native.ui_enable(modes, s.sub_policy == "fixed")
@@ -115,9 +122,11 @@ function M.show(owner, app, saved)
         kit.place(modes, x + 120, y + 36, space - 120, 180)
         kit.place(guard, x, y + 78, space, 93)
         local top = wide and 232 or 448
-        kit.place(feedback, 18, top, w - 204, 50)
-        kit.place(history, w - 174, top, 160, 32)
-        native.ui_extent(form, top + 60)
+        local actions = w < 650 and 45 or 0
+        kit.place(feedback, 18, top, w - (actions == 0 and 354 or 36), 43)
+        kit.place(restart, w - 330, top + actions, 150, 32)
+        kit.place(history, w - 174, top + actions, 160, 32)
+        native.ui_extent(form, top + actions + 52)
     end)
     kit.on(form, "reload", refresh)
     refresh()
@@ -173,6 +182,11 @@ function M.panel(app)
     function pane.refresh(chat)
         if not chat or chat.closed or chat ~= current then return end
         local records, labels, colors = chat.session.workers or {}, {}, {}
+        local lines = math.max(2, math.min(5, #records))
+        if pane.lines ~= lines then
+            pane.lines = lines
+            if pane.layout then pane.layout() end
+        end
         local count = 0
         for i, row in ipairs(records) do
             local busy = row.state == "running" or row.state == "wait"
@@ -194,8 +208,8 @@ function M.panel(app)
     --@param h integer Logical pane height.
     --@return nil No return value.
     --@effect Resizes native child controls in one sibling transaction.
-    kit.reflow(root, function(w, h)
-        local rows = math.min(158, math.max(64, (h - 132) // 3))
+    local function arrange(w, h)
+        local rows = math.min((pane.lines or 2) * 30 + 4, math.max(64, (h - 132) // 3))
         kit.place(mark.hero, 9, 5, 38, 38)
         kit.place(head, 53, 15, w - 99, 24)
         kit.place(close, w - 40, 7, 32, 32)
@@ -204,7 +218,17 @@ function M.panel(app)
         kit.place(details, 10, rows + 86, w - 20, math.max(16, h - rows - 140))
         kit.place(settings, 10, h - 42, 83, 32)
         kit.place(stop, w - 153, h - 42, 143, 32)
-    end)
+    end
+    kit.reflow(root, arrange)
+    -- Adapt the reserved list height to the number of tasks without rebuilding the pane.
+    --@param none Uses the current viewport dimensions and row count.
+    --@return nil No return value.
+    --@effect Resizes the list and its read-only detail surface.
+    function pane.layout()
+        local width, height = native.ui_size(root)
+        local dpi = kit.px(96)
+        if width > 0 then native.ui_layout(root, arrange, width * 96 // dpi, height * 96 // dpi) end
+    end
     -- Anchor to the right. A very narrow window switches between the two surfaces.
     --@param chat table|nil Active conversation or nil while an unrelated page is open.
     --@param width integer Logical frame width.

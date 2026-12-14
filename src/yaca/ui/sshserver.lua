@@ -299,15 +299,18 @@ function M.create(form, settings, group)
         if not view.shown then view.visible(true) end
         for _, id in ipairs(plain) do native.ui_show(id, true) end
         for _, id in pairs(server) do kit.show_field(id, true) end
-        local gx, gy, span = kit.group(form, group, t("sshd_group"), x, y, w, 302)
+        local saved_row = w >= 810 and 36 or 0
+        local gx, gy, span = kit.group(form, group, t("sshd_group"), x, y, w, 302 - saved_row)
         local col = math.min(150, span * 27 // 100)
         local field = math.min(span - col, 360)
         local secret = math.min(span - col - 104, 320)
-        for i, name in ipairs({ "port", "user", "password" }) do
-            kit.place(labels[name], gx, gy + (i - 1) * 36 + 5, col - 4, 24)
-        end
+        local user_x = saved_row > 0 and gx + span // 2 or gx
+        kit.place(labels.port, gx, gy + 5, col - 4, 24)
         kit.place(server.port, gx + col, gy, 148, 29)
-        kit.place(server.user, gx + col, gy + 36, field, 29)
+        gy = gy - saved_row
+        kit.place(labels.user, user_x, gy + 41, col - 4, 24)
+        kit.place(server.user, user_x + col, gy + 36, math.min(field, gx + span - user_x - col), 29)
+        kit.place(labels.password, gx, gy + 77, col - 4, 24)
         kit.place(server.password, gx + col, gy + 72, secret, 29)
         kit.place(generate, gx + col + secret + 8, gy + 72, 96, 29)
         kit.place(toggle, gx, gy + 112, col - 12, 30)
@@ -317,7 +320,7 @@ function M.create(form, settings, group)
         kit.place(labels.addresses, gx, gy + 191, col - 4, 24)
         kit.place(server.addresses, gx + col, gy + 186, span - col, 29)
         kit.place(note, gx, gy + 224, span, 40)
-        local top = y + 314
+        local top = y + 314 - saved_row
         gx, gy, span = kit.group(form, group + 1, t("sshd_reach"), x, top, w, 108)
         kit.place(check, gx, gy, col - 12, 30)
         kit.place(check_result, gx + col, gy + 4, span - col, 24)

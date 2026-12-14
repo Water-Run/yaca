@@ -1657,6 +1657,34 @@ test("portable appearance", function()
     assert(not settings.animate and settings.theme == "dark" and settings.light_end == "04:30")
 end)
 
+-- Check adaptive date display across month and year boundaries with a fixed local reference.
+--@param none Uses synthetic local times and restores the previous display preferences.
+--@return nil No return value.
+--@effect Temporarily selects the three conversation date formats.
+--@error Rejects truncated seconds or a date chosen using the wrong calendar boundary.
+test("message time and calendar boundaries", function()
+    local timeline = require("yaca.ui.timeline")
+    local saved = timeline.prefs
+    local today = os.time({ year = 2026, month = 3, day = 12, hour = 12, min = 34, sec = 56 })
+    local yesterday = os.time({ year = 2026, month = 3, day = 11, hour = 13, min = 14, sec = 15 })
+    local month = os.time({ year = 2026, month = 2, day = 15, hour = 8, min = 9, sec = 10 })
+    local year = os.time({ year = 2025, month = 12, day = 31, hour = 8, min = 9, sec = 10 })
+    timeline.prefs = { date_style = 1, message_date = 1 }
+    local a, b = timeline.when(today, today), timeline.when(yesterday, today)
+    local c, d = timeline.when(month, today), timeline.when(year, today)
+    timeline.prefs.message_date = 2
+    local full = timeline.when(today, today)
+    timeline.prefs.message_date = 3
+    local time = timeline.when(year, today)
+    timeline.prefs = saved
+    equal(a, "12:34:56")
+    assert(b:find("11", 1, true) and b:find("13:14:15", 1, true))
+    equal(c, "02-15 08:09:10")
+    equal(d, "2025-12-31 08:09:10")
+    equal(full, "2026-03-12 12:34:56")
+    equal(time, "08:09:10")
+end)
+
 -- Keep launch-time switches, explicit-only mode and authority separate from a model's suggested mode.
 --@param none Uses synthetic rows only, without requesting network access.
 --@return nil No return value.

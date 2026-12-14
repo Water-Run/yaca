@@ -520,27 +520,6 @@ last eight questions, and **Edit again** puts a question back in an
 empty editor. **Copy reply** keeps an answer. This history stays out of
 the conversation file and is cleared when the window closes.
 
-**Subagents** help the main chat with independent tasks. To turn them
-off, use **Settings > Subagents** and restart. The default limit is
-three at a time, adjustable from one to five. **Initiative** offers
-**Only on explicit request**, **Default**, **More often** and **Very
-often**. For the first option, ask for subagents by name in your
-request. Each task uses the parent connection and adds to model usage.
-
-By default, the primary model chooses permissions for each task. You
-can instead inherit the parent mode or fix the mode at ``Std``,
-``Readonly``, ``Yolo`` or ``User``. The parent chat limits all modes.
-Changing permissions invalidates affected approvals. The next action
-uses the new rules. Changes already made remain in place.
-
-Click **Subagents** beside the settings icon to see tasks and replies.
-Model requests can run concurrently. Local actions and approvals run
-one at a time. Stop a selected task from the right pane. Hiding the
-pane or switching tabs leaves work running. Stopping the parent stops
-its children. Reopening a conversation restores records without
-replaying interrupted actions. **Settings > Subagents** provides
-access to previous records even when subagents are off.
-
 4.4 Review a file change
 ~~~~~~~~~~~~~~~~~~~~~~~~
 
@@ -752,6 +731,34 @@ notes."
 
 **Context compaction** on the same page is described in section 7.4.
 
+
+5.6 Subagents
+~~~~~~~~~~~~~
+
+**Subagents** help the main chat with independent tasks. To turn them
+off, use **Settings > Subagents** and restart. The default limit is
+three at a time, adjustable from one to five. **Initiative** offers
+**Only on explicit request**, **Default**, **More often** and **Very
+often**. For the first option, ask for subagents by name in your
+request. Each task uses the parent connection and adds to model usage.
+
+By default, the primary model chooses permissions for each task. You
+can instead inherit the parent mode or fix the mode at ``Std``,
+``Readonly``, ``Yolo`` or ``User``. The parent chat limits all modes.
+Changing permissions invalidates affected approvals. The next action
+uses the new rules. Changes already made remain in place.
+
+Click **Subagents** beside the settings icon to see tasks and replies.
+Model requests can run concurrently. Local actions and approvals run
+one at a time. Stop a selected task from the right pane. Hiding the
+pane or switching tabs leaves work running. Stopping the parent stops
+its children. Reopening a conversation restores records without
+replaying interrupted actions. **Settings > Subagents** provides
+access to previous records even when subagents are off.
+
+After changing the master switch or prompt style, click **Restart
+application**. The program checks for unfinished work and asks for
+confirmation before restarting.
 
 6. Files and commands
 ---------------------

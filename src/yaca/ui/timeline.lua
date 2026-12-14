@@ -141,29 +141,28 @@ local function facts(view, session, messages, elapsed)
         values[2] = { label, header_time(finished), label .. "  " .. M.date(finished) }
     end
     local count = steps(view, messages)
-    values[3] = { t("facts_steps"), tostring(count), t("facts_steps_tip", count, #messages) }
+    values[5] = { t("facts_steps"), tostring(count), t("facts_steps_tip", count, #messages) }
     local window, used = view.context_window, session.last_input
     if window and window > 0 and used then
         local trigger = view.compact_percent or math.floor(require("yaca.agent.compact").TRIGGER * 100 + 0.5)
         local share = math.min(999, (used * 100 + window // 2) // window)
-        values[4] = { t("facts_context"), (share < 1 and used > 0 and "<1" or tostring(share)) .. "%",
+        values[6] = { t("facts_context"), (share < 1 and used > 0 and "<1" or tostring(share)) .. "%",
             t("facts_context_tip", amount(used), amount(window), trigger) }
     else
-        values[4] = { t("facts_context"), "—", t("facts_context_none") }
+        values[6] = { t("facts_context"), "—", t("facts_context_none") }
     end
     local usage = session.usage or {}
     local spent = (usage.input or 0) + (usage.output or 0)
-    values[5] = { t("facts_tokens"), spent > 0 and amount(spent) or "—",
+    values[7] = { t("facts_tokens"), spent > 0 and amount(spent) or "—",
         t("facts_tokens_tip", amount(usage.input or 0), amount(usage.output or 0)) }
     -- The file size changes only when the conversation is saved, so it is read once per save.
     if view.xml_stamp ~= session.generation or view.xml_id ~= session.id then
         local stat = session.id and native.fs_stat(util.join(require("yaca.config").data_dir(), "CONTEXT\\" .. session.id .. ".xml"))
         view.xml_size, view.xml_stamp, view.xml_id = stat and stat.size, session.generation, session.id
     end
-    values[6] = { t("facts_xml"), view.xml_size and util.format_size(view.xml_size) or "—", t("facts_xml_tip") }
-    values[7], values[8] = values[5], { t("facts_messages"), tostring(#messages), t("facts_steps_tip", count, #messages) }
-    values[5], values[6] = values[3], values[4]
-    values[3], values[4] = { t("last_reply"), header_time(last), t("last_reply") .. "  " .. M.date(last) }, values[6]
+    values[3] = { t("last_reply"), header_time(last), t("last_reply") .. "  " .. M.date(last) }
+    values[4] = { t("facts_xml"), view.xml_size and util.format_size(view.xml_size) or "—", t("facts_xml_tip") }
+    values[8] = { t("facts_messages"), tostring(#messages), t("facts_steps_tip", count, #messages) }
     for i, row in ipairs(rows) do
         native.ui_text(row.key, values[i][1])
         native.ui_text(row.value, values[i][2])

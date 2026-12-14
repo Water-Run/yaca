@@ -290,7 +290,8 @@ function M.settings(owner, settings, on_saved, navigate)
     local function layout(w, h)
         width, height = w, h
         local stacked = w < 743
-        local rows = (service and (custom_name and 4 or 3) or (stacked and 8 or 7)) + (filter and 1 or 0)
+        local paired = not service and w >= 850
+        local rows = (service and (custom_name and 4 or 3) or (stacked and 8 or paired and 6 or 7)) + (filter and 1 or 0)
         if region then rows = rows + (space and selected_region > 1 and 2 or 1) end
         local creating = not locked and method == "password"
         if creating then rows = rows + (stacked and 3 or 2) end
@@ -322,7 +323,10 @@ function M.settings(owner, settings, on_saved, navigate)
                 native.ui_show(inputs[id], show)
                 native.ui_show(labels[id], show)
                 if show then
-                    kit.place(labels[id], x, y + 6, caption - 4, 24)
+                    local paired_field = paired and (id == "label" or id == "name")
+                    local field_x = paired and id == "label" and x + (body + 16) // 2 or x
+                    local field_width = paired_field and (body - 16) // 2 or body
+                    kit.place(labels[id], field_x, y + 6, caption - 4, 24)
                     if id == "storage" then
                         local ex = stacked and x or x + body - 279
                         local ey = stacked and y + 36 or y
@@ -335,7 +339,7 @@ function M.settings(owner, settings, on_saved, navigate)
                         kit.place(automatic, stacked and x + caption or x + body - 226, stacked and y + 36 or y + 1,
                             stacked and body - caption or 226, 26)
                     end
-                    kit.place(inputs[id], x + caption, y, body - caption - reserve,
+                    kit.place(inputs[id], field_x + caption, y, field_width - caption - reserve,
                         id == "model" and filter and 330 or (id == "protocol" or id == "model" or id == "storage" or id == "region") and 220 or 31)
                     if id == "key" then
                         native.ui_show(protect, locked)
@@ -345,7 +349,9 @@ function M.settings(owner, settings, on_saved, navigate)
                         if locked then kit.place(protect, x + body - 234, y, 112, 31) end
                         kit.place(replace, x + body - 116, y, 116, 31)
                     end
-                    y = y + ((id == "storage" or id == "protocol" and automatic) and stacked and 72 or 36)
+                    if not paired or id ~= "name" then
+                        y = y + ((id == "storage" or id == "protocol" and automatic) and stacked and 72 or 36)
+                    end
                     if id == "endpoint" and destination then
                         kit.place(destination, x + caption, y - 2, body - caption, 20)
                         y = y + 20
@@ -1524,7 +1530,8 @@ function M.options(owner, settings, saved, navigate, restart_check)
             kit.place(restart, x, y + 31, span, 30)
             x, y, span = kit.group(form, 2, t("dates"), right, 6, other, 98)
             kit.place(clock_label, x, y + 4, 93, 22)
-            kit.radio_row(clock, x + 96, y, span - 96, 142)
+            kit.place(clock[1], x + 96, y, 116, 25)
+            kit.place(clock[2], x + 216, y, span - 216, 25)
             kit.place(date_label, x, y + 37, 93, 23)
             kit.place(date, x + 96, y + 31, 130, 180)
             kit.place(sample, x + 234, y + 37, span - 234, 24)
@@ -1532,8 +1539,8 @@ function M.options(owner, settings, saved, navigate, restart_check)
             kit.place(icon, x, y, span, 24)
             for _, id in ipairs({ behavior, tray[1], tray[2] }) do native.ui_show(id, settings.tray) end
             kit.place(behavior, x, y + 33, 101, 23)
-            kit.place(tray[1], x + 104, y + 29, 86, 26)
-            kit.place(tray[2], x + 194, y + 29, span - 194, 26)
+            kit.place(tray[1], x + 104, y + 29, 104, 26)
+            kit.place(tray[2], x + 212, y + 29, span - 212, 26)
             kit.place(warning, x, y + 60, span, 24)
             kit.place(startup, x, y + 90, span, 24)
             x, y, span = kit.group(form, 4, t("navigation"), right, 110, other, 153)

@@ -492,7 +492,7 @@ local function agent_ui(app)
             if #app.session.messages == 1 then window.truncate(view, 0) end
             window.user_message(view, text, delivery, pictures, item)
             log.write(app.host.settings, "submitted", app.session)
-            navigation.refresh(app.host)
+            navigation.committed(app.host, app.session)
         end,
         -- Restore any unsent guidance and queued tasks to the draft after a stop or failed turn.
         --@param guides table Unconsumed guidance in arrival order.
@@ -622,7 +622,8 @@ local function agent_ui(app)
                     app.pending_title = nil
                     app.host.rename(app.session, title)
                 end
-                navigation.refresh(app.host)
+                if app.agent.save_failed then navigation.refresh(app.host)
+                else navigation.committed(app.host, app.session) end
                 local elapsed = app.stop_tick and ((native.now_ms() - app.stop_tick) & 0xffffffff)
                 log.write(app.host.settings, app.failed and "failed" or app.agent.cancelled and "stopped"
                     or app.agent.limited and app.session.state or "completed",

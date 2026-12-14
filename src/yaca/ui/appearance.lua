@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-13
+Date: 2026-12-14
 File: appearance.lua
 Description: Resolves local light hours, including intervals spanning midnight. Only scheduled mode needs a one-shot clock timer.
 ]]
@@ -40,7 +40,7 @@ end
 -- Present a stored timestamp without changing its underlying XML value.
 --@param settings table Display preferences.
 --@param time integer Unix time.
---@param compact boolean|nil Omit seconds and today's date in the navigation pane.
+--@param compact boolean|nil Omit today's date in the navigation pane while retaining seconds.
 --@return string Formatted local date and time.
 function M.stamp(settings, time, compact)
     local dates = compact and { "%m-%d", "%m/%d", "%d/%m", "%m/%d" }
@@ -48,7 +48,7 @@ function M.stamp(settings, time, compact)
     local parts = os.date("*t", time)
     local today = os.date("%Y-%m-%d", time) == os.date("%Y-%m-%d")
     local date = compact and today and "" or os.date(dates[settings.date_style or 1], time) .. " "
-    return date .. M.clock(parts.hour * 60 + parts.min, settings.clock12, not compact and parts.sec)
+    return date .. M.clock(parts.hour * 60 + parts.min, settings.clock12, parts.sec)
 end
 
 -- Normalize both lighting boundaries together so a broken schedule cannot persist.

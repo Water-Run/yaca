@@ -5368,7 +5368,7 @@ static int l_ui_create(lua_State *L)
     break;
   case UI_TREE:
     class_name = WC_TREEVIEWW;
-    if (option_flag(L, "workspace_tree")) style |= TVS_NOTOOLTIPS;
+    if (option_flag(L, "workspace_tree")) style |= TVS_NOTOOLTIPS | TVS_NOHSCROLL;
     style |= WS_TABSTOP | WS_CLIPSIBLINGS | TVS_HASBUTTONS | TVS_HASLINES | TVS_LINESATROOT | TVS_SHOWSELALWAYS | TVS_DISABLEDRAGDROP;
     break;
   case UI_BOOK:
@@ -7949,7 +7949,11 @@ static int check_documents(HWND owner, RECT bounds, HDC memory, const BYTE *pixe
     POINT origin = {0, 0};
     if (!GetClientRect(w, &area) || !ClientToScreen(w, &origin)) return -1;
     OffsetRect(&area, origin.x - bounds.left, origin.y - bounds.top);
-    if (!IntersectRect(&clip, &frame, &area) || captured_text(pixels, width, height, clip)) continue;
+    if (!IntersectRect(&clip, &frame, &area)) continue;
+    /* A post-painted message rail can survive a missing RichEdit print. Test the text band itself. */
+    RECT body = clip;
+    if (view->chat && view->rails && body.right - body.left > scale(48)) body.left += scale(16);
+    if (captured_text(pixels, width, height, body)) continue;
     int saved = SaveDC(memory);
     if (!saved) return -1;
     IntersectClipRect(memory, clip.left, clip.top, clip.right, clip.bottom);
