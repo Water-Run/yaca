@@ -149,7 +149,7 @@ function M.encode(session, name, generation, updated, progress)
            .. leaf("CreatedAt", os.date(time_format, session.created))
            .. leaf("UpdatedAt", os.date(time_format, updated)) .. leaf("State", status) .. timing .. "</Header>",
         string.format('  <Session input="%d" output="%d" effort="%s"%s/>', session.usage.input, session.usage.output,
-            session.effort and session.effort:match("^[a-z]+$") or "default",
+            session.effort and session.effort:match("^[%w_%.%-]+$") or "default",
             session.last_input and (' lastInput="' .. session.last_input .. '"') or ""),
         "  <Facts>" }
     local indices = {}

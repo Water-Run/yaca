@@ -55,7 +55,7 @@ function M.show(owner, app, saved)
     --@effect Updates control states and the restart note.
     local function reload()
         local running = settings.startup and settings.startup.prompt or {}
-        local pending = running.style ~= nil and running.style ~= settings.prompt_style
+        local pending = running.style ~= nil and (running.style ~= settings.prompt_style or running.user ~= settings.user_prompt)
         for i, row in ipairs(rules) do
             local chosen = settings.prompt_rules and settings.prompt_rules[row.key]
             if chosen == nil then chosen = prompt.RULES[i][2] end
@@ -64,7 +64,7 @@ function M.show(owner, app, saved)
             if was == nil then was = prompt.RULES[i][2] end
             if was ~= chosen then pending = true end
         end
-        native.ui_text(style_help, t("style_" .. settings.prompt_style))
+        native.ui_text(style_help, (pending and "*  " .. t("restart_saved") .. "  " or "") .. t("style_" .. settings.prompt_style))
         native.ui_text(note, pending and "*  " .. t("restart_saved") or t("prompt_restart_note"))
     end
     -- Commit the visible choices.

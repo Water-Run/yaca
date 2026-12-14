@@ -337,8 +337,22 @@ read the file can use the key. Existing plain-text connections stay as
 they are until you choose **Edit** and change the protection. Check
 older backups and archives for unprotected copies too.
 
-A custom service needs its complete endpoint. Leave the key blank for a
-local service that does not require one. ``127.0.0.1`` means the
+A **Connection alias** for a custom service changes only the name on
+screen. The model name sent to the service stays unchanged.
+**Complete endpoint URL** is on by default. For a host or a path ending
+in ``/v1``, yaca adds the path for the selected protocol and shows
+the request URL. Turn this off for
+a nonstandard service. A complete endpoint can be used as entered.
+
+Enter **Reasoning levels** as a comma-separated list of values accepted
+by the service, such as ``low,medium,high,max``. **Default** omits the
+level. Click **Temporary chat** under **Selected connection** to open a
+separate window. It uses up to eight recent exchanges, has no workspace
+access or tools and clears its text when closed. The selected service
+may charge for these requests.
+
+Leave the key blank for a local service that does not require one.
+``127.0.0.1`` means the
 computer running yaca. For a server elsewhere, enter its host name or
 IP address and check the port and API path.
 

@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-13
+Date: 2026-12-14
 File: catalog.lua
 Description: Official model service templates, narrowly scoped base URL completion and the identity of an in-memory connection. No credentials are supplied by a template.
 ]]
@@ -255,10 +255,56 @@ end
 --@param settings table Model form or portable connection.
 --@return integer One-based catalog index.
 function M.index(settings)
+    if settings.variant == "custom" then return M.custom end
     local _, i = M.resolve(settings.endpoint, settings.protocol or "openai")
     -- The Beijing DashScope route is shared. A variant can only refine a matching route.
     if i == 9 and settings.variant == "bailian" then return 12 end
     return i
+end
+
+-- Complete an unambiguous custom base URL without changing its host, query or a full endpoint.
+--@param row table Connection or draft with protocol and the per-profile auto_endpoint switch.
+--@return string Final request URL, without performing any network probing.
+function M.endpoint(row)
+    local url = util.trim(row.endpoint or "")
+    if row.variant ~= "custom" and M.index(row) ~= M.custom then
+        return (M.resolve(url, row.protocol))
+    end
+    if row.auto_endpoint == "0" or row.auto_endpoint == false then return url end
+    local base, query = url:match("^([^?#]+)(.*)$")
+    if not base then return url end
+    local host, path = base:match("^([Hh][Tt][Tt][Pp][Ss]?://[^/]+)(.*)$")
+    if not host then return url end
+    path = path:gsub("/+$", "")
+    if path == "" then path = "/v1"
+    elseif not path:match("/v%d+$") then return url end
+    return host .. path .. (row.protocol == "anthropic" and "/messages" or "/chat/completions") .. query
+end
+
+-- Parse compatible service effort identifiers while reserving default for omission on the wire.
+--@param source string|nil Comma or space separated wire values.
+--@return table|nil Ordered unique levels or nil for an unsafe or excessive list.
+function M.custom_levels(source)
+    if util.trim(source or "") == "" then return { "default", "low", "medium", "high" } end
+    local items, seen = { "default" }, { default = true }
+    local list = source:gsub("，", ",")
+    for word in list:gmatch("[^,%s]+") do
+        if not word:match("^[%w_%.%-]+$") or #word > 32 then return nil end
+        if not seen[word] then
+            if #items >= 17 then return nil end
+            items[#items + 1], seen[word] = word, true
+        end
+    end
+    return items
+end
+
+-- Localize known choices and display unfamiliar identifiers exactly as configured.
+--@param level string Protocol effort name.
+--@return string User-facing selection label.
+function M.effort_label(level)
+    local key = "effort_" .. level
+    local name = require("yaca.i18n").t(key)
+    return name == key and level or name
 end
 
 -- Identify a connection privately without placing its password in a label or an event.
@@ -266,7 +312,7 @@ end
 --@param credentials boolean|nil Include the credential and proxy in a transient test identity.
 --@return string Binary SHA-256 used only as an in-memory lookup key.
 function M.key(settings, credentials)
-    local endpoint = M.resolve(settings.endpoint, settings.protocol)
+    local endpoint = M.endpoint(settings)
     return native.sha256(table.concat({ settings.protocol or "", endpoint, settings.model or "",
         credentials and settings.api_key or "", credentials and settings.protected_key or "",
         credentials and settings.proxy or "" }, "\0"))
@@ -313,7 +359,7 @@ function M.efforts(row)
     end
     if index == 2 or index == 8 then return { "default", "off", "on" } end
     if index == 5 then return { "default", "low", "medium", "high" } end
-    if index == M.custom then return { "default", "low", "medium", "high" } end
+    if index == M.custom then return M.custom_levels(row.effort_levels) or { "default" } end
     return { "default" }
 end
 

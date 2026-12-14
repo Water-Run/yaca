@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-13
+Date: 2026-12-14
 File: commands.lua
 Description: Single typed registry for local chat commands, completion, argument hints and the offline reference. Only complete tokens can become commands.
 ]]
@@ -150,7 +150,7 @@ function M.suggest(text, prefix, chat)
         elseif command == "model" then
             for i, connection in ipairs(chat.connections or {}) do offer(i, connection.model) end
         elseif command == "effort" and not chat.agent.running and chat.connections[chat.choice_index] then
-            for _, level in ipairs(chat.window.levels) do offer(level, t("effort_" .. level)) end
+            for _, level in ipairs(chat.window.levels) do offer(level, require("yaca.providers.catalog").effort_label(level)) end
         end
     end
     return rows

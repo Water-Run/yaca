@@ -84,6 +84,7 @@ local function integer(document, section, key, default, minimum, maximum)
 end
 
 M.connection_fields = { protocol = "Protocol", endpoint = "Endpoint", model = "Name", api_key = "ApiKey", effort = "Effort",
+    label = "Label", effort_levels = "EffortLevels", auto_endpoint = "AutoEndpoint",
     protected_key = "ProtectedKey", key_hint = "KeyHint", variant = "Variant",
     max_tokens = "MaxTokens", context_window = "ContextWindow", timeout = "TimeoutSeconds", proxy = "ProxyUrl" }
 
@@ -94,6 +95,8 @@ function M.connection(source)
     local row = {}
     for key in pairs(M.connection_fields) do row[key] = source[key] end
     row.effort = row.effort or "default"
+    row.label, row.effort_levels = row.label or "", row.effort_levels or ""
+    row.auto_endpoint = row.auto_endpoint == "0" and "0" or "1"
     row.variant = row.variant or ""
     row.protected_key, row.key_hint = row.protected_key or "", row.key_hint or ""
     if row.protected_key ~= "" then row.api_key = "" end
@@ -235,6 +238,8 @@ local function read_settings(data_dir, document, source)
         protocol = protocol,
         variant = ini.get(document, "Model", "Variant") or "",
         effort = ini.get(document, "Model", "Effort") or "default",
+        label = ini.get(document, "Model", "Label") or "", effort_levels = ini.get(document, "Model", "EffortLevels") or "",
+        auto_endpoint = ini.get(document, "Model", "AutoEndpoint") == "0" and "0" or "1",
         endpoint = util.trim(ini.get(document, "Model", "Endpoint") or ""),
         model = util.trim(ini.get(document, "Model", "Name") or ""),
         api_key = (ini.get(document, "Model", "ProtectedKey") or "") == "" and util.trim(ini.get(document, "Model", "ApiKey") or "") or "",
@@ -321,6 +326,9 @@ function M.save(settings, fill, preferences_only)
         if settings.effort ~= "default" or ini.get(document, "Model", "Effort") then
             ini.set(document, "Model", "Effort", settings.effort or "default")
         end
+        ini.set(document, "Model", "Label", settings.label or "")
+        ini.set(document, "Model", "EffortLevels", settings.effort_levels or "")
+        ini.set(document, "Model", "AutoEndpoint", settings.auto_endpoint == "0" and 0 or 1)
         ini.set(document, "Model", "Endpoint", settings.endpoint)
         ini.set(document, "Model", "Name", settings.model)
         local protected = settings.protected_key or ""
@@ -473,6 +481,7 @@ function M.publish(settings, rows, edited, replacement)
     for i, row in ipairs(rows) do values[i] = M.connection(row == edited and replacement or row) end
     local patch = values[1] or { protocol = "openai", endpoint = "", model = "", api_key = "", effort = "default", variant = "",
         timeout = 300, max_tokens = 0, context_window = 128000, proxy = "", protected_key = "", key_hint = "" }
+    patch.label, patch.effort_levels, patch.auto_endpoint = patch.label or "", patch.effort_levels or "", patch.auto_endpoint or "1"
     patch.alternatives = {}
     for i = 2, #values do patch.alternatives[i - 1] = values[i] end
     local ok, err = M.change(settings, patch)
@@ -646,8 +655,10 @@ function M.load(data_dir)
         return nil, table.concat(conflicts, "\n") .. (why and (" (" .. why .. ")") or ""), conflicts
     end
     local settings = read_settings(data_dir, doc or ini.new(), source)
-    settings.endpoint = catalog.resolve(settings.endpoint, settings.protocol)
-    for _, row in ipairs(settings.alternatives) do row.endpoint = catalog.resolve(row.endpoint, row.protocol) end
+    if settings.variant ~= "custom" then settings.endpoint = catalog.resolve(settings.endpoint, settings.protocol) end
+    for _, row in ipairs(settings.alternatives) do
+        if row.variant ~= "custom" then row.endpoint = catalog.resolve(row.endpoint, row.protocol) end
+    end
     local ok, failure = native.fs_mkdir(util.join(data_dir, "CONTEXT"))
     if not ok then return nil, failure end
     ok, failure = M.save(settings, true)
@@ -708,7 +719,8 @@ function M.model(settings)
     return {
         protocol = settings.protocol,
         variant = settings.variant,
-        endpoint = catalog.resolve(settings.endpoint, settings.protocol),
+        endpoint = catalog.endpoint(settings),
+        effort_levels = settings.effort_levels, auto_endpoint = settings.auto_endpoint,
         name = settings.model,
         api_key = assert(secret.peek(settings), "API key is locked"),
         max_tokens = settings.max_tokens,

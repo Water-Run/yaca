@@ -136,7 +136,7 @@ local function models(chat)
     local index = 1
     for i, row in ipairs(rows) do
         local brand = catalog.index(row)
-        labels[i] = catalog.label(brand, row.model)
+        labels[i] = (row.label or "") ~= "" and row.label .. "  ·  " .. row.model or catalog.label(brand, row.model)
         images[i] = brand < catalog.custom and 200 + brand or 0
         if chat.choice == row then index = i end
     end
@@ -151,7 +151,7 @@ local function models(chat)
     local names, selected = {}, 1
     local chosen = catalog.map_effort(active, chat.session.effort)
     for i, level in ipairs(view.levels) do
-        names[i] = t("effort_" .. level)
+        names[i] = catalog.effort_label(level)
         if level == chosen then selected = i end
     end
     kit.items(view.effort, names, selected)
@@ -468,7 +468,7 @@ local function agent_ui(app)
                 return table.concat({ "yaca " .. M.VERSION, native.lua_release, "mode=" .. settings.permission,
                     "model=" .. settings.model, "effort=" .. (settings.effort or "default"),
                     "tab=" .. tabs.position(app.tab), "context=" .. settings.context_window,
-                    "review_seconds=" .. settings.review_seconds, "prompt=" .. settings.prompt_style,
+                    "review_seconds=" .. settings.review_seconds, "prompt=" .. (settings.startup and settings.startup.prompt.style or settings.prompt_style),
                     "theme=" .. host.settings.theme, "navigation=" .. tostring(host.settings.sidebar),
                     "access=" .. settings.control_mode }, "\n"), false
             end
@@ -1323,6 +1323,7 @@ local function on_menu(app, id)
                 end
                 local ok, err = config.publish(app.settings, rows, row, candidate)
                 if not ok then return nil, err end
+                if app.trials and app.trials[row] then app.trials[row].close() end
                 row.new = nil
                 if row == app.new_profile then app.new_profile = nil end
                 app.profiles, app.saved_profile = rows, row
@@ -1352,6 +1353,7 @@ local function on_menu(app, id)
                 local ok, err = config.publish(app.settings, rows)
                 if not ok then return nil, err end
                 app.profiles = rows
+                if removed and app.trials and app.trials[removed] then app.trials[removed].close() end
                 if removed then secret.forget(removed) end
                 if page then kit.dispatch({ id = page.body, type = "close" }) end
                 saved()
@@ -1629,7 +1631,7 @@ local function on_submit(app, chat, text, priority)
             if body == "" then native.ui_text(chat.window.status, table.concat(chat.window.levels, " / ")) return true end
             if chat.agent.running or not chat.connections[chat.choice_index] then return invalid() end
             for i, level in ipairs(chat.window.levels) do
-                if level == body:lower() then
+                if level == body or level == body:lower() then
                     native.ui_index(chat.window.effort, i)
                     kit.dispatch({ id = chat.window.effort, type = "select" })
                     return true
@@ -1708,6 +1710,7 @@ function M.quit(app, confirmed)
     if app.backups and not confirmed and (app.backups.active_copy or #app.backups.writes > 0)
         and native.ui_message(app.root, t("storage"), t("backup_exit"), "yesno") ~= "yes" then return end
     app.quitting = true
+    for _, trial in pairs(app.trials or {}) do trial.close() end
     local interpreter = preferences.find(app, "lua")
     if interpreter and interpreter.cancel then interpreter.cancel() end
     local console = preferences.find(app, "shells")

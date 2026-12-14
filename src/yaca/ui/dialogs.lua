@@ -203,7 +203,7 @@ function M.settings(owner, settings, on_saved, navigate)
     local levels = catalog.efforts(settings)
     local preferred = settings.effort or "default"
     local level_labels = {}
-    for i, level in ipairs(levels) do level_labels[i] = t("effort_" .. level) end
+    for i, level in ipairs(levels) do level_labels[i] = catalog.effort_label(level) end
     local effort = kit.create("combo", form)
     local effort_label = kit.create("label", form, { text = t("effort_default_label") })
     kit.items(effort, level_labels, index_of(levels, settings.effort))
@@ -254,6 +254,28 @@ function M.settings(owner, settings, on_saved, navigate)
         native.ui_text(count_label, t("model_matches", #all_ids, #all_ids))
         native.ui_enable(clear_filter, false)
     end
+    local alias, grades, automatic, destination
+    if not service then
+        alias = property("label", "profile_name", "edit", { text = settings.label or "" })
+        grades = property("effort_levels", "profile_levels", "edit", { text = settings.effort_levels or "" })
+        native.ui_tip(grades, t("profile_level_tip"))
+        automatic = kit.create("check", form, { text = t("profile_auto") })
+        native.ui_checked(automatic, settings.auto_endpoint ~= "0")
+        destination = kit.create("label", form, { small = true, muted = true, end_ellipsis = true })
+    end
+    -- Preview the effective URL without showing a secret carried in the query.
+    --@param none Uses the current protocol, address and completion preference.
+    --@return nil No return value.
+    --@effect Updates only the URL label and its tooltip.
+    local function preview_url()
+        if not automatic then return end
+        local value = catalog.endpoint({ protocol = PROTOCOLS[native.ui_index(protocol)], variant = "custom",
+            endpoint = native.ui_text(endpoint), auto_endpoint = native.ui_checked(automatic) })
+        value = value:gsub("[?#].*$", ""):gsub("://[^/]*@", "://")
+        native.ui_text(destination, value)
+        native.ui_tip(destination, value)
+    end
+    preview_url()
     local seal
     -- Testing belongs to the key it checks: a lamp link under the key field, its outcome beside it.
     local test = kit.create("button", form, { symbol = "light", text = t("test"), tab = 4 })
@@ -268,11 +290,11 @@ function M.settings(owner, settings, on_saved, navigate)
     local function layout(w, h)
         width, height = w, h
         local stacked = w < 743
-        local rows = (service and (custom_name and 4 or 3) or 5) + (filter and 1 or 0)
+        local rows = (service and (custom_name and 4 or 3) or (stacked and 8 or 7)) + (filter and 1 or 0)
         if region then rows = rows + (space and selected_region > 1 and 2 or 1) end
         local creating = not locked and method == "password"
         if creating then rows = rows + (stacked and 3 or 2) end
-        local height = 122 + rows * 36 + (stacked and 61 or 0)
+        local height = 122 + rows * 36 + (stacked and 61 or 0) + (automatic and 20 or 0)
         native.ui_extent(form, height + 198)
         local x, y, body = kit.group(form, 1, t("model_access_group"), 12, 44, w - 24, height)
         local caption = body >= 550 and 146 or 113
@@ -293,7 +315,7 @@ function M.settings(owner, settings, on_saved, navigate)
             kit.place(count_label, x + caption + space + 44, y + 6, 112, 22)
             y = y + 36
         end
-        for _, id in ipairs({ "protocol", "endpoint", "model", "name", "region", "space", "storage", "key" }) do
+        for _, id in ipairs({ "protocol", "endpoint", "model", "name", "region", "space", "label", "effort_levels", "storage", "key" }) do
             if inputs[id] then
                 local show = id ~= "name" or not service or custom_name == true
                 if id == "space" then show = selected_region > 1 end
@@ -307,7 +329,13 @@ function M.settings(owner, settings, on_saved, navigate)
                         kit.place(effort_label, ex, ey + 6, stacked and caption or 145, 22)
                         kit.place(effort, stacked and x + caption or ex + 148, ey, stacked and body - caption or 131, 220)
                     end
-                    kit.place(inputs[id], x + caption, y, body - caption - (id == "storage" and not stacked and 291 or id == "key" and locked and 240 or 0),
+                    local reserve = id == "storage" and not stacked and 291 or id == "key" and locked and 240
+                        or id == "protocol" and automatic and not stacked and 235 or 0
+                    if id == "protocol" and automatic then
+                        kit.place(automatic, stacked and x + caption or x + body - 226, stacked and y + 36 or y + 1,
+                            stacked and body - caption or 226, 26)
+                    end
+                    kit.place(inputs[id], x + caption, y, body - caption - reserve,
                         id == "model" and filter and 330 or (id == "protocol" or id == "model" or id == "storage" or id == "region") and 220 or 31)
                     if id == "key" then
                         native.ui_show(protect, locked)
@@ -317,7 +345,11 @@ function M.settings(owner, settings, on_saved, navigate)
                         if locked then kit.place(protect, x + body - 234, y, 112, 31) end
                         kit.place(replace, x + body - 116, y, 116, 31)
                     end
-                    y = y + (id == "storage" and stacked and 72 or 36)
+                    y = y + ((id == "storage" or id == "protocol" and automatic) and stacked and 72 or 36)
+                    if id == "endpoint" and destination then
+                        kit.place(destination, x + caption, y - 2, body - caption, 20)
+                        y = y + 20
+                    end
                     if id == "key" then
                         local link = 150
                         kit.place(result, x + caption, y, body - caption - link - 8, 24)
@@ -394,8 +426,12 @@ function M.settings(owner, settings, on_saved, navigate)
         local selected_protocol = service and (service.protocol or "openai") or PROTOCOLS[native.ui_index(protocol)]
         if region and target == "" then return nil, t("invalid_space"), space end
         local url = service and target or native.ui_text(endpoint)
-        local candidate = { protocol = selected_protocol, endpoint = catalog.resolve(url, selected_protocol),
-            variant = service and service.variant or "",
+        local ids_text = grades and util.trim(native.ui_text(grades)) or ""
+        if not catalog.custom_levels(ids_text) then return nil, t("profile_bad_levels"), grades end
+        local candidate = { protocol = selected_protocol, endpoint = service and catalog.resolve(url, selected_protocol) or util.trim(url),
+            variant = service and (service.variant or "") or "custom",
+            label = alias and util.trim(native.ui_text(alias)):gsub("%c", " ") or "",
+            effort_levels = ids_text, auto_endpoint = automatic and not native.ui_checked(automatic) and "0" or "1",
             effort = levels[native.ui_index(effort)] or "default",
             model = chosen or util.trim(native.ui_text(name)),
             api_key = util.trim(native.ui_text(key)), proxy = util.trim(native.ui_text(proxy)), protected_key = "", key_hint = "" }
@@ -439,6 +475,7 @@ function M.settings(owner, settings, on_saved, navigate)
         native.ui_enable(protect, not busy)
         native.ui_enable(replace, not busy)
         native.ui_enable(effort, not busy and #levels > 1)
+        if automatic then native.ui_enable(automatic, not busy) end
         if filter then
             native.ui_enable(filter, not busy)
             native.ui_enable(clear_filter, not busy and native.ui_text(filter) ~= "")
@@ -455,6 +492,16 @@ function M.settings(owner, settings, on_saved, navigate)
     --@effect Marks this editor only. The active chat keeps its last explicitly saved connection.
     local function changed(event)
         if busy then return end
+        if automatic then
+            preview_url()
+            if event and event.id == grades then
+                levels = catalog.custom_levels(native.ui_text(grades)) or { "default" }
+                local captions = {}
+                for i, level in ipairs(levels) do captions[i] = catalog.effort_label(level) end
+                kit.items(effort, captions, index_of(levels, preferred))
+                native.ui_enable(effort, #levels > 1)
+            end
+        end
         owner.dirty = true
         owner.invalid = false
         probe.paint(test, { text = t("test"), flag = 0 })
@@ -593,7 +640,7 @@ function M.settings(owner, settings, on_saved, navigate)
                 local row = { endpoint = settings.endpoint, protocol = settings.protocol, model = chosen }
                 local mapped = catalog.map_effort(row, preferred)
                 levels, level_labels = catalog.efforts(row), {}
-                for i, level in ipairs(levels) do level_labels[i] = t("effort_" .. level) end
+                for i, level in ipairs(levels) do level_labels[i] = catalog.effort_label(level) end
                 kit.items(effort, level_labels, index_of(levels, mapped))
                 native.ui_enable(effort, #levels > 1)
             end
@@ -601,7 +648,10 @@ function M.settings(owner, settings, on_saved, navigate)
             if custom_name then native.ui_focus(name) end
             changed(event)
         end)
-    else kit.on(protocol, "select", changed) end
+    else
+        kit.on(protocol, "select", changed)
+        kit.on(automatic, "click", changed)
+    end
     if region then
         native.ui_tip(region, target)
         -- Switch to the selected billing region and reveal the workspace field when required.
@@ -1088,7 +1138,7 @@ end
 --@effect Updates connection priority without requiring a second confirmation after each edit.
 function M.connections(owner, app, edit, publish)
     local title = t("connections")
-    local dialog = kit.form(owner, { text = title, resize = true, min_width = 476, min_height = 487 })
+    local dialog = kit.form(owner, { text = title, resize = true, min_width = 492, min_height = 524 })
     local empty = kit.create("label", dialog, { text = t("connection_empty"), heading = true })
     local first = kit.create("label", dialog, { text = t("connection_first"), muted = true })
     local hint = kit.create("label", dialog, { text = t("order_hint"), muted = true })
@@ -1105,6 +1155,8 @@ function M.connections(owner, app, edit, publish)
     local add = kit.create("button", dialog, { text = t("add_connection"), symbol = "plus", primary = true })
     local modify = kit.create("button", dialog, { text = t("edit_connection") })
     local remove = kit.create("button", dialog, { text = t("delete"), danger = true })
+    local address = kit.create("label", dialog, { muted = true, small = true, end_ellipsis = true })
+    local trial = kit.create("button", dialog, { text = t("trial"), symbol = "chat" })
     local cancel_probe, running, dots, selected
     local last_width, last_height, last_count
     -- Size the priority list and its vertical action column as one property group.
@@ -1115,10 +1167,10 @@ function M.connections(owner, app, edit, publish)
     local function arrange(w, h)
         local count = #app.profiles
         last_width, last_height, last_count = w, h, count
-        local bottom = h - 171
+        local bottom = h - 201
         local x, y, span = kit.group(dialog, 1, title, 12, 6, w - 24, count == 0 and 151 or bottom - 16)
         local edge = x + span - 112
-        for _, control in ipairs({ hint, list, modify, remove, up, down, note, check, detail, summary, limits, key_state }) do
+        for _, control in ipairs({ hint, list, modify, remove, up, down, note, check, detail, summary, limits, key_state, address, trial }) do
             native.ui_show(control, count > 0)
         end
         native.ui_show(empty, count == 0)
@@ -1138,14 +1190,16 @@ function M.connections(owner, app, edit, publish)
         kit.place(down, edge, y + 190, 112, 30)
         kit.place(list, x, y + 30, span - 124, bottom - y - 96)
         kit.place(note, x, bottom - 56, span, 38)
-        x, y, span = kit.group(dialog, 2, t("selected_connection"), 12, bottom, w - 24, 160)
-        kit.place(summary, x, y, span, 23)
-        kit.place(limits, x, y + 24, span, 32)
-        kit.place(key_state, x, y + 63, span - 132, 24)
-        kit.place(lock, x + span - 124, y + 58, 124, 30)
+        x, y, span = kit.group(dialog, 2, t("selected_connection"), 12, bottom, w - 24, 190)
+        kit.place(summary, x, y, span - 156, 23)
+        kit.place(trial, x + span - 144, y - 4, 144, 31)
+        kit.place(address, x, y + 29, span, 22)
+        kit.place(limits, x, y + 53, span, 35)
+        kit.place(key_state, x, y + 92, span - 132, 24)
+        kit.place(lock, x + span - 124, y + 87, 124, 30)
         local test_width = math.min(174, span * 38 // 100)
-        kit.place(check, x, y + 96, test_width, 31)
-        kit.place(detail, x + test_width + 12, y + 99, span - test_width - 12, 25)
+        kit.place(check, x, y + 125, test_width, 31)
+        kit.place(detail, x + test_width + 12, y + 128, span - test_width - 12, 25)
     end
     kit.reflow(dialog, arrange)
     -- Keep a pending probe local while allowing a completed test to be reused by any view.
@@ -1170,9 +1224,15 @@ function M.connections(owner, app, edit, publish)
         native.ui_enable(remove, selected ~= nil)
         local state = selected and status(selected) or { text = t("test"), flag = 0 }
         probe.paint(check, state)
-        native.ui_text(summary, selected and (service_name(catalog.rows[catalog.index(selected)]) .. "     " .. selected.model) or "")
-        native.ui_text(limits, selected and t("connection_summary", selected.context_window,
-            t("effort_" .. catalog.effort(selected)), selected.timeout) or "")
+        local label = selected and ((selected.label or "") ~= "" and selected.label or service_name(catalog.rows[catalog.index(selected)]))
+        native.ui_text(summary, selected and (label .. "     " .. selected.model) or "")
+        local route = selected and (selected.protocol .. "    " .. catalog.endpoint(selected):gsub("[?#].*$", ""):gsub("://[^/]*@", "://")) or ""
+        native.ui_text(address, route)
+        native.ui_tip(address, route)
+        native.ui_enable(trial, selected ~= nil)
+        native.ui_text(limits, selected and (t("connection_summary", selected.context_window,
+            catalog.effort_label(catalog.effort(selected)), selected.timeout) .. "    " ..
+            t("profile_output", selected.max_tokens > 0 and tostring(selected.max_tokens) or t("profile_default"))) or "")
         native.ui_text(detail, state.detail or t("probe_hint"))
         native.ui_tip(detail, state.detail or t("probe_hint"))
         native.ui_enable(check, selected ~= nil and not running)
@@ -1196,7 +1256,7 @@ function M.connections(owner, app, edit, publish)
         for i, item in ipairs(app.profiles) do
             local result, brand = status(item), catalog.index(item)
             icons[i] = (brand < catalog.custom and 200 + brand or 0) + result.flag * 65536
-            local label = service_name(catalog.rows[brand]) .. "     " .. catalog.label(brand, item.model)
+            local label = ((item.label or "") ~= "" and item.label or service_name(catalog.rows[brand])) .. "     " .. catalog.label(brand, item.model)
             rows[i] = i .. "     " .. util.truncate(label, 320) .. "\t" .. (result.flag > 0 and result.text or "")
             if (app.saved_profile or selected) == item then index = i end
         end
@@ -1216,6 +1276,24 @@ function M.connections(owner, app, edit, publish)
             secret.forget(selected)
             selection()
         end
+    end)
+    -- Start an isolated temporary chat using exactly the highlighted profile.
+    --@param event table Explicit click on the temporary chat action.
+    --@return nil No return value.
+    --@effect Unlocks the selected profile if needed and opens a separate text-only window.
+    kit.on(trial, "click", function(event)
+        local row = selected
+        if not row then return end
+        local missing = config.missing(row)
+        if missing then native.ui_message(dialog, title, t(missing), "info") return end
+        -- An unlock completion can open only the original selection.
+        --@param none Uses the original profile and dialog.
+        --@return nil No return value.
+        --@effect Opens or refocuses the temporary chat.
+        local function ready()
+            if selected == row then require("yaca.ui.trial").open(app, row) end
+        end
+        if keys.ready(owner.root, row, ready) then ready() end
     end)
     -- Start a synthetic ping from the list without entering an editor.
     --@param event table Test click.

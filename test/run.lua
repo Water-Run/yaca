@@ -1657,6 +1657,28 @@ test("portable appearance", function()
     assert(not settings.animate and settings.theme == "dark" and settings.light_end == "04:30")
 end)
 
+-- Check custom wire choices, URL completion and preservation of nonstandard routes.
+--@param none Uses example authorities without contacting any service.
+--@return nil No return value.
+--@error Rejects malformed identifiers, duplicate suffixes or a changed explicit path.
+test("custom reasoning levels and endpoints", function()
+    local profiles = require("yaca.providers.catalog")
+    local row = { protocol = "openai", variant = "custom", endpoint = "http://localhost:9999/v1/",
+        effort = "deep-v2", effort_levels = "low,deep-v2,high" }
+    equal(profiles.endpoint(row), "http://localhost:9999/v1/chat/completions")
+    equal(profiles.effort(row), "deep-v2")
+    row.endpoint, row.protocol = "https://local.example/proxy/v1?k=x", "anthropic"
+    equal(profiles.endpoint(row), "https://local.example/proxy/v1/messages?k=x")
+    row.endpoint = "https://local.example"
+    equal(profiles.endpoint(row), "https://local.example/v1/messages")
+    row.auto_endpoint = "0"
+    equal(profiles.endpoint(row), row.endpoint)
+    row.auto_endpoint, row.endpoint = "1", "https://local.example/explicit/path"
+    equal(profiles.endpoint(row), row.endpoint)
+    assert(not profiles.custom_levels('bad<value'))
+    equal(#profiles.custom_levels("deep,deep,default"), 2)
+end)
+
 -- Check that expressions actually change and that inactive animations sleep between poses.
 --@param none No arguments.
 --@return nil No return value.
