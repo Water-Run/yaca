@@ -387,7 +387,7 @@ static int g_text_scale = 100;
 #define GRAY10  (g_dark ? RGB(24,26,32) : RGB(244,246,251))
 #define HOVER   (g_dark ? RGB(36,40,53) : RGB(232,238,252))
 #define BLUE    (g_dark ? RGB(165,184,255) : RGB(25,49,154))
-#define CANVAS  (g_dark ? (g_strong_contrast ? RGB(0,0,0) : RGB(15,15,17)) : RGB(255,255,255))
+#define CANVAS  (g_dark ? (g_strong_contrast ? RGB(0,0,0) : RGB(16,16,16)) : RGB(255,255,255))
 #define RED     (g_dark ? RGB(255,145,154) : RGB(177,30,53))
 #define PAPER   RGB(255,255,255)
 #define ACCENT  (g_dark ? RGB(58,83,186) : RGB(26,54,157))
@@ -3025,6 +3025,77 @@ static void restore_tray(HWND owner)
   SetForegroundWindow(owner);
 }
 
+static HANDLE instance_lock;
+static WCHAR instance_name[96];
+static HWND instance_frame;
+static HANDLE instance_mapping;
+static volatile LONG *instance_handle;
+
+/* Lua: ui_instance(key, argument, restarting) claims a single interactive desktop profile.
+ * @param L lua_State* Hashed normalized profile name, optional absolute path or page and restart flag.
+ * @return int result True for a new owner, false after forwarding, or nil and a system diagnostic.
+ * @effect Waits briefly for a starting window or a closing predecessor and forwards one bounded request.
+ * @ownership The owning process retains the mutex, mapping and view until exit. A forwarding client releases them.
+ * @error Raises on an invalid key or an oversized request.
+ */
+static int l_ui_instance(lua_State *L)
+{
+  size_t length;
+  const char *key = luaL_checkstring(L, 1);
+  const char *arg = luaL_optlstring(L, 2, "", &length);
+  luaL_argcheck(L, strlen(key) == 64 && !instance_lock, 1, "invalid instance key");
+  luaL_argcheck(L, length <= 131072, 2, "startup argument too long");
+  wsprintfW(instance_name, L"Local\\Yaca-%S", key);
+  HANDLE lock = CreateMutexW(NULL, TRUE, instance_name);
+  if (!lock) return yaca_push_win_error(L, "profile mutex", GetLastError());
+  int existing = GetLastError() == ERROR_ALREADY_EXISTS;
+  wcscat(instance_name, L"-frame");
+  instance_mapping = CreateFileMappingW(INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE, 0, sizeof(LONG), instance_name);
+  if (instance_mapping)
+    instance_handle = (volatile LONG *)MapViewOfFile(instance_mapping, FILE_MAP_WRITE, 0, 0, sizeof(LONG));
+  if (!instance_handle) {
+    DWORD error = GetLastError();
+    if (instance_mapping) CloseHandle(instance_mapping);
+    CloseHandle(lock);
+    return yaca_push_win_error(L, "profile mapping", error);
+  }
+  if (existing) {
+    for (int i = 0; i < 200; ++i) {
+      DWORD acquired = WaitForSingleObject(lock, 50);
+      if (acquired == WAIT_OBJECT_0 || acquired == WAIT_ABANDONED) { existing = 0; break; }
+      if (acquired != WAIT_TIMEOUT) break;
+      if (lua_toboolean(L, 3) && i < 140) continue;
+      HWND window = (HWND)(INT_PTR)InterlockedCompareExchange(instance_handle, 0, 0);
+      WCHAR type[64];
+      if (window && GetClassNameW(window, type, 64) && !lstrcmpW(type, L"YacaWindow")) {
+        DWORD process = 0;
+        GetWindowThreadProcessId(window, &process);
+        AllowSetForegroundWindow(process);
+        COPYDATASTRUCT packet = {0x59414341, (DWORD)length, (void *)arg};
+        DWORD_PTR result = 0;
+        int sent = SendMessageTimeoutW(window, WM_COPYDATA, 0, (LPARAM)&packet,
+                                       SMTO_ABORTIFHUNG | SMTO_BLOCK, 3000, &result);
+        UnmapViewOfFile((const void *)instance_handle);
+        CloseHandle(instance_mapping);
+        CloseHandle(lock);
+        if (!sent || !result) return yaca_push_win_error(L, "activate yaca", ERROR_BUSY);
+        lua_pushboolean(L, 0);
+        return 1;
+      }
+    }
+  }
+  if (existing) {
+    UnmapViewOfFile((const void *)instance_handle);
+    CloseHandle(instance_mapping);
+    CloseHandle(lock);
+    return yaca_push_win_error(L, "profile already in use", ERROR_BUSY);
+  }
+  InterlockedExchange(instance_handle, 0);
+  instance_lock = lock;
+  lua_pushboolean(L, 1);
+  return 1;
+}
+
 /* Lua: ui_tray(root, enabled, hide_on_close, notice) manages one persistent icon.
  * @param L lua_State* Frame handle, independent options and optional task notification.
  * @return int result One boolean indicating whether the requested icon state was reached.
@@ -3034,6 +3105,10 @@ static void restore_tray(HWND owner)
 static int l_ui_tray(lua_State *L)
 {
   tray_owner = check_handle(L, 1)->window;
+  if (instance_lock && !instance_frame) {
+    instance_frame = tray_owner;
+    InterlockedExchange(instance_handle, (LONG)(INT_PTR)instance_frame);
+  }
   if (!taskbar_created) taskbar_created = RegisterWindowMessageW(L"TaskbarCreated");
   tray_enabled = lua_toboolean(L, 2);
   tray_hide = tray_enabled && lua_toboolean(L, 3);
@@ -3369,6 +3444,15 @@ static LRESULT CALLBACK top_proc(HWND window, UINT message, WPARAM wparam, LPARA
     else if (query.Flags & FR_FINDNEXT) find_next(window);
     return 0;
   }
+  if (message == WM_COPYDATA && window == instance_frame && id && lparam) {
+    const COPYDATASTRUCT *packet = (const COPYDATASTRUCT *)lparam;
+    if (packet->dwData != 0x59414341 || packet->cbData > 131072 ||
+        (packet->cbData && (!packet->lpData || memchr(packet->lpData, 0, packet->cbData)))) return FALSE;
+    restore_tray(window);
+    if (packet->cbData)
+      yaca_event_push("ui", id, "activate_path", 0, (const char *)packet->lpData, packet->cbData);
+    return TRUE;
+  }
   if (window == tray_owner && taskbar_created && message == taskbar_created && tray_enabled) {
     tray_visible = 0;
     if (!tray_icon(window, 1, NULL) && !IsWindowVisible(window)) restore_tray(window);
@@ -3448,11 +3532,18 @@ static LRESULT CALLBACK top_proc(HWND window, UINT message, WPARAM wparam, LPARA
       return 0;
     }
     if (!child || g_handles[child].kind != UI_TREE) break;
-    if (note->code == NM_CUSTOMDRAW && !g_contrast) {
+    if (note->code == NM_CUSTOMDRAW && (!g_contrast || GetPropW(note->hwndFrom, L"YacaWorkspaceProc"))) {
       NMTVCUSTOMDRAW *paint = (NMTVCUSTOMDRAW *)note;
       if (paint->nmcd.dwDrawStage == CDDS_PREPAINT) return CDRF_NOTIFYITEMDRAW;
       if (paint->nmcd.dwDrawStage == CDDS_ITEMPREPAINT) {
         int chosen = TreeView_GetSelection(note->hwndFrom) == (HTREEITEM)paint->nmcd.dwItemSpec;
+        if (GetPropW(note->hwndFrom, L"YacaWorkspaceProc")) {
+          TVITEMW node = {0};
+          node.mask = TVIF_IMAGE;
+          node.hItem = (HTREEITEM)paint->nmcd.dwItemSpec;
+          if (TreeView_GetItem(note->hwndFrom, &node) && node.iImage == 2) return CDRF_NOTIFYPOSTPAINT;
+        }
+        if (g_contrast) return CDRF_DODEFAULT;
         if (chosen) paint->nmcd.uItemState &= ~(CDIS_SELECTED | CDIS_FOCUS);
         paint->clrTextBk = chosen ? GRAY20 : CANVAS;
         paint->clrText = chosen ? BLUE : INK;
@@ -3462,6 +3553,42 @@ static LRESULT CALLBACK top_proc(HWND window, UINT message, WPARAM wparam, LPARA
       if (paint->nmcd.dwDrawStage == CDDS_ITEMPOSTPAINT) {
         int chosen = TreeView_GetSelection(note->hwndFrom) == (HTREEITEM)paint->nmcd.dwItemSpec;
         RECT client, box = paint->nmcd.rc;
+        TVITEMW item = {0};
+        WCHAR label[512] = {0};
+        item.mask = TVIF_IMAGE | TVIF_TEXT;
+        item.hItem = (HTREEITEM)paint->nmcd.dwItemSpec;
+        item.pszText = label;
+        item.cchTextMax = 512;
+        if (TreeView_GetItem(note->hwndFrom, &item) && item.iImage == 2) {
+          WCHAR *state = wcschr(label, L'\t');
+          RECT title;
+          if (!state || !TreeView_GetItemRect(note->hwndFrom, item.hItem, &title, TRUE)) return CDRF_DODEFAULT;
+          *state++ = 0;
+          GetClientRect(note->hwndFrom, &client);
+          box.left = title.left;
+          box.right = client.right;
+          if (box.right <= box.left) return CDRF_DODEFAULT;
+          HDC dc = yaca_surface_begin(paint->nmcd.hdc, box);
+          int saved = SaveDC(dc);
+          fill_area(dc, &box, palette(chosen ? GRAY20 : CANVAS, chosen ? COLOR_HIGHLIGHT : COLOR_WINDOW));
+          SetBkMode(dc, TRANSPARENT);
+          SelectObject(dc, g_font_ui);
+          SetTextColor(dc, palette(chosen ? BLUE : INK, chosen ? COLOR_HIGHLIGHTTEXT : COLOR_WINDOWTEXT));
+          title = box;
+          title.left += scale(3);
+          title.right -= scale(4);
+          title.bottom = (box.top + box.bottom) / 2;
+          UINT flags = DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS;
+          DrawTextW(dc, label, -1, &title, flags);
+          title.top = title.bottom;
+          title.bottom = box.bottom;
+          SelectObject(dc, g_font_small);
+          SetTextColor(dc, palette(GRAY60, chosen ? COLOR_HIGHLIGHTTEXT : COLOR_WINDOWTEXT));
+          DrawTextW(dc, state, -1, &title, flags);
+          if (saved) RestoreDC(dc, saved);
+          yaca_surface_end(paint->nmcd.hdc, dc, box);
+          return CDRF_DODEFAULT;
+        }
         int side = scale(16);
         GetClientRect(note->hwndFrom, &client);
         box.left = client.right - scale(28);
@@ -3789,6 +3916,20 @@ static int document_wheel(ui_handle *view, int delta)
     RECT r;
     GetClientRect(view->window, &r);
     lines = max(1, r.bottom / max(1, scale(20)));
+  }
+  /* A precision wheel can produce many sub-line packets. Use RichEdit pixel scrolling
+     for these without accumulating a delayed jump on the first direction reversal. */
+  if (delta % WHEEL_DELTA && lines != WHEEL_PAGESCROLL && lines < 100) {
+    POINT origin = {0, 0};
+    if (SendMessageW(view->window, EM_GETSCROLLPOS, 0, (LPARAM)&origin)) {
+      int step = MulDiv(scale(18), g_text_scale, 100);
+      int distance = MulDiv(-delta, (int)lines * step, WHEEL_DELTA);
+      if (!distance) distance = delta > 0 ? -1 : 1;
+      POINT target = {origin.x, max(0, origin.y + distance)};
+      SendMessageW(view->window, EM_SETSCROLLPOS, 0, (LPARAM)&target);
+      view->wheel = 0;
+      return distance;
+    }
   }
   if ((view->wheel > 0 && delta < 0) || (view->wheel < 0 && delta > 0)) view->wheel = 0;
   view->wheel += delta * (int)min(lines, 1000);
@@ -7153,6 +7294,10 @@ static int l_ui_tree(lua_State *L)
     if (lua_isinteger(L, 7)) {
       line.item.mask |= TVIF_IMAGE | TVIF_SELECTEDIMAGE;
       line.item.iSelectedImage = line.item.iImage = (int)lua_tointeger(L, 7);
+      if (line.item.iImage == 2 && GetPropW(tree, L"YacaWorkspaceProc")) {
+        line.item.mask |= TVIF_INTEGRAL;
+        line.itemex.iIntegral = 2;
+      }
     }
     line.item.lParam = (LPARAM)luaL_checkinteger(L, 5);
     line.item.cChildren = lua_toboolean(L, 6);
@@ -7486,11 +7631,11 @@ static int l_ui_reading(lua_State *L)
     LONG line = (LONG)luaL_optinteger(L, 3, handle->saved_line);
     if (preserve) SendMessageW(window, EM_EXSETSEL, 0, (LPARAM)&handle->saved_range);
     else SendMessageW(window, EM_SETSEL, 0, 0);
+    POINT top = {0, 0};
+    restore_view(window, preserve ? &handle->saved_scroll : &top, line);
     handle->flag = 0;
     redraw_release(window, handle->reading_held == 2);
     handle->reading_held = 0;
-    POINT top = {0, 0};
-    restore_view(window, preserve ? &handle->saved_scroll : &top, line);
     RedrawWindow(window, NULL, NULL, RDW_FRAME | RDW_INVALIDATE | RDW_NOERASE);
   }
   lua_pushinteger(L, position);
@@ -8025,6 +8170,24 @@ static int l_ui_run(lua_State *L)
     }
     received = GetMessageW(&message, NULL, 0, 0);
     if (received <= 0) break;
+    /* Route real wheel input by the pointer on systems that send it only to the focus owner.
+       Limit forwarding to this frame, leaving open combo lists and native popups in charge. */
+    if (message.message == WM_MOUSEWHEEL && !GetCapture()) {
+      HWND hit = WindowFromPoint(message.pt);
+      HWND root = GetAncestor(message.hwnd, GA_ROOT);
+      if (hit && root && GetAncestor(hit, GA_ROOT) == root && IsWindowEnabled(root)) {
+        for (HWND target = hit; target && target != root; target = GetParent(target)) {
+          int target_id = handle_id(target);
+          if (!target_id) continue;
+          ui_handle *under = g_handles + target_id;
+          if (under->kind == UI_RICH || under->kind == UI_LIST || under->kind == UI_TREE ||
+              under->kind == UI_MULTILINE || (under->kind == UI_PAGE && under->form)) {
+            message.hwnd = target;
+            break;
+          }
+        }
+      }
+    }
     if (quiet_tip && message.message == WM_MOUSEMOVE && !GetCapture() &&
         (abs(message.pt.x - quiet_point.x) > scale(2) || abs(message.pt.y - quiet_point.y) > scale(2))) {
       SendMessageW(quiet_tip, TTM_ACTIVATE, TRUE, 0);
@@ -8205,6 +8368,7 @@ static const luaL_Reg ui_functions[] = {
   {"ui_gutter_base", l_ui_gutter_base},
   {"ui_rdp", l_ui_rdp},
   {"ui_tokens", l_ui_tokens},
+  {"ui_instance", l_ui_instance},
   {"ui_tray", l_ui_tray},
   {"ui_manual", l_ui_manual},
   {"ui_picture", l_ui_picture},

@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-13
+Date: 2026-12-14
 File: preferences.lua
 Description: Native single-row categories with measured short labels and a narrow-screen selector. Property pages own their controls, validation state, focus and pending edits.
 ]]
@@ -133,6 +133,7 @@ local function create(tab, app, menu)
     function tab.show_section(page)
         local previous = tab.current
         if previous and previous ~= page then
+            if previous.visibility then previous.visibility(false) end
             kit.conceal(previous.page)
             kit.flush(previous)
             local focus = native.ui_focus_id()
@@ -208,6 +209,7 @@ function M.section(app, tab, key, title, menu)
     --@return nil No return value.
     --@effect Removes native handles and registration.
     function page.done()
+        if page.visibility then page.visibility(false) end
         if tab.current == page then tab.current = nil end
         tab.sections[key] = nil
         kit.destroy(page.page)

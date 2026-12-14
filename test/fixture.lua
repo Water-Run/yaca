@@ -72,7 +72,7 @@ end
 --@effect Writes settings without a real endpoint, secret or automatic update check.
 --@error Propagates fixture creation failure.
 function M.configure(data, port, protocol, language, extra)
-    local source = "[Interface]\r\nLanguage=" .. (language or "en") .. "\r\nTheme=light\r\nAnimate=0\r\n[Updates]\r\nAutomatic=0\r\n"
+    local source = "[Interface]\r\nLanguage=" .. (language or "en") .. "\r\nTheme=light\r\nAnimate=0\r\nSystemTray=0\r\nCloseToTray=0\r\n[Updates]\r\nAutomatic=0\r\n"
     if port then
         source = source .. "[Model]\r\nProtocol=" .. (protocol or "openai") .. "\r\nName=local-chat\r\nEndpoint=http://127.0.0.1:"
             .. port .. "/v1/chat/completions\r\n"

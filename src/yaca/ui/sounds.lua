@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-13
+Date: 2026-12-14
 File: sounds.lua
 Description: Settings page for notification cues: the master switch that applies after a restart, the volume, and four groups of events in two columns, each with a switch and a preview button.
 ]]
@@ -9,7 +9,8 @@ local native = require("yaca.native")
 local kit = require("yaca.ui.kit")
 local config = require("yaca.config")
 local sound = require("yaca.sound")
-local t = require("yaca.i18n").t
+local i18n = require("yaca.i18n")
+local t = i18n.t
 local M = {}
 
 -- Build the sounds page inside the settings tab.
@@ -20,7 +21,7 @@ local M = {}
 --@effect Writes the configuration whenever a switch or the volume changes.
 function M.show(owner, app, saved)
     local settings = app.settings
-    local form = kit.form(owner, { text = t("sounds_title"), resize = true, min_width = 560, min_height = 552 })
+    local form = kit.form(owner, { text = t("sounds_title"), resize = true, min_width = 560, min_height = 480 })
     local enabled = kit.create("check", form, { text = t("sound_enabled") })
     local note = kit.create("label", form, { small = true, muted = true })
     local volume_label = kit.create("label", form, { text = t("sound_volume") })
@@ -86,27 +87,34 @@ function M.show(owner, app, saved)
     --@return nil No return value.
     --@effect Positions every control of the page.
     kit.reflow(form, function(w, h)
-        local x, y, span = kit.group(form, 1, t("sounds_title"), 12, 6, w - 24, 144)
-        kit.place(enabled, x, y + 2, span, 24)
-        kit.place(note, x + 28, y + 28, span - 28, 40)
-        kit.place(volume_label, x, y + 80, 131, 23)
-        local slider_w = math.min(320, span - 201)
-        kit.place(volume, x + 138, y + 72, slider_w, 33)
-        kit.place(amount, x + 144 + slider_w, y + 80, 51, 23)
+        local wide = w >= 680
+        local top = wide and 116 or 150
+        local x, y, span = kit.group(form, 1, t("sounds_title"), 12, 6, w - 24, top - 14)
+        kit.place(enabled, x, y + 2, wide and 230 or span, 24)
+        kit.place(note, x, y + (wide and 34 or 68), span, 38)
+        local sx, sy = wide and x + 240 or x, wide and y or y + 32
+        local slider_w = math.min(338, x + span - sx - 125)
+        kit.place(volume_label, sx, sy + 4, 62, 23)
+        kit.place(volume, sx + 65, sy - 4, slider_w, 33)
+        kit.place(amount, sx + 70 + slider_w, sy + 4, 52, 23)
         local column = (w - 36) // 2
-        local tops = { 162, 162 }
+        local tops = { top, top }
+        local longest = math.max(#groups[1].rows + #groups[2].rows, #groups[3].rows + #groups[4].rows)
+        local pitch = math.max(27, math.min(34, (h - top - 82) // longest))
         for g, group in ipairs(groups) do
             local side = g <= 2 and 1 or 2
-            local height = 30 + #group.rows * 34
+            local height = 32 + #group.rows * pitch
             local gx, gy, gspan = kit.group(form, g + 1, group.title, 12 + (side - 1) * (column + 12), tops[side],
                 column, height)
             for i, row in ipairs(group.rows) do
-                local top = gy + (i - 1) * 34
-                kit.place(row.check, gx, top + 2, gspan - 96, 26)
-                kit.place(row.play, gx + gspan - 90, top + 2, 90, 26)
+                local line = gy + (i - 1) * pitch
+                local button = i18n.language == "zh" and 62 or 80
+                kit.place(row.check, gx, line, gspan - button - 4, 25)
+                kit.place(row.play, gx + gspan - button, line, button, 25)
             end
             tops[side] = tops[side] + height + 10
         end
+        native.ui_extent(form, top + 82 + longest * 27)
     end)
     kit.on(form, "reload", reload)
     reload()

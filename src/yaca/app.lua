@@ -667,9 +667,10 @@ end
 -- Add a native chat page with its own agent, draft, permission mode and transcript.
 --@param app table Outer application.
 --@param session table New draft or loaded conversation.
+--@param listed boolean|nil Show explicitly created drafts in the navigation lists before their first send.
 --@return table|nil Conversation state, or nil if native control slots are exhausted.
 --@effect Installs the page, replays saved messages without executing them and gives the editor focus.
-local function use_session(app, session)
+local function use_session(app, session, listed)
     -- Leave enough handles for the largest page and an approval prompt on a running tab.
     if native.ui_available() < 68 then native.ui_message(app.root, "yaca", t("tab_limit"), "info") return nil end
     local used, number = {}, 1
@@ -683,7 +684,7 @@ local function use_session(app, session)
     end
     local tab = tabs.add(app.tabs, "chat", title, "home")
     local chat = { host = app, tab = tab, session = session, settings = { permission = app.settings.default_mode } }
-    tab.chat, chat.start_title = chat, title
+    tab.chat, chat.start_title, chat.listed = chat, title, listed
     chat.window = window.create(tab, {
         -- Do not forward queued button notifications from a page no longer selected.
         --@param command integer Application menu command.
@@ -786,6 +787,7 @@ local function use_session(app, session)
             window.notice(chat.window, t("previous_" .. session.state), session.state == "error")
         end
     end
+    if listed then navigation.drafts(app) end
     tabs.select(tab)
     if #session.messages > 0 then native.ui_chat(chat.window.transcript, "tail") end
     return chat
@@ -968,6 +970,7 @@ local function discard(chat)
     local inspector = tabs.find(deck, "permissions")
     if inspector and inspector.subject == chat then tabs.remove(inspector) end
     tabs.remove(chat.tab)
+    if chat.listed and not chat.session.generation then navigation.drafts(chat.host) end
     menu_state(chat.host)
 end
 
@@ -1002,6 +1005,7 @@ end
 --@return nil No return value.
 --@effect Hides its transient side window without cancelling the request.
 local function leave(tab)
+    if tab.current and tab.current.visibility then tab.current.visibility(false) end
     kit.flush(tab)
     if tab.mark then tab.mark.shown = false motion.stop(tab.mark) end
     local chat = tab.chat
@@ -1126,13 +1130,13 @@ local function apply_settings(app)
     end
 end
 
--- Build the callback that shows a Markdown file formatted, used by the text viewer and the command line.
+-- Build the callback that shows a Markdown file formatted, used by Tools and the command line.
 --@param app table Application.
 --@param owner integer Main window id for dialogs.
---@return function Takes a path and opens the formatted reader for it in its own tab.
+--@return function Accepts an optional path, showing the file picker when omitted.
 local function rendered_reader(app, owner)
     -- Open the formatted reader for one file.
-    --@param path string Markdown file.
+    --@param path string|nil Markdown file or nil for the standard picker.
     --@return nil No return value.
     --@effect Reuses the tab for this file or creates a new reader.
     return function(path)
@@ -1236,7 +1240,7 @@ local function on_menu(app, id)
         if tab then navigation.workspaces(tab, app, path)
         elseif wanted or selected.chat then deck.active.browser.roots(path) end
         deck.active.launcher = selected.chat
-    elseif id == menu.new then use_session(app, sessions.new(chat and chat.session.workspace or app.workspace))
+    elseif id == menu.new then use_session(app, sessions.new(chat and chat.session.workspace or app.workspace), true)
     elseif id == menu.focus then
         if chat then tabs.select(chat.tab) native.ui_focus(chat.window.input) else navigate("new") end
     elseif id == menu.data then
@@ -1244,7 +1248,7 @@ local function on_menu(app, id)
         if not ok then native.ui_message(owner, t("about_data"), tostring(err), "error") end
     elseif id == menu.editor then
         local tab = utility(app, "viewer", t("viewer_title"), "file", false)
-        if tab then tab.viewer = require("yaca.ui.viewer").show(tab, app.settings, nil, rendered_reader(app, owner)) end
+        if tab then tab.viewer = require("yaca.ui.viewer").show(tab, app.settings, nil) end
     elseif id == menu.zip then
         local tab = utility(app, "zip", t("zip"), "folder", false)
         if tab then require("yaca.ui.extract").show(tab, app.archive_path) end
@@ -1257,12 +1261,12 @@ local function on_menu(app, id)
         -- A Markdown file given on the command line opens formatted, any other file in the text viewer.
         local document = app.document
         app.document = nil
-        if document and require("yaca.ui.ink").language(util.basename(document)) == "md" then
+        if not document or require("yaca.ui.ink").language(util.basename(document)) == "md" then
             rendered_reader(app, owner)(document)
             return
         end
         local tab = utility(app, "viewer", t("viewer_title"), "file", false)
-        if tab then tab.viewer = require("yaca.ui.viewer").show(tab, app.settings, nil, rendered_reader(app, owner)) end
+        if tab then tab.viewer = require("yaca.ui.viewer").show(tab, app.settings, nil) end
         local open = deck.active and deck.active.viewer
         if open then open.open(document) end
     elseif id == menu.options then
@@ -1845,6 +1849,30 @@ function M.start(argv)
         --@effect Runs the application shutdown path.
         close = function() M.quit(app) end,
     })
+    -- Reuse this profile's foreground window for a second launch, without starting a model request.
+    --@param event table Absolute file or folder path, or a named settings page.
+    --@return nil No return value.
+    --@effect Selects a page or opens the requested document under the current control policy.
+    kit.on(app.root, "activate_path", function(event)
+        if app.quitting or kit.modal() then return end
+        local value = event.data
+        if value:sub(1, 1) == ":" then
+            local target = control.pages[value:sub(2)]
+            if target and settings.control_mode == "control" then app.menu(window.MENU[target]) end
+            return
+        end
+        local info = native.fs_stat(value)
+        if not info then return end
+        if info.dir then app.new_folder(value)
+        elseif ({ zip = true, rar = true, tar = true, tgz = true, cab = true })[value:lower():match("%.([%a]+)$")]
+            or value:lower():match("%.tar%.gz$") then
+            app.archive_path = value
+            app.menu(window.MENU.zip)
+        else
+            app.document = value
+            app.menu(window.MENU.document)
+        end
+    end)
     app.tabs = tabs.create(app.root, {
         menu = app.menu, leave = leave, close = close_tab,
         -- Restore presentation and permission checks on a selected document.
@@ -2081,7 +2109,7 @@ function M.start(argv)
         app.check_folder = navigation.scan(path, function(rows, reason)
             app.check_folder = nil
             if app.tabs.active ~= origin or app.quitting then return end
-            if rows then use_session(app, sessions.new(path)) remember_workspace(app, path)
+            if rows then use_session(app, sessions.new(path), true) remember_workspace(app, path)
             else native.ui_message(app.root, t("folders"), reason, "error") end
         end)
     end
@@ -2146,6 +2174,7 @@ function M.start(argv)
     kit.on(app.root, "minimized", function(event)
         app.minimized = event.number ~= 0
         local item = app.tabs.active
+        if item and item.current and item.current.visibility then item.current.visibility(not app.minimized) end
         local view = item and (item.chat and item.chat.window or item.mark)
         if not view then return end
         view.minimized = app.minimized
@@ -2243,6 +2272,13 @@ end
 --@return integer Process exit code.
 --@effect Shows the user interface and runs the message loop.
 function M.run(argv)
+    local dir = require("yaca.datadir").current.dir
+    local key = util.hex(native.sha256(util.canonical(native.fs_full_path(dir) or dir):lower()))
+    local target = argv[1] == "--page" and ":" .. (argv[2] or "")
+        or argv[1] and argv[1]:sub(1, 2) ~= "--" and native.fs_full_path(argv[1]) or ""
+    local primary, err = native.ui_instance(key, target, argv[1] == "--reopen")
+    if primary == nil then native.ui_message(0, "yaca", tostring(err), "error") return 1 end
+    if not primary then return 0 end
     if not M.start(argv) then return 1 end
     return native.ui_run()
 end

@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-13
+Date: 2026-12-14
 File: inputs.lua
 Description: Verify real stepper hit areas, scroll routing and numeric error recovery in narrow property sheets without modifying a user configuration.
 ]]
@@ -36,7 +36,7 @@ f.case("Numeric input and wheel routing", function(root, data)
     op(main, "resize", 756 * dpi // 96, 490 * dpi // 96)
     op(main, "resize_end")
     local page = f.menu(main, 1206, "General")
-    local count = f.control(page, "Edit")
+    local count = f.control(page, "Edit", "12")
     local spin = f.control(page, "msctls_updown32")
     local date = f.control(page, "ComboBox")
     local selected = op(date, "index")

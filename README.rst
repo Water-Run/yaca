@@ -25,8 +25,9 @@ English | `简体中文 <README-zh.rst>`__
 --------
 
 yaca, short for Yet Another Coding Agent, is a general-purpose AI agent
-built as a traditional Windows program. A single ``yaca.exe`` of about
-9 MB holds the program, a Lua 5.5.1 interpreter and an illustrated
+built as a traditional Windows program. The project aims to provide a
+full-featured agent in a single executable under 10 MB. ``yaca.exe``
+holds the program, a Lua 5.5.1 interpreter and an illustrated
 guide. It runs without installation on Windows XP SP3 through Windows 11.
 Copy it to a USB drive and it is ready on any computer you visit.
 
@@ -132,6 +133,10 @@ Clicking a short chat that fits on one screen keeps automatic scrolling
 on. Read a wide table with the horizontal
 scroll bar, or hold ``Shift`` and turn the mouse wheel.
 
+Click **+** and the new chat appears in navigation immediately. Closing
+an empty chat leaves no history file. The tree shows status and elapsed
+time below the title.
+
 **Recent and marked** lists each chat once, marked chats first, then
 the rest by recent activity. Each entry shows its title, status, time
 and workspace. Point to an entry to mark it with the bookmark icon or
@@ -157,13 +162,13 @@ chat.
 When yaca reads a large collection at startup, the welcome page counts
 the conversations checked. You can type during the scan.
 
-By default the tray icon is off and closing the window exits yaca. To
-keep working in the background, open **Settings > General**, select
-**Show yaca in the notification area**, then choose **Minimize to the
-notification area** under **On close**. Click the icon to restore the
-window, or right-click it to open a chat, a workspace, the connections
-or the settings. Tasks continue while the window is hidden and wait
-for any approval.
+On first use, the tray icon is enabled and closing the window minimizes
+yaca to the notification area. **Settings > General** controls this
+behavior, exit confirmation and automatic update checks. Starting yaca
+again with the same data folder brings the existing window forward.
+Click the tray icon to restore the window, or right-click it to open a
+chat, a workspace, the connections or the settings. Tasks continue
+while the window is hidden and wait for any approval.
 
 Choose **File > Exit** to quit. yaca asks first when drafts or tasks
 are pending, and always when **Ask before exiting** is selected.
@@ -195,8 +200,9 @@ Edit      Undo, cut, copy, paste, delete, select all or find text.
 View      Show the navigation pane, focus the editor or switch tabs.
 Chat      Ask a side question, mark a chat, stop or resume a task, inspect
           permissions or copy a reply.
-Tools     Open the text viewer, Lua, the archive tool, the Git repository
-          viewer or the temporary SSH server.
+Tools     Open the Markdown or text viewer, command shells, Lua, the
+          archive tool, the Git repository viewer or the temporary SSH
+          server.
 Settings  Open each settings category or the configuration file, or
           restart as administrator.
 Help      Read Getting started, review commands and shortcuts or check for
@@ -914,7 +920,7 @@ the server appears in the chat and is saved with the conversation file.
 6.5 Text viewer
 ~~~~~~~~~~~~~~~
 
-**Tools > Text viewer**, or ``Ctrl+M``, shows a text file read-only
+**Tools > Text viewer** shows a text file read-only
 with line numbers and never changes it. A large file is shown in pages
 of about 128 KB; turn them with the arrows at the bottom right. Lines
 are counted in the background, and the status line shows the path,
@@ -1047,12 +1053,12 @@ not copy the XML. **Recent chats** in **Settings > General** sets how
 many entries the list shows, from 1 to 100, 12 by default. Older chats
 remain available.
 
-Each message shows its sender and time. Times from today show the clock
-only, yesterday's are labelled, and older ones add the date. The header
-shows when the conversation started, how long its last task took, how
-many tool steps it has taken and how much of the model's context the
-last request used; a wide window adds the tokens of the whole chat and
-the size of its XML file. Point to an item for details. Point anywhere
+Message times include seconds. In **Settings > Appearance**, choose a
+full date, the time alone or a shortened date. The short form omits
+today’s date, adds the day within this month and the month within this
+year, and uses a full date for other years. As space permits, the
+header shows start, duration, last reply, XML size, steps, context use,
+tokens and message count. Point to a value for details. Point anywhere
 in a message and **Copy** and **Info** appear after its time, while a
 light rule in the margin marks the message they belong to. **Info**
 opens exact times, the model, timing and token use. Provider reasoning
@@ -1098,9 +1104,11 @@ and confirm. Changes made to files and the system remain.
 7.5 Reading Markdown
 ~~~~~~~~~~~~~~~~~~~~
 
-**Chat > View last reply** opens the reply in its own tab. After a
-``.md`` file is opened in the text viewer, **Formatted view** shows it
-here as well. A ``.md`` file dropped on ``yaca.exe`` or named at
+**Chat > View last reply** opens the reply in its own tab. Choose
+**Tools > Markdown viewer** or press ``Ctrl+M`` to open a file directly.
+In the text viewer, **Formatted view** uses the same tab. Click
+**Back to text viewer** or press ``Esc`` to return. A ``.md`` file
+dropped on ``yaca.exe`` or named at
 startup opens formatted directly. UTF-8 and local ANSI files up to
 2 MiB are supported.
 
@@ -1225,7 +1233,7 @@ lists the shortcuts with your current send actions.
 ``Ctrl+,``           Open the model connection list
 ``Ctrl+L``           Focus the task editor
 ``Ctrl+J``           Open a side question
-``Ctrl+M``           Open the text viewer
+``Ctrl+M``           Open the Markdown viewer
 ``Enter``            First send action by default, see section 7
 ``Ctrl+Enter``       Second send action
 ``Alt+Enter``        Third send action

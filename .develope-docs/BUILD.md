@@ -26,6 +26,7 @@ pacman -S --needed mingw-w64-i686-gcc mingw-w64-i686-binutils mingw-w64-i686-zli
 
 ```sh
 lua55 tools/build.lua          # 产物 build/out/yaca.exe
+lua55 tools/build.lua candidate # 原程序运行时，另存为 build/candidate/yaca.exe
 lua55 tools/build.lua clean    # 清理构建产物，保留下载缓存和便携数据
 ```
 
@@ -42,7 +43,8 @@ lua55 tools/build.lua clean    # 清理构建产物，保留下载缓存和便�
    `build/prefix/lib/libyaca.a`。LPeg 的 `re.lua` 在构建时从校验过的归档嵌入。
 4. 用这两个静态库和 `tools/preload.c` 链接 32 位控制台解释器 `build/host/lua.exe`。
 5. 通过 LuaInstaller 的静态模块、GUI、UTF-8 参数、资源和系统库接口打包 `src/main.lua`（`--file-mode no-extract`）。
-6. 在 `build/obj/package/` 内 strip 并审计 PE。审计通过后安装到 `build/out/`，
+6. 在 `build/obj/package/` 内 strip 并审计 PE。单个 exe 须小于 10,000,000 字节。
+   两项通过后安装到 `build/out/`，
    写入 `imports.txt`。打包或审计失败时可以继续使用之前的 exe。
 
 ## luainstaller 1.9 联调

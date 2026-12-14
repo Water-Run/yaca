@@ -27,7 +27,7 @@ local targets = { alias_bad = "alias", alias_duplicate = "alias", port_bad = "po
 --@effect Updates public connection properties and per-connection credentials without opening any outgoing connection. Starts or stops the local SSH listener only on an explicit click.
 function M.show(owner, settings, saved)
     local form, frame, viewport = kit.action_form(owner, { text = t("ssh_title"), resize = true,
-        min_width = 606, min_height = 630 })
+        min_width = 606, min_height = 540 })
     -- Two views share the page; the tab strip at the top switches between them.
     local switcher = kit.create("book", form)
     local view, labeled = 1, false
@@ -76,10 +76,12 @@ function M.show(owner, settings, saved)
             native.ui_show(list, false)
             native.ui_show(empty, false)
             for i = 1, 3 do native.ui_group(form, i, "", 0, 0, 0, 0) end
-            server.place(12, oy, w - 24)
+            local used = server.place(12, oy, w - 24)
+            native.ui_extent(form, oy + used + 10)
             return
         end
         server.hide()
+        native.ui_extent(form, oy + (kind == "ssh" and 570 or 490))
         native.ui_show(empty, #settings.remotes == 0)
         native.ui_show(list, #settings.remotes ~= 0)
         local side = math.max(164, math.min(326, w * 30 // 100))
@@ -312,7 +314,15 @@ function M.show(owner, settings, saved)
     --@param event table Section activation.
     --@return nil No return value.
     --@effect Updates the status line.
-    kit.on(form, "reload", function(event) server.refresh(view == 2) end)
+    kit.on(form, "reload", function(event)
+        server.visible(view == 2)
+        server.refresh(view == 2)
+    end)
+    -- Stop hidden server feedback while keeping a pending query alive.
+    --@param shown boolean True on returning to this settings document.
+    --@return nil No return value.
+    --@effect Manages only the visible query animation.
+    function owner.visibility(shown) server.visible(shown and view == 2) end
     -- Detach the server listener before the page is destroyed. The server keeps running.
     --@param event table Confirmed settings close.
     --@return nil No return value.

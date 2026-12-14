@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-13
+Date: 2026-12-14
 File: reader.lua
 Description: Offline, resizable Markdown reader for a local file or the most recent reply. Viewing and copying never call the model or activate embedded links.
 ]]
@@ -117,7 +117,17 @@ function M.show(owner, title, source, options)
         if not literal and not runs then
             runs, fallback = markdown.render(source, true, options and options.pictures, options ~= nil)
         end
-        local segments = literal and { { text = source, style = { mono = true, scale = 95 } } } or runs
+        local segments = runs
+        if literal then
+            segments = {}
+            local first = 1
+            while first <= #source do
+                local edge = math.min(#source + 1, first + 8192)
+                while edge <= #source and source:byte(edge) & 0xc0 == 0x80 do edge = edge + 1 end
+                segments[#segments + 1] = { text = source:sub(first, edge - 1), style = { mono = true, scale = 95 } }
+                first = edge
+            end
+        end
         local index = 1
         -- Yield between run batches on slow systems.
         --@param none Uses the current document and next segment index.
@@ -126,7 +136,7 @@ function M.show(owner, title, source, options)
         local function batch()
             cancel = nil
             native.ui_reading(view.transcript, true)
-            local last = math.min(index + 1023, #segments)
+            local last = math.min(index + (literal and 3 or 191), #segments)
             window.append_runs(view, segments, index, last)
             index = last + 1
             native.ui_reading(view.transcript, false)
@@ -159,7 +169,22 @@ function M.show(owner, title, source, options)
     kit.on(dialog, "resize", layout)
     kit.on(dialog, "cancel", close)
     kit.on(dialog, "close", close)
-    if mode then kit.on(mode, "click", render) end
+    if mode then
+        kit.on(mode, "click", render)
+        if type(owner) == "table" then
+            -- Return from source before closing the reader with Escape.
+            --@param none Uses the local document and its mode switch.
+            --@return boolean True after switching back to Markdown.
+            --@effect Stops deferred source batches and displays the parsed document.
+            function owner.back_step()
+                if not native.ui_checked(mode) then return false end
+                native.ui_checked(mode, false)
+                render()
+                native.ui_focus(view.transcript)
+                return true
+            end
+        end
+    end
     if options and options.refresh then
         -- Refresh a generated document only when its content actually changed.
         --@param event table Page activation.

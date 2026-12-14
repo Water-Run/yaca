@@ -59,10 +59,9 @@ end
 --@param owner table Tab that hosts the page.
 --@param settings table Preferences with viewer_highlight.
 --@param path string|nil File to show at once.
---@param open_rendered function|nil Shows a Markdown file in the formatted reader.
 --@return table View with open(path).
 --@effect Creates the page; reading starts only for a chosen file.
-function M.show(owner, settings, path, open_rendered)
+function M.show(owner, settings, path)
     local form = kit.form(owner, { text = t("viewer_title"), resize = true, min_width = 520, min_height = 300 })
     local open = kit.create("button", form, { text = t("viewer_open") })
     local external = kit.create("button", form, { text = t("viewer_system") })
@@ -83,7 +82,7 @@ function M.show(owner, settings, path, open_rendered)
     end
     kit.items(mode, labels, settings.viewer_highlight == false and 2 or 1)
     local view = {}
-    local doc, cancel_scan, cancel_paint
+    local doc, cancel_scan, cancel_paint, preview
 
     -- Language used for the current page, or nil for plain text.
     --@param none Reads the chooser and the file name.
@@ -102,6 +101,7 @@ function M.show(owner, settings, path, open_rendered)
     --@return nil No return value.
     --@effect Updates labels and button states.
     local function describe()
+        if preview then return end
         -- Without a document only the hint shows; paging appears once a file has more than one page.
         for _, id in ipairs({ edit, gutter, status }) do native.ui_show(id, doc ~= nil) end
         local paged = doc ~= nil and (#doc.starts > 1 or not doc.complete)
@@ -123,7 +123,7 @@ function M.show(owner, settings, path, open_rendered)
         native.ui_tip(status, text)
         native.ui_enable(previous, doc.page > 1)
         native.ui_enable(following, doc.page < #doc.starts or not doc.complete and doc.starts[doc.page + 1] ~= nil)
-        native.ui_show(rendered, open_rendered ~= nil and ink.language(util.basename(doc.path)) == "md")
+        native.ui_show(rendered, ink.language(util.basename(doc.path)) == "md")
     end
 
     -- Color the page after it is on screen, so a slow lexer never delays the text itself.
@@ -203,11 +203,25 @@ function M.show(owner, settings, path, open_rendered)
         if not doc.complete then cancel_scan = sched.after(10, scan) end
     end
 
+    -- Return to the original source buffer with its selection, scroll position and page index.
+    --@param none Uses this viewer's child reader.
+    --@return boolean True when a preview was closed.
+    --@effect Retires the child reader and restores the source controls.
+    local function return_to_text()
+        if not preview then return false end
+        kit.dispatch({ id = preview.body, type = "close" })
+        for _, id in ipairs({ open, external, mode_label, mode }) do native.ui_show(id, true) end
+        describe()
+        native.ui_focus(edit)
+        return true
+    end
+    owner.back_step = return_to_text
     -- Open a file: detect its encoding from the start, show the first page and start counting lines.
     --@param file string|nil Path, or nil to ask with the open dialog.
     --@return nil No return value.
     --@effect Reads the file; never changes it.
     function view.open(file)
+        return_to_text()
         if not file then
             local err
             file, err = native.ui_markdown_file(owner.root, t("viewer_open"), "source")
@@ -241,15 +255,19 @@ function M.show(owner, settings, path, open_rendered)
     --@return nil No return value.
     --@effect Positions every control of the page.
     kit.reflow(form, function(w, h)
+        if preview then kit.place(preview.page, 0, 0, w, h) end
+        local compact = w < 670
+        local bar = compact and 82 or 46
         kit.place(open, 12, 8, 104, 30)
         kit.place(external, 122, 8, 150, 30)
         kit.place(rendered, 278, 8, 140, 30)
         local combo = math.min(220, math.max(140, w // 4))
-        kit.place(mode_label, w - combo - 70, 14, 60, 22)
-        kit.place(mode, w - combo - 12, 8, combo, 360)
-        kit.place(gutter, 12, 46, 57, h - 86)
-        kit.place(edit, 69, 46, w - 81, h - 86)
-        kit.place(hint, 69, 46 + (h - 86) // 2 - 20, w - 81, 40)
+        local mx, my = compact and 12 or w - combo - 82, compact and 44 or 8
+        kit.place(mode_label, mx, my + 6, 66, 22)
+        kit.place(mode, mx + 70, my, combo, 360)
+        kit.place(gutter, 12, bar, 57, h - bar - 40)
+        kit.place(edit, 69, bar, w - 81, h - bar - 40)
+        kit.place(hint, 69, bar + (h - bar - 40) // 2 - 20, w - 81, 40)
         kit.place(status, 12, h - 34, w - 220, 24)
         kit.place(previous, w - 202, h - 36, 30, 28)
         kit.place(position, w - 170, h - 34, 126, 24)
@@ -272,8 +290,33 @@ function M.show(owner, settings, path, open_rendered)
     -- Show a Markdown file formatted.
     --@param event table Button click.
     --@return nil No return value.
-    --@effect Opens the formatted reader for the same file.
-    kit.on(rendered, "click", function(event) if doc and open_rendered then open_rendered(doc.path) end end)
+    --@effect Embeds Markdown over this document without opening a second tab.
+    kit.on(rendered, "click", function(event)
+        if not doc or preview then return end
+        local reader = require("yaca.ui.reader")
+        -- Show a child reader without replacing the original text page.
+        --@param file string Validated local Markdown file.
+        --@param text string Decoded full document.
+        --@return nil No return value.
+        --@effect Hides source controls and shows a fresh preview viewport.
+        local function display(file, text)
+            preview = { page = kit.create("page", form), root = owner.root, parent = owner }
+            local w, h = native.ui_size(form)
+            native.ui_move(preview.page, 0, 0, w, h)
+            for _, id in ipairs({ open, external, rendered, mode_label, mode, edit, gutter, status,
+                previous, following, position }) do native.ui_show(id, false) end
+            -- Release the embedded viewport after stopping all rendering timers.
+            --@param none Uses this viewer's single preview.
+            --@return nil No return value.
+            --@effect Destroys preview controls only.
+            function preview.done()
+                kit.destroy(preview.page)
+                preview = nil
+            end
+            reader.show(preview, util.basename(file), text, { back = t("back_to_viewer"), open = return_to_text })
+        end
+        reader.open(owner.root, doc.path, display)
+    end)
     -- Re-color the page in the chosen language, or show it plain.
     --@param event table Chooser selection.
     --@return nil No return value.
@@ -293,6 +336,7 @@ function M.show(owner, settings, path, open_rendered)
     kit.on(form, "close", function(event)
         if cancel_scan then cancel_scan() cancel_scan = nil end
         if cancel_paint then cancel_paint() cancel_paint = nil end
+        if preview then kit.dispatch({ id = preview.body, type = "close" }) end
         doc = nil
         kit.close_modal(form)
     end)

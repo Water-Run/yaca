@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-13
+Date: 2026-12-14
 File: window.lua
 Description: Outer window commands and independent chat pages with a welcome view, RichEdit transcript, workspace, mode buttons and a task editor.
 ]]
@@ -169,7 +169,9 @@ function M.shell(handlers)
             { id = M.MENU.permissions, text = t("menu_permissions") },
         } },
         { text = t("menu_tools"), items = {
-            { id = M.MENU.document, text = t("viewer_title") .. "\tCtrl+M" },
+            { id = M.MENU.document, text = t("reader") .. "\tCtrl+M" },
+            { id = M.MENU.editor, text = t("viewer_title") },
+            { id = M.MENU.shells, text = t("shells_title") .. "..." },
             { id = M.MENU.lua, text = t("lua_title") .. "..." },
             { separator = true },
             { id = M.MENU.zip, text = t("menu_zip") },
@@ -243,9 +245,9 @@ function M.create(tab, handlers)
     navigation(self)
     self.title = kit.create("label", root, { heading = true, end_ellipsis = true })
     self.workspace_path = kit.create("label", root, { ellipsis = true, muted = true })
-    -- Header facts in three columns: start and running time, tool steps and context use, tokens and XML size.
+    -- Reserve two rows for each of four optional columns, in order of reading priority.
     self.facts = {}
-    for i = 1, 6 do
+    for i = 1, 8 do
         self.facts[i] = { key = kit.create("label", root, { small = true, muted = true }),
             value = kit.create("label", root, { small = true, end_ellipsis = true }) }
     end
@@ -438,6 +440,7 @@ function M.create(tab, handlers)
     kit.on(self.send, "click", submit)
     attachments.mount(self, tab, M.layout)
     timeline.mount(self)
+    self.date_key = table.concat({ timeline.prefs.date_style or 1, timeline.prefs.message_date or 1, tostring(timeline.prefs.clock12) }, "/")
     self.stamp_right, self.reasoning_open = timeline.prefs.stamp_right == true, timeline.prefs.reasoning_open == true
     -- Toggle only reasoning that the provider explicitly streamed into this open chat.
     --@param event table Negative document marker resolved to a positive local disclosure number.
@@ -447,7 +450,7 @@ function M.create(tab, handlers)
         local item = self.thoughts[event.number]
         if not item or not self.blocks then return end
         item.expanded = not item.expanded
-        M.refresh_blocks(self)
+        M.refresh_blocks(self, item)
     end)
     return self
 end
@@ -491,13 +494,18 @@ local function arrange(self)
     local header_setup = self.needs_setup and self.welcome and room < 48
     local inset = self.welcome and 0 or g.header - 10
     self.short_header = g.width < 700
-    -- One column of facts in a narrow header, up to three in a wide one; labels take the width of the language.
-    local columns = self.welcome and 0 or self.short_header and 1 or g.width < 1000 and 2 or 3
-    local key_width = require("yaca.i18n").language == "zh" and 44 or 62
-    local value_width = { key_width >= 62 and 104 or 112, 50, 72 }
-    local stamp_width = 0
-    for column = 1, columns do stamp_width = stamp_width + key_width + 6 + value_width[column] + (column > 1 and 18 or 0) end
     local action_left = right - (header_stop and 84 or self.resumable and 126 or 0)
+    local key_width = i18n.language == "zh" and 54 or 65
+    local value_width = { 88, 88, 52, 72 }
+    local columns, stamp_width = 0, 0
+    local available = action_left - left - inset - 145
+    if not self.welcome then
+        for i, space in ipairs(value_width) do
+            local total = stamp_width + key_width + 5 + space + (i > 1 and 10 or 0)
+            if total > available then break end
+            stamp_width, columns = total, i
+        end
+    end
     local text_width = action_left - left - stamp_width - (header_setup and 178 or 12)
     local fact_x = action_left - stamp_width - 5
     for i, fact in ipairs(self.facts) do
@@ -507,7 +515,7 @@ local function arrange(self)
         native.ui_show(fact.value, shown)
         if shown then
             local x = fact_x
-            for before = 1, column - 1 do x = x + key_width + 6 + value_width[before] + 18 end
+            for before = 1, column - 1 do x = x + key_width + 5 + value_width[before] + 10 end
             place(fact.key, x, head_y + 2 + row * 23, key_width, 22)
             place(fact.value, x + key_width + 6, head_y + 2 + row * 23, value_width[column], 22)
         end
@@ -774,27 +782,50 @@ end
 
 -- Rebuild only the suffix containing native cells. Their background is not a RichEdit character property.
 --@param view table Existing document with retained presentation runs.
+--@param changed table|nil A toggled thought, or nil when all styled runs need to be repainted.
 --@return nil No return value.
---@effect Replays display data only, retaining the current selection, scroll offset and pending stream.
-function M.refresh_blocks(view)
+--@effect Replays only the affected suffix, retaining the viewport and pending stream even after errors.
+--@error Propagates rendering errors after resuming native painting.
+function M.refresh_blocks(view, changed)
     local blocks = view.blocks
     if not blocks or not blocks[1] then return end
     local pending = view.pending_newlines
     local old_length = native.ui_rich_length(view.transcript)
+    local begin = 1
+    if changed then
+        for i = #blocks, 1, -1 do
+            local entry = blocks[i]
+            if entry.runs then
+                for j = entry.first, entry.last do
+                    if entry.runs[j].thought == changed then begin = i break end
+                end
+            end
+            if begin ~= 1 then break end
+        end
+    end
+    local origin = blocks[begin].at
     view.reformatting = true
     native.ui_reading(view.transcript, true)
-    native.ui_rich_truncate(view.transcript, blocks[1].at)
-    for _, entry in ipairs(blocks) do
-        entry.at = native.ui_rich_length(view.transcript)
-        view.pending_newlines = entry.pending
-        if entry.runs then M.append_runs(view, entry.runs, entry.first, entry.last)
-        else native.ui_rich_append(view.transcript, entry.text, entry.style or {}) end
-    end
+    -- Keep the untouched prefix and replace the remainder during one native redraw hold.
+    --@param none Uses the retained run ranges of the current transcript.
+    --@return nil No return value.
+    --@effect Rebuilds offsets of the changed suffix.
+    local ok, err = pcall(function()
+        native.ui_rich_truncate(view.transcript, origin)
+        for i = begin, #blocks do
+            local entry = blocks[i]
+            entry.at = native.ui_rich_length(view.transcript)
+            view.pending_newlines = entry.pending
+            if entry.runs then M.append_runs(view, entry.runs, entry.first, entry.last)
+            else native.ui_rich_append(view.transcript, entry.text, entry.style or {}) end
+        end
+    end)
+    view.reformatting, view.pending_newlines = nil, pending
     native.ui_reading(view.transcript, false)
-    if view.stream and view.stream.start > blocks[1].at then
+    if not ok then error(err, 0) end
+    if view.stream and view.stream.start > origin then
         view.stream.start = view.stream.start + native.ui_rich_length(view.transcript) - old_length
     end
-    view.reformatting, view.pending_newlines = nil, pending
 end
 
 -- Insert consecutive internal spans as escaped text, preserving standalone line breaks between batches.
@@ -1375,8 +1406,9 @@ function M.restyle(self, session)
         for _, item in pairs(self.thoughts or {}) do item.expanded, shown = open, true end
         if shown and self.blocks and not self.stream then M.refresh_blocks(self) end
     end
-    if self.stamp_right ~= right then
-        self.stamp_right = right
+    local format = table.concat({ prefs.date_style or 1, prefs.message_date or 1, tostring(prefs.clock12) }, "/")
+    if self.stamp_right ~= right or self.date_key ~= format then
+        self.stamp_right, self.date_key = right, format
         local messages = session and (session.facts or session.messages)
         if not self.welcome and not self.stream and messages and #messages > 0 then M.render_conversation(self, messages) end
     end

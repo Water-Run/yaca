@@ -1,5 +1,7 @@
 # yaca 开发文档
 
+项目目标是在单个 exe 严格小于 10 MB（10,000,000 字节）的约束下，提供功能完善的通用 AI Agent。
+
 当前版本为 1.0.0。程序以一个 32 位 Windows GUI 可执行文件交付。
 用户手册见[中文版](../README-zh.rst)和[英文版](../README.rst)，
 组件版本与许可见[第三方说明](../THIRD_PARTY_NOTICES.rst)。

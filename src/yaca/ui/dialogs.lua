@@ -1,12 +1,13 @@
 --[[
 Author: WaterRun
-Date: 2026-12-13
+Date: 2026-12-14
 File: dialogs.lua
 Description: Application property pages, model and connection settings with a live connection test, the searchable conversation picker and standalone settings dialogs.
 ]]
 
 local native = require("yaca.native")
 local kit = require("yaca.ui.kit")
+local sched = require("yaca.sched")
 local i18n = require("yaca.i18n")
 local http = require("yaca.http")
 local probe = require("yaca.probe")
@@ -901,7 +902,7 @@ end
 --@return integer Form handle.
 --@effect Updates valid display choices immediately. Windows high contrast takes precedence.
 function M.appearance(owner, settings, on_saved)
-    local form = kit.form(owner, { text = t("appearance"), resize = true, min_width = 454, min_height = 626 })
+    local form = kit.form(owner, { text = t("appearance"), resize = true, min_width = 454, min_height = 390 })
     local mode_label = kit.create("label", form, { text = t("mode") })
     local mode = kit.radios(form, { t("time"), t("light"), t("dark") }, index_of(appearance.modes, settings.theme))
     local start_label = kit.create("label", form, { text = t("light_start") })
@@ -922,6 +923,9 @@ function M.appearance(owner, settings, on_saved)
     native.ui_tip(animate, t("animation_hint"))
     local stamp_label = kit.create("label", form, { text = t("stamp_position") })
     local stamp = kit.radios(form, { t("stamp_beside"), t("stamp_right") }, settings.stamp_right and 2 or 1)
+    local date_label = kit.create("label", form, { text = t("message_date") })
+    local date_choice = kit.create("combo", form)
+    kit.items(date_choice, { t("date_auto"), t("date_full"), t("date_clock") }, settings.message_date or 1)
     local thought_label = kit.create("label", form, { text = t("reasoning_display") })
     local thought = kit.radios(form, { t("reasoning_collapsed"), t("reasoning_expanded") }, settings.reasoning_open and 2 or 1)
     local chat_note = kit.create("label", form, { text = t("conversation_hint"), small = true, muted = true })
@@ -956,7 +960,11 @@ function M.appearance(owner, settings, on_saved)
     --@return nil No return value.
     --@effect Keeps labels and controls aligned in two columns.
     kit.reflow(form, function(w, h)
-        local x, y, span = kit.group(form, 1, t("appearance"), 12, 6, w - 24, 172)
+        local pair = w >= 982
+        local column = pair and (w - 36) // 2 or w - 24
+        local right_col = pair and column + 24 or 12
+        native.ui_extent(form, pair and 390 or 658)
+        local x, y, span = kit.group(form, 1, t("appearance"), 12, 6, column, 172)
         local half = (span - 20) // 2
         local right = x + half + 20
         kit.place(mode_label, x, y + 6, 131, 22)
@@ -965,7 +973,7 @@ function M.appearance(owner, settings, on_saved)
         kit.place(end_label, right, y + 37, half, 23)
         kit.place(range, x, y + 60, span, 34)
         kit.place(hint, x, y + 98, span, 38)
-        x, y, span = kit.group(form, 2, t("display_options"), 12, 187, w - 24, 156)
+        x, y, span = kit.group(form, 2, t("display_options"), right_col, pair and 6 or 187, column, pair and 172 or 156)
         kit.place(size_label, x, y + 6, 131, 23)
         local slider_w = math.min(370, span - 201)
         kit.place(size, x + 138, y - 2, slider_w, 33)
@@ -975,16 +983,18 @@ function M.appearance(owner, settings, on_saved)
         kit.place(sans, x, y + 69, half, 24)
         kit.place(mono, right, y + 69, half, 24)
         kit.place(note, x, y + 96, span, 30)
-        x, y, span = kit.group(form, 3, t("conversation_group"), 12, 352, w - 24, 150)
+        x, y, span = kit.group(form, 3, t("conversation_group"), 12, pair and 187 or 352, column, 185)
         kit.place(stamp_label, x, y + 6, 131, 22)
         kit.radio_row(stamp, x + 138, y + 2, span - 138, 160)
         kit.place(thought_label, x, y + 38, 131, 22)
         kit.radio_row(thought, x + 138, y + 34, span - 138, 160)
-        kit.place(chat_note, x, y + 66, span, 22)
-        kit.place(viewer_check, x, y + 94, span, 24)
-        local available = math.min(h - 518, 216)
-        x, y, span = kit.group(form, 4, t("preview_group"), 12, 510, w - 24, available)
-        local size_px = math.min(140, available - 35)
+        kit.place(date_label, x, y + 70, 131, 23)
+        kit.place(date_choice, x + 138, y + 64, span - 138, 160)
+        kit.place(viewer_check, x, y + 98, span, 24)
+        kit.place(chat_note, x, y + 126, span, 26)
+        local available = pair and 185 or math.min(math.max(108, h - 550), 216)
+        x, y, span = kit.group(form, 4, t("preview_group"), right_col, pair and 187 or 542, column, available)
+        local size_px = math.min(pair and 106 or 140, available - 35)
         kit.place(owner.mark.hero, x, y + (available - 35 - size_px) // 2, size_px, size_px)
         local text_h = math.min(86, available - 36)
         kit.place(preview, x + size_px + 22, y + (available - 36 - text_h) // 2, span - size_px - 30, text_h)
@@ -995,6 +1005,7 @@ function M.appearance(owner, settings, on_saved)
     --@effect Preserves an incomplete schedule while reformatting valid values.
     local function reload(event)
         font_notice()
+        native.ui_index(date_choice, settings.message_date or 1)
         native.ui_zoom(preview, settings.text_scale)
         for i, id in ipairs(mode) do native.ui_checked(id, appearance.modes[i] == settings.theme) end
         for i, id in ipairs(stamp) do native.ui_checked(id, (i == 2) == (settings.stamp_right == true)) end
@@ -1018,7 +1029,7 @@ function M.appearance(owner, settings, on_saved)
             viewer_highlight = native.ui_checked(viewer_check),
             text_scale = native.ui_index(size), high_contrast = native.ui_checked(contrast),
             light_start = from, light_end = until_time,
-            stamp_right = kit.radio_index(stamp) == 2, reasoning_open = kit.radio_index(thought) == 2 }
+            message_date = native.ui_index(date_choice), stamp_right = kit.radio_index(stamp) == 2, reasoning_open = kit.radio_index(thought) == 2 }
         local different, immediate = false, false
         for key, value in pairs(changes) do
             if settings[key] ~= value then
@@ -1036,6 +1047,7 @@ function M.appearance(owner, settings, on_saved)
     end
     kit.on(form, "reload", reload)
     for _, id in ipairs(mode) do kit.on(id, "click", changed) end
+    kit.on(date_choice, "select", changed)
     for _, id in ipairs(stamp) do kit.on(id, "click", changed) end
     for _, id in ipairs(thought) do kit.on(id, "click", changed) end
     -- Show the exact thumb position immediately and commit one preference change after the drag.
@@ -1308,7 +1320,7 @@ end
 --@return nil No return value.
 --@effect Updates only general settings, leaving model and permission drafts untouched.
 function M.options(owner, settings, saved, navigate, restart_check)
-    local form = kit.form(owner, { text = t("general"), resize = true, min_width = 510, min_height = 660 })
+    local form = kit.form(owner, { text = t("general"), resize = true, min_width = 510, min_height = 502 })
     local languages = kit.radios(form, { t("language_auto"), "简体中文", "English" }, index_of(LANGUAGES, settings.language))
     local clock_label = kit.create("label", form, { text = t("time_format") })
     local clock = kit.radios(form, { t("hours_24"), t("hours_12") }, settings.clock12 and 2 or 1)
@@ -1425,6 +1437,49 @@ function M.options(owner, settings, saved, navigate, restart_check)
         local wide = w >= 824
         local pending = settings.startup and settings.language ~= settings.startup.language
         local extra = pending and 28 or 0
+        if w >= 930 then
+            local left = math.floor(page * 0.49)
+            local right, other = 24 + left, page - left - 12
+            local x, y, span = kit.group(form, 1, t("language") .. (pending and " *" or ""), 12, 6, left, 98)
+            kit.radio_row(languages, x, y, span, 180)
+            native.ui_show(restart, not not pending)
+            kit.place(restart, x, y + 31, span, 30)
+            x, y, span = kit.group(form, 2, t("dates"), right, 6, other, 98)
+            kit.place(clock_label, x, y + 4, 93, 22)
+            kit.radio_row(clock, x + 96, y, span - 96, 142)
+            kit.place(date_label, x, y + 37, 93, 23)
+            kit.place(date, x + 96, y + 31, 130, 180)
+            kit.place(sample, x + 234, y + 37, span - 234, 24)
+            x, y, span = kit.group(form, 3, t("window_options"), 12, 110, left, 153)
+            kit.place(icon, x, y, span, 24)
+            for _, id in ipairs({ behavior, tray[1], tray[2] }) do native.ui_show(id, settings.tray) end
+            kit.place(behavior, x, y + 33, 101, 23)
+            kit.place(tray[1], x + 104, y + 29, 86, 26)
+            kit.place(tray[2], x + 194, y + 29, span - 194, 26)
+            kit.place(warning, x, y + 60, span, 24)
+            kit.place(startup, x, y + 90, span, 24)
+            x, y, span = kit.group(form, 4, t("navigation"), right, 110, other, 153)
+            kit.place(sidebar, x, y, span, 25)
+            kit.place(count_label, x, y + 38, 153, 24)
+            kit.place(count, x + 158, y + 32, 128, 30)
+            kit.place(note, x, y + 70, span, 44)
+            x, y, span = kit.group(form, 5, t("data_files"), 12, 269, page, 190)
+            local links = i18n.language == "zh" and 286 or 390
+            kit.place(directory, x, y + 4, span - links - 6, 23)
+            kit.place(open_config, x + span - links, y - 4, links // 2, 30)
+            kit.place(open_data, x + span - links // 2 + 4, y - 4, links // 2 - 4, 30)
+            kit.radio_row(spot, x, y + 31, span, 205)
+            kit.place(spot_path, x, y + 60, span, 27)
+            kit.place(spot_note, x, y + 90, span, 36)
+            kit.place(move, x, y + 127, 160, 30)
+            kit.place(reset, x + span - 185, y + 127, 185, 30)
+            x, y, span = kit.group(form, 6, t("app_access"), 12, 465, page, 110)
+            kit.radio_row(access, x, y, span // 2, 141)
+            kit.place(mode_switch, x + span // 2, y, span - span // 2, 26)
+            kit.place(access_hint, x, y + 31, span, 43)
+            native.ui_extent(form, 583)
+            return
+        end
         local x, y, span = kit.group(form, 1, t("language") .. (pending and " *" or ""), 12, 6, page, 62 + extra)
         kit.radio_row(languages, x, y, span, 184)
         native.ui_show(restart, not not pending)
@@ -1512,7 +1567,24 @@ function M.options(owner, settings, saved, navigate, restart_check)
     for _, choices in ipairs({ languages, clock, access, tray }) do
         for _, button in ipairs(choices) do kit.on(button, "click", apply) end
     end
-    native.ui_text(sample, appearance.stamp(settings, os.time()))
+    local stop_clock
+    -- Show wall time only while the General section is visible.
+    --@param none Uses the current formatting preferences and the local system clock.
+    --@return nil No return value.
+    --@effect Refreshes the sample and arms exactly one timer without saving any settings.
+    local function update_clock()
+        native.ui_text(sample, appearance.stamp(settings, os.time()))
+        stop_clock = sched.after(1000, update_clock)
+    end
+    -- Manage the sample's timer when changing tabs, sections or window visibility.
+    --@param shown boolean True for the active page of a visible settings tab.
+    --@return nil No return value.
+    --@effect Stops the prior timer and samples the clock immediately on activation.
+    function owner.visibility(shown)
+        if stop_clock then stop_clock() stop_clock = nil end
+        if shown then update_clock() end
+    end
+    owner.visibility(true)
     kit.on(date, "select", apply)
     kit.on(warning, "click", apply)
     kit.on(icon, "click", apply)
@@ -1528,6 +1600,7 @@ function M.options(owner, settings, saved, navigate, restart_check)
     --@return nil No return value.
     --@effect Restores the navigation check mark.
     kit.on(form, "reload", function(event)
+        owner.visibility(true)
         native.ui_checked(sidebar, settings.sidebar)
         native.ui_checked(startup, settings.automatic)
         native.ui_checked(icon, settings.tray)

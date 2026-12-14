@@ -7,6 +7,7 @@ Description: Builds the single-file yaca.exe: verifies pinned sources, builds st
 
 -- Usage (from Git Bash in the repository root):
 --   lua55 tools/build.lua            build build/out/yaca.exe
+--   lua55 tools/build.lua candidate  install in build/candidate while the ordinary output is in use
 --   lua55 tools/build.lua dist       build, audit and stage the single release asset
 --   lua55 tools/build.lua preview <checkout>  test LuaInstaller 1.9 under build/preview
 --   lua55 tools/build.lua clean      remove build outputs, keep the download cache
@@ -28,7 +29,7 @@ local OBJ = BUILD .. "/obj"
 local PREFIX = BUILD .. "/prefix"
 local GEN = BUILD .. "/gen"
 local PREVIEW = arg[1] == "preview"
-local OUT = BUILD .. (PREVIEW and "/preview" or "/out")
+local OUT = BUILD .. (PREVIEW and "/preview" or arg[1] == "candidate" and "/candidate" or "/out")
 
 -- Every child command runs with the toolchain first on PATH so gcc finds cc1 and its DLLs.
 local PATH_PREFIX = 'set "PATH=' .. MINGW:gsub("/", "\\") .. ';%PATH%" && '
@@ -927,6 +928,9 @@ local function main()
     local exe = package(luainstaller, host_lua)
     run({ STRIP, "--strip-all", exe }, "strip")
     local imports = audit(exe)
+    local budget = 10000000
+    local bytes = #read_file(exe)
+    if bytes >= budget then die(("yaca.exe is %d bytes, must be below %d"):format(bytes, budget)) end
     mkdir(OUT)
     run({ "move", "/Y", exe:gsub("/", "\\"), ((OUT .. "/yaca.exe"):gsub("/", "\\")) },
         "install audited yaca.exe")

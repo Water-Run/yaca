@@ -12,6 +12,8 @@ local config = require("yaca.config")
 local sshd = require("yaca.sshd")
 local kit = require("yaca.ui.kit")
 local util = require("yaca.util")
+local motion = require("yaca.ui.motion")
+local sched = require("yaca.sched")
 local t = require("yaca.i18n").t
 local M = {}
 
@@ -54,6 +56,36 @@ function M.create(form, settings, group)
     local plain = { generate, toggle, lamp, note, check, check_result, wall_label, wall_state, allow, revoke, model, model_note }
     for _, id in pairs(labels) do plain[#plain + 1] = id end
     local view, failure, closed, busy = {}, nil, false, false
+    local beacon = { hero = kit.create("logo", form), shown = false }
+    native.ui_show(beacon.hero, false)
+    local serial, waiting, timer, running_port = 0
+    -- Keep the independent query animation and timer scoped to this visible server page.
+    --@param visible boolean Whether the server group is currently shown.
+    --@return nil No return value.
+    --@effect Cancels stale progress callbacks and resumes elapsed time when the page returns.
+    function view.visible(visible)
+        view.shown = visible
+        if timer then timer() timer = nil end
+        motion.stop(beacon)
+        beacon.shown = visible and waiting ~= nil and not closed
+        beacon.reduced = not settings.animate or settings.high_contrast
+        native.ui_show(beacon.hero, beacon.shown)
+        if not beacon.shown then return end
+        motion.set(beacon, "searching")
+        -- Time the rule lookup without repeatedly launching netsh or changing a firewall rule.
+        --@param none Uses this page's outstanding request.
+        --@return nil No return value.
+        --@effect Updates a bounded status label and the accessible full explanation once per second.
+        local function tick()
+            if not waiting or not beacon.shown or closed then return end
+            local elapsed = ((native.now_ms() - waiting) & 0xffffffff) // 1000
+            local text = t(busy and "fw_applying" or elapsed > 3 and "fw_slow" or "fw_query", elapsed)
+            native.ui_text(wall_state, text)
+            native.ui_tip(wall_state, text)
+            timer = sched.after(1000, tick)
+        end
+        tick()
+    end
 
     -- Port the checks and the firewall rule refer to: the running one, else the entered one.
     --@param none Reads the server state and the port field.
@@ -69,14 +101,24 @@ function M.create(form, settings, group)
     --@return nil No return value.
     --@effect Runs netsh without administrator rights and updates the firewall line when it answers.
     local function firewall_refresh()
-        native.ui_text(wall_state, t("sshd_fw_checking"))
+        if busy then return end
         local port = current_port()
+        if waiting and view.query_port == port then return end
+        serial = serial + 1
+        local token = serial
+        waiting, view.query_port = native.now_ms(), port
+        native.ui_enable(allow, false)
+        native.ui_enable(revoke, false)
+        view.visible(view.shown == true)
         -- Show the answer unless the page has closed meanwhile.
         --@param state string allowed, other_port, missing, unsupported or unknown.
         --@return nil No return value.
         --@effect Updates the firewall line and the two rule buttons.
         sshd.firewall_state(port, function(state)
-            if closed then return end
+            if closed or token ~= serial then return end
+            waiting, view.query_port = nil, nil
+            view.visible(view.shown == true)
+            if port ~= current_port() then firewall_refresh() return end
             native.ui_text(wall_state, t("sshd_fw_" .. state, port))
             native.ui_tip(wall_state, t("sshd_fw_" .. state, port))
             native.ui_enable(allow, state ~= "unsupported" and not busy)
@@ -91,6 +133,13 @@ function M.create(form, settings, group)
     function view.refresh(full)
         if closed then return end
         local state = sshd.status()
+        local port = state.running and state.port or 0
+        if port ~= running_port then
+            running_port = port
+            local hint = t(port == 0 and "sshd_check_stopped" or "check_listener", port)
+            native.ui_text(check_result, hint)
+            native.ui_tip(check_result, hint)
+        end
         local flag, text = 0, t("sshd_stopped")
         if state.running then
             flag = state.sessions > 0 and 4 or 1
@@ -208,8 +257,8 @@ function M.create(form, settings, group)
                 and "sshd_fw_unsupported" or "sshd_fw_failed"))
             return
         end
-        busy = true
-        native.ui_text(wall_state, t("sshd_fw_checking"))
+        busy, serial, waiting, view.query_port = true, serial + 1, native.now_ms(), nil
+        view.visible(view.shown == true)
         native.ui_enable(allow, false)
         native.ui_enable(revoke, false)
     end
@@ -246,6 +295,7 @@ function M.create(form, settings, group)
     --@return integer Logical height of the view.
     --@effect Shows every server control.
     function view.place(x, y, w)
+        if not view.shown then view.visible(true) end
         for _, id in ipairs(plain) do native.ui_show(id, true) end
         for _, id in pairs(server) do kit.show_field(id, true) end
         local gx, gy, span = kit.group(form, group, t("sshd_group"), x, y, w, 302)
@@ -272,7 +322,8 @@ function M.create(form, settings, group)
         kit.place(check_result, gx + col, gy + 4, span - col, 24)
         kit.place(wall_label, gx, gy + 45, col - 4, 24)
         local buttons = 96 + 8 + 112
-        kit.place(wall_state, gx + col, gy + 45, math.max(80, span - col - buttons - 8), 24)
+        kit.place(beacon.hero, gx + col, gy + 38, 33, 33)
+        kit.place(wall_state, gx + col + 38, gy + 45, math.max(60, span - col - buttons - 46), 24)
         kit.place(allow, gx + span - buttons, gy + 40, 96, 30)
         kit.place(revoke, gx + span - 112, gy + 40, 112, 30)
         top = top + 120
@@ -287,6 +338,7 @@ function M.create(form, settings, group)
     --@return nil No return value.
     --@effect Leaves the server running if it was started.
     function view.hide()
+        view.visible(false)
         for _, id in ipairs(plain) do native.ui_show(id, false) end
         for _, id in pairs(server) do kit.show_field(id, false) end
         for i = group, group + 2 do native.ui_group(form, i, "", 0, 0, 0, 0) end
@@ -298,6 +350,7 @@ function M.create(form, settings, group)
     --@effect Removes the event sink and ignores late firewall results.
     function view.close()
         closed = true
+        view.visible(false)
         sshd.watch(nil)
     end
     return view

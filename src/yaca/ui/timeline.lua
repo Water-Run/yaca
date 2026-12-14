@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-13
+Date: 2026-12-14
 File: timeline.lua
 Description: Per-message actions, timestamps, response timing, the header's conversation facts and source-only copying. Measurements come from this conversation or the provider's own usage report; a rate marked ≈ is estimated from streamed text until the provider reports its count, or when it never does.
 ]]
@@ -21,22 +21,24 @@ function M.date(stamp)
     return ok and result or "—"
 end
 
--- Format a wall time for a transcript label with only as much calendar context as it needs:
--- the clock today, a relative word yesterday, day and month this year, the full date otherwise.
---@param stamp integer|nil UTC epoch seconds.
---@return string|nil Local time without seconds, or nil when the record has no time.
-function M.when(stamp)
+-- Format a message to the second, comparing local calendar fields across daylight-saving boundaries.
+--@param stamp integer|nil Saved epoch seconds.
+--@param reference integer|nil Optional comparison time for deterministic previews and tests.
+--@return string|nil Local timestamp or nil when the stored time is unavailable.
+function M.when(stamp, reference)
     if not stamp then return nil end
     local ok, parts = pcall(os.date, "*t", stamp)
-    if not ok or type(parts) ~= "table" then return nil end
-    local now = os.date("*t")
-    local clock = appearance.clock(parts.hour * 60 + parts.min, M.prefs.clock12)
-    local midnight = os.time({ year = now.year, month = now.month, day = now.day, hour = 0 })
-    if stamp >= midnight and stamp < midnight + 86400 then return clock end
-    if stamp >= midnight - 86400 and stamp < midnight then return t("yesterday") .. " " .. clock end
-    local style = M.prefs.date_style or 1
-    local pattern = parts.year == now.year and ({ "%m-%d", "%m/%d", "%d/%m", "%m/%d" })[style]
-        or ({ "%Y-%m-%d", "%Y/%m/%d", "%d/%m/%Y", "%m/%d/%Y" })[style]
+    if not ok or not parts then return nil end
+    local clock = appearance.clock(parts.hour * 60 + parts.min, M.prefs.clock12, parts.sec)
+    local mode = M.prefs.message_date or 1
+    if mode == 3 then return clock end
+    local now = os.date("*t", reference or os.time())
+    if mode == 2 or parts.year ~= now.year then return M.date(stamp) end
+    if parts.month == now.month then
+        if parts.day == now.day then return clock end
+        return t("message_day", parts.day) .. " " .. clock
+    end
+    local pattern = ({ "%m-%d", "%m/%d", "%d/%m", "%m/%d" })[M.prefs.date_style or 1]
     return os.date(pattern, stamp) .. " " .. clock
 end
 
@@ -100,10 +102,8 @@ local function steps(view, messages)
     return total
 end
 
--- Fill the header's three columns: when the conversation started and how long it ran; how many
--- tool steps it took and how much of the model's context the last request used; the tokens of the
--- whole conversation and the size of its XML file.
---@param view table Chat page with its six header fact rows.
+-- Fill the timer, last reply, file size, step count and context and usage columns.
+--@param view table Chat page with its eight header facts.
 --@param session table Attached conversation.
 --@param messages table Complete history.
 --@param elapsed integer|nil Running or recorded task length in milliseconds.
@@ -114,6 +114,10 @@ local function facts(view, session, messages, elapsed)
     if not rows then return end
     local first = messages[1] and messages[1].at or session.created
     local finished = session.finished or session.updated
+    local last
+    for i = #messages, 1, -1 do
+        if messages[i].role == "assistant" and (messages[i].content or "") ~= "" then last = messages[i].at break end
+    end
     local values = {
         { t("started_at"), M.when(first) or "—", t("started_at") .. "  " .. M.date(first) },
     }
@@ -142,11 +146,14 @@ local function facts(view, session, messages, elapsed)
     values[5] = { t("facts_tokens"), spent > 0 and amount(spent) or "—",
         t("facts_tokens_tip", amount(usage.input or 0), amount(usage.output or 0)) }
     -- The file size changes only when the conversation is saved, so it is read once per save.
-    if view.xml_stamp ~= session.updated or view.xml_id ~= session.id then
+    if view.xml_stamp ~= session.generation or view.xml_id ~= session.id then
         local stat = session.id and native.fs_stat(util.join(require("yaca.config").data_dir(), "CONTEXT\\" .. session.id .. ".xml"))
-        view.xml_size, view.xml_stamp, view.xml_id = stat and stat.size, session.updated, session.id
+        view.xml_size, view.xml_stamp, view.xml_id = stat and stat.size, session.generation, session.id
     end
     values[6] = { t("facts_xml"), view.xml_size and util.format_size(view.xml_size) or "—", t("facts_xml_tip") }
+    values[7], values[8] = values[5], { t("facts_messages"), tostring(#messages), t("facts_steps_tip", count, #messages) }
+    values[5], values[6] = values[3], values[4]
+    values[3], values[4] = { t("last_reply"), M.when(last) or "—", t("last_reply") .. "  " .. M.date(last) }, values[6]
     for i, row in ipairs(rows) do
         native.ui_text(row.key, values[i][1])
         native.ui_text(row.value, values[i][2])

@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-13
+Date: 2026-12-14
 File: desktop.lua
 Description: Offline desktop preference, command, provider, release catalog, append-only log and background XML mirror tests, using only disposable folders and the Lua host.
 ]]
@@ -609,10 +609,13 @@ end)
 --@param none No arguments.
 --@return nil No return value.
 --@effect Writes a synthetic INI inside the test tree.
---@error Rejects an unsolicited tray icon or the loss of an existing opt-in.
+--@error Rejects incorrect fresh defaults or a change to an explicit preference.
 test("independent tray and close preferences", function()
     local data = temp("tray")
     local current = assert(config.load(data))
+    assert(current.tray and current.close_to_tray and current.automatic and not current.confirm_exit)
+    assert(native.fs_write(current.path, "[Interface]\r\nSystemTray=0\r\nCloseToTray=0\r\n", false))
+    current = assert(config.load(data))
     assert(not current.tray and not current.close_to_tray)
     assert(native.fs_write(current.path, "[Interface]\r\nCloseToTray=1\r\n", false))
     current = assert(config.load(data))
@@ -693,7 +696,7 @@ end)
 test("navigation fold and preference round trip", function()
     local settings = assert(config.load(temp("nav")))
     local hash = sessions.hash("C\\Logs\\first")
-    equal(settings.tray, false)
+    equal(settings.tray, true)
     equal(settings.confirm_yolo, true)
     assert(config.change(settings, { tray = true, confirm_yolo = false, recent_limit = 23,
         prefix = "?", marked = { [hash] = true }, collapsed = 5 }))

@@ -29,7 +29,7 @@ end
 --@effect Writes the configuration whenever a choice changes; the running prompt is unchanged until a restart.
 function M.show(owner, app, saved)
     local settings = app.settings
-    local form = kit.form(owner, { text = t("prompts_title"), resize = true, min_width = 560, min_height = 690 })
+    local form = kit.form(owner, { text = t("prompts_title"), resize = true, min_width = 560, min_height = 470 })
     local style = kit.radios(form, config.styles, position(config.styles, settings.prompt_style))
     local style_help = kit.create("label", form, { small = true, muted = true })
     for i, id in ipairs(style) do native.ui_tip(id, t("style_" .. config.styles[i])) end
@@ -102,9 +102,11 @@ function M.show(owner, app, saved)
         local step = math.min(150, span // 5)
         for i, radio in ipairs(style) do kit.place(radio, x + (i - 1) * step, y, step - 4, 25) end
         kit.place(style_help, x, y + 32, span, 38)
-        local rows = (#rules + 1) // 2
+        local columns = w >= 990 and 3 or 2
+        local rows = (#rules + columns - 1) // columns
+        native.ui_extent(form, 120 + 42 + rows * 32 + 116 + 180)
         x, y, span = kit.group(form, 2, t("prompt_rules"), 12, 120, w - 24, 32 + rows * 32)
-        local half = (span - 16) // 2
+        local half = (span + 16) // columns - 16
         for i, row in ipairs(rules) do
             local column, line = (i - 1) // rows, (i - 1) % rows
             kit.place(row.check, x + column * (half + 16), y + line * 32, half, 26)

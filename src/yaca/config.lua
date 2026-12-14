@@ -181,7 +181,8 @@ local function read_settings(data_dir, document, source)
     if rotation ~= "hourly" and rotation ~= "size" then rotation = "daily" end
     if theme ~= "light" and theme ~= "dark" then theme = "time" end
     local tray = ini.get(document, "Interface", "SystemTray")
-    local hide = ini.get(document, "Interface", "CloseToTray") == "1"
+    local close = ini.get(document, "Interface", "CloseToTray")
+    local hide = close == "1" or (close == nil and tray == nil and source == nil)
     local light_start, light_end = appearance.schedule(ini.get(document, "Interface", "LightStart") or appearance.default_start,
         ini.get(document, "Interface", "LightEnd") or appearance.default_end)
     local settings = {
@@ -222,6 +223,7 @@ local function read_settings(data_dir, document, source)
         text_scale = integer(document, "Interface", "TextScale", 100, 80, 150),
         clock12 = ini.get(document, "Interface", "Clock") == "12",
         date_style = integer(document, "Interface", "DateStyle", 1, 1, 4),
+        message_date = integer(document, "Interface", "MessageDate", 1, 1, 3),
         stamp_right = ini.get(document, "Interface", "MessageTime") == "right",
         reasoning_open = ini.get(document, "Interface", "Reasoning") == "expanded",
         high_contrast = ini.get(document, "Interface", "HighContrast") == "1",
@@ -395,6 +397,7 @@ function M.save(settings, fill, preferences_only)
         ini.set(document, "Interface", "TextScale", settings.text_scale or 100)
         ini.set(document, "Interface", "Clock", settings.clock12 and 12 or 24)
         ini.set(document, "Interface", "DateStyle", settings.date_style or 1)
+        ini.set(document, "Interface", "MessageDate", settings.message_date or 1)
         ini.set(document, "Interface", "MessageTime", settings.stamp_right and "right" or "beside")
         ini.set(document, "Interface", "Reasoning", settings.reasoning_open and "expanded" or "collapsed")
         ini.set(document, "Interface", "HighContrast", settings.high_contrast and "1" or "0")

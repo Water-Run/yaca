@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-13
+Date: 2026-12-14
 File: navigation.lua
 Description: Docked and full-page workspace browsing. Native workers enumerate one selected level, with generation checks before any delayed result touches the controls.
 ]]
@@ -71,6 +71,7 @@ function M.activity(app, item)
             if chat.window.has_draft then return "draft", 4 end
         end
     end
+    if item.transient then return "draft", 0 end
     if item.state == "unreadable" or item.state == "error" then return item.state, 3 end
     if item.state == "stopped" or item.state == "truncated" then return item.state, 2 end
     if item.state == "done" then return item.state, 1 end
@@ -107,7 +108,7 @@ end
 function M.row(app, item, compact)
     local state, color = M.activity(app, item)
     local description = timed_status(app, item, state)
-    local status = backup.status(app, item)
+    local status = item.transient and "off" or backup.status(app, item)
     local signal = color | (app.settings.marked[item.hash] and 256 or 0)
     local memo = not compact and item.label_cache
     if memo and memo.state == description and memo.status == status and memo.clock == app.settings.clock12 and
@@ -137,7 +138,7 @@ function M.paint(app)
     app.rows, app.colors = rows, colors
     if app.nav then
         local active = app.tabs.active and app.tabs.active.chat
-        local id = active and #active.session.messages > 0 and active.session.id or nil
+        local id = active and (active.listed or #active.session.messages > 0) and active.session.id or nil
         local current = 0
         for i, item in ipairs(app.combined) do if item.id == id then current = i break end end
         kit.items(app.nav.list, rows, current, colors)
@@ -163,6 +164,24 @@ local function publish(app, list, mirrors, rebuild)
     for key, path in pairs(mirrors) do
         local group = { path = path, items = {} }
         groups[#groups + 1], registered[key] = group, group
+    end
+    -- Only the navigation view gets transient entries. History, backup and deletion use the disk catalog.
+    local drafts = {}
+    for i = #app.tabs.items, 1, -1 do
+        local chat = app.tabs.items[i].chat
+        if chat and chat.listed and not chat.closed and not chat.session.generation then
+            local session = chat.session
+            local item = { id = session.id, workspace = session.workspace, title = chat.start_title,
+                updated = session.created, transient = true, size = 0 }
+            drafts[#drafts + 1] = item
+            local key = item.workspace:lower()
+            if not registered[key] then
+                registered[key] = { path = item.workspace, items = {} }
+                groups[#groups + 1] = registered[key]
+            end
+            local items = registered[key].items
+            items[#items + 1] = item
+        end
     end
     for _, item in ipairs(list) do
         local group = registered[item.workspace:lower()]
@@ -199,8 +218,9 @@ local function publish(app, list, mirrors, rebuild)
     end)
     app.combined = {}
     for i, item in ipairs(app.marked) do app.combined[i] = item end
+    for _, item in ipairs(drafts) do app.combined[#app.combined + 1] = item end
     for _, item in ipairs(list) do
-        if #app.combined >= #app.marked + settings.recent_limit then break end
+        if #app.combined >= #app.marked + #drafts + settings.recent_limit then break end
         if not settings.marked[item.hash] then app.combined[#app.combined + 1] = item end
     end
     if app.nav then
@@ -208,6 +228,16 @@ local function publish(app, list, mirrors, rebuild)
         app.reflow()
     end
     M.paint(app)
+end
+
+-- Publish new or retired unsaved tabs without rescanning files or invalidating an active startup scan.
+--@param app table Frame owning the immutable disk snapshot and open chat tabs.
+--@return nil No return value.
+--@effect Rebuilds only the navigation projections and tree nodes.
+function M.drafts(app)
+    if not app.catalog then return end
+    if app.nav then app.nav.browser.generation = nil end
+    publish(app, app.catalog, app.mirrors, true)
 end
 
 -- Load the initial catalog in short intervals so first paint and input can proceed on large profiles.
@@ -293,6 +323,7 @@ end
 --@return nil No return value.
 --@effect Commits the mark and updates both groups, preserving the prior state on conflict.
 function M.mark(app, item, remove)
+    if item.transient then return end
     local hash = item.hash or sessions.hash(item.id)
     local marks, first = {}, 1
     for key, rank in pairs(app.settings.marked) do
@@ -354,6 +385,7 @@ end
 --@effect Routes explicit actions and uses the same guarded deletion path as the catalog.
 function M.context(app, item, event)
     if not item then return end
+    if item.transient then app.open(item.id) return end
     local labels = { t("open"), t(app.settings.marked[item.hash] and "unmark" or "mark"), "",
         t("show_xml"), t("locate_xml"), t("visit_folder"), "", t("copy_title"), t("copy"),
         t("copy_path"), t("copy_folder"), t("copy_ref"), "", t("delete"), "",
@@ -782,7 +814,7 @@ local function context_tree(parent, app, selected, compact)
     local function add(owner, path, label, item, children, chats)
         browser.serial = browser.serial + 1
         local node = { path = path, item = item, handle = native.ui_tree(id, "add", owner,
-            util.truncate(label:gsub("%c", " "), 420), browser.serial, children,
+            util.truncate(item and label or label:gsub("%c", " "), 420), browser.serial, children,
             item and 2 or path:match("^%a:\\$") and (chats and 4 or 0) or chats and 3 or 1) }
         node.badged = not item and chats == true
         browser.nodes[browser.serial] = node
@@ -820,7 +852,7 @@ local function context_tree(parent, app, selected, compact)
     local function caption(item)
         local state = timed_status(app, item, M.activity(app, item))
         local title = item.title ~= "" and item.title or t("untitled")
-        return state .. "  ·  " .. util.truncate(title:gsub("%c", " "), 330), state
+        return util.truncate(title:gsub("%c", " "), 330) .. "\t" .. state, state
     end
     -- Touch only the leaves for current or recently closed tabs, leaving the user's tree scroll untouched.
     --@param none Captures the catalog tree and its owning frame.
