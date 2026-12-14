@@ -410,12 +410,13 @@ COLORREF yaca_fx_color(COLORREF start, COLORREF end, int weight);
  * @field wink double Fraction of the satellite's eye closed.
  * @field glance double Additional gaze rotation in radians.
  * @field mouth double Planet mouth opening, zero when closed and one at rest.
- * @field tone int Brief warning, failure or disconnected tint, zero for Lua blue.
  * @field companion double Satellite mouth opening, independent of the planet.
+ * @field tone int Brief warning, failure or disconnected tint, zero for Lua blue.
+ * @field side int True for the larger satellite in the side question window.
  */
 typedef struct yaca_pose {
   double phase, blink, wink, glance, mouth, companion;
-  int tone;
+  int tone, side;
 } yaca_pose;
 
 /* Render one orbital frame in an owner-drawn logo control.

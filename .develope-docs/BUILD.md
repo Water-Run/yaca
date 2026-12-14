@@ -139,6 +139,7 @@ build/host/lua.exe test/shells.lua
 | `test/tabs.lua` | 标签拖动、位置保持、插图缩小、导引前后翻页、配置文件和代码草稿隔离 |
 | `test/interaction.lua` | 192 次拖动和 32 次页面切换，输出中位数、95 分位和 GDI 对象数 |
 | `test/drawing.lua` | 三种页面缩放、CPU 与 GDI 计数、流式阅读位置和恢复跟随 |
+| `test/orbits.lua` | 不带 exe 参数，在私有窗口站用 GDI 输出 `build/orbits.png`。上下两行分别为主对话和随问，前三列为等待，后两列为说话、审批。系统关闭动画时只输出静态姿态 |
 | `test/studio.lua` | Lua 子进程、短脚本、临时文件长脚本、扩展库、停止、编辑器和 Git 历史 |
 | `test/archive.lua` | ZIP 预览、GBK 路径、校验失败、目录约束、取消和拒绝覆盖 |
 | `test/codecs.lua` | 使用构建缓存中 libarchive 的 uu 样本测 RAR、RAR5、CAB 和链接拒绝，另测 TAR、TGZ |

@@ -379,6 +379,7 @@ local function review(chat)
             or chat.agent.pending_question ~= request.key or chat.agent.cancelled then return end
         retire_approval(chat)
         log.write(chat.host.settings, decision, chat.session)
+        motion.set(chat.window, motion.quiet(chat.window))
         refresh(chat, t("thinking"))
         loop.answer(chat.agent, request.key, decision)
     end
@@ -406,6 +407,7 @@ local function review(chat)
         return
     end
     chat.pending_approval = panel
+    motion.set(chat.window, "approval")
     if not request.automatic then return end
     -- Apply time updates and accept one final verdict, ignoring stale callbacks after manual intervention.
     --@param verdict string Current review phase or independent decision.
@@ -1113,6 +1115,11 @@ local function apply_settings(app)
             if changed and view.shown then
                 motion.stop(view)
                 motion.set(view, view.welcome and "welcome" or view.busy and "waiting" or "idle")
+                if chat.question then
+                    chat.question.reduced = reduced
+                    motion.stop(chat.question)
+                    motion.set(chat.question, motion.quiet(chat.question))
+                end
             end
             refresh(chat)
         end
@@ -1481,6 +1488,7 @@ local function on_menu(app, id)
         if chat.agent.running and not chat.agent.cancelled then
             chat.stop_tick = native.now_ms()
             retire_approval(chat)
+            motion.set(chat.window, "idle")
             log.write(app.settings, "stopping", chat.session)
             refresh(chat, t("stopping"))
             native.ui_enable(chat.window.stop, false)

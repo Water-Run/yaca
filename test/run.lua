@@ -1675,6 +1675,103 @@ test("orbital expressions", function()
     assert(delay > 5000)
 end)
 
+-- Keep the orbit delayed for quick responses, distinguish both speakers and stop for approval.
+--@param none Uses the actual expression evaluator at chosen times within one revolution.
+--@return nil No return value.
+--@error Rejects premature motion, a moving approval, incorrect speech ownership or leaked activity.
+test("independent planet and satellite activity", function()
+    local motion = require("yaca.ui.motion")
+    equal(motion.pose("waiting", 249, 0), 0)
+    equal(motion.pose("waiting", 1850, 0), 0.5)
+    equal(motion.pose("waiting", 1550, 0, true), 0.5)
+    equal(motion.pose("waiting", 3450, 0), 0)
+    local _, _, _, _, planet, moon = motion.pose("speaking", 140, 0, true)
+    assert(moon > 1 and planet == 0.5)
+    local _, _, _, _, _, _, next_frame = motion.pose("approval", 900, 0)
+    equal(next_frame, 0)
+    equal(motion.quiet({ busy = true, approval = {} }), "approval")
+    equal(motion.quiet({ side = true, active = true }), "waiting")
+    equal(motion.quiet({ side = true, active = false, busy = true }), "idle")
+end)
+
+-- Replay the previously failing quiet interval with independent clocks and no real window.
+--@param none Uses temporary clock, timer and orbit bindings.
+--@return nil No return value.
+--@effect Replaces and restores the test process's timing and drawing functions.
+--@error Rejects duplicate timers, activity loss after 520 ms or a timer surviving cancellation.
+test("side request stays active during a pause", function()
+    local motion, scheduler = require("yaca.ui.motion"), require("yaca.sched")
+    local clock, draw, after = native.now_ms, native.ui_orbit, scheduler.after
+    local now, callback, held = 0, nil, false
+    -- Read the controlled test time.
+    --@param none Uses the current synthetic tick.
+    --@return integer Elapsed milliseconds.
+    native.now_ms = function() return now end
+    -- Model a visible satellite or a drag temporarily suppressing presentation.
+    --@param ... any Arguments supplied to the native orbit renderer.
+    --@return boolean Animation enabled.
+    --@return boolean Local session.
+    --@return boolean Whether drag capture prevents presentation.
+    --@error Rejects a primary pose submitted to the satellite control.
+    native.ui_orbit = function(...)
+        assert(select(9, ...))
+        return true, false, held
+    end
+    -- Retire a pending frame.
+    --@param none Uses the test timer slot.
+    --@return nil No return value.
+    --@effect Clears the scheduled callback.
+    local function disarm() callback = nil end
+    -- Emulate the scheduler's one-shot timer.
+    --@param delay integer Requested interval in milliseconds.
+    --@param fn function Next animation frame.
+    --@return function Cancellation hook.
+    --@effect Stores the single pending callback.
+    --@error Rejects queued duplicate frames.
+    scheduler.after = function(delay, fn)
+        assert(not callback and delay > 0)
+        callback = fn
+        return disarm
+    end
+    -- Run one scheduled frame after advancing the clock.
+    --@param at integer New elapsed time in milliseconds.
+    --@return nil No return value.
+    --@effect Clears the old timer before allowing the next one to be armed.
+    --@error Fails on missing callbacks.
+    local function advance(at)
+        local next_frame = assert(callback)
+        callback, now = nil, at
+        next_frame()
+    end
+    -- Drive the independent request across a quiet period, drag and hide.
+    --@param none Uses only the temporary timing hooks.
+    --@return nil No return value.
+    --@effect Samples local poses without touching any real window.
+    --@error Rejects invalid transitions or duplicate presentation.
+    local function exercise()
+        local side = { hero = 1, shown = true, side = true, active = true }
+        motion.set(side, "speaking")
+        motion.set(side, "speaking")
+        advance(521)
+        equal(side.motion, "waiting")
+        local pose = side.pose
+        held = true
+        advance(900)
+        equal(side.pose, pose)
+        held = false
+        advance(1200)
+        assert(side.pose[1] > 0)
+        motion.stop(side)
+        assert(not callback)
+        side.reduced = true
+        motion.set(side, "waiting")
+        assert(side.motion == "static" and not callback)
+    end
+    local ok, err = pcall(exercise)
+    native.now_ms, native.ui_orbit, scheduler.after = clock, draw, after
+    assert(ok, err)
+end)
+
 -- Check side-question command boundaries, quoting limits and isolation of tool parameters.
 --@param none No arguments.
 --@return nil No return value.

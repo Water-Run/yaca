@@ -1,6 +1,6 @@
 /*
 Author: WaterRun
-Date: 2026-12-12
+Date: 2026-12-14
 File: mark.c
 Description: Rasterizes the logo's circular layers at the actual control resolution. The orbital position, eyelids and gaze share one clock.
 */
@@ -90,12 +90,13 @@ static void draw_circle(DWORD *pixels, int size, mark_circle circle, double open
  * @field base DWORD* Pixels of the static layer, or NULL for a free slot.
  * @field edge int Edge length in pixels.
  * @field tone int Mood the planet color belongs to.
+ * @field side int Side-question geometry uses a smaller planet and a closer orbit.
  * @field background COLORREF Control background the layer was filled with.
  * @field used unsigned Use counter for replacing the least recently used slot.
  */
 typedef struct mark_slot {
   DWORD *base;
-  int edge, tone;
+  int edge, tone, side;
   COLORREF background;
   unsigned used;
 } mark_slot;
@@ -152,16 +153,25 @@ void yaca_draw_mark(HDC dc, int size, const yaca_pose *pose, COLORREF background
   }
   DWORD ink = pose->tone == 1 ? 0xb52436 : pose->tone == 2 ? 0xb9580a :
               pose->tone == 3 ? 0x5a6474 : artwork[1].ink;
-  /* Prefer an exact layer, then a slot of the same size to repaint, then the least recently used one. */
+  /* In the 46-pixel companion control the moon has the speaking role. Keep both disks separate
+     and inside the 152-unit half-canvas even at the four extreme points of the orbit. */
+  double planet_scale = pose->side ? 0.83 : 1.0;
+  double moon_scale = pose->side ? 1.35 : 1.0;
+  double orbit_scale = pose->side ? 0.935 : 1.0;
+  /* Prefer an exact layer, then a slot of the same geometry, then the least recently used one. */
   mark_slot *slot = NULL;
   for (int k = 0; k < 3 && !slot; ++k)
-    if (slots[k].base && slots[k].edge == size && slots[k].tone == pose->tone && slots[k].background == background)
+    if (slots[k].base && slots[k].edge == size && slots[k].side == pose->side &&
+        slots[k].tone == pose->tone && slots[k].background == background)
       slot = &slots[k];
   int fresh = slot == NULL;
-  for (int k = 0; k < 3 && !slot; ++k) if (slots[k].base && slots[k].edge == size) slot = &slots[k];
+  for (int k = 0; k < 3 && !slot; ++k)
+    if (slots[k].base && slots[k].edge == size && slots[k].side == pose->side) slot = &slots[k];
   for (int k = 0; k < 3 && !slot; ++k) if (!slots[k].base) slot = &slots[k];
-  for (int k = 0; k < 3 && !slot; ++k) if (!slot || slots[k].used < slot->used) slot = &slots[k];
-  if (!slot) slot = &slots[0];
+  if (!slot) {
+    slot = &slots[0];
+    for (int k = 1; k < 3; ++k) if (slots[k].used < slot->used) slot = &slots[k];
+  }
   if (slot->edge != size || !slot->base) {
     DWORD *layer = realloc(slot->base, count * sizeof(DWORD));
     if (!layer) return;
@@ -170,12 +180,17 @@ void yaca_draw_mark(HDC dc, int size, const yaca_pose *pose, COLORREF background
     fresh = 1;
   }
   if (fresh) {
-    mark_circle planet = artwork[1];
+    mark_circle orbit = artwork[0], planet = artwork[1];
+    orbit.radius *= orbit_scale;
+    orbit.on *= orbit_scale;
+    orbit.off *= orbit_scale;
+    planet.radius *= planet_scale;
     planet.ink = ink;
     for (i = 0; i < count; ++i) slot->base[i] = base;
-    draw_circle(slot->base, size, artwork[0], 1, 0);
+    draw_circle(slot->base, size, orbit, 1, 0);
     draw_circle(slot->base, size, planet, 1, dark);
     slot->tone = pose->tone;
+    slot->side = pose->side;
     slot->background = background;
   }
   slot->used = ++uses;
@@ -185,16 +200,22 @@ void yaca_draw_mark(HDC dc, int size, const yaca_pose *pose, COLORREF background
     mark_circle layer = artwork[i];
     if (i == 3 || i == 5 || i == 7) layer.ink = ink;
     double open = 1;
-    double tx = i >= 5 ? x * c - y * s - x : 0;
-    double ty = i >= 5 ? x * s + y * c - y : 0;
-    layer.x += tx;
-    layer.y += ty;
+    double factor = i >= 5 ? moon_scale : planet_scale;
+    const mark_circle *center = &artwork[i >= 5 ? 5 : 1];
+    layer.x = artwork[1].x + (layer.x - center->x) * factor;
+    layer.y = artwork[1].y + (layer.y - center->y) * factor;
+    layer.radius *= factor;
+    if (i >= 5) {
+      layer.x += (x * c - y * s) * orbit_scale;
+      layer.y += (x * s + y * c) * orbit_scale;
+    }
     if (i == 4 || i == 8) open = i == 4 ? pose->mouth : pose->companion;
     if (i == 2 || i == 3 || i == 6 || i == 7)
       open = 1 - (i < 5 ? pose->blink : pose->wink);
     if (i == 3 || i == 7) {
       double a = angle + pose->glance;
-      double px = artwork[i].x - artwork[i - 1].x, py = artwork[i].y - artwork[i - 1].y;
+      double px = (artwork[i].x - artwork[i - 1].x) * factor;
+      double py = (artwork[i].y - artwork[i - 1].y) * factor;
       if (open < 0.16) continue;
       layer.x += px * cos(a) - py * sin(a) - px;
       layer.y += (px * sin(a) + py * cos(a)) * open - py;

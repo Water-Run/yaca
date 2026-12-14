@@ -1150,12 +1150,16 @@ chats follow a change at once.
    :alt: A new chat opens and the satellite circles the planet once
    :align: center
 
-In a new chat, the satellite circles the planet once. The pair then
-blinks now and then, watches your typing and moves its mouth while a
-reply arrives. Clear **Enable animations** to stop the motion of the
-icon, tabs, fields, navigation and scrolling. High contrast and the
-Windows animation settings take precedence. Window frames, menus and
-scroll bars follow Windows.
+In a new chat, the satellite circles the planet once. It orbits while
+you wait for a reply or while yaca compacts the context. As text
+arrives, the planet speaks in the main chat and a larger satellite
+speaks in the side question window. Each shows its own task's status.
+
+The satellite stops for approval. The icon pauses while you drag a tab
+or a divider or resize the window. Clear **Enable animations** to stop
+the motion of the icon, tabs, fields, navigation and scrolling.
+High contrast and the Windows animation settings take precedence.
+Window frames, menus and scroll bars follow Windows.
 
 In a conversation, your own messages carry a blue rule in the margin.
 A step's dot is blue while it runs, then green when it succeeded, red

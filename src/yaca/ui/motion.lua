@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-13
+Date: 2026-12-14
 File: motion.lua
 Description: Time-based logo poses for startup, idle glances, waiting and streamed speech. Uses at most one pending timer per visible mark and never queues one frame per token.
 ]]
@@ -21,14 +21,15 @@ end
 --@param mode string Welcome, chat activity, update search, result reaction or idle.
 --@param elapsed integer Milliseconds since the current motion began.
 --@param silence integer Milliseconds since the last visible fragment.
+--@param side boolean|nil True for the satellite-led side question.
 --@return number Satellite travel in turns.
 --@return number Planet eyelid closure.
 --@return number Satellite eyelid closure.
 --@return number Gaze rotation in radians.
 --@return number Planet mouth opening.
 --@return number Satellite mouth opening.
---@return integer Milliseconds until another frame is needed.
-function M.pose(mode, elapsed, silence)
+--@return integer Milliseconds until the next frame, or zero for a stationary approval.
+function M.pose(mode, elapsed, silence, side)
     local phase, blink, wink, glance, mouth, companion = 0, 0, 0, 0, 1, 1
     local delay = 16
     if mode == "welcome" and elapsed < 1280 then
@@ -37,7 +38,12 @@ function M.pose(mode, elapsed, silence)
         local wave = math.sin(math.pi * elapsed / 280)
         local envelope = 1 - ease((silence - 240) / 280)
         mouth = (1.34 + 0.14 * math.cos(elapsed / 140)) * wave * wave * envelope
-        companion = 0.4 + 0.6 * math.cos(math.pi * elapsed / 500) ^ 2
+        if side then
+            companion, mouth = mouth, 0.5
+            phase = 0.018 * math.sin(elapsed / 190) * envelope
+        else
+            companion = 0.75
+        end
         glance = 0.18 * math.sin(elapsed / 490)
         blink = math.max(0, 1 - math.abs(elapsed % 4260 - 2320) / 95)
         wink = math.max(0, 1 - math.abs(elapsed % 5630 - 1280) / 95)
@@ -61,13 +67,17 @@ function M.pose(mode, elapsed, silence)
         glance = (mode == "offline" and 2.2 or -0.9) * swing
         companion = 1 - wink
         delay = 24
+    elseif mode == "approval" then
+        glance, mouth, companion, delay = 1.15, 0.2, 0.3, 0
     elseif mode == "waiting" then
-        phase = 0.055 * math.sin(elapsed / 840)
-        glance = -0.8 * math.sin(elapsed / 730) ^ 2
+        -- Avoid a flash of motion for a warm cache hit or a brief pause between words.
+        local period = side and 2600 or 3200
+        phase = math.max(0, elapsed - 250) % period / period
+        glance = 0.08 * math.sin(elapsed / 730)
         blink = math.max(0, 1 - math.abs(elapsed % 4160 - 1720) / 110)
         wink = math.max(0, 1 - math.abs(elapsed % 5160 - 2050) / 110)
-        mouth = 0.3 + 0.4 * math.cos(elapsed / 260)
-        delay = 32
+        mouth, companion = 0.5, 0.45
+        delay = elapsed < 250 and 250 - elapsed or 32
     else
         local period = mode == "welcome" and 7600 or 10400
         local offset = mode == "welcome" and 1280 or mode == "idle" and 0 or 1500
@@ -85,6 +95,15 @@ function M.pose(mode, elapsed, silence)
     return phase, blink, wink, glance, math.max(0, mouth), companion, delay
 end
 
+-- Choose the expression for a quiet stream from its own window's request state.
+--@param view table Primary chat or side question. The latter never inherits the primary busy flag.
+--@return string Approval, waiting or idle activity.
+function M.quiet(view)
+    if view.approval then return "approval" end
+    if view.side then return view.active and "waiting" or "idle" end
+    return view.busy and "waiting" or "idle"
+end
+
 -- Detach any pending timer when leaving a state or closing a window.
 --@param view table Main view holding the animation cancellation callback.
 --@return nil No return value.
@@ -97,20 +116,25 @@ end
 
 -- Change expression or extend speech while new text arrives.
 --@param view table Main view with logo handle and motion preference.
---@param mode string welcome, idle, waiting or speaking.
+--@param mode string Requested activity, including welcome, search, waiting, speaking, approval or idle.
 --@return nil No return value.
 --@effect Samples the current clock and schedules only the next required logo repaint.
 function M.set(view, mode)
     if not view.shown or view.minimized then return end
     if view.welcome and view.indexing and not view.busy then mode = "searching" end
+    if view.approval then mode = "approval" end
     if view.reduced and view.motion == "static" then return end
     local now = native.now_ms()
     if mode == "speaking" then view.last_word = now end
     if view.motion == mode and mode ~= "welcome" then return end
+    local previous = view.motion and view.pose and view.pose[1] or 0
+    local offset = (previous + 0.5) % 1 - 0.5
+    local settle = mode ~= "welcome" and mode ~= "searching" and math.abs(offset) > 0.001
     M.stop(view)
     if view.reduced then
         view.motion = "static"
-        native.ui_orbit(view.hero, 0)
+        view.pose = nil
+        native.ui_orbit(view.hero, 0, 0, 0, 0, 1, 1, 0, view.side)
         return
     end
     view.motion = mode
@@ -124,13 +148,20 @@ function M.set(view, mode)
         local silence = (tick - (view.last_word or now)) & 0xffffffff
         local elapsed = (tick - now) & 0xffffffff
         if mode == "speaking" and silence >= 520 then
-            M.set(view, view.busy and "waiting" or "idle")
+            M.set(view, M.quiet(view))
             return
         end
-        local turn, blink, wink, gaze, mouth, companion, delay = M.pose(mode, elapsed, silence)
-        view.pose = { turn, blink, wink, gaze, mouth, companion }
-        local enabled, remote = native.ui_orbit(view.hero, turn, blink, wink, gaze + (view.gaze or 0), mouth, companion, view.tone or 0)
-        if enabled then
+        local turn, blink, wink, gaze, mouth, companion, delay = M.pose(mode, elapsed, silence, view.side)
+        if settle and elapsed < 240 then
+            turn = turn + offset * (1 - ease(elapsed / 240))
+            delay = 24
+        end
+        local look = mode == "approval" and 0 or (view.gaze or 0)
+        local enabled, remote, held = native.ui_orbit(view.hero, turn, blink, wink, gaze + look,
+            mouth, companion, view.tone or 0, view.side)
+        if not held then view.pose = { turn, blink, wink, gaze, mouth, companion } end
+        if held then delay = 100 end
+        if enabled and delay > 0 then
             local cost = (native.now_ms() - tick) & 0xffffffff
             view.stop_motion = sched.after(math.max(10, math.max(remote and 42 or 16, delay) - cost), frame)
         end
@@ -146,6 +177,7 @@ end
 --@effect Repaints the current pose only and restores the regular palette after a brief indication.
 function M.react(view, gaze, tone)
     if not view or not view.hero or not view.shown or view.reduced or view.minimized then return end
+    if view.motion == "approval" then return end
     if gaze then view.gaze = math.max(-1.3, math.min(1.3, gaze)) end
     if tone then
         view.tone = tone
@@ -160,7 +192,7 @@ function M.react(view, gaze, tone)
         end)
     end
     local p = view.pose or { 0, 0, 0, 0, 1, 1 }
-    native.ui_orbit(view.hero, p[1], p[2], p[3], p[4] + (view.gaze or 0), p[5], p[6], view.tone or 0)
+    native.ui_orbit(view.hero, p[1], p[2], p[3], p[4] + (view.gaze or 0), p[5], p[6], view.tone or 0, view.side)
 end
 
 return M

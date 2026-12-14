@@ -397,6 +397,7 @@ static WNDPROC g_button_proc;
 static POINT g_tab_down;
 static int g_contrast;
 static int g_system_motion, g_motion;
+static HWND g_resizing_frame;
 
 /* Select the high-contrast system color instead of a design color when requested by Windows.
  * @param normal COLORREF Normal foreground or fill.
@@ -3604,8 +3605,12 @@ static LRESULT CALLBACK top_proc(HWND window, UINT message, WPARAM wparam, LPARA
       return 0;
     }
     break;
+  case WM_ENTERSIZEMOVE:
+    g_resizing_frame = window;
+    break;
   case WM_EXITSIZEMOVE:
   case WM_TIMER:
+    if (message == WM_EXITSIZEMOVE && window == g_resizing_frame) g_resizing_frame = NULL;
     if (message == WM_TIMER && wparam != 0x593f) break;
     if (id && g_handles[id].resize_queued) {
       ui_handle *frame = &g_handles[id];
@@ -5484,6 +5489,7 @@ static int l_ui_destroy(lua_State *L)
   for (index = UI_FIRST_ID; index < UI_MAX_HANDLES; index++) {
     HWND candidate = g_handles[index].window;
     if (candidate != NULL && (candidate == window || IsChild(window, candidate))) {
+      if (candidate == g_resizing_frame) g_resizing_frame = NULL;
       if (drag_layer && drag_count && drag_tabs[drag_source].id == index) finish_strip();
       yaca_fx_cancel(candidate, 0);
       if (g_handles[index].kind == UI_WINDOW) yaca_fx_owner(NULL);
@@ -5954,16 +5960,18 @@ static int l_ui_frame(lua_State *L)
   return 0;
 }
 
-/* Lua: ui_orbit(id, fraction, blink, wink, glance, mouth, companion) updates the two faces.
- * @param L lua_State* Logo id, orbital turns, two eyelid fractions, gaze rotation and two mouth openings.
- * @return int result Two booleans indicating active motion and a remote Windows session.
- * @effect Schedules only the logo rectangle for repaint, respecting the Windows motion preference.
+/* Lua: ui_orbit(id, fraction, blink, wink, glance, mouth, companion, tone, side) updates both faces.
+ * @param L lua_State* Logo id, turns, two eyelids, gaze, two mouths, tint and side question flag.
+ * @return int result Three booleans indicating active motion, a remote session and a deferred drag frame.
+ * @effect Repaints only the mark, skipping animation invalidations while the user drags a control.
  * @error Raises for invalid arguments.
  */
 static int l_ui_orbit(lua_State *L)
 {
   ui_handle *handle = check_handle(L, 1);
-  if (g_motion) {
+  HWND capture = GetCapture();
+  int held = g_motion && (g_resizing_frame || (capture && g_handles[handle_id(capture)].drag_from));
+  if (g_motion && !held) {
     handle->pose.phase = luaL_checknumber(L, 2);
     handle->pose.blink = luaL_optnumber(L, 3, 0);
     handle->pose.wink = luaL_optnumber(L, 4, 0);
@@ -5971,16 +5979,18 @@ static int l_ui_orbit(lua_State *L)
     handle->pose.mouth = luaL_optnumber(L, 6, 1);
     handle->pose.companion = luaL_optnumber(L, 7, 1);
     handle->pose.tone = (int)luaL_optinteger(L, 8, 0);
+    handle->pose.side = lua_toboolean(L, 9);
     if (!IsIconic(GetAncestor(handle->window, GA_ROOT))) InvalidateRect(handle->window, NULL, FALSE);
   }
   if (!g_motion) {
-    yaca_pose resting = {0, 0, 0, 0, 1, 1, 0};
+    yaca_pose resting = {0, 0, 0, 0, 1, 1, 0, lua_toboolean(L, 9)};
     handle->pose = resting;
     InvalidateRect(handle->window, NULL, FALSE);
   }
   lua_pushboolean(L, g_motion);
   lua_pushboolean(L, GetSystemMetrics(SM_REMOTESESSION) != 0);
-  return 2;
+  lua_pushboolean(L, held);
+  return 3;
 }
 
 /* Lua: ui_password(id, hidden) toggles password masking without replacing the field contents.

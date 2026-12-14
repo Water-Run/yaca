@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-13
+Date: 2026-12-14
 File: question.lua
 Description: Resizable side questions with independent cancellation, a bounded in-memory answer history and a separate draft. Only recent main-chat context accompanies each question.
 ]]
@@ -38,7 +38,7 @@ function M.visible(app, shown)
         if #view.records == 0 then native.ui_text(view.model, app.settings.model) end
     end
     native.ui_show(view.dialog, shown)
-    if shown then motion.set(view, view.request and "waiting" or "idle")
+    if shown then motion.set(view, motion.quiet(view))
     else motion.stop(view) end
 end
 
@@ -116,7 +116,7 @@ local function update(view, status)
     native.ui_show(view.empty, not any)
     native.ui_show(view.greeting, not any)
     buttons(view)
-    motion.set(view, pending and "waiting" or "idle")
+    motion.set(view, motion.quiet(view))
 end
 
 -- Show a completed record or a recoverable failure without resubmitting any question.
@@ -250,7 +250,8 @@ local function create(app)
     local dialog = kit.create("dialog", app.window.window, { text = t("btw_title", app.settings.prefix),
         width = 662, height = 516, min_width = 448, min_height = 370, resize = true })
     kit.companion(dialog, app.window.window)
-    local view = { dialog = dialog, index = 0, records = {}, examples = {}, connection = app.settings.model, active = false }
+    local view = { dialog = dialog, index = 0, records = {}, examples = {}, connection = app.settings.model,
+        active = false, side = true }
     view.hero = kit.create("logo", dialog)
     view.heading = kit.create("label", dialog, { strong = true, end_ellipsis = true })
     view.model = kit.create("label", dialog, { muted = true, small = true, right = true, end_ellipsis = true })
