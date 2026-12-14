@@ -7,7 +7,9 @@
 当前 `build/candidate/yaca.exe` 为 7,448,064 字节，距离 10,000,000 字节
 还有 2,551,936 字节。SHA-256 为
 `a7cb6296ced9a33175e02f871071efe24ada4021484043a741078f639113b774`。
-原 `build/out/yaca.exe` 运行中，未替换。构建通过 PE 和体积审计，使用锁定的
+构建时原程序正在运行，先生成候选。旧进程退出后已将同一份程序和导入表
+装入 `build/out/` 并逐项核对摘要，旧文件保留在
+`build/candidates/1.0.0-618b2887/`。构建通过 PE 和体积审计，使用锁定的
 LuaInstaller 1.9.0。三份 RST 经 docutils HTML4 编译无警告，源文件行宽检查通过。
 
 服务器为 Windows Server 2008 SP2 x64。传输前后核对同一摘要，121 项单测、
