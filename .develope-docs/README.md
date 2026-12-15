@@ -2,7 +2,7 @@
 
 项目目标是在单个 exe 严格小于 10 MB（10,000,000 字节）的约束下，提供功能完善的通用 AI Agent。
 
-当前版本为 1.0.0。程序以一个 32 位 Windows GUI 可执行文件交付。
+当前版本为 1.0。程序以一个 32 位 Windows GUI 可执行文件交付。
 用户手册见[中文版](../README-zh.rst)和[英文版](../README.rst)，
 组件版本与许可见[第三方说明](../THIRD_PARTY_NOTICES.rst)。
 
@@ -11,6 +11,7 @@
 
 | 文档 | 内容 |
 |---|---|
+| [CONVERSATION-REVIEW.md](CONVERSATION-REVIEW.md) | 按需求顺序追踪本次对话的验收、修复与限制 |
 | [FUNCTIONS-20261215.md](FUNCTIONS-20261215.md) | 按 52 条功能分支整理的操作入口、检查点和验收记录 |
 | [CAPABILITIES.md](CAPABILITIES.md) | 现场排障流程、功能与权限对照、可供取舍的扩展 |
 | [ARCHITECTURE.md](ARCHITECTURE.md) | 分层、窗口与交互、Agent 回合、线程与事件、单文件打包 |
