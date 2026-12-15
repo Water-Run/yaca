@@ -825,6 +825,10 @@ function M.refresh_blocks(view, changed)
         end
     end
     local origin = blocks[begin].at
+    -- Native truncation drops the suffix's code ranges. Rebuild the matching copy targets once.
+    if view.codes then
+        while #view.codes > 0 and view.codes[#view.codes].first >= origin do table.remove(view.codes) end
+    end
     view.reformatting = true
     native.ui_reading(view.transcript, true)
     -- Keep the untouched prefix and replace the remainder during one native redraw hold.

@@ -181,6 +181,7 @@ build/host/lua.exe test/shells.lua
 | `test/trial.lua` | 临时对话、连接别名、URL 补全、自定义思考等级、消息与代码排版、清空、流式停止和历史隔离。第二参数为协议 |
 | `test/subagents.lua` | 第二参数为 openai 或 anthropic。手动派遣、忙时排队、仅手动模式、主对话汇报、中断恢复、并行请求、权限变更、停止及禁用时的历史 |
 | `test/agent_panel.lua` | 第二参数为 openai 或 anthropic。核对中央对话切换、各自草稿、补充与追问、主代理汇报、重启恢复、逐项权限上限、并行审批中取消及确认关闭 |
+| `test/agent_layout.lua` | 私有显示宿主传入语言、主题、DPI。测量已完成子代理首次打开、收起和展开右栏、缩放、切换代理后的代码块边界及复制目标 |
 | `test/ssh_pair.lua` | 在同一个隔离宿主中启动只监听回环的临时服务，内置客户端先拒绝错误指纹，再核对正确指纹、固定回显和退出码。停止后验证监听关闭 |
 | `test/large_context.lua` | 记录 XML 大小、目录扫描、读取及保存耗时，不含排版 |
 | `test/checkpoints.lua` | 大会话分段编码和后台提交时的计时器响应，验证过期版本、插入和停止时序 |

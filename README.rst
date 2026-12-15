@@ -820,8 +820,9 @@ keeps a separate draft. In narrow windows the panel closes on selection.
 Choose **New subagent**, enter a task and click **Assign**. While it runs,
 use **Guide** to send instructions before its next model request. Once
 it finishes, **Follow up** continues that agent's conversation. Results
-return to the main chat. Select **Primary agent** to return there.
-Hiding the panel or switching tabs leaves tasks running.
+return to the main chat. Point to a message and click **Info** to check
+the agent number and task title. Select **Primary agent** to return to
+the main chat. Hiding the panel or switching tabs leaves tasks running.
 
 **Access limit** can further restrict the selected agent. Click **Access**
 to check its five effective rules. Both the parent and global policy

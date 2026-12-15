@@ -6,6 +6,7 @@ Description: Shared central subagent conversation. Only the selected record owns
 ]]
 
 local native = require("yaca.native")
+local sched = require("yaca.sched")
 local kit = require("yaca.ui.kit")
 local window = require("yaca.ui.window")
 local timeline = require("yaca.ui.timeline")
@@ -72,12 +73,21 @@ end
 --@return nil No return value.
 --@effect Preserves the scroll anchor while replaying formatted replies and tool-free thread history.
 local function render(view, row, switched)
+    -- Native cells take their width at insertion time. Wait for the tab's first real placement.
+    if native.ui_size(view.transcript) < kit.px(128) then view.waiting = true return end
+    switched = switched or view.waiting
+    view.waiting = nil
     local version = #(row.dialogue or {})
     if switched or view.version ~= version or view.answer ~= row.answer or (view.preview and not row.preview) then
         if view.stream and view.stream.cancel then view.stream.cancel() end
         local line = switched and row.line or not switched and view.detached and native.ui_reading(view.transcript)
         view.stream, view.version, view.answer, view.preview = nil, version, row.answer, nil
-        window.render_conversation(view, delegate.thread(row))
+        local messages = delegate.thread(row)
+        local last = messages[#messages]
+        if last and last.role == "assistant" then
+            last.model, last.metrics = row.reply_model, row.reply_metrics
+        end
+        window.render_conversation(view, messages)
         view.detached = line ~= nil and line ~= false
         if view.detached then
             native.ui_reading(view.transcript, true)
@@ -155,6 +165,23 @@ function M.create(app, pane)
         kit.place(stop, right - 185, y, 78, 32)
         kit.place(send, right - 100, y, 92, 32)
         kit.place(view.status, edge, h - 26, w - 2 * edge, 22)
+        local pixels = kit.px(w - 2 * edge)
+        if pixels ~= view.width or view.waiting then
+            view.width = pixels
+            if view.fit then view.fit() view.fit = nil end
+            if view.waiting or view.blocks then
+                -- Apply the final width after the native sibling layout has committed.
+                --@param none Uses the currently bound agent and its visible transcript.
+                --@return nil No return value.
+                --@effect Delays the first replay by one event or coalesces a continuous resize.
+                view.fit = sched.after(view.waiting and 1 or 64, function()
+                    view.fit = nil
+                    if not view.row then return end
+                    if view.waiting then render(view, view.row, true)
+                    elseif view.blocks then window.refresh_blocks(view) end
+                end)
+            end
+        end
     end)
 
     -- Report an acceptance or a recoverable editor error without replacing a draft.
@@ -174,6 +201,8 @@ function M.create(app, pane)
     --@effect Stores only a private draft and anchor, and stops the animation.
     function view.release()
         remember(view)
+        if view.fit then view.fit() view.fit = nil end
+        view.waiting = nil
         view.shown, view.chat, view.row = false, nil, nil
         motion.stop(view)
         native.ui_show(page, false)
@@ -204,8 +233,8 @@ function M.create(app, pane)
             native.ui_text(view.input, row.draft or "")
         end
         local name = row.number and (t("multi_number", row.number) .. "   ·   " .. row.title) or row.title
-        if switched or view.title ~= name then
-            view.title = name
+        if switched or view.detail_title ~= name then
+            view.detail_title = name
             native.ui_text(title, name)
             native.ui_tip(title, name)
         end

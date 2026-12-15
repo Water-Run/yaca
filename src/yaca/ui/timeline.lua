@@ -192,7 +192,7 @@ local function details(view, index)
         { t("message_sender"), t(item.role == "user" and "you" or "assistant") .. "   " .. M.date(item.at) },
         { t("message_size"), util.format_size(bytes) },
     }
-    local title = t("trial")
+    local title = view.detail_title or t("trial")
     if session then
         local history = session.facts or session.messages
         title = session.title ~= "" and session.title or t("untitled")
@@ -201,10 +201,12 @@ local function details(view, index)
     end
     if reply then
         if reply ~= item then rows[#rows + 1] = { t("assistant"), M.date(reply.at) } end
-        rows[#rows + 1] = { t("model_name"), reply.model or "—" }
-        rows[#rows + 1] = { t("message_metrics"), metrics and M.measure(metrics) or "—" }
-        rows[#rows + 1] = { t("message_tokens"), metrics and
-            t("tokens", tostring(metrics.input or "—"), tostring(metrics.output or "—")) or "—" }
+        if session or reply.model then rows[#rows + 1] = { t("model_name"), reply.model or "—" } end
+        if session or metrics then
+            rows[#rows + 1] = { t("message_metrics"), metrics and M.measure(metrics) or "—" }
+            rows[#rows + 1] = { t("message_tokens"), metrics and
+                t("tokens", tostring(metrics.input or "—"), tostring(metrics.output or "—")) or "—" }
+        end
         if metrics and metrics.cached then
             rows[#rows + 1] = { t("message_cache"), t("cache_share", metrics.cached, metrics.input or 0,
                 metrics.input and metrics.input > 0 and (metrics.cached * 100 // metrics.input) or 0) }

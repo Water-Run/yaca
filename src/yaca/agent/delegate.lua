@@ -142,7 +142,7 @@ local function advance(row, text)
         row.answer = ""
     end
     if text then dialogue[#dialogue + 1] = { role = "user", content = text, at = os.time() } end
-    row.answered = nil
+    row.answered, row.reply_model, row.reply_metrics = nil, nil, nil
 end
 
 -- Restore a rejected message to its originating editor without touching the primary draft.
@@ -480,6 +480,7 @@ local function create(parent, group, task, target)
         if reply.text ~= "" then
             advance(row)
             row.answer, row.answered = util.clip_middle(reply.text, 16000), os.time()
+            row.reply_model, row.reply_metrics = reply.model, reply.metrics
         end
         changed(parent)
     end
