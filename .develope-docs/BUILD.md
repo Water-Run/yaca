@@ -109,6 +109,10 @@ build/host/lua.exe test/large_context.lua
 build/host/lua.exe test/shells.lua
 ```
 
+`test/sounds.lua` 由单元入口调用。开发宿主直接读取播放前的 WAVE，
+检查 24 种提示音的静音、音量、峰值、音色和 SSH 节奏，无需声卡。
+临时 SSH 服务器的事件顺序另由 `test/ssh_sounds.lua` 检查。
+
 `test/document_tools.lua` 由单元入口调用，覆盖中文目录、UTF-16 跨块分页、混合行尾、
 查询结果范围、取消和失败后原件不变。真实模型检查可给 `test/live.lua` 传入
 第二参数 `encoding`，读取、改写和复读合成文件，最后按字节比较。传入 `recall`

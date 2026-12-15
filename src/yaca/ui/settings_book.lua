@@ -643,8 +643,9 @@ ssh -p 2222 Administrator@192.168.1.20
 选中一行后点击 **断开选中**，或点击 **全部断开**。确认后停止所列客户端的
 连接和命令，服务器继续监听。
 
-**设置 > 提示音 > 程序** 可分别设置客户端接入、拒绝和断开提示音。接入只表示
-收到了 SSH 客户端标识。启停使用提示信息音，故障使用警告音。
+**设置 > 提示音 > 程序** 可分别设置 SSH 客户端提示音。两声短音后，上扬表示接入，
+两声低音表示拒绝，下滑表示断开。接入只表示收到了客户端标识。
+启停使用提示信息音，故障使用警告音。
 
 ## 检查能否连通
 - **检查可用性** 从本机连接服务器，确认它在应答。本机能连通而其他电脑连不上时，
@@ -708,9 +709,10 @@ forwarding. **Current connections** lists addresses, ports and sign-in states.
 Select a row and click **Disconnect** or click **Disconnect all**. Confirming
 ends the listed connections and their commands. The server keeps listening.
 
-**Settings > Sounds > Application** offers tones for SSH connection, refusal
-and disconnection. A connection means the SSH client identified itself. Start
-and stop use the information tone. Faults use the warning tone.
+**Settings > Sounds > Application** has separate SSH cues. After two short
+pulses, a rising tone signals a connection, two low notes a refusal and a
+falling tone a disconnection. A connection means the client identified itself.
+Start and stop use the information tone. Faults use the warning tone.
 
 ## Checking that it can be reached
 - **Check availability** connects to the server from this computer to confirm

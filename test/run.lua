@@ -2216,6 +2216,7 @@ test("four permission modes", function()
 end)
 
 assert(loadfile("test/desktop.lua"))(test, equal, scratch)
+assert(loadfile("test/sounds.lua"))(test)
 assert(loadfile("test/document_tools.lua"))(test, equal, scratch)
 assert(loadfile("test/protocol_cases.lua"))(test, equal)
 assert(loadfile("test/agent_loop.lua"))(test, equal, scratch)

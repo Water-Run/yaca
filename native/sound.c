@@ -2,7 +2,7 @@
 Author: WaterRun
 Date: 2026-12-15
 File: sound.c
-Description: Short notification cues synthesized in memory as soft sine tones and played asynchronously through PlaySoundW, which is loaded from the system winmm.dll at run time. No audio file is embedded, and a system without audio stays silent.
+Description: Short notification cues synthesized in memory with distinct instruments and rhythms and played asynchronously through PlaySoundW, which is loaded from the system winmm.dll at run time. No audio file is embedded, and a system without audio stays silent.
 */
 
 #include "yaca.h"
@@ -21,51 +21,68 @@ Description: Short notification cues synthesized in memory as soft sine tones an
 #define CUE_RATE 22050
 #define CUE_RING 4
 
-/* @struct cue_note One tone of a cue.
- * @field hz int Frequency in hertz, zero for an unused slot.
- * @field start int Onset in milliseconds.
- * @field length int Audible length in milliseconds.
+/* @enum cue_voice Instrument used for one family of events.
+ * @field BELL Sustained task chimes with a short inharmonic strike.
+ * @field BLOCK Dry wooden taps for approvals and tool actions.
+ * @field DROP Soft pitch bends for conversation events.
+ * @field REED Rounded, gently sustained application tones.
+ * @field RADIO A two-pulse call sign and a distinct SSH outcome.
+ */
+typedef enum cue_voice { BELL, BLOCK, DROP, REED, RADIO } cue_voice;
+
+/* @struct cue_note One note, optionally bending from hz to end_hz.
+ * @field hz unsigned_short Initial pitch in hertz, zero in unused slots.
+ * @field start unsigned_short Onset in milliseconds from the start of the cue.
+ * @field length unsigned_short Duration in milliseconds including both fades.
+ * @field end_hz unsigned_short Final pitch in hertz, zero holds the initial pitch.
  */
 typedef struct cue_note {
-  int hz, start, length;
+  unsigned short hz, start, length, end_hz;
 } cue_note;
 
-/* @struct cue_shape A named cue made of up to three tones.
- * @field name const_char* Identifier used by Lua.
- * @field notes cue_note[3] Tones in onset order.
+/* @struct cue_shape One notification with up to four overlapping notes.
+ * @field name const_char* Event identifier used by Lua.
+ * @field voice cue_voice Shared sound of this event's family.
+ * @field notes cue_note[4] Notes in onset order, padded with zeros.
  */
 typedef struct cue_shape {
   const char *name;
-  cue_note notes[3];
+  cue_voice voice;
+  cue_note notes[4];
 } cue_shape;
 
-/* Pure intervals in a high register. Rising shapes report success, falling ones a refusal or
- * failure, repeated notes ask for attention and single short tones mark minor events. */
+/* Two short data pulses identify SSH before the rising, blocked or falling response. */
+#define SSH_PREFIX {1047, 0, 36, 0}, {1397, 56, 36, 0}
+
 static const cue_shape g_cues[] = {
-  {"done",              {{659, 0, 160}, {988, 95, 300}, {0, 0, 0}}},
-  {"background",        {{659, 0, 120}, {988, 80, 140}, {1319, 160, 280}}},
-  {"failed",            {{494, 0, 180}, {330, 130, 340}, {0, 0, 0}}},
-  {"stopped",           {{440, 0, 200}, {0, 0, 0}, {0, 0, 0}}},
-  {"truncated",         {{784, 0, 130}, {587, 100, 260}, {0, 0, 0}}},
-  {"approval",          {{880, 0, 120}, {880, 160, 180}, {0, 0, 0}}},
-  {"allowed",           {{784, 0, 80}, {1047, 60, 160}, {0, 0, 0}}},
-  {"denied",            {{1047, 0, 80}, {784, 60, 180}, {0, 0, 0}}},
-  {"step_failed",       {{740, 0, 90}, {523, 70, 200}, {0, 0, 0}}},
-  {"sent",              {{1319, 0, 50}, {0, 0, 0}, {0, 0, 0}}},
-  {"reply",             {{1175, 0, 110}, {0, 0, 0}, {0, 0, 0}}},
-  {"answer",            {{1047, 0, 220}, {0, 0, 0}, {0, 0, 0}}},
-  {"compacted",         {{1568, 0, 70}, {1319, 50, 70}, {1047, 100, 200}}},
-  {"update",            {{523, 0, 150}, {659, 95, 150}, {784, 190, 300}}},
-  {"connection_ok",     {{784, 0, 100}, {1175, 80, 220}, {0, 0, 0}}},
-  {"connection_failed", {{587, 0, 120}, {440, 100, 260}, {0, 0, 0}}},
-  {"copied",            {{1568, 0, 45}, {0, 0, 0}, {0, 0, 0}}},
-  {"backup",            {{523, 0, 140}, {1047, 110, 300}, {0, 0, 0}}},
-  {"notice",            {{988, 0, 170}, {0, 0, 0}, {0, 0, 0}}},
-  {"question",          {{784, 0, 110}, {988, 120, 220}, {0, 0, 0}}},
-  {"warning",           {{659, 0, 140}, {659, 170, 140}, {494, 340, 260}}},
-  {"ssh_connect",       {{659, 0, 80}, {988, 65, 110}, {0, 0, 0}}},
-  {"ssh_disconnect",    {{988, 0, 80}, {659, 65, 110}, {0, 0, 0}}},
-  {"ssh_reject",        {{587, 0, 85}, {440, 92, 150}, {0, 0, 0}}},
+  {"done",              BELL,  {{523, 0, 310, 0}, {784, 123, 390, 0}}},
+  {"background",        BELL,  {{523, 0, 250, 0}, {659, 93, 260, 0}, {1047, 192, 390, 0}}},
+  {"failed",            BELL,  {{587, 0, 210, 0}, {440, 132, 260, 0}, {294, 270, 360, 0}}},
+  {"stopped",           BELL,  {{392, 0, 320, 0}}},
+  {"truncated",         BELL,  {{784, 0, 150, 0}, {784, 105, 130, 0}, {523, 245, 165, 0}}},
+
+  {"approval",          BLOCK, {{440, 0, 106, 0}, {440, 175, 126, 0}}},
+  {"allowed",           BLOCK, {{330, 0, 78, 0}, {554, 78, 110, 0}}},
+  {"denied",            BLOCK, {{392, 0, 92, 0}, {262, 93, 142, 0}}},
+  {"step_failed",       BLOCK, {{349, 0, 65, 0}, {349, 69, 65, 0}, {247, 161, 130, 0}}},
+
+  {"sent",              DROP,  {{720, 0, 83, 1440}}},
+  {"reply",             DROP,  {{1030, 0, 145, 570}}},
+  {"answer",            DROP,  {{520, 0, 96, 890}, {750, 102, 140, 1260}}},
+  {"compacted",         DROP,  {{1200, 0, 77, 890}, {900, 83, 80, 660}, {660, 170, 115, 415}}},
+
+  {"notice",            REED,  {{698, 0, 187, 0}}},
+  {"question",          REED,  {{587, 0, 110, 0}, {740, 141, 212, 0}}},
+  {"warning",           REED,  {{494, 0, 118, 0}, {494, 165, 118, 0}, {370, 335, 245, 0}}},
+  {"update",            REED,  {{523, 0, 146, 0}, {659, 107, 144, 0}, {784, 215, 240, 0}}},
+  {"connection_ok",     REED,  {{440, 0, 127, 0}, {659, 97, 205, 0}}},
+  {"connection_failed", REED,  {{440, 0, 127, 0}, {330, 142, 234, 0}}},
+  {"copied",            REED,  {{1047, 0, 73, 0}}},
+  {"backup",            REED,  {{392, 0, 190, 0}, {784, 160, 240, 0}}},
+
+  {"ssh_connect",       RADIO, {SSH_PREFIX, {659, 137, 102, 1175}, {1175, 256, 65, 0}}},
+  {"ssh_reject",        RADIO, {SSH_PREFIX, {392, 137, 86, 0}, {392, 267, 86, 0}}},
+  {"ssh_disconnect",    RADIO, {SSH_PREFIX, {1047, 137, 218, 349}}},
 };
 
 /* Signature of PlaySoundW in winmm.dll.
@@ -112,20 +129,110 @@ static void put_le(unsigned char *at, unsigned long value, int bytes)
   for (int i = 0; i < bytes; ++i) at[i] = (unsigned char)(value >> (8 * i));
 }
 
-/* Render one cue as a 16-bit mono WAVE image.
- * @param shape const_cue_shape* Cue to render.
- * @param volume int Loudness from 0 to 100.
- * @return unsigned_char* result Complete WAVE file in memory, or NULL on allocation failure.
- * @ownership The caller frees the buffer after playback can no longer reference it.
+/* Mix one decaying partial. Rotate both the oscillator and its step for a linear pitch
+ * sweep, keeping trig and exponentials out of the sample loop on older processors.
+ * @param dst short* First signed 16-bit sample to mix into.
+ * @param count int Number of samples in this note.
+ * @param attack int Samples to fade in, at least one.
+ * @param first double Initial frequency in hertz.
+ * @param last double Final frequency in hertz.
+ * @param decay double Exponential attenuation over the full note in natural log units.
+ * @param amplitude double Unattenuated peak in PCM units.
+ * @return void result No return value.
+ * @effect Adds to count samples, with a short release to zero at the end.
  */
-static unsigned char *render_cue(const cue_shape *shape, int volume)
+static void mix_partial(short *dst, int count, int attack, double first, double last,
+                        double decay, double amplitude)
 {
-  int total_ms = 0;
-  for (int i = 0; i < 3; ++i)
-    if (shape->notes[i].hz) total_ms = max(total_ms, shape->notes[i].start + shape->notes[i].length);
-  int samples = MulDiv(total_ms + 40, CUE_RATE, 1000);
-  unsigned char *wave = (unsigned char *)calloc(1, 44 + (size_t)samples * 2);
-  if (!wave) return NULL;
+  const double radians = 6.283185307179586 / CUE_RATE;
+  double bend = (last - first) * radians / count;
+  double bx = cos(bend), by = sin(bend), damping = exp(-decay / count);
+  double dx = cos(first * radians) * damping, dy = sin(first * radians) * damping;
+  double x = amplitude, y = 0;
+  int release = max(1, count / 5);
+  for (int i = 0; i < count; ++i) {
+    double sample = y;
+    if (i < attack) sample *= (double)i / attack;
+    if (count - 1 - i < release) sample *= (double)(count - 1 - i) / release;
+    int mixed = dst[i] + (int)sample;
+    dst[i] = (short)max(-32767, min(32767, mixed));
+    double next = x * dx - y * dy;
+    y = x * dy + y * dx;
+    x = next;
+    if (first != last) {
+      next = dx * bx - dy * by;
+      dy = dx * by + dy * bx;
+      dx = next;
+    }
+  }
+}
+
+/* Give each family its own attack, decay and overtones. Keep the fundamental
+ * audible on small speakers and the upper partials below the Nyquist frequency.
+ * @param dst short* PCM buffer at this note's onset.
+ * @param note const_cue_note* Pitch, glide and duration.
+ * @param voice cue_voice Family to synthesize.
+ * @param gain double Peak level scaled by the user's volume.
+ * @return void result No return value.
+ * @effect Mixes the note into the allocated WAVE payload.
+ */
+static void mix_note(short *dst, const cue_note *note, cue_voice voice, double gain)
+{
+  int n = MulDiv(note->length, CUE_RATE, 1000);
+  double f = note->hz, end = note->end_hz ? note->end_hz : f;
+  switch (voice) {
+    case BELL:
+      mix_partial(dst, n, 87, f, f, 2.5, gain * .72);
+      mix_partial(dst, n, 120, f + 3, f + 3, 3.8, gain * .22);
+      mix_partial(dst, n, 40, f * 2.76, f * 2.76, 3.9, gain * .42);
+      mix_partial(dst, n, 28, f * 5.4, f * 5.4, 6.6, gain * .14);
+      break;
+    case BLOCK:
+      mix_partial(dst, n, 30, f, f * .92, 4.9, gain * 1.05);
+      mix_partial(dst, n, 18, f * 2.68, f * 2.55, 7.5, gain * .72);
+      mix_partial(dst, n, 18, f * 4.3, f * 4.1, 13.0, gain * .48);
+      break;
+    case DROP:
+      mix_partial(dst, n, 160, f, end, 2.6, gain * .88);
+      mix_partial(dst, n, 120, f * 2, end * 2, 5.0, gain * .12);
+      break;
+    case REED:
+      mix_partial(dst, n, 260, f, f, 1.8, gain * .80);
+      mix_partial(dst, n, 310, f * 3, f * 3, 2.8, gain * .17);
+      break;
+    case RADIO:
+      mix_partial(dst, n, 58, f, end, .65, gain * .56);
+      mix_partial(dst, n, 58, f * 2, end * 2, 1.2, gain * .23);
+      mix_partial(dst, n, 58, f * 3, end * 3, 1.1, gain * .16);
+      break;
+  }
+}
+
+/* Build the same in-memory PCM for playback and the console test driver's offline checks.
+ * @param name const_char* Event identifier.
+ * @param volume int Percentage of nominal level, clamped to 0 through 100.
+ * @param out unsigned_char** Receives the wave or NULL on failure. Pass NULL to query size only.
+ * @return size_t result Complete WAVE size in bytes, zero for an unknown name.
+ * @ownership The caller frees a non-NULL buffer after playback no longer references it.
+ */
+size_t yaca_sound_wave(const char *name, int volume, unsigned char **out)
+{
+  if (out) *out = NULL;
+  const cue_shape *shape = NULL;
+  for (size_t i = 0; i < sizeof(g_cues) / sizeof(g_cues[0]); ++i)
+    if (!strcmp(g_cues[i].name, name)) { shape = &g_cues[i]; break; }
+  if (!shape) return 0;
+  int samples = 0;
+  size_t count = 0;
+  while (count < sizeof(shape->notes) / sizeof(shape->notes[0]) && shape->notes[count].hz) {
+    const cue_note *note = &shape->notes[count++];
+    int tail = MulDiv(note->start, CUE_RATE, 1000) + MulDiv(note->length, CUE_RATE, 1000);
+    samples = max(samples, tail);
+  }
+  size_t bytes = 44 + (size_t)samples * 2;
+  if (!out) return bytes;
+  unsigned char *wave = *out = (unsigned char *)calloc(1, bytes);
+  if (!wave) return bytes;
   memcpy(wave, "RIFF", 4);
   put_le(wave + 4, 36 + (unsigned long)samples * 2, 4);
   memcpy(wave + 8, "WAVEfmt ", 8);
@@ -138,22 +245,12 @@ static unsigned char *render_cue(const cue_shape *shape, int volume)
   put_le(wave + 34, 16, 2);
   memcpy(wave + 36, "data", 4);
   put_le(wave + 40, (unsigned long)samples * 2, 4);
-  double gain = 0.32 * 32767.0 * max(0, min(100, volume)) / 100.0;
-  const double tau = 6.283185307179586;
-  for (int s = 0; s < samples; ++s) {
-    double t = (double)s / CUE_RATE, value = 0;
-    for (int i = 0; i < 3; ++i) {
-      const cue_note *note = &shape->notes[i];
-      double local = t - note->start / 1000.0, span = note->length / 1000.0;
-      if (!note->hz || local < 0 || local > span + 0.03) continue;
-      /* Six millisecond attack, then an exponential fall that is nearly silent at the end. */
-      double envelope = local < 0.006 ? local / 0.006 : exp(-(local - 0.006) * 4.5 / span);
-      value += envelope * (sin(tau * note->hz * local) + 0.12 * sin(2 * tau * note->hz * local));
-    }
-    int level = (int)(value * gain);
-    put_le(wave + 44 + s * 2, (unsigned long)(unsigned short)(short)max(-32767, min(32767, level)), 2);
+  double gain = .32 * 32767.0 * max(0, min(100, volume)) / 100.0;
+  for (size_t i = 0; i < count; ++i) {
+    const cue_note *note = &shape->notes[i];
+    mix_note((short *)(wave + 44) + MulDiv(note->start, CUE_RATE, 1000), note, shape->voice, gain);
   }
-  return wave;
+  return bytes;
 }
 
 /* Lua: ui_sound(name?, volume?) plays a named cue, or stops playback when called without a name.
@@ -171,18 +268,16 @@ static int l_ui_sound(lua_State *L)
   }
   const char *name = luaL_checkstring(L, 1);
   int volume = (int)luaL_optinteger(L, 2, 70);
-  const cue_shape *shape = NULL;
-  for (size_t i = 0; i < sizeof(g_cues) / sizeof(g_cues[0]); ++i)
-    if (!strcmp(g_cues[i].name, name)) shape = &g_cues[i];
-  luaL_argcheck(L, shape != NULL, 1, "unknown sound");
-  unsigned char *wave = play && volume > 0 ? render_cue(shape, volume) : NULL;
+  unsigned char *wave = NULL;
+  size_t bytes = yaca_sound_wave(name, volume, play && volume > 0 ? &wave : NULL);
+  luaL_argcheck(L, bytes != 0, 1, "unknown sound");
   int started = wave && play((LPCWSTR)wave, NULL, SND_MEMORY | SND_ASYNC | SND_NODEFAULT);
-  if (wave) {
+  if (started) {
     /* A newer cue stops the older one; keep a short ring so no buffer is freed while still queued. */
     free(g_ring[g_ring_next]);
     g_ring[g_ring_next] = wave;
     g_ring_next = (g_ring_next + 1) % CUE_RING;
-  }
+  } else free(wave);
   lua_pushboolean(L, started);
   return 1;
 }

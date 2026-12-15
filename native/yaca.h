@@ -552,6 +552,15 @@ void yaca_open_archive(lua_State *L);
  */
 void yaca_open_proc(lua_State *L);
 
+/* Synthesize a named cue as 16-bit mono PCM including its WAVE header.
+ * @param name const_char* Event identifier.
+ * @param volume int Percentage of nominal level, clamped to 0 through 100.
+ * @param out unsigned_char** Receives the wave or NULL on failure. Pass NULL to query size only.
+ * @return size_t result WAVE size in bytes, zero for an unknown name.
+ * @ownership Free a returned buffer when it is no longer in use.
+ */
+size_t yaca_sound_wave(const char *name, int volume, unsigned char **out);
+
 /* Registers the notification sound function into the module table on top of the stack.
  * @param L lua_State* Lua state whose top value is the module table.
  * @return void result Adds functions to the table in place.

@@ -1386,10 +1386,16 @@ event for a description. Click **Play** to hear the tone at the current
 volume, even while the event is switched off. The tones are generated
 by the program, so no sound files are needed.
 
+Tasks use ringing chimes, actions use short knocks, conversations use
+light pitch slides and the application uses steady tones. Two short
+electronic pulses introduce each SSH cue. A rising tone signals a
+connection, two low notes a refusal and a falling tone a disconnection.
+
 The temporary SSH server uses the information tone for starting and
-stopping and the warning tone for faults. A connection tone signals a
-client identification, a refusal tone signals a failed login or a full
-server, and a disconnect tone signals a signed-in client leaving.
+stopping and the warning tone for faults. The connection cue plays
+when the client identifies itself, before login. A failed login or a
+full server triggers the refusal cue. The disconnect cue plays only
+when a signed-in client leaves.
 Checking availability does not trigger a connection tone. Closing
 Settings leaves cues active.
 

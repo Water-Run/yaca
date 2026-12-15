@@ -854,6 +854,24 @@ static int sample_desktop(lua_State *L)
   return 1;
 }
 
+/* Inspect a notification waveform in the test host without accessing the desktop audio device.
+ * @param L lua_State* Event name and volume percentage.
+ * @return int result One binary string with the same WAVE data passed to PlaySoundW.
+ * @error Raises for invalid arguments, an unknown event or a failed allocation.
+ */
+static int sound_wave(lua_State *L)
+{
+  const char *name = luaL_checkstring(L, 1);
+  int volume = (int)luaL_checkinteger(L, 2);
+  unsigned char *wave;
+  size_t bytes = yaca_sound_wave(name, volume, &wave);
+  luaL_argcheck(L, bytes != 0, 1, "unknown sound");
+  if (!wave) return luaL_error(L, "cannot allocate sound");
+  lua_pushlstring(L, (const char *)wave, bytes);
+  free(wave);
+  return 1;
+}
+
 /* Retire test-owned sockets and the fixture child after normal completion or a failed assertion.
  * @param L lua_State* Unused Lua stack.
  * @return int result No values.
@@ -895,6 +913,7 @@ int luaopen_yaca_test(lua_State *L)
     {"private_paste", private_paste},
     {"observe_self", observe_self},
     {"sample_desktop", sample_desktop},
+    {"sound_wave", sound_wave},
     {"start", start}, {"wait", wait_child}, {"find", find_control}, {"op", operate}, {"finish", finish},
     {"listen", listen_local}, {"request", request}, {"respond", respond}, {"capture", capture},
     {"deflate", deflate_data}, {NULL, NULL}
