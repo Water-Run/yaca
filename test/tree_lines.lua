@@ -209,6 +209,25 @@ local function visit()
         end
         assert(added > 0, "folder membership dot missing")
     end
+    -- Keep a synthetic selected row and both kinds of ancestors visible together.
+    native.ui_tree(tree, "clear")
+    local volume = add(0, "D:", 0, true)
+    local parent_folder = add(volume, "Projects", 1, true)
+    local workspace = add(parent_folder, "yaca", 3, true)
+    local zh = lang == "zh"
+    local working = add(workspace, zh and "说明当前的工作目录\t进行中 7 秒" or "Inspect the workspace\tRunning 7 s", 2, false)
+    local waiting = add(workspace, zh and "检查依赖\t等待批准" or "Check dependencies\tAwaiting approval", 2, false)
+    local failed = add(workspace, zh and "检查连接\t出错" or "Check connection\tError", 2, false)
+    add(workspace, zh and "生成报告\t已完成 10 秒" or "Make a report\tCompleted 10 s", 2, false)
+    for _, node in ipairs({ volume, parent_folder, workspace }) do native.ui_tree(tree, "expand", node) end
+    native.ui_tree(tree, "select", working)
+    native.ui_tree(tree, "live", { volume, parent_folder, workspace, working })
+    native.ui_tree(tree, "tone", waiting, 2)
+    native.ui_tree(tree, "tone", failed, 1)
+    wait(110)
+    local aw, ah, pixels = driver.capture(handle)
+    require("tools.png").write(util.join(output, "activity.png"), aw, ah, pixels)
+    native.ui_tree(tree, "live", {})
     -- Exercise the actual navigation controller with an initially collapsed chat,
     -- a direct sibling and a second workspace that shares only the upper path.
     local browser = app.nav.browser
