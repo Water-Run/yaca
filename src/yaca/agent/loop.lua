@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-14
+Date: 2026-12-15
 File: loop.lua
 Description: The agent loop. One user message starts a turn in a coroutine: call the model, stream its reply, check permission for each tool call, run the tool, feed results back and repeat until the model answers without tools, the step limit is reached or the user stops it.
 ]]
@@ -262,6 +262,17 @@ end
 --@return nil No return value.
 --@effect Runs tools, updates results, saves each outcome and reports it to the UI.
 local function dispatch(agent, context, calls, results)
+    local reads, remaining = 0
+    for _, call in ipairs(calls) do
+        if call.name == "read" then reads = reads + 1 end
+    end
+    if reads > 0 then
+        -- The newest batch must fit even after compaction. Hold back up to half the
+        -- free space for the next reply, then divide the rest among pending reads.
+        local free = math.max(0, agent.settings.context_window - context.overhead - compact.estimate(agent.session.messages))
+        local output = agent.settings.max_tokens or 0
+        remaining = 3 * (free - math.min(free // 2, output > 0 and output or 2048))
+    end
     for index, call in ipairs(calls) do
         -- Let queued Stop and mode changes reach the executor between synchronous file operations.
         if index > 1 and not agent.cancelled and not agent.steered and agent.ui.yield_batch then sched.tick() end
@@ -273,10 +284,15 @@ local function dispatch(agent, context, calls, results)
         else
             local tick = native.now_ms()
             result.at = os.time()
+            if call.name == "read" then
+                context.read_bytes = remaining // reads
+                reads = reads - 1
+            end
             local ok, text, failed = pcall(run_call, agent, call, context, result)
             result.elapsed = (native.now_ms() - tick) & 0xffffffff
             if not ok then text, failed = "Tool error: " .. tostring(text), true end
             result.content = util.clip_middle(util.valid_utf8(text), tools.RESULT_LIMIT)
+            if reads > 0 then remaining = math.max(0, remaining - #result.content) end
             result.is_error = failed or nil
             local saved = save(agent)
             delegate.leave(agent, "action")
@@ -318,7 +334,7 @@ local function contract(agent, context)
     if agent.parent then delegate.sync(agent) end
     local settings = agent.settings
     settings.offer_children = delegate.enabled(settings) and
-        (settings.sub_use ~= 1 or delegate.explicit(agent.session.messages))
+        delegate.requested(agent.session.messages, settings.sub_use ~= 1)
     -- The approach, standing rules and extra instructions are fixed for the run, which keeps the
     -- prompt identical between requests and lets the service reuse its cache. Changes need a restart.
     local frozen = settings.startup and settings.startup.prompt or {}
@@ -465,6 +481,7 @@ local function turn(agent, hooks)
             if hooks.cancelled() then return end
             if ok then
                 if not save(agent) then return end
+                agent.ui.on_usage(session)
                 agent.ui.on_notice("compacted_sizes", compact.amount(err.before), compact.amount(err.after))
                 require("yaca.sound").play("compacted")
             else
@@ -530,6 +547,7 @@ local function compact_now(agent, hooks)
     if agent.cancelled then return end
     if ok then
         if save(agent) then
+            agent.ui.on_usage(agent.session)
             agent.ui.on_notice("compacted_sizes", compact.amount(err.before), compact.amount(err.after))
             require("yaca.sound").play("compacted")
         end

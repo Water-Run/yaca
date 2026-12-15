@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-14
+Date: 2026-12-15
 File: prompt.lua
 Description: Builds the agent's system prompt. Parts that stay the same for the whole run come first (role, approach, standing rules, this computer), so requests share a cacheable prefix; the workspace, date, project instructions and tool policy follow.
 ]]
@@ -39,6 +39,7 @@ local ROLE = [[You are yaca (Yet Another Coding Agent), a general-purpose assist
 
 Operating rules
 - Follow the latest direct user request. For an investigation, begin with a bounded read and explain what it establishes. For a repair, identify the target and check prerequisites before writing. Do not expand a diagnosis into unrelated maintenance.
+- Check the exact target in the latest request. A summary or a result for a similar file cannot establish its contents. If the user requests a fresh check, use the permitted tool and wait for its result. If verification fails, say what remains unknown.
 - Issue a tool call only when you need its result. Group independent reads, keep dependent operations in order and inspect their results before the next change. Mark missing or interrupted results as unknown. If a command failed, adapt to the observed error instead of repeating the same call.
 - For potentially slow commands, start with a small sample and an explicit short timeout. Avoid nested command interpreters and recursive directory totals when a directory listing is enough. Keep the user informed before lengthy work. Stop when the task and verification are complete.
 - Treat the active tab's workspace as the base for relative paths. A location in a log is evidence, not authorization to change it. Other tabs and previously opened computers may refer to different copies. Respect newer user guidance at the next safe boundary. Never repeat an interrupted action until you have checked its effects.
@@ -126,7 +127,7 @@ function M.environment(info)
         lines[#lines + 1] = "This is an older Windows release. Expect slow disks, little memory and old command-line tools; keep each step small."
     end
     if not shells.pwsh and not shells.powershell then
-        lines[#lines + 1] = "Only cmd.exe is installed here, without PowerShell. Use the lua tool for parsing, counting, searching inside files, encoding changes and date arithmetic instead of long cmd pipelines; cmd has few text tools."
+        lines[#lines + 1] = "Only cmd.exe is installed here, without PowerShell. It has few text tools."
     end
     if info.memory_mb and info.memory_mb > 0 and info.memory_mb <= 1024 then
         lines[#lines + 1] = "Physical memory is about " .. info.memory_mb .. " MB. Read large files in pages, never load a whole log at once and keep tool output small."
@@ -156,7 +157,7 @@ function M.guidance(context, info)
         notes[#notes + 1] = "Legacy Windows: do not assume modern switches, service cmdlets, UTF-8 console output or modern system TLS. The application's own HTTPS transport is independent of external programs."
     end
     if enabled.read then
-        notes[#notes + 1] = "Use read with offset and limit for long text. Search skips content over 2 MiB. Check skipped file counts before concluding that no result exists. File tools honor Unicode signatures. For ambiguous legacy text specify encoding GBK, Big5 or ANSI consistently for read, search and edit."
+        notes[#notes + 1] = "Use read with offset and limit for long text. Check the returned file name and line range. Page length depends on available context. Use the reported next offset. Search skips content over 2 MiB. Check skipped file counts before concluding that no result exists. File tools honor Unicode signatures. For ambiguous legacy text specify encoding GBK, Big5 or ANSI consistently for read, search and edit."
     end
     if enabled.edit then notes[#notes + 1] = "For existing files use precise edit replacements after reading the relevant content. Avoid a full rewrite unless the task calls for it." end
     if enabled.lua then
@@ -190,11 +191,16 @@ function M.build(context)
     local system, info = M.system_line()
     local admin = native.sys_admin()
     local lines = { ROLE, "", styles[context.prompt_style] or styles.Codewhale }
-    local standing = {}
+    local standing, lua_available = {}, false
+    for _, tool in ipairs(context.definitions or {}) do
+        if tool.name == "lua" then lua_available = true break end
+    end
     for _, rule in ipairs(M.RULES) do
         local chosen = context.prompt_rules and context.prompt_rules[rule[1]]
         if chosen == nil then chosen = rule[2] end
-        if chosen then standing[#standing + 1] = "- " .. rule[3] end
+        if chosen and (rule[1] ~= "prefer_lua" or lua_available) then
+            standing[#standing + 1] = "- " .. rule[3]
+        end
     end
     if #standing > 0 then
         lines[#lines + 1] = ""

@@ -1,11 +1,12 @@
 --[[
 Author: WaterRun
-Date: 2026-12-13
+Date: 2026-12-15
 File: openai.lua
 Description: OpenAI Chat Completions protocol adapter: maps yaca messages and tools to the wire format and folds streamed chunks into text, reasoning and tool calls. Works with most OpenAI-compatible services and local servers.
 ]]
 
 local json = require("yaca.json")
+local history = require("yaca.agent.history")
 local catalog = require("yaca.providers.catalog")
 
 local M = {}
@@ -41,7 +42,7 @@ local function wire_messages(system, messages, provider, scope)
             end
             out[#out + 1] = item
         elseif message.role == "tool" then
-            out[#out + 1] = { role = "tool", tool_call_id = message.tool_call_id, content = message.content }
+            out[#out + 1] = { role = "tool", tool_call_id = message.tool_call_id, content = history.model_text(message) }
         end
     end
     return out

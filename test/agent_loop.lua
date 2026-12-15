@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-14
+Date: 2026-12-15
 File: agent_loop.lua
 Description: Drives the actual agent scheduler, permission checks and on-disk sessions against deterministic model decisions, including interrupted and redirected turns.
 ]]
@@ -286,6 +286,32 @@ test("agent last request budget", function()
     equal(agent.settings.max_tokens, 128000)
 end)
 
+-- Fit two file pages and a final answer inside a small model context.
+--@param none Uses synthetic log files with unique first lines.
+--@return nil No return value.
+--@effect Commits two reads to an isolated conversation using the real file tools.
+--@error Rejects missing file identity, clipped pagination metadata or an overfull next decision.
+test("agent shares small context between reads", function()
+    local agent = fixture()
+    agent.settings.permission = "readonly"
+    agent.settings.prompt_rules = { prefer_lua = true }
+    agent.settings.context_window, agent.settings.max_tokens = 8192, 2048
+    for _, name in ipairs({ "east.log", "west.log" }) do
+        local lines = ("record " .. string.rep("x", 90) .. "\r\n"):rep(350)
+        assert(native.fs_write(util.join(root, name), "source=" .. name .. "\r\n" .. lines))
+    end
+    decisions, requests = { reply(call("east", "read", '{"path":"east.log"}'),
+        call("west", "read", '{"path":"west.log"}')), reply() }, {}
+    assert(loop.submit(agent, "read both logs"))
+    assert(#requests == 2 and #agent.ui.errors == 0 and requests[2].limit >= 1024)
+    assert(not requests[1].system:find("Use the built-in lua tool actively", 1, true))
+    for index, name in ipairs({ "east.log", "west.log" }) do
+        local result = agent.session.messages[index + 2]
+        assert(not result.is_error and result.content:find("File: " .. name, 1, true))
+        assert(result.content:find("source=" .. name, 1, true) and result.content:find("continue with offset", 1, true))
+    end
+end)
+
 -- Preserve the editor's ownership of text rejected before the first asynchronous wait.
 --@param none Uses a saved conversation and an intentionally absent mirror root.
 --@return nil No return value.
@@ -414,10 +440,10 @@ end)
 --@effect Runs a scripted summary operation and mutates the in-memory test history.
 --@error Raises if the active request or newest tool group is lost or re-summarized.
 test("agent long single turn compaction", function()
-    local session = { messages = {
+    local session = { usage = { input = 100, output = 12 }, messages = {
         { role = "user", content = "keep this request" },
         { role = "assistant", content = "", tool_calls = { call("old", "list", "{}") } },
-        { role = "tool", tool_call_id = "old", content = string.rep("old", 5000) },
+        { role = "tool", tool_call_id = "old", is_error = true, content = string.rep("old", 5000) },
         { role = "assistant", content = "", tool_calls = { call("new", "list", "{}") } },
         { role = "tool", tool_call_id = "new", content = "newest" },
     } }
@@ -430,12 +456,41 @@ test("agent long single turn compaction", function()
     local function cancelled() return true end
     assert(not compact.run(session, {}, 4096, { cancelled = cancelled }))
     equal(session.messages, before)
+    equal(session.usage.input, 100)
+    equal(session.usage.output, 12)
     assert(compact.run(session, {}, 4096, {}))
+    equal(session.usage.input, 121)
+    equal(session.usage.output, 15)
+    assert(requests[2].content:find("TOOL FAILED: ", 1, true))
     equal(session.messages[3], before[1])
     equal(session.messages[4], before[4])
     equal(session.messages[5], before[5])
     assert(not requests[2].content:find("newest"))
     assert(not compact.needed(session, 4096, 5000))
+end)
+
+-- Retain the opening task across repeated summaries even when the model omits identifiers.
+--@param none Uses a synthetic long UTF-8 first message and two summary replies.
+--@return nil No return value.
+--@effect Replaces the model view twice and round-trips it through Context XML.
+--@error Rejects a missing identifier, invalid UTF-8, a repeated excerpt or an unbounded first message.
+test("agent repeated summary keeps a bounded opening reference", function()
+    local session = sessions.new(root)
+    local original = "CASE_A17 " .. string.rep("中", 1500) .. " TAIL_82"
+    session.messages = { { role = "user", content = original }, { role = "assistant", content = "ok" },
+        { role = "user", content = "next" }, { role = "assistant", content = "done" } }
+    decisions, requests = { reply(), reply() }, {}
+    assert(compact.run(session, {}, 8192, {}))
+    local xml = require("yaca.context")
+    session = xml.decode(xml.encode(session, "Task", 1, session.created))
+    local last = { role = "user", content = "final" }
+    table.insert(session.messages, last)
+    table.insert(session.facts, last)
+    assert(compact.run(session, {}, 8192, {}))
+    local summary = session.messages[1].content
+    local _, copies = summary:gsub("CASE_A17", "")
+    assert(#summary < 700 and utf8.len(summary) and copies == 1 and summary:find("TAIL_82", 1, true))
+    assert(session.facts[1].content == original and session.messages[3] == last)
 end)
 
 -- A live mode change blocks outstanding tool calls and changes the very next request.

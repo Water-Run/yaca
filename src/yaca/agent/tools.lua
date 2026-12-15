@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-14
+Date: 2026-12-15
 File: tools.lua
 Description: The agent's tools (list, read, search, write, edit, rename, delete, exec, lua): JSON schemas sent to the model, the paths each call touches for permission checks, a human description for approval prompts, and the implementations.
 ]]
@@ -253,11 +253,11 @@ M.read = {
     describe = function(context, args)
         return "read " .. display(context, resolve(context, args.path))
     end,
-    -- Read a slice of numbered lines from a text file.
+    -- Read a named page of numbered lines, leaving space for other reads and the model reply.
     --@effect Reads the file in blocks and yields during long scans.
-    --@param context table Tool context.
+    --@param context table Tool context with an optional read_bytes share of the current request budget.
     --@param args table Call arguments.
-    --@return string Numbered lines or an error.
+    --@return string Source, numbered lines and pagination footer, or an error.
     --@return boolean True when the call failed.
     run = function(context, args)
         local path = resolve(context, args.path)
@@ -266,7 +266,10 @@ M.read = {
         if stat.dir then return path .. " is a directory; use list.", true end
         local offset = math.max(1, math.tointeger(args.offset) or 1)
         local limit = math.max(1, math.min(2000, math.tointeger(args.limit) or M.READ_LINES))
-        local out, used = {}, 0
+        local budget = math.min(M.RESULT_LIMIT, context.read_bytes or M.RESULT_LIMIT)
+        if budget < 256 then return "Not enough context to read a page. Compact before continuing.", true end
+        local source = "File: " .. util.clip_middle(display(context, path), math.min(512, budget // 4)) .. "\n"
+        local out, used = {}, #source
         -- Keep whole previews and reserve enough room for the continuation footer.
         --@param number integer Source line number.
         --@param text string UTF-8 line preview.
@@ -274,7 +277,11 @@ M.read = {
         --@effect Adds an accepted preview to the output and charges its byte count.
         local function collect(number, text)
             local row = string.format("%6d  %s", number, text)
-            if #out >= limit or used + #row + 1 > M.RESULT_LIMIT - 96 then return false end
+            if #out >= limit then return false end
+            if used + #row + 1 > budget - 96 then
+                if #out > 0 then return false end
+                row = util.truncate(row, budget - used - 103) .. " [...]"
+            end
             out[#out + 1] = row
             used = used + #row + 1
             return true
@@ -296,7 +303,7 @@ M.read = {
         if #out == 0 then return string.format("%s has %d lines; offset %d is past the end.", path, last, offset), true end
         local footer = more and string.format("\n[lines %d-%d; continue with offset %d]", offset, last, last + 1)
             or string.format("\n[end of file, %d lines]", last)
-        return table.concat(out, "\n") .. footer, false
+        return source .. table.concat(out, "\n") .. footer, false
     end,
 }
 

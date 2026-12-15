@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-13
+Date: 2026-12-15
 File: clipboard.lua
 Description: Paste synthetic pixels from an entirely private Windows station into the actual editor and check the generated PNG in an isolated model request.
 ]]
@@ -49,8 +49,7 @@ f.case("private bitmap paste and delivery", function(root, data)
         assert(raw:sub(first + 4, first + stride - 1) == string.rep("\0", stride - 4), "incorrect PNG Sub filter")
     end
     f.answer(peer, f.stream("openai", "IMAGE_RECEIVED"))
-    f.expect(main, "IMAGE_RECEIVED")
-    f.wait(160)
+    f.finished(main, "IMAGE_RECEIVED")
     op(main, "close")
     f.exit(0)
 end)

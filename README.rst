@@ -740,7 +740,10 @@ off, use **Settings > Subagents** and restart. The default limit is
 three at a time, adjustable from one to five. **Initiative** offers
 **Only on explicit request**, **Default**, **More often** and **Very
 often**. For the first option, ask for subagents by name in your
-request. Each task uses the parent connection and adds to model usage.
+request. For example, “Use two subagents to check the logs. Do not
+edit any files.” To keep the work in the main chat, say “Do not use
+subagents.” Each task uses the parent connection and adds to model
+usage.
 
 By default, the primary model chooses permissions for each task. You
 can instead inherit the parent mode or fix the mode at ``Std``,
@@ -767,14 +770,17 @@ confirmation before restarting.
 ~~~~~~~~~~~~~~
 
 Name files and line numbers in your request as you would to a
-colleague. Relative paths start in the workspace.
+colleague. Relative paths start in the workspace. In long read results,
+yaca can show the model a range of identical lines once, with the line
+numbers and count. The saved result retains each line.
 
 ===========================  ===============================================
 Tool                         Purpose
 ===========================  ===============================================
 ``list``                     List names, sizes and modification times.
-``read``                     Read numbered lines, from a given line in a
-                             large file.
+``read``                     Read numbered lines. Page size depends on
+                             the remaining context. The next line number
+                             indicates where to continue.
 ``search``                   Find files by name or content. Content
                              searches skip files over 2 MiB.
 ``write``, ``edit``          Create or overwrite files, or replace text.
@@ -1135,6 +1141,9 @@ model, and the chat shows the approximate token count before and after.
 **Context compaction** in **Settings > Prompts** sets this share from
 50% to 95%, effective at once. **Chat > Compact context** makes a
 summary at any time. The original messages stay in the XML file.
+The summary includes a short excerpt of the first request for
+reference. The chat total includes the usage reported for each saved
+summary.
 Before sending a request, yaca includes new instructions in the estimate
 and limits the reply to the space available. If no room appears to
 remain for a reply, the task stops. Compact the context or start a new

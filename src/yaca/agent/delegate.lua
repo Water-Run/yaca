@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-14
+Date: 2026-12-15
 File: delegate.lua
 Description: Bounded child turns with independent model history, live parent permission ceilings, serialized actions and durable summaries owned by the parent conversation.
 ]]
@@ -30,30 +30,52 @@ function M.enabled(settings)
     return settings.subagents == true
 end
 
--- Restrict explicit-only mode to direct requests in this turn, never model or tool text.
+-- Interpret directions about delegation separately from restrictions on the assigned work.
+--@param text string One direct user message, never tool output or the generated summary.
+--@return boolean|nil Explicit request, explicit refusal or no clear direction.
+local function direction(text)
+    text = text:lower():gsub("子智能体", "子代理"):gsub("%f[%a]sub[%s_%-]*agents?%f[%A]", "子代理")
+        :gsub("’", "'"):gsub("，", ","):gsub("。", "."):gsub("；", ";"):gsub("！", "!"):gsub("？", "?")
+    local requested
+    for clause in text:gmatch("[^,.;!?\r\n]+") do
+        local prefix = clause:match("^(.*)子代理") or clause:match("^(.*)%f[%a]delegate%f[%A]")
+        if prefix then
+            -- A veto in any clause takes precedence. A following "do not edit" is independent.
+            for _, word in ipairs({ "不要", "不用", "禁止", "别用", "别让", "别派", "别开", "无需", "不使用", "不允许",
+                "不得", "严禁", "do not", "don't", "never", "without", "avoid" }) do
+                if prefix:find(word, 1, true) then return false end
+            end
+            if prefix:find("%f[%a]no%f[%A]") or prefix:find("%f[%a]not%f[%A]") then return false end
+            if clause:match("^%s*子代理%s*:") or clause:match("^%s*子代理%s*：")
+                or clause:match("^%s*delegate%f[%A]") or clause:match("^%s*please%s+delegate%f[%A]") then
+                requested = true
+            elseif not prefix:find("如何") and not prefix:find("怎么") and not prefix:find("%f[%a]how%f[%A]") then
+                for _, verb in ipairs({ "启动", "派", "交给", "让", "用", "分给", "开", "安排" }) do
+                    if prefix:find(verb, 1, true) then requested = true end
+                end
+                for _, verb in ipairs({ "use", "spawn", "start", "ask", "run", "launch", "assign" }) do
+                    if prefix:find("%f[%a]" .. verb .. "%f[%A]") then requested = true end
+                end
+            end
+        end
+    end
+    return requested
+end
+
+-- Apply the latest direct delegation instruction in this turn, including live guidance.
 --@param messages table Active conversation messages.
---@return boolean True for an explicit request mentioning delegation, excluding obvious opt-outs.
-function M.explicit(messages)
+--@param automatic boolean|nil Whether to offer delegation in the absence of an explicit instruction.
+--@return boolean Whether the request permits delegation.
+function M.requested(messages, automatic)
     for i = #messages, 1, -1 do
         local message = messages[i]
         if message.role == "user" and not message.summary then
-            local text = (message.content or ""):lower()
-            if text:find("不要") or text:find("不用") or text:find("禁止") or text:find("别用")
-                or text:find("do not") or text:find("don't", 1, true) or text:find("without") then return false end
-            if text:match("^%s*sub[%s%-_]*agents?%s*[:：]") or text:match("^%s*子代理%s*[:：]") then return true end
-            if text:find("子代理") or text:find("子智能体") then
-                for _, verb in ipairs({ "使用", "请", "启动", "派", "交给", "让", "用", "调用", "分给", "开" }) do
-                    if text:find(verb .. ".-子代理") or text:find(verb .. ".-子智能体") then return true end
-                end
-            end
-            if text:find("%f[%a]delegate%f[%A]") and not text:find("what does") then return true end
-            for _, verb in ipairs({ "use", "spawn", "start", "ask", "run", "launch", "assign" }) do
-                if text:find("%f[%a]" .. verb .. "%f[%A].-sub[%s%-_]*agent") then return true end
-            end
+            local choice = direction(message.content or "")
+            if choice ~= nil then return choice end
             if message.delivery ~= "guide" then break end
         end
     end
-    return false
+    return automatic == true
 end
 
 -- Explain the current concurrency limit and delegation policy to the primary model.
@@ -344,7 +366,7 @@ end
 function M.run(parent, args, loop)
     local settings = parent.settings
     local limit = math.max(1, math.min(M.MAX, settings.sub_limit or 3))
-    if not M.enabled(settings) or settings.sub_use == 1 and not M.explicit(parent.session.messages) then
+    if not M.enabled(settings) or not M.requested(parent.session.messages, settings.sub_use ~= 1) then
         return "Delegation is disabled or requires an explicit user request.", true
     end
     if not M.valid(args.tasks, limit) or active + #args.tasks > limit then

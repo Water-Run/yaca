@@ -1,11 +1,12 @@
 --[[
 Author: WaterRun
-Date: 2026-12-13
+Date: 2026-12-15
 File: anthropic.lua
 Description: Anthropic Messages protocol adapter: maps yaca messages and tools to content blocks (merging consecutive same-role turns as the API requires) and folds streamed events into text, thinking and tool calls.
 ]]
 
 local json = require("yaca.json")
+local history = require("yaca.agent.history")
 
 local M = {}
 
@@ -46,7 +47,7 @@ local function wire_messages(messages)
             push("user", { {
                 type = "tool_result",
                 tool_use_id = message.tool_call_id,
-                content = message.content ~= "" and message.content or "(no output)",
+                content = message.content ~= "" and history.model_text(message) or "(no output)",
                 is_error = message.is_error or nil,
             } })
         end

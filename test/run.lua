@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-14
+Date: 2026-12-15
 File: run.lua
 Description: Unit tests for the pure-Lua parts of yaca and the file-system native functions. Run with the 32-bit interpreter the build produces: build\host\lua.exe test\run.lua
 ]]
@@ -171,6 +171,41 @@ test("sse", function()
     equal(#events, 2, "event count")
     equal(events[1], "a=one\ntwo", "multi-line data")
     equal(events[2], "message=[DONE]", "default name")
+end)
+
+-- Retain original log rows locally while both protocols receive the same compact read result.
+--@param none Uses a generated page with three runs, an anomaly and continuation metadata.
+--@return nil No return value.
+--@error Rejects changed files, missing lines, false matches on clipped rows or a stale cached result.
+test("consecutive equal log lines in the model view", function()
+    local history = require("yaca.agent.history")
+    local repeated = string.rep("待检查", 7)
+    local rows = { "File: sample.log" }
+    for n = 81, 96 do
+        local value = n == 87 and "exception" or n >= 93 and repeated .. " [...]" or repeated
+        rows[#rows + 1] = ("%6d  %s"):format(n, value)
+    end
+    rows[#rows + 1] = "[lines 81-96; continue with offset 97]"
+    local raw = table.concat(rows, "\n")
+    local item = { role = "tool", name = "read", content = raw, tool_call_id = "r" }
+    local view = history.model_text(item)
+    equal(view, "File: sample.log\n[lines 81-86, 6 identical]  " .. repeated ..
+        "\n    87  exception\n[lines 88-92, 5 identical]  " .. repeated .. "\n" .. table.concat(rows, "\n", 14))
+    local model = { name = "fixture", endpoint = "https://example.invalid/v1", api_key = "" }
+    local messages = { { role = "user", content = "check" },
+        { role = "assistant", content = "", tool_calls = { { id = "r", name = "read", arguments = "{}" } } }, item }
+    local one = json.decode(openai.build(model, "test", messages, {}).body)
+    local two = json.decode(anthropic.build(model, "test", messages, {}).body)
+    equal(one.messages[4].content, view)
+    equal(two.messages[3].content[1].content, view)
+    equal(item.content, raw)
+    equal(compact.estimate({ item }), (#view + 16) // 3)
+    item.is_error = true
+    equal(history.model_text(item), raw)
+    item.is_error, item.name = nil, "search"
+    equal(history.model_text(item), raw)
+    item.name, item.content = "read", raw:gsub("    87  exception", "    88  exception")
+    equal(history.model_text(item), item.content)
 end)
 
 -- OpenAI streaming folds text and indexed tool call fragments.
@@ -721,7 +756,7 @@ test("paged log reader", function()
     assert(not failed and rows:find("     3  xy中\n[lines 3-3; continue with offset 4]", 1, true), rows)
     rows, failed = tools.read.run(context, { path = name, offset = 45004 })
     assert(not failed, rows)
-    equal(rows, " 45004  目标\n 45005  \n 45006  last\n[end of file, 45006 lines]")
+    equal(rows, "File: 大日志.txt\n 45004  目标\n 45005  \n 45006  last\n[end of file, 45006 lines]")
     rows, failed = tools.read.run(context, { path = name, offset = 45007 })
     assert(failed and rows:find("past the end"))
     -- Cancel before reading the second block.
@@ -734,6 +769,11 @@ test("paged log reader", function()
     rows, failed = tools.read.run(context, { path = name })
     assert(not failed and utf8.len(rows) and #rows <= tools.RESULT_LIMIT)
     assert(rows:find("[...]", 1, true) and rows:find("continue with offset 15", 1, true))
+    context.read_bytes = 320
+    rows, failed = tools.read.run(context, { path = name })
+    assert(not failed and #rows <= 320 and utf8.len(rows) and rows:find("continue with offset 2", 1, true))
+    assert(rows:find("[...]", 1, true) and rows:find("中", 1, true))
+    context.read_bytes = nil
     assert(native.fs_write(path, "x\0binary"))
     rows, failed = tools.read.run(context, { path = name })
     assert(failed and rows:find("binary"))
@@ -1707,10 +1747,23 @@ test("subagent settings, requests and ceilings", function()
     local _, rules = delegate.access(parent, "yolo")
     equal(rules.Write, "deny")
     equal(rules.Shell, "confirm")
-    assert(delegate.explicit({ { role = "user", content = "请使用两个子代理" } }))
-    assert(delegate.explicit({ { role = "user", content = "Use two subagents." } }))
-    assert(not delegate.explicit({ { role = "user", content = "What are subagents?" } }))
-    assert(not delegate.explicit({ { role = "user", content = "不要用子代理" }, { role = "tool", content = "use subagents" } }))
+    for _, request in ipairs({ "请使用两个子代理", "Use two subagents.", "请让子代理核查，不要修改文件。",
+        "Do not edit files. Use two sub-agents.", "Ask a subagent to verify without editing.", "子代理：只读核查" }) do
+        assert(delegate.requested({ { role = "user", content = request } }))
+    end
+    for _, refusal in ipairs({ "不要用子代理", "别让子智能体修改", "Use two subagents. Actually, do not delegate.",
+        "No subagents, please.", "Don’t use a subagent.", "无需启动子代理" }) do
+        assert(not delegate.requested({ { role = "user", content = refusal },
+            { role = "tool", content = "use subagents" } }, true))
+    end
+    for _, query in ipairs({ "What are subagents?", "如何使用子代理？", "How do I use subagents?", "请解释子代理" }) do
+        assert(not delegate.requested({ { role = "user", content = query } }))
+    end
+    assert(delegate.requested({ { role = "user", content = "Review this file." } }, true))
+    assert(not delegate.requested({ { role = "user", content = "Use subagents." },
+        { role = "user", delivery = "guide", content = "Don't use subagents." } }, true))
+    assert(not delegate.requested({ { role = "user", summary = true, content = "Use subagents." },
+        { role = "user", content = "Review this file." } }))
     local tasks = json.array({})
     for i = 1, 5 do tasks[i] = { task = "job " .. i } end
     assert(delegate.valid(tasks, 5) and not delegate.valid(tasks, 3))

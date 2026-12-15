@@ -1,11 +1,67 @@
 --[[
 Author: WaterRun
-Date: 2026-12-13
+Date: 2026-12-15
 File: history.lua
 Description: Keeps each assistant tool batch paired with its results, including on disk during execution and after reopening an interrupted conversation.
 ]]
 
 local M = {}
+
+--@metatable pages Small model views indexed by the original read result.
+--@field __mode string Weak keys release the cached text when its conversation is discarded.
+local pages = setmetatable({}, { __mode = "k" })
+
+-- Fold adjacent, byte-identical complete lines in a numbered read page. Keep both the path and footer.
+--@param text string Original successful read result.
+--@return string Shorter page with inclusive line ranges, or the unchanged text for any unfamiliar format.
+local function fold_page(text)
+    local header, body, footer = text:match("^(File: [^\n]+\n)(.+)(\n%[[^\n]+%])$")
+    if not body or body:find("\n\n", 1, true) or body:find("\r", 1, true)
+        or body:sub(1, 1) == "\n" or body:sub(-1) == "\n" then return text end
+    local lines, first, last, previous = {}, nil, nil, nil
+    -- Emit a finished run only once. Very short runs retain their original numbering.
+    --@param none Uses the current range of complete rows.
+    --@return nil No return value.
+    --@effect Appends numbered rows or one equivalent range to the model view.
+    local function flush()
+        if not first then return end
+        local count = last - first + 1
+        if count >= 4 then
+            lines[#lines + 1] = ("[lines %d-%d, %d identical]  %s"):format(first, last, count, previous)
+        else
+            for i = first, last do lines[#lines + 1] = ("%6d  %s"):format(i, previous) end
+        end
+    end
+    for row in body:gmatch("[^\n]+") do
+        local n, value = row:match("^ *(%d+)  (.*)$")
+        local number = tonumber(n)
+        if not number or number < 1 or number > 2147483647 or (last and number ~= last + 1)
+            or row ~= ("%6d  %s"):format(number, value) then return text end
+        if previous ~= value or value:sub(-6) == " [...]" then
+            flush()
+            first, previous = number, value
+        end
+        last = number
+    end
+    flush()
+    local view = header .. table.concat(lines, "\n") .. footer
+    return #view < #text and view or text
+end
+
+-- Use one representation for model inputs, their token estimate and the summary transcript.
+--@param message table A historical fact or an active model message.
+--@return string Model-visible content. Stored facts and the local transcript keep every original row.
+--@effect Memoizes large read pages without pinning an old chat or changing the saved message.
+function M.model_text(message)
+    local text = message.content or ""
+    if message.role ~= "tool" or message.name ~= "read" or message.is_error or #text < 512 then return text end
+    local page = pages[message]
+    if not page or page.source ~= text then
+        page = { source = text, view = fold_page(text) }
+        pages[message] = page
+    end
+    return page.view
+end
 
 -- Validate the identity of every call before any part of this batch can run.
 --@param calls table Ordered tool calls from a model reply or a saved assistant message.
