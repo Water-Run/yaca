@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-14
+Date: 2026-12-15
 File: window.lua
 Description: Outer window commands and independent chat pages with a welcome view, RichEdit transcript, workspace, mode buttons and a task editor.
 ]]
@@ -295,6 +295,14 @@ function M.create(tab, handlers)
         native.ui_focus(self.input)
     end)
     self.input = kit.create("input", root, { images = true })
+    -- Expand a wrapped draft above the stationary command row.
+    --@param event table Requested text height in logical pixels, capped at six lines.
+    --@return nil No return value.
+    --@effect Reflows this page only when the measured height changes.
+    kit.on(self.input, "draft_height", function(event)
+        self.draft_height = event.number
+        M.layout(self)
+    end)
     self.model = kit.create("combo", root)
     self.effort = kit.create("combo", root)
     native.ui_tip(self.effort, t("effort"))
@@ -486,6 +494,9 @@ local function arrange(self)
     local g = layout.measure(width, height, self.needs_setup, height < 550 or width < 630)
     local strip = self.images and 54 or 0
     g.top = g.top - strip
+    local spare = math.max(0, g.top - g.header - (self.approval and 218 or 124))
+    local extra = (self.draft_height or 0) - (g.actions - g.top - strip - 13)
+    g.top = g.top - math.min(spare, math.max(0, extra))
     local left, right = g.left, g.right
     local px = kit.px
     native.ui_frame(self.page, 0, px(g.header), px(left), px(g.top), px(right), px(g.bottom))

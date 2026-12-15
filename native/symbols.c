@@ -1,6 +1,6 @@
 /*
 Author: WaterRun
-Date: 2026-12-14
+Date: 2026-12-15
 File: symbols.c
 Description: Small monochrome Win32 symbols, rasterized on an oversampled grid once per display scale. A bounded coverage atlas lets hover colors follow the active theme without allocating a pen on every frame.
 */
@@ -37,8 +37,8 @@ typedef BOOL (WINAPI *blend_fn)(HDC destination, int left, int top, int width, i
  * @field original HGDIOBJ Original bitmap to reselect on teardown.
  * @field pixels DWORD* Borrowed storage of the selected DIB.
  * @field masks BYTE* Per-pixel coverage independent of the current theme.
- * @field names char[48][16] Fixed application symbol keys.
- * @field inks COLORREF[48] Last tint of each occupied slot.
+ * @field names char[SYMBOL_LIMIT][16] Fixed application symbol keys.
+ * @field inks COLORREF[SYMBOL_LIMIT] Last tint of each occupied slot.
  * @field count int Number of occupied slots.
  * @field side int Device-pixel width and height of one slot.
  */
@@ -191,16 +191,18 @@ static int stroke(HDC dc, const char *name, int x, int y, COLORREF color, int si
     }
   } else if (strcmp(name, "agents") == 0) {
     Ellipse(dc, unit(side, 5), unit(side, 1), unit(side, 11), unit(side, 7));
-    MoveToEx(dc, unit(side, 8), unit(side, 7), NULL); LineTo(dc, unit(side, 8), unit(side, 9));
-    MoveToEx(dc, unit(side, 3), unit(side, 11), NULL); LineTo(dc, unit(side, 3), unit(side, 9));
-    LineTo(dc, unit(side, 13), unit(side, 9)); LineTo(dc, unit(side, 13), unit(side, 11));
-    Ellipse(dc, unit(side, 1), unit(side, 11), unit(side, 6), unit(side, 16));
-    Ellipse(dc, unit(side, 10), unit(side, 11), unit(side, 15), unit(side, 16));
+    /* Center the links on each half-unit child axis. Leave room for the pen below both rings. */
+    int left = MulDiv(side, 7, 32), right = side - left, branch = MulDiv(side, 17, 32);
+    MoveToEx(dc, unit(side, 8), unit(side, 7), NULL); LineTo(dc, unit(side, 8), branch);
+    MoveToEx(dc, left, unit(side, 10), NULL); LineTo(dc, left, branch);
+    LineTo(dc, right, branch); LineTo(dc, right, unit(side, 10));
+    Ellipse(dc, unit(side, 1), unit(side, 10), unit(side, 6), unit(side, 15));
+    Ellipse(dc, unit(side, 10), unit(side, 10), unit(side, 15), unit(side, 15));
   } else if (strcmp(name, "panel") == 0) {
     Rectangle(dc, unit(side, 1), unit(side, 2), unit(side, 15), unit(side, 14));
     MoveToEx(dc, unit(side, 6), unit(side, 3), NULL); LineTo(dc, unit(side, 6), unit(side, 13));
   } else if (!strcmp(name, "file")) {
-    Rectangle(dc, unit(side, 3), unit(side, 1), unit(side, 14), unit(side, 16));
+    Rectangle(dc, unit(side, 3), unit(side, 1), unit(side, 14), unit(side, 15));
     MoveToEx(dc, unit(side, 6), unit(side, 6), NULL); LineTo(dc, unit(side, 11), unit(side, 6));
     MoveToEx(dc, unit(side, 6), unit(side, 9), NULL); LineTo(dc, unit(side, 11), unit(side, 9));
   } else if (strcmp(name, "down") == 0) {
@@ -247,8 +249,8 @@ static int stroke(HDC dc, const char *name, int x, int y, COLORREF color, int si
     MoveToEx(dc, unit(side, 4), unit(side, 6), NULL); LineTo(dc, unit(side, 12), unit(side, 6));
     MoveToEx(dc, unit(side, 4), unit(side, 9), NULL); LineTo(dc, unit(side, 9), unit(side, 9));
   } else if (!strcmp(name, "eye") || !strcmp(name, "hidden")) {
-    POINT eye[] = {{0,unit(side, 8)}, {unit(side, 4),unit(side, 1)}, {unit(side, 12),unit(side, 1)}, {unit(side, 16),unit(side, 8)},
-                   {unit(side, 12),unit(side, 15)}, {unit(side, 4),unit(side, 15)}, {0,unit(side, 8)}};
+    POINT eye[] = {{unit(side, 1),unit(side, 8)}, {unit(side, 4),unit(side, 1)}, {unit(side, 12),unit(side, 1)}, {unit(side, 15),unit(side, 8)},
+                   {unit(side, 12),unit(side, 15)}, {unit(side, 4),unit(side, 15)}, {unit(side, 1),unit(side, 8)}};
     PolyBezier(dc, eye, 7);
     Ellipse(dc, unit(side, 6), unit(side, 6), unit(side, 11), unit(side, 11));
     if (name[0] == 'h') {
@@ -324,13 +326,13 @@ static int stroke(HDC dc, const char *name, int x, int y, COLORREF color, int si
       MoveToEx(dc, left, height - unit(side, 2), NULL); LineTo(dc, left, height + unit(side, 2));
     }
   } else if (!strcmp(name, "keyboard")) {
-    Rectangle(dc, unit(side, 1), unit(side, 3), unit(side, 16), unit(side, 14));
+    Rectangle(dc, unit(side, 1), unit(side, 3), unit(side, 15), unit(side, 14));
     for (int i = 4; i <= 12; i += 4) {
       MoveToEx(dc, unit(side, i), unit(side, 6), NULL); LineTo(dc, unit(side, i + 1), unit(side, 6));
     }
     MoveToEx(dc, unit(side, 5), unit(side, 10), NULL); LineTo(dc, unit(side, 12), unit(side, 10));
   } else if (strcmp(name, "monitor") == 0) {
-    RoundRect(dc, unit(side, 1), unit(side, 2), unit(side, 16), unit(side, 12), unit(side, 3), unit(side, 3));
+    RoundRect(dc, unit(side, 1), unit(side, 2), unit(side, 15), unit(side, 12), unit(side, 3), unit(side, 3));
     MoveToEx(dc, unit(side, 8), unit(side, 11), NULL); LineTo(dc, unit(side, 8), unit(side, 14));
     MoveToEx(dc, unit(side, 4), unit(side, 14), NULL); LineTo(dc, unit(side, 12), unit(side, 14));
   } else if (!strcmp(name, "drive")) {
@@ -349,7 +351,7 @@ static int stroke(HDC dc, const char *name, int x, int y, COLORREF color, int si
     Ellipse(dc, unit(side, 1), unit(side, 1), unit(side, 15), unit(side, 15));
     MoveToEx(dc, unit(side, 8), unit(side, 1), NULL); LineTo(dc, unit(side, 8), unit(side, 8)); LineTo(dc, unit(side, 15), unit(side, 8));
   } else if (strcmp(name, "copy") == 0) {
-    RoundRect(dc, unit(side, 5), unit(side, 5), unit(side, 15), unit(side, 16), unit(side, 3), unit(side, 3));
+    RoundRect(dc, unit(side, 5), unit(side, 5), unit(side, 15), unit(side, 15), unit(side, 3), unit(side, 3));
     MoveToEx(dc, unit(side, 2), unit(side, 11), NULL); LineTo(dc, unit(side, 2), unit(side, 1)); LineTo(dc, unit(side, 10), unit(side, 1));
   } else if (strcmp(name, "model") == 0) {
     Ellipse(dc, unit(side, 1), unit(side, 1), unit(side, 15), unit(side, 15));

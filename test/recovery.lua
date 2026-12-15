@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-14
+Date: 2026-12-15
 File: recovery.lua
 Description: Verify archival consent, untouched XML, local repair draft creation and an explicitly requested loopback conversation from a recovery window.
 ]]
@@ -50,6 +50,13 @@ f.case("Recovery after a damaged INI", function(root, data)
     local main = f.control()
     local input = f.control(main, "Edit")
     assert(op(input, "text") == prompt)
+    assert(op(input, "first_line") == 0 and op(input, "highlighted") == 0)
+    local _, last, page_size = op(input, "viewport", 0)
+    assert(last and last > 0 and page_size >= 2, "long repair draft lacks a scroll bar")
+    op(input, "wheel", -1200)
+    assert(op(input, "first_line") == last, "repair draft cannot reach its final line")
+    op(input, "wheel", 1200)
+    assert(op(input, "first_line") == 0 and op(input, "text") == prompt)
     if private then
         op(input, "text", "")
         f.wire.private_paste(input)

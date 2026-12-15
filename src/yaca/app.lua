@@ -2280,7 +2280,7 @@ function M.start(argv)
         local function begin(text, send)
             local chat = use_session(app, sessions.new(app.workspace))
             if not chat then return end
-            native.ui_text(chat.window.input, text)
+            native.ui_text(chat.window.input, text, "start")
             chat.window.suggest(true)
             if send and on_submit(app, chat, util.lf(text), 1) then
                 native.ui_text(chat.window.input, "")

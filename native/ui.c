@@ -134,7 +134,9 @@ typedef struct ui_head {
  * @field resize_tick DWORD Last delivered top-level layout tick.
  * @field resize_queued int Whether an outstanding frame-size update still needs delivery.
  * @field paused int Chat reader has scrolled away from the live end.
- * @field wheel int Fractional wheel motion accumulated separately for each document.
+ * @field wheel int Fractional wheel motion accumulated separately for each document or draft.
+ * @field input_line int Cached height in physical pixels of a wrapped input line.
+ * @field input_height int Last requested primary draft height in logical pixels.
  * @field magnification int Optional local reading zoom percentage on top of the global text size.
  * @field theme_due int Deferred palette change for an inactive read-only view, two if fonts changed too.
  * @field zoom_wheel int Fractional Ctrl+wheel motion for the local reader.
@@ -229,6 +231,7 @@ typedef struct ui_handle {
   DWORD resize_tick;
   int resize_queued;
   int paused, chat, code, wheel, magnification, zoom_wheel, theme_due;
+  int input_line, input_height;
   int chapters, blocks, terminal;
   int copy_button, info_button, completed;
   DWORD page_turn;
@@ -2833,19 +2836,134 @@ static int l_ui_insert_path(lua_State *L)
   return 1;
 }
 
+#define YACA_INPUT_FIT (WM_APP + 24)
+
+/* Coalesce text, font and width changes after EDIT has updated its visual line breaks.
+ * @param input ui_handle* Native draft editor.
+ * @return void result No return value.
+ * @effect Posts at most one outstanding measurement to this editor.
+ */
+static void request_input_fit(ui_handle *input)
+{
+  if (!input->resize_queued && !input->sizing)
+    input->resize_queued = PostMessageW(input->window, YACA_INPUT_FIT, 0, 0) != 0;
+}
+
+/* Count complete display lines using the edit's actual font and formatting rectangle.
+ * @param input ui_handle* Multiline draft control.
+ * @return int result Number of complete lines, at least one on a very small desktop.
+ * @effect Caches the font height until the next font change.
+ * @ownership Restores the previous font and releases the temporary DC.
+ */
+static int input_page(ui_handle *input)
+{
+  HWND window = input->window;
+  if (!input->input_line) {
+    HDC dc = GetDC(window);
+    if (dc) {
+      HGDIOBJ old = SelectObject(dc, (HFONT)SendMessageW(window, WM_GETFONT, 0, 0));
+      TEXTMETRICW metrics;
+      if (GetTextMetricsW(dc, &metrics)) input->input_line = metrics.tmHeight;
+      if (old) SelectObject(dc, old);
+      ReleaseDC(window, dc);
+    }
+  }
+  RECT area = {0};
+  SendMessageW(window, EM_GETRECT, 0, (LPARAM)&area);
+  return max(1, (area.bottom - area.top) / max(1, input->input_line));
+}
+
+/* Show the native scroll thumb for overflow and reserve up to six lines in the main chat.
+ * @param id int Live draft handle with its initial size assigned.
+ * @return void result No return value.
+ * @effect Adjusts the bar only across a visibility change and reports changes in wrapped height.
+ */
+static void fit_input(int id)
+{
+  ui_handle *input = g_handles + id;
+  HWND window = input->window;
+  input->resize_queued = 0;
+  if (!input->placed || input->composing) return;
+  int lines = (int)SendMessageW(window, EM_GETLINECOUNT, 0, 0);
+  int page = input_page(input);
+  int overflow = lines > page;
+  if (!!(GetWindowLongW(window, GWL_STYLE) & WS_VSCROLL) != overflow) {
+    input->sizing = 1;
+    ShowScrollBar(window, SB_VERT, overflow);
+    input->sizing = 0;
+    lines = (int)SendMessageW(window, EM_GETLINECOUNT, 0, 0);
+  }
+  if (!overflow) input->wheel = 0;
+  if (input->chat) {
+    int height = lines < 3 ? 0 : MulDiv(min(lines, 6) * input->input_line, 96, g_dpi) + 3;
+    if (height != input->input_height) {
+      input->input_height = height;
+      yaca_event_push("ui", id, "draft_height", height, NULL, 0);
+    }
+  }
+}
+
+/* Accumulate high-resolution wheel packets without carrying motion across a reversal.
+ * @param view ui_handle* Document or draft receiving this movement.
+ * @param delta int Signed wheel units.
+ * @param lines UINT Requested lines per detent after resolving page mode.
+ * @return int result Signed whole lines, positive toward the bottom.
+ * @effect Keeps only the fraction that has not yet produced a full line.
+ */
+static int wheel_lines(ui_handle *view, int delta, UINT lines)
+{
+  if ((view->wheel > 0 && delta < 0) || (view->wheel < 0 && delta > 0)) view->wheel = 0;
+  view->wheel += delta * (int)min(lines, 1000);
+  int move = -(view->wheel / WHEEL_DELTA);
+  view->wheel %= WHEEL_DELTA;
+  return move;
+}
+
+/* Scroll only the wrapped draft, retaining the selection, focus and transcript position.
+ * @param input ui_handle* Draft that received the wheel gesture.
+ * @param delta int Signed Win32 wheel units.
+ * @return void result No return value.
+ * @effect Scrolls synchronously, stopping at a complete last page.
+ */
+static void scroll_input(ui_handle *input, int delta)
+{
+  UINT lines = 3;
+  SystemParametersInfoW(SPI_GETWHEELSCROLLLINES, 0, &lines, 0);
+  if (!lines) return;
+  HWND window = input->window;
+  int page = input_page(input);
+  int last = max(0, (int)SendMessageW(window, EM_GETLINECOUNT, 0, 0) - page);
+  if (!last) { input->wheel = 0; return; }
+  int first = (int)SendMessageW(window, EM_GETFIRSTVISIBLELINE, 0, 0);
+  int step = wheel_lines(input, delta, lines == WHEEL_PAGESCROLL ? (UINT)page : lines);
+  int move = max(-first, min(last - first, step));
+  if (move) SendMessageW(window, EM_LINESCROLL, 0, move);
+}
+
 /* Translate primary, Ctrl and Alt submission keys in the native multiline editor.
  * @param window HWND Input edit control.
  * @param message UINT Window message identifier.
  * @param wparam WPARAM Message-specific value; the virtual key or character.
  * @param lparam LPARAM Message-specific value.
  * @return LRESULT result Zero for swallowed keys, otherwise the original edit procedure result.
- * @effect Tracks composition and queues a submit notification outside IME composition.
+ * @effect Tracks composition, queues reflow and submission, and routes wheel motion to the draft.
  */
 static LRESULT CALLBACK input_proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
 {
   int shift = GetKeyState(VK_SHIFT) < 0;
   int control = GetKeyState(VK_CONTROL) < 0;
   int id = handle_id(window);
+  if (id && message == YACA_INPUT_FIT) { fit_input(id); return 0; }
+  if (id && (message == WM_SETFONT || message == WM_SIZE || message == WM_SETTEXT ||
+             message == WM_IME_ENDCOMPOSITION)) {
+    if (message == WM_SETFONT) g_handles[id].input_line = 0;
+    if (message == WM_SETTEXT) g_handles[id].wheel = 0;
+    request_input_fit(g_handles + id);
+  }
+  if (id && message == WM_MOUSEWHEEL && !(LOWORD(wparam) & (MK_SHIFT | MK_CONTROL))) {
+    scroll_input(g_handles + id, (short)HIWORD(wparam));
+    return 0;
+  }
   if (id && message == WM_IME_STARTCOMPOSITION) g_handles[id].composing = 1;
   if (id && g_handles[id].density && (message == WM_PAINT || message == WM_PRINTCLIENT)) {
     LRESULT painted = CallWindowProcW(g_edit_proc, window, message, wparam, lparam);
@@ -3710,7 +3828,10 @@ static LRESULT CALLBACK top_proc(HWND window, UINT message, WPARAM wparam, LPARA
         yaca_event_push("ui", control, "activate", 0, NULL, 0);
       } else if (code == BN_CLICKED) yaca_event_push("ui", control, "click", 0, NULL, 0);
       else if (code == CBN_SELCHANGE) yaca_event_push("ui", control, "select", 0, NULL, 0);
-      else if (code == EN_CHANGE) yaca_event_push("ui", control, "change", 0, NULL, 0);
+      else if (code == EN_CHANGE) {
+        if (choice->kind == UI_INPUT) request_input_fit(choice);
+        yaca_event_push("ui", control, "change", 0, NULL, 0);
+      }
     } else if (control >= 1401 && control <= 1408) {
       edit_command(window, control, 1);
     } else if (control == IDOK || control == IDCANCEL) {
@@ -3947,10 +4068,7 @@ static int document_wheel(ui_handle *view, int delta)
       return distance;
     }
   }
-  if ((view->wheel > 0 && delta < 0) || (view->wheel < 0 && delta > 0)) view->wheel = 0;
-  view->wheel += delta * (int)min(lines, 1000);
-  int move = -(view->wheel / WHEEL_DELTA);
-  view->wheel %= WHEEL_DELTA;
+  int move = wheel_lines(view, delta, lines);
   if (move) SendMessageW(view->window, EM_LINESCROLL, 0, move);
   if (move > 0) clamp_end(view->window);
   return move;
@@ -5422,7 +5540,7 @@ static int l_ui_create(lua_State *L)
   case UI_INPUT:
   case UI_MULTILINE:
     class_name = L"EDIT";
-    style |= WS_TABSTOP | (kind == UI_INPUT ? 0 : WS_VSCROLL) | ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN
+    style |= WS_TABSTOP | WS_VSCROLL | ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN
              | (option_flag(L, "readonly") ? ES_READONLY : 0);
     break;
   case UI_RICH:
@@ -5891,7 +6009,7 @@ static int l_ui_scale(lua_State *L)
 }
 
 /* Lua: ui_text(id, text?) sets the window text when given, otherwise returns it.
- * @param L lua_State* Lua state holding the handle id and optional UTF-8 text.
+ * @param L lua_State* Handle, optional UTF-8 text and optional "start" for a draft to review from its first line.
  * @return int result 0 values when setting, 1 value (the text) when reading.
  * @effect Changes the window text when setting.
  * @error Raises for an invalid handle, invalid Win32 text or failure to allocate the read buffer.
@@ -5908,8 +6026,11 @@ static int l_ui_text(lua_State *L)
     }
     SetWindowTextW(handle->window, text);
     if (handle->kind == UI_INPUT) {
-      int end = GetWindowTextLengthW(handle->window);
-      SendMessageW(handle->window, EM_SETSEL, end, end);
+      int start = lua_type(L, 3) == LUA_TSTRING && !strcmp(lua_tostring(L, 3), "start");
+      int caret = start ? 0 : GetWindowTextLengthW(handle->window);
+      SendMessageW(handle->window, EM_SETSEL, caret, caret);
+      /* Older EDIT controls can acknowledge EM_SCROLLCARET without moving after WM_SETTEXT. */
+      SendMessageW(handle->window, WM_VSCROLL, start || !caret ? SB_TOP : SB_BOTTOM, 0);
     }
     free(text);
     return 0;
@@ -8213,7 +8334,7 @@ static int l_ui_run(lua_State *L)
           if (!target_id) continue;
           ui_handle *under = g_handles + target_id;
           if (under->kind == UI_RICH || under->kind == UI_LIST || under->kind == UI_TREE ||
-              under->kind == UI_MULTILINE || (under->kind == UI_PAGE && under->form)) {
+              under->kind == UI_INPUT || under->kind == UI_MULTILINE || (under->kind == UI_PAGE && under->form)) {
             message.hwnd = target;
             break;
           }

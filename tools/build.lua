@@ -238,132 +238,20 @@ local function fetch(entry)
     return path
 end
 
--- Apply the Windows 2000 link baseline only to a private copy of the verified generator.
---@param checkout string Unmodified checkout of the latest qualified release.
---@param entry table Expected release identity.
+-- Use the exact committed launcher sources, ignoring worktree edits in the dependency cache.
+--@param checkout string LuaInstaller release checkout or explicit preview repository.
+--@param entry table Directory identity and verified commit.
 --@return string Build-local generator root.
---@effect Exports pinned sources, adapts x86 startup and losslessly compresses the optional relink archive.
---@error Fails when expected source anchors change so a new release cannot silently skip adaptation.
-local function legacy_target(checkout, entry)
-    local root = SRC .. "/" .. entry.directory .. "-w2k"
+--@effect Exports the selected tree without modifying the generator or the dependency checkout.
+--@error Stops if the selected revision cannot be exported.
+local function generator(checkout, entry)
+    local root = SRC .. "/" .. entry.directory .. "-generator"
     local archive = OBJ .. "/generator.tar"
     mkdir(OBJ)
     mkdir(root)
     run({ "git", "-C", checkout, "archive", "--format=tar", "-o", archive, entry.commit }, "export LuaInstaller")
     run({ (os.getenv("SystemRoot") or "C:/Windows") .. "/System32/tar.exe", "-xf", archive, "-C", root },
         "unpack verified LuaInstaller")
-    -- Replace one known generator fragment, rejecting an ambiguous future template.
-    --@param text string Original source.
-    --@param before string Literal release-specific fragment.
-    --@param after string Compatible replacement.
-    --@return string Updated generator source.
-    --@error Rejects missing or duplicated anchors.
-    local function replace(text, before, after)
-        local a, b = text:find(before, 1, true)
-        assert(a, "LuaInstaller template changed: " .. before)
-        assert(not text:find(before, b + 1, true), "ambiguous generator input")
-        return text:sub(1, a - 1) .. after .. text:sub(b + 1)
-    end
-    local toolchain = root .. "/src/toolchain.lua"
-    local flags = replace(read_file(toolchain), 'x86 = { major = "5", minor = "1", msvc = "5.01" }',
-        'x86 = { major = "5", minor = "0", msvc = "5.00" }')
-    flags = replace(flags, '"-Wl,--major-subsystem-version,"', '"-Wl,--gc-sections,--major-os-version,5,--minor-os-version,0,--major-subsystem-version,"')
-    write_file(toolchain, flags)
-    local onefile = root .. "/src/onefile.lua"
-    local stub = read_file(onefile)
-    local loader = { '    HMODULE security_api = GetModuleHandleW(L"advapi32.dll");' }
-    for _, symbol in ipairs({ "CreateWellKnownSid", "ConvertSidToStringSidA", "ConvertStringSecurityDescriptorToSecurityDescriptorA" }) do
-        stub = replace(stub, "!" .. symbol .. "(", "!optional_" .. symbol .. "(")
-        loader[#loader + 1] = '    __typeof__(&' .. symbol .. ') optional_' .. symbol .. ' = (__typeof__(&'
-            .. symbol .. '))(void *)GetProcAddress(security_api, "' .. symbol .. '");'
-        loader[#loader + 1] = '    if (!optional_' .. symbol .. ') return -1;'
-    end
-    local start = "static int luai_harden_private_handle(HANDLE handle) {"
-    stub = replace(stub, start, start .. "\n" .. table.concat(loader, "\n"))
-    -- A user-owned NTFS directory may grant WRITE_DAC without WRITE_OWNER. Still pin
-    -- and verify the owner and apply the same protected user/SYSTEM-only ACL. If the
-    -- owner differs, require the original privileges and owner reassignment to succeed.
-    local open_dir = [[    if (make_private) access |= READ_CONTROL | WRITE_DAC | WRITE_OWNER;
-    handle = luai_open_file(path, access, FILE_SHARE_READ | FILE_SHARE_WRITE,
-                         NULL, OPEN_EXISTING,
-                         FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
-                         NULL);]]
-    stub = replace(stub, open_dir, open_dir .. [[
-
-    if (make_private && handle == INVALID_HANDLE_VALUE && GetLastError() == ERROR_ACCESS_DENIED) {
-        handle = luai_open_file(path, access & ~WRITE_OWNER, FILE_SHARE_READ | FILE_SHARE_WRITE,
-                                NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
-    }]])
-    stub = replace(stub, [[    status = SetSecurityInfo(handle, SE_FILE_OBJECT,
-                             OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION
-                                 | PROTECTED_DACL_SECURITY_INFORMATION,
-                             token_user->User.Sid, NULL, private_dacl, NULL);]], [[    BOOL keep_owner = EqualSid(owner, token_user->User.Sid);
-    status = SetSecurityInfo(handle, SE_FILE_OBJECT,
-                            (keep_owner ? 0 : OWNER_SECURITY_INFORMATION) | DACL_SECURITY_INFORMATION
-                                | PROTECTED_DACL_SECURITY_INFORMATION,
-                            keep_owner ? NULL : token_user->User.Sid, NULL, private_dacl, NULL);]])
-    stub = replace(stub, "if (!SetFilePointerEx(handle, start, NULL, FILE_BEGIN)) return -1;",
-        "if (SetFilePointer(handle, start.LowPart, NULL, FILE_BEGIN) != 0) return -1;")
-    -- Compare the preliminary link with windres before sharing the resource body. The plain
-    -- payload generator exported for future relinks does not need the build-only module.
-    stub = replace(stub, "    local removed, remove_error = fs.removeFile(staged.executable)",
-        "    local linked = readFile(staged.executable, limit or 134217728)\n" ..
-        "    local removed, remove_error = fs.removeFile(staged.executable)")
-    stub = replace(stub, "local function generatePayloadInclude(files, payload_id, write)",
-        "local function generatePayloadInclude(files, payload_id, write, linked)")
-    stub = replace(stub, "        generatePayloadInclude(files, identity, write)",
-        "        generatePayloadInclude(files, identity, write, linked)")
-    stub = replace(stub, "    emitFileArrays(files, write)",
-        ("    local prepare = dofile(%q)\n    prepare(files, write, linked, %q)\n    emitFileArrays(files, write)")
-        :format(ROOT .. "/tools/relink.lua", OBJ .. "/package/relink.sha256"))
-    stub = replace(stub, "        if (luai_write_file(pins, bundle_dir, luai_files[i].path,", [=[
-        const unsigned char *bytes = luai_files[i].data;
-        unsigned char *temporary = NULL;
-#ifdef YACA_PACKED_EXPORT
-        if (yaca_exports[i][0] < luai_files[i].size) {
-            unsigned long length = (unsigned long)luai_files[i].size;
-            temporary = (unsigned char *)malloc(length);
-            if (!temporary || !yaca_restore_export(i, temporary)) {
-                free(temporary);
-                extract_result = -1;
-                break;
-            }
-            bytes = temporary;
-        }
-#endif
-        int yaca_result = luai_write_file(pins, bundle_dir, luai_files[i].path,]=])
-    stub = replace(stub, [[                            luai_files[i].data, luai_files[i].size,
-                            luai_files[i].executable) != 0) {]], [[                            bytes, luai_files[i].size,
-                            luai_files[i].executable);
-        free(temporary);
-        if (yaca_result != 0) {]])
-    stub = replace(stub, "#include <sddl.h>", "#include <sddl.h>\n" .. read_file(ROOT .. "/tools/relink.c"))
-    write_file(onefile, stub)
-    -- Store the generated Lua bootstrap deflated and inflate it once before parsing. The text is
-    -- identical after inflation; the temporary copy is released as soon as Lua has compiled it.
-    local launcher = root .. "/src/launcher.lua"
-    local generator = replace(read_file(launcher), '    emitBytes("luai_bootstrap", bootstrap, write)', [=[
-    local packed = require("yaca.test").deflate(bootstrap)
-    write("#include <zlib.h>\n#define YACA_PACKED_BOOTSTRAP " .. #bootstrap .. "UL\n\n")
-    emitBytes("luai_bootstrap", packed, write)]=])
-    generator = replace(generator,
-        '    return luaL_loadbufferx(L, (const char *)luai_bootstrap, luai_bootstrap_size, "@luainstaller-bootstrap", "t");', [=[
-#ifdef YACA_PACKED_BOOTSTRAP
-    uLongf length = YACA_PACKED_BOOTSTRAP;
-    unsigned char *text = (unsigned char *)malloc(length);
-    if (!text || uncompress(text, &length, luai_bootstrap, (uLong)luai_bootstrap_size) != Z_OK
-        || length != YACA_PACKED_BOOTSTRAP) {
-        free(text);
-        lua_pushliteral(L, "damaged application bootstrap");
-        return LUA_ERRSYNTAX;
-    }
-    int status = luaL_loadbufferx(L, (const char *)text, length, "@luainstaller-bootstrap", "t");
-    free(text);
-    return status;
-#else
-    return luaL_loadbufferx(L, (const char *)luai_bootstrap, luai_bootstrap_size, "@luainstaller-bootstrap", "t");
-#endif]=])
-    write_file(launcher, generator)
     return root
 end
 
@@ -388,7 +276,7 @@ local function fetch_luainstaller()
     end
     local head = capture('git -C "' .. path .. '" rev-parse HEAD'):gsub("%s+", "")
     if head ~= entry.commit then die("luainstaller commit " .. head .. " is not the pinned " .. entry.commit) end
-    return legacy_target(path, entry)
+    return generator(path, entry)
 end
 
 -- Extract a verified archive into build/src unless it is already there.
@@ -837,7 +725,7 @@ local function package(luainstaller, lua)
     local compiler = GCC
     local options = {
         "--static-module " .. quote("yaca.native=" .. PREFIX .. "/lib/libyaca.a"),
-        "--windows-subsystem gui --windows-utf8-args",
+        "--windows-subsystem gui --windows-utf8-args --windows-version 5.0 --gc-sections --compression zlib",
         "--windows-resource " .. quote(ROOT .. "/native/yaca.rc"),
     }
     for _, name in ipairs(SYSTEM_LIBRARIES) do options[#options + 1] = "--link-library " .. name end
@@ -926,16 +814,16 @@ local function main()
     local lpeg = extract(deps.lpeg, fetch(deps.lpeg))
     local pcre2 = extract(deps.pcre2, fetch(deps.pcre2))
     local yaml = extract(deps.libyaml, fetch(deps.libyaml))
-    local luainstaller
-    if PREVIEW then
-        if not arg[2] or not exists(arg[2] .. "/bin/luai.lua") then die("preview needs a LuaInstaller checkout") end
-        luainstaller = legacy_target(arg[2]:gsub("\\", "/"), { directory = "luainstaller-preview", commit = "HEAD" })
-    else
-        luainstaller = fetch_luainstaller()
-    end
     build_library(lua_dir, tls_dir, pem, markdown, expat, ssh, sqlite, lpeg, pcre2, yaml)
     local host_lua = build_host_lua(lua_dir)
     if arg[1] == "host" or arg[1] == "display" then return end
+    local luainstaller
+    if PREVIEW then
+        if not arg[2] or not exists(arg[2] .. "/bin/luai.lua") then die("preview needs a LuaInstaller checkout") end
+        luainstaller = generator(arg[2]:gsub("\\", "/"), { directory = "luainstaller-preview", commit = "HEAD" })
+    else
+        luainstaller = fetch_luainstaller()
+    end
     local exe = package(luainstaller, host_lua)
     run({ STRIP, "--strip-all", exe }, "strip")
     local imports = audit(exe)

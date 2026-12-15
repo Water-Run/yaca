@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-14
+Date: 2026-12-15
 File: deps.lua
 Description: Pinned third-party inputs of the yaca build. Every archive is verified by SHA-256 before use; luainstaller is pinned by tag and commit.
 ]]
@@ -102,11 +102,11 @@ return {
         license = "MPL-2.0",
     },
     luainstaller = {
-        version = "1.9.0",
+        version = "1.9.1",
         url = "https://github.com/Water-Run/luainstaller.git",
-        tag = "v1.9.0",
-        commit = "e30b1a0a12072575c3b7ab558f5c435c4062001f",
-        directory = "luainstaller-1.9.0",
+        tag = "v1.9.1",
+        commit = "97452437f1fda01aec2b13190be686f3e4bfd101",
+        directory = "luainstaller-1.9.1",
         license = "LGPL-3.0",
     },
 }

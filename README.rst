@@ -101,6 +101,10 @@ The **New chat** page opens first. Type a task, or click an example
 and edit it. When you send the first message, the tab becomes that
 conversation.
 
+Long drafts wrap. The editor grows upwards to show up to six lines
+where space allows. For longer text, use the wheel over the editor or
+drag its vertical scroll bar. The **Send** button stays in place.
+
 .. image:: docs/images/en/start.png
    :alt: New chat tab with the workspace, examples and task editor
    :align: center

@@ -45,7 +45,7 @@ Component                    Purpose                 License
 `zlib`_ 1.4                  Compression             zlib License
 `Mozilla CA list`_           Trusted certificates    Mozilla Public License
                                                      2.0
-`luainstaller`_ 1.9.0        Application launcher    GNU Lesser General
+`luainstaller`_ 1.9.1        Application launcher    GNU Lesser General
                                                      Public License v3.0
 `MinGW-w64`_                 Windows startup code    ZPL 2.1
 libgcc, GCC 16               Compiler runtime        GCC Runtime Library
@@ -56,7 +56,7 @@ The Mbed TLS entropy source is adapted for Windows XP. The certificate
 bundle is the Mozilla root list dated 2026-08-13, distributed by the
 curl project.
 
-The LuaInstaller launcher is adapted for optional Windows entry points,
+The LuaInstaller launcher uses optional Windows entry points,
 a compressed Lua bootstrap and compressed relinking materials. On export,
 the launcher can reconstruct the bootstrap array and the resource object
 from data already present in the executable. zlib is
@@ -96,7 +96,7 @@ copy here is a raster of the original SVG.
 .. _MD4C: https://github.com/mity/md4c/tree/v0.6.0
 .. _Mbed TLS: https://github.com/Mbed-TLS/mbedtls/tree/mbedtls-3.6.7
 .. _Mozilla CA list: https://curl.se/docs/caextract.html
-.. _luainstaller: https://github.com/Water-Run/luainstaller/tree/v1.9.0
+.. _luainstaller: https://github.com/Water-Run/luainstaller/tree/v1.9.1
 .. _MinGW-w64: https://www.mingw-w64.org/
 
 
