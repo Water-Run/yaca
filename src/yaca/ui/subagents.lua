@@ -320,7 +320,7 @@ function M.panel(app)
                 or agent_chat.state(row)
             if main and chat.parent_reply and not approval then signal, state = 1, t("multi_unread") end
             local label = main and t("multi_parent") or row.number and (row.number .. "   " .. row.title) or row.title
-            if not main and row.role and row.role ~= "general" then
+            if not main and row.number and row.role and row.role ~= "general" then
                 label = row.number .. "   " .. t("worker_" .. row.role) .. "  ·  " .. row.title
             end
             local line = state .. "   ·   " .. agent_chat.mode(mode)

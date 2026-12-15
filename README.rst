@@ -847,7 +847,8 @@ right shows the primary agent and the subagents in this chat. Select an
 agent to display its conversation and editor in the center. Each agent
 keeps a separate draft. In narrow windows the panel closes on selection.
 
-Choose **New subagent**, enter a task and click **Assign**. While it runs,
+Choose **New subagent**, select a role, enter a task and click **Assign**.
+You can check the effective permissions before sending. While it runs,
 use **Guide** to send instructions before its next model request. Once
 it finishes, **Follow up** continues that agent's conversation. Results
 return to the main chat. Point to a message and click **Info** to check
@@ -864,12 +865,23 @@ a change with a file tool, another cannot change that path, its parent
 directories or its contents. This check does not cover commands or
 scripts. Give each task a separate area of work.
 
+Type ``/sub --resume=1 Reread the log and compare the results`` to
+guide or follow up with agent 1 in this chat, even in manual-only mode.
+An invalid number or a closed agent leaves the draft in place without
+contacting a model.
+
 When automatic delegation is allowed, the main model can follow up by
 number with a finished subagent still open in the same chat. The role
 and access limit stay in effect. Follow-ups use that agent's own
 conversation. New agents do not receive a full copy of the main chat.
 Point to the status below the subagent title to see its role, active
 prompt style and cumulative usage.
+
+Parallel results are reported in assignment order. While other agents
+are still working, completed results are saved with the main chat.
+After an unexpected exit, reopen the chat to inspect these results.
+Unfinished tasks are marked as interrupted. Check any changes already
+made before assigning more work.
 
 Click **×** beside a subagent to close it. If it is running, confirm
 before stopping it. Select a closed agent in **History** to reopen it

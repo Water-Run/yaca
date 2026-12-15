@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-15
+Date: 2026-12-16
 File: agent_panel.lua
 Description: Verify child-targeted input, history restoration, approvals and individual cancellation with a private desktop and loopback-only provider.
 ]]
@@ -277,3 +277,42 @@ end
 f.case(protocol .. " child continuation, guidance and recovery", continuation)
 f.case(protocol .. " confirm close during sibling approval", close_one)
 f.case(protocol .. " live child access ceiling", restrict)
+
+-- Choose an immutable reviewer in the actual central editor and verify both tool schemas and XML.
+--@param root string Fixture installation, also the work directory.
+--@param data string Private settings directory.
+--@return nil No return value.
+--@effect Exercises the four roles with one locally requested, isolated model exchange.
+--@error Rejects a hidden choice, wrong parent handoff, stale permission display or unrecoverable role.
+f.case(protocol .. " specialist editor", function(root, data)
+    f.configure(data, f.wire.listen(), protocol, nil, "[Subagents]\r\nInitiative=0\r\nPolicy=inherit\r\n")
+    f.start(root, root)
+    local main = f.control()
+    local panel = f.menu(main, 1034, "Multi-agent panel")
+    f.click(panel, "New subagent")
+    local page = f.control(main, nil, "Subagent chat")
+    local input = f.control(page, "Edit")
+    op(input, "text", "REVIEW_FIXTURE")
+    for _, role in ipairs({ "Explore", "General", "Implement", "Review" }) do
+        local choice = f.control(page, "Button", role)
+        assert(op(choice, "point", 1) == 1, role)
+        local bound = (role == "Review" or role == "Explore") and "Readonly" or "Std"
+        f.control(page, "Button", "Access  " .. bound)
+        assert(op(input, "text") == "REVIEW_FIXTURE", "lost role draft")
+    end
+    f.click(page, "Assign")
+    local client, body = request("REVIEW_FIXTURE")
+    check_tools(body, false)
+    assert(json.encode(body):find("child agent #1 (review)", 1, true))
+    assert(not f.find(page, "Button", "Implement"))
+    f.answer(client, f.stream(protocol, "REVIEW_EVIDENCE"))
+    local parent, receipt = request("REVIEW_EVIDENCE")
+    assert(not receipt.tools and json.encode(receipt.messages):find("--role=review", 1, true))
+    f.answer(parent, f.stream(protocol, "REVIEW_RECEIVED"))
+    f.click(page, "Primary agent")
+    f.finished(main, "REVIEW_RECEIVED")
+    local row = assert(sessions.load(data, sessions.list(data)[1].id)).workers[1]
+    assert(row.role == "review" and row.mode == "readonly" and row.answer == "REVIEW_EVIDENCE")
+    op(main, "menu", 1005)
+    f.exit(0)
+end)

@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-15
+Date: 2026-12-16
 File: scenarios.lua
 Description: Opt-in live tests on a private desktop. A test-only loopback relay supplies a short-lived bearer token. No user profiles, model text, tool arguments or response bodies are logged.
 ]]
@@ -214,7 +214,8 @@ for _, style in ipairs(config.styles) do
         local row = assert(chat.workers and chat.workers[1], "child missing")
         assert(used.delegate == 1 and not used.read and #chat.workers == 1)
         assert(row.mode == "readonly" and row.role == "explore" and row.steps >= 1 and row.state == "done")
-        assert(row.answer:find(marker, 1, true) and text:find(marker, 1, true), "invented or missing evidence")
+        assert(row.answer:find(marker, 1, true), "child omitted or changed the exact file identifier")
+        assert(text:find(marker, 1, true), "parent omitted or changed the exact child identifier")
         close(main)
     end
 end
@@ -236,9 +237,18 @@ function cases.childResume(root, data)
         "asking it to read b.txt, then report both its earlier identifier and the new one. Do not read files yourself.")
     assert(#chat.workers == 1 and used.delegate == 1 and not used.read, "expected one resumed child")
     local job = chat.workers[1]
-    assert(job.role == "explore" and job.mode == "readonly" and job.steps >= 2 and job.state == "done")
-    assert(job.answer:find(a, 1, true) and job.answer:find(b, 1, true))
-    assert(text:find(a, 1, true) and text:find(b, 1, true))
+    assert(job.role == "explore" and job.mode == "readonly", "role or permission changed")
+    assert(job.state == "done", "resumed task did not finish")
+    assert(job.steps > first.workers[1].steps, "resumed child did not use a fresh tool")
+    local retained = false
+    for _, previous in ipairs(job.dialogue) do
+        if previous.role == "assistant" and previous.content == first.workers[1].answer
+            and previous.content:find(a, 1, true) then retained = true end
+    end
+    assert(retained, "original child evidence lost")
+    assert(job.answer:find(a, 1, true), "child omitted previous identifier")
+    assert(job.answer:find(b, 1, true), "child omitted new identifier")
+    assert(text:find(a, 1, true) and text:find(b, 1, true), "parent omitted one or both identifiers")
     close(main)
 end
 
@@ -266,6 +276,30 @@ function cases.manual(root, data)
     local chat, answer, tools = turn(main, data, "From memory, repeat both identifiers in order. Use no tools.")
     assert(not next(tools) and #chat.workers == 2)
     for _, value in ipairs(values) do assert(answer:find(value, 1, true), "missing child result in follow-up") end
+    close(main)
+end
+
+-- Follow up by local number without granting the parent any choice of target or tools.
+--@param root string Private portable installation.
+--@param data string Adjacent disposable profile.
+--@return nil No return value.
+--@effect Reads two synthetic marker files in the same child history under manual-only policy.
+--@error Rejects a missing fresh observation, wrong destination or loss of the earlier marker.
+function cases.childDirect(root, data)
+    local main, work = start(root, data, { children = 1, manual = true, style = "DSH" })
+    local old, new = "OLD_" .. util.hex(native.random_bytes(4)), "NEW_" .. util.hex(native.random_bytes(4))
+    local path = util.join(work, "proof.txt")
+    assert(native.fs_write(path, old, true))
+    local first, text = turn(main, data, "/sub --role=explore Read proof.txt and return the exact value.")
+    assert(text:find(old, 1, true) and first.workers[1].answer:find(old, 1, true))
+    assert(native.fs_write(path, new))
+    local next_chat, report, used = turn(main, data, "/sub --resume=1 Read proof.txt again. " ..
+        "Return the previous and new exact values side by side.")
+    local row = next_chat.workers[1]
+    assert(used.delegate == 1 and not used.read and #next_chat.workers == 1)
+    assert(row.steps > first.workers[1].steps and row.state == "done", "no fresh observation")
+    assert(row.answer:find(old, 1, true) and row.answer:find(new, 1, true), "child lost one value")
+    assert(report:find(old, 1, true) and report:find(new, 1, true), "parent lost one value")
     close(main)
 end
 

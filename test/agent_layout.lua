@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-15
+Date: 2026-12-16
 File: agent_layout.lua
 Description: Check first display, resizing, folding and reopening of an already completed subagent's Markdown blocks on a private Windows desktop.
 ]]
@@ -103,6 +103,36 @@ local function visit()
     wait(90)
     pane.select(chat, sample)
     verify("reopened")
+    pane.select(chat, nil)
+    op(main, "scale_test", dpi, 1030, 696)
+    wait(180)
+    pane.open(chat)
+    wait(160)
+    local panel = assert(driver.find(main, "YacaWindow", t("multi_panel")))
+    op(assert(driver.find(panel, "Button", t("multi_new"))), "click")
+    wait(180)
+    local page = assert(driver.find(main, "YacaWindow", t("multi_child")))
+    local input = assert(driver.find(page, "Edit"))
+    local draft = lang == "zh" and "复核备份报告中的失败记录" or "Check the backup report"
+    op(input, "text", draft)
+    for _, key in ipairs({ "implement", "general", "explore", "review" }) do
+        local choice = assert(driver.find(page, "Button", t("worker_" .. key)), key)
+        assert(op(choice, "point", 1) == 1, "clipped role " .. key)
+        wait(90)
+        assert(chat.worker and chat.worker.role == key and chat.worker.fresh)
+    end
+    assert(op(input, "text") == draft)
+    local status
+    for _, label in ipairs(op(page, "children")) do
+        if op(label, "class") == "Static" and op(label, "text"):find(t("worker_review"), 1, true) then
+            status = op(label, "text")
+            if status:find("Readonly", 1, true) then break end
+        end
+    end
+    assert(status and status:find(t("not_configured"), 1, true), "missing unconfigured model label")
+    local w, h, pixels = driver.capture(page, true)
+    require("tools.png").write(util.join(output, "roles.png"), w, h, pixels)
+    print("role selection PASS", lang, dpi)
     native.ui_quit(0)
 end
 

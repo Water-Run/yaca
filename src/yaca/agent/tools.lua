@@ -921,12 +921,13 @@ M.delegate = {
     -- Delegate only through the current agent. A direct or nested call cannot mint its own context.
     --@param context table Turn with optional delegation function.
     --@param args table Validated child tasks.
+    --@param slot table|nil Parent result placeholder for an intermediate checkpoint.
     --@return string Ordered results or denial reason.
     --@return boolean Whether any request failed or was denied.
     --@effect May start independent requests and authorized tools, then waits for the batch to settle.
-    run = function(context, args)
+    run = function(context, args, slot)
         if not context.delegate then return "Delegation unavailable.", true end
-        return context.delegate(args)
+        return context.delegate(args, slot)
     end,
 }
 

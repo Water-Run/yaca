@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-15
+Date: 2026-12-16
 File: teams.lua
 Description: Drive the real child loops with deterministic model replies, overlapping file targets, forged resumes, competing approvals and bounded reports.
 ]]
@@ -10,6 +10,7 @@ local native = require("yaca.native")
 local model = require("yaca.model")
 local team = require("yaca.agent.team")
 local delegate = require("yaca.agent.delegate")
+local sched = require("yaca.sched")
 local loop = require("yaca.agent.loop")
 local compact = require("yaca.agent.compact")
 local tools = require("yaca.agent.tools")
@@ -52,7 +53,9 @@ model.complete = function(options, system, messages, definitions, hooks)
     seen[#seen + 1] = { system = system, tools = schema, messages = json.encode(messages) }
     local next_reply = table.remove(responses, 1)
     if next_reply == false then return nil, "HTTP 503: PRIVATE_DIAGNOSTIC" end
-    return assert(next_reply, "unexpected child or repeated parent call")
+    assert(next_reply, "unexpected child or repeated parent call")
+    if next_reply.wait then sched.wait(next_reply.wait) end
+    return next_reply
 end
 
 -- Start an isolated, synthetic primary agent with a deliberately pending change of prompt style.
@@ -129,6 +132,8 @@ test("atomic resume routing and child accounting across restart", function()
     assert(seen[6].messages:find("FIRST_ONLY") and not seen[6].messages:find("SECOND_ONLY"))
     assert(not seen[6].tools.write and not seen[6].tools.delegate)
     equal(one.answer, "CONTINUED")
+    local report = assert(json.decode(b.session.messages[#b.session.messages - 1].content)).agent_reports[1]
+    assert(report.id == 1 and report.previous == "FIRST_ONLY" and report.answer == "CONTINUED")
     equal(one.usage.input, 22)
     equal(one.usage.output, 8)
     equal(two.answer, "SECOND_ONLY")
@@ -223,15 +228,179 @@ test("role schema and explicit dispatch intent", function()
         assert(not tools.arguments(tools.delegate, json.encode({ tasks = json.array({ args }) })))
     end
     assert(not delegate.valid({ { task = "same", resume = 1 }, { task = "other", resume = 1 } }, 3))
-    local task, role = delegate.manual_role("--role=review 检查变更")
+    local a = parent("Pi")
+    a.session.workers = { { number = 1 }, { number = 2, closed = true } }
+    local task, role = delegate.assignment(a, "--role=review 检查变更")
     assert(task == "检查变更" and role == "review")
-    assert(select(3, delegate.manual_role("--role=unknown work")) == "workers_bad_role")
+    assert(select(4, delegate.assignment(a, "--role=unknown work")) == "workers_bad_role")
+    assert(select(3, delegate.assignment(a, "--resume=1 check")) == a.session.workers[1])
+    assert(select(4, delegate.assignment(a, "--resume=2 check")) == "workers_missing")
+    assert(select(4, delegate.assignment(a, "--resume=0 check")) == "workers_bad_number")
+    assert(select(4, delegate.assignment(a, "--resume=99 check")) == "workers_bad_number")
     for _, refusal in ipairs({ "禁用子代理", "本次不要调用子代理", "子代理先关闭，改为手动", "No delegation." }) do
         assert(not delegate.requested({ { role = "user", content = refusal } }, true), refusal)
     end
     for _, text in ipairs({ "Explain how to use a subagent", "说明子代理的作用", "Show " .. string.char(96) .. "use a subagent" .. string.char(96) }) do
         assert(not delegate.requested({ { role = "user", content = text } }), text)
     end
+end)
+
+-- Read a real XML checkpoint while the rest of the batch is still waiting for a model.
+--@param none Uses a private conversation and one explicitly suspended model response.
+--@return nil No return value.
+--@effect Saves partial and final checkpoints, then releases the waiting coroutine.
+--@error Rejects a lost completed child, a fabricated second result, double accounting or a replay.
+test("completed child survives a sibling interruption", function()
+    local a = parent("OpenCode")
+    local late = answer("LATE")
+    late.wait = "child-late"
+    responses = { batch({ task = "now" }, { task = "later" }), answer("DURABLE"), late, answer("summary") }
+    assert(loop.submit(a, "check both"))
+    local snapshot = assert(sessions.load(data, a.session.id))
+    assert(a.running and sched.wake("child-late"))
+    equal(snapshot.workers[1].answer, "DURABLE")
+    equal(snapshot.workers[1].state, "done")
+    equal(snapshot.workers[2].state, "interrupted")
+    local slot = snapshot.messages[3]
+    local reports = assert(json.decode(slot.content)).agent_reports
+    assert(slot.is_error and reports[1].answer == "DURABLE" and reports[2].state == "interrupted")
+    assert(not slot.content:find("LATE"))
+    assert(not a.running and not a.session.messages[3].is_error)
+    equal(a.session.usage.input, 44)
+    equal(delegate.active(), 0)
+end)
+
+-- Preserve the manual handoff boundary even when guidance arrives before the report.
+--@param none Uses an explicitly suspended worker and a hostile report decision.
+--@return nil No return value.
+--@effect Sends guidance and tries to write only to a synthetic fixture path.
+--@error Rejects authority gained via guidance, a late write or stale reporting state.
+test("manual report stays tool free after steering", function()
+    local a = parent("CodeX")
+    local waiting = answer("RETURNED")
+    waiting.wait = "child-guide"
+    a.settings.user_rules.Write = "allow"
+    responses = { waiting, answer("write", { path = "manual-forbidden.txt", content = "no" }) }
+    assert(loop.assign(a, "/sub run", "run"))
+    assert(loop.steer(a, "Report concisely", "guide"))
+    assert(sched.wake("child-guide"))
+    assert(not a.running and a.failed and not next(seen[2].tools))
+    assert(not native.fs_stat(util.join(root, "manual-forbidden.txt")))
+    responses = { answer("normal") }
+    assert(loop.submit(a, "new request"))
+    assert(seen[3].tools.delegate and not a.failed)
+end)
+
+-- Fail the group publication after preparing a continuation and a second, fresh task.
+--@param none Uses an in-memory failure stub and a completed local worker.
+--@return nil No return value.
+--@effect Attempts to publish two synthetic assignments but contacts no endpoint.
+--@error Rejects leaked slots, a lost draft, mutated history or a child started before publication.
+test("failed group publication rolls back continuations and slots", function()
+    local a = parent("Pi")
+    local row = { number = 1, title = "prior", task = "check", steps = 1, role = "review",
+        mode = "readonly", requested = "readonly", answer = "OLD", state = "done", trace = "+ read",
+        dialogue = {}, draft = "KEEP", at = 123, finished = 456 }
+    a.session.workers = { row }
+    -- Reject the checkpoint before any model work may begin.
+    --@param agent table Issuing primary agent.
+    --@return boolean Always false to emulate an unavailable portable volume.
+    --@effect Simulates a concurrent draft edit while the checkpoint is outstanding.
+    a.publish = function(agent)
+        row.draft = "NEW DRAFT"
+        return false
+    end
+    local _, failed = delegate.run(a, { tasks = { { task = "continue", resume = 1 }, { task = "fresh" } } }, loop)
+    assert(failed and a.save_failed and not a.children and not a.canceller)
+    assert(#a.session.workers == 1 and row == a.session.workers[1])
+    assert(row.draft == "NEW DRAFT" and row.answer == "OLD" and row.finished == 456 and #row.dialogue == 0)
+    assert(row.state == "done" and #seen == 0 and delegate.active() == 0)
+end)
+
+-- Compare actual tool authority with every combination of preset, policy, specialist and cap.
+--@param none Iterates all five capability axes and several non-comparable User matrices.
+--@return nil No return value.
+--@error Rejects a widened effective rule, a misleading displayed mode or writable review work.
+test("subagent permission intersections across every role", function()
+    local permission = require("yaca.agent.permission")
+    local rank = { allow = 1, review = 2, confirm = 3, deny = 4 }
+    for _, profile in ipairs(permission.order) do
+        for _, custom in ipairs({
+            { Read = "confirm", Write = "allow", Delete = "deny", Shell = "review", OutsideWorkspace = "confirm" },
+            { Read = "allow", Write = "deny", Delete = "review", Shell = "confirm", OutsideWorkspace = "deny" },
+        }) do
+            for _, policy in ipairs({ "auto", "fixed", "inherit" }) do
+                for _, requested in ipairs(permission.order) do
+                    for _, cap in ipairs({ false, "standard", "readonly", "user" }) do
+                        for _, role in ipairs(team.roles) do
+                            local parent_settings = { permission = profile, user_rules = custom, sub_policy = policy,
+                                sub_mode = "yolo" }
+                            local mode, rules = delegate.effective(parent_settings, { requested = requested, cap = cap, role = role })
+                            local exposed = permission.matrix(mode, rules)
+                            local target = policy == "fixed" and "yolo" or policy == "auto" and requested or profile
+                            for _, axis in ipairs(permission.axes) do
+                                local expected = math.max(rank[permission.matrix(profile, custom)[axis]],
+                                    rank[permission.matrix(target, custom)[axis]],
+                                    cap and rank[permission.matrix(cap, custom)[axis]] or 1,
+                                    team.readonly(role) and rank[permission.matrix("readonly")[axis]] or 1)
+                                equal(rank[rules[axis]], expected, axis)
+                                equal(exposed[axis], rules[axis], "advertised " .. axis)
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+end)
+
+-- Saturate one shared pool, then observe live schema capacity and a forged second-tab batch.
+--@param none Uses independent scheduler wait keys for two child model streams.
+--@return nil No return value.
+--@effect Starts two parent conversations and releases their synthetic replies in reverse order.
+--@error Rejects overbooking, a leaked worker, stale schema capacity or reordered evidence.
+test("shared child slots across primary chats", function()
+    local a, b = parent("Pi"), parent("OpenCode")
+    a.settings.sub_limit, b.settings.sub_limit = 2, 2
+    local first, second = answer("FIRST"), answer("SECOND")
+    first.wait, second.wait = "busy-one", "busy-two"
+    responses = { batch({ task = "one" }, { task = "two" }), first, second,
+        batch({ task = "forged" }), answer("refused"),
+        batch({ task = "extra" }, { task = "extra2" }), answer("over limit"), answer("merged") }
+    assert(loop.submit(a, "parallel"))
+    equal(delegate.active(), 2)
+    assert(loop.submit(b, "saturated"))
+    assert(not seen[4].tools.delegate and not b.session.workers)
+    assert(sched.wake(second.wait))
+    equal(delegate.active(), 1)
+    assert(loop.submit(b, "one spare"))
+    equal(seen[6].tools.delegate.parameters.properties.tasks.maxItems, 1)
+    assert(not b.session.workers and not b.running)
+    assert(sched.wake(first.wait))
+    equal(delegate.active(), 0)
+    local ordered = assert(json.decode(a.session.messages[3].content)).agent_reports
+    assert(ordered[1].answer == "FIRST" and ordered[2].answer == "SECOND")
+end)
+
+-- A progress sentence accompanying a tool request must not become a successful answer by accident.
+--@param none Uses a local read followed by an empty child decision and an explicit follow-up.
+--@return nil No return value.
+--@effect Produces a failed child result and resumes the same record after the parent has acknowledged it.
+--@error Rejects a false success, lost partial result or an unconditional replay after failure.
+test("empty final child reply cannot certify earlier progress", function()
+    local a = parent("Codewhale")
+    local checking = answer("list", { path = "." })
+    checking.text = "I will check."
+    responses = { batch({ task = "inspect" }), checking, answer("  "), answer("ack"),
+        batch({ task = "check effects", resume = 1 }), answer("recovered"), answer("ack") }
+    assert(loop.submit(a, "inspect"))
+    local receipt = assert(json.decode(a.session.messages[3].content)).agent_reports[1]
+    equal(receipt.state, "error")
+    equal(receipt.partial, checking.text)
+    assert(not receipt.answer and a.session.messages[3].is_error)
+    assert(loop.submit(a, "continue"))
+    assert(seen[6].system:find("preceding attempt did not complete", 1, true))
+    equal(a.session.workers[1].answer, "recovered")
 end)
 
 model.complete = prior

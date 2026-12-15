@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-15
+Date: 2026-12-16
 File: app.lua
 Description: Application frame, independent conversation agents and embedded utility pages. Shared preferences propagate between turns while live permissions stay local to each chat.
 ]]
@@ -1684,11 +1684,11 @@ end
 local function on_submit(app, chat, text, priority)
     local command, body = commands.parse(text, chat.settings.prefix)
     local pictures = chat.window.images
-    local role
+    local role, target
     if command == "subagent" then
         local issue
-        body, role, issue = delegate.manual_role(body)
-        issue = issue or pictures and "workers_text" or delegate.manual_issue(chat.agent, body)
+        body, role, target, issue = delegate.assignment(chat.agent, body)
+        issue = issue or pictures and "workers_text" or delegate.manual_issue(chat.agent, body, target)
         if not issue and chat.agent.running and not loop.can_steer(chat.agent) then issue = "busy" end
         if issue then
             native.ui_text(chat.window.status, t(issue))
@@ -1794,9 +1794,10 @@ local function on_submit(app, chat, text, priority)
     if not keys.ready(app.root, chat.settings, resume) then return false end
     if command == "ask" then return question.open(chat, body) end
     if command == "subagent" then
-        local queued = chat.agent.running
-        if not queued then remember_workspace(app, chat.session.workspace) end
-        local accepted = loop.assign(chat.agent, text, body, nil, role)
+        local live = target and chat.agent.children and chat.agent.children[target]
+        local queued = chat.agent.running and not live
+        if not chat.agent.running then remember_workspace(app, chat.session.workspace) end
+        local accepted = loop.assign(chat.agent, text, body, target, role)
         if accepted then
             if queued then native.ui_text(chat.window.status, t("workers_queued")) end
             sound.play("sent")
@@ -1996,7 +1997,8 @@ function M.start(argv)
         end
         if not keys.ready(app.root, chat.settings, resume) then return end
         local fresh = row.fresh ~= nil
-        local label = fresh and (chat.settings.prefix .. "sub " .. text) or (t("multi_follow", row.title) .. "\n" .. text)
+        local selector = row.role and row.role ~= "general" and ("--role=" .. row.role .. " ") or ""
+        local label = fresh and (chat.settings.prefix .. "sub " .. selector .. text) or (t("multi_follow", row.title) .. "\n" .. text)
         if not chat.agent.running then remember_workspace(app, chat.session.workspace) end
         if not loop.assign(chat.agent, label, text, row) then editor.hint(t("busy"), true) return end
         if editor.row == row and util.trim(util.lf(native.ui_text(editor.input))) == text then

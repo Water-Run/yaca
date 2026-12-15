@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-15
+Date: 2026-12-16
 File: package_release.lua
 Description: Validate all public version markers and stage one audited Win32 GUI image with a separate GitHub release description, using only the existing Lua build host.
 ]]
@@ -48,7 +48,7 @@ local function check_version()
 end
 
 -- Verify the final PE, hash it once and publish an exact program copy and separate release notes.
---@param none Reads the current build output.
+--@param none Reads the current build output, or a separate audited image with --candidate.
 --@return nil No return value.
 --@effect Atomically writes each generated file without removing extra files or changing the running program.
 --@error Rejects an unexpected architecture, an occupied release directory or failed publication.
@@ -60,13 +60,14 @@ local function stage()
     assert(exe:sub(1, 2) == "MZ" and exe:sub(offset, offset + 5) == "PE\0\0\x4c\x01"
         and string.unpack("<I2", exe, offset + 24) == 0x10b and string.unpack("<I2", exe, offset + 92) == 2,
         "Expected a 32-bit Intel Windows GUI executable")
-    local folder = "build\\release\\v" .. version
+    local digest = util.hex(native.sha256(exe)):lower()
+    local folder = arg[1] == "--candidate" and ("build\\packages\\v" .. version .. "-" .. digest:sub(1, 12))
+        or ("build\\release\\v" .. version)
     assert(fsx.mkdirs(folder))
     assert(not native.fs_stat(folder).reparse, "Release folder is a link")
     for _, item in ipairs(assert(native.fs_list(folder))) do
         assert(item.name == "yaca.exe" and not item.dir and not item.reparse, "Unexpected release asset")
     end
-    local digest = util.hex(native.sha256(exe)):lower()
     local home = "https://github.com/Water-Run/yaca/blob/v" .. version .. "/"
     local notes = string.format([[# yaca %s
 

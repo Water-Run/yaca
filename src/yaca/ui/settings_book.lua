@@ -240,6 +240,10 @@ new computer before discarding the old copy.
 现场排障时，**DSH** 和 **Pi** 的步骤较为克制；开发和修复代码时，**CodeX** 和
 **OpenCode** 更重视测试与复查。
 
+风格也用于主模型派工、子代理执行和结果汇报。新建子代理时可选择通用、
+调查、实施或复核。调查和复核只能读取。主代理可以按编号追问同一对话中
+已结束且未关闭的子代理。职责与权限上限保留。详见入门第 5.6 节。
+
 ## 常设规则
 常设规则写进每一次请求，对所有对话和模式都有效。它们约束模型的做法，但不是
 权限：规则不能放开被禁止的操作，程序也不会依据规则拦截操作。
@@ -306,6 +310,12 @@ changes no permission. The initial style is **Codewhale**.
 For on-site troubleshooting, **DSH** and **Pi** take measured steps; for
 development and code fixes, **CodeX** and **OpenCode** put more weight on
 tests and review.
+
+The style also guides the parent when assigning work, the child during
+execution and the final report. Choose General, Explore, Implement or Review
+before sending. Explore and Review are read-only. The parent can follow up
+with an open, finished subagent in the same chat by number. The role and
+access limit remain in effect. See section 5.6 in Getting started.
 
 ## Standing rules
 Standing rules are included in every request and apply to all chats and modes.

@@ -77,7 +77,9 @@ lua55 tools/build.lua dist
 补齐为四段，XML 对话格式及第三方组件各用自己的版本。
 若标准输出仍由用户运行，先执行 `lua55 tools/build.lua candidate`，
 再执行 `build/host/lua.exe tools/package_release.lua --candidate`。
-这只改变已审计程序的来源，发行目录仍为 `build/release/v1.0`。
+候选件单独写入 `build/packages/v1.0-<SHA-256 前 12 位>/yaca.exe`。
+若已运行过正式暂存目录的程序，目录内可能有便携数据。候选打包不
+触碰该目录，正式打包仍要求 `build/release/v1.0` 内没有附加文件。
 发布前的核对流程见 [发行约定](RELEASE.md)。`clean` 只清理对应版本的指定产物，
 不递归清理发行目录和便携数据。
 
@@ -204,6 +206,8 @@ build/host/lua.exe test/shells.lua
 | `test/trial.lua` | 临时对话、连接别名、URL 补全、自定义思考等级、消息与代码排版、清空、流式停止和历史隔离。第二参数为协议 |
 | `test/subagents.lua` | 第二参数为 openai 或 anthropic。手动派遣、忙时排队、仅手动模式、主对话汇报、中断恢复、并行请求、权限变更、停止及禁用时的历史 |
 | `test/agent_panel.lua` | 第二参数为 openai 或 anthropic。核对中央对话切换、各自草稿、补充与追问、主代理汇报、重启恢复、逐项权限上限、并行审批中取消及确认关闭 |
+| `test/teams.lua` | 由单元入口调用。五种启动风格、职责约束、跨会话名额、错序汇报、权限矩阵、写入重叠、排队取消、保存失败与小窗口裁剪 |
+| `test/team_recovery.lua` | 第二参数为 openai 或 anthropic。在两个代理中伪造越权写入，待只读代理完成后强退私有程序。重开核对完成和中断的状态，显式续问原编号 |
 | `test/agent_layout.lua` | 私有显示宿主传入语言、主题、DPI。测量已完成子代理首次打开、收起和展开右栏、缩放、切换代理后的代码块边界及复制目标 |
 | `test/ssh_pair.lua` | 在同一个隔离宿主中启动只监听回环的临时服务，内置客户端先拒绝错误指纹，再核对正确指纹、固定回显和退出码。停止后验证监听关闭 |
 | `test/large_context.lua` | 记录 XML 大小、目录扫描、读取及保存耗时，不含排版 |
@@ -244,6 +248,7 @@ build\host\lua.exe -e "require('yaca.test').isolate('.',true)" ^
 | `manual` | 在仅手动模式下分别用两个命令读取独立随机值。核对每次子代理原始答复、主对话转述和下一轮无工具回忆 |
 | `childCodewhale`、`childDSH`、`childOpenCode`、`childPi`、`childCodeX` | 五种启动风格下手动派遣调查代理读取随机值，核对子代理职责、只读限制、文件证据和父代理转述 |
 | `childResume` | 手动读取一个随机值后，主模型按原编号续问，要求同一子代理保留前值并读取第二个值。父子分别验收 |
+| `childDirect` | 仅手动模式下，测试端修改同一文件的随机值，再用 `/sub --resume=1` 直接续问。检查确实再次调用工具，父子双方均能复述新旧两个值 |
 | `chain` | 单轮八次依赖读取，后一个文件名由前一个文件给出 |
 | `long` | 使用 8192 上下文连续核对十二份逐行变化的日志和随机值，再回忆首轮编号，要求至少两次压缩 |
 | `logs` | 按相同流程读取含重复行的日志，对照 XML 的逐行记录和发给模型的行号范围 |

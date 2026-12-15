@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-15
+Date: 2026-12-16
 File: i18n.lua
 Description: User interface strings in Simplified Chinese and English. The language follows the Windows UI language unless config.ini sets one.
 ]]
@@ -576,7 +576,6 @@ local STRINGS = {
         multi_running = "运行中 %d / %d", multi_idle = "空闲", multi_queued = "排队中", multi_send = "补充",
         multi_new = "新建子代理", multi_start = "派遣", multi_resume = "追问", multi_open = "当前代理",
         multi_intro = "新建子代理后，在中间输入任务。也可在主对话中使用 /sub。", multi_blank = "暂无已关闭的子代理。",
-        multi_start_hint = "说明要交给子代理的任务。它使用主对话的模型和工作目录，结果会回到主对话。",
         multi_talk = "发给子代理，结果回传主对话", multi_step = "%d 步",
         multi_close = "停止并关闭子代理", multi_confirm = "要停止并关闭“%s”吗？\n只停止这个子代理。已保存的消息可从历史记录中重新打开。",
         multi_ask_draft = "放弃未发送的任务并关闭吗？", multi_denied = "请先在主对话中处理当前审批。",
@@ -593,7 +592,12 @@ local STRINGS = {
         workers_report_only = "子代理结果已保存。主模型汇报时又请求了操作，已阻止。可继续任务以重新汇报。",
         workers_usage = "请在 /sub 或 /subagent 后加空格和任务说明。",
         workers_bad_role = "可用职责为 general、explore、implement、review。例：/sub --role=review 检查改动",
+        workers_bad_number = "请使用本对话中的子代理编号。例如 /sub --resume=1 继续检查。",
         worker_general = "通用", worker_explore = "调查", worker_implement = "实施", worker_review = "复核",
+        worker_hint_general = "在下方输入任务。子代理使用主对话的模型和工作目录，结果回到主对话。",
+        worker_hint_explore = "只读查找文件、依赖和证据，说明每项发现的来源。",
+        worker_hint_implement = "在实际权限内修改指定的文件，报告改动和验证结果。",
+        worker_hint_review = "独立检查遗漏、反例和回归风险，只读，不修改文件。",
         worker_identity = "职责  %s    ·    提示词风格  %s",
         worker_usage = "累计用量    输入 %d    输出 %d  token",
         worker_readonly = "此职责只读。切换权限模式不能解除该限制。",
@@ -1637,7 +1641,6 @@ local STRINGS = {
         multi_running = "Running %d / %d", multi_idle = "Idle", multi_queued = "Queued", multi_send = "Guide",
         multi_new = "New subagent", multi_start = "Assign", multi_resume = "Follow up", multi_open = "Active agents",
         multi_intro = "Choose New subagent to enter a task, or use /sub in the primary chat.", multi_blank = "No closed subagents.",
-        multi_start_hint = "Describe the task. This agent shares the primary model and workspace and reports back to the primary chat.",
         multi_talk = "Messages go to this agent. Results return to the primary chat.", multi_step = "%d steps",
         multi_close = "Stop and close subagent", multi_confirm = "Stop and close “%s”?\nOnly this agent will stop. Its saved messages can be reopened from History.",
         multi_ask_draft = "Discard the unsent assignment and close?", multi_denied = "Resolve the pending approval in the primary chat first.",
@@ -1654,7 +1657,12 @@ local STRINGS = {
         workers_report_only = "The subagent result was saved. An extra action was blocked during reporting. Resume to request the report again.",
         workers_usage = "Type /sub or /subagent, a space and a task.",
         workers_bad_role = "Use general, explore, implement or review. Example: /sub --role=review Check the changes",
+        workers_bad_number = "Use a subagent number from this chat. Example: /sub --resume=1 Check again",
         worker_general = "General", worker_explore = "Explore", worker_implement = "Implement", worker_review = "Review",
+        worker_hint_general = "Describe the task below. This agent shares the primary model and workspace and reports back to the primary chat.",
+        worker_hint_explore = "Locate files, dependencies and evidence. Cite the source of each finding. Read only.",
+        worker_hint_implement = "Change the assigned files within the active permissions and report the checks performed.",
+        worker_hint_review = "Check independently for gaps, counterexamples and regressions. Read only.",
         worker_identity = "Role  %s    ·    Prompt style  %s",
         worker_usage = "Total tokens    Input %d    Output %d",
         worker_readonly = "This role stays read-only when permission modes change.",

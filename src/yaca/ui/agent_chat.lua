@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-15
+Date: 2026-12-16
 File: agent_chat.lua
 Description: Shared central subagent conversation. Only the selected record owns this editor. Message data and unsent drafts stay with the originating conversation.
 ]]
@@ -126,7 +126,11 @@ function M.create(app, pane)
     local meta = kit.create("label", page, { muted = true, small = true, end_ellipsis = true })
     local trace = kit.create("button", page, { text = t("workers_trace"), flat = true })
     window.mount_transcript(view)
-    local intro = kit.create("label", page, { text = t("multi_start_hint"), center = true, muted = true })
+    local intro = kit.create("label", page, { text = t("worker_hint_general"), center = true, muted = true })
+    local role_names = {}
+    for i, key in ipairs(team.roles) do role_names[i] = t("worker_" .. key) end
+    local roles = kit.radios(page, role_names, 1)
+    for i, id in ipairs(roles) do native.ui_tip(id, t("worker_hint_" .. team.roles[i])) end
     local limit = kit.create("combo", page)
     local caption = kit.create("label", page, { text = t("multi_limit"), small = true, muted = true, rail = true })
     local access = kit.create("button", page, { flat = true, text = t("workers_permission") })
@@ -157,7 +161,16 @@ function M.create(app, pane)
         kit.place(trace, right - 97, 33, 97, 26)
         kit.place(view.transcript, edge, 73, w - 2 * edge, math.max(1, top - 82))
         kit.place(view.latest, (w - 34) // 2, top - 44, 34, 31)
-        kit.place(intro, edge + 20, 73 + math.max(0, (top - 143) // 2), w - 2 * edge - 40, 58)
+        local columns = w >= 488 and 4 or 2
+        local pitch = math.min(119, (w - 2 * edge - 12) // columns)
+        local left = (w - columns * pitch) // 2
+        local rows = #roles // columns
+        local first = 73 + math.max(0, (top - 147 - rows * 31) // 2)
+        for i, id in ipairs(roles) do
+            kit.place(id, left + (i - 1) % columns * pitch, first + (i - 1) // columns * 31, pitch - 3, 26)
+        end
+        local help = first + rows * 31 + 6
+        kit.place(intro, edge + 20, help, w - 2 * edge - 40, math.min(60, math.max(1, top - help - 6)))
         kit.place(view.input, edge + 11, top + 8, w - 2 * edge - 22, math.max(21, y - top - 19))
         local wide = w >= 595
         native.ui_show(caption, wide)
@@ -259,7 +272,9 @@ function M.create(app, pane)
         local step = row.action and "   ·   " .. window.step_label(row.action) or ""
         local role = t("worker_" .. (row.role or "general"))
         local failure = row.failure and "  HTTP " .. row.failure or ""
-        local info = state .. failure .. "   ·   " .. role .. "   ·   " .. M.mode(mode) .. step .. "   ·   " .. chat.settings.model
+        local model = chat.settings.model
+        if not model or model == "" then model = t("not_configured") end
+        local info = table.concat({ state .. failure, role, M.mode(mode) .. step, model }, "   ·   ")
         native.ui_text(meta, info)
         local details = { info, t("worker_identity", role, team.style(chat.settings)), chat.session.workspace }
         if row.usage then details[#details + 1] = t("worker_usage", row.usage.input, row.usage.output) end
@@ -278,6 +293,14 @@ function M.create(app, pane)
         native.ui_enable(send, allowed and not (child and child.cancelled))
         native.ui_show(stop, not not running)
         native.ui_enable(stop, running and not (child and child.cancelled) or false)
+        if row.fresh then native.ui_text(intro, t("worker_hint_" .. (row.role or "general"))) end
+        for i, id in ipairs(roles) do
+            native.ui_show(id, row.fresh ~= nil)
+            if row.fresh then
+                native.ui_checked(id, team.roles[i] == (row.role or "general"))
+                native.ui_enable(id, enabled and not row.ticket)
+            end
+        end
         native.ui_show(intro, row.fresh ~= nil)
         native.ui_show(view.transcript, not row.fresh)
         local note = not enabled and t("workers_off") or matrix.Read == "deny" and t("workers_denied")
@@ -296,6 +319,17 @@ function M.create(app, pane)
         return view.chat and view.chat.tab.selected and view.row == view.chat.worker and not view.chat.closed
             and not view.chat.pending_approval and not pane.full and not view.row.closed
     end
+
+    -- A role is chosen only for the unsent draft. Once queued it travels with the ticket.
+    --@param event table Click from this page's role group.
+    --@return nil No return value.
+    --@effect Updates the draft's local read ceiling and effective permission display.
+    local function choose_role(event)
+        if not active() or not view.row.fresh or view.row.ticket then return end
+        view.row.role = team.roles[kit.radio_index(roles)]
+        pane.refresh(view.chat)
+    end
+    for _, id in ipairs(roles) do kit.on(id, "click", choose_role) end
 
     -- Keep child drafts separate even when a tab is closed or the application exits while this editor has focus.
     --@param event table Local edit change.

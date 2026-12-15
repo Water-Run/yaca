@@ -54,10 +54,11 @@ local function tool_context(agent)
         isolated_lua = true,
         -- Launch independent child decisions inside this turn only.
         --@param args table Validated task batch.
+        --@param slot table Reserved primary tool result for incremental recovery.
         --@return string Ordered child outcomes.
         --@return boolean True if any child did not finish.
         --@effect Waits for the owned group and forwards cancellation.
-        delegate = function(args) return delegate.run(agent, args, M) end,
+        delegate = function(args, slot) return delegate.run(agent, args, M, false, nil, slot) end,
         control = agent.ui.control,
         rdp_view = not agent.parent and agent.ui.rdp_view or nil,
         ssh = agent.settings.remotes,
@@ -247,6 +248,7 @@ local function run_call(agent, call, context, result)
     if kind == "write" then delegate.claim(agent, paths, true) end
     agent.ui.on_tool(call, description, "running", result.decision)
     if manual then return delegate.run(agent, args, M, true, context.ticket) end
+    if call.name == "delegate" then return tool.run(context, args, result) end
     return tool.run(context, args)
 end
 
@@ -357,7 +359,7 @@ local function contract(agent, context)
     if agent.parent then delegate.sync(agent) end
     local settings = agent.settings
     local messages = agent.session.messages
-    local reporting = delegate.is_report(messages[#messages])
+    local reporting = delegate.reporting(messages)
     local available = delegate.available(settings)
     settings.offer_children = available > 0 and delegate.offer(settings, agent.session.messages)
     -- The approach, standing rules and extra instructions are fixed for the run, which keeps the
@@ -835,7 +837,8 @@ end
 --@return boolean True when the assignment has been accepted or queued.
 --@effect Starts a cancellable turn, queues a continuation or sends guidance only to the live child.
 function M.assign(agent, text, task, target, role)
-    if not team.valid(role) or (target and role) then return false end
+    if target and target.fresh then role = target.role end
+    if not team.valid(role) or (target and not target.fresh and role) then return false end
     if delegate.manual_issue(agent, task, target) then return false end
     local live = target and agent.children and agent.children[target]
     if live then
