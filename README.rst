@@ -737,13 +737,22 @@ notes."
 
 **Subagents** help the main chat with independent tasks. To turn them
 off, use **Settings > Subagents** and restart. The default limit is
-three at a time, adjustable from one to five. **Initiative** offers
-**Only on explicit request**, **Default**, **More often** and **Very
-often**. For the first option, ask for subagents by name in your
-request. For example, “Use two subagents to check the logs. Do not
-edit any files.” To keep the work in the main chat, say “Do not use
-subagents.” Each task uses the parent connection and adds to model
-usage.
+three at a time, adjustable from one to five. Each task uses the parent
+connection and adds to model usage.
+
+Type ``/sub Check the backup log for failures`` to dispatch one subagent
+directly. ``/subagent`` works the same way. The command takes text only.
+If the chat is busy, the task waits in the queue. The subagent's reply
+appears under its step and in the right pane. The main model receives
+the assignment and its result, then reports back with tools disabled
+for that reply. Manual tasks inherit the parent permissions unless you
+select a fixed mode.
+
+**Manual dispatch only** requires one of these commands. With **Only on
+explicit request**, you can also ask the main model to use subagents.
+For example, “Use two subagents to check the logs. Do not edit any files.”
+The other choices are **Default**, **More often** and **Very often**.
+To keep the work in the main chat, say “Do not use subagents.”
 
 By default, the primary model chooses permissions for each task. You
 can instead inherit the parent mode or fix the mode at ``Std``,
@@ -1314,6 +1323,7 @@ command as plain text, start it with two slashes, as in ``//model 2``.
 
 ==========================  ==============================================
 ``/ask``                    Add a space and a question. ``/btw`` also works.
+``/subagent``, ``/sub``      Dispatch a subagent. Add a space and a task.
 ``/std``, ``/readonly``     Switch to standard or read-only mode
 ``/yolo``, ``/user``        Switch to Yolo or User mode
 ``/new``, ``/recent``       Start a chat or open the chat list

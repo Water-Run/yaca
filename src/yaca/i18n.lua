@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-14
+Date: 2026-12-15
 File: i18n.lua
 Description: User interface strings in Simplified Chinese and English. The language follows the Windows UI language unless config.ini sets one.
 ]]
@@ -532,10 +532,17 @@ local STRINGS = {
         step_pwsh = "PowerShell 7", step_powershell = "PowerShell", step_lua = "Lua",
         subagents = "子代理", step_delegate = "分派子任务", workers_toggle = "展开或收起子代理",
         workers_enabled = "启用子代理", workers_limit = "最多同时运行", workers_use = "使用积极性",
-        workers_use_1 = "仅用户明确要求时", workers_use_2 = "默认", workers_use_3 = "更积极", workers_use_4 = "非常积极",
+        workers_use_0 = "仅手动派遣", workers_use_1 = "仅用户明确要求时", workers_use_2 = "默认", workers_use_3 = "更积极", workers_use_4 = "非常积极",
         workers_permission = "子代理权限", workers_auto = "由主模型自主判断", workers_inherit = "继承主对话的权限",
         workers_fixed = "固定值", workers_mode = "指定模式", workers_stop = "停止所选任务", workers_none = "本对话暂无子任务",
-        workers_note = "总开关重启后生效。子代理使用主对话的连接，独立请求会增加用量。最多同时运行 5 个。",
+        workers_note = "在 /sub 或 /subagent 后输入空格和任务说明。结果返回主对话，另计用量。总开关重启后生效。",
+        workers_report_only = "子代理结果已保存。主模型汇报时又请求了操作，已阻止。可继续任务以重新汇报。",
+        workers_usage = "请在 /sub 或 /subagent 后加空格和任务说明。",
+        workers_text = "手动派遣只接受文字。请移除图片后再发送。",
+        workers_long = "任务说明超过 12000 字节，请缩短后重试。",
+        workers_full = "子代理数量已达上限。请等待其他任务结束。",
+        workers_denied = "当前对话禁止读取，无法派遣子代理。",
+        workers_queued = "已排队，当前任务结束后派遣子代理。",
         workers_guard = "子代理可修改工作文件。任何模式都不能超出主对话权限。切换权限后，未执行的操作按新规则检查。已有操作不会自动撤销。",
         workers_off = "已关闭子代理。仍可查看此前的任务记录。", workers_history = "历史记录",
         workers_wait = "等待批准", workers_running = "运行中", workers_done = "已完成", workers_error = "失败",
@@ -642,6 +649,7 @@ local STRINGS = {
         list_empty = "暂无公开版本。",
         list_failed = "未能获取版本列表。",
         cmd_ask = "随问，不打断当前任务",
+        cmd_subagent = "手动派遣子代理", arg_task = "[任务]",
         cmd_reference = "命令一览", cmd_move = "移动当前标签", cmd_status = "当前对话状态",
         arg_title = "[新名称]", arg_question = "[问题]", arg_index = "[序号]", arg_filter = "[关键词]",
         arg_level = "[等级]", arg_theme = "[time / light / dark]", notices = "第三方声明",
@@ -1519,10 +1527,17 @@ local STRINGS = {
         step_pwsh = "PowerShell 7", step_powershell = "PowerShell", step_lua = "Lua",
         subagents = "Subagents", step_delegate = "Delegate tasks", workers_toggle = "Show or hide subagents",
         workers_enabled = "Enable subagents", workers_limit = "Concurrent limit", workers_use = "Initiative",
-        workers_use_1 = "Only on explicit request", workers_use_2 = "Default", workers_use_3 = "More often", workers_use_4 = "Very often",
+        workers_use_0 = "Manual dispatch only", workers_use_1 = "Only on explicit request", workers_use_2 = "Default", workers_use_3 = "More often", workers_use_4 = "Very often",
         workers_permission = "Subagent permissions", workers_auto = "Let the primary model decide", workers_inherit = "Inherit from the parent chat",
         workers_fixed = "Fixed mode", workers_mode = "Mode", workers_stop = "Stop selected", workers_none = "No subtasks in this chat",
-        workers_note = "The switch takes effect after restart. Subagents use the same connection and add to model usage. Up to five can run at once.",
+        workers_note = "Type /sub or /subagent and a task. Results return to this chat. Usage is additional. Restart after toggling.",
+        workers_report_only = "The subagent result was saved. An extra action was blocked during reporting. Resume to request the report again.",
+        workers_usage = "Type /sub or /subagent, a space and a task.",
+        workers_text = "Manual dispatch takes text only. Remove pictures before sending.",
+        workers_long = "Shorten the task to at most 12000 bytes.",
+        workers_full = "The subagent limit has been reached. Wait for a task to finish.",
+        workers_denied = "This chat does not allow reading. Subagents are unavailable.",
+        workers_queued = "Queued. The subagent will start after the current task.",
         workers_guard = "Subagents can change files within the parent chat's permissions. New actions follow the current rules. A permission change cannot undo earlier actions.",
         workers_off = "Subagents are off. Previous records are still available.", workers_history = "History",
         workers_wait = "Approval needed", workers_running = "Running", workers_done = "Done", workers_error = "Failed",
@@ -1629,6 +1644,7 @@ local STRINGS = {
         list_empty = "No published releases.",
         list_failed = "Could not load the release list.",
         cmd_ask = "Ask a side question",
+        cmd_subagent = "Dispatch a subagent", arg_task = "[task]",
         cmd_reference = "Commands", cmd_move = "Move current tab", cmd_status = "Conversation status",
         arg_title = "[title]", arg_question = "[question]", arg_index = "[number]", arg_filter = "[keyword]",
         arg_level = "[level]", arg_theme = "[time / light / dark]", notices = "Third-party notices",

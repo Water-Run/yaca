@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-14
+Date: 2026-12-15
 File: subagents.lua
 Description: Drive a real parent, concurrent model streams, child approvals, permission revocation, stopping and archived records in a private loopback fixture.
 ]]
@@ -212,6 +212,154 @@ local function ceiling(root, data)
     f.exit(0)
 end
 
+-- Check the local trust boundary, both commands, a queued task and the main model's actual input.
+--@param root string Private program and workspace.
+--@param data string Disposable settings and conversation directory.
+--@return nil No return value.
+--@effect Drives real controls and synthetic streams, then restarts the program from the same XML.
+--@error Rejects extra launches, missing parent evidence, silent mode changes or lost history.
+local function manual(root, data)
+    f.configure(data, f.wire.listen(), protocol, nil,
+        "[Subagents]\r\nPolicy=fixed\r\nMode=Readonly\r\nLimit=1\r\n")
+    f.start(root, root)
+    local main = f.control()
+    local input = f.control(main, "Edit")
+    local options = f.menu(main, 1216, "Subagents")
+    local use = f.control(options, "ComboBox")
+    assert(op(use, "choices") == 5 and op(use, "index") == 3, "default initiative")
+    op(use, "choose", 1)
+    -- Wait for durable publication before leaving the settings tab.
+    --@param none Captures the temporary data path.
+    --@return boolean True once the first option has been saved as the new zero value.
+    local function applied() return config.load(data).sub_use == 0 end
+    f.until_ready(applied, "manual-only initiative")
+    op(main, "menu", 1008)
+    f.wait(150)
+    op(input, "text", "/sub")
+    f.click(main, "Send")
+    assert(op(input, "text") == "/sub" and not f.wire.request(180), "empty task submitted")
+    op(input, "text", "Use two subagents to investigate.")
+    f.click(main, "Send")
+    local peer, ordinary = f.request()
+    assert(not offers(ordinary, "delegate"), "model received delegate in manual-only mode")
+    action(peer, "delegate", { tasks = json.array({ { task = "MODEL_ATTEMPT" } }) })
+    local denied, response = f.request()
+    assert(json.encode(response.messages):find("Delegation is not available", 1, true))
+    f.answer(denied, f.stream(protocol, "AUTOMATIC_BLOCKED"))
+    f.finished(main, "AUTOMATIC_BLOCKED")
+    local first = assert(sessions.load(data, sessions.list(data)[1].id))
+    assert(#(first.workers or {}) == 0)
+    op(input, "text", "/sub Check FIRST_TARGET")
+    f.click(main, "Send")
+    local child, task = f.request()
+    local sent = json.encode(task.messages)
+    assert(sent:find("Check FIRST_TARGET", 1, true) and not sent:find("/sub", 1, true))
+    assert(not sent:find("AUTOMATIC_BLOCKED", 1, true) and not offers(task, "delegate") and not offers(task, "write"))
+    local panel = f.control(main, nil, "Subagents")
+    assert(op(f.control(panel, "ListBox"), "count") == 1)
+    op(main, "menu", 1034)
+    op(input, "text", "/subagent Check SECOND_TARGET")
+    f.click(main, "Send")
+    assert(not f.wire.request(180) and op(input, "text") == "", "manual queue preempted current task")
+    f.answer(child, f.stream(protocol, "FIRST_REPORT"))
+    local parent, evidence = f.request()
+    sent = json.encode(evidence.messages)
+    assert(not evidence.tools and sent:find("/sub Check FIRST_TARGET", 1, true))
+    assert(sent:find("FIRST_REPORT", 1, true) and sent:find("manual_", 1, true) and not sent:find("SECOND_TARGET", 1, true))
+    f.answer(parent, f.stream(protocol, "FIRST_ACK"))
+    local next_child, second = f.request()
+    sent = json.encode(second.messages)
+    assert(sent:find("Check SECOND_TARGET", 1, true) and not sent:find("FIRST_REPORT", 1, true))
+    f.answer(next_child, f.stream(protocol, "SECOND_REPORT"))
+    local last, combined = f.request()
+    sent = json.encode(combined.messages)
+    assert(sent:find("FIRST_ACK", 1, true) and sent:find("SECOND_REPORT", 1, true))
+    assert(sent:find("/subagent Check SECOND_TARGET", 1, true) and not combined.tools)
+    f.answer(last, f.stream(protocol, "SECOND_ACK"))
+    local transcript = f.finished(main, "SECOND_ACK")
+    assert(transcript:find("FIRST_REPORT", 1, true) and transcript:find("SECOND_REPORT", 1, true))
+    local rows = sessions.list(data)
+    local chat = assert(sessions.load(data, rows[1].id))
+    assert(#rows == 1 and #chat.workers == 2 and chat.workers[1].mode == "readonly")
+    assert(chat.workers[2].task == "Check SECOND_TARGET" and chat.workers[2].state == "done")
+    op(main, "menu", 1005)
+    f.exit(0)
+    f.wire.finish()
+    f.start(root, "--reopen", root, chat.title)
+    main = f.control()
+    f.expect(main, "SECOND_ACK")
+    assert(not f.wire.request(240), "manual task replayed after restart")
+    op(main, "menu", 1005)
+    f.exit(0)
+end
+
+-- Stop at an unfinished local assignment and verify that recovery only reports the interruption.
+--@param root string Disposable workspace and installation.
+--@param data string Private profile whose XML is reused across both launches.
+--@return nil No return value.
+--@effect Interrupts the owned process during a child request, then resumes through the real editor.
+--@error Rejects automatic replay, missing interruption metadata or a lost queued command on failure.
+local function recovery(root, data)
+    f.configure(data, f.wire.listen(), protocol)
+    f.start(root, root)
+    local main = f.control()
+    local input = f.control(main, "Edit")
+    op(input, "text", "/sub Interrupt this task")
+    f.click(main, "Send")
+    local _, child = f.request()
+    assert(not offers(child, "delegate") and not offers(child, "yaca") and offers(child, "write"))
+    f.wire.finish()
+    local chat = assert(sessions.load(data, sessions.list(data)[1].id))
+    assert(#chat.workers == 1 and chat.workers[1].state == "interrupted")
+    assert(#chat.messages == 3 and chat.messages[3].is_error and chat.messages[3].name == "delegate")
+    f.configure(data, f.wire.listen(), protocol)
+    f.start(root, "--reopen", root, chat.title)
+    main = f.control()
+    local resume = f.control(main, "Button", "Resume task")
+    assert(not f.wire.request(180))
+    assert(op(resume, "point", 1) == 1)
+    local report, body = f.request()
+    assert(not body.tools and json.encode(body.messages):find("Interrupted before a result", 1, true))
+    f.answer(report, f.stream(protocol, "INTERRUPTION_CONFIRMED"))
+    f.finished(main, "INTERRUPTION_CONFIRMED")
+    input = f.control(main, "Edit")
+    op(input, "text", "normal follow up")
+    f.click(main, "Send")
+    local peer, ordinary = f.request()
+    assert(offers(ordinary, "delegate"), "report restriction carried over to the next task")
+    op(input, "text", "/sub restore draft")
+    f.click(main, "Send")
+    f.answer(peer, '{"error":{"message":"fixture"}}', 401)
+    f.finished(main, "HTTP 401")
+    assert(op(input, "text") == "/sub restore draft" and not f.wire.request(240))
+    op(input, "text", "")
+    op(main, "menu", 1005)
+    f.exit(0)
+end
+
+-- Confirm a disabled master switch blocks local dispatch without erasing or sending the draft.
+--@param root string Fresh installation.
+--@param data string Private application data.
+--@return nil No return value.
+--@effect Submits a disabled command to the private editor and closes the program.
+--@error Raises on any provider request, conversation or missing draft.
+local function disabled(root, data)
+    f.configure(data, f.wire.listen(), protocol, nil, "[Subagents]\r\nEnabled=0\r\n")
+    f.start(root, root)
+    local main = f.control()
+    local input = f.control(main, "Edit")
+    op(input, "text", "/sub keep this draft")
+    f.click(main, "Send")
+    assert(not f.wire.request(300) and op(input, "text") == "/sub keep this draft")
+    assert(#sessions.list(data) == 0)
+    op(input, "text", "")
+    op(main, "menu", 1005)
+    f.exit(0)
+end
+
+f.case(protocol .. " manual dispatch and parent history", manual)
+f.case(protocol .. " manual interruption and draft recovery", recovery)
+f.case(protocol .. " disabled manual dispatch", disabled)
 f.case(protocol .. " child batch", children)
 f.case(protocol .. " live permission and stop", revoke)
 f.case(protocol .. " five children and individual stop", ceiling)

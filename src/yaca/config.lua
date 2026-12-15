@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-14
+Date: 2026-12-15
 File: config.lua
 Description: Locates the portable data folder next to yaca.exe and loads or saves __yaca__/config.ini as a typed settings table.
 ]]
@@ -25,7 +25,7 @@ M.REVIEW_SECONDS = 36
 M.COMPACT_PERCENT = 75
 M.LIMITS = { context_window = { 4096, 10000000 }, max_tokens = { 0, 1000000 }, timeout = { 10, 3600 },
     review_seconds = control.bounds.review_seconds, compact_percent = control.bounds.compact_percent,
-    sub_limit = { 1, 5 }, sub_use = { 1, 4 }, recent_limit = { 1, 100 }, log_size = { 1, 1024 }, lua_timeout = { 1, 1800 }, lua_budget = { 1, 1000 },
+    sub_limit = { 1, 5 }, sub_use = { 0, 4 }, recent_limit = { 1, 100 }, log_size = { 1, 1024 }, lua_timeout = { 1, 1800 }, lua_budget = { 1, 1000 },
     port = { 1, 65535 } }
 
 -- Parse an explicit decimal value using the bounds shared by settings and the INI reader.
@@ -204,7 +204,7 @@ local function read_settings(data_dir, document, source)
         lua_budget = integer(document, "Lua", "InstructionMillions", 200, 1, 1000),
         subagents = ini.get(document, "Subagents", "Enabled") ~= "0",
         sub_limit = integer(document, "Subagents", "Limit", 3, 1, 5),
-        sub_use = integer(document, "Subagents", "Initiative", 2, 1, 4),
+        sub_use = integer(document, "Subagents", "Initiative", 2, 0, 4),
         sub_policy = ({ auto = "auto", inherit = "inherit", fixed = "fixed" })[ini.get(document, "Subagents", "Policy")] or "auto",
         sub_mode = profiles.mode(ini.get(document, "Subagents", "Mode") or "Readonly"),
         automatic = ini.get(document, "Updates", "Automatic") ~= "0",

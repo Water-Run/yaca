@@ -169,7 +169,7 @@ build/host/lua.exe test/shells.lua
 | `test/transport.lua` | HTTP 分块、断流、空正文、代理、连接失败，以及两种模型协议的 503 重试、401 和不完整响应 |
 | `test/surface.lua` | 重复启动、文件转交、时钟、声音末项、空白草稿与 Markdown 返回 |
 | `test/trial.lua` | 临时对话、连接别名、URL 补全、自定义思考等级与历史隔离。第二参数为协议 |
-| `test/subagents.lua` | 第二参数为 openai 或 anthropic。并行请求、单项和整体停止、继承上限、只读切换、审批、XML、重启及禁用时的历史 |
+| `test/subagents.lua` | 第二参数为 openai 或 anthropic。手动派遣、忙时排队、仅手动模式、主对话汇报、中断恢复、并行请求、权限变更、停止及禁用时的历史 |
 | `test/large_context.lua` | 记录 XML 大小、目录扫描、读取及保存耗时，不含排版 |
 | `test/checkpoints.lua` | 大会话分段编码和后台提交时的计时器响应，验证过期版本、插入和停止时序 |
 | `test/shells.lua` | 运行本机可用的 Windows PowerShell 和 pwsh |
@@ -205,6 +205,7 @@ build\host\lua.exe -e "require('yaca.test').isolate('.',true)" ^
 | `Codewhale`、`DSH`、`OpenCode`、`Pi`、`CodeX` | 核对全局、项目、用户指令和文件内容，下一轮无工具回忆 |
 | `rules`、`vision` | 中文答复、合成密码脱敏、项目文件回退。视觉模型另验私有剪贴板生成的双色图 |
 | `team` | 一批两个只读子任务，分别取证，主对话汇总。下一轮明确禁用 |
+| `manual` | 在仅手动模式下分别用两个命令读取独立随机值。核对每次子代理原始答复、主对话转述和下一轮无工具回忆 |
 | `chain` | 单轮八次依赖读取，后一个文件名由前一个文件给出 |
 | `long` | 使用 8192 上下文连续核对十二份逐行变化的日志和随机值，再回忆首轮编号，要求至少两次压缩 |
 | `logs` | 按相同流程读取含重复行的日志，对照 XML 的逐行记录和发给模型的行号范围 |

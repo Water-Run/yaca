@@ -1733,6 +1733,21 @@ test("subagent settings, requests and ceilings", function()
     local delegate = require("yaca.agent.delegate")
     local parent = { permission = "standard", subagents = false, startup = { subagents = true } }
     assert(delegate.enabled(parent))
+    parent.sub_use = 0
+    local explicit = { { role = "user", content = "Use two subagents." } }
+    assert(not delegate.offer(parent, explicit))
+    local manual = { settings = parent, session = { messages = explicit } }
+    assert(not delegate.manual_issue(manual, "核对内容"))
+    equal(delegate.manual_issue(manual, "  "), "workers_usage")
+    equal(delegate.manual_issue(manual, ("x"):rep(12001)), "workers_long")
+    local _, refused = delegate.run(manual, { tasks = json.array({ { task = "forged" } }), manual = true }, {})
+    assert(refused and not manual.children)
+    parent.sub_use = 1
+    assert(delegate.offer(parent, explicit))
+    assert(not delegate.offer(parent, { { role = "user", content = "Review this" } }))
+    parent.sub_use = 2
+    assert(delegate.offer(parent, { { role = "user", content = "Review this" } }))
+    assert(not delegate.offer(parent, { explicit[1], { role = "tool", name = "delegate", tool_call_id = "manual_123" } }))
     assert(not delegate.enabled({ subagents = true, startup = { subagents = false } }))
     assert(not delegate.enabled({ child = true, subagents = true }))
     equal(delegate.access(parent, "yolo"), "standard")

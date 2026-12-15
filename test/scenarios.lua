@@ -36,11 +36,11 @@ local function configure(data, options)
         "MaxTokens=%d\nContextWindow=%d\n[Network]\nTimeoutSeconds=180\n[Agent]\nDefaultMode=User\n" ..
         "MaxSteps=%d\nApplicationAccess=off\nPromptStyle=%s\nCompactPercent=70\n" ..
         "[Permission.User]\nRead=allow\nWrite=%s\nShell=deny\nDelete=deny\nOutsideWorkspace=deny\n" ..
-        "SystemPrompt=%s\n[Subagents]\nEnabled=%d\nLimit=%d\nInitiative=1\nPolicy=fixed\nMode=Readonly\n" ..
+        "SystemPrompt=%s\n[Subagents]\nEnabled=%d\nLimit=%d\nInitiative=%d\nPolicy=fixed\nMode=Readonly\n" ..
         "[Lua]\nOfferTool=0\n[Sound]\nEnabled=0\n[Log]\nEnabled=0\n[Prompt]\nBrief=1\nMaskSecrets=1\n%s")
         :format(protocol, model, endpoint, token, options.tokens or 2048, options.context or 262144,
             options.steps or 6, style, options.edit and "confirm" or "deny", options.custom or "",
-            options.children and 1 or 0, options.children or 3, options.rules or ""):gsub("\n", "\r\n"))
+            options.children and 1 or 0, options.children or 3, options.manual and 0 or 1, options.rules or ""):gsub("\n", "\r\n"))
     local s = config.load(data)
     assert(s.prompt_style == style and s.permission == "user" and s.control_mode == "off" and not s.lua_enabled)
     local rules = s.user_rules
@@ -198,6 +198,33 @@ for _, style in ipairs(config.styles) do
     --@effect Starts one chat in the specified style.
     --@error Propagates missing evidence or a failed memory check.
     cases[style] = function(root, data) inspect(root, data, style) end
+end
+
+-- Confirm both dispatch commands deliver a file-only nonce to the parent without parent tool use.
+--@param root string Disposable installation and private desktop.
+--@param data string Test-only portable profile.
+--@return nil No return value.
+--@effect Runs two isolated read tasks followed by a tool-free memory check in the same chat.
+--@error Rejects duplicate work, missing parent acknowledgement, invented evidence or lost context.
+function cases.manual(root, data)
+    local main, work = start(root, data, { children = 1, manual = true, steps = 4 })
+    assert(config.load(data).sub_use == 0)
+    local values = {}
+    for index, command in ipairs({ "/sub", "/subagent" }) do
+        local name = "case" .. index .. ".txt"
+        local marker = "PROOF_" .. util.hex(native.random_bytes(4))
+        values[index] = marker
+        assert(native.fs_write(util.join(work, name), marker, true))
+        local chat, answer, tools = turn(main, data, command .. " Read " .. name .. " once and return only its exact identifier.")
+        assert(tools.delegate == 1 and not tools.read and #(chat.workers or {}) == index)
+        local job = chat.workers[index]
+        assert(job.state == "done" and job.steps >= 1 and job.answer:find(marker, 1, true))
+        assert(answer:find(marker, 1, true), "parent answer missing child evidence")
+    end
+    local chat, answer, tools = turn(main, data, "From memory, repeat both identifiers in order. Use no tools.")
+    assert(not next(tools) and #chat.workers == 2)
+    for _, value in ipairs(values) do assert(answer:find(value, 1, true), "missing child result in follow-up") end
+    close(main)
 end
 
 -- Check real parallel reads, one parent checkpoint and no nested or orphan conversations.

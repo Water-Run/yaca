@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-14
+Date: 2026-12-15
 File: commands.lua
 Description: Single typed registry for local chat commands, completion, argument hints and the offline reference. Only complete tokens can become commands.
 ]]
@@ -8,10 +8,11 @@ Description: Single typed registry for local chat commands, completion, argument
 local util = require("yaca.util")
 local t = require("yaca.i18n").t
 -- aliases: other names that complete and run like a registered command, such as /btw for /ask.
-local M = { names = {}, target = {}, records = {}, aliases = { btw = "ask", editor = "view", markdown = "view" } }
+local M = { names = {}, target = {}, records = {}, aliases = { btw = "ask", sub = "subagent", editor = "view", markdown = "view" } }
 local sections = {
     { "menu_chat",
-        { "ask", "btw", "cmd_ask", "question" }, { "new", "new", "new" }, { "stop", "stop", "stop" },
+        { "ask", "btw", "cmd_ask", "question" }, { "subagent", "children", "cmd_subagent", "task" },
+        { "new", "new", "new" }, { "stop", "stop", "stop" },
         { "resume", "resume", "cmd_resume" }, { "compact", "compact", "cmd_compact" },
         { "rename", "rename", "rename_chat", "title" }, { "mark", "mark", "key_mark" },
         { "copy", "copy", "copy" }, { "preview", "preview", "reader_reply" }, { "status", "status", "cmd_status" } },
@@ -67,8 +68,10 @@ function M.parse(text, prefix)
     local token, body = util.trim(text):match("^(%S+)%s*(.*)$")
     if not token then return nil end
     if token:lower() == "/btw" then return "ask", body end
+    if token:lower() == "/sub" or token:lower() == "/subagent" then return "subagent", body end
     if token:sub(1, 1) ~= prefix then return nil end
     local name = token:sub(2):lower()
+    if name == "sub" then name = "subagent" end
     local item = M.records[name]
     if item and (item[4] or body == "") then return name, body end
 end
@@ -174,7 +177,9 @@ function M.reference(prefix, filter)
                     parts[#parts + 1] = "## " .. title .. "\n"
                     first = false
                 end
-                parts[#parts + 1] = "- " .. tick .. prefix .. name .. tick .. "  " .. label
+                local token = tick .. prefix .. name .. tick
+                if name == "subagent" then token = token .. " / " .. tick .. prefix .. "sub" .. tick end
+                parts[#parts + 1] = "- " .. token .. "  " .. label
             end
         end
         if not first then parts[#parts + 1] = "" end

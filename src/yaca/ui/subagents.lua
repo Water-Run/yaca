@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-14
+Date: 2026-12-15
 File: subagents.lua
 Description: Settings, status and read-only history of child tasks. One right pane follows the selected chat and never acquires approval authority.
 ]]
@@ -41,7 +41,9 @@ function M.show(owner, app, saved)
     kit.number(form, limit, "sub_limit", t("workers_limit"), 3)
     local use_label = kit.create("label", form, { text = t("workers_use") })
     local use = kit.create("combo", form)
-    kit.items(use, { t("workers_use_1"), t("workers_use_2"), t("workers_use_3"), t("workers_use_4") }, s.sub_use)
+    -- The manual option precedes the four original values without renumbering saved preferences.
+    kit.items(use, { t("workers_use_0"), t("workers_use_1"), t("workers_use_2"),
+        t("workers_use_3"), t("workers_use_4") }, s.sub_use + 1)
     local note = kit.create("label", form, { text = t("workers_note"), muted = true, small = true })
     local policy = kit.create("combo", form)
     local modes = kit.create("combo", form)
@@ -78,7 +80,7 @@ function M.show(owner, app, saved)
         local count = config.number("sub_limit", native.ui_text(limit))
         if not count then owner.invalid = true native.ui_text(feedback, t("invalid_value", t("workers_limit"), 1, 5)) return end
         local ok, err = config.change(s, { subagents = native.ui_checked(enabled), sub_limit = count,
-            sub_use = native.ui_index(use), sub_policy = policies[native.ui_index(policy)],
+            sub_use = native.ui_index(use) - 1, sub_policy = policies[native.ui_index(policy)],
             sub_mode = permission.order[native.ui_index(modes)] })
         owner.invalid = not ok
         refresh()

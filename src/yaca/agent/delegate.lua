@@ -10,7 +10,7 @@ local permission = require("yaca.agent.permission")
 local sessions = require("yaca.sessions")
 local util = require("yaca.util")
 local json = require("yaca.json")
-local M = { MAX = 5 }
+local M = { MAX = 5, MANUAL = 0, TASK_BYTES = 12000 }
 local active = 0
 local rank = { allow = 1, review = 2, confirm = 3, deny = 4 }
 local modes = { standard = true, readonly = true, user = true, yolo = true, inherit = true }
@@ -62,6 +62,14 @@ local function direction(text)
     return requested
 end
 
+-- Identify a handoff in live or restored history. This can only restrict subsequent work.
+--@param message table|nil Latest conversation entry.
+--@return boolean Whether the parent should report a manually assigned task.
+function M.is_report(message)
+    return message ~= nil and message.role == "tool" and message.name == "delegate"
+        and (message.tool_call_id or ""):match("^manual_%x+$") ~= nil
+end
+
 -- Apply the latest direct delegation instruction in this turn, including live guidance.
 --@param messages table Active conversation messages.
 --@param automatic boolean|nil Whether to offer delegation in the absence of an explicit instruction.
@@ -69,6 +77,8 @@ end
 function M.requested(messages, automatic)
     for i = #messages, 1, -1 do
         local message = messages[i]
+        -- A local assignment already consumed this request. Its id only suppresses repeat offers.
+        if M.is_report(message) then return false end
         if message.role == "user" and not message.summary then
             local choice = direction(message.content or "")
             if choice ~= nil then return choice end
@@ -76,6 +86,27 @@ function M.requested(messages, automatic)
         end
     end
     return automatic == true
+end
+
+-- Decide whether the model may initiate delegation at the current decision boundary.
+--@param settings table Live settings of the originating agent.
+--@param messages table Conversation including the latest submitted guidance.
+--@return boolean True only when the initiative and user request both permit automatic dispatch.
+function M.offer(settings, messages)
+    return M.enabled(settings) and settings.sub_use ~= M.MANUAL and M.requested(messages, settings.sub_use ~= 1)
+end
+
+-- Reject invalid local assignments before opening credentials or consuming the draft.
+--@param agent table Issuing agent. Busy chats queue behind the current turn.
+--@param task string Trimmed text following the command.
+--@return string|nil Localized message key on rejection, nil if the task can be submitted.
+function M.manual_issue(agent, task)
+    local settings = agent.settings
+    if not M.enabled(settings) then return "workers_off" end
+    if not task:find("%S") or task:find("\0", 1, true) then return "workers_usage" end
+    if #task > M.TASK_BYTES then return "workers_long" end
+    if permission.matrix(settings.permission, settings.user_rules).Read == "deny" then return "workers_denied" end
+    if not agent.running and active >= math.min(M.MAX, settings.sub_limit or 3) then return "workers_full" end
 end
 
 -- Explain the current concurrency limit and delegation policy to the primary model.
@@ -117,7 +148,7 @@ function M.valid(tasks, limit)
     if type(tasks) ~= "table" or json.is_object(tasks) or #tasks < 1 or #tasks > math.min(limit, M.MAX) then return false end
     for _, item in ipairs(tasks) do
         if not json.is_object(item) or type(item.task) ~= "string" or not item.task:find("%S")
-            or #item.task > 12000 or item.task:find("\0", 1, true) then return false end
+            or #item.task > M.TASK_BYTES or item.task:find("\0", 1, true) then return false end
         if item.mode ~= nil and not modes[item.mode] then return false end
         if item.title ~= nil and (type(item.title) ~= "string" or #item.title > 160 or item.title:find("%c")) then return false end
         for key in pairs(item) do
@@ -129,10 +160,11 @@ end
 
 -- Paint only the owner of an active group, including when a different chat has focus.
 --@param parent table Top-level agent.
+--@param select_index integer|nil Select this newly dispatched task once on explicit user submission.
 --@return nil No return value.
 --@effect Notifies the optional right-hand panel.
-local function changed(parent)
-    if parent.ui.children then parent.ui.children() end
+local function changed(parent, select_index)
+    if parent.ui.children then parent.ui.children(select_index) end
 end
 
 -- Update a child before a model decision and before each new action.
@@ -360,13 +392,14 @@ end
 --@param parent table Owning agent with stable connection and workspace.
 --@param args table Validated array of independent task descriptions.
 --@param loop table Agent loop API passed by the caller to avoid a require cycle.
+--@param manual boolean|nil True only for the locally created assignment, never a model argument.
 --@return string Bounded ordered answers or a validation diagnostic.
 --@return boolean True when any child failed, stopped or could not be started.
 --@effect Schedules independent model requests and installs a parent cancellation callback until completion.
-function M.run(parent, args, loop)
+function M.run(parent, args, loop, manual)
     local settings = parent.settings
     local limit = math.max(1, math.min(M.MAX, settings.sub_limit or 3))
-    if not M.enabled(settings) or not M.requested(parent.session.messages, settings.sub_use ~= 1) then
+    if not M.enabled(settings) or (not manual and not M.offer(settings, parent.session.messages)) then
         return "Delegation is disabled or requires an explicit user request.", true
     end
     if not M.valid(args.tasks, limit) or active + #args.tasks > limit then
@@ -386,7 +419,7 @@ function M.run(parent, args, loop)
         for _, child in ipairs(children) do M.stop(parent, child.record) end
     end
     parent.canceller = cancel
-    changed(parent)
+    changed(parent, manual and #parent.session.workers or nil)
     -- Commit the assignments before the first child can contact the model or change a file.
     local published = parent.publish(parent)
     for _, child in ipairs(children) do
@@ -403,6 +436,12 @@ function M.run(parent, args, loop)
     end
     if group.left > 0 then sched.wait(group.key) end
     parent.children, parent.canceller = nil, nil
+    changed(parent)
+    if manual then
+        local record = children[1].record
+        local t = require("yaca.i18n").t
+        return t("subagents") .. " · " .. t("workers_" .. record.state) .. "\n" .. record.answer, record.state ~= "done"
+    end
     local results, failed = {}, false
     for i, child in ipairs(children) do
         local record = child.record
@@ -410,7 +449,6 @@ function M.run(parent, args, loop)
         results[i] = ("%d. %s [%s]\n%s"):format(i, record.title, record.state,
             util.clip_middle(record.answer, 28000 // #children))
     end
-    changed(parent)
     return table.concat(results, "\n\n"), failed
 end
 

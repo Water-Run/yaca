@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-14
+Date: 2026-12-15
 File: desktop.lua
 Description: Offline desktop preference, command, provider, release catalog, append-only log and background XML mirror tests, using only disposable folders and the Lua host.
 ]]
@@ -44,6 +44,40 @@ test("local editor command prefixes", function()
     equal(commands.parse("/btw question", "."), "ask")
     equal(commands.parse("./src", "."), nil)
     equal(commands.parse(".ask x", "/"), nil)
+end)
+
+-- Resolve explicit assignments independently from provider tool availability or chat completion.
+--@param none Uses the local command registry and a synthetic profile.
+--@return nil No return value.
+--@effect Writes a disposable INI to check migration and round-trip the manual-only option.
+--@error Rejects command capture, a shifted initiative value or a missing offline reference.
+test("manual subagent commands and initiative", function()
+    for _, prefix in ipairs(config.symbols) do
+        for _, token in ipairs({ "/sub", "/SUBAGENT", prefix .. "sub", prefix .. "subagent" }) do
+            local name, task = commands.parse(token .. "  检查 A\n和 B  ", prefix)
+            equal(name, "subagent")
+            equal(task, "检查 A\n和 B")
+        end
+        local matches = commands.suggest(prefix .. "sub", prefix)
+        equal(#matches, 2)
+        equal(matches[1].value, prefix .. "subagent")
+        equal(matches[2].value, prefix .. "sub")
+        local reference = commands.reference(prefix, prefix .. "sub")
+        assert(reference:find(prefix .. "subagent", 1, true) and reference:find(prefix .. "sub" .. string.char(96), 1, true))
+        equal(commands.literal("//sub explain", prefix), "/sub explain")
+        equal(commands.parse("/subdir/notes", prefix), nil)
+        equal(commands.parse(prefix .. "submit", prefix), nil)
+    end
+    local path = temp("initiative")
+    assert(require("yaca.fsx").mkdirs(path))
+    local prefs = assert(config.load(path))
+    equal(prefs.sub_use, 2)
+    for _, setting in ipairs({ 1, 2, 3, 4, 0 }) do
+        assert(config.change(prefs, { sub_use = setting }))
+        prefs = assert(config.load(path))
+        equal(prefs.sub_use, setting)
+    end
+    assert(not config.number("sub_use", "5"))
 end)
 
 -- Keep literal file paths distinct from mistyped commands, even with multiple similar choices.

@@ -893,7 +893,7 @@ M.delegate = {
     name = "delegate", kind = "read",
     description = "Delegate independent tasks and wait for their results.",
     parameters = schema({ tasks = { type = "array", minItems = 1, maxItems = delegate.MAX,
-        items = schema({ task = { type = "string", maxLength = 12000 },
+        items = schema({ task = { type = "string", maxLength = delegate.TASK_BYTES },
             title = { type = "string", maxLength = 80 },
             mode = { type = "string", enum = json.array({ "inherit", "readonly", "standard", "user", "yolo" }) }
         }, { "task" }) } }, { "tasks" }),
@@ -946,7 +946,8 @@ function M.definitions(mode, user, shells, remote, settings)
         if name == "rdp" then available = #desktops > 0 end
         if name == "lua" and settings and settings.lua_enabled == false then available = false end
         if name == "delegate" then
-            if delegate.enabled(settings) and settings.offer_children ~= false and matrix.Read ~= "deny" then
+            if delegate.enabled(settings) and settings.sub_use ~= delegate.MANUAL
+                and settings.offer_children ~= false and matrix.Read ~= "deny" then
                 local spec = tool.parameters.properties.tasks
                 result[#result + 1] = { name = name, description = delegate.description(settings),
                     parameters = schema({ tasks = { type = "array", minItems = 1,

@@ -493,6 +493,37 @@ test("agent repeated summary keeps a bounded opening reference", function()
     assert(session.facts[1].content == original and session.messages[3] == last)
 end)
 
+-- A large manual result can be reported again without replaying the assignment or replacing the XML text.
+--@param none Uses a restored call/result pair, an intentionally small context and deterministic replies.
+--@return nil No return value.
+--@effect Saves a failed report and resumes the same task from an isolated conversation.
+--@error Fails on a duplicate action, an extra tool offer or a lost result.
+test("manual report is bounded, read only and resumable", function()
+    local agent = fixture()
+    agent.settings.context_window, agent.settings.max_tokens = 4096, 512
+    local raw = "ORIGINAL\n" .. string.rep("子代理", 1500) .. "\nLAST"
+    local id = "manual_abcdef"
+    agent.session.title = "Manual report"
+    agent.session.messages = {
+        { role = "user", content = "/sub inspect" },
+        { role = "assistant", content = "", tool_calls = { call(id, "delegate", '{"tasks":[{"task":"inspect"}]}') } },
+        { role = "tool", name = "delegate", tool_call_id = id, content = raw },
+    }
+    local forbidden = util.join(root, "report-only.txt")
+    decisions, requests = { reply(call("invented", "write", '{"path":"report-only.txt","content":"bad"}')) }, {}
+    assert(loop.resume(agent))
+    assert(agent.failed and #requests == 1 and requests[1].tools == 0 and loop.can_resume(agent))
+    assert(not native.fs_stat(forbidden) and #agent.ui.approvals == 0)
+    assert(requests[1].content:find("ORIGINAL") and requests[1].content:find("LAST"))
+    assert(utf8.len(requests[1].content) and #requests[1].content < #raw)
+    local saved = assert(sessions.load(data, agent.session.id))
+    assert(#saved.messages == 3 and saved.messages[3].content == raw)
+    local restored = fixture(saved)
+    decisions = { reply() }
+    assert(loop.resume(restored) and not restored.failed and #requests == 2 and requests[2].tools == 0)
+    assert(#restored.session.messages == 4 and restored.session.messages[3].content == raw)
+end)
+
 -- A live mode change blocks outstanding tool calls and changes the very next request.
 --@param none No arguments.
 --@return nil No return value.

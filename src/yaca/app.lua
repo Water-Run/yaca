@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-14
+Date: 2026-12-15
 File: app.lua
 Description: Application frame, independent conversation agents and embedded utility pages. Shared preferences propagate between turns while live permissions stay local to each chat.
 ]]
@@ -489,7 +489,7 @@ local function agent_ui(app)
         on_submitted = function(text, delivery, pictures, item)
             app.controlled = nil
             if view.stream then window.notice(view, t("redirected")) end
-            if #app.session.messages == 1 then window.truncate(view, 0) end
+            if (app.session.facts or app.session.messages)[1] == item then window.truncate(view, 0) end
             window.user_message(view, text, delivery, pictures, item)
             log.write(app.host.settings, "submitted", app.session)
             navigation.committed(app.host, app.session)
@@ -503,10 +503,11 @@ local function agent_ui(app)
             if #guides + #queue == 0 then return end
             local draft = native.ui_text(view.input)
             for _, item in ipairs(queue) do guides[#guides + 1] = item end
+            local single_command = #guides == 1 and draft == "" and type(guides[1]) == "table" and guides[1].assignment
             local pending = {}
             for i, item in ipairs(guides) do
                 if type(item) == "table" then
-                    for _, image in ipairs(item.images) do pending[#pending + 1] = image end
+                    for _, image in ipairs(item.images or {}) do pending[#pending + 1] = image end
                     guides[i] = item.content
                 end
             end
@@ -514,8 +515,14 @@ local function agent_ui(app)
                 for _, image in ipairs(view.images or {}) do pending[#pending + 1] = image end
                 attachments.set(view, pending)
             end
-            if guides[1]:sub(1, 1) == "/" and (commands.parse(guides[1], view.prefix)
-                or commands.reserved(guides[1], view.prefix)) then guides[1] = "/" .. guides[1] end
+            if not single_command and (commands.parse(guides[1], view.prefix)
+                or commands.reserved(guides[1], view.prefix)) then
+                if guides[1]:sub(1, 1) == "/" then guides[1] = "/" .. guides[1]
+                elseif commands.parse(guides[1], view.prefix) == "subagent" then
+                    -- Do not turn other returned drafts into part of one executable assignment.
+                    guides[1] = "//sub " .. select(2, commands.parse(guides[1], view.prefix))
+                end
+            end
             if draft ~= "" then guides[#guides + 1] = draft end
             native.ui_text(view.input, table.concat(guides, "\r\n\r\n"))
             view.suggest(true)
@@ -657,11 +664,12 @@ local function agent_ui(app)
             review(app)
         end,
         -- Reflect child progress in its originating chat only. Do not steal focus from another tab.
-        --@param none Captures the current chat controller.
+        --@param select_index integer|nil Newly dispatched manual task to inspect in this chat.
         --@return nil No return value.
         --@effect Opens the first batch on wide displays unless the user has explicitly hidden it.
-        children = function()
+        children = function(select_index)
             if app.closed or app.host.quitting then return end
+            if select_index then app.child_index = select_index end
             local deck = app.host.tabs
             if app.children_open == nil and app.agent.children and native.ui_size(app.host.root) >= kit.px(780) then
                 app.children_open = true
@@ -1603,6 +1611,15 @@ end
 local function on_submit(app, chat, text, priority)
     local command, body = commands.parse(text, chat.settings.prefix)
     local pictures = chat.window.images
+    if command == "subagent" then
+        local issue = pictures and "workers_text" or delegate.manual_issue(chat.agent, body)
+        if not issue and chat.agent.running and not loop.can_steer(chat.agent) then issue = "busy" end
+        if issue then
+            native.ui_text(chat.window.status, t(issue))
+            native.ui_tip(chat.window.status, t(issue))
+            return false
+        end
+    end
     if pictures and command == "ask" then
         native.ui_text(chat.window.status, t("image_command"))
         native.ui_tip(chat.window.status, t("image_command"))
@@ -1617,7 +1634,7 @@ local function on_submit(app, chat, text, priority)
         return false
     end
     if not command and commands.reserved(text, chat.settings.prefix) then return invalid() end
-    if command and command ~= "ask" then
+    if command and command ~= "ask" and command ~= "subagent" then
         local index = body:match("^%d+$") and tonumber(body)
         local target = commands.target[command]
         local unavailable
@@ -1700,6 +1717,16 @@ local function on_submit(app, chat, text, priority)
     end
     if not keys.ready(app.root, chat.settings, resume) then return false end
     if command == "ask" then return question.open(chat, body) end
+    if command == "subagent" then
+        local queued = chat.agent.running
+        if not queued then remember_workspace(app, chat.session.workspace) end
+        local accepted = loop.assign(chat.agent, text, body)
+        if accepted then
+            if queued then native.ui_text(chat.window.status, t("workers_queued")) end
+            sound.play("sent")
+        end
+        return accepted
+    end
     text = commands.literal(text, chat.settings.prefix)
     local payload = pictures and { content = text ~= "" and text or t("image_only"), images = pictures } or text
     local accepted
