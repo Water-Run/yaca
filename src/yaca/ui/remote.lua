@@ -22,11 +22,12 @@ local targets = { alias_bad = "alias", alias_duplicate = "alias", port_bad = "po
 
 -- Open the Remote connections page: a profile editor with a shared list and protocol-specific fields, and a second tab for the temporary SSH server.
 --@param owner table Settings section.
---@param settings table Portable configuration and process-local secrets.
+--@param app table Application owning the remote profiles and the destination chat.
 --@param saved function Callback notifying the active tool contract after an accepted change.
 --@return nil No return value.
 --@effect Updates public connection properties and per-connection credentials without opening any outgoing connection. Starts or stops the local SSH listener only on an explicit click.
-function M.show(owner, settings, saved)
+function M.show(owner, app, saved)
+    local settings = app.settings
     local form, frame, viewport = kit.action_form(owner, { text = t("ssh_title"), resize = true,
         min_width = 510, min_height = 396 })
     -- Two views share the page; the tab strip at the top switches between them.
@@ -39,6 +40,7 @@ function M.show(owner, settings, saved)
     local protocol = kit.create("combo", form)
     local kind_label = kit.create("label", form, { text = t("remote_type") })
     local connect = kit.create("button", form, { text = t("remote_rdp") })
+    local picture = kit.create("button", form, { text = t("rdp_preview"), symbol = "photo" })
     local save = kit.create("button", frame, { text = t("save"), primary = true })
     local cancel = kit.create("button", frame, { text = t("cancel") })
     native.ui_tip(save, t("save") .. "  Ctrl+S")
@@ -68,7 +70,7 @@ function M.show(owner, settings, saved)
         local oy = native.ui_book(switcher, w, not labeled and { t("remote_profiles_tab"), t("sshd_group") } or nil, view) + 4
         labeled = true
         local profiles = view == 1
-        for _, id in ipairs({ add, remove, protocol, kind_label, connect, hint }) do native.ui_show(id, profiles) end
+        for _, id in ipairs({ add, remove, protocol, kind_label, connect, picture, hint }) do native.ui_show(id, profiles) end
         for _, field in ipairs(fields) do
             native.ui_show(labels[field], profiles)
             kit.show_field(edits[field], profiles)
@@ -88,7 +90,7 @@ function M.show(owner, settings, saved)
         local body = w - side - 60
         local pair = body >= (zh and 429 or 474)
         local server_h = pair and 135 or 205
-        local auth_h = shell and (body >= 472 and 203 or zh and 204 or 220) or 124
+        local auth_h = shell and (body >= 472 and 203 or zh and 204 or 220) or (not zh and body < 405 and 144 or 124)
         local bottom = oy + server_h + auth_h + 26
         local minimum = math.max(oy + 343, bottom)
         native.ui_extent(form, minimum)
@@ -139,8 +141,13 @@ function M.show(owner, settings, saved)
             end
         end
         native.ui_show(connect, not shell)
-        if not shell then kit.place(connect, x, y + 58, 200, 30) end
-        kit.place(hint, x, y + (shell and 141 or 0), span, shell and auth_h - 166 or 54)
+        native.ui_show(picture, not shell)
+        if not shell then
+            local unit = math.min(202, (span - 6) // 2)
+            kit.place(connect, x, y + auth_h - 66, unit, 30)
+            kit.place(picture, x + unit + 6, y + auth_h - 66, unit, 30)
+        end
+        kit.place(hint, x, y + (shell and 141 or 0), span, shell and auth_h - 166 or auth_h - 70)
         native.ui_text(hint, t(shell and "ssh_hint" or "rdp_info"))
     end
     kit.reflow(form, layout)
@@ -159,6 +166,7 @@ function M.show(owner, settings, saved)
         native.ui_enable(add, #rows < remote.limit)
         native.ui_enable(remove, index > 0 and not owner.dirty)
         native.ui_enable(connect, index > 0 and kind == "rdp" and not owner.dirty and not owner.invalid)
+        native.ui_enable(picture, index > 0 and kind == "rdp" and not owner.dirty and not owner.invalid)
     end
     -- Bind an existing entry or a blank SSH draft, remembering programmatic values for change filtering.
     --@param i integer Saved index or zero to start a new profile.
@@ -248,6 +256,7 @@ function M.show(owner, settings, saved)
             end
         end
         native.ui_enable(connect, false)
+        native.ui_enable(picture, false)
         native.ui_enable(remove, false)
         native.ui_flag(status, 0)
         owner.dirty = true
@@ -309,6 +318,16 @@ function M.show(owner, settings, saved)
         if not row or owner.dirty or owner.invalid or row.kind ~= "rdp" or remote.issue(settings.remotes, index, row) then return end
         if row.prompt ~= "" and native.ui_message(owner.root, row.alias, row.prompt, "okcancel") ~= "ok" then return end
         if not remote.connect(row) then native.ui_message(owner.root, t("ssh_title"), t("rdp_missing"), "error") end
+    end)
+    -- Let the user review a single image before placing it in the last chat's draft.
+    --@param event table Preview button activation.
+    --@return nil No return value.
+    --@effect Opens a local preview without sending any messages.
+    kit.on(picture, "click", function(event)
+        kit.flush(owner)
+        local row = settings.remotes[index]
+        if not row or owner.dirty or owner.invalid or row.kind ~= "rdp" or remote.issue(settings.remotes, index, row) then return end
+        require("yaca.ui.desktop").draft(app, row)
     end)
     -- Switch between the profile editor and the server. A profile draft stays as it is.
     --@param event table Tab selection with the one-based index in number.

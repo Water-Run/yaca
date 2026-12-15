@@ -22,7 +22,7 @@ M.tools = {
     exec = { "通过 cmd.exe 运行命令", "Runs commands through cmd.exe" },
     lua = { "在内置 Lua 中运行脚本", "Runs a script in the built-in Lua" },
     ssh = { "在已配置的主机上运行一条命令", "Runs one command on a configured host" },
-    rdp = { "打开已保存的远程桌面，由你登录", "Opens a saved Remote Desktop for you to sign in" },
+    rdp = { "打开远程桌面或请求一张经你确认的截图", "Open a saved desktop or ask to share one approved image" },
     yaca = { "查询或操作 yaca 本身", "Inspects or operates yaca itself" },
 }
 

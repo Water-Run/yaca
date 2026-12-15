@@ -58,6 +58,7 @@ local function tool_context(agent)
         --@effect Waits for the owned group and forwards cancellation.
         delegate = function(args) return delegate.run(agent, args, M) end,
         control = agent.ui.control,
+        rdp_view = not agent.parent and agent.ui.rdp_view or nil,
         ssh = agent.settings.remotes,
         -- Tell a long-running tool that the user pressed Stop.
         --@param none No arguments.
@@ -146,6 +147,7 @@ local function run_call(agent, call, context, result)
     if call.name == "lua" and agent.settings.lua_enabled == false then return "Lua tool disabled.", true end
     local desktop
     if call.name == "rdp" then
+        if args.action == "view" and not context.rdp_view then return "Interactive RDP preview unavailable.", true end
         desktop = remote.desktop(context.ssh, args.target)
         if not desktop or context.ssh ~= agent.settings.remotes or not native.ui_rdp() then
             return "Remote Desktop alias unavailable.", true
@@ -199,6 +201,7 @@ local function run_call(agent, call, context, result)
     if decision == "ask" or decision == "review" then
         local mode, rules = agent.settings.permission, agent.settings.user_rules
         local request = { tool = tool.name, kind = kind, description = description,
+            desktop_view = desktop and args.action == "view" or nil,
             reason = reason, workspace = context.workspace, automatic = decision == "review",
             arguments = call.arguments, paths = paths, application = tool.name == "yaca" and args or nil }
         local answer = ask(agent, request)

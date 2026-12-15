@@ -457,6 +457,15 @@ local function agent_ui(app)
         end
     end
     return {
+        -- Keep image review separate from permission to start an RDP client.
+        --@param row table Validated saved desktop.
+        --@param context table Active loop with a cancellable tool request.
+        --@return string Share status without image bytes.
+        --@return boolean True if the user declined or the destination changed.
+        --@effect Waits for a user-selected image in this chat's own preview.
+        rdp_view = function(row, context)
+            return require("yaca.ui.desktop").request(app, row, context)
+        end,
         -- Expose only one tab's public status and allowlisted local UI commands.
         --@param action string Validated tool operation.
         --@param value string|nil Named page or requested display state.
@@ -1396,7 +1405,7 @@ local function on_menu(app, id)
         end
     elseif id == menu.ssh or id == menu.sshd then
         local tab = utility(app, "ssh", t("ssh_title"), "monitor", true)
-        if tab then require("yaca.ui.remote").show(tab, app.settings, saved) end
+        if tab then require("yaca.ui.remote").show(tab, app, saved) end
         -- Tools > Temporary SSH server opens the same page on its server tab.
         local section = preferences.find(app, "ssh")
         if section and section.select_view then section.select_view(id == menu.sshd and 2 or nil) end

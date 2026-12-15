@@ -458,6 +458,15 @@ void yaca_release_mark(void);
  */
 int yaca_clipboard_png(lua_State *L, HWND window);
 
+/* Print one verified Remote Desktop output window on explicit user request.
+ * @param L lua_State* Private process identity from the local launch.
+ * @return int result One bounded PNG, or nil and an optional local diagnostic.
+ * @effect Requests a native client print without reading the desktop or clipboard.
+ * @ownership Releases all temporary process, GDI and pixel resources.
+ * @error Rejects malformed identity data and Lua allocation failures.
+ */
+int yaca_rdp_snapshot(lua_State *L);
+
 /* Add one bitmap to the current RichEdit selection.
  * @param window HWND Native read-only document.
  * @param image HBITMAP Decoded picture to insert.

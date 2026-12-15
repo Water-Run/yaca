@@ -7246,7 +7246,7 @@ static int l_ui_markdown_file(lua_State *L)
 
 /* Lua: ui_rdp(host?, port?) probes or opens the Windows Remote Desktop client without a shell.
  * @param L lua_State* No arguments for detection, or a validated host and port. No credentials.
- * @return int result Boolean availability, or true on launch, or nil and a Windows diagnostic.
+ * @return int result Availability, or true and an optional private process identity on launch, or nil and an error.
  * @effect Opens an interactive client only after a desktop command or authorized tool request.
  * @ownership Closes both process handles immediately.
  * @error Rejects invalid addresses or ports.
@@ -7275,9 +7275,16 @@ static int l_ui_rdp(lua_State *L)
   start.cb = sizeof(start);
   if (!CreateProcessW(program, command, NULL, NULL, FALSE, 0, NULL, NULL, &start, &process))
     return yaca_push_win_error(L, "mstsc.exe", GetLastError());
+  FILETIME created, exited, kernel, user;
+  BOOL timed = GetProcessTimes(process.hProcess, &created, &exited, &kernel, &user);
   CloseHandle(process.hThread);
   CloseHandle(process.hProcess);
   lua_pushboolean(L, 1);
+  if (timed) {
+    DWORD identity[] = { process.dwProcessId, created.dwLowDateTime, created.dwHighDateTime };
+    lua_pushlstring(L, (const char *)identity, sizeof(identity));
+    return 2;
+  }
   return 1;
 }
 
@@ -8705,6 +8712,7 @@ static const luaL_Reg ui_functions[] = {
   {"ui_file", l_ui_file},
   {"ui_gutter_base", l_ui_gutter_base},
   {"ui_rdp", l_ui_rdp},
+  {"ui_rdp_snapshot", yaca_rdp_snapshot},
   {"ui_tokens", l_ui_tokens},
   {"ui_instance", l_ui_instance},
   {"ui_tray", l_ui_tray},

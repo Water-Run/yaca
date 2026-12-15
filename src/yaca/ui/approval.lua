@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-13
+Date: 2026-12-15
 File: approval.lua
 Description: Conversation-local approval strip, a deadline indicator supplied by the independent reviewer and an optional read-only inspection of the complete proposed action.
 ]]
@@ -112,6 +112,7 @@ function M.show(view, request, answer, takeover)
     local root = kit.create("page", view.page, { text = t("approval_title"), approval = true })
     local panel = { id = root, view = view, request = request }
     local role = ({ yaca = "approval_app", rdp = "approval_rdp", delete = "approval_delete" })[request.tool]
+    if request.desktop_view then role = "approval_rdp_view" end
     panel.caption = t(role or "approval_kind_" .. request.kind) .. "  ·  " .. request.tool
     panel.reason = t(role and request.reason ~= "repeated" and role .. "_note" or "reason_" .. request.reason)
     local description = util.lf(request.description)

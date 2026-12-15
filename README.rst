@@ -941,9 +941,22 @@ available in **Readonly**.
 
 For RDP, enter the alias, host and port and click **Save**. Then click
 **Remote Desktop**, or ask the model to call ``rdp`` with the alias.
-The Shell rule applies. Windows opens ``mstsc.exe`` for you to sign
-in. The model sees neither the credentials, nor the remote screen, nor
-whether sign-in succeeded.
+The Shell rule applies. Windows opens ``mstsc.exe`` for you to sign in
+and operate the desktop. Opening the client neither shares an image
+nor confirms that sign-in succeeded.
+
+After signing in, display the page you want to discuss and hide any
+sensitive content. Select the saved connection and click **Preview**
+and **Get view**. Check the picture and click **Add to draft**. You
+can remove it from the last active chat before sending. Keep the
+client opened by yaca visible. If it cannot provide a view, click
+**Choose image** and select a local PNG or JPEG file.
+
+The main model can also request a single image with the ``view``
+action of ``rdp``. Select the picture and click **Send image** each
+time. It goes to the current model and is saved with the chat. Check
+that the model supports images. Cancel to share nothing. This feature
+does not stream the desktop or send keystrokes or mouse actions.
 
 The second tab of the same page is the **Temporary SSH server**, also
 opened by **Tools > Temporary SSH server**. It lets another computer

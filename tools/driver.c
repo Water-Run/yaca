@@ -785,6 +785,65 @@ static int capture(lua_State *L)
   return 3;
 }
 
+/* Paint a synthetic remote application field on the private test desktop.
+ * @param window HWND Test output surface only.
+ * @param message UINT Native control message.
+ * @param wparam WPARAM Destination DC for a print request.
+ * @param lparam LPARAM Native message data.
+ * @return LRESULT result Nonzero for a printed fixture, otherwise the default result.
+ * @effect Draws deterministic sample content without reading any other window.
+ */
+static LRESULT CALLBACK sample_output(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
+{
+  if (message == WM_PRINTCLIENT) {
+    HDC dc = (HDC)wparam;
+    RECT area;
+    GetClientRect(window, &area);
+    FillRect(dc, &area, (HBRUSH)GetStockObject(WHITE_BRUSH));
+    DrawTextW(dc, L"Test session 809", -1, &area, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    return 1;
+  }
+  return DefWindowProcW(window, message, wparam, lparam);
+}
+
+/* Start or close a local two-window fixture with no network connection or desktop credentials.
+ * @param L lua_State* True to show the private fixture, false to close it.
+ * @return int result Opaque identity of this test host on creation, no values on close.
+ * @effect Creates only synthetic windows on the isolated test station.
+ * @ownership Keeps one frame until the explicit close call or test process termination.
+ * @error Rejects any ordinary desktop, different process or fixture creation failure.
+ */
+static int sample_desktop(lua_State *L)
+{
+  static HWND frame;
+  if (!private_desktop || child || !image_station || pid != GetCurrentProcessId())
+    return luaL_error(L, "private in-process test desktop required");
+  if (!lua_toboolean(L, 1)) {
+    if (frame) DestroyWindow(frame);
+    frame = NULL;
+    return 0;
+  }
+  if (frame) return luaL_error(L, "fixture already open");
+  WNDCLASSW wc = {0};
+  wc.hInstance = GetModuleHandleW(NULL);
+  wc.lpfnWndProc = DefWindowProcW;
+  wc.lpszClassName = L"TscShellContainerClass";
+  RegisterClassW(&wc);
+  wc.lpfnWndProc = sample_output;
+  wc.lpszClassName = L"OPWindow";
+  RegisterClassW(&wc);
+  frame = CreateWindowW(L"TscShellContainerClass", L"Private fixture", WS_POPUP, 0, 0, 420, 240,
+                        NULL, NULL, wc.hInstance, NULL);
+  if (!frame || !CreateWindowW(L"OPWindow", L"", WS_CHILD | WS_VISIBLE, 0, 0, 420, 240,
+                              frame, NULL, wc.hInstance, NULL)) return luaL_error(L, "fixture failed");
+  ShowWindow(frame, SW_SHOWNOACTIVATE);
+  FILETIME created, exited, kernel, user;
+  if (!GetProcessTimes(GetCurrentProcess(), &created, &exited, &kernel, &user)) return luaL_error(L, "no process identity");
+  DWORD identity[] = { pid, created.dwLowDateTime, created.dwHighDateTime };
+  lua_pushlstring(L, (const char *)identity, sizeof(identity));
+  return 1;
+}
+
 /* Retire test-owned sockets and the fixture child after normal completion or a failed assertion.
  * @param L lua_State* Unused Lua stack.
  * @return int result No values.
@@ -825,6 +884,7 @@ int luaopen_yaca_test(lua_State *L)
     {"paste_sample", paste_sample},
     {"private_paste", private_paste},
     {"observe_self", observe_self},
+    {"sample_desktop", sample_desktop},
     {"start", start}, {"wait", wait_child}, {"find", find_control}, {"op", operate}, {"finish", finish},
     {"listen", listen_local}, {"request", request}, {"respond", respond}, {"capture", capture},
     {"deflate", deflate_data}, {NULL, NULL}

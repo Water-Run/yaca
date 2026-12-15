@@ -10,6 +10,8 @@ local native = require("yaca.native")
 local util = require("yaca.util")
 local ssh = require("yaca.agent.ssh")
 local M = { limit = 128 }
+-- These launch identities belong only to this process. Never write one to a profile or a model request.
+local desktops = {}
 local fields = { { "alias", "Alias" }, { "host", "Host" }, { "port", "Port" }, { "user", "User" },
     { "fingerprint", "HostKey" }, { "key", "PrivateKey" }, { "note", "Note" }, { "kind", "Type" },
     { "prompt", "Instructions" } }
@@ -127,7 +129,22 @@ function M.connect(row)
     if not row or row.kind ~= "rdp" or M.issue({ row }, 1, row) then return nil, "Invalid RDP connection" end
     local host = row.host
     if host:find(":", 1, true) and host:sub(1, 1) ~= "[" then host = "[" .. host .. "]" end
-    return native.ui_rdp(host, row.port)
+    local ok, identity = native.ui_rdp(host, row.port)
+    if not ok then return nil, identity end
+    desktops[row.alias:lower()] = identity and { host = row.host, port = row.port, identity = identity } or nil
+    return true
+end
+
+-- Print the last client launched for this exact saved destination after a local click.
+--@param row table Saved RDP profile selected for preview.
+--@return string|nil Bounded PNG, or nil for a stale alias, closed window or unsupported client.
+--@return string|nil Optional local failure detail that never enters a model request.
+--@effect Asks the matching remote presentation window for one in-memory frame.
+function M.snapshot(row)
+    if not row or row.kind ~= "rdp" then return nil end
+    local entry = desktops[row.alias:lower()]
+    if not entry or entry.host ~= row.host or entry.port ~= row.port then return nil end
+    return native.ui_rdp_snapshot(entry.identity)
 end
 
 -- Read numbered remote profiles. Unrecognized types cannot become SSH targets.

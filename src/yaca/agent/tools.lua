@@ -835,8 +835,9 @@ M.ssh = {
 
 M.rdp = {
     name = "rdp", kind = "exec",
-    description = "Open a saved Remote Desktop alias in the interactive Windows RDP client on the user's request. The user handles sign-in. No remote shell, credentials, pixels or login status are available through this tool.",
-    parameters = schema({ target = { type = "string", description = "Saved RDP alias." } }, { "target" }),
+    description = "Open a saved Remote Desktop alias, or request one user-approved image of it with action=view. The user handles sign-in and chooses the image. No keyboard, mouse or credential access.",
+    parameters = schema({ target = { type = "string", description = "Saved RDP alias." },
+        action = { type = "string", enum = json.array({ "open", "view" }), description = "Open the client (default) or ask the user to share one image." } }, { "target" }),
     -- The desktop action has no local file operands.
     --@param context table Active task.
     --@param args table Validated alias.
@@ -848,16 +849,21 @@ M.rdp = {
     --@return string Descriptive local approval text.
     describe = function(context, args)
         local row = connections.desktop(context.ssh, args.target)
-        return row and ("RDP  " .. row.alias .. "\n" .. row.host .. "  ·  " .. row.port) or "RDP unavailable"
+        local label = args.action == "view" and "RDP view  " or "RDP  "
+        return row and (label .. row.alias .. "\n" .. row.host .. "  ·  " .. row.port) or "RDP unavailable"
     end,
-    -- Delegate only a validated saved destination to the Windows client.
-    --@param context table Live application connections.
-    --@param args table Single requested alias.
-    --@return string Result of process launch, never a claim about a remote login.
+    -- Delegate only a validated destination to the launcher or the local preview.
+    --@param context table Live application connections and optional interactive preview.
+    --@param args table Requested alias and optional operation.
+    --@return string Launch or approval result, without image bytes or credentials.
     --@return boolean True on failure.
-    --@effect Opens an interactive RDP window without passwords or shell commands.
+    --@effect Opens an RDP window or waits for an explicit single-image share in the requesting chat.
     run = function(context, args)
         local row = connections.desktop(context.ssh, args.target)
+        if args.action == "view" then
+            if not row or not context.rdp_view then return "RDP preview unavailable in this session.", true end
+            return context.rdp_view(row, context)
+        end
         if not row or not connections.connect(row) then return "Cannot open this Remote Desktop connection.", true end
         return "Remote Desktop client started for " .. row.alias .. ". The user handles sign-in. Connection status is unknown.", false
     end,
@@ -965,7 +971,8 @@ function M.definitions(mode, user, shells, remote, settings)
             if name == "ssh" then description = description .. " Target aliases: " .. table.concat(aliases, ", ") end
             local parameters = tool.parameters
             if name == "rdp" then
-                parameters = schema({ target = { type = "string", enum = json.array(desktops) } }, { "target" })
+                parameters = schema({ target = { type = "string", enum = json.array(desktops) },
+                    action = tool.parameters.properties.action }, { "target" })
             end
             result[#result + 1] = { name = tool.name, description = description, parameters = parameters }
         end

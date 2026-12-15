@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-13
+Date: 2026-12-15
 File: attachments.lua
 Description: Per-conversation picture drafts, file and clipboard intake, previews and bounded static illustrations in saved chat history.
 ]]
@@ -103,12 +103,12 @@ function M.set(view, list)
     return true
 end
 
--- Add a picture without sending it. Include queued pictures when reserving space for a cancelled task.
+-- Budget one image against this chat's draft and any messages that may be returned on stop.
 --@param view table Conversation owning this draft.
---@param data string|nil Bounded file or clipboard PNG.
---@return boolean True if the user can now inspect the new thumbnail.
---@effect Reports unsupported input without changing the previous draft or network state.
-function M.add(view, data)
+--@param data string|nil Bounded local picture.
+--@return table|nil New picture list ending with the candidate, without changing the draft.
+--@return string|nil Localized failure key for a missing, invalid or excessive image.
+function M.prepare(view, data)
     local list, problem = images.add(view.images, data)
     if list then
         local count, bytes = #list, 0
@@ -121,9 +121,19 @@ function M.add(view, data)
                 end
             end
         end
-        if count > images.limit or bytes > images.total then problem = "image_limit"
-        elseif not M.set(view, list) then problem = "image_invalid" end
+        if count > images.limit or bytes > images.total then return nil, "image_limit" end
     end
+    return list, problem
+end
+
+-- Add a picture without sending it.
+--@param view table Conversation owning this draft.
+--@param data string|nil Bounded file, desktop snapshot or clipboard PNG.
+--@return boolean True if the user can now inspect the new thumbnail.
+--@effect Reports unsupported input without changing the previous draft or network state.
+function M.add(view, data)
+    local list, problem = M.prepare(view, data)
+    if list and not M.set(view, list) then problem = "image_invalid" end
     if problem then native.ui_message(view.window, t("image_add"), t(problem), "error") end
     native.ui_focus(view.input)
     return problem == nil
