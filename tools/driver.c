@@ -430,6 +430,8 @@ static int operate(lua_State *L)
   else if (!strcmp(action, "property")) result = send_control(window, TCM_SETCURFOCUS, arg - 1, 0);
   else if (!strcmp(action, "categories")) result = send_control(window, TCM_GETITEMCOUNT, 0, 0);
   else if (!strcmp(action, "ticks")) result = send_control(window, TBM_GETNUMTICS, 0, 0);
+  else if (!strcmp(action, "pointer"))
+    result = PostMessageW(window, WM_MOUSEMOVE, 0, MAKELPARAM(arg, luaL_checkinteger(L, 4)));
   else if (!strcmp(action, "position")) result = send_control(window, TBM_GETPOS, 0, 0);
   else if (!strcmp(action, "slide")) {
     RECT rect;
@@ -862,14 +864,28 @@ static int sample_desktop(lua_State *L)
   return 1;
 }
 
+/* Probe local and remote motion decisions without changing any Windows parameters.
+ * @param L lua_State* Application preference, high contrast, remote flag and system preference.
+ * @return int result One boolean, the same decision used by the native renderer.
+ */
+static int motion_policy(lua_State *L)
+{
+  lua_pushboolean(L, yaca_motion_allowed(lua_toboolean(L, 1), lua_toboolean(L, 2),
+                                       lua_toboolean(L, 3), lua_toboolean(L, 4)));
+  return 1;
+}
+
 /* Observe asynchronous audio submissions without recording output or accessing a microphone.
  * @param L lua_State* Empty argument stack.
- * @return int result One integer count of successful writes in this test process.
+ * @return int result Submitted cue count, last cue consumed by the engine, and elapsed microseconds.
  */
 static int preview_writes(lua_State *L)
 {
   lua_pushinteger(L, yaca_preview_writes());
-  return 1;
+  LONG us;
+  lua_pushinteger(L, yaca_preview_consumed(&us));
+  lua_pushinteger(L, us);
+  return 3;
 }
 
 /* Inspect a notification waveform in the test host without accessing the desktop audio device.
@@ -933,6 +949,7 @@ int luaopen_yaca_test(lua_State *L)
     {"sample_desktop", sample_desktop},
     {"sound_wave", sound_wave},
     {"preview_writes", preview_writes},
+    {"motion_policy", motion_policy},
     {"start", start}, {"wait", wait_child}, {"find", find_control}, {"op", operate}, {"finish", finish},
     {"listen", listen_local}, {"request", request}, {"respond", respond}, {"capture", capture},
     {"deflate", deflate_data}, {NULL, NULL}

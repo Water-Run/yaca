@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-14
+Date: 2026-12-15
 File: motion.lua
 Description: Time-based logo poses for startup, idle glances, waiting and streamed speech. Uses at most one pending timer per visible mark and never queues one frame per token.
 ]]
@@ -8,6 +8,11 @@ Description: Time-based logo poses for startup, idle glances, waiting and stream
 local native = require("yaca.native")
 local sched = require("yaca.sched")
 local M = {}
+
+-- Restart only marks with an active animation when a desktop's policy changes.
+--@metatable active_marks Visible marks and the last requested activity.
+--@field __mode string Weak keys avoid retaining closed pages.
+local active = setmetatable({}, { __mode = "k" })
 
 -- Smoothly travel from zero to one with zero velocity at both ends.
 --@param t number Fractional progress.
@@ -18,7 +23,7 @@ local function ease(t)
 end
 
 -- Evaluate both faces at an elapsed time, including pauses between streamed text fragments.
---@param mode string Welcome, chat activity, update search, result reaction or idle.
+--@param mode string Welcome, About orbit, chat activity, update search, result reaction or idle.
 --@param elapsed integer Milliseconds since the current motion began.
 --@param silence integer Milliseconds since the last visible fragment.
 --@param side boolean|nil True for the satellite-led side question.
@@ -32,7 +37,12 @@ end
 function M.pose(mode, elapsed, silence, side)
     local phase, blink, wink, glance, mouth, companion = 0, 0, 0, 0, 1, 1
     local delay = 16
-    if mode == "welcome" and elapsed < 1280 then
+    if mode == "about" then
+        phase = (elapsed % 12800) / 12800
+        blink = math.max(0, 1 - math.abs(elapsed % 4830 - 1650) / 115)
+        wink = math.max(0, 1 - math.abs(elapsed % 5460 - 2020) / 115)
+        delay = 33
+    elseif mode == "welcome" and elapsed < 1280 then
         phase = ease(elapsed / 1280)
     elseif mode == "speaking" and silence < 520 then
         local wave = math.sin(math.pi * elapsed / 280)
@@ -109,6 +119,7 @@ end
 --@return nil No return value.
 --@effect Stops one native timer and forgets the current mode.
 function M.stop(view)
+    active[view] = nil
     if view.stop_motion then view.stop_motion() end
     if view.clear_tone then view.clear_tone() end
     view.stop_motion, view.motion, view.clear_tone, view.tone = nil, nil, nil, 0
@@ -137,7 +148,7 @@ function M.set(view, mode)
         native.ui_orbit(view.hero, 0, 0, 0, 0, 1, 1, 0, view.side)
         return
     end
-    view.motion = mode
+    view.motion, active[view] = mode, mode
     -- Sample the current clock, skipping missed frames on slow systems or after standby.
     --@param none No arguments.
     --@return nil No return value.
@@ -158,7 +169,7 @@ function M.set(view, mode)
         end
         local look = mode == "approval" and 0 or (view.gaze or 0)
         local enabled, remote, held = native.ui_orbit(view.hero, turn, blink, wink, gaze + look,
-            mouth, companion, view.tone or 0, view.side)
+            mouth, companion, view.tone or 0, view.side, mode == "approval")
         if not held then view.pose = { turn, blink, wink, gaze, mouth, companion } end
         if held then delay = 100 end
         if enabled and delay > 0 then
@@ -169,7 +180,20 @@ function M.set(view, mode)
     frame()
 end
 
--- React to pointer, input or a status change without adding a repeating animation timer.
+-- Re-evaluate visible marks after a local/remote session or accessibility transition.
+--@param none Reads the weak set of active marks, including secondary top-level windows.
+--@return nil No return value.
+--@effect Cancels old timers and samples each active mark under the new native policy.
+function M.reapply()
+    local snapshot = {}
+    for view, mode in pairs(active) do snapshot[view] = mode end
+    for view, mode in pairs(snapshot) do
+        M.stop(view)
+        M.set(view, mode)
+    end
+end
+
+-- React to input or a status change without adding a repeating animation timer.
 --@param view table Visible mark and cached animation pose.
 --@param gaze number|nil Small pupil adjustment in radians.
 --@param tone integer|nil Temporary failure, attention or muted tint.

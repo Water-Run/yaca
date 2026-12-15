@@ -1,6 +1,6 @@
 /*
 Author: WaterRun
-Date: 2026-12-14
+Date: 2026-12-15
 File: core.c
 Description: Implements text conversion helpers, the thread-safe event queue that feeds Lua on the UI thread, and the yaca.native module entry point.
 */
@@ -270,7 +270,7 @@ void yaca_event_push(const char *source, int id, const char *type, long long num
   int post = 0;
   if (g_notify_window == NULL) return;
   if (!size && !strcmp(source, "ui") && (!strcmp(type, "resize") || !strcmp(type, "drag") ||
-      !strcmp(type, "fold") || !strcmp(type, "mode_frame") || !strcmp(type, "interval") || !strcmp(type, "look"))) {
+      !strcmp(type, "fold") || !strcmp(type, "mode_frame") || !strcmp(type, "interval"))) {
     EnterCriticalSection(&g_queue_lock);
     if (g_queue_tail && g_queue_tail->id == id && !strcmp(g_queue_tail->source, source) &&
         !strcmp(g_queue_tail->type, type) && !g_queue_tail->size) {

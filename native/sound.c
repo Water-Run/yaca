@@ -2,12 +2,17 @@
 Author: WaterRun
 Date: 2026-12-15
 File: sound.c
-Description: In-memory notifications via PlaySoundW and interruptible previews on a short-lived waveOut worker. Both players resolve the system winmm.dll dynamically.
+Description: In-memory notifications via PlaySoundW and event-driven shared output for interruptible previews. The worker falls back to waveOut when Core Audio is unavailable.
 */
 
+#define COBJMACROS
 #include "yaca.h"
 #include <math.h>
 #include <mmsystem.h>
+#include <mmreg.h>
+#include <initguid.h>
+#include <mmdeviceapi.h>
+#include <audioclient.h>
 
 #ifndef SND_ASYNC
 #define SND_ASYNC 0x0001
@@ -349,11 +354,177 @@ static volatile LONG preview_writes;
 
 /* Count successful submissions for the development host, without recording event names.
  * @param none Reads the process counter.
- * @return LONG result Number of completed waveOutWrite calls since startup.
+ * @return LONG result Number of cues submitted to either player since startup.
  */
 LONG yaca_preview_writes(void)
 {
   return InterlockedCompareExchange(&preview_writes, 0, 0);
+}
+
+/* @struct preview_mix Shared endpoint stream. No capture endpoint or system mixer setting is touched.
+ * @field client IAudioClient* Worker-owned shared-mode audio client.
+ * @field output IAudioRenderClient* Render service from client.
+ * @field format WAVEFORMATEX* Native endpoint format, allocated by COM.
+ * @field ready HANDLE Auto-reset rendering clock.
+ * @field depth UINT32 Maximum number of frames kept in the engine.
+ * @field floating int Nonzero for a 32-bit floating-point endpoint.
+ * @field wave unsigned_char* Most recent synthesized cue including its RIFF header.
+ * @field samples UINT32 Length of the source cue in mono PCM samples.
+ * @field cursor UINT64 Fractional input position in units of the output sampling rate.
+ * @field first UINT32 Frame count of the first submitted packet until the engine consumes its start.
+ * @field requested LARGE_INTEGER Original UI request timestamp.
+ * @field serial LONG Write counter associated with that first packet.
+ * @field button int Preview control receiving a timing measurement, zero for no feedback.
+ * @field cue const_char* Static cue identifier used to reject a stale button notification.
+ */
+typedef struct preview_mix {
+  IAudioClient *client;
+  IAudioRenderClient *output;
+  WAVEFORMATEX *format;
+  HANDLE ready;
+  UINT32 depth;
+  int floating;
+  unsigned char *wave;
+  UINT32 samples;
+  UINT64 cursor;
+  UINT32 first;
+  LARGE_INTEGER requested;
+  LONG serial;
+  int button;
+  const char *cue;
+} preview_mix;
+
+static LARGE_INTEGER preview_request_tick;
+static int preview_button;
+static volatile LONG preview_consumed, preview_microseconds;
+
+/* Read the last preview observed leaving the shared render buffer in this process.
+ * @param micros LONG* Receives request-to-observation time, not acoustic latency.
+ * @return LONG result Corresponding submission number, or zero before the first observation.
+ */
+LONG yaca_preview_consumed(LONG *micros)
+{
+  LONG serial = InterlockedCompareExchange(&preview_consumed, 0, 0);
+  *micros = InterlockedCompareExchange(&preview_microseconds, 0, 0);
+  return serial;
+}
+
+/* Release every acquired resource after success, partial initialization or a device change.
+ * @param mix preview_mix* Worker-private endpoint state, possibly empty.
+ * @return void result No return value.
+ * @effect Stops only this preview stream.
+ * @ownership Frees the cue, event, mix format and COM references and clears the structure.
+ */
+static void mix_close(preview_mix *mix)
+{
+  if (mix->client) IAudioClient_Stop(mix->client);
+  if (mix->output) IAudioRenderClient_Release(mix->output);
+  if (mix->client) IAudioClient_Release(mix->client);
+  if (mix->ready) CloseHandle(mix->ready);
+  CoTaskMemFree(mix->format);
+  free(mix->wave);
+  ZeroMemory(mix, sizeof(*mix));
+}
+
+/* Negotiate the default endpoint's native shared format. Missing COM classes on
+ * XP, incompatible formats or unavailable event delivery select the waveOut path.
+ * @param mix preview_mix* Empty worker state.
+ * @return int result Nonzero when an event-driven render stream has started.
+ * @effect Opens a render-only stream with no exclusive access or persisted volume.
+ * @ownership Caller closes partial state with mix_close on any failure.
+ */
+static int mix_open(preview_mix *mix)
+{
+  IMMDeviceEnumerator *devices = NULL;
+  IMMDevice *device = NULL;
+  HRESULT hr = CoCreateInstance(&CLSID_MMDeviceEnumerator, NULL, CLSCTX_INPROC_SERVER,
+                                &IID_IMMDeviceEnumerator, (void **)&devices);
+  if (FAILED(hr)) return 0;
+  hr = IMMDeviceEnumerator_GetDefaultAudioEndpoint(devices, eRender, eMultimedia, &device);
+  IMMDeviceEnumerator_Release(devices);
+  if (FAILED(hr)) return 0;
+  hr = IMMDevice_Activate(device, &IID_IAudioClient, CLSCTX_INPROC_SERVER, NULL, (void **)&mix->client);
+  IMMDevice_Release(device);
+  if (FAILED(hr) || FAILED(IAudioClient_GetMixFormat(mix->client, &mix->format))) return 0;
+  WAVEFORMATEX *fmt = mix->format;
+  if (!fmt || !fmt->nChannels || fmt->nChannels > 32 || fmt->nSamplesPerSec < 8000 ||
+      fmt->nSamplesPerSec > 384000 || fmt->nBlockAlign != fmt->nChannels * (fmt->wBitsPerSample / 8)) return 0;
+  DWORD kind = fmt->wFormatTag;
+  if (kind == WAVE_FORMAT_EXTENSIBLE && fmt->cbSize >= 22)
+    kind = ((WAVEFORMATEXTENSIBLE *)fmt)->SubFormat.Data1;
+  mix->floating = kind == WAVE_FORMAT_IEEE_FLOAT && fmt->wBitsPerSample == 32;
+  if (!mix->floating && (kind != WAVE_FORMAT_PCM || fmt->wBitsPerSample != 16)) return 0;
+  UINT32 capacity = 0;
+  REFERENCE_TIME interval;
+  if (FAILED(IAudioClient_GetDevicePeriod(mix->client, &interval, NULL)) || interval <= 0 ||
+      FAILED(IAudioClient_Initialize(mix->client, AUDCLNT_SHAREMODE_SHARED,
+          AUDCLNT_STREAMFLAGS_EVENTCALLBACK | AUDCLNT_STREAMFLAGS_NOPERSIST, 0, 0, fmt, NULL)) ||
+      FAILED(IAudioClient_GetBufferSize(mix->client, &capacity)) || !capacity ||
+      FAILED(IAudioClient_GetService(mix->client, &IID_IAudioRenderClient, (void **)&mix->output))) return 0;
+  UINT32 two_periods = (UINT32)((2 * interval * fmt->nSamplesPerSec + 9999999) / 10000000);
+  mix->depth = min(capacity, two_periods);
+  mix->ready = CreateEventW(NULL, FALSE, FALSE, NULL);
+  if (!mix->depth || !mix->ready || FAILED(IAudioClient_SetEventHandle(mix->client, mix->ready))) return 0;
+  return SUCCEEDED(IAudioClient_Start(mix->client));
+}
+
+/* Refill at most two engine periods. A new press replaces all unsubmitted audio,
+ * avoiding a device reset, even halfway through a long cue.
+ * @param mix preview_mix* Active shared render stream.
+ * @return int result Zero on device loss or an invalid stream.
+ * @effect Writes only the front pair or mono channel and observes the engine padding.
+ * @ownership Releases each buffer to the engine before returning.
+ */
+static int mix_pump(preview_mix *mix)
+{
+  UINT32 queued = 0;
+  if (FAILED(IAudioClient_GetCurrentPadding(mix->client, &queued))) return 0;
+  if (mix->first && queued < mix->first) {
+    LARGE_INTEGER now, hz;
+    QueryPerformanceCounter(&now);
+    QueryPerformanceFrequency(&hz);
+    LONG us = (LONG)((now.QuadPart - mix->requested.QuadPart) * 1000000 / hz.QuadPart);
+    InterlockedExchange(&preview_microseconds, us);
+    InterlockedExchange(&preview_consumed, mix->serial);
+    if (mix->button && us >= 0)
+      yaca_event_push("ui", mix->button, "preview_start", us, mix->cue, strlen(mix->cue));
+    mix->first = 0;
+  }
+  if (queued >= mix->depth) return 1;
+  UINT32 frames = mix->depth - queued;
+  BYTE *buffer = NULL;
+  if (FAILED(IAudioRenderClient_GetBuffer(mix->output, frames, &buffer))) return 0;
+  const WAVEFORMATEX *fmt = mix->format;
+  const UINT32 rate = fmt->nSamplesPerSec;
+  const short *pcm = mix->wave ? (const short *)(mix->wave + 44) : NULL;
+  UINT32 used = 0;
+  int first = pcm && !mix->cursor;
+  if (pcm) {
+    for (; used < frames && mix->cursor < (UINT64)mix->samples * rate; ++used) {
+      UINT32 index = (UINT32)(mix->cursor / rate);
+      double part = (double)(mix->cursor % rate) / rate;
+      int sample = pcm[index], next = index + 1 < mix->samples ? pcm[index + 1] : 0;
+      double value = sample + part * (next - sample);
+      BYTE *dest = buffer + used * fmt->nBlockAlign;
+      if (fmt->nChannels > 2) ZeroMemory(dest, fmt->nBlockAlign);
+      for (int channel = 0; channel < min(2, fmt->nChannels); ++channel) {
+        if (mix->floating) ((float *)dest)[channel] = (float)(value / 32768.0);
+        else ((short *)dest)[channel] = (short)value;
+      }
+      mix->cursor += CUE_RATE;
+    }
+    if (used < frames) ZeroMemory(buffer + used * fmt->nBlockAlign, (frames - used) * fmt->nBlockAlign);
+  }
+  if (FAILED(IAudioRenderClient_ReleaseBuffer(mix->output, frames, used ? 0 : AUDCLNT_BUFFERFLAGS_SILENT))) return 0;
+  if (pcm && mix->cursor >= (UINT64)mix->samples * rate) {
+    free(mix->wave);
+    mix->wave = NULL;
+  }
+  if (first) {
+    mix->first = frames;
+    mix->serial = InterlockedIncrement(&preview_writes);
+  } else if (mix->first) mix->first += frames;
+  return 1;
 }
 
 /* Open one shared-mode PCM device off the window thread.
@@ -412,9 +583,25 @@ static DWORD WINAPI preview_worker(void *context)
 {
   HANDLE wake = (HANDLE)context;
   preview_device audio = {0};
-  int opened = preview_open(&audio);
+  preview_mix mix = {0};
+  HRESULT com = CoInitializeEx(NULL, COINIT_MULTITHREADED);
+  int shared = SUCCEEDED(com) && mix_open(&mix);
+  if (!shared) mix_close(&mix);
+  int opened = shared || preview_open(&audio);
+  DWORD idle = GetTickCount();
   for (;;) {
-    DWORD wait = opened ? WaitForSingleObject(wake, 12000) : WAIT_FAILED;
+    HANDLE events[2] = { wake, mix.ready };
+    DWORD elapsed = GetTickCount() - idle;
+    DWORD wait = !opened ? WAIT_FAILED : elapsed >= 12000 ? WAIT_TIMEOUT :
+        WaitForMultipleObjects(shared ? 2 : 1, events, FALSE, 12000 - elapsed);
+    if (shared && wait == WAIT_OBJECT_0 + 1) {
+      if (!mix_pump(&mix)) {
+        mix_close(&mix);
+        shared = 0;
+        opened = preview_open(&audio);
+      }
+      continue;
+    }
     EnterCriticalSection(&preview_lock);
     if (preview_end || wait == WAIT_FAILED || (wait == WAIT_TIMEOUT && !preview_name)) {
       preview_event = NULL;
@@ -424,14 +611,36 @@ static DWORD WINAPI preview_worker(void *context)
     }
     const char *name = preview_name;
     int volume = preview_volume;
+    LARGE_INTEGER requested = preview_request_tick;
+    int button = preview_button;
     preview_name = NULL;
     ResetEvent(wake);
     LeaveCriticalSection(&preview_lock);
     if (!name) continue;
+    idle = GetTickCount();
     unsigned char *wave = NULL;
     size_t bytes = yaca_sound_wave(name, volume, &wave);
+    if (!wave || bytes <= 44 || WaitForSingleObject(wake, 0) == WAIT_OBJECT_0) {
+      free(wave);
+      continue;
+    }
+    if (shared) {
+      free(mix.wave);
+      mix.wave = wave;
+      mix.cursor = 0;
+      mix.samples = (UINT32)((bytes - 44) / 2);
+      mix.requested = requested;
+      mix.button = button;
+      mix.cue = name;
+      mix.first = 0;
+      if (mix_pump(&mix)) continue;
+      mix.wave = NULL;
+      mix_close(&mix);
+      shared = 0;
+      opened = preview_open(&audio);
+    }
     WAVEHDR *block = audio.block;
-    if (wave && bytes > 44 && bytes - 44 <= CUE_RATE * 2 &&
+    if (opened && bytes - 44 <= CUE_RATE * 2 &&
         (!(block->dwFlags & WHDR_INQUEUE) || !audio.reset(audio.device)) &&
         WaitForSingleObject(wake, 0) == WAIT_TIMEOUT) {
       block->dwBufferLength = (DWORD)(bytes - 44);
@@ -440,13 +649,15 @@ static DWORD WINAPI preview_worker(void *context)
     }
     free(wave);
   }
+  mix_close(&mix);
   preview_close(&audio);
+  if (SUCCEEDED(com)) CoUninitialize();
   CloseHandle(wake);
   return 0;
 }
 
 /* Accept a preview, warm the device, or cancel the page's last outstanding request.
- * @param L lua_State* A boolean for page visibility or a cue name and volume.
+ * @param L lua_State* Page visibility or a cue name, volume, optional control id and press timestamp.
  * @return int result One boolean indicating acceptance, not physical speaker output.
  * @effect Starts at most one accepting worker, signalled without waiting on audio calls.
  * @error Raises for a name outside the fixed cue catalogue.
@@ -456,6 +667,11 @@ static int l_ui_sound_preview(lua_State *L)
   const char *name = NULL;
   int end = lua_isboolean(L, 1) && !lua_toboolean(L, 1);
   int volume = (int)luaL_optinteger(L, 2, 70);
+  int button = (int)luaL_optinteger(L, 3, 0);
+  LARGE_INTEGER tick;
+  QueryPerformanceCounter(&tick);
+  lua_Integer pressed = luaL_optinteger(L, 4, 0);
+  if (pressed > 0 && pressed < tick.QuadPart) tick.QuadPart = pressed;
   if (!lua_isboolean(L, 1)) {
     const char *requested = luaL_checkstring(L, 1);
     for (size_t i = 0; i < sizeof(g_cues) / sizeof(g_cues[0]); ++i)
@@ -476,6 +692,8 @@ static int l_ui_sound_preview(lua_State *L)
     }
   }
   if (preview_event && (name || end || preview_end)) {
+    preview_request_tick = tick;
+    preview_button = button;
     preview_name = name;
     preview_volume = volume;
     SetEvent(preview_event);

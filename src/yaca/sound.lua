@@ -75,10 +75,12 @@ end
 -- Play a cue from the settings page, regardless of the switches, so it can be judged first.
 --@param event string One of M.events.
 --@param volume integer Loudness from 1 to 100.
+--@param button integer Preview button id for local playback timing feedback.
+--@param pressed integer|nil Native performance-counter tick at pointer press, or zero for keyboard activation.
 --@return boolean True when the preview worker accepted the request.
 --@effect Replaces a pending audition without changing regular notifications.
-function M.preview(event, volume)
-    return native.ui_sound_preview(event, math.max(1, volume or 70))
+function M.preview(event, volume, button, pressed)
+    return native.ui_sound_preview(event, math.max(1, volume or 70), button, pressed)
 end
 
 return M

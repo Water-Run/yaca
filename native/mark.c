@@ -1,6 +1,6 @@
 /*
 Author: WaterRun
-Date: 2026-12-14
+Date: 2026-12-15
 File: mark.c
 Description: Rasterizes the logo's circular layers at the actual control resolution. The orbital position, eyelids and gaze share one clock.
 */
@@ -130,11 +130,12 @@ void yaca_release_mark(void)
  * @param size int Edge length in pixels.
  * @param pose const_yaca_pose* Orbital position and expression.
  * @param background COLORREF Control background.
+ * @param pointer const_POINT* Mouse position in control pixels, or NULL to follow the other face.
  * @return void result No return value. An invalid size or failed allocation leaves the background intact.
  * @effect Paints the complete frame in one transfer to avoid partially drawn faces.
  * @ownership Reuses the cached layers and the frame plane until the mark is destroyed.
  */
-void yaca_draw_mark(HDC dc, int size, const yaca_pose *pose, COLORREF background)
+void yaca_draw_mark(HDC dc, int size, const yaca_pose *pose, COLORREF background, const POINT *pointer)
 {
   BITMAPINFO info;
   DWORD *pixels;
@@ -217,8 +218,20 @@ void yaca_draw_mark(HDC dc, int size, const yaca_pose *pose, COLORREF background
       double px = (artwork[i].x - artwork[i - 1].x) * factor;
       double py = (artwork[i].y - artwork[i - 1].y) * factor;
       if (open < 0.16) continue;
-      layer.x += px * cos(a) - py * sin(a) - px;
-      layer.y += (px * sin(a) + py * cos(a)) * open - py;
+      double dx = px * cos(a) - py * sin(a), dy = px * sin(a) + py * cos(a);
+      if (pointer) {
+        /* Aim each pupil from its own moving eye. Approach the middle continuously
+           when the pointer passes through the eye, and never cross the iris. */
+        double x_to = pointer->x * 304.0 / size - 24 - (layer.x - px);
+        double y_to = pointer->y * 304.0 / size - 24 - (layer.y - py);
+        double distance = sqrt(x_to * x_to + y_to * y_to);
+        double radius = sqrt(px * px + py * py);
+        double weight = radius / max(distance, radius * 1.3);
+        dx = x_to * weight;
+        dy = y_to * weight;
+      }
+      layer.x += dx - px;
+      layer.y += dy * open - py;
     }
     draw_circle(pixels, size, layer, max(0, open), dark && i == 5);
   }

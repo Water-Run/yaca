@@ -437,10 +437,20 @@ typedef struct yaca_pose {
  * @param size int Edge length in physical pixels.
  * @param pose const_yaca_pose* Position, eyelid and gaze values.
  * @param background COLORREF Solid background color.
+ * @param pointer const_POINT* Mouse position relative to this mark, or NULL for the scripted gaze.
  * @return void result No return value.
  * @effect Paints directly into the supplied context.
  */
-void yaca_draw_mark(HDC dc, int size, const yaca_pose *pose, COLORREF background);
+void yaca_draw_mark(HDC dc, int size, const yaca_pose *pose, COLORREF background, const POINT *pointer);
+
+/* Resolve application motion without treating an RDP window optimization as a user opt-out.
+ * @param enabled int Application animation preference.
+ * @param contrast int System or application high contrast.
+ * @param remote int Nonzero for a remote session.
+ * @param local int Local system animation preference.
+ * @return int result Nonzero when the application may animate.
+ */
+int yaca_motion_allowed(int enabled, int contrast, int remote, int local);
 
 /* Discard the shared orbital background and animation buffers.
  * @param none No arguments.
@@ -563,9 +573,15 @@ size_t yaca_sound_wave(const char *name, int volume, unsigned char **out);
 
 /* Read the number of successful audio preview submissions for the test driver.
  * @param none Reads a process-wide counter.
- * @return LONG result Count of previews accepted by waveOutWrite.
+ * @return LONG result Count of previews submitted to the output engine.
  */
 LONG yaca_preview_writes(void);
+
+/* Read the last observed start from the shared audio rendering queue.
+ * @param micros LONG* Receives elapsed microseconds since the UI preview request.
+ * @return LONG result Most recent cue number observed leaving the shared buffer, zero if unavailable.
+ */
+LONG yaca_preview_consumed(LONG *micros);
 
 /* Registers the notification sound function into the module table on top of the stack.
  * @param L lua_State* Lua state whose top value is the module table.

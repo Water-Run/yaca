@@ -2369,17 +2369,16 @@ function M.start(argv)
         motion.stop(view)
         if item.chat and item.chat.question then question.visible(item.chat, not app.minimized) end
         if not app.minimized then
-            motion.set(view, view.busy and "waiting" or "idle")
+            motion.set(view, view.activity or motion.quiet(view))
             if item.chat then review(item.chat) end
         end
     end)
-    -- Let the visible mark glance toward the pointer without an idle polling loop.
-    --@param event table Horizontal client fraction in thousandths.
+    -- Re-read Windows and RDP preferences without altering the user's saved animation choice.
+    --@param event table Activation, display or settings transition from the main window.
     --@return nil No return value.
-    --@effect Repaints only the current logo.
-    kit.on(app.root, "look", function(event)
-        local item = app.tabs.active
-        if item then motion.react(item.chat and item.chat.window or item.mark, (event.number - 500) / 550) end
+    --@effect Updates the palette and resumes any previously suspended visible animations.
+    kit.on(app.root, "motion_policy", function(event)
+        if not app.quitting then appearance.apply(app) end
     end)
     app.updates = { current = M.VERSION, settings = settings }
     -- Update idle pages only. A running job or approval retains ownership of its status.

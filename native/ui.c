@@ -118,7 +118,7 @@ typedef struct ui_head {
  * @field kind int One of the ui_kind values.
  * @field min_width int Minimum top-level width or fixed child form width in pixels.
  * @field min_height int Minimum top-level height or fixed child form height in pixels.
- * @field flag int Test status, split drag state, remaining review time in thousandths or completion count.
+ * @field flag int Test status, split drag state, stationary approval mark, review time or completion count.
  * @field approval int Conversation-owned authorization panel with a thin time indicator.
  * @field dropping int Combo navigation in progress, negative after native cancellation.
  * @field selection int Last committed one-based combo selection, zero for no selection.
@@ -407,7 +407,11 @@ static HFONT g_font_heading, g_font_title, g_font_strong, g_font_small;
 static WNDPROC g_button_proc;
 static POINT g_tab_down;
 static int g_contrast;
-static int g_system_motion, g_motion;
+static int g_motion = 1, g_remote;
+static HWND gaze_root;
+static POINT gaze_screen;
+static DWORD gaze_tick;
+#define GAZE_TIMER 0x5941
 static HWND g_resizing_frame;
 
 /* Select the high-contrast system color instead of a design color when requested by Windows.
@@ -2137,7 +2141,10 @@ static LRESULT paint_item(const DRAWITEMSTRUCT *item)
     int size = item->rcItem.bottom - item->rcItem.top;
     COLORREF bg = palette(CANVAS, COLOR_WINDOW);
     fill_area(item->hDC, &item->rcItem, bg);
-    yaca_draw_mark(item->hDC, size, &handle->pose, bg);
+    POINT local_pointer = gaze_screen;
+    int follow = g_motion && !handle->flag && gaze_root && !g_resizing_frame &&
+        gaze_root == GetAncestor(handle->window, GA_ROOT) && ScreenToClient(handle->window, &local_pointer);
+    yaca_draw_mark(item->hDC, size, &handle->pose, bg, follow ? &local_pointer : NULL);
   } else if (handle->kind == UI_COMBO || handle->reorder || handle->density) {
     paint_row(handle, item);
   } else if (handle->kind == UI_LIST) {
@@ -2570,10 +2577,12 @@ static LRESULT CALLBACK button_proc(HWND window, UINT message, WPARAM wparam, LP
      gesture so that the native button cannot send a second click on release. */
   if (id && !strcmp(g_handles[id].symbol, "play")) {
     if ((message == WM_LBUTTONDOWN || message == WM_LBUTTONDBLCLK) && IsWindowEnabled(window)) {
+      LARGE_INTEGER pressed;
+      QueryPerformanceCounter(&pressed);
       SetFocus(window);
       SetCapture(window);
       SendMessageW(window, BM_SETSTATE, TRUE, 0);
-      yaca_event_push("ui", id, "click", 0, NULL, 0);
+      yaca_event_push("ui", id, "click", pressed.QuadPart, NULL, 0);
       return 0;
     }
     if (message == WM_LBUTTONUP || message == WM_CANCELMODE || message == WM_CAPTURECHANGED) {
@@ -2870,6 +2879,39 @@ static int font_exists(const WCHAR *face)
   return found;
 }
 
+/* Keep remote window-manager optimizations separate from yaca's motion preference.
+ * @param enabled int Whether the user has enabled application animations.
+ * @param contrast int System or application high contrast.
+ * @param remote int Nonzero for a remote desktop session.
+ * @param local int Whether Windows enables window transitions for this local desktop.
+ * @return int result Whether effects, eye tracking and the tree timer may run.
+ */
+int yaca_motion_allowed(int enabled, int contrast, int remote, int local)
+{
+  return enabled && !contrast && (remote || local);
+}
+
+/* Refresh just the visible marks in the window under the pointer. Coalesce fast
+ * movement, including the last sample, without continuously polling the mouse.
+ * @param root HWND Application window or modeless dialog that received the movement.
+ * @param immediate int Nonzero for the pending timer or when discarding the last pointer.
+ * @return void result No return value.
+ * @effect Arms at most one pending redraw per owner and invalidates only visible logos.
+ */
+static void repaint_gaze(HWND root, int immediate)
+{
+  DWORD now = GetTickCount(), interval = g_remote ? 42 : 16;
+  if (!immediate && now - gaze_tick < interval &&
+      SetTimer(root, GAZE_TIMER, interval - (now - gaze_tick), NULL)) return;
+  KillTimer(root, GAZE_TIMER);
+  gaze_tick = now;
+  for (int i = UI_FIRST_ID; i < UI_MAX_HANDLES; ++i) {
+    const ui_handle *h = &g_handles[i];
+    if (h->kind == UI_LOGO && h->window && !h->flag && IsWindowVisible(h->window) &&
+        GetAncestor(h->window, GA_ROOT) == root) InvalidateRect(h->window, NULL, FALSE);
+  }
+}
+
 /* Creates the shared control and conversation fonts from the system message or icon title font.
  * @param none No arguments.
  * @return void result Initializes body, secondary, heading and fixed-width fonts and contrast mode.
@@ -2880,7 +2922,6 @@ static void create_fonts(void)
   NONCLIENTMETRICSW metrics;
   LOGFONTW mono, face;
   HIGHCONTRASTW contrast;
-  ANIMATIONINFO motion = { sizeof(motion), 1 };
   static const WCHAR *mono_faces[] = {L"Cascadia Mono", L"Consolas", L"IBM Plex Mono", L"Lucida Console", L"Courier New"};
   size_t index;
   memset(&metrics, 0, sizeof(metrics));
@@ -2896,8 +2937,6 @@ static void create_fonts(void)
   contrast.cbSize = sizeof(contrast);
   g_contrast = SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof(contrast), &contrast, 0)
                && (contrast.dwFlags & HCF_HIGHCONTRASTON);
-  g_system_motion = !g_contrast && SystemParametersInfoW(SPI_GETANIMATION, sizeof(motion), &motion, 0) && motion.iMinAnimate;
-  g_motion = g_system_motion;
   if (prefer_sans) {
     if (PRIMARYLANGID(GetUserDefaultUILanguage()) == LANG_CHINESE && font_exists(L"Microsoft YaHei UI"))
       wcscpy(g_logfont_ui.lfFaceName, L"Microsoft YaHei UI");
@@ -3880,10 +3919,14 @@ static LRESULT CALLBACK top_proc(HWND window, UINT message, WPARAM wparam, LPARA
   switch (message) {
   case WM_TIMECHANGE:
   case WM_SETTINGCHANGE:
+    if (message == WM_SETTINGCHANGE && id && g_handles[id].kind == UI_WINDOW)
+      yaca_event_push("ui", id, "motion_policy", 0, NULL, 0);
     if (id && g_handles[id].kind == UI_WINDOW)
       yaca_event_push("ui", id, "time_change", 0, NULL, 0);
     break;
   case WM_DISPLAYCHANGE:
+    if (id && g_handles[id].kind == UI_WINDOW)
+      yaca_event_push("ui", id, "motion_policy", 0, NULL, 0);
     yaca_surface_reset();
     yaca_symbols_reset();
     break;
@@ -4188,6 +4231,10 @@ static LRESULT CALLBACK top_proc(HWND window, UINT message, WPARAM wparam, LPARA
     break;
   case WM_EXITSIZEMOVE:
   case WM_TIMER:
+    if (message == WM_TIMER && wparam == GAZE_TIMER) {
+      repaint_gaze(window, 1);
+      return 0;
+    }
     if (message == WM_EXITSIZEMOVE && window == g_resizing_frame) g_resizing_frame = NULL;
     if (message == WM_TIMER && wparam != 0x593f) break;
     if (id && g_handles[id].resize_queued) {
@@ -4241,6 +4288,13 @@ static LRESULT CALLBACK top_proc(HWND window, UINT message, WPARAM wparam, LPARA
     return 0;
   case WM_ACTIVATE:
     if (LOWORD(wparam) != WA_INACTIVE) g_active_top = window;
+    if (LOWORD(wparam) != WA_INACTIVE && id && g_handles[id].kind == UI_WINDOW &&
+        g_remote != !!GetSystemMetrics(SM_REMOTESESSION))
+      yaca_event_push("ui", id, "motion_policy", 0, NULL, 0);
+    if (LOWORD(wparam) == WA_INACTIVE && gaze_root == window) {
+      gaze_root = NULL;
+      repaint_gaze(window, 1);
+    }
     break;
   case WM_CLOSE:
     if (window == tray_owner && tray_hide) {
@@ -4257,6 +4311,7 @@ static LRESULT CALLBACK top_proc(HWND window, UINT message, WPARAM wparam, LPARA
     if (id && g_handles[id].kind == UI_WINDOW) yaca_surface_reset();
     if (tray_owner == window) { tray_icon(window, 0, NULL); tray_owner = NULL; tray_enabled = tray_hide = 0; }
     if (g_active_top == window) g_active_top = NULL;
+    if (gaze_root == window) gaze_root = NULL;
     break;
   default:
     break;
@@ -5672,12 +5727,17 @@ static void zoom_view(ui_handle *h, int base)
 
 /* Lua: ui_theme(dark, contrast, scale, animate) applies display preferences to existing and future windows.
  * @param L lua_State* Dark, contrast, text zoom and application animation preferences.
- * @return int result One boolean, the effective dark mode after honoring system high contrast.
+ * @return int result Effective dark mode and whether animation is currently allowed.
  * @effect Recolors open windows, including streamed replies and approval dialogs.
  */
 static int l_ui_theme(lua_State *L)
 {
   int index;
+  HIGHCONTRASTW accessibility = {0};
+  accessibility.cbSize = sizeof(accessibility);
+  int old_contrast = g_contrast;
+  if (SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof(accessibility), &accessibility, 0))
+    g_contrast = (accessibility.dwFlags & HCF_HIGHCONTRASTON) != 0;
   int dark = lua_toboolean(L, 1) && !g_contrast;
   int contrast = lua_toboolean(L, 2);
   int zoom = (int)luaL_optinteger(L, 3, 100);
@@ -5689,8 +5749,13 @@ static int l_ui_theme(lua_State *L)
     refresh_metrics(g_dpi);
   }
   int prior_motion = g_motion;
-  g_motion = g_system_motion && !contrast && (lua_isnoneornil(L, 4) || lua_toboolean(L, 4));
+  ANIMATIONINFO motion = { sizeof(motion), 1 };
+  int local = SystemParametersInfoW(SPI_GETANIMATION, sizeof(motion), &motion, 0) && motion.iMinAnimate;
+  g_remote = !!GetSystemMetrics(SM_REMOTESESSION);
+  g_motion = yaca_motion_allowed(lua_isnoneornil(L, 4) || lua_toboolean(L, 4),
+                                  g_contrast || contrast, g_remote, local);
   if (prior_motion != g_motion) {
+    gaze_root = NULL;
     for (size_t i = 0; i < sizeof(g_breath) / sizeof(g_breath[0]); ++i) {
       breath_set *set = &g_breath[i];
       if (!set->tree || !set->count) continue;
@@ -5699,7 +5764,7 @@ static int l_ui_theme(lua_State *L)
     }
   }
   yaca_fx_enable(g_motion);
-  int recoloring = g_dark != dark || g_strong_contrast != contrast;
+  int recoloring = g_dark != dark || g_strong_contrast != contrast || old_contrast != g_contrast;
   int resizing = g_text_scale != zoom;
   if (recoloring || resizing) {
     g_dark = dark;
@@ -5730,7 +5795,8 @@ static int l_ui_theme(lua_State *L)
     }
   }
   lua_pushboolean(L, g_dark);
-  return 1;
+  lua_pushboolean(L, g_motion);
+  return 2;
 }
 
 /* Lua: ui_create(kind, parent_id, options) creates a hidden top-level window or a visible child.
@@ -6255,11 +6321,9 @@ static void place_control(ui_handle *handle, RECT box)
 static void refresh_metrics(int dpi)
 {
   int old = g_dpi;
-  int previous_motion = g_motion;
   HFONT before[] = {g_font_ui, g_font_small, g_font_strong, g_font_heading, g_font_title, g_font_mono};
   g_dpi = dpi;
   create_fonts();
-  g_motion = previous_motion && g_system_motion;
   HFONT after[] = {g_font_ui, g_font_small, g_font_strong, g_font_heading, g_font_title, g_font_mono};
   yaca_surface_reset();
   release_provider_icons();
@@ -6598,7 +6662,7 @@ static int l_ui_frame(lua_State *L)
 }
 
 /* Lua: ui_orbit(id, fraction, blink, wink, glance, mouth, companion, tone, side) updates both faces.
- * @param L lua_State* Logo id, turns, two eyelids, gaze, two mouths, tint and side question flag.
+ * @param L lua_State* Logo id, turns, eyelids, gaze, mouths, tint, side and stationary approval flags.
  * @return int result Three booleans indicating active motion, a remote session and a deferred drag frame.
  * @effect Repaints only the mark, skipping animation invalidations while the user drags a control.
  * @error Raises for invalid arguments.
@@ -6608,6 +6672,7 @@ static int l_ui_orbit(lua_State *L)
   ui_handle *handle = check_handle(L, 1);
   HWND capture = GetCapture();
   int held = g_motion && (g_resizing_frame || (capture && g_handles[handle_id(capture)].drag_from));
+  handle->flag = lua_toboolean(L, 10);
   if (g_motion && !held) {
     handle->pose.phase = luaL_checknumber(L, 2);
     handle->pose.blink = luaL_optnumber(L, 3, 0);
@@ -8877,6 +8942,16 @@ static int l_ui_run(lua_State *L)
     }
     if (finder && IsDialogMessageW(finder, &message)) continue;
     HWND root = message.hwnd != NULL ? GetAncestor(message.hwnd, GA_ROOT) : NULL;
+    if (root && g_motion && message.message == WM_MOUSEMOVE && !GetCapture() &&
+        !g_resizing_frame && !IsIconic(root) && handle_id(root)) {
+      POINT pt = { (short)LOWORD(message.lParam), (short)HIWORD(message.lParam) };
+      if (ClientToScreen(message.hwnd, &pt) &&
+          (root != gaze_root || pt.x != gaze_screen.x || pt.y != gaze_screen.y)) {
+        gaze_root = root;
+        gaze_screen = pt;
+        repaint_gaze(root, 0);
+      }
+    }
     int id = root && root == g_active_top ? handle_id(root) : 0;
     if (id && IsWindowEnabled(root)) {
       int dialog = g_handles[id].kind == UI_DIALOG;
@@ -8899,18 +8974,6 @@ static int l_ui_run(lua_State *L)
       if (dialog && message.message == WM_KEYDOWN && message.wParam == VK_ESCAPE && !g_handles[child].composing) {
         if (!(message.lParam & (1L << 30))) yaca_event_push("ui", id, "cancel", 0, NULL, 0);
         continue;
-      }
-      if (message.message == WM_MOUSEMOVE && !dialog && g_motion) {
-        static DWORD previous_pointer;
-        DWORD now = GetTickCount();
-        if (now - previous_pointer >= 65) {
-          POINT pt = message.pt;
-          RECT client;
-          ScreenToClient(root, &pt);
-          GetClientRect(root, &client);
-          yaca_event_push("ui", id, "look", MulDiv(pt.x, 1000, max(1, client.right)), NULL, 0);
-          previous_pointer = now;
-        }
       }
       if (!dialog && message.message == WM_KEYDOWN && g_handles[child].kind == UI_INPUT &&
           !g_handles[child].composing && g_handles[child].flag && GetKeyState(VK_CONTROL) >= 0 &&

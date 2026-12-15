@@ -502,12 +502,11 @@ use**. For a folder that does not exist yet, check the path and click
    :align: center
 
 The tree follows ``CONTEXT`` in the data folder and shows each
-workspace with its conversations. A dot in the lower right corner of a
-folder or drive icon means that the folder contains chats. The dot
-brightens and dims while a chat runs. It stays steady when animations
-are off. The shortcut menu starts with **New chat**. Click **+** to add a
-local or shared folder. Select a workspace and click **Use this
-folder** to work there.
+workspace with its conversations. A fixed dot marks a folder with chats
+of its own. Drive and chat icons have no dot. The icon and text colors
+indicate activity. The shortcut menu starts with **New chat**.
+Click **+** to add a local or shared folder. Select a workspace and
+click **Use this folder** to work there.
 
 If a folder was moved or renamed, right-click its old entry and choose
 **Relocate**. Select the new location and check the chat count. Only
@@ -1345,11 +1344,15 @@ In a new chat, the satellite circles the planet once. It orbits while
 you wait for a reply or while yaca compacts the context. As text
 arrives, the planet speaks in the main chat and a larger satellite
 speaks in the side question window. Each shows its own task's status.
+On the **About** page, the satellite orbits slowly. The eyes of the
+planet and its satellite follow the pointer.
 
 The satellite stops for approval. The icon pauses while you drag a tab
 or a divider or resize the window. Clear **Enable animations** to stop
 the motion of the icon, tabs, fields, navigation and scrolling.
-High contrast and the Windows animation settings take precedence.
+Remote Desktop uses this switch at a lower frame rate. Local desktops
+also follow the Windows setting for window animations. High contrast
+turns animations off.
 Window frames, menus and scroll bars follow Windows.
 
 In a conversation, your own messages carry a blue rule in the margin.
@@ -1393,8 +1396,12 @@ sound; with these tones off, Windows plays its own. Approval needed
 sounds only when you decide; model review stays silent. Point to an
 event for a description. Press **Play** to hear the tone at the current
 volume, even while the event is switched off. Pressing another preview
-interrupts the previous one. The tones are generated
-by the program, so no sound files are needed.
+interrupts the previous one. The program generates the tones without
+using sound files.
+
+Where supported, point to **Play** again to see the time from the
+button press until the audio engine starts reading the sound. Remote
+Desktop transport and playback hardware can add further delay.
 
 Tasks use ringing chimes, actions use short knocks, conversations use
 light pitch slides and the application uses steady tones. Two short

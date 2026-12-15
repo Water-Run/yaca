@@ -2151,13 +2151,13 @@ end
 --@param version string Application version.
 --@param directory string Full portable data folder.
 --@param navigate function Routes a named command through the shell.
---@param animate boolean Enable the idle motion and pointer response.
+--@param animate boolean Enable the continuous About orbit and pointer response.
 --@return integer Embedded page content handle.
 --@effect Displays the local path and allows explicit navigation to the folder or updates.
 function M.about(owner, version, directory, navigate, animate)
     local form = kit.form(owner, { text = t("about_short"), resize = true, min_width = 432, min_height = 420 })
     local mark = kit.create("logo", form)
-    owner.mark = { hero = mark, shown = true, reduced = not animate }
+    owner.mark = { hero = mark, shown = true, reduced = not animate, activity = "about" }
     local title = kit.create("label", form, { text = "yaca " .. version, title = true, center = true })
     local name = kit.create("label", form, { text = "Yet Another Coding Agent", strong = true, center = true })
     -- One fact per row: a muted name on the left, the value beside it.
@@ -2262,7 +2262,7 @@ function M.about(owner, version, directory, navigate, animate)
         end
     end)
     kit.show_modal(form, owner)
-    motion.set(owner.mark, "welcome")
+    motion.set(owner.mark, owner.mark.activity)
     native.ui_focus(buttons[1])
     return form
 end

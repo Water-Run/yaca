@@ -36,7 +36,8 @@ function M.show(owner, app, saved)
             row.check = kit.create("check", form, { text = t("sound_" .. event) })
             row.play = kit.create("button", form, { text = t("sound_preview"), tab = 4, symbol = "play" })
             native.ui_tip(row.check, t("sound_" .. event .. "_hint"))
-            native.ui_tip(row.play, t("sound_preview") .. "  ·  " .. t("sound_" .. event))
+            row.tip = t("sound_preview") .. "  ·  " .. t("sound_" .. event)
+            native.ui_tip(row.play, row.tip)
             members[#members + 1], rows[#rows + 1] = row, row
         end
         groups[g] = { title = t(group[1]), rows = members }
@@ -85,7 +86,18 @@ function M.show(owner, app, saved)
         --@param event table Button click.
         --@return nil No return value.
         --@effect Starts asynchronous audio output.
-        kit.on(row.play, "click", function(event) sound.preview(row.event, native.ui_index(volume)) end)
+        kit.on(row.play, "click", function(event)
+            sound.preview(row.event, native.ui_index(volume), row.play, event.number)
+        end)
+        -- Display a measurement only when the shared endpoint actually consumed cue frames.
+        --@param event table Microseconds from press to observed consumption and the submitted cue id.
+        --@return nil No return value.
+        --@effect Updates this button's tooltip only, leaving the restart notice and selected volume intact.
+        kit.on(row.play, "preview_start", function(event)
+            if event.data == row.event then
+                native.ui_tip(row.play, row.tip .. "\r\n" .. t("sound_latency", (event.number + 500) // 1000))
+            end
+        end)
     end
     -- Give the four event groups aligned preview buttons and balance their row counts.
     --@param w integer Logical width.

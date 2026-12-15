@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-14
+Date: 2026-12-15
 File: appearance.lua
 Description: Resolves local light hours, including intervals spanning midnight. Only scheduled mode needs a one-shot clock timer.
 ]]
@@ -90,9 +90,11 @@ function M.apply(app)
     M.stop(app)
     local now = os.date("*t")
     local fonts = app.settings.startup or app.settings
-    app.dark = native.ui_theme(M.dark(app.settings, now.hour * 60 + now.min),
+    local prior = app.motion_enabled
+    app.dark, app.motion_enabled = native.ui_theme(M.dark(app.settings, now.hour * 60 + now.min),
         app.settings.high_contrast, fonts.text_scale or 100, app.settings.animate ~= false,
         fonts.prefer_sans ~= false, fonts.prefer_mono ~= false)
+    if prior ~= nil and prior ~= app.motion_enabled then require("yaca.ui.motion").reapply() end
     if app.settings.theme == "time" then
         -- Re-read local time rather than counting elapsed minutes.
         --@param none No arguments.
