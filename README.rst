@@ -313,8 +313,8 @@ account supports it. Under another account or on another computer,
 enter the key again.
 
 **On a USB drive**, use **Password encryption**, the default where
-Windows protection is unavailable. Enter the key, type a password of
-3 to 36 characters twice on the same page, add an optional hint and
+Windows protection is unavailable. Enter a key of up to 8192 bytes.
+Type a password of 3 to 36 characters twice, add an optional hint and
 click **Save**. The eye button reveals one password field. After a
 restart, yaca asks for the password the first time the connection is
 used. You can retry or cancel without sending a model request.

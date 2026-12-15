@@ -1078,6 +1078,16 @@ test("protected connection records", function()
         return outcome
     end
     local password = "local test phrase"
+    local limit = native.secret_capacity
+    local large = config.connection(row)
+    local value = ("r"):rep(limit - 3) .. "尾"
+    assert(#value == 8192 and derive(large, password, value))
+    secret.forget(large)
+    assert(derive(large, password, nil) and secret.peek(large) == value, "maximum-size key did not round-trip")
+    secret.forget(large)
+    assert(not native.secret_start(value .. "x", password, ("b"):rep(32), ("s"):rep(28)))
+    assert(not native.secret_start(("x"):rep(limit + 61), password, ("b"):rep(32), nil))
+    equal(secret.mode({ protected_key = "pw1:0123" }), "invalid")
     assert(derive(row, password, fixture))
     assert(config.publish(settings, { row }))
     local loaded = assert(config.load(settings.data_dir))

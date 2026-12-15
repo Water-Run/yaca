@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-12
+Date: 2026-12-15
 File: secret.lua
 Description: Versioned connection key envelopes. Only plaintext profiles populate ApiKey. Decrypted credentials live in a process-local cache tied to the protected blob and service authority.
 ]]
@@ -20,7 +20,7 @@ function M.mode(row)
     local data = row.protected_key or ""
     if data == "" then return "plain" end
     if data:match("^win1:%x+$") then return "windows" end
-    if data:match("^pw[12]:%x+$") then return "password" end
+    if data:match("^pw2:%x+$") then return "password" end
     return "invalid"
 end
 
@@ -124,9 +124,7 @@ function M.password(row, password, key, done)
     local digest = binding(row, "password")
     local entropy = key and native.random_bytes(28) or nil
     if not digest or not input or (key and not entropy) or (not key and M.mode(row) ~= "password") then return nil end
-    -- New records use the v2 envelope, whose check value separates a wrong password from damaged data.
-    local checked = key ~= nil or (row.protected_key or ""):sub(1, 4) == "pw2:"
-    local id = native.secret_start(input, password, digest, entropy, checked)
+    local id = native.secret_start(input, password, digest, entropy)
     if not id then return nil end
     -- Stop receiving worker notifications after user cancellation or retirement.
     --@param none Uses the unique job id.

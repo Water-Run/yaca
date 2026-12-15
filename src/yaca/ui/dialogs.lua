@@ -588,6 +588,11 @@ function M.settings(owner, settings, on_saved, navigate)
             if secret.windows(row, row.api_key) then commit(row) else reject(t("key_failed")) end
             return
         end
+        if #row.api_key > native.secret_capacity then
+            reject(t("key_too_long", native.secret_capacity))
+            native.ui_focus(key)
+            return
+        end
         local n = utf8.len(pass) or 0
         if n < 3 or n > 36 then reject(t("key_empty")) native.ui_focus(password) return end
         if pass ~= confirmation then reject(t("key_mismatch")) native.ui_focus(repeat_key) return end
