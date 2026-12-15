@@ -2023,8 +2023,7 @@ function M.updates(owner, state)
     if type(owner) == "table" then owner.mark = mark end
     native.ui_frame(dialog, 0, kit.px(420))
     local heading = child(dialog, "label", { text = t("update_installed", state.current), heading = true }, 22, 12, 580, 32)
-    local source = child(dialog, "label", { text = native.packed_at and t("update_built",
-        os.date("%Y-%m-%d %H:%M:%S", native.packed_at)) or t("unpacked", native.lua_release), muted = true },
+    local source = child(dialog, "label", { muted = true, end_ellipsis = true },
         22, 50, 580, 24)
     local status = child(dialog, "label", {}, 22, 80, 580, 34)
     local versions = child(dialog, "label", { text = t("versions"), strong = true }, 22, 119, 580, 24)
@@ -2054,6 +2053,25 @@ function M.updates(owner, state)
         kit.place(page, w - 374, h - 44, 210, 34)
         kit.place(check, w - 153, h - 44, 135, 34)
     end)
+    -- Format absolute package and release instants using the current Windows time zone.
+    --@param event table|nil A clock notification, page activation or ordinary refresh.
+    --@return nil No return value.
+    --@effect Refreshes only local timestamps and the release list, preserving its selection.
+    local function dates(event)
+        local stamp = native.packed_at and t("update_built", native.sys_local_time(native.packed_at))
+            or t("unpacked", native.lua_release)
+        native.ui_text(source, stamp)
+        native.ui_tip(source, stamp)
+        local labels = {}
+        for i, item in ipairs(state.versions or {}) do
+            local date = item.time and native.sys_local_time(item.time) or item.date
+            labels[i] = date .. "      " .. t(item.preview and "preview_version" or "stable_version") .. "      " .. item.tag
+        end
+        if state.list_busy then labels = { t("update_busy") }
+        elseif #labels == 0 then labels[1] = t(state.list_error or "list_empty") end
+        kit.items(list, labels, math.min(#labels, native.ui_index(list)))
+    end
+    kit.on(dialog, "time_change", dates)
     -- Draw stable check results separately from the list of published releases.
     --@param none Uses the shared update state.
     --@return nil No return value.
@@ -2071,14 +2089,7 @@ function M.updates(owner, state)
         native.ui_text(versions, comparison)
         native.ui_tip(versions, comparison)
         native.ui_enable(check, not state.busy and not state.list_busy)
-        local labels = {}
-        for i, item in ipairs(state.versions or {}) do
-            local date = item.time and os.date("%Y-%m-%d %H:%M", item.time) or item.date
-            labels[i] = date .. "      " .. t(item.preview and "preview_version" or "stable_version") .. "      " .. item.tag
-        end
-        if state.list_busy then labels = { t("update_busy") }
-        elseif #labels == 0 then labels[1] = t(state.list_error or "list_empty") end
-        kit.items(list, labels, 0)
+        dates()
     end
     -- Persist a checkbox change or restore the previous value on failure.
     --@param event table User checkbox notification.
@@ -2122,8 +2133,11 @@ function M.updates(owner, state)
     -- Reflect a startup preference changed on the General page.
     --@param event table Property page activation.
     --@return nil No return value.
-    --@effect Updates the check mark without triggering another update request.
-    kit.on(dialog, "reload", function(event) native.ui_checked(automatic, state.settings.automatic) end)
+    --@effect Updates the check mark and local times without triggering another update request.
+    kit.on(dialog, "reload", function(event)
+        native.ui_checked(automatic, state.settings.automatic)
+        dates(event)
+    end)
     state.display()
     kit.show_modal(dialog, owner)
     if not state.versions then
@@ -2153,8 +2167,7 @@ function M.about(owner, version, directory, navigate, animate)
     local system = line:gsub(", %d+%-bit Windows$", "") .. "  ·  " .. t(info.wow64 and "about_os64" or "about_os32")
     local facts = {
         { t("about_version"), version },
-        { t("about_build"), native.packed_at and os.date("%Y-%m-%d %H:%M", native.packed_at) .. "  ·  luainstaller"
-            or t("about_source") },
+        { t("about_build"), t("about_source") },
         { t("about_runtime"), native.lua_release .. "  ·  " .. t("about_x86") },
         { t("about_system"), system },
         { t("about_license_name"), "GNU GPL 3.0  ·  © 2026 WaterRun" },
@@ -2165,6 +2178,33 @@ function M.about(owner, version, directory, navigate, animate)
         rows[i] = { kit.create("label", form, { text = fact[1], muted = true, right = true }),
             kit.create("label", form, { text = fact[2], ellipsis = i == #facts, end_ellipsis = i ~= #facts, tip = fact[2] }) }
     end
+    local installer, dot
+    if native.packed_at then
+        dot = kit.create("label", form, { text = "·", muted = true, center = true })
+        installer = kit.create("button", form, { text = "luainstaller", tab = 4, symbol = "url",
+            tip = "https://luarocks.org/modules/waterrun/luainstaller" })
+        -- Let only an explicit button activation open the fixed package page.
+        --@param event table Mouse or keyboard activation of the inline link.
+        --@return nil No return value.
+        --@effect Launches the registered browser or reports a Windows error on this page.
+        kit.on(installer, "click", function(event)
+            local ok, err = native.ui_open_releases(form, "luainstaller")
+            if not ok then native.ui_message(form, t("about_short"), tostring(err), "error") end
+        end)
+    end
+    -- Re-read the Windows zone when the page returns or the OS clock settings change.
+    --@param event table|nil Activation or time-change event, nil during construction.
+    --@return nil No return value.
+    --@effect Replaces the package timestamp and its full tooltip without changing the embedded epoch.
+    local function package_time(event)
+        if not native.packed_at then return end
+        local label = native.sys_local_time(native.packed_at)
+        native.ui_text(rows[2][2], label)
+        native.ui_tip(rows[2][2], label)
+    end
+    kit.on(form, "reload", package_time)
+    kit.on(form, "time_change", package_time)
+    package_time()
     local actions = { { "project", "github_link", "github" }, { "issues", "issues_link", "chat" },
         { "data", "open_data", "folder" }, { "config", "open_config", "file" },
         { "updates", "updates", "update" }, { "credits", "credits", "info" } }
@@ -2188,20 +2228,36 @@ function M.about(owner, version, directory, navigate, animate)
     --@return nil No return value.
     --@effect Keeps the data path and paired actions visible even on a small desktop.
     kit.reflow(form, function(w, h)
-        local diameter = math.max(56, math.min(150, (h - 400) * 2 // 5))
-        local gap = math.min(28, math.max(8, (h - diameter - 380) // 5))
-        local x, y, span = kit.block(w, h, 620, diameter + 64 + #rows * 26 + 3 * 39 + gap * 3)
+        local span = math.min(620, w - 32)
+        local key = math.min(150, span // 3)
+        local value_w = span - key - 14
+        local stamp_w = installer and native.ui_caption_width(rows[2][2]) + 4 or 0
+        local link_w = installer and native.ui_caption_width(installer) + 9 or 0
+        local extra = installer and value_w < stamp_w + 15 + link_w and 26 or 0
+        local minimum = 435 + extra
+        native.ui_extent(form, minimum)
+        h = math.max(h, minimum)
+        local diameter = math.max(56, math.min(150, (h - extra - 400) * 2 // 5))
+        local gap = math.min(28, math.max(8, (h - extra - diameter - 380) // 5))
+        local x, y = kit.block(w, h, 620, diameter + 64 + #rows * 26 + extra + 3 * 39 + gap * 3)
         kit.place(mark, (w - diameter) // 2, y, diameter, diameter)
         y = y + diameter + gap
         kit.place(title, x, y, span, 34)
         kit.place(name, x, y + 36, span, 24)
         y = y + 64 + gap
-        local key = math.min(150, span // 3)
         for i, row in ipairs(rows) do
-            kit.place(row[1], x, y + (i - 1) * 26, key, 24)
-            kit.place(row[2], x + key + 14, y + (i - 1) * 26, span - key - 14, 24)
+            local left = x + key + 14
+            kit.place(row[1], x, y, key, 24)
+            if i == 2 and installer then
+                kit.place(row[2], left, y, math.min(stamp_w, value_w), 24)
+                native.ui_show(dot, extra == 0)
+                if extra == 0 then kit.place(dot, left + stamp_w, y, 14, 24) end
+                kit.place(installer, extra == 0 and left + stamp_w + 15 or left - 3, y + extra - 1, link_w, 20)
+                y = y + extra
+            else kit.place(row[2], left, y, value_w, 24) end
+            y = y + 26
         end
-        y = y + #rows * 26 + gap
+        y = y + gap
         local cell = math.min(280, (span - 8) // 2)
         for i, button in ipairs(buttons) do
             kit.place(button, w // 2 - cell - 4 + ((i - 1) % 2) * (cell + 8), y + ((i - 1) // 2) * 39, cell, 34)

@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-14
+Date: 2026-12-15
 File: tabs.lua
 Description: Document strip for the Win32 shell. Each page owns its child windows, focus and callbacks. A narrow window scrolls the strip without destroying hidden documents.
 ]]
@@ -18,6 +18,37 @@ local function index(deck, tab)
     for i, item in ipairs(deck.items) do
         if item == tab then return i end
     end
+end
+
+-- Resolve a return target by actual visit order, independently of dragging or closing tabs.
+--@param deck table Live document strip.
+--@param chats boolean True restricts the result to open conversations.
+--@return table|nil Last visited qualifying tab, excluding Settings and retired conversations.
+function M.recent(deck, chats)
+    local best
+    for _, tab in ipairs(deck.items) do
+        if tab.visited and tab.key ~= "options" and (not chats or tab.chat) and not (tab.chat and tab.chat.closed)
+            and (not best or tab.visited > best.visited) then best = tab end
+    end
+    return best
+end
+
+-- Synchronize the icon, enabled state and tooltip with the panel that is actually on screen.
+--@param deck table Live document strip with its cache of action states.
+--@param button integer Permanent strip command.
+--@param symbol string Native icon name.
+--@param active boolean Whether this action's destination is currently shown.
+--@param enabled boolean Whether the command has a usable destination.
+--@param tip string Description of what a click would do in this context.
+--@return nil No return value.
+--@effect Updates only changed properties, without repainting on every splitter movement.
+function M.action(deck, button, symbol, active, enabled, tip)
+    local old = deck.actions[button]
+    if old and old.active == active and old.enabled == enabled and old.tip == tip then return end
+    if not old or old.active ~= active then native.ui_tab(button, active, symbol) end
+    if not old or old.enabled ~= enabled then native.ui_enable(button, enabled) end
+    if not old or old.tip ~= tip then native.ui_tip(button, tip) end
+    deck.actions[button] = { active = active, enabled = enabled, tip = tip }
 end
 
 -- Allocate visible tab widths in logical pixels. Preserve the active title first.
@@ -128,10 +159,19 @@ local function arrange(deck)
     if deck.badge then kit.place(deck.badge, x, 0, 34, height) x = x + 34 end
     if deck.children then kit.place(deck.children, x, 0, 38, height) x = x + 38 end
     kit.place(deck.settings, x, 0, 38, height)
+    local settings = deck.active.key == "options"
+    local destination = settings and M.recent(deck, false)
+    M.action(deck, deck.settings, "settings", settings, not settings or destination ~= nil,
+        destination and t("strip_return", destination.title) or t("options"))
     local below = math.max(1, h - kit.px(height))
     local panel = deck.workers and deck.workers.place(deck.active.chat, width, height, below * 96 // dpi) or 0
     local offset = deck.dock and native.ui_layout(deck.dock.page, deck.dock.layout,
-        width - panel, below * 96 // dpi, height, deck.active.key == "options") or 0
+        width - panel, below * 96 // dpi, height, settings) or 0
+    if deck.dock then
+        local hint = settings and "nav_in_settings" or not deck.dock.available and "nav_narrow"
+            or deck.dock.visible and "nav_hide" or "nav_show"
+        M.action(deck, deck.toggle, "panel", deck.dock.visible, deck.dock.available, t(hint))
+    end
     local covered = panel == width
     native.ui_move(deck.active.page, covered and -w or kit.px(offset), kit.px(height),
         covered and w or w - kit.px(offset) - kit.px(panel), below)
@@ -162,12 +202,15 @@ function M.select(tab)
         native.ui_show(old.page, false)
     end
     deck.active = tab
+    deck.visits = (deck.visits or 0) + 1
+    tab.visited = deck.visits
     if old then M.caption(old, old.title, old.symbol, old.attention) end
     M.caption(tab, tab.title, tab.symbol, tab.attention)
     M.layout(deck)
     native.ui_show(tab.page, true)
     local focus = tab.focus
-    if focus and kit.belongs(focus, tab.page) then native.ui_focus(focus)
+    if deck.workers and deck.workers.full then native.ui_focus(deck.workers.focus)
+    elseif focus and kit.belongs(focus, tab.page) then native.ui_focus(focus)
     else native.ui_focus(tab.button) end
     deck.enter(tab)
 end
@@ -330,13 +373,10 @@ function M.create(root, callbacks, menu)
     native.ui_menu_enable(root, menu.admin, deck.badge == nil)
     if callbacks.workers then
         deck.children = button("subagents", "agents", menu.children)
-        native.ui_tip(deck.children, t("workers_toggle"))
     end
-    deck.settings = button("options", "settings", menu.options)
-    native.ui_tip(deck.settings, t("options"))
+    deck.settings = button("options", "settings", menu.settings_toggle)
     native.ui_tip(deck.more, t("new_page"))
     native.ui_tip(deck.add, t("new"))
-    native.ui_tip(deck.toggle, t("navigation"))
     -- Fit the active document when the frame changes size.
     --@param event table Resize notification.
     --@return nil No return value.

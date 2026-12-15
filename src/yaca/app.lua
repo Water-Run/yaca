@@ -44,7 +44,7 @@ local log = require("yaca.log")
 local t = i18n.t
 local M = {}
 
-M.VERSION = "1.0.0"
+M.VERSION = "1.0"
 
 -- Format a token count compactly.
 --@param value integer|nil Token count.
@@ -113,7 +113,6 @@ local function menu_state(app)
         native.ui_menu_check(app.root, menu[mode], chat ~= nil and chat.settings.permission == mode)
     end
     native.ui_menu_enable(app.root, menu.workspace, true)
-    native.ui_menu_check(app.root, menu.toggle, app.settings.sidebar)
     local can_mark = chat and #chat.session.messages > 0
     native.ui_menu_enable(app.root, menu.mark, not not can_mark)
     native.ui_menu_enable(app.root, menu.rename, not not can_mark)
@@ -359,6 +358,7 @@ local function retire_approval(chat)
     local panel = chat.pending_approval
     chat.pending_approval, chat.deferred, chat.reviewing = nil, nil, nil
     if panel then panel.close() end
+    if panel and chat.tab.selected and not chat.closed and not chat.host.quitting then chat.host.reflow() end
 end
 
 -- Present a pending operation in its own visible chat. Background requests wait for that tab.
@@ -412,6 +412,7 @@ local function review(chat)
         return
     end
     chat.pending_approval = panel
+    if native.ui_size(chat.host.root) < kit.px(780) then chat.host.reflow() end
     motion.set(chat.window, "approval")
     if not request.automatic then return end
     -- Apply time updates and accept one final verdict, ignoring stale callbacks after manual intervention.
@@ -1000,7 +1001,10 @@ local function discard(chat)
     chat.closed = true
     retire_approval(chat)
     if chat.cancel_probe then chat.cancel_probe() end
-    if chat.host.last == chat then chat.host.last = nil end
+    if chat.host.last == chat then
+        local previous = tabs.recent(chat.host.tabs, true)
+        chat.host.last = previous and previous.chat
+    end
     question.close(chat)
     motion.stop(chat.window)
     local deck = chat.tab.deck
@@ -1011,6 +1015,8 @@ local function discard(chat)
     local inspector = tabs.find(deck, "permissions")
     if inspector and inspector.subject == chat then tabs.remove(inspector) end
     tabs.remove(chat.tab)
+    local section = preferences.find(chat.host, "subagents")
+    if section and section.refresh_history then section.refresh_history() end
     if chat.listed and not chat.session.generation then navigation.drafts(chat.host) end
     menu_state(chat.host)
 end
@@ -1056,24 +1062,12 @@ local function leave(tab)
     if chat.question then question.visible(chat, false) end
 end
 
--- Show the navigation and settings commands as pressed while their panels are open.
---@param app table Outer application.
---@return nil No return value.
---@effect Repaints the two strip buttons only.
-local function strip_state(app)
-    local deck = app.tabs
-    if not deck then return end
-    native.ui_tab(deck.toggle, app.settings.sidebar == true, "panel")
-    native.ui_tab(deck.settings, deck.active ~= nil and deck.active.key == "options", "settings")
-end
-
 -- Resume the selected document and refresh its menu state.
 --@param app table Outer application.
 --@param tab table Newly selected page.
 --@return nil No return value.
 --@effect Repaints only the appropriate controls and presents any pending approval for this chat.
 local function enter(app, tab)
-    strip_state(app)
     local chat = tab.chat
     if not chat then
         if tab.mark then tab.mark.shown = true motion.set(tab.mark, tab.mark.activity or "idle") end
@@ -1257,11 +1251,10 @@ local function on_menu(app, id)
         end
         app.watch_config = sched.after(2000, poll)
     elseif id == menu.toggle then
-        app.settings.sidebar = not app.settings.sidebar
-        app.save_nav()
+        if not app.nav or not app.nav.available then return end
+        local ok, err = config.change(app.settings, { sidebar = not app.settings.sidebar })
+        if not ok then native.ui_message(owner, t("navigation"), tostring(err), "error") return end
         app.reflow()
-        menu_state(app)
-        strip_state(app)
     elseif id == menu.more then
         -- The first five entries stay on the first level; the rest open from More.
         local actions = { "new", "workspace", "add_workspace", "about", "updates",
@@ -1286,7 +1279,10 @@ local function on_menu(app, id)
         deck.active.launcher = selected.chat
     elseif id == menu.new then use_session(app, sessions.new(chat and chat.session.workspace or app.workspace), true)
     elseif id == menu.focus then
-        if chat then tabs.select(chat.tab) native.ui_focus(chat.window.input) else navigate("new") end
+        if not chat then navigate("new") return end
+        tabs.select(chat.tab)
+        if deck.workers and deck.workers.full then deck.workers.toggle(chat) end
+        native.ui_focus(chat.window.input)
     elseif id == menu.data then
         local ok, err = native.ui_file(owner, app.settings.data_dir, "folder")
         if not ok then native.ui_message(owner, t("about_data"), tostring(err), "error") end
@@ -1313,6 +1309,14 @@ local function on_menu(app, id)
         if tab then tab.viewer = require("yaca.ui.viewer").show(tab, app.settings, nil) end
         local open = deck.active and deck.active.viewer
         if open then open.open(document) end
+    elseif id == menu.settings_toggle then
+        if selected.key == "options" then
+            local previous = tabs.recent(deck, false)
+            if previous then tabs.select(previous) end
+        else
+            local existing = tabs.find(deck, "options")
+            if existing then tabs.select(existing) else navigate("options") end
+        end
     elseif id == menu.options then
         local tab = utility(app, "options", t("general"), "settings", true)
         -- The General page asks this before it moves data or resets settings, so nothing changes on disk
@@ -1921,6 +1925,17 @@ function M.start(argv)
         --@effect Runs the application shutdown path.
         close = function() M.quit(app) end,
     })
+    -- Refresh both time displays when Windows broadcasts a clock or time-zone change.
+    --@param event table Main window notification.
+    --@return nil No return value.
+    --@effect Redraws only already open pages, without creating a tab or contacting a service.
+    kit.on(app.root, "time_change", function(event)
+        if app.quitting or not app.tabs then return end
+        for _, key in ipairs({ "about", "updates" }) do
+            local tab = tabs.find(app.tabs, key)
+            if tab and tab.body then kit.dispatch({ id = tab.body, type = "time_change" }) end
+        end
+    end)
     -- Reuse this profile's foreground window for a second launch, without starting a model request.
     --@param event table Absolute file or folder path, or a named settings page.
     --@return nil No return value.

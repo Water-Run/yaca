@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-13
+Date: 2026-12-15
 File: updates.lua
 Description: Check published stable yaca releases over the built-in HTTPS transport. No API keys, model settings, workspace or remote executable URLs are transmitted or used.
 ]]
@@ -50,17 +50,17 @@ function M.difference(items, packed)
     return t(delta > 0 and "published_later" or "published_earlier", latest.tag, age)
 end
 
--- Parse a stable three-part version with an optional lowercase tag prefix.
+-- Parse a stable major.minor version with an optional lowercase tag prefix.
 --@param value any Local version or release tag.
---@return table|nil Three decimal components or nil for pre-releases and invalid tags.
+--@return table|nil Two decimal components or nil for pre-releases and invalid tags.
 local function version(value)
     if type(value) ~= "string" then return nil end
-    local a, b, c = value:match("^v?(%d+)%.(%d+)%.(%d+)$")
+    local a, b = value:match("^v?(%d+)%.(%d+)$")
     if not a then return nil end
-    for _, part in ipairs({ a, b, c }) do
+    for _, part in ipairs({ a, b }) do
         if #part > 5 or tonumber(part) > 65535 or part:match("^0%d") then return nil end
     end
-    return { tonumber(a), tonumber(b), tonumber(c) }
+    return { tonumber(a), tonumber(b) }
 end
 
 -- Compare stable versions numerically, treating malformed cached values as unavailable.
@@ -70,10 +70,7 @@ end
 function M.newer(remote, installed)
     local a, b = version(remote), version(installed)
     if not a or not b then return false end
-    for i = 1, 3 do
-        if a[i] ~= b[i] then return a[i] > b[i] end
-    end
-    return false
+    return a[1] > b[1] or a[1] == b[1] and a[2] > b[2]
 end
 
 -- Read an untrusted release response, accepting only a published release with an uploaded program.

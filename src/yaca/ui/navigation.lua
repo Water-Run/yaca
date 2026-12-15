@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-14
+Date: 2026-12-15
 File: navigation.lua
 Description: Docked and full-page workspace browsing. Native workers enumerate one selected level, with generation checks before any delayed result touches the controls.
 ]]
@@ -1343,7 +1343,11 @@ function M.dock(app, menu)
     --@effect Resizes existing controls without recreating tree nodes or initiating I/O.
     function panel.layout(width, height, top, settings_page)
         panel.width, panel.height, panel.top, panel.hidden = width, height, top, settings_page
-        local visible = not settings_page and settings.sidebar and width >= 740
+        local available = not settings_page and width >= 740
+        local visible = available and settings.sidebar == true
+        if panel.available ~= available then native.ui_menu_enable(app.root, menu.toggle, available) end
+        if panel.visible ~= visible then native.ui_menu_check(app.root, menu.toggle, visible) end
+        panel.available, panel.visible = available, visible
         native.ui_show(panel.page, visible)
         native.ui_show(split, visible)
         if not visible then return 0 end

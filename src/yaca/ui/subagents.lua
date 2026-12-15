@@ -69,6 +69,15 @@ function M.show(owner, app, saved)
     --@return nil No return value.
     --@effect Invokes the ordinary application restart confirmation.
     kit.on(restart, "click", function(event) app.menu(require("yaca.ui.window").MENU.restart) end)
+    -- Keep the history command bound to the same chat as the strip, even after a background close.
+    --@param none Reads the most recently visited open chat.
+    --@return nil No return value.
+    --@effect Updates only the history button without resetting pending settings edits.
+    function owner.refresh_history()
+        local target = app.last
+        native.ui_enable(history, target ~= nil and not target.closed)
+        native.ui_tip(history, target and t("workers_return", target.tab.title) or t("workers_no_chat"))
+    end
     -- Keep the launch-time value visible until an actual restart.
     --@param event table|nil Property activation.
     --@return nil No return value.
@@ -81,7 +90,7 @@ function M.show(owner, app, saved)
         native.ui_index(use, s.sub_use)
         show_level()
         native.ui_enable(modes, s.sub_policy == "fixed")
-        native.ui_enable(history, app.last ~= nil and not app.last.closed)
+        owner.refresh_history()
         native.ui_text(feedback, t(pending and "restart_saved" or "workers_policy_note"))
     end
     -- Apply the bounded count and permissions without changing the current process's master switch.
@@ -118,10 +127,7 @@ function M.show(owner, app, saved)
     --@return nil No return value.
     --@effect Restores the most recent live chat and opens its records.
     kit.on(history, "click", function(event)
-        if app.last and not app.last.closed then
-            tabs.select(app.last.tab)
-            app.tabs.workers.open(app.last)
-        end
+        app.tabs.workers.toggle(nil)
     end)
     -- Place two compact groups with a fixed cap on field widths.
     --@param w integer Client width.
@@ -169,6 +175,7 @@ function M.panel(app)
     local close = kit.create("button", root, { text = t("close"), tab = 3, symbol = "close" })
     native.ui_tip(close, t("workers_toggle"))
     local list = kit.create("list", root, { row_height = 30 })
+    pane.focus = list
     local meta = kit.create("label", root, { small = true, muted = true, end_ellipsis = true })
     local details = kit.create("rich", root, {})
     local stop = kit.create("button", root, { text = t("workers_stop"), danger = true })
@@ -261,16 +268,23 @@ function M.panel(app)
     --@return integer Reserved width, including the whole body on small displays.
     --@effect Restores per-tab visibility and suspends the inactive mark.
     function pane.place(chat, width, top, height)
+        local blocked = chat and chat.pending_approval and width < 780
+        if blocked then chat.children_open = false end
         local visible = chat and chat.children_open or false
         if app.tabs.children then
-            native.ui_tab(app.tabs.children, visible, "agents")
-            native.ui_enable(app.tabs.children, chat ~= nil or app.last ~= nil and not app.last.closed)
+            local target = chat or app.last
+            local tip = not target and t("workers_no_chat") or blocked and t("workers_approval")
+                or not chat and t("workers_return", target.tab.title) or t("workers_toggle")
+            tabs.action(app.tabs, app.tabs.children, "agents", visible, target ~= nil and not blocked, tip)
         end
         if current ~= chat or not visible then
             motion.stop(mark)
             mark.shown, current, selected, rendered = false, nil, nil, nil
         end
         native.ui_show(root, visible)
+        local full = visible and width < 780
+        if full and not pane.full then native.ui_focus(list) end
+        pane.full = full
         if not visible then return 0 end
         local span = width < 780 and width or math.min(370, math.max(256, width // 4))
         kit.place(root, width - span, top, span, height)
@@ -290,7 +304,7 @@ function M.panel(app)
     -- Toggle the active right panel without losing the chat's editor contents or selection.
     --@param chat table|nil Current conversation or nil when opening from another document.
     --@return nil No return value.
-    --@effect Shows the previous live conversation when invoked from settings.
+    --@effect Returns to the last open chat from a utility tab, giving compact approvals priority.
     function pane.toggle(chat)
         local target = chat or app.last
         if not target or target.closed then return end

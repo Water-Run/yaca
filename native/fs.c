@@ -1,6 +1,6 @@
 /*
 Author: WaterRun
-Date: 2026-12-14
+Date: 2026-12-15
 File: fs.c
 Description: UTF-8 file system and system information functions built on wide-character Win32 APIs, so non-ASCII paths work on every supported Windows version.
 */
@@ -850,6 +850,51 @@ static int l_sys_admin(lua_State *L)
   return 1;
 }
 
+/* Dynamic time-zone conversion on systems with historical daylight-saving rules.
+ * @param zone const_void* NULL selects the active Windows zone without new SDK header dependencies.
+ * @param utc const_SYSTEMTIME* Absolute input in UTC.
+ * @param local SYSTEMTIME* Receives the corresponding wall clock.
+ * @return BOOL result Nonzero when the system converted the timestamp.
+ */
+typedef BOOL (WINAPI *zone_local_fn)(const void *zone, const SYSTEMTIME *utc, SYSTEMTIME *local);
+
+/* Lua: sys_local_time(epoch) displays the time of an event using the active Windows time zone.
+ * @param L lua_State* UTC seconds since 1970, limited to years supported by the release parser.
+ * @return int result One local timestamp with UTC offset, or explicitly labelled UTC if conversion fails.
+ * @error Rejects out-of-range timestamps.
+ */
+static int l_sys_local_time(lua_State *L)
+{
+  lua_Integer epoch = luaL_checkinteger(L, 1);
+  luaL_argcheck(L, epoch >= 0 && epoch <= 32503679999LL, 1, "expected a timestamp in 1970..2999");
+  ULARGE_INTEGER ticks;
+  ticks.QuadPart = ((ULONGLONG)epoch + 11644473600ULL) * 10000000ULL;
+  FILETIME instant = { ticks.LowPart, ticks.HighPart }, civil;
+  SYSTEMTIME utc, local;
+  if (!FileTimeToSystemTime(&instant, &utc)) return luaL_error(L, "invalid UTC time");
+  HMODULE kernel = GetModuleHandleW(L"kernel32.dll");
+  zone_local_fn convert = (zone_local_fn)(void *)GetProcAddress(kernel, "SystemTimeToTzSpecificLocalTimeEx");
+  BOOL converted = convert && convert(NULL, &utc, &local);
+  if (!converted) {
+    convert = (zone_local_fn)(void *)GetProcAddress(kernel, "SystemTimeToTzSpecificLocalTime");
+    converted = convert && convert(NULL, &utc, &local);
+  }
+  int offset = 0;
+  if (converted && SystemTimeToFileTime(&local, &civil)) {
+    /* Interpret the wall-clock fields on the same scale to obtain the offset at the event. */
+    ULARGE_INTEGER wall;
+    wall.LowPart = civil.dwLowDateTime;
+    wall.HighPart = civil.dwHighDateTime;
+    offset = (int)(((LONGLONG)wall.QuadPart - (LONGLONG)ticks.QuadPart) / 600000000LL);
+  } else local = utc;
+  char text[72];
+  snprintf(text, sizeof(text), "%04u-%02u-%02u %02u:%02u:%02u UTC%c%02d:%02d",
+           local.wYear, local.wMonth, local.wDay, local.wHour, local.wMinute, local.wSecond,
+           offset < 0 ? '-' : '+', abs(offset) / 60, abs(offset) % 60);
+  lua_pushstring(L, text);
+  return 1;
+}
+
 /* Lua: sys_info() reports the real Windows version and machine facts.
  * @param L lua_State* Lua state receiving the table.
  * @return int result 1 value: table with major, minor, build, service_pack, server, wow64, computer, user and ui_language.
@@ -932,6 +977,7 @@ static const luaL_Reg fs_functions[] = {
   {"fs_known", l_fs_known},
   {"env_get", l_env_get},
   {"sys_info", l_sys_info},
+  {"sys_local_time", l_sys_local_time},
   {"sys_admin", l_sys_admin},
   {NULL, NULL}
 };

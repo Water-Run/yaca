@@ -712,7 +712,7 @@ local function package(luainstaller, lua)
     local staging = OBJ .. "/package"
     rmtree(staging)
     mkdir(staging)
-    -- Stamp only the staged entry point. Copying the executable must not change its age.
+    -- Store one absolute instant. The desktop applies the running computer's time zone at display time.
     local source = staging .. "/src"
     run({ "xcopy.exe", (ROOT .. "/src"):gsub("/", "\\"), source:gsub("/", "\\"), "/E", "/I", "/Q", "/Y" },
         "stage application sources")
@@ -783,7 +783,7 @@ end
 --@error Exits the build on failure.
 local function main()
     if arg[1] == "clean" then
-        local version = read_file(ROOT .. "/README.rst"):match("^yaca (%d+%.%d+%.%d+)[\r\n]")
+        local version = read_file(ROOT .. "/README.rst"):match("^yaca (%d+%.%d+)[\r\n]")
         for _, path in ipairs({ SRC, OBJ, PREFIX, GEN, BUILD .. "/tools" }) do rmtree(path) end
         remove_product(BUILD .. "/host/lua.exe")
         remove_product(BUILD .. "/host/display.exe")

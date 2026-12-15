@@ -36,7 +36,7 @@
   GitHub 不处理 `include` 和 `raw`，不要用。
 - 名称是 Yet Another Coding Agent 的缩写，在标题下的说明行和“简介”首句写出；
   GitHub 仓库简介以 “Yaca -- Yet Another Coding Agent” 开头。
-- 开头依次是：标题 `yaca x.y.z`（打包脚本从首行读版本）、右浮动的 Logo、
+- 开头依次是：标题 `yaca x.y`（打包脚本从首行读版本）、右浮动的 Logo、
   说明行、字段表（状态、平台、许可、版权）、语言切换链接、`contents` 目录
   （`:local:`、`:depth: 1`）。
 - 章节标题手写编号（`1. About`），一级用 `-`、二级用 `~` 作下划线。
@@ -73,7 +73,9 @@
 
 # 版本
 
-版本号采用 x.y.z，当前为 1.0.0。修改版本时同步 `src/yaca/app.lua`、`native/yaca.rc`、
+程序版本号采用 x.y，当前为 1.0。发行标签为 `vx.y`。Windows 资源中的数字版本
+和清单的程序版本补齐为 `x.y.0.0`，显示字符串仍为 `x.y`。
+修改版本时同步 `src/yaca/app.lua`、`native/yaca.rc`、
 `native/yaca.manifest`、`src/yaca/http.lua` 的 User-Agent、`native/sshd.c` 的 SSH 标识
 （`SSH-2.0-yaca_x.y`），三份用户文档的标题，以及两份 README 第 11 章的发行路径。
 `src/yaca/context.lua` 的 `VERSION` 是对话目录的格式版本，不随程序版本改动。

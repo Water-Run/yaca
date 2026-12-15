@@ -36,7 +36,7 @@ M.MENU = {
     add_workspace = 1021, shells = 1211, lua = 1212, sounds = 1213, prompts = 1214, sshd = 1215, editor = 1022, git = 1023,
     config = 1024, move_left = 1025, move_right = 1026,
     zip = 1027, save_form = 1028, restart = 1029, rename = 1030, commands = 1031, notices = 1032,
-    restart_now = 1033, subagents = 1216, children = 1034,
+    restart_now = 1033, subagents = 1216, children = 1034, settings_toggle = 1035,
 }
 
 M.COLORS = {

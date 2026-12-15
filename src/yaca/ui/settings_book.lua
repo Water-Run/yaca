@@ -56,9 +56,13 @@ M.action_groups = {
 M.topics = {
     { id = "settings",
       zh = { "设置页一览", [[
-**设置** 菜单中的各个分类，以及标签栏右端的设置图标，都打开同一个设置标签。分类
-排在页面上方，窗口较窄时改为下拉列表。设置即改即存，写入 `config.ini`；标有星号的
+**设置** 菜单直接打开指定分类。右上角的设置图标回到上次查看的分类，首次打开时
+显示 **常规**。在设置页再点图标，会返回上一个仍打开的标签，保留当前设置页。
+分类排在页面上方，窗口较窄时改为下拉列表。设置写入 `config.ini`。标有星号的
 项目在重新启动后生效。
+
+设置页暂时收起导航栏。点击设置图标左侧的 **子代理**，会回到最近查看且仍打开
+的对话并展开面板。没有打开的对话时，这个按钮停用。
 
 - **常规**：界面语言，日期和时间格式，托盘与关闭方式，启动时检查更新，导航栏和
   最近对话条数，数据位置，Yaca 内置工具。
@@ -81,11 +85,15 @@ M.topics = {
 **另请参阅**  提示词；数据位置与恢复出厂设置；config.ini 参考。
 ]] },
       en = { "Settings at a glance", [[
-Each category on the **Settings** menu, and the settings icon at the right end
-of the tab strip, opens the same Settings tab. The categories run across the
-top and become a drop-down list in a narrow window. Changes are saved to
-`config.ini` as you make them; items marked with a star take effect after a
-restart.
+The **Settings** menu opens a category directly. The settings icon opens
+**General** on first use and returns to your last category on later visits.
+Click it again to return to the last other tab still open. The category list
+becomes a drop-down list in narrow windows. Changes are saved in `config.ini`.
+Starred items take effect after a restart.
+
+Settings temporarily hides navigation. Click **Subagents** beside the settings
+icon to open the pane in the last chat you viewed that is still open. The
+button is disabled when no chat is open.
 
 - **General**: interface language, date and time formats, notification area
   and close behavior, update check at startup, navigation pane and number of

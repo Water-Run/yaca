@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-13
+Date: 2026-12-15
 File: http.lua
 Description: HTTP requests from scheduled coroutines over the native worker-thread client, plus URL/proxy parsing and an incremental Server-Sent Events parser for streamed model replies.
 ]]
@@ -10,7 +10,7 @@ local sched = require("yaca.sched")
 
 local M = {}
 
-M.USER_AGENT = "yaca/1.0.0"
+M.USER_AGENT = "yaca/1.0"
 
 -- Split an http(s) URL into its parts.
 --@param url string Absolute URL such as https://api.example.com/v1/chat/completions.

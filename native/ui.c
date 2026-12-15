@@ -852,6 +852,26 @@ static void paint_link(const ui_handle *handle, const DRAWITEMSTRUCT *item)
   /* The shared glyph atlas holds one size, so inline actions use the standard 16 px icons. */
   int icon = scale(16);
   fill_area(dc, &rect, palette(handle->rail ? GRAY10 : CANVAS, COLOR_WINDOW));
+  if (!strcmp(handle->symbol, "url")) {
+    SIZE extent = {0};
+    ink = disabled ? palette(GRAY50, COLOR_GRAYTEXT) :
+          palette(yaca_fx_color(BLUE, INK, hover), COLOR_HOTLIGHT);
+    SelectObject(dc, g_font_ui);
+    SetTextColor(dc, ink);
+    SetBkMode(dc, TRANSPARENT);
+    rect.left += scale(3);
+    draw_caption(dc, text, length, &rect, DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX);
+    if (GetTextExtentPoint32W(dc, text, length, &extent)) {
+      RECT line = rect;
+      line.top = (rect.top + rect.bottom + extent.cy) / 2 - 1;
+      line.bottom = min(rect.bottom, line.top + max(1, scale(1)));
+      line.right = min(rect.right, rect.left + extent.cx);
+      fill_area(dc, &line, ink);
+    }
+    if (!disabled && (item->itemState & ODS_FOCUS) && !(item->itemState & ODS_NOFOCUSRECT))
+      DrawFocusRect(dc, &item->rcItem);
+    return;
+  }
   if (!strcmp(handle->symbol, "light")) {
     /* A test link carries its state lamp; the caption takes the state's color until pointed at. */
     int state = disabled && handle->flag != 4 ? 0 : handle->flag;
@@ -2448,7 +2468,7 @@ static LRESULT CALLBACK button_proc(HWND window, UINT message, WPARAM wparam, LP
       }
     }
   }
-  if (id && g_handles[id].picture) {
+  if (id && (g_handles[id].picture || !strcmp(g_handles[id].symbol, "url"))) {
     if (message == WM_ERASEBKGND) return TRUE;
     if (message == WM_SETCURSOR) { SetCursor(LoadCursorW(NULL, IDC_HAND)); return TRUE; }
   }
@@ -3604,6 +3624,11 @@ static LRESULT CALLBACK top_proc(HWND window, UINT message, WPARAM wparam, LPARA
     return 0;
   }
   switch (message) {
+  case WM_TIMECHANGE:
+  case WM_SETTINGCHANGE:
+    if (id && g_handles[id].kind == UI_WINDOW)
+      yaca_event_push("ui", id, "time_change", 0, NULL, 0);
+    break;
   case WM_DISPLAYCHANGE:
     yaca_surface_reset();
     yaca_symbols_reset();
@@ -6113,22 +6138,23 @@ static int l_ui_available(lua_State *L)
   return 1;
 }
 
-/* Measure a caption at the current desktop DPI with the selected tab font.
- * @param L lua_State* Stack containing a native tab button id.
+/* Measure a strip caption or inline text at the current desktop DPI.
+ * @param L lua_State* Native tab button, label or text link id.
  * @return int result Width in 96-DPI units excluding padding, icon and close button.
- * @effect Temporarily selects the emphasis font in the control's drawing context.
+ * @effect Selects the strong face for tabs and the ordinary UI face for inline text.
  * @ownership Restores the original font and releases the borrowed DC before returning.
  * @error Raises for an invalid control handle.
  */
 static int l_ui_caption_width(lua_State *L)
 {
-  HWND window = check_handle(L, 1)->window;
+  ui_handle *handle = check_handle(L, 1);
+  HWND window = handle->window;
   WCHAR text[512];
   int length = GetWindowTextW(window, text, 512);
   SIZE size = {0, 0};
   HDC dc = GetDC(window);
   if (dc) {
-    HGDIOBJ old = SelectObject(dc, g_font_strong);
+    HGDIOBJ old = SelectObject(dc, handle->tab == 1 ? g_font_strong : g_font_ui);
     GetTextExtentPoint32W(dc, text, length, &size);
     if (old) SelectObject(dc, old);
     ReleaseDC(window, dc);
@@ -8457,7 +8483,7 @@ static int l_ui_restart(lua_State *L)
 }
 
 /* Open a fixed project page in the user's registered browser.
- * @param L lua_State* Owner window id and optional project or issues selector.
+ * @param L lua_State* Owner window id and optional project, issues or luainstaller selector.
  * @return int result One true on success or nil and a Windows error message.
  * @effect Invokes the browser only on explicit user action. No server-provided URL is accepted.
  * @error Raises if the owner is no longer valid.
@@ -8473,6 +8499,7 @@ static int l_ui_open_releases(lua_State *L)
   const char *page = luaL_optstring(L, 2, "releases");
   action.lpFile = !strcmp(page, "project") ? L"https://github.com/Water-Run/yaca" :
                   !strcmp(page, "issues") ? L"https://github.com/Water-Run/yaca/issues" :
+                  !strcmp(page, "luainstaller") ? L"https://luarocks.org/modules/waterrun/luainstaller" :
                   L"https://github.com/Water-Run/yaca/releases";
   action.nShow = SW_SHOWNORMAL;
   if (!ShellExecuteExW(&action)) return yaca_push_win_error(L, "open releases", GetLastError());

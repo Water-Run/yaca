@@ -1624,13 +1624,14 @@ end)
 --@error Raises for a pre-release, incomplete asset, key disclosure, repeat timer or lexical comparison.
 test("release checks", function()
     local updates = require("yaca.updates")
-    assert(updates.newer("v1.10.0", "1.9.99"))
-    for _, tag in ipairs({ "v1.0.0", "0.9.8", "v1.0.1-beta", "v1.00.1", "1.0.1+data", "2.0.0/dir" }) do
-        assert(not updates.newer(tag, "1.0.0"))
+    assert(updates.newer("v1.10", "1.9") and updates.newer("2.0", "1.99"))
+    for _, tag in ipairs({ "v1.0", "0.9", "v1.1-beta", "v1.02", "1.1+data", "2.0/dir", "v2.0.0",
+        "v2", "2.00", "65536.0", "2.65536" }) do
+        assert(not updates.newer(tag, "1.0"))
     end
-    local response = { status = 200, body = '{"tag_name":"v1.2.0","prerelease":false,"draft":false,'
+    local response = { status = 200, body = '{"tag_name":"v1.2","prerelease":false,"draft":false,'
         .. '"assets":[{"name":"yaca.exe","state":"uploaded","size":42}]}' }
-    equal(updates.parse(response), "1.2.0")
+    equal(updates.parse(response), "1.2")
     for _, body in ipairs({ "invalid", "null", response.body:gsub("false", "true"),
         (response.body:gsub("yaca.exe", "other.exe")) }) do
         assert(not updates.parse({ status = 200, body = body }))
@@ -1640,7 +1641,7 @@ test("release checks", function()
     local root = util.join(scratch, "update-" .. util.hex(native.random_bytes(4)))
     local settings = assert(config.load(root))
     settings.api_key, settings.automatic = "never-send-this", false
-    local state = { current = "1.0.0", settings = settings }
+    local state = { current = "1.0", settings = settings }
     -- Record each status notification without creating a native window.
     --@param none No arguments.
     --@return nil No return value.
@@ -1659,7 +1660,7 @@ test("release checks", function()
     assert(ok and result and not state.busy and state.changes == 2)
     assert(request.url == updates.URL and request.method == "GET" and #request.headers == 1 and not request.body)
     equal(request.headers[1][1], "Accept")
-    equal(settings.latest, "1.2.0")
+    equal(settings.latest, "1.2")
     local fresh = assert(config.load(root))
     equal(fresh.latest, "")
     assert(not fresh.source:find("LastCheck", 1, true) and not fresh.source:find("Latest =", 1, true))

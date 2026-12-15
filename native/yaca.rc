@@ -1,6 +1,6 @@
 /*
 Author: WaterRun
-Date: 2026-12-12
+Date: 2026-12-15
 File: yaca.rc
 Description: Application icon, provider marks, both illustrated manuals, manifest, version information and the bundled license notices linked into yaca.exe.
 */
@@ -80,12 +80,12 @@ BEGIN
     BEGIN
       VALUE "CompanyName", "WaterRun"
       VALUE "FileDescription", "yaca - portable AI agent for Windows"
-      VALUE "FileVersion", "1.0.0"
+      VALUE "FileVersion", "1.0"
       VALUE "InternalName", "yaca"
       VALUE "LegalCopyright", "GPL-3.0-only"
       VALUE "OriginalFilename", "yaca.exe"
       VALUE "ProductName", "yaca"
-      VALUE "ProductVersion", "1.0.0"
+      VALUE "ProductVersion", "1.0"
     END
   END
   BLOCK "VarFileInfo"

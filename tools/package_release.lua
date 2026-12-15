@@ -25,18 +25,18 @@ end
 --@return string Version without a leading tag prefix.
 --@error Rejects malformed, noncanonical or inconsistent release versions.
 local function check_version()
-    local version = assert(read("README.rst"):match("^yaca (%d+%.%d+%.%d+)[\r\n]"), "Invalid version")
+    local version = assert(read("README.rst"):match("^yaca (%d+%.%d+)[\r\n]"), "Invalid version")
     for part in version:gmatch("%d+") do
         assert(#part <= 5 and tonumber(part) <= 65535 and tostring(tonumber(part)) == part, "Invalid version component")
     end
-    local number = version:gsub("%.", ",") .. ",0"
-    assert(read("README-zh.rst"):match("^yaca (%d+%.%d+%.%d+)[\r\n]") == version, "README version mismatch")
+    local number = version:gsub("%.", ",") .. ",0,0"
+    assert(read("README-zh.rst"):match("^yaca (%d+%.%d+)[\r\n]") == version, "README version mismatch")
     local checks = {
         ["THIRD_PARTY_NOTICES.rst"] = { "yaca " .. version .. ": Third-Party Notices" },
         ["src/yaca/app.lua"] = { 'M.VERSION = "' .. version .. '"' },
         ["src/yaca/http.lua"] = { 'M.USER_AGENT = "yaca/' .. version .. '"' },
-        ["native/yaca.manifest"] = { 'name="WaterRun.yaca" version="' .. version .. '.0"' },
-        ["native/sshd.c"] = { '#define SSHD_VERSION "SSH-2.0-yaca_' .. version:match("^%d+%.%d+") .. '"' },
+        ["native/yaca.manifest"] = { 'name="WaterRun.yaca" version="' .. version .. '.0.0"' },
+        ["native/sshd.c"] = { '#define SSHD_VERSION "SSH-2.0-yaca_' .. version .. '"' },
         ["native/yaca.rc"] = { "FILEVERSION " .. number, "PRODUCTVERSION " .. number,
             '"FileVersion", "' .. version .. '"', '"ProductVersion", "' .. version .. '"' },
     }

@@ -71,8 +71,10 @@ lua55 tools/build.lua dist
 
 命令先构建并审计，再用同一 32 位 Lua 宿主运行 `tools/package_release.lua`，
 核对版本、架构、GUI 子系统、输出目录及逐字节一致性。
-`build/release/v1.0.0/yaca.exe` 是唯一上传附件。目录外的
-`build/release/v1.0.0.md` 是包含字节数和 SHA-256 的发布说明草稿。
+`build/release/v1.0/yaca.exe` 是唯一上传附件。目录外的
+`build/release/v1.0.md` 是包含字节数和 SHA-256 的发布说明草稿。
+程序版本与正式标签分别使用 `x.y` 和 `vx.y`。Windows 数字资源和清单
+补齐为四段，XML 对话格式及第三方组件各用自己的版本。
 发布前的核对流程见 [发行约定](RELEASE.md)。`clean` 只清理对应版本的指定产物，
 不递归清理发行目录和便携数据。
 
@@ -170,6 +172,7 @@ build/host/lua.exe test/shells.lua
 | `test/tasks.lua` | 多标签并行、后台审批、XML、历史、溢出和两种协议下随问的取消与隔离 |
 | `test/sideview.lua` | 随问的双语、窄窗、键盘、草稿、取消、历史上限、重新编辑及关闭后清空 |
 | `test/illustration.lua` | 双语导引插图放大与返回、首行和选区保持，自动换页的默认值、开关与重启保存、正反滚轮和细粒度滚轮、手动翻页与独立快捷键页 |
+| `test/strip.lua` | 使用与设置页相同的独立联调宿主和私有桌面。核对导航栏、子代理与设置的点击目标，模拟时间换算变化并核对两处时间。拦截浏览器调用检查 LuaRocks 选择器。传 `zh light shots` 或 `en dark shots` 保存使用示例版本和时间的截图 |
 | `test/control_targets.lua` | 在对话批准已打开文档的操作。等待期间改变位置时拒绝关闭错位的标签 |
 | `test/cli.lua` | 重定向三种访问级别下的状态、JSON 和过滤后命令，检查敏感字段缺席 |
 | `test/transport.lua` | HTTP 分块、断流、空正文、代理、连接失败，以及两种模型协议的 503 重试、401 和不完整响应 |

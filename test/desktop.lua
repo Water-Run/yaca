@@ -588,14 +588,29 @@ end)
 --@error Raises if a draft or malformed tag is displayed.
 test("release listing", function()
     local rows = assert(updates.parse_list({ status = 200, body = json.encode({
-        { draft = false, prerelease = true, tag_name = "v1.0.0-preview.1", published_at = "2026-10-10T00:00:00Z" },
-        { draft = true, prerelease = false, tag_name = "v3.0.0" },
+        { draft = false, prerelease = true, tag_name = "v1.0-preview.1", published_at = "2026-10-10T00:00:00Z" },
+        { draft = true, prerelease = false, tag_name = "v3.0" },
         { draft = false, prerelease = false, tag_name = "https://invalid" },
-        { draft = false, prerelease = false, tag_name = "v1.1.0" } }) }))
+        { draft = false, prerelease = false, tag_name = "v1.1" } }) }))
     equal(#rows, 2)
     equal(rows[1].date, "2026-10-10")
     assert(rows[1].preview and not rows[2].preview)
     equal(updates.parse_list({ status = 404 }), nil)
+end)
+
+-- Check that the wall clock and printed offset describe the same instant, including date changes.
+--@param none Uses two distinct seasons and a UTC year boundary.
+--@return nil No return value.
+--@error Rejects double conversion, omitted seconds, a reversed offset or an unsupported epoch.
+test("Windows package time and explicit offset", function()
+    for _, epoch in ipairs({ 1767225600, 1782864000, 1797312549 }) do
+        local stamp = native.sys_local_time(epoch)
+        local wall, sign, hours, minutes = stamp:match("^(.-) UTC([+-])(%d%d):(%d%d)$")
+        assert(wall and tonumber(hours) <= 14 and tonumber(minutes) < 60, stamp)
+        local offset = (tonumber(hours) * 60 + tonumber(minutes)) * (sign == "+" and 60 or -60)
+        equal(wall, os.date("!%Y-%m-%d %H:%M:%S", epoch + offset))
+    end
+    assert(not pcall(native.sys_local_time, -1))
 end)
 
 -- Verify UTC arithmetic independently of daylight saving, local time and release order.

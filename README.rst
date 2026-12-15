@@ -1,5 +1,5 @@
-yaca 1.0.0
-==========
+yaca 1.0
+========
 
 .. image:: logo.svg
    :alt: yaca logo, a Lua-blue planet and its satellite looking at each other
@@ -154,7 +154,9 @@ starts a new chat there. Click a heading to fold its section, and the
 arrow in a square to open the full list in a tab. Drag a divider to
 change the pane width or the height of the recent list. Release the
 mouse button to apply the new size or press ``Esc`` to cancel. Press
-``Ctrl+B`` to hide or show the pane. It folds away on narrow windows.
+``Ctrl+B`` to hide or show the pane. Settings and narrow windows hide
+the pane and disable its button and shortcut. Your previous choice
+returns when you leave Settings or make room for the pane.
 
 Drag a tab by its title and release it in the gap between two other
 tabs. ``Esc`` cancels the move. ``Ctrl+Shift+PgUp`` and
@@ -218,8 +220,31 @@ Help      Read Getting started, review commands and shortcuts or check for
           updates.
 ========  =================================================================
 
-Choose **Settings > General**, or click the settings icon at the right
-of the tab strip. The twelve categories are General, Model connections,
+The buttons at the ends of the tab strip depend on the current page.
+Point to a button to see its destination.
+
+===============  ==============  =======================  ===============
+Current page     Navigation      Subagents                Settings
+===============  ==============  =======================  ===============
+Chats            Toggle pane     Toggle this chat's pane  Open Settings
+Tools and help   Toggle pane     Open in last chat        Open Settings
+Settings         Disabled        Open in last chat        Return to tab
+===============  ==============  =======================  ===============
+
+Tools and help include workspaces, chat lists, file viewers, Git,
+Getting started, About and update checks. Command shells, Lua and the
+temporary SSH server are in Settings. Separate windows such as side
+questions and temporary chats have no tab strip.
+
+The last chat is the most recently viewed chat still open. With no
+chat open, the Subagents button is disabled. The settings icon opens
+**General** on first use and returns to the current category on later
+visits. Click it again to return to the last other tab still open,
+keeping Settings and unfinished edits in place. With only Settings
+open, the return button is disabled.
+
+Choose **Settings > General** to go directly to General. The twelve
+categories are General, Model connections,
 Permission modes, Prompts, Subagents, Appearance, Sounds, Input and
 sending, Remote connections, Command shells, Lua, and Backup and logs.
 Select a category at the top of the page. As the window narrows, the
@@ -251,12 +276,14 @@ private.
 2.5 Checking for updates
 ~~~~~~~~~~~~~~~~~~~~~~~~
 
-By default yaca looks for a stable release at startup. **Help > Check
-for available updates** shows when your copy was packaged and lists
-recent releases in local time, with previews labelled. You can turn
-off the startup check or click **Check now**. Local models keep working
-when GitHub cannot be reached. The **Help** menu also links to the
-repository and the issue tracker.
+By default yaca looks for a stable release at startup. **Help > About
+yaca** and **Check for available updates** show the package time in
+the current Windows time zone with its UTC offset. Release dates also
+use local time, with previews labelled. Click **luainstaller** beside
+the package time in About to open its module page on LuaRocks.
+You can turn off the startup check or click **Check now**. Local
+models keep working when GitHub cannot be reached. The **Help** menu
+also links to the repository and the issue tracker.
 
 .. image:: docs/images/en/updates.png
    :alt: Available updates with automatic checks disabled
@@ -777,12 +804,16 @@ Changing permissions invalidates affected approvals. The next action
 uses the new rules. Changes already made remain in place.
 
 Click **Subagents** beside the settings icon to see tasks and replies.
+Each chat remembers whether its pane is open. The pane appears on the
+right in wide windows and fills the page in narrow ones. Close it to
+return to the chat. Pending approvals take priority in narrow windows.
 Model requests can run concurrently. Local actions and approvals run
 one at a time. Stop a selected task from the right pane. Hiding the
 pane or switching tabs leaves work running. Stopping the parent stops
 its children. Reopening a conversation restores records without
-replaying interrupted actions. **Settings > Subagents** provides
-access to previous records even when subagents are off.
+replaying interrupted actions. After you disable subagents and restart,
+the button disappears. To see past records, open the original chat
+and choose **Settings > Subagents > View subagents**.
 
 After changing the master switch or prompt style, click **Restart
 application**. The program checks for unfinished work and asks for
@@ -1616,7 +1647,7 @@ interpreter. In the repository root, run:
 
 The first command builds ``build\out\yaca.exe`` and the second runs the
 unit tests. ``lua55 tools\build.lua dist`` checks the version and stages
-``build\release\v1.0.0\yaca.exe``. The source tree describes the details
+``build\release\v1.0\yaca.exe``. The source tree describes the details
 in ``.develope-docs\BUILD.md``.
 
 To relink the program, export the materials to an existing local
