@@ -178,7 +178,7 @@ build/host/lua.exe test/shells.lua
 | `test/cli.lua` | 重定向三种访问级别下的状态、JSON 和过滤后命令，检查敏感字段缺席 |
 | `test/transport.lua` | HTTP 分块、断流、空正文、代理、连接失败，以及两种模型协议的 503 重试、401 和不完整响应 |
 | `test/surface.lua` | 重复启动、文件转交、时钟、声音末项、空白草稿与 Markdown 返回 |
-| `test/trial.lua` | 临时对话、连接别名、URL 补全、自定义思考等级与历史隔离。第二参数为协议 |
+| `test/trial.lua` | 临时对话、连接别名、URL 补全、自定义思考等级、消息与代码排版、清空、流式停止和历史隔离。第二参数为协议 |
 | `test/subagents.lua` | 第二参数为 openai 或 anthropic。手动派遣、忙时排队、仅手动模式、主对话汇报、中断恢复、并行请求、权限变更、停止及禁用时的历史 |
 | `test/ssh_pair.lua` | 在同一个隔离宿主中启动只监听回环的临时服务，内置客户端先拒绝错误指纹，再核对正确指纹、固定回显和退出码。停止后验证监听关闭 |
 | `test/large_context.lua` | 记录 XML 大小、目录扫描、读取及保存耗时，不含排版 |

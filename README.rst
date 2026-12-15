@@ -384,12 +384,19 @@ a nonstandard service. A complete endpoint can be used as entered.
 
 Enter **Reasoning levels** as a comma-separated list of values accepted
 by the service, such as ``low,medium,high,max``. **Default** omits the
-level. Click **Temporary chat** under **Selected connection** to open a
-separate window without workspace access or tools. It keeps up to eight
-complete exchanges, dropping the oldest as needed. A reply cut short
-remains visible but is left out of later requests. A question too long
-to send stays in the editor. Closing the window clears the chat. The
-selected service may charge for these requests.
+level.
+
+Click **Temporary chat** under **Selected connection** to open a separate
+window. It uses the same timestamps, Markdown formatting and send key
+as the main chat. Point to a message to copy its source or inspect its
+details. Press ``Esc`` to stop a reply or close the window when idle.
+
+Temporary chats have no workspace access or tools. Each request includes
+up to eight complete exchanges, dropping the oldest as needed. Stopped
+or truncated replies remain visible but are left out of later requests.
+A question too long to send stays in the editor. Click **Clear** or close
+the window to clear the chat. The selected service may charge for these
+requests.
 
 Leave the key blank for a local service that does not require one.
 ``127.0.0.1`` means the

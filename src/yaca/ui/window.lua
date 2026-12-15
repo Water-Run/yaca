@@ -235,24 +235,12 @@ function M.shell(handlers)
     return root
 end
 
--- Build one conversation, including its own editor, transcript and welcome controls.
---@param tab table Native document descriptor.
---@param handlers table Submission, menu, model, effort, recent item and optional draft activity callbacks.
---@return table Persistent per-document view.
---@effect Creates page children and routes user messages only to this document.
-function M.create(tab, handlers)
-    local root = tab.page
-    local self = { window = tab.root, page = root, handlers = handlers, welcome = true, has_draft = false }
-    navigation(self)
-    self.title = kit.create("label", root, { heading = true, end_ellipsis = true })
-    self.workspace_path = kit.create("label", root, { ellipsis = true, muted = true })
-    -- Reserve two rows for each of four optional columns, in order of reading priority.
-    self.facts = {}
-    for i = 1, 8 do
-        self.facts[i] = { key = kit.create("label", root, { small = true, muted = true }),
-            value = kit.create("label", root, { small = true, end_ellipsis = true }) }
-    end
-    self.resume = action(self, M.MENU.resume, { text = t("resume"), primary = true })
+-- Mount the shared message surface for a chat tab or a standalone temporary conversation.
+--@param self table View owning a page, root window, input and status line.
+--@return nil No return value.
+--@effect Creates the transcript, code copy and follow controls and binds their local actions.
+function M.mount_transcript(self)
+    local root = self.page
     self.transcript = kit.create("rich", root, { chat = true })
     self.latest = kit.create("button", root, { text = t("follow_latest"), symbol = "down", tab = 3 })
     native.ui_show(self.latest, false)
@@ -294,6 +282,27 @@ function M.create(tab, handlers)
         native.ui_show(self.latest, false)
         native.ui_focus(self.input)
     end)
+end
+
+-- Build one conversation, including its own editor, transcript and welcome controls.
+--@param tab table Native document descriptor.
+--@param handlers table Submission, menu, model, effort, recent item and optional draft activity callbacks.
+--@return table Persistent per-document view.
+--@effect Creates page children and routes user messages only to this document.
+function M.create(tab, handlers)
+    local root = tab.page
+    local self = { window = tab.root, page = root, handlers = handlers, welcome = true, has_draft = false }
+    navigation(self)
+    self.title = kit.create("label", root, { heading = true, end_ellipsis = true })
+    self.workspace_path = kit.create("label", root, { ellipsis = true, muted = true })
+    -- Reserve two rows for each of four optional columns, in order of reading priority.
+    self.facts = {}
+    for i = 1, 8 do
+        self.facts[i] = { key = kit.create("label", root, { small = true, muted = true }),
+            value = kit.create("label", root, { small = true, end_ellipsis = true }) }
+    end
+    self.resume = action(self, M.MENU.resume, { text = t("resume"), primary = true })
+    M.mount_transcript(self)
     self.input = kit.create("input", root, { images = true })
     -- Expand a wrapped draft above the stationary command row.
     --@param event table Requested text height in logical pixels, capped at six lines.

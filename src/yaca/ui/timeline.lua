@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-14
+Date: 2026-12-15
 File: timeline.lua
 Description: Per-message actions, timestamps, response timing, the header's conversation facts and source-only copying. Measurements come from this conversation or the provider's own usage report; a rate marked ≈ is estimated from streamed text until the provider reports its count, or when it never does.
 ]]
@@ -172,13 +172,13 @@ local function facts(view, session, messages, elapsed)
 end
 
 -- Show the selected message's own records in a separate, read-only window.
---@param view table Owning chat view.
+--@param view table Chat view with an optional saved session. Temporary chats supply only their own message data.
 --@param index integer Visible speaker index. A user's entry can have an adjacent completed reply.
 --@return nil No return value.
 --@effect Creates a transient owned window. No model calls or credential reads are performed.
 local function details(view, index)
     local session, item = view.session, view.speakers[index]
-    if not session or not item then return end
+    if not item then return end
     local dialog = kit.form(view.window, { text = t("message_info"), width = 550, height = 394,
         resize = true, min_width = 332, min_height = 255 })
     local doc = kit.create("rich", dialog)
@@ -186,15 +186,19 @@ local function details(view, index)
     local reply = item.role == "assistant" and item or view.speakers[index + 1]
     if reply and (reply.role ~= "assistant" or view.stream and view.stream.speaker == reply) then reply = nil end
     local metrics = reply and reply.metrics
-    local history = session.facts or session.messages
     local bytes = #item.content
     for _, image in ipairs(item.images or {}) do bytes = bytes + #image.bytes end
     local rows = {
         { t("message_sender"), t(item.role == "user" and "you" or "assistant") .. "   " .. M.date(item.at) },
         { t("message_size"), util.format_size(bytes) },
-        { t("started_at"), M.date(history[1] and history[1].at or session.created) },
-        { t("ended_at"), M.date(session.finished) },
     }
+    local title = t("trial")
+    if session then
+        local history = session.facts or session.messages
+        title = session.title ~= "" and session.title or t("untitled")
+        rows[#rows + 1] = { t("started_at"), M.date(history[1] and history[1].at or session.created) }
+        rows[#rows + 1] = { t("ended_at"), M.date(session.finished) }
+    end
     if reply then
         if reply ~= item then rows[#rows + 1] = { t("assistant"), M.date(reply.at) } end
         rows[#rows + 1] = { t("model_name"), reply.model or "—" }
@@ -206,11 +210,13 @@ local function details(view, index)
                 metrics.input and metrics.input > 0 and (metrics.cached * 100 // metrics.input) or 0) }
         end
     end
-    rows[#rows + 1] = { t("total_tokens"), t("tokens", tostring(session.usage.input), tostring(session.usage.output)) }
-    rows[#rows + 1] = { t("workspace_path"), session.workspace }
-    rows[#rows + 1] = { "ID", session.hash or "—" }
+    if session then
+        rows[#rows + 1] = { t("total_tokens"), t("tokens", tostring(session.usage.input), tostring(session.usage.output)) }
+        rows[#rows + 1] = { t("workspace_path"), session.workspace }
+        rows[#rows + 1] = { "ID", session.hash or "—" }
+    end
     native.ui_reading(doc, true)
-    native.ui_rich_append(doc, (session.title ~= "" and session.title or t("untitled")) .. "\n\n", { bold = true, scale = 122 })
+    native.ui_rich_append(doc, title .. "\n\n", { bold = true, scale = 122 })
     for _, pair in ipairs(rows) do
         native.ui_rich_append(doc, pair[1] .. "\t", { bold = true, tab = 150 })
         native.ui_rich_append(doc, pair[2] .. "\n", { tab = 150 })

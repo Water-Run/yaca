@@ -1164,6 +1164,7 @@ local function apply_settings(app)
             refresh(chat)
         end
     end
+    for _, trial in pairs(app.trials or {}) do trial.refresh() end
 end
 
 -- Build the callback that shows a Markdown file formatted, used by Tools and the command line.
