@@ -1,11 +1,12 @@
 --[[
 Author: WaterRun
-Date: 2026-12-14
+Date: 2026-12-15
 File: help.lua
 Description: Searchable offline chapters from the packaged bilingual manual and an independent keyboard reference reflecting the current editor preferences.
 ]]
 
 local native = require("yaca.native")
+local config = require("yaca.config")
 local kit = require("yaca.ui.kit")
 local window = require("yaca.ui.window")
 local sched = require("yaca.sched")
@@ -145,8 +146,29 @@ function M.show(tab, settings, keys, navigate)
     end
     local form = kit.form(tab, { text = t("guide_title"), resize = true })
     local title = kit.create("label", form, { heading = true, end_ellipsis = true })
+    local automatic = kit.create("check", form, { text = t("guide_auto_turn"), tip = t("guide_auto_tip") })
     local link = kit.create("button", form, { text = t("shortcuts") })
-    local view = { transcript = kit.create("rich", form, { chapters = true }), illustrated_guide = true }
+    local view = { transcript = kit.create("rich", form, { chapter_check = automatic }), illustrated_guide = true }
+    -- Reflect the current preference after reopening the guide or adopting an external edit.
+    --@param event table|nil Page activation or initial construction.
+    --@return nil No return value.
+    --@effect Synchronizes the checkbox without changing the current chapter, selection or viewport.
+    local function reload(event)
+        native.ui_checked(automatic, settings.guide_auto_turn ~= false)
+    end
+    kit.on(form, "reload", reload)
+    reload()
+    -- Save the wheel preference independently of manual navigation.
+    --@param event table User activation of the checkbox.
+    --@return nil No return value.
+    --@effect Saves the setting or restores the previous value and reports the write error.
+    kit.on(automatic, "click", function(event)
+        local ok, err = config.change(settings, { guide_auto_turn = native.ui_checked(automatic) })
+        if not ok then
+            reload()
+            native.ui_message(form, t("guide_title"), tostring(err), "error")
+        end
+    end)
     local topics, search, label, preview, redraw
     local previous, following, shrink, counter
     local expanded = false
@@ -163,10 +185,21 @@ function M.show(tab, settings, keys, navigate)
             kit.place(search, 14, 40, x - 28, 28)
             kit.place(topics, 6, 78, x - 16, h - 92)
         end
-        kit.place(title, x, 14, w - x - 184, 34)
-        kit.place(link, w - 174, 14, 158, 31)
+        local span = w - x - 16
+        local zh = i18n.language == "zh"
+        local check_w = zh and 132 or 165
+        local link_w = zh and math.min(158, math.max(90, span // 4)) or 158
+        local stacked = span < check_w + link_w + (zh and 176 or 209)
+        local split = span < check_w + link_w + 6
+        local row = stacked and 43 or 14
+        local body = row + 44 + (split and 30 or 0)
+        local right = w - 16
+        local check_x = split and x or right - link_w - check_w - 6
+        kit.place(title, x, stacked and 8 or 14, stacked and span or check_x - x - 9, 32)
+        kit.place(automatic, check_x, row + 3, math.min(span, check_w), 25)
+        kit.place(link, right - math.min(span, link_w), row + (split and 30 or 0), math.min(span, link_w), 31)
         do
-            for _, id in ipairs({ label, search, topics, title, link, view.transcript, previous, following, counter }) do
+            for _, id in ipairs({ label, search, topics, title, automatic, link, view.transcript, previous, following, counter }) do
                 native.ui_show(id, not expanded)
             end
             native.ui_show(preview, expanded)
@@ -181,7 +214,7 @@ function M.show(tab, settings, keys, navigate)
             kit.place(counter, x + unit + 5, h - 36, w - x - 2 * unit - 26, 24)
             kit.place(following, w - 16 - unit, h - 41, unit, 30)
         end
-        kit.place(view.transcript, x, 58, w - x - 16, h - 109)
+        kit.place(view.transcript, x, body, span, math.max(1, h - body - 51))
         if redraw then redraw() end
     end
     do
@@ -313,6 +346,7 @@ function M.show(tab, settings, keys, navigate)
                 for _, run in ipairs(runs) do if run.fence then item.has_code = true break end end
             end
             native.ui_text(title, item and item.title or t("guide_title"))
+            native.ui_tip(title, item and item.title or t("guide_title"))
             redraw = reflow
             layout()
         end
@@ -361,6 +395,7 @@ function M.show(tab, settings, keys, navigate)
         --@effect Keyboard and button visits remember positions. Wheel transitions start at the nearer edge.
         local function step(event)
             local wheel = event.type == "chapter"
+            if wheel and not native.ui_checked(automatic) then return end
             local direction = wheel and event.number or event.id == previous and -1 or 1
             local at = tab.topic_index + direction
             if not matches[at] or expanded then return end

@@ -265,6 +265,7 @@ local function read_settings(data_dir, document, source)
         prefer_sans = ini.get(document, "Interface", "PreferSans") ~= "0",
         prefer_mono = ini.get(document, "Interface", "PreferMono") ~= "0",
         viewer_highlight = ini.get(document, "Interface", "ViewerHighlight") ~= "0",
+        guide_auto_turn = ini.get(document, "Interface", "GuideAutoTurn") ~= "0",
         data_dir = data_dir,
         document = document,
         permission = permission,
@@ -310,7 +311,7 @@ local flags = { Agent = { "ApplicationModes", "ConfirmYolo" }, Lua = { "OfferToo
     Subagents = { "Enabled" }, Updates = { "Automatic" }, SSHServer = { "ModelControl" },
     Backup = { "Enabled" }, Log = { "Enabled" }, Input = { "ReverseEnter" },
     Interface = { "SystemTray", "CloseToTray", "ConfirmExit", "Navigation", "Animate",
-        "HighContrast", "PreferSans", "PreferMono", "ViewerHighlight" } }
+        "HighContrast", "PreferSans", "PreferMono", "ViewerHighlight", "GuideAutoTurn" } }
 
 -- Identify unsupported configuration layouts without exposing any key values.
 --@param bytes string Raw file contents.
@@ -476,6 +477,7 @@ function M.save(settings, fill, preferences_only)
         ini.set(document, "Interface", "PreferSans", settings.prefer_sans == false and "0" or "1")
         ini.set(document, "Interface", "PreferMono", settings.prefer_mono == false and "0" or "1")
         ini.set(document, "Interface", "ViewerHighlight", settings.viewer_highlight == false and "0" or "1")
+        ini.set(document, "Interface", "GuideAutoTurn", settings.guide_auto_turn == false and "0" or "1")
         -- The temporary SSH server section appears once it has been used. Its password is never saved.
         if (settings.sshd_user or "") ~= "" or ini.get(document, "SSHServer", "Port") or settings.sshd_model == false
             or ini.get(document, "SSHServer", "ModelControl") then

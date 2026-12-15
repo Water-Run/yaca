@@ -192,6 +192,11 @@ handling of common messages. Click a
 figure to enlarge it, and click **Zoom out** or press ``Esc`` to return
 to your place. **Previous** and **Next** follow the list on the left.
 
+**Scroll across pages** is selected by default. Scroll past the bottom
+of the text to open the next topic, or past the top to return to the
+previous one. Clear the box to keep scrolling within the current topic.
+yaca remembers your choice.
+
 In the main window, check three things before sending a task: the
 workspace below the title, the mode below the editor and the model
 beside **Send**. Relative paths start in the workspace. A task keeps

@@ -169,7 +169,7 @@ build/host/lua.exe test/shells.lua
 | `test/live.lua` | 仅明确授权实测时设置 `YACA_LIVE_PROFILE` 指向本机使用 Windows 保护的 DeepSeek 配置。第一参数为 exe 路径，第二参数留空验证五轮及随问，传 `review` 验证独立审批和中文多工具任务，传 `manage` 验证真实模型控制程序。使用独立工作目录和临时配置，产生 API 费用，未配置时跳过 |
 | `test/tasks.lua` | 多标签并行、后台审批、XML、历史、溢出和两种协议下随问的取消与隔离 |
 | `test/sideview.lua` | 随问的双语、窄窗、键盘、草稿、取消、历史上限、重新编辑及关闭后清空 |
-| `test/illustration.lua` | 双语首章插图命中，检查缩小及 Esc 后的首行和原选区，实点上一项和下一项 |
+| `test/illustration.lua` | 双语导引插图放大与返回、首行和选区保持，自动换页的默认值、开关与重启保存、正反滚轮和细粒度滚轮、手动翻页与独立快捷键页 |
 | `test/control_targets.lua` | 在对话批准已打开文档的操作。等待期间改变位置时拒绝关闭错位的标签 |
 | `test/cli.lua` | 重定向三种访问级别下的状态、JSON 和过滤后命令，检查敏感字段缺席 |
 | `test/transport.lua` | HTTP 分块、断流、空正文、代理、连接失败，以及两种模型协议的 503 重试、401 和不完整响应 |

@@ -140,7 +140,8 @@ typedef struct ui_head {
  * @field magnification int Optional local reading zoom percentage on top of the global text size.
  * @field theme_due int Deferred palette change for an inactive read-only view, two if fonts changed too.
  * @field zoom_wheel int Fractional Ctrl+wheel motion for the local reader.
- * @field chapters int The guide may continue into a neighbouring chapter at its document boundary.
+ * @field chapter_check int Sibling checkbox controlling wheel navigation at guide boundaries, zero for other documents.
+ * @field chapter_delta int Signed fractional wheel units accumulated at a guide boundary.
  * @field terminal int Local console, one for user input or two during a protected application write.
  * @field prompt_at LONG RichEdit offset before the console prompt.
  * @field command_at LONG First editable offset after the console prompt.
@@ -234,7 +235,7 @@ typedef struct ui_handle {
   int resize_queued;
   int paused, chat, code, wheel, magnification, zoom_wheel, theme_due;
   int input_line, input_height;
-  int chapters, blocks, terminal;
+  int chapter_check, chapter_delta, blocks, terminal;
   LONG prompt_at, command_at;
   int copy_button, info_button, completed;
   DWORD page_turn;
@@ -4647,18 +4648,26 @@ static LRESULT CALLBACK transcript_proc(HWND window, UINT message, WPARAM wparam
   if (id && message == WM_MOUSEWHEEL && !(LOWORD(wparam) & (MK_CONTROL | MK_SHIFT))) {
     ui_handle *view = g_handles + id;
     int delta = (short)HIWORD(wparam);
-    if (view->chapters && !view->flag && delta) {
+    if (view->chapter_check && !view->flag && delta &&
+        IsDlgButtonChecked(GetParent(window), view->chapter_check) == BST_CHECKED) {
       SCROLLINFO info = {.cbSize = sizeof(info), .fMask = SIF_ALL};
       int scrollbar = GetScrollInfo(window, SB_VERT, &info) && info.nPage;
       int at_end = !scrollbar || (delta > 0 ? info.nPos <= info.nMin :
           info.nPos + (int)info.nPage >= info.nMax - 1);
-      if (at_end && abs(delta) >= WHEEL_DELTA && (!view->page_turn || GetTickCount() - view->page_turn >= 450)) {
-        view->page_turn = GetTickCount();
-        view->wheel = 0;
-        yaca_event_push("ui", id, "chapter", delta > 0 ? -1 : 1, NULL, 0);
+      if (at_end) {
+        DWORD now = GetTickCount();
+        if (view->page_turn && now - view->page_turn < 450) return 0;
+        if ((delta > 0) != (view->chapter_delta > 0)) view->chapter_delta = 0;
+        view->chapter_delta += delta;
+        if (abs(view->chapter_delta) >= WHEEL_DELTA) {
+          view->page_turn = now;
+          view->chapter_delta = view->wheel = 0;
+          yaca_event_push("ui", id, "chapter", delta > 0 ? -1 : 1, NULL, 0);
+        }
         return 0;
       }
-    }
+    } else if (view->chapter_check) view->page_turn = 0;
+    view->chapter_delta = 0;
     int move = document_wheel(view, delta);
     if (move) track_reader(id, move);
     return 0;
@@ -5771,7 +5780,7 @@ static int l_ui_create(lua_State *L)
       SendMessageW(window, EM_SETTARGETDEVICE, 0, 0);
       SendMessageW(window, EM_SETUNDOLIMIT, 0, 0);
       g_handles[id].chat = option_flag(L, "chat");
-      g_handles[id].chapters = option_flag(L, "chapters");
+      g_handles[id].chapter_check = option_int(L, "chapter_check", 0);
       g_transcript_proc = (WNDPROC)GetWindowLongPtrW(window, GWLP_WNDPROC);
       SetWindowLongPtrW(window, GWLP_WNDPROC, (LONG_PTR)transcript_proc);
     }

@@ -153,7 +153,7 @@ commands".
 使用设置页；准备多份 U 盘副本或核对某项取值时，再直接查看文件。
 
 ## 各节内容
-- `[Interface]`：语言、外观、字号、托盘、导航栏、最近对话条数和标记次序。
+- `[Interface]`：语言、外观、字号、托盘、导航栏、最近对话条数、标记次序和导引的滚动自动换页。
 - `[Input]`：发送顺序、Enter 反转和命令符。
 - `[Agent]`：新对话默认模式、模式排序、提示词风格、Yaca 内置工具、命令解释器
   顺序、自主判断时限、步数上限和上次的工作目录。
@@ -195,7 +195,8 @@ file directly when preparing several USB copies or checking a value.
 
 ## Sections
 - `[Interface]`: language, appearance, text size, notification area,
-  navigation pane, number of recent chats and order of marked chats.
+  navigation pane, number of recent chats, order of marked chats and
+  scrolling across pages in the guide.
 - `[Input]`: send order, Enter reversal and command prefix.
 - `[Agent]`: default mode for new chats, mode order, prompt style, Yaca tool
   access, shell order, review timeout, step limit and last workspace.

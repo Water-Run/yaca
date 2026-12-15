@@ -1243,6 +1243,8 @@ local function on_menu(app, id)
                 app.profiles, app.new_profile = config.profiles(app.settings), nil
                 local options = tabs.find(app.tabs, "options")
                 if options then close_tab(options) end
+                local guide = tabs.find(app.tabs, "help")
+                if guide and guide.body then kit.dispatch({ id = guide.body, type = "reload" }) end
                 appearance.apply(app)
                 backup.configure(app)
                 saved()

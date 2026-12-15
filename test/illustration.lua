@@ -1,8 +1,8 @@
 --[[
 Author: WaterRun
-Date: 2026-12-13
+Date: 2026-12-15
 File: illustration.lua
-Description: Verify an actual pointer click on a guide picture without selecting the embedded object or displacing the chapter when the preview is closed.
+Description: Check guide pictures, retained selections, wheel boundaries and persisted manual or automatic navigation in both languages.
 ]]
 
 package.path = "src/?.lua;" .. package.path
@@ -24,6 +24,11 @@ for _, language in ipairs({ "zh", "en" }) do
         local main = f.control(nil, nil, t("new") .. "  -  yaca")
         local page = f.menu(main, 1302, t("guide_title"))
         local rich = f.rich(page)
+        local automatic = f.control(page, "Button", t("guide_auto_turn"))
+        local shortcuts = f.control(page, "Button", t("shortcuts"))
+        local _, top, right = op(automatic, "bounds")
+        local left, link_top = op(shortcuts, "bounds")
+        assert(op(automatic, "checked") == 1 and right < left and math.abs(top - link_top) < 12)
         local zoom = t("picture_smaller") .. "  (Esc)"
         f.wait(340)
         local initial = f.control(page, "ListBox")
@@ -38,9 +43,11 @@ for _, language in ipairs({ "zh", "en" }) do
             assert(op(rich, "point", 1, (right - l) // 2, (bottom - top) * 4 // 5) == 1)
             f.wait(410)
             local button = assert(f.find(page, "Button", zoom), "actual image point did not open a preview")
+            assert(op(automatic, "visible") == 0 and op(shortcuts, "visible") == 0)
             if pass == 1 then assert(op(button, "point", 1) == 1) else op(main, "menu", 1101) end
             f.wait(210)
             assert(not f.find(page, "Button", zoom))
+            assert(op(automatic, "visible") == 1 and op(automatic, "checked") == 1)
             local a, b = op(rich, "highlighted")
             local after = op(rich, "first_line")
             print("preview", pass, line, after, a, b)
@@ -66,8 +73,41 @@ for _, language in ipairs({ "zh", "en" }) do
         op(rich, "wheel", -120)
         f.control(page, "Static", (boundary - 1) .. " / " .. total)
         assert(op(topics, "selection") == boundary + 1)
+        assert(op(automatic, "point", 1) == 1)
+        f.wait(500)
+        assert(op(automatic, "checked") == 0)
+        for _, edge in ipairs({ { 6, 120 }, { 7, -120 } }) do
+            op(rich, "scrollbar", edge[1])
+            f.wait(120)
+            for _ = 1, 4 do op(rich, "wheel", edge[2]) end
+            f.wait(190)
+            assert(op(topics, "selection") == boundary + 1, "disabled wheel crossed a topic")
+        end
         f.click(page, t("prev_topic"))
         f.control(page, "Static", (boundary - 2) .. " / " .. total)
+        f.click(page, t("next_topic"))
+        f.control(page, "Static", (boundary - 1) .. " / " .. total)
+        f.close(main, page)
+        page = f.menu(main, 1302, t("guide_title"))
+        automatic = f.control(page, "Button", t("guide_auto_turn"))
+        assert(op(automatic, "checked") == 0, "reopening reset the preference")
+        rich, topics = f.rich(page), f.control(page, "ListBox")
+        op(topics, "row", 6)
+        f.control(page, "Static", "5 / " .. total)
+        op(rich, "scrollbar", 6)
+        op(rich, "wheel", -120)
+        assert(op(rich, "first_line") > 0, "ordinary wheel scrolling was disabled")
+        op(rich, "scrollbar", 7)
+        f.wait(140)
+        local before = op(rich, "first_line")
+        f.click(page, t("guide_auto_turn"))
+        assert(op(rich, "first_line") == before, "toggle moved the document")
+        for _ = 1, 8 do op(rich, "wheel", -15) end
+        f.control(page, "Static", "6 / " .. total)
+        f.wait(550)
+        op(rich, "scrollbar", 6)
+        op(rich, "wheel", 120)
+        f.control(page, "Static", "5 / " .. total)
         op(f.control(page, "Edit"), "text", "Agent Loop")
         f.wait(200)
         assert(op(topics, "count") >= 2)
@@ -76,6 +116,18 @@ for _, language in ipairs({ "zh", "en" }) do
         f.wait(220)
         assert(op(topics, "count") == 2)
         assert(op(rich, "text"):find(t("repair_kept"), 1, true))
+        f.click(page, t("guide_auto_turn"))
+        assert(op(automatic, "checked") == 0)
+        op(main, "close")
+        f.exit(0)
+        f.wire.finish()
+        f.start(root, root)
+        main = f.control(nil, nil, t("new") .. "  -  yaca")
+        page = f.menu(main, 1302, t("guide_title"))
+        assert(op(f.control(page, "Button", t("guide_auto_turn")), "checked") == 0, "restart reset the preference")
+        f.click(page, t("shortcuts"))
+        local keys = f.control(main, "YacaWindow", t("shortcuts"))
+        assert(not f.find(keys, "Button", t("guide_auto_turn")), "guide checkbox leaked into shortcuts")
         op(main, "close")
         f.exit(0)
     end)
