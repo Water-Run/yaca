@@ -72,7 +72,8 @@ reviewed later or handed over to a colleague.
 
     { id = "legacy",
       zh = { "在旧版 Windows 上工作", [[
-yaca 在 Windows XP SP3 至 Windows 11 上使用同一个程序。HTTPS 所需的 TLS 实现
+yaca 的兼容设计目标为 Windows 2000 至 Windows 11。较旧系统的实机验证使用
+Windows Server 2008 SP2。Windows 2000 尚未完成实机验证。HTTPS 所需的 TLS 实现
 和根证书已经内置，旧系统无需另装组件。其他差别由程序写进提示词提醒模型，
 **设置 > 提示词** 的 **本机环境提示** 显示这台电脑适用的内容。以下几点也需要
 你留意。
@@ -104,7 +105,8 @@ U 盘和网络共享读取较慢，可以先让模型读一小段样本，确定
 **另请参阅**  提示词；入门第 6 章“文件与命令”。
 ]] },
       en = { "Working on older Windows", [[
-yaca runs the same program on Windows XP SP3 through Windows 11. The TLS
+yaca targets Windows 2000 through Windows 11. Legacy tests use Windows Server
+2008 SP2. Windows 2000 itself has not been tested on hardware. The TLS
 implementation and root certificates needed for HTTPS are built in, so older
 systems need no extra components. yaca tells the model about the remaining
 differences in its prompt, and **About this computer** under **Settings >

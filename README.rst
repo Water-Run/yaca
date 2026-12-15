@@ -6,11 +6,11 @@ yaca 1.0
    :width: 171
    :align: right
 
-**Yet Another Coding Agent**, a portable AI agent for Windows.
+**Yet Another Coding Agent**, a self-contained Windows AI agent under 10 MB.
 
 :Status:    Development version, not yet released.
             Target qualification pending.
-:Platforms: Windows XP SP3 through Windows 11 (design target), x86 and x64
+:Platforms: Windows 2000 through Windows 11 (design target), one x86 program
 :License:   GNU General Public License v3.0
 :Copyright: © 2026 WaterRun
 
@@ -25,22 +25,24 @@ English | `简体中文 <README-zh.rst>`__
 --------
 
 yaca, short for Yet Another Coding Agent, is a general-purpose AI agent
-built as a traditional Windows program. The project aims to provide a
-full-featured agent in a single executable under 10 MB. ``yaca.exe``
-holds the program, a Lua 5.5.1 interpreter and an illustrated
-guide. It runs without installation on Windows XP SP3 through Windows 11.
-Copy it to a USB drive and it is ready on any computer you visit.
+with a traditional Windows interface. One self-contained ``yaca.exe``
+under 10 MB includes the full agent loop, subagents, permission checks,
+conversation storage, file tools, Lua 5.5.1 and an illustrated guide.
+Copy it to a USB drive and run it without installation or a separate
+runtime. You choose the model service, which can run on your local
+network.
 
-yaca can carry a long development task, but it is used most often for
-troubleshooting and repair on site. When a backup stops halfway, for
-example, yaca can read the log, find the file that failed, check the
-account and permissions of the job and verify the repair in the same
-conversation. On an older computer, its file tools and Lua let you
-examine the system without installing a scripting environment.
+yaca can handle long development tasks and is especially useful for
+on-site troubleshooting. If a backup stops halfway, one subagent can
+inspect the log while another checks the configuration. The main agent
+compares the evidence, proposes a repair, makes the permitted changes
+and checks the result. The built-in tools also work on older computers
+without an installed scripting environment.
 
-The model proposes each action. The permission mode decides whether
-yaca carries it out, asks you first or refuses it, and the result goes
-back to the model.
+Permissions apply at each step. You can inspect targets, approve or
+reject operations, add instructions during a run or stop it. Long chats
+can use a shorter model context while retaining the original record
+locally. Reopen a conversation to continue from saved progress.
 
 .. image:: docs/motion/en/task.png
    :alt: One task: the step that reads the log, then the streamed reply
@@ -62,8 +64,10 @@ trial. The figures show Windows 11 with a local test service.
 ~~~~~~~~~~~~~~~~~
 
 =============  =============================================================
-Windows        One program for 32-bit and 64-bit Windows. Windows XP SP3
-               and Windows 7 SP1 have not been tested on hardware.
+Windows        One program targets 32-bit and 64-bit Windows, from
+               Windows 2000 through Windows 11. Legacy system tests use
+               Windows Server 2008 SP2. Windows 2000, XP SP3 and Windows
+               7 SP1 have not been tested on hardware.
 Storage        A writable data folder with room for settings and
                conversations, beside the program by default (section 9.1).
 Model          An OpenAI-compatible service or an Anthropic Messages
@@ -801,8 +805,25 @@ directly. ``/subagent`` works the same way. The command takes text only.
 If the chat is busy, the task waits in the queue. The subagent's reply
 appears under its step in the main chat. The main model receives
 the assignment and its result, then reports back with tools disabled
-for that reply. Manual tasks inherit the parent permissions unless you
-select a fixed mode.
+for that reply.
+
+You can specify a role. For example, ``/sub --role=review Check the diff``
+assigns a read-only reviewer. The default role is ``general``.
+
+=============  =============================================================
+Role           Scope
+=============  =============================================================
+``general``    Complete the assignment and identify remaining uncertainty.
+``explore``    Inspect files, dependencies and sources of evidence. Read only.
+``implement``  Make permitted changes and report affected files and checks.
+``review``     Look for counterexamples, regressions and gaps. Read only.
+=============  =============================================================
+
+The style in **Settings > Prompts** affects planning, child tasks and
+reports. Codewhale checks milestones, DSH compares sources of evidence,
+OpenCode divides work by module, Pi focuses on a single question and
+CodeX emphasizes reproduction, repair and regression checks. Changing
+styles requires a restart. Permissions and initiative stay in effect.
 
 Drag the **Initiative** slider or use the arrow keys to change one
 level at a time. The current level appears above the slider. Double-click
@@ -838,7 +859,17 @@ to check its five effective rules. Both the parent and global policy
 remain in force. Approvals appear in the main chat. Model requests may
 run concurrently. Local actions and approvals run one at a time.
 **Stop** in a subagent stops only that task. Stopping the primary task
-also stops its children.
+also stops its children. Within a batch, once one subagent attempts
+a change with a file tool, another cannot change that path, its parent
+directories or its contents. This check does not cover commands or
+scripts. Give each task a separate area of work.
+
+When automatic delegation is allowed, the main model can follow up by
+number with a finished subagent still open in the same chat. The role
+and access limit stay in effect. Follow-ups use that agent's own
+conversation. New agents do not receive a full copy of the main chat.
+Point to the status below the subagent title to see its role, active
+prompt style and cumulative usage.
 
 Click **×** beside a subagent to close it. If it is running, confirm
 before stopping it. Select a closed agent in **History** to reopen it

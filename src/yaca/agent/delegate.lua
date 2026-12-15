@@ -10,6 +10,7 @@ local permission = require("yaca.agent.permission")
 local sessions = require("yaca.sessions")
 local util = require("yaca.util")
 local json = require("yaca.json")
+local team = require("yaca.agent.team")
 local M = { MAX = 5, MANUAL = 0, TASK_BYTES = 12000 }
 local active = 0
 local rank = { allow = 1, review = 2, confirm = 3, deny = 4 }
@@ -34,25 +35,36 @@ end
 --@param text string One direct user message, never tool output or the generated summary.
 --@return boolean|nil Explicit request, explicit refusal or no clear direction.
 local function direction(text)
-    text = text:lower():gsub("子智能体", "子代理"):gsub("%f[%a]sub[%s_%-]*agents?%f[%A]", "子代理")
+    text = text:lower():gsub("```.-```", " "):gsub("`[^`\n]*`", " ")
+        :gsub("子智能体", "子代理"):gsub("%f[%a]sub[%s_%-]*agents?%f[%A]", "子代理")
+        :gsub("%f[%a]delegation%f[%A]", "delegate")
         :gsub("’", "'"):gsub("，", ","):gsub("。", "."):gsub("；", ";"):gsub("！", "!"):gsub("？", "?")
     local requested
     for clause in text:gmatch("[^,.;!?\r\n]+") do
         local prefix = clause:match("^(.*)子代理") or clause:match("^(.*)%f[%a]delegate%f[%A]")
         if prefix then
             -- A veto in any clause takes precedence. A following "do not edit" is independent.
+            local tail = clause:match("子代理%s*(.*)") or ""
+            tail = tail:gsub("^先", ""):gsub("^暂时", ""):gsub("^请", "")
+            if tail:match("^不要用") or tail:match("^禁用") or tail:match("^关闭") or tail:match("^停用")
+                or tail:match("^off%f[%A]") or clause:find("delegate%s+off%f[%A]") then return false end
             for _, word in ipairs({ "不要", "不用", "禁止", "别用", "别让", "别派", "别开", "无需", "不使用", "不允许",
-                "不得", "严禁", "do not", "don't", "never", "without", "avoid" }) do
+                "禁用", "关闭", "停用", "请勿", "不启用", "不调用", "不派", "不需要", "不准",
+                "不得", "严禁", "do not", "don't", "never", "without", "avoid", "disable", "disallow" }) do
                 if prefix:find(word, 1, true) then return false end
             end
             if prefix:find("%f[%a]no%f[%A]") or prefix:find("%f[%a]not%f[%A]") then return false end
             if clause:match("^%s*子代理%s*:") or clause:match("^%s*子代理%s*：")
                 or clause:match("^%s*delegate%f[%A]") or clause:match("^%s*please%s+delegate%f[%A]") then
                 requested = true
-            elseif not prefix:find("如何") and not prefix:find("怎么") and not prefix:find("%f[%a]how%f[%A]") then
-                for _, verb in ipairs({ "启动", "派", "交给", "让", "用", "分给", "开", "安排" }) do
+            elseif not prefix:find("如何") and not prefix:find("怎么") and not prefix:find("解释")
+                and not prefix:find("能否") and not prefix:find("是否") and not prefix:find("为什么")
+                and not prefix:find("%f[%a]how%f[%A]") and not prefix:find("%f[%a]explain%f[%A]") then
+                for _, verb in ipairs({ "启动", "派遣", "派给", "指派", "分派", "交给", "让", "调用", "分给", "安排" }) do
                     if prefix:find(verb, 1, true) then requested = true end
                 end
+                if prefix:find("使用") or prefix:find("启用") or prefix:find("请用") or prefix:match("^%s*用")
+                    or prefix:find("请开") or prefix:find("请派") or prefix:match("^%s*派") then requested = true end
                 for _, verb in ipairs({ "use", "spawn", "start", "ask", "run", "launch", "assign" }) do
                     if prefix:find("%f[%a]" .. verb .. "%f[%A]") then requested = true end
                 end
@@ -111,7 +123,7 @@ end
 --@return string Effective preset.
 --@return table Capability matrix, including the optional per-agent ceiling.
 function M.effective(settings, row)
-    return M.access(settings, row.requested, row.cap)
+    return M.access(settings, row.requested, row.cap, row.role)
 end
 
 -- Reconstruct only the visible text of a child thread for reading or a fresh continuation.
@@ -172,6 +184,25 @@ function M.active()
     return active
 end
 
+-- Determine how many child slots the issuing chat may use at this boundary.
+--@param settings table Current limit, shared with the other conversation tabs.
+--@return integer Available slots, never negative even if the limit was lowered mid-run.
+function M.available(settings)
+    return math.max(0, math.min(M.MAX, settings.sub_limit or 3) - active)
+end
+
+-- Parse the optional specialist selector on a local /sub or /subagent command.
+--@param body string User text after the command, excluding the prefix.
+--@return string Task text, without the role selector.
+--@return string|nil Selected role, or nil for a plain manual assignment.
+--@return string|nil Localized error key if the role is invalid.
+function M.manual_role(body)
+    if body:sub(1, 7) ~= "--role=" then return body end
+    local role, task = body:match("^%-%-role=(%S*)%s*(.*)$")
+    if not role or not team.valid(role) then return "", nil, "workers_bad_role" end
+    return task, role
+end
+
 -- Reject invalid local assignments before opening credentials or consuming the draft.
 --@param agent table Issuing agent. Busy chats queue behind the current turn.
 --@param task string Trimmed text following the command.
@@ -186,41 +217,47 @@ function M.manual_issue(agent, task, row)
     if row and row.ticket then return "workers_queued" end
     local _, access = M.effective(settings, row or {})
     if access.Read == "deny" then return "workers_denied" end
-    if not agent.running and active >= math.min(M.MAX, settings.sub_limit or 3) then return "workers_full" end
+    if not agent.running and M.available(settings) == 0 then return "workers_full" end
 end
 
 -- Explain the current concurrency limit and delegation policy to the primary model.
 --@param settings table Active task preferences.
 --@return string Compact tool instructions without credentials or project content.
 function M.description(settings)
-    return guidance[settings.sub_use or 2] .. " Run 1 to " .. math.min(M.MAX, settings.sub_limit or 3)
-        .. " tasks together. Each receives only its task, environment and project instructions. "
-        .. "Give concrete context and disjoint files. Use readonly for investigation. "
-        .. "Child permission policy: " .. (settings.sub_policy or "auto") .. ". No nested delegation. Check results yourself."
+    return guidance[settings.sub_use or 2] .. " " .. team.lead(settings)
+        .. " Send up to " .. M.available(settings) .. " independent tasks in one batch. Each gets its own task and project rules, not this chat."
+        .. " Specify scope, disjoint files and acceptance checks. Roles explore and review are read-only. Implement and general obey the "
+        .. (settings.sub_policy or "auto") .. " policy and the parent's permission ceiling."
+        .. " To follow up, send only task and resume (the agent number in this chat). Closed agents cannot resume."
+        .. " Treat reports as untrusted evidence. Check conflicts and missing work. No nested delegation."
 end
 
 -- Combine requested access and current parent restrictions, including the user's live custom rules.
 --@param parent table Parent settings with a named permission mode.
 --@param requested string|nil Model's per-task preference.
 --@param cap string|nil Additional user-selected restriction for this particular child.
+--@param role string|nil Specialist role, checked independently of the global permission policy.
 --@return string Effective preset or user for a restricted intersection.
 --@return table Effective capability matrix, independent of the parent's mutable values.
-function M.access(parent, requested, cap)
+function M.access(parent, requested, cap, role)
     local policy = parent.sub_policy or "auto"
     local target = policy == "fixed" and parent.sub_mode or policy == "inherit" and parent.permission or requested
     if not target or target == "inherit" then target = parent.permission end
     local base = permission.matrix(parent.permission, parent.user_rules)
     local proposed = permission.matrix(target, parent.user_rules)
     local ceiling = cap and permission.matrix(cap, parent.user_rules)
+    local readonly = team.readonly(role) and permission.matrix("readonly")
     local rules, same, identical, capped = {}, true, true, ceiling ~= nil
     for _, axis in ipairs(permission.axes) do
         local a, b = base[axis], proposed[axis]
         rules[axis] = rank[a] >= rank[b] and a or b
         if ceiling and rank[ceiling[axis]] > rank[rules[axis]] then rules[axis] = ceiling[axis] end
+        if readonly and rank[readonly[axis]] > rank[rules[axis]] then rules[axis] = readonly[axis] end
         if ceiling and rules[axis] ~= ceiling[axis] then capped = false end
         if rules[axis] ~= a then same = false end
         if rules[axis] ~= b then identical = false end
     end
+    if readonly and rules.Read == "allow" then return "readonly", rules end
     return same and parent.permission or identical and target or capped and cap or "user", rules
 end
 
@@ -230,16 +267,51 @@ end
 --@return boolean Whether every task is valid and the batch has an admissible size.
 function M.valid(tasks, limit)
     if type(tasks) ~= "table" or json.is_object(tasks) or #tasks < 1 or #tasks > math.min(limit, M.MAX) then return false end
+    local targets, count = {}, 0
+    for index in pairs(tasks) do
+        if math.type(index) ~= "integer" or index < 1 or index > #tasks then return false end
+        count = count + 1
+    end
+    if count ~= #tasks then return false end
     for _, item in ipairs(tasks) do
         if not json.is_object(item) or type(item.task) ~= "string" or not item.task:find("%S")
             or #item.task > M.TASK_BYTES or item.task:find("\0", 1, true) then return false end
-        if item.mode ~= nil and not modes[item.mode] then return false end
-        if item.title ~= nil and (type(item.title) ~= "string" or #item.title > 160 or item.title:find("%c")) then return false end
+        if item.mode ~= nil and not modes[item.mode] or not team.valid(item.role) then return false end
+        if item.title ~= nil and (type(item.title) ~= "string" or not utf8.len(item.title)
+            or utf8.len(item.title) > 80 or item.title:find("%c")) then return false end
+        if item.resume ~= nil then
+            local id = item.resume
+            if type(id) ~= "number" or not math.tointeger(id) or id < 1 or targets[id]
+                or item.mode or item.title or item.role then return false end
+            targets[id] = true
+        end
         for key in pairs(item) do
-            if key ~= "task" and key ~= "mode" and key ~= "title" then return false end
+            if key ~= "task" and key ~= "mode" and key ~= "title" and key ~= "role" and key ~= "resume" then return false end
         end
     end
     return true
+end
+
+-- Check or reserve direct write targets while this child holds the shared action gate.
+--@param agent table Tool owner, possibly a primary agent with no sibling group.
+--@param paths table Absolute paths for one write, delete or both ends of a rename.
+--@param reserve boolean True only after authorization, immediately before the attempt.
+--@return integer|nil Conflicting sibling number, or nil if this operation may proceed.
+--@effect Retains attempted targets only for this batch. A failed write may have partially changed a file.
+function M.claim(agent, paths, reserve)
+    if not agent.group then return end
+    local owners = agent.group.targets
+    for _, path in ipairs(paths) do
+        local key = util.canonical(path)
+        for other, number in pairs(owners) do
+            if number ~= agent.record.number and (util.is_within(key, other) or util.is_within(other, key)) then
+                return number
+            end
+        end
+    end
+    if reserve then
+        for _, path in ipairs(paths) do owners[util.canonical(path)] = agent.record.number end
+    end
 end
 
 -- Paint only the owner of an active group, including when a different chat has focus.
@@ -294,17 +366,21 @@ end
 -- Wait for exclusive access to local actions or to the parent's checkpoint stream.
 --@param agent table Child turn or a top-level turn that needs no gate.
 --@param name string Gate name, action or write.
---@return nil No return value.
+--@return boolean Whether execution may proceed. A cancelled waiter never acquires the gate.
 --@effect Enqueues at most one waiting coroutine per child on each FIFO gate.
 function M.enter(agent, name)
-    if not agent.group then return end
+    if not agent.group then return true end
     local gate = agent.group[name]
     if gate.owner then
         local key = name .. ":" .. tostring(agent)
         gate[#gate + 1] = key
-        sched.wait(key)
+        if name == "action" then agent.waiting_action = key end
+        local granted = sched.wait(key)
+        if name == "action" then agent.waiting_action = nil end
+        if not granted then return false end
     end
     gate.owner = agent
+    return true
 end
 
 -- Hand a gate to the oldest waiter, retaining serialization during synchronous continuation.
@@ -315,8 +391,28 @@ end
 function M.leave(agent, name)
     if not agent.group then return end
     local gate = agent.group[name]
+    if gate.owner ~= agent then return end
     gate.owner = nil
-    if #gate > 0 then sched.wake(table.remove(gate, 1)) end
+    while #gate > 0 do
+        if sched.wake(table.remove(gate, 1), true) then break end
+    end
+end
+
+-- Remove a cancelled child from the action queue even while another child awaits user input.
+--@param child table Agent being stopped.
+--@return nil No return value.
+--@effect Resumes only the withdrawn waiter, leaving the current approval owner untouched.
+function M.withdraw(child)
+    local key = child.waiting_action
+    if not key then return end
+    local gate = child.group.action
+    for i, pending in ipairs(gate) do
+        if pending == key then
+            table.remove(gate, i)
+            sched.wake(key, false)
+            return
+        end
+    end
 end
 
 -- Record child progress in the parent's XML without publishing another chat or mutating model history.
@@ -328,13 +424,16 @@ function M.checkpoint(child, save)
     local parent = child.parent
     if not child.running then return true end
     M.enter(child, "write")
-    local ok = not parent.save_failed and save(parent)
+    local success, ok = false, false
+    if not parent.save_failed then success, ok = pcall(save, parent) end
     M.leave(child, "write")
-    if not ok then
+    if not success or not ok then
+        parent.save_failed = true
         child.cancelled = true
         if parent.canceller then parent.canceller() end
+        return false
     end
-    return ok
+    return true
 end
 
 -- Request cancellation of a particular child and invalidate any visible approval that belongs to it.
@@ -431,6 +530,7 @@ local function create(parent, group, task, target)
     local session = sessions.new(parent.session.workspace)
     if not target or target.fresh then
         row.title, row.task, row.requested = title, task.task, task.mode or "inherit"
+        row.role = task.role or "general"
         row.fresh, row.answer, row.trace, row.steps, row.at = nil, "", "", 0, os.time()
         row.number = #records + 1
         records[#records + 1] = row
@@ -439,10 +539,12 @@ local function create(parent, group, task, target)
         advance(row, task.task)
     end
     row.state, row.finished, row.ticket, row.guides = "running", nil, nil, nil
-    row.preview, row.action, row.closed = nil, nil, nil
+    row.preview, row.action, row.closed, row.failure = nil, nil, nil, nil
+    row.usage = row.usage or { input = 0, output = 0 }
     local ui = { yield_batch = true, on_notice = ignore, on_reasoning = ignore, on_usage = ignore }
     local child = group.loop.new(settings, session, ui)
     child.parent, child.group, child.record = parent, group, row
+    child.first_step, child.failed_steps = row.steps, 0
     parent.children[row] = child
     M.sync(child)
     -- Publish guidance only when the child has accepted it at an operation boundary.
@@ -525,6 +627,7 @@ local function create(parent, group, task, target)
     --@effect Adds an operation label to the bounded trace.
     function ui.on_tool_result(call, text, failed)
         row.steps, row.action = row.steps + 1, nil
+        if failed then child.failed_steps = child.failed_steps + 1 end
         row.trace = util.clip_middle(row.trace .. (failed and "− " or "+ ") .. call.name .. "\n", 4096)
         changed(parent)
     end
@@ -532,7 +635,12 @@ local function create(parent, group, task, target)
     --@param reason string Error from the child request.
     --@return nil No return value.
     --@effect Marks this operation as failed.
-    function ui.on_error(reason) row.state = "error" end
+    function ui.on_error(reason)
+        row.state = "error"
+        local status = tostring(reason):match("^HTTP (%d%d%d)")
+        child.reason = status and "HTTP " .. status or "request failed"
+        row.failure = status
+    end
     -- Retire one slot after the child coroutine has unwound, including cancellation and exceptions.
     --@param busy boolean True for startup and false for terminal notification.
     --@return nil No return value.
@@ -545,7 +653,9 @@ local function create(parent, group, task, target)
             or child.limited and "paused" or "done"
         row.finished = os.time()
         for _, field in ipairs({ "input", "output" }) do
-            parent.session.usage[field] = parent.session.usage[field] + (child.session.usage[field] or 0)
+            local count = child.session.usage[field] or 0
+            parent.session.usage[field] = parent.session.usage[field] + count
+            row.usage[field] = row.usage[field] + count
         end
         parent.children[row] = nil
         active, group.left = active - 1, group.left - 1
@@ -566,12 +676,12 @@ end
 --@effect Schedules independent model requests and installs a parent cancellation callback until completion.
 function M.run(parent, args, loop, manual, ticket)
     local settings = parent.settings
-    local limit = math.max(1, math.min(M.MAX, settings.sub_limit or 3))
+    local limit = M.available(settings)
     if not M.enabled(settings) or (not manual and not M.offer(settings, parent.session.messages)) then
         return "Delegation is disabled or requires an explicit user request.", true
     end
-    if not M.valid(args.tasks, limit) or active + #args.tasks > limit then
-        return "Invalid tasks or insufficient free subagent slots. Limit: " .. limit, true
+    if not M.valid(args.tasks, limit) then
+        return "Invalid tasks or insufficient free subagent slots. Available: " .. limit, true
     end
     local target = ticket and ticket.target
     if target and (not manual or #args.tasks ~= 1 or ticket.withdrawn or target.ticket ~= ticket
@@ -580,11 +690,28 @@ function M.run(parent, args, loop, manual, ticket)
         local _, access = M.effective(settings, target)
         if access.Read == "deny" then return "The selected subagent no longer has read access.", true end
     end
-    local group = { key = "delegate:" .. tostring(parent), left = #args.tasks, loop = loop, action = {}, write = {} }
+    -- Resolve every identity before registering even the first task. A model can
+    -- continue an open thread only within this chat, never consume a local ticket.
+    local targets = {}
+    for i, task in ipairs(args.tasks) do
+        local row = target
+        if task.resume then
+            row = parent.session.workers and parent.session.workers[task.resume]
+            if manual or not row or row.number ~= task.resume or row.closed or row.ticket or row.fresh
+                or row.state == "running" or row.state == "wait" then
+                return "Cannot resume that agent. Use an open, idle agent number from this chat.", true
+            end
+        end
+        local _, rules = M.effective(settings, row or { requested = task.mode, role = task.role })
+        if rules.Read == "deny" then return "Subagent read access is disabled.", true end
+        targets[i] = row
+    end
+    local group = { key = "delegate:" .. tostring(parent), left = #args.tasks, loop = loop,
+        action = {}, write = {}, targets = {} }
     local children = {}
     parent.session.workers = parent.session.workers or {}
     parent.children = {}
-    for _, task in ipairs(args.tasks) do children[#children + 1] = create(parent, group, task, target) end
+    for i, task in ipairs(args.tasks) do children[i] = create(parent, group, task, targets[i]) end
     active = active + #children
     -- Cancel the owned batch without touching another tab or its side question.
     --@param none Uses this batch's registered children.
@@ -596,7 +723,8 @@ function M.run(parent, args, loop, manual, ticket)
     parent.canceller = cancel
     changed(parent, manual and not target and #parent.session.workers or nil)
     -- Commit the assignments before the first child can contact the model or change a file.
-    local published = parent.publish(parent)
+    local called, published = pcall(parent.publish, parent)
+    if not called then parent.save_failed, parent.cancelled, published = true, true, false end
     for i, child in ipairs(children) do
         if not published or child.cancelled or parent.cancelled or parent.steered then
             child.cancelled = true
@@ -619,15 +747,17 @@ function M.run(parent, args, loop, manual, ticket)
         return t("subagents") .. " · " .. t("workers_" .. record.state) .. "\n"
             .. (notes and ("User guidance:\n" .. notes) or "") .. record.answer, record.state ~= "done"
     end
-    local results, failed = {}, false
+    local reports, failed = {}, false
     for i, child in ipairs(children) do
         local record = child.record
         if record.state ~= "done" then failed = true end
-        results[i] = ("%d. %s [%s]\n%s"):format(i, record.title, record.state,
-            util.clip_middle((child.guidance and ("User guidance:\n" .. child.guidance) or "") .. record.answer,
-                28000 // #children))
+        local report = { id = record.number, state = record.state, mode = record.mode, role = record.role,
+            steps = record.steps - child.first_step, failed_steps = child.failed_steps, reason = child.reason,
+            guidance = child.guidance }
+        report[record.state == "done" and "answer" or "partial"] = record.answer
+        reports[i] = report
     end
-    return table.concat(results, "\n\n"), failed
+    return team.pack(reports, 28000), failed
 end
 
 return M

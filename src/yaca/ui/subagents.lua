@@ -39,6 +39,7 @@ function M.show(owner, app, saved)
     local s = app.settings
     local form = kit.form(owner, { text = t("subagents"), resize = true, min_width = 440, min_height = 300 })
     local enabled = kit.create("check", form, { text = t("workers_enabled") })
+    native.ui_tip(enabled, t("workers_note") .. "\r\n" .. t("workers_roles"))
     local number = kit.create("label", form, { text = t("workers_limit") })
     local limit = kit.create("edit", form, { text = tostring(s.sub_limit) })
     kit.number(form, limit, "sub_limit", t("workers_limit"), 3)
@@ -172,6 +173,7 @@ function M.panel(app)
     local list = kit.create("list", root, { row_height = 53, agents = true })
     local empty = kit.create("label", root, { muted = true, center = true })
     local create = kit.create("button", root, { text = t("multi_new"), symbol = "plus", primary = true })
+    native.ui_tip(create, t("workers_roles"))
     local history = kit.create("button", root, { text = t("workers_history"), flat = true })
     local settings = kit.create("button", root, { text = t("options"), flat = true, symbol = "settings" })
     pane.focus = list
@@ -220,7 +222,7 @@ function M.panel(app)
         local cap = choice ~= "inherit" and choice or nil
         if row.cap == cap then return end
         local _, before = delegate.effective(chat.settings, row)
-        local _, after = delegate.access(chat.settings, row.requested, cap)
+        local _, after = delegate.access(chat.settings, row.requested, cap, row.role)
         for _, axis in ipairs(permission.axes) do
             if index(permission.choices, after[axis]) < index(permission.choices, before[axis]) then
                 if native.ui_message(app.root, t("workers_permission"), t("multi_elevate"), "yesno") ~= "yes" then
@@ -318,6 +320,9 @@ function M.panel(app)
                 or agent_chat.state(row)
             if main and chat.parent_reply and not approval then signal, state = 1, t("multi_unread") end
             local label = main and t("multi_parent") or row.number and (row.number .. "   " .. row.title) or row.title
+            if not main and row.role and row.role ~= "general" then
+                label = row.number .. "   " .. t("worker_" .. row.role) .. "  ·  " .. row.title
+            end
             local line = state .. "   ·   " .. agent_chat.mode(mode)
             if main then line = line .. "   ·   " .. chat.settings.model
             elseif not row.fresh then line = line .. "   ·   " .. t("multi_step", row.steps) end

@@ -9,6 +9,7 @@ local xml = require("yaca.xml")
 local native = require("yaca.native")
 local history = require("yaca.agent.history")
 local parameters = require("yaca.agent.parameters")
+local team = require("yaca.agent.team")
 local M = { VERSION = "1.0.0" }
 local leaf, child = xml.leaf, xml.child
 
@@ -181,6 +182,16 @@ function M.encode(session, name, generation, updated, progress)
         out[#out + 1] = "  <Subagents>"
         for _, job in ipairs(session.workers) do
             local attributes = job.closed and ' closed="true"' or ""
+            assert(team.valid(job.role), "invalid subagent role")
+            if job.role and job.role ~= "general" then attributes = attributes .. ' role="' .. job.role .. '"' end
+            if job.failure then
+                assert(job.failure:match("^%d%d%d$"), "invalid subagent HTTP status")
+                attributes = attributes .. ' http="' .. job.failure .. '"'
+            end
+            if job.usage then
+                attributes = attributes .. (' input="%d" output="%d"'):format(
+                    count(tostring(job.usage.input)), count(tostring(job.usage.output)))
+            end
             if job.cap then
                 assert(job.cap == "readonly" or job.cap == "standard" or job.cap == "user", "invalid subagent ceiling")
                 attributes = attributes .. ' cap="' .. job.cap .. '"'
@@ -278,6 +289,10 @@ function M.decode(bytes)
                 "invalid subagent status")
             local finished = count(child(node, "Finished").value)
             local cap = node.attrs.cap
+            local specialist = node.attrs.role or "general"
+            assert(team.valid(specialist), "invalid subagent role")
+            assert(not node.attrs.http or node.attrs.http:match("^%d%d%d$"), "invalid subagent HTTP status")
+            assert((node.attrs.input == nil) == (node.attrs.output == nil), "incomplete subagent usage")
             assert(not cap or cap == "readonly" or cap == "standard" or cap == "user", "invalid subagent ceiling")
             local dialogue = {}
             for _, part in ipairs(node.children) do
@@ -288,6 +303,8 @@ function M.decode(bytes)
                 end
             end
             session.workers[i] = { title = child(node, "Title").value, task = child(node, "Task").value,
+                role = specialist, failure = node.attrs.http,
+                usage = { input = count(node.attrs.input or "0"), output = count(node.attrs.output or "0") },
                 dialogue = dialogue, closed = node.attrs.closed == "true", cap = cap, number = i,
                 state = state, mode = child(node, "Mode").value, requested = child(node, "Requested").value,
                 at = count(child(node, "Started").value), finished = finished > 0 and finished or nil,

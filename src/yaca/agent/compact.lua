@@ -91,7 +91,8 @@ function M.request_view(messages, capacity)
         if #text > limit then
             local copy = {}
             for key, value in pairs(result) do copy[key] = value end
-            copy.content = util.clip_middle(text, limit)
+            copy.content = result.name == "delegate" and not result.manual
+                and require("yaca.agent.team").fit(text, limit) or util.clip_middle(text, limit)
             view[i] = copy
         end
     end

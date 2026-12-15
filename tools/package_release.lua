@@ -53,7 +53,8 @@ end
 --@effect Atomically writes each generated file without removing extra files or changing the running program.
 --@error Rejects an unexpected architecture, an occupied release directory or failed publication.
 local function stage()
-    local version, exe = check_version(), read("build/out/yaca.exe")
+    local path = arg[1] == "--candidate" and "build/candidate/yaca.exe" or "build/out/yaca.exe"
+    local version, exe = check_version(), read(path)
     assert(#exe < 10000000, "The release image must be smaller than 10 MB")
     local offset = string.unpack("<I4", exe, 61) + 1
     assert(exe:sub(1, 2) == "MZ" and exe:sub(offset, offset + 5) == "PE\0\0\x4c\x01"
@@ -69,7 +70,7 @@ local function stage()
     local home = "https://github.com/Water-Run/yaca/blob/v" .. version .. "/"
     local notes = string.format([[# yaca %s
 
-Windows XP SP3 – Windows 11 design target · x86 (32-bit) · Portable
+Windows 2000 – Windows 11 design target · x86 (32-bit) · Portable
 
 下载 **yaca.exe**。升级前退出程序，备份并保留同目录下的 `__yaca__` 文件夹。
 

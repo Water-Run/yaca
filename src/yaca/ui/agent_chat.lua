@@ -12,6 +12,7 @@ local window = require("yaca.ui.window")
 local timeline = require("yaca.ui.timeline")
 local motion = require("yaca.ui.motion")
 local delegate = require("yaca.agent.delegate")
+local team = require("yaca.agent.team")
 local permission = require("yaca.agent.permission")
 local util = require("yaca.util")
 local t = require("yaca.i18n").t
@@ -48,6 +49,8 @@ function M.permissions(chat, row)
     local source = target == "inherit" and M.mode(chat.settings.permission) or M.mode(target)
     local lines = { row.title, t("multi_policy_line", M.mode(chat.settings.permission), M.mode(mode)),
         t("workers_" .. policy) .. "   ·   " .. source, t("multi_limit") .. "    " .. M.mode(row.cap), "" }
+    lines[#lines + 1] = t("worker_identity", t("worker_" .. (row.role or "general")), team.style(chat.settings))
+    if team.readonly(row.role) then lines[#lines + 1] = t("worker_readonly") end
     for _, axis in ipairs(permission.axes) do
         lines[#lines + 1] = t("axis_" .. axis) .. "    " .. t(rules[access[axis]])
     end
@@ -254,9 +257,13 @@ function M.create(app, pane)
         local mode, matrix = delegate.effective(chat.settings, row)
         local state = M.state(row)
         local step = row.action and "   ·   " .. window.step_label(row.action) or ""
-        local info = state .. "   ·   " .. M.mode(mode) .. step .. "   ·   " .. chat.settings.model
+        local role = t("worker_" .. (row.role or "general"))
+        local failure = row.failure and "  HTTP " .. row.failure or ""
+        local info = state .. failure .. "   ·   " .. role .. "   ·   " .. M.mode(mode) .. step .. "   ·   " .. chat.settings.model
         native.ui_text(meta, info)
-        native.ui_tip(meta, info .. "\n" .. chat.session.workspace)
+        local details = { info, t("worker_identity", role, team.style(chat.settings)), chat.session.workspace }
+        if row.usage then details[#details + 1] = t("worker_usage", row.usage.input, row.usage.output) end
+        native.ui_tip(meta, table.concat(details, "\n"))
         native.ui_text(access, t("multi_access", M.mode(mode)))
         native.ui_text(trace, t("multi_step", row.steps or 0))
         native.ui_show(trace, (row.steps or 0) > 0)

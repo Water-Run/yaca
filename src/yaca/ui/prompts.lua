@@ -33,7 +33,10 @@ function M.show(owner, app, saved)
     local form = kit.form(owner, { text = t("prompts_title"), resize = true, min_width = 510, min_height = 440 })
     local style = kit.radios(form, config.styles, position(config.styles, settings.prompt_style))
     local style_help = kit.create("label", form, { small = true, muted = true })
-    for i, id in ipairs(style) do native.ui_tip(id, t("style_" .. config.styles[i])) end
+    for i, id in ipairs(style) do
+        local key = config.styles[i]
+        native.ui_tip(id, t("style_" .. key) .. "\r\n" .. t("team_" .. key))
+    end
     local rules = {}
     for i, rule in ipairs(prompt.RULES) do
         rules[i] = { key = rule[1], check = kit.create("check", form, { text = t("rule_" .. rule[1]) }) }

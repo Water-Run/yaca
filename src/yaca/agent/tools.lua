@@ -12,6 +12,7 @@ local fsx = require("yaca.fsx")
 local sched = require("yaca.sched")
 local permission = require("yaca.agent.permission")
 local delegate = require("yaca.agent.delegate")
+local team = require("yaca.agent.team")
 local ssh = require("yaca.agent.ssh")
 local connections = require("yaca.remote")
 local control = require("yaca.agent.control")
@@ -55,7 +56,9 @@ function M.arguments(tool, encoded)
         if value == json.null then
             args[name] = nil
         elseif field.type == "array" and tool == M.delegate then
-            if not delegate.valid(value, delegate.MAX) then return nil, "Expected one to five task objects." end
+            if not delegate.valid(value, delegate.MAX) then
+                return nil, "Expected one to five tasks. Use task with optional role, mode and title, or task and a unique resume number."
+            end
         elseif field.type == "integer" then
             if type(value) ~= "number" or not math.tointeger(value) then return nil, name .. " must be an integer." end
         elseif type(value) ~= field.type then
@@ -901,6 +904,8 @@ M.delegate = {
     parameters = schema({ tasks = { type = "array", minItems = 1, maxItems = delegate.MAX,
         items = schema({ task = { type = "string", maxLength = delegate.TASK_BYTES },
             title = { type = "string", maxLength = 80 },
+            role = { type = "string", enum = json.array({ table.unpack(team.roles) }) },
+            resume = { type = "integer", minimum = 1 },
             mode = { type = "string", enum = json.array({ "inherit", "readonly", "standard", "user", "yolo" }) }
         }, { "task" }) } }, { "tasks" }),
     -- A batch has no direct file targets. Each child operation resolves its own paths.
@@ -953,11 +958,11 @@ function M.definitions(mode, user, shells, remote, settings)
         if name == "lua" and settings and settings.lua_enabled == false then available = false end
         if name == "delegate" then
             if delegate.enabled(settings) and settings.sub_use ~= delegate.MANUAL
-                and settings.offer_children ~= false and matrix.Read ~= "deny" then
+                and settings.offer_children ~= false and matrix.Read ~= "deny" and delegate.available(settings) > 0 then
                 local spec = tool.parameters.properties.tasks
                 result[#result + 1] = { name = name, description = delegate.description(settings),
                     parameters = schema({ tasks = { type = "array", minItems = 1,
-                        maxItems = math.min(delegate.MAX, settings.sub_limit or 3), items = spec.items } }, { "tasks" }) }
+                        maxItems = delegate.available(settings), items = spec.items } }, { "tasks" }) }
             end
         elseif name == "yaca" then
             local actions = settings and settings.child and {} or control.actions(settings)

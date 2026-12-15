@@ -1684,8 +1684,11 @@ end
 local function on_submit(app, chat, text, priority)
     local command, body = commands.parse(text, chat.settings.prefix)
     local pictures = chat.window.images
+    local role
     if command == "subagent" then
-        local issue = pictures and "workers_text" or delegate.manual_issue(chat.agent, body)
+        local issue
+        body, role, issue = delegate.manual_role(body)
+        issue = issue or pictures and "workers_text" or delegate.manual_issue(chat.agent, body)
         if not issue and chat.agent.running and not loop.can_steer(chat.agent) then issue = "busy" end
         if issue then
             native.ui_text(chat.window.status, t(issue))
@@ -1793,7 +1796,7 @@ local function on_submit(app, chat, text, priority)
     if command == "subagent" then
         local queued = chat.agent.running
         if not queued then remember_workspace(app, chat.session.workspace) end
-        local accepted = loop.assign(chat.agent, text, body)
+        local accepted = loop.assign(chat.agent, text, body, nil, role)
         if accepted then
             if queued then native.ui_text(chat.window.status, t("workers_queued")) end
             sound.play("sent")

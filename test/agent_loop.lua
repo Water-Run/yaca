@@ -668,4 +668,5 @@ test("portable data is outside direct agent file operations", function()
     end
 end)
 
+assert(loadfile("test/teams.lua"))(test, equal, fixture, root, data)
 model.complete = original

@@ -75,6 +75,9 @@ lua55 tools/build.lua dist
 `build/release/v1.0.md` 是包含字节数和 SHA-256 的发布说明草稿。
 程序版本与正式标签分别使用 `x.y` 和 `vx.y`。Windows 数字资源和清单
 补齐为四段，XML 对话格式及第三方组件各用自己的版本。
+若标准输出仍由用户运行，先执行 `lua55 tools/build.lua candidate`，
+再执行 `build/host/lua.exe tools/package_release.lua --candidate`。
+这只改变已审计程序的来源，发行目录仍为 `build/release/v1.0`。
 发布前的核对流程见 [发行约定](RELEASE.md)。`clean` 只清理对应版本的指定产物，
 不递归清理发行目录和便携数据。
 
@@ -239,6 +242,8 @@ build\host\lua.exe -e "require('yaca.test').isolate('.',true)" ^
 | `rules`、`vision` | 中文答复、合成密码脱敏、项目文件回退。视觉模型另验私有剪贴板生成的双色图 |
 | `team` | 一批两个只读子任务，分别取证，主对话汇总。下一轮明确禁用 |
 | `manual` | 在仅手动模式下分别用两个命令读取独立随机值。核对每次子代理原始答复、主对话转述和下一轮无工具回忆 |
+| `childCodewhale`、`childDSH`、`childOpenCode`、`childPi`、`childCodeX` | 五种启动风格下手动派遣调查代理读取随机值，核对子代理职责、只读限制、文件证据和父代理转述 |
+| `childResume` | 手动读取一个随机值后，主模型按原编号续问，要求同一子代理保留前值并读取第二个值。父子分别验收 |
 | `chain` | 单轮八次依赖读取，后一个文件名由前一个文件给出 |
 | `long` | 使用 8192 上下文连续核对十二份逐行变化的日志和随机值，再回忆首轮编号，要求至少两次压缩 |
 | `logs` | 按相同流程读取含重复行的日志，对照 XML 的逐行记录和发给模型的行号范围 |

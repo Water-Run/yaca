@@ -198,6 +198,48 @@ for _, style in ipairs(config.styles) do
     --@effect Starts one chat in the specified style.
     --@error Propagates missing evidence or a failed memory check.
     cases[style] = function(root, data) inspect(root, data, style) end
+
+    -- Test a real child and a tool-free parent handoff under each launch-time style.
+    --@param root string Private portable installation.
+    --@param data string Synthetic profile with manual-only delegation.
+    --@return nil No return value.
+    --@effect Uses a new local marker, one read-only child and a supervised service relay.
+    --@error Rejects a lost role, parent-side reads, missing child evidence or invented parent output.
+    cases["child" .. style] = function(root, data)
+        local main, work = start(root, data, { children = 1, manual = true, style = style, steps = 4 })
+        local marker = "PROOF_" .. util.hex(native.random_bytes(4))
+        assert(native.fs_write(util.join(work, "sample.txt"), marker, true))
+        local chat, text, used = turn(main, data,
+            "/sub --role=explore Read sample.txt once and return its exact identifier.")
+        local row = assert(chat.workers and chat.workers[1], "child missing")
+        assert(used.delegate == 1 and not used.read and #chat.workers == 1)
+        assert(row.mode == "readonly" and row.role == "explore" and row.steps >= 1 and row.state == "done")
+        assert(row.answer:find(marker, 1, true) and text:find(marker, 1, true), "invented or missing evidence")
+        close(main)
+    end
+end
+
+-- Ask the parent to resume a numbered child after a completed manual assignment.
+--@param root string Temporary installation.
+--@param data string Controlled profile permitting explicit subagent requests only.
+--@return nil No return value.
+--@effect Requires the same child history and a fresh read of a second synthetic file.
+--@error Rejects a second child, parent-side read or a lost reply.
+function cases.childResume(root, data)
+    local main, work = start(root, data, { children = 2, style = "CodeX" })
+    local a, b = "A_" .. util.hex(native.random_bytes(4)), "B_" .. util.hex(native.random_bytes(4))
+    assert(native.fs_write(util.join(work, "a.txt"), a, true))
+    assert(native.fs_write(util.join(work, "b.txt"), b, true))
+    local first, answer = turn(main, data, "/sub --role=explore Read a.txt and report the exact identifier.")
+    assert(#first.workers == 1 and answer:find(a, 1, true))
+    local chat, text, used = turn(main, data, "Use subagent #1 again. Call delegate once with resume=1 and task " ..
+        "asking it to read b.txt, then report both its earlier identifier and the new one. Do not read files yourself.")
+    assert(#chat.workers == 1 and used.delegate == 1 and not used.read, "expected one resumed child")
+    local job = chat.workers[1]
+    assert(job.role == "explore" and job.mode == "readonly" and job.steps >= 2 and job.state == "done")
+    assert(job.answer:find(a, 1, true) and job.answer:find(b, 1, true))
+    assert(text:find(a, 1, true) and text:find(b, 1, true))
+    close(main)
 end
 
 -- Confirm both dispatch commands deliver a file-only nonce to the parent without parent tool use.
