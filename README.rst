@@ -211,11 +211,12 @@ Help      Read Getting started, review commands and shortcuts or check for
 
 Choose **Settings > General**, or click the settings icon at the right
 of the tab strip. The twelve categories are General, Model connections,
-Permission modes, Prompts, Appearance, Sounds, Input and sending,
-Remote connections, Command shells, Lua, Backup and logs, and
-Subagents. Select a category at the top of the page or use the list on
-a narrow window. Starred changes take effect after a restart. Other
-values apply when complete and valid.
+Permission modes, Prompts, Subagents, Appearance, Sounds, Input and
+sending, Remote connections, Command shells, Lua, and Backup and logs.
+Select a category at the top of the page. As the window narrows, the
+names shorten and then give way to a drop-down list. Options appear in
+columns where space permits. Starred changes take effect after a
+restart. Other values apply when complete and valid.
 
 .. image:: docs/images/en/general.png
    :alt: General settings: language, dates, window, navigation, data location

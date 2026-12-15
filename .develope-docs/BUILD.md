@@ -159,6 +159,7 @@ build/host/lua.exe test/shells.lua
 | `test/inputs.lua` | 在滚动区域验证上下步进按钮、关闭下拉框上的滚轮、数字范围及恢复默认值 |
 | `test/guards.lua` | 对 Lua 和代码编辑器分别验证快速关闭、刚输入、刚撤回和普通重启提示。后台忙时只确认提示，不执行重启 |
 | `test/display.lua` | 仅限独立联调宿主和私有桌面。向宿主自身投递 DPI 消息，在十二个设置页检查同级控件交叠及 GDI 数量。不得在复用的用户配置中运行 |
+| `test/settings_layout.lua` | 使用同样的私有桌面和全新 `build/display-<十六进制编号>/lua.exe`。传入 `zh light 790x620x96` 等语言、主题和窗口尺寸，记录十二类设置及临时服务器、RDP、编辑连接、选择渠道的滚动范围和截图。仅使用离线示例，截图可能含测试机路径与地址，不纳入发行包。 |
 | `test/workflow.lua` | 悬浮标记、分隔条、命令、快捷键、致谢、备份、运行中改名和 RDP 权限 |
 | `test/live.lua` | 仅明确授权实测时设置 `YACA_LIVE_PROFILE` 指向本机使用 Windows 保护的 DeepSeek 配置。第一参数为 exe 路径，第二参数留空验证五轮及随问，传 `review` 验证独立审批和中文多工具任务，传 `manage` 验证真实模型控制程序。使用独立工作目录和临时配置，产生 API 费用，未配置时跳过 |
 | `test/tasks.lua` | 多标签并行、后台审批、XML、历史、溢出和两种协议下随问的取消与隔离 |

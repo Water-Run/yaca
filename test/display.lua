@@ -96,7 +96,7 @@ local function visit()
     local first, base
     local sequence = { 96, 120, 144, 168, 192, 240, 192, 144, 120, 96 }
     for pass, dpi in ipairs(sequence) do
-        local width = pass <= 6 and 990 or pass == 10 and 990 or 685
+        local width = ({ [7] = 790, [8] = 685, [9] = 640 })[pass] or 1090
         op(main, "scale_test", dpi, width, 690)
         wait(150)
         assert(native.ui_scale(96) == dpi)
@@ -105,7 +105,7 @@ local function visit()
             wait(75)
             assert(app.tabs.active.key == "options" and app.tabs.active.current)
             inspect(main, tostring(menu), dpi)
-            if menu == 1206 and width == 990 then
+            if menu == 1206 and width == 1090 then
                 local control = assert(driver.find(main, "msctls_updown32"))
                 local _, y, _, bottom = op(control, "bounds")
                 local actual = bottom - y

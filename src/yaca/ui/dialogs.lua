@@ -1021,44 +1021,51 @@ function M.appearance(owner, settings, on_saved)
     --@return nil No return value.
     --@effect Keeps labels and controls aligned in two columns.
     kit.reflow(form, function(w, h)
-        local pair = w >= 982
-        local column = pair and (w - 36) // 2 or w - 24
-        local right_col = pair and column + 24 or 12
-        native.ui_extent(form, pair and 390 or 658)
-        local x, y, span = kit.group(form, 1, t("appearance"), 12, 6, column, 172)
-        local half = (span - 20) // 2
-        local right = x + half + 20
-        kit.place(mode_label, x, y + 6, 131, 22)
-        kit.radio_row(mode, x + 138, y + 2, span - 138, 116)
-        kit.place(start_label, x, y + 37, half, 23)
-        kit.place(end_label, right, y + 37, half, 23)
-        kit.place(range, x, y + 60, span, 34)
+        local zh = i18n.language == "zh"
+        local column, second = kit.pair(w, zh and 336 or 416)
+        local right = second or 12
+        local display_top = second and 6 or 183
+        local conversation_top = display_top + (second and 177 or 162)
+        local preview_top = second and conversation_top or conversation_top + 192
+        local minimum = preview_top + (second and 194 or 125)
+        native.ui_extent(form, minimum)
+        local x, y, span = kit.group(form, 1, t("appearance"), 12, 6, column, 167)
+        local label = zh and 84 or 120
+        kit.place(mode_label, x, y + 5, label - 4, 23)
+        kit.radio_row(mode, x + label, y, span - label, 115)
+        local half = (span - 10) // 2
+        kit.place(start_label, x, y + 35, half, 23)
+        kit.place(end_label, x + half + 10, y + 35, half, 23)
+        kit.place(range, x, y + 59, span, 33)
         kit.place(hint, x, y + 98, span, 38)
-        x, y, span = kit.group(form, 2, t("display_options"), right_col, pair and 6 or 187, column, pair and 172 or 156)
-        kit.place(size_label, x, y + 6, 131, 23)
-        local slider_w = math.min(370, span - 201)
-        kit.place(size, x + 138, y - 2, slider_w, 33)
-        kit.place(amount, x + 144 + slider_w, y + 6, 51, 23)
-        kit.place(contrast, x, y + 40, half, 24)
-        kit.place(animate, right, y + 40, half, 24)
-        kit.place(sans, x, y + 69, half, 24)
-        kit.place(mono, right, y + 69, half, 24)
-        kit.place(note, x, y + 96, span, 30)
-        x, y, span = kit.group(form, 3, t("conversation_group"), 12, pair and 187 or 352, column, 185)
-        kit.place(stamp_label, x, y + 6, 131, 22)
-        kit.radio_row(stamp, x + 138, y + 2, span - 138, 160)
-        kit.place(thought_label, x, y + 38, 131, 22)
-        kit.radio_row(thought, x + 138, y + 34, span - 138, 160)
-        kit.place(date_label, x, y + 70, 131, 23)
-        kit.place(date_choice, x + 138, y + 64, span - 138, 160)
-        kit.place(viewer_check, x, y + 98, span, 24)
-        kit.place(chat_note, x, y + 126, span, 26)
-        local available = pair and 185 or math.min(math.max(108, h - 550), 216)
-        x, y, span = kit.group(form, 4, t("preview_group"), right_col, pair and 187 or 542, column, available)
-        local size_px = math.min(pair and 106 or 140, available - 35)
-        kit.place(owner.mark.hero, x, y + (available - 35 - size_px) // 2, size_px, size_px)
-        local text_h = math.min(86, available - 36)
-        kit.place(preview, x + size_px + 22, y + (available - 36 - text_h) // 2, span - size_px - 30, text_h)
+
+        x, y, span = kit.group(form, 2, t("display_options"), right, display_top, column, second and 167 or 152)
+        local slider_w = math.min(410, span - label - 60)
+        kit.place(size_label, x, y + 6, label - 4, 23)
+        kit.place(size, x + label, y - 1, slider_w, 32)
+        kit.place(amount, x + label + slider_w + 4, y + 5, 54, 23)
+        local split = (span - 8) * (zh and 48 or 46) // 100
+        kit.place(contrast, x, y + 37, split, 25)
+        kit.place(animate, x + split + 8, y + 37, span - split - 8, 25)
+        kit.place(sans, x, y + 67, split, 25)
+        kit.place(mono, x + split + 8, y + 67, span - split - 8, 25)
+        kit.place(note, x, y + 96, span, second and 40 or 28)
+
+        x, y, span = kit.group(form, 3, t("conversation_group"), 12, conversation_top, column, 183)
+        kit.place(stamp_label, x, y + 5, label - 4, 22)
+        kit.radio_row(stamp, x + label, y, span - label, 164)
+        kit.place(thought_label, x, y + 36, label - 4, 22)
+        kit.radio_row(thought, x + label, y + 31, span - label, 164)
+        kit.place(date_label, x, y + 68, label - 4, 23)
+        kit.place(date_choice, x + label, y + 62, span - label, 160)
+        kit.place(viewer_check, x, y + 99, span, 25)
+        kit.place(chat_note, x, y + 128, span, 26)
+        local available = second and 183 or math.min(math.max(115, h - preview_top - 10), 183)
+        x, y, span = kit.group(form, 4, t("preview_group"), right, preview_top, column, available)
+        local size_px = math.min(96, span // 4, available - 36)
+        local text_h = math.min(99, available - 36)
+        kit.place(owner.mark.hero, x, y + (available - 36 - size_px) // 2, size_px, size_px)
+        kit.place(preview, x + size_px + 14, y + (available - 36 - text_h) // 2, span - size_px - 14, text_h)
     end)
     -- Update the schedule editors after a clock format change.
     --@param event table|nil Activation or first display.
@@ -1409,7 +1416,7 @@ end
 --@return nil No return value.
 --@effect Updates only general settings, leaving model and permission drafts untouched.
 function M.options(owner, settings, saved, navigate, restart_check)
-    local form = kit.form(owner, { text = t("general"), resize = true, min_width = 510, min_height = 502 })
+    local form = kit.form(owner, { text = t("general"), resize = true, min_width = 510, min_height = 459 })
     local languages = kit.radios(form, { t("language_auto"), "简体中文", "English" }, index_of(LANGUAGES, settings.language))
     local clock_label = kit.create("label", form, { text = t("time_format") })
     local clock = kit.radios(form, { t("hours_24"), t("hours_12") }, settings.clock12 and 2 or 1)
@@ -1459,15 +1466,23 @@ function M.options(owner, settings, saved, navigate, restart_check)
     for _, other in ipairs(where.others or {}) do lines[#lines + 1] = t("data_other", other.dir) end
     if datadir.unreachable then lines[#lines + 1] = t("data_unreachable", datadir.unreachable) end
     native.ui_text(spot_note, table.concat(lines, "\n"))
+    native.ui_tip(spot_note, table.concat(lines, "\n"))
+    local arrange
     -- Offer the switch only for a different place, and the path field only for a chosen folder.
     --@param event table|nil Radio click or path edit.
     --@return nil No return value.
-    --@effect Enables the path field and the switch button.
+    --@effect Shows the path row on demand and enables the switch only for a different location.
     local function spot_state(event)
         local mode = spots[kit.radio_index(spot)]
         native.ui_enable(spot_path, mode == "custom")
         local path = util.trim(native.ui_text(spot_path))
-        native.ui_enable(move, mode ~= where.mode or (mode == "custom" and path ~= "" and path:lower() ~= settings.data_dir:lower()))
+        local changed = mode == "custom" and path ~= "" and path:lower() ~= settings.data_dir:lower()
+        native.ui_enable(move, changed or (mode ~= "custom" and mode ~= where.mode))
+        if event and event.id ~= spot_path then
+            local w, h = native.ui_size(form)
+            local dpi = native.ui_scale(96)
+            native.ui_layout(form, arrange, w * 96 // dpi, h * 96 // dpi)
+        end
     end
     for _, radio in ipairs(spot) do kit.on(radio, "click", spot_state) end
     kit.on(spot_path, "change", spot_state)
@@ -1521,110 +1536,84 @@ function M.options(owner, settings, saved, navigate, restart_check)
     --@param h integer Logical page height.
     --@return nil No return value.
     --@effect Keeps controls near their captions and preserves a readable width for long paths.
-    local function arrange(w, h)
+    arrange = function(w, h)
+        local zh = i18n.language == "zh"
         local page = w - 24
-        local wide = w >= 824
+        local column, second = kit.pair(w, zh and 347 or 430)
         local pending = settings.startup and settings.language ~= settings.startup.language
-        local extra = pending and 28 or 0
-        if w >= 930 then
-            local left = math.floor(page * 0.49)
-            local right, other = 24 + left, page - left - 12
-            local x, y, span = kit.group(form, 1, t("language") .. (pending and " *" or ""), 12, 6, left, 98)
-            kit.radio_row(languages, x, y, span, 180)
-            native.ui_show(restart, not not pending)
-            kit.place(restart, x, y + 31, span, 30)
-            x, y, span = kit.group(form, 2, t("dates"), right, 6, other, 98)
-            kit.place(clock_label, x, y + 4, 93, 22)
-            kit.place(clock[1], x + 96, y, 116, 25)
-            kit.place(clock[2], x + 216, y, span - 216, 25)
-            kit.place(date_label, x, y + 37, 93, 23)
-            kit.place(date, x + 96, y + 31, 130, 180)
-            kit.place(sample, x + 234, y + 37, span - 234, 24)
-            x, y, span = kit.group(form, 3, t("window_options"), 12, 110, left, 153)
-            kit.place(icon, x, y, span, 24)
-            for _, id in ipairs({ behavior, tray[1], tray[2] }) do native.ui_show(id, settings.tray) end
-            kit.place(behavior, x, y + 33, 101, 23)
-            kit.place(tray[1], x + 104, y + 29, 104, 26)
-            kit.place(tray[2], x + 212, y + 29, span - 212, 26)
-            kit.place(warning, x, y + 60, span, 24)
-            kit.place(startup, x, y + 90, span, 24)
-            x, y, span = kit.group(form, 4, t("navigation"), right, 110, other, 153)
-            kit.place(sidebar, x, y, span, 25)
-            kit.place(count_label, x, y + 38, 153, 24)
-            kit.place(count, x + 158, y + 32, 128, 30)
-            kit.place(note, x, y + 70, span, 44)
-            x, y, span = kit.group(form, 5, t("data_files"), 12, 269, page, 190)
-            local links = i18n.language == "zh" and 286 or 390
-            kit.place(directory, x, y + 4, span - links - 6, 23)
-            kit.place(open_config, x + span - links, y - 4, links // 2, 30)
-            kit.place(open_data, x + span - links // 2 + 4, y - 4, links // 2 - 4, 30)
-            kit.radio_row(spot, x, y + 31, span, 205)
-            kit.place(spot_path, x, y + 60, span, 27)
-            kit.place(spot_note, x, y + 90, span, 36)
-            kit.place(move, x, y + 127, 160, 30)
-            kit.place(reset, x + span - 185, y + 127, 185, 30)
-            x, y, span = kit.group(form, 6, t("app_access"), 12, 465, page, 110)
-            kit.radio_row(access, x, y, span // 2, 141)
-            kit.place(mode_switch, x + span // 2, y, span - span // 2, 26)
-            kit.place(access_hint, x, y + 31, span, 43)
-            native.ui_extent(form, 583)
-            return
-        end
-        local x, y, span = kit.group(form, 1, t("language") .. (pending and " *" or ""), 12, 6, page, 62 + extra)
-        kit.radio_row(languages, x, y, span, 184)
-        native.ui_show(restart, not not pending)
-        kit.place(restart, x, y + 30, span, 26)
-        local col = 122
-        local half = (span - 22) // 2
-        local right = x + math.max(446, half + 22)
-        local remaining = x + span - right
-        x, y, span = kit.group(form, 2, t("dates"), 12, 77 + extra, page, 110)
-        kit.place(clock_label, x, y + 5, col, 21)
-        kit.place(clock[1], x + col, y + 2, 122, 25)
-        kit.place(clock[2], x + col + 128, y + 2, math.min(194, span - col - 128), 25)
-        local dx, dy = wide and right or x, wide and y or y + 38
-        kit.place(date_label, dx, dy + 5, col, 21)
-        kit.place(date, dx + col, dy, wide and math.min(188, remaining - col) or 142, 180)
-        local sx = wide and x + col or x + col + 152
-        kit.place(sample, sx, y + 43, x + span - sx, 23)
-        local hide_row = settings.tray and 33 or 0
-        local offset = -18 + extra + hide_row
-        x, y, span = kit.group(form, 3, t("window_options"), 12, 196 + extra, page, 98 + hide_row)
+        local language_h = second and 91 or (pending and 83 or 56)
+        local dates_top = second and 6 or language_h + 15
+        local x, y, span = kit.group(form, 1, t("language") .. (pending and " *" or ""), 12, 6, column, language_h)
+        kit.radio_row(languages, x, y, span, 172)
+        native.ui_show(restart, not not (pending or second))
+        native.ui_text(restart, pending and "*  " .. t("restart_saved") or t("language_notice"))
+        kit.place(restart, x, y + 31, span, second and 34 or 24)
+        x, y, span = kit.group(form, 2, t("dates"), second or 12, dates_top, column, 91)
+        local col = zh and 64 or 91
+        local clock_w = zh and 96 or 116
+        kit.place(clock_label, x, y + 4, col - 4, 22)
+        kit.place(clock[1], x + col, y, clock_w, 25)
+        kit.place(clock[2], x + col + clock_w, y, span - col - clock_w, 25)
+        kit.place(date_label, x, y + 36, col - 4, 23)
+        local format = zh and 120 or 129
+        kit.place(date, x + col, y + 29, format, 180)
+        kit.place(sample, x + col + format + 8, y + 35, span - col - format - 8, 23)
+
+        local startup_top = dates_top + 100
+        local startup_h = (settings.tray or second) and 119 or 89
+        x, y, span = kit.group(form, 3, t("window_options"), 12, startup_top, column, startup_h)
         kit.place(icon, x, y, span, 25)
-        for _, control in ipairs({ behavior, tray[1], tray[2] }) do native.ui_show(control, settings.tray) end
-        if settings.tray then
-            kit.place(behavior, x, y + 37, col, 24)
-            kit.place(tray[1], x + col, y + 33, 102, 25)
-            kit.place(tray[2], x + col + 105, y + 33, span - col - 105, 25)
-        end
-        kit.place(warning, x, y + 33 + hide_row, half, 25)
-        kit.place(startup, wide and right or x + half + 22, y + 33 + hide_row, wide and remaining or half, 25)
-        x, y, span = kit.group(form, 4, t("navigation"), 12, 321 + offset, page, 108)
-        kit.place(sidebar, x, y, wide and half or span, 26)
-        local rx, ry = wide and right or x, wide and y or y + 35
-        kit.place(count_label, rx, ry + 6, 148, 23)
-        kit.place(count, rx + 152, ry, 126, 30)
-        kit.place(note, wide and x or rx + 286, wide and y + 38 or ry,
-            wide and span or span - 286, 38)
-        local stack = wide and 0 or 30
-        native.ui_extent(form, 818 + offset + stack)
-        x, y, span = kit.group(form, 5, t("data_files"), 12, 438 + offset, page, 235 + stack)
-        local links = i18n.language == "zh" and 276 or 386
-        kit.place(directory, x, y + 3, wide and span - links - 8 or span, 22)
-        local bx = wide and x + span - links or x
-        local first = links * 52 // 100
-        kit.place(open_config, bx, y + stack - 4, first, 30)
-        kit.place(open_data, bx + first + 4, y + stack - 4, links - first - 4, 30)
-        y = y + stack + 34
-        kit.radio_row(spot, x, y, span, 196)
-        kit.place(spot_path, x, y + 32, span, 30)
-        kit.place(spot_note, x, y + 68, span, 40)
-        kit.place(move, x, y + 112, 160, 32)
-        kit.place(reset, x + span - 180, y + 112, 180, 32)
-        x, y, span = kit.group(form, 6, t("app_access"), 12, 683 + offset + stack, page, 128)
-        kit.radio_row(access, x, y, span, 142)
-        kit.place(access_hint, x, y + 30, span, 37)
-        kit.place(mode_switch, x, y + 66, span, 26)
+        for _, id in ipairs({ behavior, tray[1], tray[2] }) do native.ui_show(id, settings.tray) end
+        local first = zh and 82 or 85
+        local action = zh and 96 or 95
+        kit.place(behavior, x, y + 34, first, 23)
+        kit.place(tray[1], x + first, y + 30, action, 25)
+        kit.place(tray[2], x + first + action, y + 30, span - first - action, 25)
+        local sy = y + (settings.tray and 60 or 30)
+        local checks = math.min(178, span * 44 // 100)
+        kit.place(warning, x, sy, checks, 25)
+        kit.place(startup, x + checks, sy, span - checks, 25)
+        local nav_top = second and startup_top or startup_top + startup_h + 9
+        local nav_h = second and 119 or 94
+        x, y, span = kit.group(form, 4, t("navigation"), second or 12, nav_top, column, nav_h)
+        local rx, ry = x + (second and 0 or span - 262), y + (second and 30 or 0)
+        kit.place(sidebar, x, y, second and span or span - 268, 25)
+        kit.place(count_label, rx, ry + 5, 126, 23)
+        kit.place(count, rx + 130, ry, 128, 30)
+        kit.place(note, x, ry + 35, span, second and 30 or 33)
+
+        local custom = kit.radio_index(spot) == 3
+        local data_top = nav_top + nav_h + 10
+        local separate = w < (zh and 645 or 776)
+        local buttons = separate and 31 or 0
+        local path_h = custom and 36 or 0
+        local text_h = 36 + (#lines - 1) * 31
+        local data_h = 91 + buttons + path_h + text_h + (separate and 34 or 0)
+        x, y, span = kit.group(form, 5, t("data_files"), 12, data_top, page, data_h)
+        local links = zh and 256 or 384
+        local bx = separate and x or x + span - links
+        kit.place(directory, x, y + 4, separate and span or span - links - 6, 23)
+        kit.place(open_config, bx, y + buttons - 2, links // 2, 29)
+        kit.place(open_data, bx + links // 2 + 4, y + buttons - 2, links // 2 - 4, 29)
+        kit.radio_row(spot, x, y + buttons + 30, span, 208)
+        kit.show_field(spot_path, custom)
+        if custom then kit.place(spot_path, x, y + buttons + 60, span, 30) end
+        local footer = y + buttons + 62 + path_h
+        local advance, danger = zh and 128 or 156, zh and 153 or 180
+        kit.place(spot_note, x, footer + 2, separate and span or span - advance - danger - 20, text_h)
+        if separate then footer = footer + text_h + 2 end
+        kit.place(move, separate and x or x + span - advance - danger - 8, footer, advance, 31)
+        kit.place(reset, x + span - danger, footer, danger, 31)
+
+        local access_top = data_top + data_h + 10
+        local together = w >= (zh and 674 or 833)
+        local access_h = (together and 90 or 119)
+        x, y, span = kit.group(form, 6, t("app_access"), 12, access_top, page, access_h)
+        local choices = together and span // 2 or span
+        kit.radio_row(access, x, y, choices, 134)
+        kit.place(mode_switch, together and x + choices or x, y + (together and 0 or 29), span - (together and choices or 0), 26)
+        kit.place(access_hint, x, y + (together and 30 or 59), span, 34)
+        native.ui_extent(form, access_top + access_h + 8)
     end
     kit.reflow(form, arrange)
     -- Persist independent general choices and reject an out-of-range recent count.
@@ -1710,30 +1699,40 @@ end
 --@return nil No return value.
 --@effect Applies input changes immediately without reordering permission modes.
 function M.priorities(owner, settings, saved)
-    local form = kit.form(owner, { text = t("send_options"), resize = true, min_width = 428, min_height = 425 })
+    local form = kit.form(owner, { text = t("send_options"), resize = true, min_width = 428, min_height = 286 })
     local hint = kit.create("label", form, { text = t("order_hint"), muted = true })
     local list = kit.create("list", form, { reorder = true, keycaps = true, row_height = 36 })
     local reverse = kit.create("check", form, { text = t("reverse") })
-    local info = kit.create("label", form, { text = t("order_help"), muted = true })
+    local info = {}
+    for i in ipairs(settings.order) do info[i] = kit.create("label", form, { muted = true, small = true }) end
     local label = kit.create("label", form, { text = t("prefix") })
     local prefix = kit.create("combo", form)
     local example = kit.create("label", form, { muted = true, small = true })
     kit.items(prefix, config.symbols, index_of(config.symbols, settings.prefix))
-    -- Align the fixed key column and place contextual help beneath its list.
+    -- Keep the three shortcut descriptions next to the list when space permits.
     --@param w integer Available width.
     --@param h integer Available height.
     --@return nil No return value.
     --@effect Reflows keyboard preferences.
     kit.reflow(form, function(w, h)
-        local x, y, span = kit.group(form, 1, t("send_options"), 12, 6, w - 24, 300)
-        kit.place(hint, x, y, span, 26)
-        kit.place(list, x, y + 28, span, 108)
-        kit.place(reverse, x, y + 145, span, 28)
-        kit.place(info, x, y + 181, span, 82)
-        x, y, span = kit.group(form, 2, t("command_settings"), 12, 315, w - 24, 108)
+        local wide = w >= (i18n.language == "zh" and 702 or 839)
+        local block = wide and 204 or 275
+        local x, y, span = kit.group(form, 1, t("send_options"), 12, 6, w - 24, block)
+        local list_w = wide and math.min(466, span * 46 // 100) or span
+        kit.place(hint, x, y, span, 24)
+        kit.place(list, x, y + 26, list_w, 108)
+        kit.place(reverse, x, y + 141, span, 28)
+        local offset = wide and list_w + 23 or 0
+        for i, id in ipairs(info) do
+            local line = wide and 35 + (i - 1) * 36 or 174 + (i - 1) * 24
+            kit.place(id, x + offset, y + line, span - offset, 23)
+        end
+        x, y, span = kit.group(form, 2, t("command_settings"), 12, block + 16, w - 24, wide and 70 or 102)
         kit.place(label, x, y + 5, 130, 24)
         kit.place(prefix, x + 138, y, 105, 220)
-        kit.place(example, x, y + 41, span, 34)
+        local inset = wide and 262 or 0
+        kit.place(example, x + inset, y + (wide and 6 or 39), span - inset, 34)
+        native.ui_extent(form, block + (wide and 94 or 126))
     end)
     -- Show the committed action for each shortcut.
     --@param selected integer Selected priority position.
@@ -1742,7 +1741,10 @@ function M.priorities(owner, settings, saved)
     local function display(selected)
         local keys = { settings.reverse and "Shift+Enter" or "Enter", "Ctrl+Enter", "Alt+Enter" }
         local rows = {}
-        for i, key in ipairs(settings.order) do rows[i] = i .. "     " .. t("input_" .. key) .. "\t" .. keys[i] end
+        for i, key in ipairs(settings.order) do
+            rows[i] = i .. "     " .. t("input_" .. key) .. "\t" .. keys[i]
+            native.ui_text(info[i], t("input_" .. key) .. "    " .. t("order_" .. key))
+        end
         kit.items(list, rows, selected)
         native.ui_checked(reverse, settings.reverse)
         native.ui_index(prefix, index_of(config.symbols, settings.prefix))
@@ -1781,7 +1783,7 @@ end
 --@return nil No return value.
 --@effect Keeps mode order independent of the default and active modes.
 function M.modes(owner, settings, saved)
-    local form = kit.form(owner, { text = t("permission_modes"), resize = true, min_width = 500, min_height = 516 })
+    local form = kit.form(owner, { text = t("permission_modes"), resize = true, min_width = 500, min_height = 445 })
     local label = kit.create("label", form, { text = t("default_mode") })
     local default = kit.create("combo", form)
     kit.items(default, permission.labels, index_of(permission.order, settings.default_mode))
@@ -1809,20 +1811,22 @@ function M.modes(owner, settings, saved)
     --@return nil No return value.
     --@effect Keeps the rule matrix beside the mode order.
     kit.reflow(form, function(w, h)
-        local narrow = w < 810
-        local second_row = narrow and 37 or 0
-        local order_top = 112 + second_row
-        h = math.max(h, order_top + 374)
-        native.ui_extent(form, order_top + 374)
+        local zh = i18n.language == "zh"
+        local narrow = w < (zh and 685 or 792)
+        local second_row = narrow and 35 or 0
+        local order_top = 104 + second_row
+        h = math.max(h, order_top + 350)
+        native.ui_extent(form, order_top + 350)
         local x, y, span = kit.group(form, 1, t("default_behavior"), 12, 6, w - 24, order_top - 15)
         local split = math.min(330, (w - 36) * 39 // 100)
-        kit.place(label, x, y + 6, 165, 24)
-        kit.place(default, x + 170, y, 163, 178)
-        local tx, ty = x + (narrow and 0 or math.max(356, span // 2)), y + second_row
-        kit.place(time_label, tx, ty + 6, 165, 23)
-        kit.place(seconds, tx + 170, ty, 125, 30)
-        kit.place(range, tx + 305, ty + 6, 74, 23)
-        kit.place(confirm, x, ty + 38, span, 25)
+        local col = zh and 130 or 155
+        kit.place(label, x, y + 6, col - 4, 24)
+        kit.place(default, x + col, y, 151, 178)
+        local tx, ty = x + (narrow and 0 or math.max(col + 164, (span - 48) // 2)), y + second_row
+        kit.place(time_label, tx, ty + 6, col - 4, 23)
+        kit.place(seconds, tx + col, ty, 125, 30)
+        kit.place(range, tx + col + 132, ty + 6, 74, 23)
+        kit.place(confirm, x, ty + 34, span, 25)
         local mx, my, mw = kit.group(form, 2, t("mode_order"), 12, order_top, split, 212)
         local rx, ry, rw = kit.group(form, 3, t("user_rules"), split + 24, order_top, w - split - 36, 212)
         kit.place(modes, mx, my, mw, 136)
@@ -1831,11 +1835,12 @@ function M.modes(owner, settings, saved)
         local caption = math.min(158, rw * 43 // 100)
         for i, axis in ipairs(permission.axes) do
             kit.place(labels[axis], rx, ry + 6 + (i - 1) * 35, caption - 3, 24)
-            kit.place(fields[axis], rx + caption, ry + (i - 1) * 35, math.min(248, rw - caption), 160)
+            kit.place(fields[axis], rx + caption, ry + (i - 1) * 35, rw - caption, 160)
         end
         x, y, span = kit.group(form, 4, t("user_prompt"), 12, order_top + 221, w - 24, h - order_top - 233)
-        kit.place(text, x, y, span, h - y - 73)
-        kit.place(note, x, h - 61, span, 44)
+        local note_h = zh and 29 or 39
+        kit.place(text, x, y, span, h - y - note_h - 22)
+        kit.place(note, x, h - note_h - 14, span, note_h)
     end)
     -- Update movement availability from the current order.
     --@param event table|nil Selection notification.

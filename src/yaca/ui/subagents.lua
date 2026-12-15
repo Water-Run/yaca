@@ -13,7 +13,8 @@ local tabs = require("yaca.ui.tabs")
 local permission = require("yaca.agent.permission")
 local delegate = require("yaca.agent.delegate")
 local util = require("yaca.util")
-local t = require("yaca.i18n").t
+local i18n = require("yaca.i18n")
+local t = i18n.t
 local M = {}
 local policies = { "auto", "inherit", "fixed" }
 
@@ -34,7 +35,7 @@ end
 --@effect Stores choices, updates active child policies and links to the current conversation history.
 function M.show(owner, app, saved)
     local s = app.settings
-    local form = kit.form(owner, { text = t("subagents"), resize = true, min_width = 440, min_height = 418 })
+    local form = kit.form(owner, { text = t("subagents"), resize = true, min_width = 440, min_height = 300 })
     local enabled = kit.create("check", form, { text = t("workers_enabled") })
     local number = kit.create("label", form, { text = t("workers_limit") })
     local limit = kit.create("edit", form, { text = tostring(s.sub_limit) })
@@ -128,27 +129,28 @@ function M.show(owner, app, saved)
     --@return nil No return value.
     --@effect Positions controls without requiring a wide screen or hiding the active policy.
     kit.reflow(form, function(w, h)
-        local wide = w >= 824
-        local span = wide and (w - 36) // 2 or w - 24
-        local x, y, space = kit.group(form, 1, t("subagents"), 12, 6, span, 226)
+        local span, right = kit.pair(w, i18n.language == "zh" and 330 or 385)
+        local first_h = right and 225 or 207
+        local x, y, space = kit.group(form, 1, t("subagents"), 12, 6, span, first_h)
         kit.place(enabled, x, y, space, 26)
-        kit.place(number, x, y + 39, 135, 25)
-        kit.place(limit, x + 138, y + 33, 141, 30)
-        kit.place(use_label, x, y + 67, 106, 23)
-        kit.place(level, x + 108, y + 67, space - 108, 23)
-        kit.place(use, x, y + 91, space, 32)
-        kit.place(note, x, y + 129, space, 62)
-        x, y, space = kit.group(form, 2, t("workers_permission"), wide and 24 + span or 12, wide and 6 or 240, span, wide and 226 or 210)
+        kit.place(number, x, y + 38, 135, 24)
+        kit.place(limit, x + 138, y + 32, 141, 30)
+        kit.place(use_label, x, y + 69, 96, 23)
+        kit.place(level, x + 98, y + 69, space - 98, 23)
+        kit.place(use, x, y + 93, space, 32)
+        kit.place(note, x, y + 132, space, first_h - 157)
+        local second_top, second_h = right and 6 or first_h + 15, right and first_h or 168
+        x, y, space = kit.group(form, 2, t("workers_permission"), right or 12, second_top, span, second_h)
         kit.place(policy, x, y, space, 172)
         kit.place(mode_label, x, y + 43, 116, 23)
         kit.place(modes, x + 120, y + 36, space - 120, 180)
-        kit.place(guard, x, y + 78, space, 93)
-        local top = wide and 248 or 464
-        local actions = w < 650 and 45 or 0
-        kit.place(feedback, 18, top, w - (actions == 0 and 354 or 36), 43)
-        kit.place(restart, w - 330, top + actions, 150, 32)
-        kit.place(history, w - 174, top + actions, 160, 32)
-        native.ui_extent(form, top + actions + 52)
+        kit.place(guard, x, y + 78, space, second_h - 103)
+        local top = second_top + second_h + 11
+        local actions = w < 641 and 42 or 0
+        kit.place(feedback, 24, top + 3, w - (actions == 0 and 372 or 48), 38)
+        kit.place(restart, w - 340, top + actions, 150, 32)
+        kit.place(history, w - 184, top + actions, 160, 32)
+        native.ui_extent(form, top + actions + 47)
     end)
     kit.on(form, "reload", refresh)
     refresh()

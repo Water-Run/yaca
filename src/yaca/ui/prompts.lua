@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-14
+Date: 2026-12-15
 File: prompts.lua
 Description: Settings page for the system prompt: the working approach, standing rules that can be switched on or off, the context compaction threshold, and a read-only view of what yaca tells the model about this computer. Prompt changes apply after a restart, so the prompt stays identical during a run; the threshold applies at once.
 ]]
@@ -9,7 +9,8 @@ local native = require("yaca.native")
 local kit = require("yaca.ui.kit")
 local config = require("yaca.config")
 local prompt = require("yaca.agent.prompt")
-local t = require("yaca.i18n").t
+local i18n = require("yaca.i18n")
+local t = i18n.t
 local M = {}
 
 -- Find the position of a value in a list.
@@ -29,7 +30,7 @@ end
 --@effect Writes the configuration whenever a choice changes; the running prompt is unchanged until a restart.
 function M.show(owner, app, saved)
     local settings = app.settings
-    local form = kit.form(owner, { text = t("prompts_title"), resize = true, min_width = 560, min_height = 470 })
+    local form = kit.form(owner, { text = t("prompts_title"), resize = true, min_width = 560, min_height = 440 })
     local style = kit.radios(form, config.styles, position(config.styles, settings.prompt_style))
     local style_help = kit.create("label", form, { small = true, muted = true })
     for i, id in ipairs(style) do native.ui_tip(id, t("style_" .. config.styles[i])) end
@@ -86,49 +87,69 @@ function M.show(owner, app, saved)
         reload()
         if ok then saved() end
     end
-    -- Save the compaction threshold as the slider moves; it applies from the next request.
-    --@param event table Slider notification.
+    -- Commit the last position, leaving the percentage display free to track a fast drag.
+    --@param none Reads the current thumb position.
     --@return nil No return value.
-    --@effect Writes [Agent] CompactPercent.
-    kit.on(threshold, "select", function(event)
+    --@effect Writes a single threshold change, or restores the saved value on failure.
+    local function save_threshold()
         local percent = native.ui_index(threshold)
-        native.ui_text(threshold_value, percent .. "%")
         if percent == settings.compact_percent then return end
         local ok, err = config.change(settings, { compact_percent = percent })
-        if ok then saved() else native.ui_text(threshold_value, tostring(err)) end
+        if ok then saved() return end
+        local old = settings.compact_percent or config.COMPACT_PERCENT
+        native.ui_index(threshold, old)
+        native.ui_text(threshold_value, old .. "%")
+        native.ui_message(form, t("compact_group"), tostring(err), "error")
+    end
+    -- Preview sliding, arrow-key changes and the reset gesture immediately.
+    --@param event table Trackbar notification.
+    --@return nil No return value.
+    --@effect Updates the percentage and defers the profile write until input settles.
+    kit.on(threshold, "select", function(event)
+        native.ui_text(threshold_value, native.ui_index(threshold) .. "%")
+        kit.edited(owner, save_threshold)
     end)
     for _, id in ipairs(style) do kit.on(id, "click", changed) end
     for _, row in ipairs(rules) do kit.on(row.check, "click", changed) end
-    -- Approach on top, the standing rules in two columns, then the environment summary.
+    -- Fit rules in readable columns and give the remaining height to the environment text.
     --@param w integer Logical width.
     --@param h integer Logical height.
     --@return nil No return value.
     --@effect Positions every control of the page.
     kit.reflow(form, function(w, h)
-        local x, y, span = kit.group(form, 1, t("prompt_style"), 12, 6, w - 24, 104)
-        local step = math.min(150, span // 5)
-        for i, radio in ipairs(style) do kit.place(radio, x + (i - 1) * step, y, step - 4, 25) end
-        kit.place(style_help, x, y + 32, span, 38)
-        local columns = w >= 990 and 3 or 2
+        local zh = i18n.language == "zh"
+        local compact = w < (zh and 640 or 810)
+        local columns = w >= (zh and 681 or 943) and 3 or 2
         local rows = (#rules + columns - 1) // columns
-        native.ui_extent(form, 120 + 42 + rows * 32 + 116 + 180)
-        x, y, span = kit.group(form, 2, t("prompt_rules"), 12, 120, w - 24, 32 + rows * 32)
-        local half = (span + 16) // columns - 16
+        local step = h >= 544 and 32 or 28
+        local style_h = compact and 94 or 79
+        local x, y, span = kit.group(form, 1, t("prompt_style"), 12, 6, w - 24, style_h)
+        kit.radio_row(style, x, y, span, 152)
+        kit.place(style_help, x, y + 29, span, style_h - 54)
+        local top, rules_h = style_h + 14, 27 + rows * step
+        x, y, span = kit.group(form, 2, t("prompt_rules"), 12, top, w - 24, rules_h)
+        local pitch = (span + 8) // columns
         for i, row in ipairs(rules) do
             local column, line = (i - 1) // rows, (i - 1) % rows
-            kit.place(row.check, x + column * (half + 16), y + line * 32, half, 26)
+            kit.place(row.check, x + column * pitch, y + line * step, pitch - 8, 26)
         end
-        local top = 120 + 42 + rows * 32
-        x, y, span = kit.group(form, 4, t("compact_group"), 12, top, w - 24, 104)
+        top = top + rules_h + 9
+        local threshold_h = compact and 109 or 95
+        x, y, span = kit.group(form, 3, t("compact_group"), 12, top, w - 24, threshold_h)
+        local slider = math.min(532, span - 169)
         kit.place(threshold_label, x, y + 4, 96, 24)
-        kit.place(threshold, x + 100, y, math.max(120, span - 170), 30)
-        kit.place(threshold_value, x + span - 60, y + 4, 60, 24)
-        kit.place(threshold_note, x, y + 34, span, 40)
-        top = top + 116
-        x, y, span = kit.group(form, 3, t("prompt_environment"), 12, top, w - 24, math.max(120, h - top - 58))
-        kit.place(environment, x, y, span, math.max(60, h - top - 96))
-        kit.place(note, 14, h - 48, w - 186, 40)
-        kit.place(restart, w - 164, h - 47, 150, 32)
+        kit.place(threshold, x + 100, y, slider, 30)
+        kit.place(threshold_value, x + 104 + slider, y + 4, 60, 24)
+        kit.place(threshold_note, x, y + 33, span, threshold_h - 58)
+        top = top + threshold_h + 9
+        local footer = compact and 57 or 47
+        local minimum = top + 91 + footer
+        native.ui_extent(form, minimum)
+        h = math.max(h, minimum)
+        x, y, span = kit.group(form, 4, t("prompt_environment"), 12, top, w - 24, h - top - footer)
+        kit.place(environment, x, y, span, h - y - footer - 6)
+        kit.place(note, 24, h - footer + 3, w - 207, footer - 4)
+        kit.place(restart, w - 174, h - footer + 2, 150, 32)
     end)
     kit.on(form, "reload", reload)
     reload()

@@ -532,17 +532,31 @@ static void paint_window(const ui_handle *handle, HDC dc)
         const property_group *group = handle->groups + n;
         RECT line = group->box;
         if (IsRectEmpty(&line) || !RectVisible(dc, &line)) continue;
-        line.top += scale(9);
-        outline(dc, line, palette(GRAY30, COLOR_WINDOWTEXT), max(1, scale(1)));
-        if (!group->title[0]) continue;
+        if (!group->title[0] || g_contrast || g_strong_contrast) {
+          line.top += scale(9);
+          outline(dc, line, palette(GRAY30, COLOR_WINDOWTEXT), max(1, scale(1)));
+          if (!group->title[0]) continue;
+        }
         SIZE size = {0};
         GetTextExtentPoint32W(dc, group->title, lstrlenW(group->title), &size);
         RECT label = group->box;
-        label.left += scale(10);
-        label.right = min(label.right - scale(6), label.left + size.cx + scale(12));
-        label.bottom = label.top + scale(20);
-        fill_area(dc, &label, palette(CANVAS, COLOR_WINDOW));
-        DrawTextW(dc, group->title, -1, &label, DT_CENTER | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
+        label.left += scale(12);
+        label.right = min(label.right - scale(6), label.left + size.cx + scale(3));
+        label.bottom = label.top + scale(21);
+        if (g_contrast || g_strong_contrast) {
+          RECT backing = label;
+          InflateRect(&backing, scale(5), 0);
+          fill_area(dc, &backing, palette(CANVAS, COLOR_WINDOW));
+        } else {
+          /* A short accent and one hairline separate sections without boxing in every row. */
+          RECT mark = {line.left + scale(2), line.top + scale(4), line.left + scale(5), line.top + scale(17)};
+          fill_area(dc, &mark, BLUE);
+          line.left = label.right + scale(9);
+          line.top += scale(10);
+          line.bottom = line.top + 1;
+          if (line.right > line.left) fill_area(dc, &line, GRAY20);
+        }
+        DrawTextW(dc, group->title, -1, &label, DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
       }
     }
     for (index = UI_FIRST_ID; index < UI_MAX_HANDLES; index++) {
@@ -4543,6 +4557,10 @@ static LRESULT CALLBACK book_proc(HWND window, UINT message, WPARAM wparam, LPAR
       fill_area(dc, &area, CANVAS);
       int selected = TabCtrl_GetCurSel(window), count = TabCtrl_GetItemCount(window);
       SetBkMode(dc, TRANSPARENT);
+      RECT baseline = area;
+      baseline.top = area.bottom - max(1, scale(2));
+      baseline.bottom = baseline.top + 1;
+      fill_area(dc, &baseline, g_strong_contrast ? GRAY30 : GRAY20);
       for (int i = 0; i < count; ++i) {
         WCHAR name[128] = {0};
         TCITEMW item = {0};
@@ -4553,11 +4571,12 @@ static LRESULT CALLBACK book_proc(HWND window, UINT message, WPARAM wparam, LPAR
         if (!TabCtrl_GetItemRect(window, i, &rect) || !SendMessageW(window, TCM_GETITEMW, i, (LPARAM)&item)) continue;
         int active = i == selected;
         int hot = i + 1 == book->row_hot;
-        fill_area(dc, &rect, active ? GRAY20 : hot ? HOVER : GRAY10);
-        outline(dc, rect, g_strong_contrast ? GRAY30 : yaca_fx_color(GRAY10, GRAY30, 132), 1);
+        if (active || hot) fill_area(dc, &rect, active ? GRAY10 : HOVER);
+        if (g_strong_contrast) outline(dc, rect, GRAY30, 1);
         if (active) {
           RECT stripe = rect;
-          stripe.bottom = stripe.top + scale(2);
+          stripe.bottom = baseline.bottom;
+          stripe.top = stripe.bottom - max(2, scale(2));
           stripe.right = stripe.left + MulDiv(rect.right - rect.left, yaca_fx_value(window, YACA_SELECT, 256), 256);
           fill_area(dc, &stripe, BLUE);
           if (GetFocus() == window) { InflateRect(&rect, -scale(3), -scale(3)); DrawFocusRect(dc, &rect); }
@@ -5511,7 +5530,8 @@ static int l_ui_create(lua_State *L)
   }
   if (kind == UI_BOOK) {
     SendMessageW(window, CCM_SETUNICODEFORMAT, TRUE, 0);
-    TabCtrl_SetPadding(window, scale(13), scale(6));
+    TabCtrl_SetMinTabWidth(window, scale(44));
+    TabCtrl_SetPadding(window, scale(10), scale(6));
     g_book_proc = (WNDPROC)GetWindowLongPtrW(window, GWLP_WNDPROC);
     SetWindowLongPtrW(window, GWLP_WNDPROC, (LONG_PTR)book_proc);
   }
@@ -5804,7 +5824,10 @@ static void refresh_metrics(int dpi)
         SendMessageW(window, CB_SETITEMHEIGHT, 0, scale(30));
       } else if (h->kind == UI_LIST) {
         SendMessageW(window, LB_SETITEMHEIGHT, 0, scale(h->density ? h->density : h->reorder ? 40 : h->history ? 64 : 46));
-      } else if (h->kind == UI_BOOK) TabCtrl_SetPadding(window, scale(13), scale(6));
+      } else if (h->kind == UI_BOOK) {
+        TabCtrl_SetMinTabWidth(window, scale(44));
+        TabCtrl_SetPadding(window, scale(10), scale(6));
+      }
       if (h->placed) {
         RECT box = h->requested;
         RECT next = { MulDiv(box.left, dpi, old), MulDiv(box.top, dpi, old),

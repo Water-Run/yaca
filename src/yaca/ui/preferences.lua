@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-14
+Date: 2026-12-15
 File: preferences.lua
 Description: Native single-row categories with measured short labels and a narrow-screen selector. Property pages own their controls, validation state, focus and pending edits.
 ]]
@@ -16,10 +16,11 @@ local M = {}
 -- sounds, how input is sent, the execution environment, then rarely changed storage.
 M.categories = {
     { "options", "general", "settings" }, { "connections", "connections", "model" },
-    { "modes", "permission_modes", "shield" }, { "prompts", "prompts_title", "chat" }, { "appearance", "appearance", "home" },
+    { "modes", "permission_modes", "shield" }, { "prompts", "prompts_title", "chat" },
+    { "subagents", "subagents", "chat" }, { "appearance", "appearance", "home" },
     { "sounds", "sounds_title", "light" }, { "priorities", "send_options", "keyboard" },
     { "ssh", "ssh_title", "monitor" }, { "shells", "shells_title", "monitor" }, { "lua", "lua_title", "file" },
-    { "storage", "storage", "disk" }, { "subagents", "subagents", "chat" },
+    { "storage", "storage", "disk" },
 }
 
 -- Return the embedded page, if it has already been opened.

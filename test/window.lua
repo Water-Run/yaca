@@ -351,7 +351,7 @@ f.case("Provider menu, twelve live categories, time, drafts and tray", function(
     click(general, "Minimize to the notification area")
     local book = field(settings, 1, "SysTabControl32")
     assert(op(book, "categories") == 12)
-    op(book, "property", 5)
+    op(book, "property", 6)
     local appearance = page("Appearance")
     local effects = button(appearance, "Enable animations")
     assert(op(effects, "checked") == 0)
@@ -404,7 +404,7 @@ f.case("Provider menu, twelve live categories, time, drafts and tray", function(
         wait(150)
         assert(op(axis, "enabled") == 0)
     end
-    op(book, "property", 7)
+    op(book, "property", 8)
     local input = page("Input and sending")
     local actions = field(input, 1, "ListBox")
     assert(op(actions, "count") == 3)

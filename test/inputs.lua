@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-14
+Date: 2026-12-15
 File: inputs.lua
 Description: Verify real stepper hit areas, scroll routing and numeric error recovery in narrow property sheets without modifying a user configuration.
 ]]
@@ -53,6 +53,15 @@ f.case("Numeric input and wheel routing", function(root, data)
     step(spin, false)
     assert(op(count, "text") == "12")
     op(spin, "wheel", -120)
+    f.wait(150)
+    local _, scrolled = op(count, "bounds")
+    assert(scrolled < after, "stepper did not pass the wheel to the page")
+    assert(op(count, "text") == "12", "wheel changed numeric value")
+    -- The upper arrow may be outside the viewport after the sixth notch.
+    op(spin, "wheel", 120)
+    f.wait(150)
+    local _, returned = op(count, "bounds")
+    assert(returned == after, "stepper wheel round trip moved the control")
     assert(op(count, "text") == "12", "wheel changed numeric value")
     for _, entry in ipairs({ { "1", false }, { "100", true } }) do
         op(count, "text", entry[1])

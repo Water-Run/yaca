@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-13
+Date: 2026-12-15
 File: kit.lua
 Description: Small layer over the native window functions: event handler registration per window handle, modal dialog bookkeeping and DPI-scaled layout helpers.
 ]]
@@ -399,7 +399,18 @@ end
 --@effect Updates the parent's passive frame without adding a child window.
 function M.group(form, slot, title, x, y, width, height)
     native.ui_group(form, slot, title, x, y, width, height)
-    return x + 14, y + 27, width - 28
+    return x + 12, y + 25, width - 24
+end
+
+-- Allocate equal property columns with the same outer margins as a single full-width group.
+--@param width integer Logical form width.
+--@param minimum integer Minimum usable width of one group, including its padding.
+--@return integer Group width, expanded to the whole row when the pair cannot fit.
+--@return integer|nil Left edge of the second column, nil when groups must stack.
+function M.pair(width, minimum)
+    local column = (width - 36) // 2
+    if column < minimum then return width - 24, nil end
+    return column, column + 24
 end
 
 -- Start a separate native radio group so arrow keys cannot change an adjacent preference.
