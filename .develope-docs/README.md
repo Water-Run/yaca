@@ -11,6 +11,7 @@
 
 | 文档 | 内容 |
 |---|---|
+| [FUNCTIONS-20261215.md](FUNCTIONS-20261215.md) | 按 52 条功能分支整理的操作入口、检查点和验收记录 |
 | [CAPABILITIES.md](CAPABILITIES.md) | 现场排障流程、功能与权限对照、可供取舍的扩展 |
 | [ARCHITECTURE.md](ARCHITECTURE.md) | 分层、窗口与交互、Agent 回合、线程与事件、单文件打包 |
 | [BUILD.md](BUILD.md) | 工具链准备、构建、测试、在目标机上验证 |
