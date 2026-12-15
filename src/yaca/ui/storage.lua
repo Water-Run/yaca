@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-13
+Date: 2026-12-15
 File: storage.lua
 Description: Backup status, verified XML copy commands and append-only log rotation. Outside writes require an explicit manual command or the automatic backup preference.
 ]]
@@ -22,7 +22,7 @@ local M = {}
 --@effect Installs live settings, read-only status reporting and explicit backup actions.
 function M.show(tab, app, pick)
     local settings = app.settings
-    local form = kit.form(tab, { text = t("storage"), resize = true, min_width = 466, min_height = 554 })
+    local form = kit.form(tab, { text = t("storage"), resize = true, min_width = 466, min_height = 445 })
     -- Create one control using a localized caption.
     --@param kind string Native control type.
     --@param label string|nil Caption key.
@@ -74,43 +74,48 @@ function M.show(tab, app, pick)
     --@return nil No return value.
     --@effect Keeps the backup list flexible and wraps the action buttons on older small displays.
     local function arrange(w, h)
-        local narrow = w < 707
-        tab.view_width, tab.view_height, tab.row_count = w, h, #app.catalog
-        native.ui_extent(form, narrow and 672 or 570)
-        local base = h - (narrow and 202 or 162)
+        local narrow = w < 654
+        local wrapped = w < 683
+        local field_y = wrapped and 161 or 147
+        local list_top = field_y + 36
+        local log_h = (narrow and 37 or 0) + 139
+        local actions = narrow and 36 or 0
+        local minimum = list_top + 64 + 28 + 44 + actions + log_h
+        native.ui_extent(form, minimum)
+        h = math.max(h, minimum)
+        local base = h - log_h
         local x, y, span = kit.group(form, 1, t("backup_title"), 12, 6, w - 24, base - 16)
         kit.place(enabled, x, y, span, 25)
-        kit.place(folder, x, y + 38, 105, 23)
-        kit.place(path, x + 109, y + 32, span - 225, 30)
-        kit.place(browse, x + span - 110, y + 32, 110, 30)
-        kit.place(destination, x, y + 69, span, 22)
-        kit.place(hint, x, y + 92, span, narrow and 33 or 27)
-        local row = base - (narrow and 91 or 54)
-        local field_y = y + (narrow and 132 or 124)
-        local filter_x = x + (narrow and 54 or 85)
-        kit.place(search, x, field_y + 6, filter_x - x - 4, 24)
+        kit.place(folder, x, y + 36, 105, 23)
+        kit.place(path, x + 109, y + 30, span - 225, 30)
+        kit.place(browse, x + span - 110, y + 30, 110, 30)
+        kit.place(destination, x, y + 64, span, 20)
+        kit.place(hint, x, y + 86, span, field_y - y - 86)
+        local row = base - 44 - actions
+        local filter_x = x + 65
+        kit.place(search, x, field_y + 6, 61, 24)
         kit.place(filter, filter_x, field_y, x + span - 249 - filter_x, 29)
         kit.place(reset_filter, x + span - 245, field_y, 29, 29)
         kit.place(select_all, x + span - 208, field_y, 102, 29)
         kit.place(clear, x + span - 100, field_y, 100, 29)
-        local list_height = math.max(1, (row - field_y - 64) // 64) * 64
-        kit.place(list, x, field_y + 36, span, list_height)
-        kit.place(empty, x + 8, field_y + 36 + (list_height - 26) // 2, span - 16, 26)
+        local list_height = (row - list_top - 28) // 64 * 64
+        kit.place(list, x, list_top, span, list_height)
+        kit.place(empty, x + 8, list_top + (list_height - 26) // 2, span - 16, 26)
         kit.place(report, x, row - 25, span, 23)
         local unit = math.min(163, (span - (narrow and 6 or 18)) // (narrow and 2 or 4))
         kit.place(check, x, row, unit, 30)
         kit.place(explore, x + unit + 6, row, unit, 30)
-        kit.place(one, x + span - 2 * unit - 6, base - 54, unit, 30)
-        kit.place(all, x + span - unit, base - 54, unit, 30)
-        x, y, span = kit.group(form, 2, t("log_title"), 12, base, w - 24, h - base - 11)
+        kit.place(one, x + (narrow and 0 or span - 2 * unit - 6), row + actions, unit, 30)
+        kit.place(all, x + (narrow and unit + 6 or span - unit), row + actions, unit, 30)
+        x, y, span = kit.group(form, 2, t("log_title"), 12, base, w - 24, log_h - 8)
         kit.place(logging, x, y, span - 176, 27)
-        kit.place(open, x + span - 166, y - 3, 166, 30)
-        kit.place(rotation, x, y + 43, 117, 22)
-        kit.place(mode, x + 122, y + 37, math.min(210, span - 130), 160)
-        local rx, ry = narrow and x or x + span - 275, y + (narrow and 73 or 37)
-        kit.place(limit, rx, ry + 5, 139, 23)
-        kit.place(size, rx + 145, ry, 130, 30)
-        kit.place(info, x, ry + 38, span, 42)
+        kit.place(open, x + span - 166, y, 166, 30)
+        kit.place(rotation, x, y + 41, 106, 22)
+        kit.place(mode, x + 109, y + 35, math.min(206, span - 109), 160)
+        local rx, ry = narrow and x or x + span - 259, y + (narrow and 72 or 35)
+        kit.place(limit, rx, ry + 5, 126, 23)
+        kit.place(size, rx + 129, ry, 130, 30)
+        kit.place(info, x, ry + 37, span, 35)
     end
     kit.reflow(form, arrange)
     -- Present the selected record's exact status and any recoverable errors.
@@ -135,7 +140,9 @@ function M.show(tab, app, pick)
         native.ui_text(report, folder_issue or text)
         native.ui_tip(report, folder_issue or text)
         local target = active and (app.backups and app.backups.root or backup.root(settings, computer))
-        native.ui_text(destination, target and t("backup_path", target) or t("backup_bad"))
+        local location = target and t("backup_path", target) or t("backup_bad")
+        native.ui_text(destination, location)
+        native.ui_tip(destination, location)
         native.ui_flag(report, folder_issue and 1 or 0)
         native.ui_enable(check, active and #app.catalog > 0)
         native.ui_enable(one, active and #selected > 0)

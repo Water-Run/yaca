@@ -7924,25 +7924,26 @@ int yaca_check_capture(HWND window, HDC memory, const BYTE *pixels, int width, i
   return 0;
 }
 
-/* Check the interior of one document in a bottom-up 24-bit window capture.
+/* Check the interior of one document in either self-test or private driver output.
  * @param pixels const_BYTE* DIB pixels owned by the self-test.
  * @param width int Total width of the bitmap.
  * @param height int Total height of the bitmap.
  * @param area RECT Clipped document client area, relative to the top left of the capture.
+ * @param channels int Three for bottom-up BGR or four for top-down BGRX.
  * @return int result One for nonuniform interior pixels, zero for a blank document or GDI failure.
  * @effect Flushes queued GDI calls before reading the bitmap.
  */
-static int captured_text(const BYTE *pixels, int width, int height, RECT area)
+static int captured_text(const BYTE *pixels, int width, int height, RECT area, int channels)
 {
   if (!GdiFlush()) return 0;
   int inset = max(1, scale(4));
   if (area.right - area.left <= inset * 2 || area.bottom - area.top <= inset * 2) return 0;
   InflateRect(&area, -inset, -inset);
-  size_t stride = ((size_t)width * 3 + 3) & ~(size_t)3;
-  const BYTE *sample = pixels + (height - area.top - 1) * stride + 3 * area.left;
+  size_t stride = ((size_t)width * channels + 3) & ~(size_t)3;
+  const BYTE *sample = pixels + (channels == 3 ? height - area.top - 1 : area.top) * stride + channels * area.left;
   for (int y = area.top; y < area.bottom; ++y) {
-    const BYTE *p = pixels + (height - y - 1) * stride + 3 * area.left;
-    for (int x = area.left; x < area.right; ++x, p += 3)
+    const BYTE *p = pixels + (channels == 3 ? height - y - 1 : y) * stride + channels * area.left;
+    for (int x = area.left; x < area.right; ++x, p += channels)
       if (p[0] != sample[0] || p[1] != sample[1] || p[2] != sample[2]) return 1;
   }
   return 0;
@@ -7952,19 +7953,21 @@ static int captured_text(const BYTE *pixels, int width, int height, RECT area)
  * @param owner HWND Window being captured by the application self-test.
  * @param bounds RECT Window bounds in screen coordinates.
  * @param memory HDC Destination containing the normal window print.
- * @param pixels const_BYTE* Bottom-up BGR storage matching the bounds.
+ * @param pixels const_BYTE* Captured DIB matching the bounds.
+ * @param channels int Three for bottom-up BGR or four for top-down BGRX.
+ * @param editors int Whether to include nonempty code editors in this diagnostic.
  * @return int result Number of document print passes, or -1 if a nonempty document still did not render.
  * @effect Only affects the diagnostic bitmap. Does not show a hidden window or move the selection.
  * @ownership Restores the caller's DC and releases RichEdit's formatting cache after each print.
  */
-static int check_documents(HWND owner, RECT bounds, HDC memory, const BYTE *pixels)
+int yaca_capture_documents(HWND owner, RECT bounds, HDC memory, const BYTE *pixels, int channels, int editors)
 {
   int extra = 0, width = bounds.right - bounds.left, height = bounds.bottom - bounds.top;
   RECT frame = {0, 0, width, height};
   for (int i = UI_FIRST_ID; i < UI_MAX_HANDLES; ++i) {
     ui_handle *view = &g_handles[i];
     HWND w = view->window;
-    if (!w || view->kind != UI_RICH || view->code || !IsChild(owner, w)) continue;
+    if (!w || view->kind != UI_RICH || (!editors && view->code) || !IsChild(owner, w)) continue;
     /* IsWindowVisible also considers the hidden self-test frame. Check the actual child chain instead. */
     HWND parent = w;
     while (parent && parent != owner && (GetWindowLongW(parent, GWL_STYLE) & WS_VISIBLE))
@@ -7978,7 +7981,7 @@ static int check_documents(HWND owner, RECT bounds, HDC memory, const BYTE *pixe
     /* A post-painted message rail can survive a missing RichEdit print. Test the text band itself. */
     RECT body = clip;
     if (view->chat && view->rails && body.right - body.left > scale(48)) body.left += scale(16);
-    if (captured_text(pixels, width, height, body)) continue;
+    if (captured_text(pixels, width, height, body, channels)) continue;
     int saved = SaveDC(memory);
     if (!saved) return -1;
     IntersectClipRect(memory, clip.left, clip.top, clip.right, clip.bottom);
@@ -7994,7 +7997,7 @@ static int check_documents(HWND owner, RECT bounds, HDC memory, const BYTE *pixe
     LRESULT next = SendMessageW(w, EM_FORMATRANGE, TRUE, (LPARAM)&format);
     SendMessageW(w, EM_FORMATRANGE, FALSE, 0);
     RestoreDC(memory, saved);
-    if (next <= format.chrg.cpMin || !captured_text(pixels, width, height, clip)) return -1;
+    if (next <= format.chrg.cpMin || !captured_text(pixels, width, height, clip, channels)) return -1;
     ++extra;
   }
   return extra;
@@ -8053,7 +8056,7 @@ static int l_ui_capture(lua_State *L)
     operation = "empty application capture";
     goto cleanup;
   }
-  supplemental = check_documents(handle->window, rect, memory, pixels);
+  supplemental = yaca_capture_documents(handle->window, rect, memory, pixels, 3, 0);
   if (supplemental < 0) {
     code = ERROR_INVALID_DATA;
     operation = "blank RichEdit document in capture";

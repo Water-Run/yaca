@@ -129,7 +129,7 @@ function M.show(owner, app, saved)
     --@return nil No return value.
     --@effect Positions controls without requiring a wide screen or hiding the active policy.
     kit.reflow(form, function(w, h)
-        local span, right = kit.pair(w, i18n.language == "zh" and 330 or 385)
+        local span, right = kit.pair(w, i18n.language == "zh" and 330 or 351)
         local first_h = right and 225 or 207
         local x, y, space = kit.group(form, 1, t("subagents"), 12, 6, span, first_h)
         kit.place(enabled, x, y, space, 26)

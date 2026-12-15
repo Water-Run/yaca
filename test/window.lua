@@ -348,7 +348,7 @@ f.case("Provider menu, twelve live categories, time, drafts and tray", function(
     assert(op(button(general, "12-hour clock (AM / PM)"), "checked") == 1)
     op(field(general, 1, "ComboBox"), "choose", 3)
     click(general, "Show yaca in the notification area")
-    click(general, "Minimize to the notification area")
+    click(general, "Minimize to tray")
     local book = field(settings, 1, "SysTabControl32")
     assert(op(book, "categories") == 12)
     op(book, "property", 6)

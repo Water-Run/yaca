@@ -65,14 +65,20 @@ f.case("Integrated Lua, editor and shell preferences", function(root, data)
     local priority = f.control(shells, "ListBox")
     assert(op(priority, "count") == 3)
     f.click(shells, "Move down")
-    -- Wait for the new priority to reach disk before moving the selected interpreter again.
+    -- Wait for both persistence and the rebuilt list before moving the selected interpreter again.
     --@param none Uses the isolated shell preferences.
-    --@return boolean True when the second entry moved to the top.
-    f.until_ready(function() return config.load(data, true).shell_order[1] == "powershell" end, "saved shell order")
+    --@return boolean True when PowerShell leads and the moved row is selected.
+    f.until_ready(function()
+        return op(priority, "selection") == 2 and config.load(data, true).shell_order[1] == "powershell"
+    end, "saved shell order")
     local down = f.control(shells, "Button", "Move down")
     assert(op(down, "point", 1) == 1)
-    f.wait(240)
-    assert(op(down, "enabled") == 0 and op(priority, "focus") == 1, "bottom shell lost keyboard focus")
+    -- Saving on a slow volume can outlast the button click.
+    --@param none Captures the list and the action that becomes disabled at the last row.
+    --@return boolean True once the final selection owns focus and cannot move farther.
+    f.until_ready(function()
+        return op(priority, "selection") == 3 and op(down, "enabled") == 0 and op(priority, "focus") == 1
+    end, "bottom shell lost keyboard focus", 4000)
     local form = f.menu(main, 1212, "Lua")
     f.click(form, "Offer the built-in Lua tool to the model")
     -- Await the desktop's atomic configuration write before testing the independent editor.

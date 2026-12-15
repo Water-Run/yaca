@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-14
+Date: 2026-12-15
 File: remote.lua
 Description: The Remote connections settings page. One tab edits named SSH and Remote Desktop profiles, keeps local credentials independent and validates the saved destination before an interactive launch; the other holds the temporary SSH server.
 ]]
@@ -12,7 +12,8 @@ local ssh = require("yaca.agent.ssh")
 local sshserver = require("yaca.ui.sshserver")
 local kit = require("yaca.ui.kit")
 local util = require("yaca.util")
-local t = require("yaca.i18n").t
+local i18n = require("yaca.i18n")
+local t = i18n.t
 local M = {}
 local fields = { "alias", "host", "port", "user", "fingerprint", "key", "secret", "note", "prompt" }
 local targets = { alias_bad = "alias", alias_duplicate = "alias", port_bad = "port", ssh_host_bad = "host",
@@ -27,7 +28,7 @@ local targets = { alias_bad = "alias", alias_duplicate = "alias", port_bad = "po
 --@effect Updates public connection properties and per-connection credentials without opening any outgoing connection. Starts or stops the local SSH listener only on an explicit click.
 function M.show(owner, settings, saved)
     local form, frame, viewport = kit.action_form(owner, { text = t("ssh_title"), resize = true,
-        min_width = 606, min_height = 540 })
+        min_width = 510, min_height = 396 })
     -- Two views share the page; the tab strip at the top switches between them.
     local switcher = kit.create("book", form)
     local view, labeled = 1, false
@@ -77,47 +78,69 @@ function M.show(owner, settings, saved)
             native.ui_show(empty, false)
             for i = 1, 3 do native.ui_group(form, i, "", 0, 0, 0, 0) end
             local used = server.place(12, oy, w - 24)
-            native.ui_extent(form, oy + used + 10)
+            native.ui_extent(form, oy + used + 5)
             return
         end
         server.hide()
-        native.ui_extent(form, oy + (kind == "ssh" and 570 or 490))
+        local zh = i18n.language == "zh"
+        local shell = kind == "ssh"
+        local side = math.min(320, math.max(174, w * 27 // 100))
+        local body = w - side - 60
+        local pair = body >= (zh and 429 or 474)
+        local server_h = pair and 135 or 205
+        local auth_h = shell and (body >= 472 and 203 or zh and 204 or 220) or 124
+        local bottom = oy + server_h + auth_h + 26
+        local minimum = math.max(oy + 343, bottom)
+        native.ui_extent(form, minimum)
+        h = math.max(h, minimum)
         native.ui_show(empty, #settings.remotes == 0)
         native.ui_show(list, #settings.remotes ~= 0)
-        local side = math.max(164, math.min(326, w * 30 // 100))
-        local x, y, span = kit.group(form, 1, t("remote_profiles"), 12, oy + 6, side, h - oy - 18)
+        local x, y, span = kit.group(form, 1, t("remote_profiles"), 12, oy + 6, side, h - oy - 15)
+        local note_h = math.max(76, math.min(162, (h - oy) // 3))
+        local label_h = zh and 23 or 39
+        local prompt_y = h - 16 - note_h
+        local list_h = prompt_y - label_h - 9 - y - 36
         kit.place(add, x, y, (span - 6) // 2, 29)
         kit.place(remove, x + (span + 6) // 2, y, (span - 6) // 2, 29)
-        kit.place(list, x, y + 40, span, h - y - 66)
-        kit.place(empty, x + 4, y + 46, span - 8, 124)
-        x, y, span = kit.group(form, 2, t("server_settings"), side + 24, oy + 6, w - side - 36, 218)
-        local col = math.min(150, span * 36 // 100)
-        kit.place(kind_label, x, y + 6, col, 22)
-        kit.place(protocol, x + col, y, math.min(span - col, 171), 115)
-        for i, field in ipairs({ "alias", "host", "port", "note" }) do
-            local yy = y + i * 36
-            kit.place(labels[field], x, yy + 5, col - 4, 24)
-            kit.place(edits[field], x + col, yy, field == "port" and 148 or span - col, 29)
-        end
-        local shell = kind == "ssh"
+        kit.place(list, x, y + 36, span, list_h)
+        kit.place(empty, x, y + 42, span, list_h - 6)
+        kit.place(labels.prompt, x, prompt_y - label_h, span, label_h)
+        kit.place(edits.prompt, x, prompt_y, span, note_h)
+
+        x, y, span = kit.group(form, 2, t("server_settings"), side + 24, oy + 6, w - side - 36, server_h)
+        local col = pair and (zh and 78 or 90) or 108
+        local offset = pair and math.min(260, span // 2 - 23) or 0
+        local alias_y = pair and y or y + 35
+        kit.place(kind_label, x, y + 6, col - 2, 23)
+        kit.place(protocol, x + col, y, pair and offset - col - 13 or math.min(span - col, 176), 115)
+        kit.place(labels.alias, x + offset, alias_y + 6, col - 2, 23)
+        kit.place(edits.alias, x + offset + col, alias_y, span - offset - col, 30)
+        local host_y = alias_y + 35
+        local port_y = pair and host_y or host_y + 35
+        local port_x = pair and x + span - 178 or x
+        kit.place(labels.host, x, host_y + 5, col - 3, 24)
+        kit.place(edits.host, x + col, host_y, span - col - (pair and 191 or 0), 30)
+        kit.place(labels.port, port_x, port_y + 5, pair and 41 or col - 3, 24)
+        kit.place(edits.port, port_x + (pair and 44 or col), port_y, 134, 30)
         kit.number_default(edits.port, shell and 22 or 3389)
-        x, y, span = kit.group(form, 3, shell and t("authentication") or "RDP", side + 24, oy + 232,
-            w - side - 36, shell and 231 or 135)
+        kit.place(labels.note, x, port_y + 40, col - 3, 24)
+        kit.place(edits.note, x + col, port_y + 35, span - col, 30)
+
+        x, y, span = kit.group(form, 3, shell and t("authentication") or "RDP", side + 24, oy + server_h + 15,
+            w - side - 36, auth_h)
+        col = zh and 119 or 145
         for i, field in ipairs({ "user", "fingerprint", "key", "secret" }) do
-            local yy = y + (i - 1) * 36
+            local yy = y + (i - 1) * 35
             native.ui_show(labels[field], shell)
             kit.show_field(edits[field], shell)
             if shell then
                 kit.place(labels[field], x, yy + 5, col - 4, 23)
-                kit.place(edits[field], x + col, yy, span - col, 29)
+                kit.place(edits[field], x + col, yy, span - col, 30)
             end
         end
         native.ui_show(connect, not shell)
-        kit.place(connect, x, y + 58, 181, 30)
-        kit.place(hint, x, y + (shell and 147 or 0), span, 52)
-        local top = oy + (shell and 472 or 376)
-        kit.place(labels.prompt, x, top, span, 23)
-        kit.place(edits.prompt, x, top + 25, span, h - top - 38)
+        if not shell then kit.place(connect, x, y + 58, 200, 30) end
+        kit.place(hint, x, y + (shell and 141 or 0), span, shell and auth_h - 166 or 54)
         native.ui_text(hint, t(shell and "ssh_hint" or "rdp_info"))
     end
     kit.reflow(form, layout)

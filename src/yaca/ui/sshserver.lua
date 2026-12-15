@@ -14,7 +14,8 @@ local kit = require("yaca.ui.kit")
 local util = require("yaca.util")
 local motion = require("yaca.ui.motion")
 local sched = require("yaca.sched")
-local t = require("yaca.i18n").t
+local i18n = require("yaca.i18n")
+local t = i18n.t
 local M = {}
 
 -- Readable reasons for a failed loopback check.
@@ -158,9 +159,13 @@ function M.create(form, settings, group)
         for _, id in ipairs({ server.port, server.user, server.password, generate }) do
             kit.enable(id, not state.running, toggle, id == server.password)
         end
-        native.ui_text(server.fingerprint, sshd.fingerprint(settings) or t("sshd_key_pending"))
+        local fingerprint = sshd.fingerprint(settings) or t("sshd_key_pending")
         local addresses = sshd.addresses()
-        native.ui_text(server.addresses, #addresses > 0 and table.concat(addresses, ", ") or t("sshd_no_address"))
+        local hosts = #addresses > 0 and table.concat(addresses, ", ") or t("sshd_no_address")
+        native.ui_text(server.fingerprint, fingerprint)
+        native.ui_text(server.addresses, hosts)
+        native.ui_tip(server.fingerprint, fingerprint)
+        native.ui_tip(server.addresses, hosts)
         native.ui_checked(model, settings.sshd_model ~= false)
         if full and (not view.checked_at or view.last_port ~= current_port() or ((native.now_ms() - view.checked_at) & 0xffffffff) > 10000) then firewall_refresh() end
     end
@@ -302,42 +307,53 @@ function M.create(form, settings, group)
         if not view.shown then view.visible(true) end
         for _, id in ipairs(plain) do native.ui_show(id, true) end
         for _, id in pairs(server) do kit.show_field(id, true) end
-        local saved_row = w >= 810 and 36 or 0
-        local gx, gy, span = kit.group(form, group, t("sshd_group"), x, y, w, 302 - saved_row)
-        local col = math.min(150, span * 27 // 100)
-        local field = math.min(span - col, 360)
-        local secret = math.min(span - col - 104, 320)
-        local user_x = saved_row > 0 and gx + span // 2 or gx
+        local zh = i18n.language == "zh"
+        local pair = w >= (zh and 668 or 708)
+        local first_h = pair and 165 or (zh and 273 or 290)
+        local gx, gy, span = kit.group(form, group, t("sshd_group"), x, y, w, first_h)
+        local left = pair and math.min(445, span // 2 - 14) or span
+        local col = pair and (zh and 80 or 96) or 141
+        local action = zh and 74 or 103
+        local secret = left - col - action - 6
         kit.place(labels.port, gx, gy + 5, col - 4, 24)
-        kit.place(server.port, gx + col, gy, 148, 29)
-        gy = gy - saved_row
-        kit.place(labels.user, user_x, gy + 41, col - 4, 24)
-        kit.place(server.user, user_x + col, gy + 36, math.min(field, gx + span - user_x - col), 29)
-        kit.place(labels.password, gx, gy + 77, col - 4, 24)
-        kit.place(server.password, gx + col, gy + 72, secret, 29)
-        kit.place(generate, gx + col + secret + 8, gy + 72, 96, 29)
-        kit.place(toggle, gx, gy + 112, col - 12, 30)
-        kit.place(lamp, gx + col, gy + 115, math.min(span - col, 460), 24)
-        kit.place(labels.fingerprint, gx, gy + 155, col - 4, 24)
-        kit.place(server.fingerprint, gx + col, gy + 150, span - col, 29)
-        kit.place(labels.addresses, gx, gy + 191, col - 4, 24)
-        kit.place(server.addresses, gx + col, gy + 186, span - col, 29)
-        kit.place(note, gx, gy + 224, span, 40)
-        local top = y + 314 - saved_row
-        gx, gy, span = kit.group(form, group + 1, t("sshd_reach"), x, top, w, 108)
+        kit.place(server.port, gx + col, gy, 137, 29)
+        kit.place(labels.user, gx, gy + 40, col - 4, 24)
+        kit.place(server.user, gx + col, gy + 35, left - col, 29)
+        kit.place(labels.password, gx, gy + 75, col - 4, 24)
+        kit.place(server.password, gx + col, gy + 70, secret, 29)
+        kit.place(generate, gx + col + secret + 6, gy + 70, action, 29)
+        kit.place(toggle, gx, gy + 105, col - 6, 30)
+        kit.place(lamp, gx + col, gy + 108, left - col, 24)
+
+        local rx, ry = gx + (pair and left + 26 or 0), gy + (pair and 0 or 140)
+        local rest = gx + span - rx
+        local label = zh and 78 or 121
+        kit.place(labels.fingerprint, rx, ry + 5, label - 4, 24)
+        kit.place(server.fingerprint, rx + label, ry, rest - label, 29)
+        kit.place(labels.addresses, rx, ry + 40, label - 4, 24)
+        kit.place(server.addresses, rx + label, ry + 35, rest - label, 29)
+        kit.place(note, rx, ry + 70, rest, first_h - 96 - (pair and 0 or 140))
+
+        local top = y + first_h + 7
+        local wrap = span < (zh and 584 or 663)
+        local reach_h = wrap and 130 or 93
+        gx, gy, span = kit.group(form, group + 1, t("sshd_reach"), x, top, w, reach_h)
+        col = zh and 133 or 166
         kit.place(check, gx, gy, col - 12, 30)
         kit.place(check_result, gx + col, gy + 4, span - col, 24)
-        kit.place(wall_label, gx, gy + 45, col - 4, 24)
-        local buttons = 96 + 8 + 112
-        kit.place(beacon.hero, gx + col, gy + 38, 33, 33)
-        kit.place(wall_state, gx + col + 38, gy + 45, math.max(60, span - col - buttons - 46), 24)
-        kit.place(allow, gx + span - buttons, gy + 40, 96, 30)
-        kit.place(revoke, gx + span - 112, gy + 40, 112, 30)
-        top = top + 120
-        gx, gy, span = kit.group(form, group + 2, t("sshd_model_group"), x, top, w, 104)
+        kit.place(wall_label, gx, gy + 40, col - 4, 24)
+        local buttons = zh and 193 or 226
+        kit.place(beacon.hero, gx + col, gy + 34, 33, 33)
+        kit.place(wall_state, gx + col + 38, gy + 40, span - col - 46 - (wrap and 0 or buttons), 24)
+        local bx, by = wrap and gx + col or gx + span - buttons, gy + (wrap and 70 or 35)
+        kit.place(allow, bx, by, buttons - 121, 30)
+        kit.place(revoke, bx + buttons - 115, by, 115, 30)
+        top = top + reach_h + 7
+        local model_h = (zh or pair) and 92 or 110
+        gx, gy, span = kit.group(form, group + 2, t("sshd_model_group"), x, top, w, model_h)
         kit.place(model, gx, gy, span, 26)
-        kit.place(model_note, gx, gy + 30, span, 40)
-        return top + 104 - y
+        kit.place(model_note, gx, gy + 29, span, model_h - 55)
+        return top + model_h - y
     end
 
     -- Hide every server control and its group boxes.

@@ -30,7 +30,7 @@ end
 --@effect Writes the configuration whenever a choice changes; the running prompt is unchanged until a restart.
 function M.show(owner, app, saved)
     local settings = app.settings
-    local form = kit.form(owner, { text = t("prompts_title"), resize = true, min_width = 560, min_height = 440 })
+    local form = kit.form(owner, { text = t("prompts_title"), resize = true, min_width = 510, min_height = 440 })
     local style = kit.radios(form, config.styles, position(config.styles, settings.prompt_style))
     local style_help = kit.create("label", form, { small = true, muted = true })
     for i, id in ipairs(style) do native.ui_tip(id, t("style_" .. config.styles[i])) end
@@ -118,20 +118,30 @@ function M.show(owner, app, saved)
     --@effect Positions every control of the page.
     kit.reflow(form, function(w, h)
         local zh = i18n.language == "zh"
-        local compact = w < (zh and 640 or 810)
-        local columns = w >= (zh and 681 or 943) and 3 or 2
+        local compact = w < (zh and 640 or 712)
+        local columns = w >= (zh and 681 or 735) and 3 or not zh and w < 560 and 1 or 2
         local rows = (#rules + columns - 1) // columns
-        local step = h >= 544 and 32 or 28
+        local step = w >= 920 and 32 or 28
         local style_h = compact and 94 or 79
         local x, y, span = kit.group(form, 1, t("prompt_style"), 12, 6, w - 24, style_h)
-        kit.radio_row(style, x, y, span, 152)
+        local unit = math.min(span // #style, 152)
+        local left = x
+        -- Leave more room for Codewhale and OpenCode than for DSH and Pi.
+        local adjustment = { 16, -16, 16, -16 }
+        for i, id in ipairs(style) do
+            local width = unit + (unit < 114 and adjustment[i] or 0)
+            kit.place(id, left, y, width - 2, 25)
+            left = left + width
+        end
         kit.place(style_help, x, y + 29, span, style_h - 54)
         local top, rules_h = style_h + 14, 27 + rows * step
         x, y, span = kit.group(form, 2, t("prompt_rules"), 12, top, w - 24, rules_h)
         local pitch = (span + 8) // columns
+        local middle = columns == 3 and not zh and math.max(0, 268 - pitch) or 0
         for i, row in ipairs(rules) do
             local column, line = (i - 1) // rows, (i - 1) % rows
-            kit.place(row.check, x + column * pitch, y + line * step, pitch - 8, 26)
+            local extra = column == 1 and middle or column == 2 and -middle or 0
+            kit.place(row.check, x + column * pitch + (column == 2 and middle or 0), y + line * step, pitch - 8 + extra, 26)
         end
         top = top + rules_h + 9
         local threshold_h = compact and 109 or 95

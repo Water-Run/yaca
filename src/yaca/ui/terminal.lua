@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-13
+Date: 2026-12-15
 File: terminal.lua
 Description: Manual, local line terminal with one persistent process per selected Windows interpreter. No commands or output are added to a model session or saved to disk.
 ]]
@@ -203,16 +203,17 @@ function M.create(owner, form, app, names, installed)
     -- Fit the scrollable console under the interpreter order list.
     --@param w integer Page width.
     --@param h integer Scrollable page height.
+    --@param top integer End of the priority group including the gap below it.
     --@return nil No return value.
     --@effect Reserves a stable input row and independently accessible buttons.
-    function ui.layout(w, h)
-        local x, y, span = kit.group(form, 2, t("terminal"), 12, 266, w - 24, h - 278)
-        kit.place(state, x, y, span - 152, 26)
-        kit.place(clear, x + span - 148, y - 6, 72, 28)
-        kit.place(stop, x + span - 72, y - 6, 72, 28)
-        kit.place(output, x, y + 30, span, math.max(68, h - y - 100))
-        kit.place(input, x, h - 58, span - 94, 31)
-        kit.place(run, x + span - 88, h - 58, 88, 31)
+    function ui.layout(w, h, top)
+        local x, y, span = kit.group(form, 2, t("terminal"), 12, top, w - 24, h - top - 9)
+        kit.place(state, x, y + 4, span - 176, 25)
+        kit.place(clear, x + span - 168, y, 81, 28)
+        kit.place(stop, x + span - 81, y, 81, 28)
+        kit.place(output, x, y + 34, span, h - y - 87)
+        kit.place(input, x, h - 46, span - 94, 31)
+        kit.place(run, x + span - 88, h - 46, 88, 31)
     end
 
     -- Cancel all shells owned by this page when it is destroyed or the application exits.

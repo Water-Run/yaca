@@ -716,7 +716,7 @@ Style           Approach
 
 **Standing rules** are included in every request and apply to all
 chats and modes. **Protect the user folder**, **Protect system
-folders**, **Guard PowerShell variables and deletions** and **Back up
+folders**, **PowerShell safety checks** and **Back up
 before editing configuration** are on by default. **Do not download
 and run programs**, **Mask keys and passwords**, **Use Lua more
 actively**, **Brief replies** and **Always reply in Chinese** are off.
@@ -879,9 +879,9 @@ extensions, the base functions, strings, tables, math and ``fs``
 remain.
 
 In **Settings > Lua**, open a script or type code and check its syntax.
-Confirm the working folder and click **Run**. The output appears below
-the editor. Time and instruction limits apply, and **Stop** ends the
-separate script process.
+Confirm the working folder and click **Run**. The output appears to
+the right of the editor in wide windows and below it in narrow ones.
+Time and instruction limits apply. **Stop** ends the script process.
 
 .. image:: docs/images/en/lua.png
    :alt: Checking a Lua script that reads the backup log
@@ -912,11 +912,11 @@ absolute path of the PEM private key. Passwords and passphrases last
 until yaca exits, and must be entered again after the host or user
 changes. Removing an entry does not touch the remote computer.
 
-**Additional connection instructions** hold details about one host. On
-the first use of an SSH alias, yaca passes them to the model before it
-asks for the command again. The model also receives them before
-starting Remote Desktop. Notes stay local. Keep passwords and keys out
-of both.
+Use **Additional connection instructions** below the profile list to
+describe a host. On first use of an SSH alias, yaca sends these
+instructions to the model before it asks for the command again. The
+model also receives them before starting Remote Desktop. Notes stay
+local. Keep passwords and keys out of both.
 
 .. image:: docs/images/en/ssh.png
    :alt: A new SSH profile: alias, host, fingerprint, key path, password
@@ -1285,7 +1285,7 @@ The first three application events sound when an information,
 confirmation or warning message box appears, in place of the Windows
 sound; with these tones off, Windows plays its own. Approval needed
 sounds only when you decide; model review stays silent. Point to an
-event for a description. **Preview** plays its tone at the current
+event for a description. Click **Play** to hear the tone at the current
 volume, even while the event is switched off. The tones are generated
 by the program, so no sound files are needed.
 

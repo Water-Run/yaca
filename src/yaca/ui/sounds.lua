@@ -21,7 +21,7 @@ local M = {}
 --@effect Writes the configuration whenever a switch or the volume changes.
 function M.show(owner, app, saved)
     local settings = app.settings
-    local form = kit.form(owner, { text = t("sounds_title"), resize = true, min_width = 560, min_height = 397 })
+    local form = kit.form(owner, { text = t("sounds_title"), resize = true, min_width = 510, min_height = 397 })
     local enabled = kit.create("check", form, { text = t("sound_enabled") })
     local note = kit.create("label", form, { small = true, muted = true })
     local volume_label = kit.create("label", form, { text = t("sound_volume") })
@@ -88,7 +88,7 @@ function M.show(owner, app, saved)
     --@effect Positions every control of the page.
     kit.reflow(form, function(w, h)
         local zh = i18n.language == "zh"
-        local wide = w >= (zh and 703 or 936)
+        local wide = w >= (zh and 703 or 728)
         local top = (zh or w >= 632) and 101 or 117
         local x, y, span = kit.group(form, 1, t("sounds_title"), 12, 6, w - 24, top - 14)
         local sx = x + (zh and 172 or 218)
@@ -105,7 +105,7 @@ function M.show(owner, app, saved)
             or math.max(#groups[1].rows + #groups[2].rows, #groups[3].rows + #groups[4].rows)
         local pitch = math.max(27, math.min(35, (h - top - 78) // count))
         local tops = { top, top, top }
-        local button = zh and 61 or 80
+        local button = zh and 61 or 56
         for g, group in ipairs(groups) do
             local multi = wide and g == 4
             local side = wide and (multi and 1 or g) or (g <= 2 and 1 or 2)

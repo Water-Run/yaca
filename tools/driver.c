@@ -723,7 +723,7 @@ static int deflate_data(lua_State *L)
 }
 
 /* Capture one owned window with PrintWindow in top-down RGB scanlines.
- * @param L lua_State* Test window handle.
+ * @param L lua_State* Test window handle and optional request to verify in-process document output.
  * @return int result Pixel width, height and PNG-ready RGB rows with filter byte zero.
  * @ownership Deletes the capture bitmap, releases both DCs and transfers a copied string to Lua.
  * @effect Requests a synchronous paint of the specified private program window.
@@ -732,6 +732,7 @@ static int deflate_data(lua_State *L)
 static int capture(lua_State *L)
 {
   HWND window = (HWND)(INT_PTR)luaL_checkinteger(L, 1);
+  int documents = lua_toboolean(L, 2);
   luaL_argcheck(L, owned(window), 1, "expected child window");
   RECT bounds;
   GetWindowRect(window, &bounds);
@@ -752,6 +753,8 @@ static int capture(lua_State *L)
   HGDIOBJ old = bitmap && dc ? SelectObject(dc, bitmap) : NULL;
   if (old) PrintWindow(window, dc, 0);
   BOOL ok = old && yaca_check_capture(window, dc, (const BYTE *)pixels, w, h, 4);
+  if (ok && documents && !child && private_desktop && pid == GetCurrentProcessId())
+    ok = yaca_capture_documents(window, bounds, dc, (const BYTE *)pixels, 4, 1) >= 0;
   if (ok) {
     unsigned char *line = rgb;
     for (int y = 0; y < h; ++y) {

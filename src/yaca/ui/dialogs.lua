@@ -71,7 +71,7 @@ end
 --@return nil No return value.
 --@effect Creates accessible buttons without reading any saved key or making a request.
 function M.providers(owner, choose)
-    local form = kit.form(owner, { text = t("add_model"), resize = true, min_width = 420, min_height = 420 })
+    local form = kit.form(owner, { text = t("add_model"), resize = true, min_width = 420, min_height = 320 })
     local title = kit.create("label", form, { text = t("service_step"), heading = true })
     local buttons = {}
     local back = kit.create("button", form, { text = t("connections"), symbol = "prev", left = true, flat = true })
@@ -94,20 +94,23 @@ function M.providers(owner, choose)
         --@effect Replaces the chooser with an independent editor.
         kit.on(id, "click", function(event) choose(index) end)
     end
-    -- Fit the two provider columns and the final custom option below the navigation header.
+    -- Fit provider buttons in two or three columns above a full-width custom option.
     --@param w integer Form width.
     --@param h integer Form height.
     --@return nil No return value.
     --@effect Positions the heading and service buttons together.
     kit.reflow(form, function(w, h)
-        local rows = (#catalog.rows + 1) // 2
-        local step = math.max(37, math.min(80, (h - 61) // (rows + 1)))
+        local columns = w >= 790 and 3 or 2
+        local rows = (#buttons - 2 + columns) // columns
+        local minimum = 57 + (rows + 1) * 42
+        native.ui_extent(form, minimum)
+        local step = math.min(74, (math.max(h, minimum) - 57) // (rows + 1))
         local x, width = 17, w - 34
         kit.place(title, x, 9, width - 180, 30)
         kit.place(back, x + width - 168, 8, 168, 30)
-        local cell = (width + 10) // 2
+        local cell = (width + 10) // columns
         for i = 1, #buttons - 1 do
-            kit.place(buttons[i], x + (i - 1) % 2 * cell, 50 + (i - 1) // 2 * step, cell - 10, step - 7)
+            kit.place(buttons[i], x + (i - 1) % columns * cell, 50 + (i - 1) // columns * step, cell - 10, step - 6)
         end
         kit.place(buttons[#buttons], x, 54 + rows * step, width, step - 6)
     end)
@@ -126,7 +129,7 @@ function M.settings(owner, settings, on_saved, navigate)
     local provider = settings.preset or catalog.index(settings)
     local service = catalog.rows[provider]
     local form, frame, viewport = kit.action_form(owner, { text = t("settings_title"), resize = true,
-        min_width = 495, min_height = 460 })
+        min_width = 495, min_height = 395 })
     local heading = kit.create("label", form, { text = (settings.new and t("account_step") .. "   ·   " or t("edit_profile") .. "   ·   ") ..
         service_name(service), heading = true, end_ellipsis = true })
     local adding = settings.new
@@ -211,7 +214,8 @@ function M.settings(owner, settings, on_saved, navigate)
     local key = property("key", "api_key", "edit", { text = locked and "" or settings.api_key, password = true, eye = "key" })
     local protect = kit.create("button", form, { text = t("key_unlock") })
     local replace = kit.create("button", form, { text = t("key_replace") })
-    local advice = kit.create("label", form, { text = t("key_choices"), small = true, muted = true })
+    native.ui_tip(storage, t("key_choices"))
+    local advice = kit.create("label", form, { small = true, muted = true })
     local target = catalog.resolve(settings.endpoint, settings.protocol or "openai")
     local regions, selected_region, workspace = catalog.regions(provider, chosen, target)
     local region, space
@@ -289,16 +293,14 @@ function M.settings(owner, settings, on_saved, navigate)
     --@effect Resizes the dialog in response to service-specific inputs and page size.
     local function layout(w, h)
         width, height = w, h
-        local stacked = w < 743
-        local paired = not service and w >= 850
-        local rows = (service and (custom_name and 4 or 3) or (stacked and 8 or paired and 6 or 7)) + (filter and 1 or 0)
-        if region then rows = rows + (space and selected_region > 1 and 2 or 1) end
+        local zh = i18n.language == "zh"
+        local stacked = w < (zh and 631 or 721)
+        local paired = not service and not stacked
         local creating = not locked and method == "password"
-        if creating then rows = rows + (stacked and 3 or 2) end
-        local height = 122 + rows * 36 + (stacked and 61 or 0) + (automatic and 20 or 0)
-        native.ui_extent(form, height + 198)
-        local x, y, body = kit.group(form, 1, t("model_access_group"), 12, 44, w - 24, height)
-        local caption = body >= 550 and 146 or 113
+        local x, y, body = 24, 43, w - 48
+        local caption = zh and 129 or 142
+        local guidance = provider == 10 or region ~= nil
+        native.ui_show(advice, guidance)
         kit.place(heading, 17, 9, w - 214, 30)
         kit.place(list, w - 185, 8, 168, 30)
         kit.show_field(key, true, locked)
@@ -328,16 +330,17 @@ function M.settings(owner, settings, on_saved, navigate)
                     local field_width = paired_field and (body - 16) // 2 or body
                     kit.place(labels[id], field_x, y + 6, caption - 4, 24)
                     if id == "storage" then
-                        local ex = stacked and x or x + body - 279
-                        local ey = stacked and y + 36 or y
-                        kit.place(effort_label, ex, ey + 6, stacked and caption or 145, 22)
-                        kit.place(effort, stacked and x + caption or ex + 148, ey, stacked and body - caption or 131, 220)
+                        local ex = stacked and x or x + (body + 16) // 2
+                        local ey = stacked and y + 35 or y
+                        kit.place(effort_label, ex, ey + 6, caption - 4, 22)
+                        kit.place(effort, ex + caption, ey, x + body - ex - caption, 220)
                     end
-                    local reserve = id == "storage" and not stacked and 291 or id == "key" and locked and 240
-                        or id == "protocol" and automatic and not stacked and 235 or 0
+                    local auto_w = zh and 182 or 213
+                    local reserve = id == "storage" and not stacked and (body + 17) // 2 or id == "key" and locked and 240
+                        or id == "protocol" and automatic and not stacked and auto_w or 0
                     if id == "protocol" and automatic then
-                        kit.place(automatic, stacked and x + caption or x + body - 226, stacked and y + 36 or y + 1,
-                            stacked and body - caption or 226, 26)
+                        kit.place(automatic, stacked and x + caption or x + body - auto_w + 9, stacked and y + 35 or y + 2,
+                            stacked and body - caption or auto_w - 9, 26)
                     end
                     kit.place(inputs[id], field_x + caption, y, field_width - caption - reserve,
                         id == "model" and filter and 330 or (id == "protocol" or id == "model" or id == "storage" or id == "region") and 220 or 31)
@@ -350,17 +353,17 @@ function M.settings(owner, settings, on_saved, navigate)
                         kit.place(replace, x + body - 116, y, 116, 31)
                     end
                     if not paired or id ~= "name" then
-                        y = y + ((id == "storage" or id == "protocol" and automatic) and stacked and 72 or 36)
+                        y = y + ((id == "storage" or id == "protocol" and automatic) and stacked and 70 or 35)
                     end
                     if id == "endpoint" and destination then
-                        kit.place(destination, x + caption, y - 2, body - caption, 20)
-                        y = y + 20
+                        kit.place(destination, x + caption, y - 2, body - caption, 18)
+                        y = y + 18
                     end
                     if id == "key" then
-                        local link = 150
-                        kit.place(result, x + caption, y, body - caption - link - 8, 24)
+                        local link = zh and 128 or 156
+                        kit.place(result, x, y, body - link - 8, 24)
                         kit.place(test, x + body - link, y, link, 24)
-                        y = y + 28
+                        y = y + 25
                     end
                 end
             end
@@ -382,18 +385,31 @@ function M.settings(owner, settings, on_saved, navigate)
             y = y + 36
         end
         native.ui_text(privacy, t(creating and "key_hint_note" or method == "password" and "key_portable" or method == "windows" and "key_local" or "key_warning"))
-        local advice_h = stacked and 38 or 23
-        kit.place(advice, x, y + 2, body, advice_h)
-        kit.place(privacy, x, y + advice_h + 3, body, stacked and 38 or 26)
-        x, y, body = kit.group(form, 2, t("network_options"), 12, 53 + height, w - 24, 134)
-        local col = (body + 12) // 3
-        for i, f in ipairs(fields) do
-            local left = x + (i - 1) * col
-            kit.place(labels[f[1]], left, y, col - 12, 21)
-            kit.place(inputs[f[1]], left, y + 23, col - 12, 30)
+        local lines = body < (zh and 534 or 661) and 36 or 22
+        if guidance then
+            local advice_h = math.max(lines, zh and 23 or 35)
+            kit.place(advice, x, y, body, advice_h)
+            y = y + advice_h
         end
-        kit.place(labels.proxy, x, y + 70, caption, 22)
-        kit.place(proxy, x + caption, y + 64, body - caption, 30)
+        kit.place(privacy, x, y, body, lines)
+        local top = y + lines + 4
+        local inline = w >= 737
+        local block = inline and 94 or 116
+        native.ui_extent(form, top + block + 2)
+        x, y, body = kit.group(form, 1, t("network_options"), 12, top, w - 24, block)
+        local labels_w = zh and { 83, 151, 81 } or { 101, 153, 84 }
+        local field_width = (body - labels_w[1] - labels_w[2] - labels_w[3] - 24) // 3
+        local col, left = (body + 12) // 3, x
+        for i, f in ipairs(fields) do
+            local offset = inline and labels_w[i] or 0
+            local width = inline and field_width or col - 12
+            kit.place(labels[f[1]], left, y + (inline and 5 or 0), inline and offset - 3 or width, 21)
+            kit.place(inputs[f[1]], left + offset, y + (inline and 0 or 21), width, 30)
+            left = left + offset + width + 12
+        end
+        local proxy_y = y + (inline and 35 or 56)
+        kit.place(labels.proxy, x, proxy_y + 5, caption - 2, 22)
+        kit.place(proxy, x + caption, proxy_y, body - caption, 30)
     end
     kit.reflow(form, layout)
     -- Keep a secret associated with its scheme, host and port.
@@ -1022,15 +1038,17 @@ function M.appearance(owner, settings, on_saved)
     --@effect Keeps labels and controls aligned in two columns.
     kit.reflow(form, function(w, h)
         local zh = i18n.language == "zh"
-        local column, second = kit.pair(w, zh and 336 or 416)
+        local column, second = kit.pair(w, zh and 343 or 349)
+        local wrap_fonts = not zh and column < 418
+        local display_h = (second and 167 or 152) + (wrap_fonts and 30 or 0)
         local right = second or 12
         local display_top = second and 6 or 183
-        local conversation_top = display_top + (second and 177 or 162)
+        local conversation_top = display_top + display_h + 10
         local preview_top = second and conversation_top or conversation_top + 192
         local minimum = preview_top + (second and 194 or 125)
         native.ui_extent(form, minimum)
         local x, y, span = kit.group(form, 1, t("appearance"), 12, 6, column, 167)
-        local label = zh and 84 or 120
+        local label = zh and 84 or wrap_fonts and 96 or 120
         kit.place(mode_label, x, y + 5, label - 4, 23)
         kit.radio_row(mode, x + label, y, span - label, 115)
         local half = (span - 10) // 2
@@ -1039,7 +1057,7 @@ function M.appearance(owner, settings, on_saved)
         kit.place(range, x, y + 59, span, 33)
         kit.place(hint, x, y + 98, span, 38)
 
-        x, y, span = kit.group(form, 2, t("display_options"), right, display_top, column, second and 167 or 152)
+        x, y, span = kit.group(form, 2, t("display_options"), right, display_top, column, display_h)
         local slider_w = math.min(410, span - label - 60)
         kit.place(size_label, x, y + 6, label - 4, 23)
         kit.place(size, x + label, y - 1, slider_w, 32)
@@ -1047,15 +1065,20 @@ function M.appearance(owner, settings, on_saved)
         local split = (span - 8) * (zh and 48 or 46) // 100
         kit.place(contrast, x, y + 37, split, 25)
         kit.place(animate, x + split + 8, y + 37, span - split - 8, 25)
-        kit.place(sans, x, y + 67, split, 25)
-        kit.place(mono, x + split + 8, y + 67, span - split - 8, 25)
-        kit.place(note, x, y + 96, span, second and 40 or 28)
+        kit.place(sans, x, y + 67, wrap_fonts and span or split, 25)
+        local offset = wrap_fonts and 0 or split + 8
+        kit.place(mono, x + offset, y + (wrap_fonts and 97 or 67), span - offset, 25)
+        kit.place(note, x, y + (wrap_fonts and 126 or 96), span, second and 40 or 28)
 
         x, y, span = kit.group(form, 3, t("conversation_group"), 12, conversation_top, column, 183)
         kit.place(stamp_label, x, y + 5, label - 4, 22)
-        kit.radio_row(stamp, x + label, y, span - label, 164)
+        local first = math.min((span - label) // 2, 152)
+        kit.place(stamp[1], x + label, y, first, 25)
+        kit.place(stamp[2], x + label + first, y, span - label - first, 25)
         kit.place(thought_label, x, y + 36, label - 4, 22)
-        kit.radio_row(thought, x + label, y + 31, span - label, 164)
+        local thought_w = zh and first or math.min(first, span - label - 131)
+        kit.place(thought[1], x + label, y + 31, thought_w, 25)
+        kit.place(thought[2], x + label + thought_w, y + 31, span - label - thought_w, 25)
         kit.place(date_label, x, y + 68, label - 4, 23)
         kit.place(date_choice, x + label, y + 62, span - label, 160)
         kit.place(viewer_check, x, y + 99, span, 25)
@@ -1156,10 +1179,10 @@ end
 --@effect Updates connection priority without requiring a second confirmation after each edit.
 function M.connections(owner, app, edit, publish)
     local title = t("connections")
-    local dialog = kit.form(owner, { text = title, resize = true, min_width = 492, min_height = 524 })
+    local dialog = kit.form(owner, { text = title, resize = true, min_width = 492, min_height = 182 })
     local empty = kit.create("label", dialog, { text = t("connection_empty"), heading = true })
     local first = kit.create("label", dialog, { text = t("connection_first"), muted = true })
-    local hint = kit.create("label", dialog, { text = t("order_hint"), muted = true })
+    local hint = kit.create("label", dialog, { text = t("order_hint"), muted = true, small = true })
     local list = kit.create("list", dialog, { reorder = true, row_height = 35 })
     local note = kit.create("label", dialog, { text = t("connections_hint"), muted = true, small = true })
     local summary = kit.create("label", dialog, { strong = true, end_ellipsis = true })
@@ -1177,47 +1200,58 @@ function M.connections(owner, app, edit, publish)
     local trial = kit.create("button", dialog, { text = t("trial"), symbol = "chat" })
     local cancel_probe, running, dots, selected
     local last_width, last_height, last_count
-    -- Size the priority list and its vertical action column as one property group.
+    -- Reserve a stable selection panel below the list and group row actions on one line.
     --@param w integer Logical page width.
     --@param h integer Logical page height.
     --@return nil No return value.
-    --@effect Keeps all row operations beside the selection and the probe below it.
+    --@effect Keeps the selection details and test actions reachable when the list grows.
     local function arrange(w, h)
         local count = #app.profiles
         last_width, last_height, last_count = w, h, count
-        local bottom = h - 201
+        local minimum = count == 0 and 182 or count == 1 and 351 or 397
+        native.ui_extent(dialog, minimum)
+        h = math.max(h, minimum)
+        local bottom = math.min(h - 193, 144 + count * 35)
         local x, y, span = kit.group(dialog, 1, title, 12, 6, w - 24, count == 0 and 151 or bottom - 16)
-        local edge = x + span - 112
-        for _, control in ipairs({ hint, list, modify, remove, up, down, note, check, detail, summary, limits, key_state, address, trial }) do
+        for _, control in ipairs({ list, modify, remove, up, down, note, check, detail, summary, limits, key_state, address, trial }) do
             native.ui_show(control, count > 0)
         end
+        native.ui_show(hint, count > 1)
         native.ui_show(empty, count == 0)
         native.ui_show(first, count == 0)
         if count == 0 then
             native.ui_group(dialog, 2, "", 0, 0, 0, 0)
-            kit.place(empty, x + 6, y + 5, span - 138, 33)
-            kit.place(first, x + 6, y + 51, span - 12, 60)
-            kit.place(add, edge - 6, y + 4, 112, 34)
+            kit.place(empty, x, y + 5, span - 138, 33)
+            kit.place(first, x, y + 48, span, 68)
+            kit.place(add, x + span - 125, y + 4, 125, 34)
             return
         end
-        kit.place(hint, x, y, span, 26)
-        kit.place(add, edge, y + 30, 112, 30)
-        kit.place(modify, edge, y + 66, 112, 30)
-        kit.place(remove, edge, y + 102, 112, 30)
-        kit.place(up, edge, y + 154, 112, 30)
-        kit.place(down, edge, y + 190, 112, 30)
-        kit.place(list, x, y + 30, span - 124, bottom - y - 96)
-        kit.place(note, x, bottom - 56, span, 38)
-        x, y, span = kit.group(dialog, 2, t("selected_connection"), 12, bottom, w - 24, 190)
-        kit.place(summary, x, y, span - 156, 23)
-        kit.place(trial, x + span - 144, y - 4, 144, 31)
-        kit.place(address, x, y + 29, span, 22)
-        kit.place(limits, x, y + 53, span, 35)
-        kit.place(key_state, x, y + 92, span - 132, 24)
-        kit.place(lock, x + span - 124, y + 87, 124, 30)
-        local test_width = math.min(174, span * 38 // 100)
-        kit.place(check, x, y + 125, test_width, 31)
-        kit.place(detail, x + test_width + 12, y + 128, span - test_width - 12, 25)
+        local button = math.min(119, (span - 30) // 5)
+        for i, id in ipairs({ add, modify, remove }) do
+            kit.place(id, x + (i - 1) * (button + 6), y, button, 30)
+        end
+        kit.place(up, x + span - button * 2 - 6, y, button, 30)
+        kit.place(down, x + span - button, y, button, 30)
+        local wide = w >= (i18n.language == "zh" and 726 or 850)
+        local row_top = y + 38
+        local notice = (count > 1 and not wide) and 49 or 28
+        local list_h = bottom - row_top - notice - 8
+        kit.place(list, x, row_top, span, list_h)
+        kit.place(note, x, row_top + list_h + 4, wide and count > 1 and span // 2 or span, 23)
+        if count > 1 then
+            local aside = wide and span // 2 or 0
+            kit.place(hint, x + aside, row_top + list_h + (wide and 4 or 25), span - aside, 23)
+        end
+        x, y, span = kit.group(dialog, 2, t("selected_connection"), 12, bottom, w - 24, 184)
+        local action = i18n.language == "zh" and 138 or 184
+        kit.place(summary, x, y + 1, span - action - 12, 24)
+        kit.place(trial, x + span - action, y, action, 31)
+        kit.place(address, x, y + 29, span - action - 12, 22)
+        kit.place(limits, x, y + 52, span, 34)
+        kit.place(key_state, x, y + 88, span - 132, 24)
+        kit.place(lock, x + span - 124, y + 83, 124, 30)
+        kit.place(check, x, y + 119, action, 31)
+        kit.place(detail, x + action + 12, y + 123, span - action - 12, 25)
     end
     kit.reflow(dialog, arrange)
     -- Keep a pending probe local while allowing a completed test to be reused by any view.
@@ -1243,7 +1277,9 @@ function M.connections(owner, app, edit, publish)
         local state = selected and status(selected) or { text = t("test"), flag = 0 }
         probe.paint(check, state)
         local label = selected and ((selected.label or "") ~= "" and selected.label or service_name(catalog.rows[catalog.index(selected)]))
-        native.ui_text(summary, selected and (label .. "     " .. selected.model) or "")
+        local name = selected and (label .. "     " .. selected.model) or ""
+        native.ui_text(summary, name)
+        native.ui_tip(summary, name)
         local route = selected and (selected.protocol .. "    " .. catalog.endpoint(selected):gsub("[?#].*$", ""):gsub("://[^/]*@", "://")) or ""
         native.ui_text(address, route)
         native.ui_tip(address, route)
@@ -1539,22 +1575,33 @@ function M.options(owner, settings, saved, navigate, restart_check)
     arrange = function(w, h)
         local zh = i18n.language == "zh"
         local page = w - 24
-        local column, second = kit.pair(w, zh and 347 or 430)
+        local column, second = kit.pair(w, zh and 347 or 351)
+        local tight = not zh and column < 430
         local pending = settings.startup and settings.language ~= settings.startup.language
         local language_h = second and 91 or (pending and 83 or 56)
         local dates_top = second and 6 or language_h + 15
         local x, y, span = kit.group(form, 1, t("language") .. (pending and " *" or ""), 12, 6, column, language_h)
-        kit.radio_row(languages, x, y, span, 172)
+        if tight then
+            kit.place(languages[1], x, y, 146, 25)
+            kit.place(languages[2], x + 146, y, 97, 25)
+            kit.place(languages[3], x + 243, y, span - 243, 25)
+        else
+            kit.radio_row(languages, x, y, span, 172)
+        end
         native.ui_show(restart, not not (pending or second))
         native.ui_text(restart, pending and "*  " .. t("restart_saved") or t("language_notice"))
         kit.place(restart, x, y + 31, span, second and 34 or 24)
         x, y, span = kit.group(form, 2, t("dates"), second or 12, dates_top, column, 91)
-        local col = zh and 64 or 91
-        local clock_w = zh and 96 or 116
-        kit.place(clock_label, x, y + 4, col - 4, 22)
+        local col = zh and 64 or tight and 0 or 91
+        local clock_w = zh and 96 or tight and 138 or 122
+        native.ui_show(clock_label, not tight)
+        native.ui_show(date_label, not tight)
+        if not tight then
+            kit.place(clock_label, x, y + 4, col - 4, 22)
+            kit.place(date_label, x, y + 36, col - 4, 23)
+        end
         kit.place(clock[1], x + col, y, clock_w, 25)
         kit.place(clock[2], x + col + clock_w, y, span - col - clock_w, 25)
-        kit.place(date_label, x, y + 36, col - 4, 23)
         local format = zh and 120 or 129
         kit.place(date, x + col, y + 29, format, 180)
         kit.place(sample, x + col + format + 8, y + 35, span - col - format - 8, 23)
@@ -1564,13 +1611,13 @@ function M.options(owner, settings, saved, navigate, restart_check)
         x, y, span = kit.group(form, 3, t("window_options"), 12, startup_top, column, startup_h)
         kit.place(icon, x, y, span, 25)
         for _, id in ipairs({ behavior, tray[1], tray[2] }) do native.ui_show(id, settings.tray) end
-        local first = zh and 82 or 85
-        local action = zh and 96 or 95
+        local first = zh and 82 or 74
+        local action = zh and 96 or 91
         kit.place(behavior, x, y + 34, first, 23)
         kit.place(tray[1], x + first, y + 30, action, 25)
         kit.place(tray[2], x + first + action, y + 30, span - first - action, 25)
         local sy = y + (settings.tray and 60 or 30)
-        local checks = math.min(178, span * 44 // 100)
+        local checks = tight and math.min(141, span - 198) or math.min(178, span * 44 // 100)
         kit.place(warning, x, sy, checks, 25)
         kit.place(startup, x + checks, sy, span - checks, 25)
         local nav_top = second and startup_top or startup_top + startup_h + 9
@@ -1584,7 +1631,7 @@ function M.options(owner, settings, saved, navigate, restart_check)
 
         local custom = kit.radio_index(spot) == 3
         local data_top = nav_top + nav_h + 10
-        local separate = w < (zh and 645 or 776)
+        local separate = w < (zh and 645 or 712)
         local buttons = separate and 31 or 0
         local path_h = custom and 36 or 0
         local text_h = 36 + (#lines - 1) * 31
@@ -1606,10 +1653,10 @@ function M.options(owner, settings, saved, navigate, restart_check)
         kit.place(reset, x + span - danger, footer, danger, 31)
 
         local access_top = data_top + data_h + 10
-        local together = w >= (zh and 674 or 833)
+        local together = w >= (zh and 674 or 734)
         local access_h = (together and 90 or 119)
         x, y, span = kit.group(form, 6, t("app_access"), 12, access_top, page, access_h)
-        local choices = together and span // 2 or span
+        local choices = together and (zh and span // 2 or math.min(365, span - 370)) or span
         kit.radio_row(access, x, y, choices, 134)
         kit.place(mode_switch, together and x + choices or x, y + (together and 0 or 29), span - (together and choices or 0), 26)
         kit.place(access_hint, x, y + (together and 30 or 59), span, 34)
@@ -1812,14 +1859,14 @@ function M.modes(owner, settings, saved)
     --@effect Keeps the rule matrix beside the mode order.
     kit.reflow(form, function(w, h)
         local zh = i18n.language == "zh"
-        local narrow = w < (zh and 685 or 792)
+        local narrow = w < (zh and 685 or 733)
         local second_row = narrow and 35 or 0
         local order_top = 104 + second_row
         h = math.max(h, order_top + 350)
         native.ui_extent(form, order_top + 350)
         local x, y, span = kit.group(form, 1, t("default_behavior"), 12, 6, w - 24, order_top - 15)
         local split = math.min(330, (w - 36) * 39 // 100)
-        local col = zh and 130 or 155
+        local col = zh and 130 or 144
         kit.place(label, x, y + 6, col - 4, 24)
         kit.place(default, x + col, y, 151, 178)
         local tx, ty = x + (narrow and 0 or math.max(col + 164, (span - 48) // 2)), y + second_row

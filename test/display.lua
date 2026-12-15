@@ -30,7 +30,8 @@ end
 assert(config.change(settings, preferences))
 local app = assert(require("yaca.app").start({ "--selftest" }))
 local main = assert(driver.find(0, "YacaWindow"))
-local issues, reported = 0, {}
+local issues = 0
+local inspect = require("test.form_bounds")
 
 -- Resume only after pending layout and native paint messages have reached the host.
 --@param delay integer Milliseconds before the next checkpoint.
@@ -44,46 +45,6 @@ local function wait(delay)
     --@effect Resumes this test only.
     sched.after(delay, function() sched.wake(key) end)
     sched.wait(key)
-end
-
--- Produce an identification label without reading editable values.
---@param hwnd integer Host-owned child.
---@param class string Native class name.
---@return string Short diagnostic name.
-local function describe(hwnd, class)
-    if class == "Static" or class == "Button" then return class .. " " .. util.truncate(op(hwnd, "text"), 44) end
-    return class
-end
-
--- Detect intersecting sibling rectangles. Some intentionally overlaid controls are checked visually.
---@param parent integer Private frame, page or panel.
---@param label string Display mode and selected category.
---@param dpi integer Simulated pixels per 96 design units.
---@return nil No return value.
---@effect Writes the first occurrence of each overlap for review, without collecting field values.
-local function inspect(parent, label, dpi)
-    local siblings = {}
-    for _, child in ipairs(op(parent, "children")) do
-        local class = op(child, "class")
-        local x, y, r, b = op(child, "bounds")
-        if class == "YacaWindow" then inspect(child, label, dpi)
-        elseif r > x and b > y then
-            local name = describe(child, class)
-            if class == "Edit" and (b - y) * 96 < 26 * dpi then
-                local pad = (4 * dpi) // 96
-                y, b = y - pad, b + pad
-            end
-            for _, peer in ipairs(siblings) do
-                local dx, dy = math.min(peer.r, r) - math.max(peer.x, x), math.min(peer.b, b) - math.max(peer.y, y)
-                local key = label .. "/" .. name .. "/" .. peer.name
-                if dx > 2 and dy > 2 and not reported[key] then
-                    print("overlap", dpi, label, name, peer.name, dx, dy)
-                    reported[key], issues = true, issues + 1
-                end
-            end
-            siblings[#siblings + 1] = { name = name, x = x, y = y, r = r, b = b }
-        end
-    end
 end
 
 -- Inspect real layouts at common scale factors and return to the original monitor.
@@ -104,7 +65,8 @@ local function visit()
             app.menu(menu)
             wait(75)
             assert(app.tabs.active.key == "options" and app.tabs.active.current)
-            inspect(main, tostring(menu), dpi)
+            local _, _, intersections = inspect(main, tostring(menu), dpi)
+            issues = issues + intersections
             if menu == 1206 and width == 1090 then
                 local control = assert(driver.find(main, "msctls_updown32"))
                 local _, y, _, bottom = op(control, "bounds")

@@ -1,6 +1,6 @@
 /*
 Author: WaterRun
-Date: 2026-12-14
+Date: 2026-12-15
 File: yaca.h
 Description: Shared declarations for the yaca native layer: UTF-8/UTF-16 helpers, the cross-thread event queue and per-subsystem Lua registration.
 */
@@ -166,6 +166,18 @@ void yaca_open_ui(lua_State *L);
  * @effect Flushes GDI and retries only a blank frame, without changing window activation.
  */
 int yaca_check_capture(HWND window, HDC memory, const BYTE *pixels, int width, int height, int channels);
+
+/* Print nonempty RichEdit controls missed by the Windows capture of this process.
+ * @param owner HWND Private in-process frame or settings page.
+ * @param bounds RECT Screen bounds used by the captured image.
+ * @param memory HDC Destination context with the captured bitmap already selected.
+ * @param pixels const_BYTE* Captured bitmap storage owned by the caller.
+ * @param channels int Three for bottom-up BGR or four for top-down BGRX.
+ * @param editors int Nonzero to include the test script editor.
+ * @return int result Extra native print passes, or -1 if text remains absent.
+ * @effect Draws only on the capture, restoring the caller's context after printing.
+ */
+int yaca_capture_documents(HWND owner, RECT bounds, HDC memory, const BYTE *pixels, int channels, int editors);
 
 /* @struct yaca_menu_colors Per-window menu colors and metrics supplied by the UI thread.
  * @field font HFONT Shared user interface font.

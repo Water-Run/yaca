@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-14
+Date: 2026-12-15
 File: build.lua
 Description: Builds the single-file yaca.exe: verifies pinned sources, builds stock Lua 5.5 and a static yaca.native module including Mbed TLS, SQLite, LPeg, PCRE2 and libyaml, packages src/ with luainstaller (no-extract single file) and audits the result for Windows XP compatibility.
 ]]
@@ -9,6 +9,7 @@ Description: Builds the single-file yaca.exe: verifies pinned sources, builds st
 --   lua55 tools/build.lua            build build/out/yaca.exe
 --   lua55 tools/build.lua candidate  install in build/candidate while the ordinary output is in use
 --   lua55 tools/build.lua dist       build, audit and stage the single release asset
+--   lua55 tools/build.lua display    link a test interpreter with the application manifest and icons
 --   lua55 tools/build.lua preview <checkout>  test LuaInstaller 1.9 under build/preview
 --   lua55 tools/build.lua clean      remove build outputs, keep the download cache
 -- Environment:
@@ -787,19 +788,28 @@ end
 -- Link a 32-bit console interpreter from the same static library, used to run luainstaller and tests.
 --@param lua_dir string Extracted Lua source directory.
 --@return string Interpreter path.
---@effect Compiles lua.c and links build/host/lua.exe.
+--@effect Links lua.exe for ordinary tools, or display.exe with the GUI resources for isolated layout tests.
+--@error Stops if compilation of the application resources or the final link fails.
 local function build_host_lua(lua_dir)
     mkdir(BUILD .. "/host")
-    local exe = BUILD .. "/host/lua.exe"
+    local display = arg[1] == "display"
+    local exe = BUILD .. (display and "/host/display.exe" or "/host/lua.exe")
     local arguments = { GCC }
     for _, flag in ipairs(CFLAGS) do arguments[#arguments + 1] = flag end
     arguments[#arguments + 1] = "-I" .. lua_dir .. "/src"
     arguments[#arguments + 1] = lua_dir .. "/src/lua.c"
+    if display then
+        -- Keep the resource separate from the cached object compiled from native/display.c.
+        local resource = OBJ .. "/display-resources.o"
+        run({ MINGW .. "/windres.exe", "-I", ROOT .. "/native", "-i", ROOT .. "/native/yaca.rc",
+            "-O", "coff", "-o", resource }, "compile display resources")
+        arguments[#arguments + 1] = resource
+    end
     for _, flag in ipairs(LINK_EXTRA) do arguments[#arguments + 1] = flag end
     arguments[#arguments + 1] = "-Wl,--export-all-symbols"
     arguments[#arguments + 1] = "-o"
     arguments[#arguments + 1] = exe
-    run(arguments, "link host lua.exe")
+    run(arguments, "link test interpreter")
     say("host interpreter", exe)
     return exe
 end
@@ -888,6 +898,7 @@ local function main()
         local version = read_file(ROOT .. "/README.rst"):match("^yaca (%d+%.%d+%.%d+)[\r\n]")
         for _, path in ipairs({ SRC, OBJ, PREFIX, GEN, BUILD .. "/tools" }) do rmtree(path) end
         remove_product(BUILD .. "/host/lua.exe")
+        remove_product(BUILD .. "/host/display.exe")
         remove_product(BUILD .. "/host/comments.exe")
         remove_product(BUILD .. "/preview/yaca.exe")
         remove_product(BUILD .. "/preview/imports.txt")
@@ -924,7 +935,7 @@ local function main()
     end
     build_library(lua_dir, tls_dir, pem, markdown, expat, ssh, sqlite, lpeg, pcre2, yaml)
     local host_lua = build_host_lua(lua_dir)
-    if arg[1] == "host" then return end
+    if arg[1] == "host" or arg[1] == "display" then return end
     local exe = package(luainstaller, host_lua)
     run({ STRIP, "--strip-all", exe }, "strip")
     local imports = audit(exe)

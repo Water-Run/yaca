@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-13
+Date: 2026-12-15
 File: runtime.lua
 Description: Interpreter preferences and a manual Lua console. A task in the editor runs from the displayed snapshot and holds no connection to the model or an agent session.
 ]]
@@ -23,7 +23,7 @@ local M = {}
 --@effect Resolves interpreter paths once per visit and stores order only, never machine-specific paths.
 function M.shells(owner, app, saved)
     local settings = app.settings
-    local form = kit.form(owner, { text = t("shells_title"), resize = true, min_width = 438, min_height = 478 })
+    local form = kit.form(owner, { text = t("shells_title"), resize = true, min_width = 438, min_height = 402 })
     local hint = kit.create("label", form, { text = t("shell_hint"), muted = true })
     local list = kit.create("list", form, { reorder = true, row_height = 36 })
     local up = kit.create("button", form, { text = t("move_up") })
@@ -79,13 +79,13 @@ function M.shells(owner, app, saved)
     --@return nil No return value.
     --@effect Keeps the list and its buttons aligned on small screens.
     kit.reflow(form, function(w, h)
-        local x, y, span = kit.group(form, 1, t("shell_priority"), 12, 6, w - 24, 218)
-        kit.place(hint, x, y, span, 43)
-        kit.place(list, x, y + 48, span - 111, 108)
-        kit.place(up, x + span - 102, y + 48, 102, 30)
-        kit.place(down, x + span - 102, y + 86, 102, 30)
-        kit.place(path, x, y + 160, span, 24)
-        terminal.layout(w, math.max(h, 478))
+        local x, y, span = kit.group(form, 1, t("shell_priority"), 12, 6, w - 24, 193)
+        kit.place(hint, x, y, span, 25)
+        kit.place(list, x, y + 27, span - 111, 108)
+        kit.place(up, x + span - 102, y + 27, 102, 30)
+        kit.place(down, x + span - 102, y + 65, 102, 30)
+        kit.place(path, x, y + 140, span, 24)
+        terminal.layout(w, math.max(h, 402), 209)
     end)
     kit.on(list, "select", selected)
     kit.on(list, "reorder", apply)
@@ -108,7 +108,7 @@ end
 --@effect Checks syntax locally, runs only after confirmation and cancels the process when the page is retired.
 function M.lua(owner, app, saved)
     local settings = app.settings
-    local form = kit.form(owner, { text = t("lua_title"), resize = true, min_width = 618, min_height = 500 })
+    local form = kit.form(owner, { text = t("lua_title"), resize = true, min_width = 510, min_height = 353 })
     local enabled = kit.create("check", form, { text = t("lua_enable") })
     native.ui_checked(enabled, settings.lua_enabled)
     local libraries = kit.create("check", form, { text = t("lua_libraries") })
@@ -245,25 +245,45 @@ function M.lua(owner, app, saved)
     --@return nil No return value.
     --@effect Positions settings, script controls and output without a fixed-height editor.
     kit.reflow(form, function(w, h)
-        local x, y, span = kit.group(form, 1, t("lua_environment") .. "    " .. native.lua_release, 12, 6, w - 24, 151)
-        kit.place(enabled, x, y, 288, 24)
-        kit.place(libraries, x + 297, y, span - 297, 24)
-        kit.place(budget_label, x, y + 36, 138, 22)
-        kit.place(budget, x + 146, y + 30, 127, 29)
-        kit.place(timeout_label, x + 297, y + 36, 133, 22)
-        kit.place(timeout, x + 432, y + 30, 127, 29)
-        kit.place(hint, x, y + 69, span, 45)
-        local output_h = math.max(105, (h - 250) // 3)
-        local bottom = h - output_h - 20
-        x, y, span = kit.group(form, 2, t("lua_code"), 12, 165, w - 24, bottom - 165)
-        kit.place(directory_label, x, y + 5, 108, 24)
-        kit.place(directory, x + 112, y, span - 112, 29)
-        local step = math.min(119, (span + 5) // 5)
-        for i, id in ipairs({ open, save, syntax, run, stop }) do kit.place(id, x + (i - 1) * step, y + 36, step - 5, 29) end
-        buffer.place(x, y + 75, span, bottom - y - 108)
-        kit.place(buffer.status, x, bottom - 26, span, 20)
-        x, y, span = kit.group(form, 3, t("lua_output"), 12, bottom + 8, w - 24, output_h)
-        kit.place(output, x, y, span, output_h - 38)
+        local compact = w < 623
+        local side = w >= 776
+        local stack = w < 548 and 27 or 0
+        local top = (compact and 169 or 139) + stack
+        local minimum = top + (side and 213 or 306)
+        native.ui_extent(form, minimum)
+        h = math.max(h, minimum)
+        local x, y, span = kit.group(form, 1, t("lua_environment") .. "    " .. native.lua_release, 12, 6, w - 24, top - 15)
+        local split = math.max(289, math.min(375, span // 2))
+        kit.place(enabled, x, y, split - 5, 24)
+        kit.place(libraries, stack > 0 and x or x + split, y + stack, stack > 0 and span or span - split, 24)
+        y = y + stack
+        local ty = y + (compact and 64 or 30)
+        local tx = x + (compact and 0 or split)
+        kit.place(budget_label, x, y + 36, 152, 22)
+        kit.place(budget, x + 156, y + 30, 127, 29)
+        local label_w = compact and 156 or 132
+        kit.place(timeout_label, tx, ty + 6, label_w - 4, 22)
+        kit.place(timeout, tx + label_w, ty, 127, 29)
+        kit.place(hint, x, ty + 36, span, 31)
+        local output_h = side and h - top - 9 or math.max(94, (h - top - 70) // 3)
+        local output_y = h - output_h - 9
+        local output_w = side and math.min(w - 536, w * 38 // 100) or w - 24
+        local bottom = side and h - 9 or output_y - 8
+        x, y, span = kit.group(form, 2, t("lua_code"), 12, top, side and w - output_w - 36 or w - 24, bottom - top)
+        kit.place(directory_label, x, y + 5, 127, 24)
+        kit.place(directory, x + 131, y, span - 131, 29)
+        local step = math.min(126, (span + 5) // 5)
+        local left = x
+        local extra = math.max(0, 108 - step)
+        for i, id in ipairs({ open, save, syntax, run, stop }) do
+            local width = step + ((i == 1 or i == 3) and extra or i > 3 and -extra or 0)
+            kit.place(id, left, y + 35, width - 5, 29)
+            left = left + width
+        end
+        buffer.place(x, y + 70, span, bottom - y - 98)
+        kit.place(buffer.status, x, bottom - 25, span, 21)
+        x, y, span = kit.group(form, 3, t("lua_output"), w - output_w - 12, output_y, output_w, output_h)
+        kit.place(output, x, y, span, output_h - 31)
     end)
     busy(false)
     kit.show_modal(form, owner)

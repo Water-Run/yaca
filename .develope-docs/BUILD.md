@@ -159,7 +159,7 @@ build/host/lua.exe test/shells.lua
 | `test/inputs.lua` | 在滚动区域验证上下步进按钮、关闭下拉框上的滚轮、数字范围及恢复默认值 |
 | `test/guards.lua` | 对 Lua 和代码编辑器分别验证快速关闭、刚输入、刚撤回和普通重启提示。后台忙时只确认提示，不执行重启 |
 | `test/display.lua` | 仅限独立联调宿主和私有桌面。向宿主自身投递 DPI 消息，在十二个设置页检查同级控件交叠及 GDI 数量。不得在复用的用户配置中运行 |
-| `test/settings_layout.lua` | 使用同样的私有桌面和全新 `build/display-<十六进制编号>/lua.exe`。传入 `zh light 790x620x96` 等语言、主题和窗口尺寸，记录十二类设置及临时服务器、RDP、编辑连接、选择渠道的滚动范围和截图。仅使用离线示例，截图可能含测试机路径与地址，不纳入发行包。 |
+| `test/settings_layout.lua` | 使用同样的私有桌面和全新 `build/display-<十六进制编号>/lua.exe`。传入 `zh light 790x620x96` 等语言、主题和窗口尺寸，检查十二类设置及临时服务器、RDP、编辑连接、选择渠道。检查同级控件重叠和整页横向滚动，客户区达到 774 × 564 逻辑像素时另检整页纵向滚动。第四参数 `shots` 可选，仅使用离线示例，截图可能含测试机路径与地址，不纳入发行包。 |
 | `test/workflow.lua` | 悬浮标记、分隔条、命令、快捷键、致谢、备份、运行中改名和 RDP 权限 |
 | `test/live.lua` | 仅明确授权实测时设置 `YACA_LIVE_PROFILE` 指向本机使用 Windows 保护的 DeepSeek 配置。第一参数为 exe 路径，第二参数留空验证五轮及随问，传 `review` 验证独立审批和中文多工具任务，传 `manage` 验证真实模型控制程序。使用独立工作目录和临时配置，产生 API 费用，未配置时跳过 |
 | `test/tasks.lua` | 多标签并行、后台审批、XML、历史、溢出和两种协议下随问的取消与隔离 |
@@ -326,6 +326,24 @@ schtasks /Delete /TN yacaui /F
 256 画布等大。
 
 ## 文档截图与录像
+
+设置页也可以在 Server 2008 的隔离桌面内单独重拍。开发机执行
+`lua55 tools/build.lua display`，生成带相同窗口清单、图标和资源的
+`build/host/display.exe`。该解释器只作联调，发行包保持单个 GUI 程序。
+目标机每轮把它复制到全新的 `build/display-<十六进制编号>/lua.exe`。
+从仓库根目录启动，例子中的目录须为本轮专用。
+
+```text
+build\display-01\lua.exe -e "require('yaca.test').isolate('.',true)" test/settings_layout.lua zh light 1070x675x96 guide
+build\display-02\lua.exe -e "require('yaca.test').isolate('.',true)" test/settings_layout.lua en light 1070x675x96 guide
+```
+
+`guide` 取设置区域，保留实际控件、文字和图标。断开显示后 RichEdit
+若为空白，测试宿主通过控件本身的打印接口再取文字。每种语言输出九张
+PNG 到各自的测试目录。检查不含私人路径和凭据、示例脚本和检查结果
+可读，再复制到对应的 `docs/images` 语言目录。更新后重新构建，
+运行界面自检核对导引插图。将最后一项换为 `actions` 可检查自定义
+数据目录的切换、输入留存及压缩滑块连续变化后的保存，不会搬移数据。
 
 `build/host/lua.exe test/manual_screens.lua build/out/yaca.exe <新目录>` 在隔离
 程序中生成两种语言各 20 张静态图，复制到 `docs/images/<语言>/`。这些图随 README
