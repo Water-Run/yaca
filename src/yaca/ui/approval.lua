@@ -116,6 +116,7 @@ function M.show(view, request, answer, takeover)
     panel.caption = t(role or "approval_kind_" .. request.kind) .. "  ·  " .. request.tool
     if request.worker then panel.caption = request.worker .. "  ·  " .. panel.caption end
     panel.reason = t(role and request.reason ~= "repeated" and role .. "_note" or "reason_" .. request.reason)
+    if request.desktop_auto and request.reason ~= "repeated" then panel.reason = t("rdp_auto_note") end
     local description = util.lf(request.description)
     local preview = util.truncate(description:match("^%s*([^\n]+)") or description, 550):gsub("%c", " ")
     if description:find("\n%s*%S") then preview = preview .. "  …" end

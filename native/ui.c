@@ -4087,7 +4087,7 @@ static LRESULT CALLBACK top_proc(HWND window, UINT message, WPARAM wparam, LPARA
         yaca_event_push("ui", control, "activate", 0, NULL, 0);
       } else if (code == BN_CLICKED) yaca_event_push("ui", control, "click", 0, NULL, 0);
       else if (code == CBN_SELCHANGE) yaca_event_push("ui", control, "select", 0, NULL, 0);
-      else if (code == EN_CHANGE) {
+      else if (code == EN_CHANGE && choice->terminal != 2) {
         if (choice->kind == UI_INPUT) request_input_fit(choice);
         yaca_event_push("ui", control, "change", 0, NULL, 0);
       }
@@ -5659,7 +5659,7 @@ static int l_ui_theme(lua_State *L)
       if (handle->kind == UI_WINDOW) style_menu(handle->window);
       if (recoloring) scrollbar_theme(handle->window, handle->kind);
       if (handle->kind == UI_RICH) {
-        if (recoloring && handle->code) yaca_event_push("ui", index, "restyle", 0, NULL, 0);
+        if (recoloring && (handle->code || handle->terminal)) yaca_event_push("ui", index, "restyle", 0, NULL, 0);
         else if (recoloring) {
           if (IsWindowVisible(handle->window)) recolor(handle, handle->theme_due == 2);
           else if (!handle->theme_due) handle->theme_due = 1;
@@ -6011,7 +6011,7 @@ static int l_ui_create(lua_State *L)
     CHARFORMAT2W format;
     g_handles[id].code = option_flag(L, "code");
     g_handles[id].terminal = option_flag(L, "terminal");
-    if (g_handles[id].terminal) SendMessageW(window, EM_SETEVENTMASK, 0, ENM_PROTECTED);
+    if (g_handles[id].terminal) SendMessageW(window, EM_SETEVENTMASK, 0, ENM_PROTECTED | ENM_CHANGE);
     if (g_handles[id].code) {
       SendMessageW(window, EM_SETEVENTMASK, 0, ENM_CHANGE);
       SendMessageW(window, EM_SETUNDOLIMIT, 200, 0);
@@ -6222,7 +6222,7 @@ static void refresh_metrics(int dpi)
           break;
         }
       }
-    } else if (h->code) yaca_event_push("ui", i, "restyle", 0, NULL, 0);
+    } else if (h->code || h->terminal) yaca_event_push("ui", i, "restyle", 0, NULL, 0);
     else if (IsWindowVisible(window)) recolor(h, 1);
     else h->theme_due = 2;
     if (dpi != old) {
@@ -6981,7 +6981,8 @@ static void terminal_style(HWND window, LONG first, LONG last, int locked)
 
 /* Lua: ui_terminal(id, action, text?, prompt?) edits a single line after immutable scrollback.
  * @param L lua_State* Terminal, operation, optional output, draft or anchor, and reset prompt or partial-line flag.
- * @return int result Command text for read, first visible character for position, no values for updates.
+ * @return int result Command text for read, first visible character for position, prompt and command offsets for bounds,
+ *   or no values for updates.
  * @effect Appends before the prompt, preserving draft selection and an older reading position.
  * @ownership Releases converted strings before returning. No console data is written to a file.
  * @error Rejects other controls, unknown actions and invalid input strings.
@@ -6992,6 +6993,11 @@ static int l_ui_terminal(lua_State *L)
   luaL_argcheck(L, h->kind == UI_RICH && h->terminal, 1, "expected terminal");
   HWND window = h->window;
   const char *op = luaL_checkstring(L, 2);
+  if (!strcmp(op, "bounds")) {
+    lua_pushinteger(L, h->prompt_at);
+    lua_pushinteger(L, h->command_at);
+    return 2;
+  }
   if (!strcmp(op, "position")) {
     if (!h->paused) return 0;
     LONG line = (LONG)SendMessageW(window, EM_GETFIRSTVISIBLELINE, 0, 0);
@@ -7538,8 +7544,8 @@ static int l_ui_rdp(lua_State *L)
   return 1;
 }
 
-/* Lua: ui_tokens(id, spans) replaces only text attributes without rewriting the user's document.
- * @param L lua_State* Editable RichEdit and bounded UTF-16 token spans with day and night RGB values.
+/* Lua: ui_tokens(id, spans, from?) replaces only text attributes without rewriting the user's document.
+ * @param L lua_State* Source or terminal RichEdit, bounded UTF-16 color runs and optional terminal suffix start.
  * @return int result No values.
  * @effect Batches layout and suspends undo during decoration. Restores selection, scroll position and change mask.
  * @ownership Balances successful freezes and releases the document on every supported path.
@@ -7548,8 +7554,10 @@ static int l_ui_rdp(lua_State *L)
 static int l_ui_tokens(lua_State *L)
 {
   ui_handle *handle = check_handle(L, 1);
-  luaL_argcheck(L, handle->code, 1, "expected code editor");
+  luaL_argcheck(L, handle->code || handle->terminal, 1, "expected a source or terminal control");
   luaL_checktype(L, 2, LUA_TTABLE);
+  LONG from = handle->terminal ? (LONG)luaL_optinteger(L, 3, 0) : 0;
+  if (handle->terminal && handle->composing) return 0;
   int count = min(8192, (int)lua_rawlen(L, 2));
   for (int i = 1; i <= count; ++i) {
     lua_rawgeti(L, 2, i);
@@ -7561,7 +7569,7 @@ static int l_ui_tokens(lua_State *L)
   LONG undo = 0;
   if (!doc) return 0;
   if (FAILED(doc->lpVtbl->Undo(doc, tomSuspend, &undo))) { doc->lpVtbl->Release(doc); return 0; }
-  CHARRANGE selection, range = {0, -1};
+  CHARRANGE selection, range = {from, -1};
   POINT position = {0};
   DWORD mask = (DWORD)SendMessageW(window, EM_SETEVENTMASK, 0, 0);
   SendMessageW(window, EM_EXGETSEL, 0, (LPARAM)&selection);

@@ -3,7 +3,7 @@ Author: WaterRun
 Date: 2026-12-15
 File: sshserver.lua
 Description: The temporary SSH server view of the Remote connections page: account and password, start and stop
-with a status lamp, host fingerprint and local addresses, a reachability check, the Windows Firewall rule, and
+with a status lamp, client list and disconnect actions, local addresses, availability, the Windows Firewall rule and
 whether the model may configure and start the server.
 ]]
 
@@ -25,7 +25,7 @@ local REASONS = { refused = "sshd_reason_refused", ["no answer"] = "sshd_reason_
 -- Create the server controls on a settings form. The Remote connections page places, shows and hides them.
 --@param form integer Scrolling settings form.
 --@param settings table Shared preferences with the [SSHServer] values.
---@param group integer First of the three group-box numbers this view may use.
+--@param group integer First of the four group-box numbers used by this server page.
 --@return table View with place(x, y, w), hide(), refresh(full) and close().
 --@effect Creates controls and registers their handlers. Never starts the server by itself.
 function M.create(form, settings, group)
@@ -61,6 +61,64 @@ function M.create(form, settings, group)
     native.ui_show(beacon.hero, false)
     local serial, waiting, timer, running_port = 0
     local cancel_query
+    local clients, selected = {}, nil
+    local list = kit.create("list", form, { row_height = 30 })
+    local empty = kit.create("label", form, { muted = true, small = true, text = t("sshd_empty") })
+    local disconnect = kit.create("button", form, { text = t("sshd_disconnect"), danger = true })
+    local all = kit.create("button", form, { text = t("sshd_disconnect_all"), danger = true })
+
+    -- Keep the actions bound to the identity selected on screen, even after another client leaves.
+    --@param none Reads the local snapshot and current list selection.
+    --@return nil No return value.
+    --@effect Updates the target and the two action buttons.
+    local function selection()
+        local client = clients[native.ui_index(list)]
+        selected = client and client.id
+        native.ui_enable(disconnect, client ~= nil and not client.closing)
+        local any = false
+        for _, row in ipairs(clients) do if not row.closing then any = true break end end
+        native.ui_enable(all, any)
+    end
+    kit.on(list, "select", selection)
+
+    -- Refresh connection metadata without performing a network or firewall query.
+    --@param none Uses only the server's non-secret native snapshot.
+    --@return nil No return value.
+    --@effect Retains selection by identity and removes stale rows without selecting a replacement.
+    local function refresh_clients()
+        if not view.shown or closed then return end
+        local labels, index = {}, 0
+        clients = native.sshd_clients()
+        for i, row in ipairs(clients) do
+            if row.id == selected then index = i end
+            labels[i] = row.peer .. "    " .. t(row.closing and "sshd_closing" or
+                row.authenticated and "sshd_signed_in" or "sshd_signing_in")
+        end
+        kit.items(list, labels, index)
+        native.ui_show(list, #clients > 0)
+        native.ui_show(empty, #clients == 0)
+        selection()
+    end
+
+    -- Confirm the displayed endpoints before disconnecting their exact session identities.
+    --@param event table Selected or all action.
+    --@return nil No return value.
+    --@effect Stops only clients listed in the confirmation. Later arrivals remain connected.
+    local function drop(event)
+        local targets, names = {}, {}
+        for _, row in ipairs(clients) do
+            if not row.closing and (event.id == all or row.id == selected) then
+                targets[#targets + 1], names[#names + 1] = row.id, row.peer
+            end
+        end
+        if #targets == 0 or closed or not view.shown then return end
+        if native.ui_message(form, t("sshd_clients"), t("sshd_drop_confirm", table.concat(names, "\n")), "yesno") == "yes" then
+            for _, id in ipairs(targets) do native.sshd_disconnect(id) end
+        end
+        refresh_clients()
+    end
+    kit.on(disconnect, "click", drop)
+    kit.on(all, "click", drop)
     -- Keep the independent query animation and timer scoped to this visible server page.
     --@param visible boolean Whether the server group is currently shown.
     --@return nil No return value.
@@ -71,6 +129,7 @@ function M.create(form, settings, group)
         motion.stop(beacon)
         beacon.shown = visible and waiting ~= nil and not closed
         beacon.reduced = not settings.animate or settings.high_contrast
+        if visible then refresh_clients() end
         native.ui_show(beacon.hero, beacon.shown)
         if not beacon.shown then return end
         motion.set(beacon, "searching")
@@ -137,6 +196,7 @@ function M.create(form, settings, group)
     function view.refresh(full)
         if closed then return end
         local state = sshd.status()
+        refresh_clients()
         local port = state.running and state.port or 0
         if port ~= running_port then
             running_port = port
@@ -295,9 +355,13 @@ function M.create(form, settings, group)
     --@param event table Native "sshd" event.
     --@return nil No return value.
     --@effect Updates the status line while this page exists.
-    sshd.watch(function(event) view.refresh() end)
+    sshd.watch(function(event)
+        if not view.shown or closed then return end
+        if event.type == "clients" or event.type == "connect" or event.type == "reject" then refresh_clients()
+        else view.refresh() end
+    end)
 
-    -- Position the three groups and return the height they use.
+    -- Position listener, availability, connections and model controls.
     --@param x integer Left edge in logical pixels.
     --@param y integer Top edge in logical pixels.
     --@param w integer Available width.
@@ -309,7 +373,7 @@ function M.create(form, settings, group)
         for _, id in pairs(server) do kit.show_field(id, true) end
         local zh = i18n.language == "zh"
         local pair = w >= (zh and 668 or 708)
-        local first_h = pair and 165 or (zh and 273 or 290)
+        local first_h = pair and 160 or (zh and 273 or 290)
         local gx, gy, span = kit.group(form, group, t("sshd_group"), x, y, w, first_h)
         local left = pair and math.min(445, span // 2 - 14) or span
         local col = pair and (zh and 80 or 96) or 141
@@ -336,7 +400,7 @@ function M.create(form, settings, group)
 
         local top = y + first_h + 7
         local wrap = span < (zh and 584 or 663)
-        local reach_h = wrap and 130 or 93
+        local reach_h = wrap and 130 or 90
         gx, gy, span = kit.group(form, group + 1, t("sshd_reach"), x, top, w, reach_h)
         col = zh and 133 or 166
         kit.place(check, gx, gy, col - 12, 30)
@@ -349,8 +413,25 @@ function M.create(form, settings, group)
         kit.place(allow, bx, by, buttons - 121, 30)
         kit.place(revoke, bx + buttons - 115, by, 115, 30)
         top = top + reach_h + 7
-        local model_h = (zh or pair) and 92 or 110
-        gx, gy, span = kit.group(form, group + 2, t("sshd_model_group"), x, top, w, model_h)
+        local split = pair
+        local area = split and (w - 12) * 55 // 100 or w
+        local stack = not split and area < (zh and 395 or 470)
+        local client_h = stack and 137 or 100
+        local model_h = split and 108 or ((zh or pair) and 92 or 110)
+        gx, gy, span = kit.group(form, group + 2, t("sshd_clients"), x, top, area, client_h)
+        local unit = zh and 103 or 134
+        local size = stack and span or span - unit - 8
+        kit.place(list, gx, gy, size, 62)
+        kit.place(empty, gx, gy + 18, size, 26)
+        local right = stack and gx or gx + size + 8
+        kit.place(disconnect, right, stack and gy + 68 or gy, unit, 29)
+        kit.place(all, right + (stack and unit + 8 or 0), gy + (stack and 68 or 33), unit, 29)
+        native.ui_show(disconnect, true)
+        native.ui_show(all, true)
+        refresh_clients()
+        local dx = split and area + 12 or 0
+        if not split then top = top + client_h + 7 end
+        gx, gy, span = kit.group(form, group + 3, t("sshd_model_group"), x + dx, top, w - dx, model_h)
         kit.place(model, gx, gy, span, 26)
         kit.place(model_note, gx, gy + 29, span, model_h - 55)
         return top + model_h - y
@@ -364,7 +445,8 @@ function M.create(form, settings, group)
         view.visible(false)
         for _, id in ipairs(plain) do native.ui_show(id, false) end
         for _, id in pairs(server) do kit.show_field(id, false) end
-        for i = group, group + 2 do native.ui_group(form, i, "", 0, 0, 0, 0) end
+        for _, id in ipairs({ list, empty, disconnect, all }) do native.ui_show(id, false) end
+        for i = group, group + 3 do native.ui_group(form, i, "", 0, 0, 0, 0) end
     end
 
     -- Stop receiving events before the page is destroyed. The server keeps running.

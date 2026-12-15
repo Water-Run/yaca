@@ -41,6 +41,7 @@ function M.show(owner, app, saved)
     local kind_label = kit.create("label", form, { text = t("remote_type") })
     local connect = kit.create("button", form, { text = t("remote_rdp") })
     local picture = kit.create("button", form, { text = t("rdp_preview"), symbol = "photo" })
+    local automatic = kit.create("check", form, { text = t("rdp_auto"), tip = t("rdp_info") })
     local save = kit.create("button", frame, { text = t("save"), primary = true })
     local cancel = kit.create("button", frame, { text = t("cancel") })
     native.ui_tip(save, t("save") .. "  Ctrl+S")
@@ -58,7 +59,7 @@ function M.show(owner, app, saved)
     end
     kit.items(protocol, { "SSH", "RDP" }, 1)
     kit.number(form, edits.port, "port", t("ssh_port"), 22)
-    local server = sshserver.create(form, settings, 4)
+    local server = sshserver.create(form, settings, 1)
     local profile_note
     -- Lay out the selected tab: the profile list beside the detail and authentication groups, or the server view.
     --@param w integer Logical width.
@@ -70,6 +71,7 @@ function M.show(owner, app, saved)
         local oy = native.ui_book(switcher, w, not labeled and { t("remote_profiles_tab"), t("sshd_group") } or nil, view) + 4
         labeled = true
         local profiles = view == 1
+        native.ui_show(automatic, profiles and kind == "rdp")
         for _, id in ipairs({ add, remove, protocol, kind_label, connect, picture, hint }) do native.ui_show(id, profiles) end
         for _, field in ipairs(fields) do
             native.ui_show(labels[field], profiles)
@@ -90,7 +92,7 @@ function M.show(owner, app, saved)
         local body = w - side - 60
         local pair = body >= (zh and 429 or 474)
         local server_h = pair and 135 or 205
-        local auth_h = shell and (body >= 472 and 203 or zh and 204 or 220) or (not zh and body < 405 and 144 or 124)
+        local auth_h = shell and (body >= 472 and 203 or zh and 204 or 220) or (body < 405 and 192 or 162)
         local bottom = oy + server_h + auth_h + 26
         local minimum = math.max(oy + 343, bottom)
         native.ui_extent(form, minimum)
@@ -144,10 +146,11 @@ function M.show(owner, app, saved)
         native.ui_show(picture, not shell)
         if not shell then
             local unit = math.min(202, (span - 6) // 2)
+            kit.place(automatic, x, y, span, 26)
             kit.place(connect, x, y + auth_h - 66, unit, 30)
             kit.place(picture, x + unit + 6, y + auth_h - 66, unit, 30)
         end
-        kit.place(hint, x, y + (shell and 141 or 0), span, shell and auth_h - 166 or auth_h - 70)
+        kit.place(hint, x, y + (shell and 141 or 30), span, shell and auth_h - 166 or auth_h - 102)
         native.ui_text(hint, t(shell and "ssh_hint" or "rdp_info"))
     end
     kit.reflow(form, layout)
@@ -179,6 +182,7 @@ function M.show(owner, app, saved)
         index, kind, owner.invalid = i, row.kind, false
         owner.dirty = false
         native.ui_index(protocol, kind == "rdp" and 2 or 1)
+        native.ui_checked(automatic, kind == "rdp" and row.auto_view == true)
         for _, field in ipairs(fields) do
             snapshot[field] = tostring(row[field] or "")
             if field == "prompt" then snapshot[field] = util.lf(snapshot[field]):gsub("\n", "\r\n") end
@@ -208,6 +212,7 @@ function M.show(owner, app, saved)
         for _, field in ipairs(fields) do row[field] = util.trim(native.ui_text(edits[field])) end
         row.prompt = util.lf(row.prompt)
         if kind == "rdp" then
+            row.auto_view = native.ui_checked(automatic)
             row.user, row.fingerprint, row.key, row.secret = "", "", "", ""
         else row.secret = native.ui_text(edits.secret) end
         row.port = config.number("port", row.port)
@@ -248,6 +253,7 @@ function M.show(owner, app, saved)
                 local text = native.ui_text(event.id)
                 if text == snapshot[field] then return end
                 snapshot[field] = text
+                if field == "alias" or field == "host" or field == "port" then native.ui_checked(automatic, false) end
                 if field ~= "secret" and field ~= "alias" and field ~= "note" and field ~= "prompt" then
                     kit.mask(edits.secret, false)
                     snapshot.secret = ""
@@ -263,6 +269,7 @@ function M.show(owner, app, saved)
         native.ui_text(status, t("code_dirty"))
     end
     for _, id in pairs(edits) do kit.on(id, "change", changed) end
+    kit.on(automatic, "click", changed)
     -- Switch protocol without copying credentials from SSH to the RDP client.
     --@param event table Protocol dropdown selection.
     --@return nil No return value.
@@ -271,6 +278,7 @@ function M.show(owner, app, saved)
         local next_kind = native.ui_index(protocol) == 2 and "rdp" or "ssh"
         if next_kind == kind then return end
         kind = next_kind
+        native.ui_checked(automatic, false)
         for _, field in ipairs({ "user", "key", "secret", "fingerprint" }) do
             snapshot[field] = ""
             native.ui_text(edits[field], "")

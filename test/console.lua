@@ -65,10 +65,38 @@ local function visit()
     wait(620)
     print("echo", op(console,"text"))
     assert(op(console, "text"):find("console%-ready[\r\n]+console%-ready"))
+    op(console, "replace", "echo OK ready & echo WARNING check & echo ERROR failed")
+    op(console, "key", 13)
+    wait(540)
+    local draft = 'echo "pending text" %TEMP% /?'
+    op(console, "replace", draft)
+    local _, caret = op(console, "highlighted")
+    wait(170)
+    assert(op(console, "text"):sub(-#draft) == draft and op(console, "highlighted") == caret)
+    op(picker, "choose", 2)
+    wait(220)
+    op(console, "replace", 'Write-Output "test" $env:TEMP')
+    wait(180)
+    assert(op(console, "text"):find('Write-Output "test" $env:TEMP', 1, true))
     if arg[3] == "shots" then
         local width, height, pixels = driver.capture(assert(driver.find(main, "YacaWindow", t("options"))), true)
+        require("tools.png").write(util.join(output, "powershell.png"), width, height, pixels)
+    end
+    op(console, "highlight", 13, -1)
+    op(console, "replace", "")
+    op(picker, "choose", 3)
+    wait(200)
+    assert(op(console, "text"):sub(-#draft) == draft)
+    if arg[3] == "shots" then
+        local width, height, pixels = driver.capture(assert(driver.find(main, "YacaWindow", t("options"))), true)
+        local ink = require("yaca.ui.ink")
+        for _, name in ipairs({ "indigo", "sky", "purple", "green", "orange", "red" }) do
+            local color = ink[name][theme == "dark" and 2 or 1]
+            assert(pixels:find(string.pack(">I3", color), 1, true), "missing terminal color " .. name)
+        end
         require("tools.png").write(util.join(output, "terminal.png"), width, height, pixels)
     end
+    op(console, "highlight", caret - #draft, caret)
     op(console, "replace", "for /L %i in (1,1,100) do @echo line-%i")
     op(console, "key", 13)
     wait(690)

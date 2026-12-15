@@ -67,7 +67,7 @@ local function ignore(cancel) end
 --@effect Starts a loopback-only listener and invokes an echo command using the built-in client.
 --@error Rejects unknown cues, unsolicited check sounds, lost notifications or missing preference persistence.
 local function visit()
-    assert(#sound.events == 29)
+    assert(#sound.groups == 4 and #sound.events == 24)
     for _, name in ipairs(sound.events) do assert(native.ui_sound(name, 0) == false) end
     native.ui_sound = record
     local s = app.settings
@@ -77,7 +77,7 @@ local function visit()
         port = 40000 + string.unpack("<I2", native.random_bytes(2)) % 20000
         if server.start(s, port, "local-test", password, true) then break end
     end
-    assert(server.status().running and played[#played] == "ssh_start", "no startup cue")
+    assert(server.status().running and played[#played] == "notice", "no startup cue")
     played = {}
     server.watch(nil)
     assert(server.check(port))
@@ -90,18 +90,18 @@ local function visit()
     assert(not err and out:find("YACA_CUE_OK", 1, true), out)
     wait(300)
     print("SSH events", table.concat(played, ","))
-    assert(table.concat(played, ",") == "ssh_connect,ssh_signin,ssh_disconnect")
+    assert(table.concat(played, ",") == "ssh_connect,ssh_disconnect")
     assert(server.stop())
-    assert(played[4] == "ssh_stop")
-    assert(server.stop() and #played == 4)
+    assert(played[3] == "notice")
+    assert(server.stop() and #played == 3)
     for _, event in ipairs({ "reject", "full", "stopped" }) do
         sched.dispatch({ source = "sshd", id = 0, type = event })
     end
-    assert(table.concat(played, ",", 5) == "ssh_reject,ssh_full,ssh_error")
+    assert(table.concat(played, ",", 4) == "ssh_reject,ssh_reject,warning")
     assert(config.change(s, { sound_ssh_connect = false }))
     assert(not config.load(data).sound_ssh_connect)
     sched.dispatch({ source = "sshd", id = 0, type = "connect" })
-    assert(#played == 7)
+    assert(#played == 6)
     server.shutdown()
     native.ui_quit(0)
 end

@@ -571,6 +571,16 @@ test("independent remote targets", function()
     equal(loaded.remotes[2].note, "local note 2")
     equal(loaded.remotes[2].prompt, rows[2].prompt)
     assert(not loaded.source:find("dummy-secret", 1, true))
+    assert(not loaded.remotes[2].auto_view)
+    local separate = remote.blank("rdp")
+    separate.alias, separate.host = "separate", "localhost"
+    rows[1].auto_view, rows[2].auto_view, rows[4] = true, true, separate
+    assert(config.change(settings, { remotes = rows }))
+    local grants = assert(config.load(settings.data_dir))
+    assert(grants.remotes[2].auto_view and not grants.remotes[1].auto_view and not grants.remotes[4].auto_view)
+    assert(config.change(grants, { remotes = { separate } }))
+    local removed = assert(config.load(settings.data_dir))
+    assert(not removed.remotes[1].auto_view and not removed.source:find("AutoView=1", 1, true))
     rows[3].alias = "TEST-1"
     assert(not ssh.target(rows, "test-1"))
     equal(remote.issue(rows, 3, rows[3]), "alias_duplicate")

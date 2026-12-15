@@ -593,7 +593,7 @@ first go to model review.
   requesting chat at your request, effective from the next request; switching
   to Yolo still asks for confirmation according to **Confirm before switching
   to Yolo**.
-- **Allow the model to configure and start the SSH server** is in the
+- **Allow model control of the SSH server** is in the
   **Model** group of the **Temporary SSH server** page and is selected
   initially. Starting the server also requires that the **Shell and Lua**
   rule is not blocked.
@@ -639,9 +639,12 @@ ssh -p 2222 Administrator@192.168.1.20
 
 登录后得到一个 `cmd.exe` 命令提示符，也可以在 `ssh` 命令末尾直接附上一条命令。
 同时最多两个会话。服务器只接受密码登录，每次连接可试三次，空闲 10 分钟后断开，
-不提供文件传输和端口转发。可以在 **设置 > 提示音** 分别设置启停、
-客户端接入、登录、拒绝、已登录会话断开、连接数已满和故障的提示音。
-接入只表示收到了 SSH 客户端标识。检查可用性不会触发接入提示音。
+不提供文件传输和端口转发。**当前连接** 列出来源地址、端口和登录状态。
+选中一行后点击 **断开选中**，或点击 **全部断开**。确认后停止所列客户端的
+连接和命令，服务器继续监听。
+
+**设置 > 提示音 > 程序** 可分别设置客户端接入、拒绝和断开提示音。接入只表示
+收到了 SSH 客户端标识。启停使用提示信息音，故障使用警告音。
 
 ## 检查能否连通
 - **检查可用性** 从本机连接服务器，确认它在应答。本机能连通而其他电脑连不上时，
@@ -701,10 +704,13 @@ A signed-in user gets a `cmd.exe` command prompt, or can append a single
 command to the `ssh` command line. At most two sessions run at a time. The
 server accepts password sign-in only, allows three attempts per connection,
 disconnects after 10 idle minutes and offers no file transfer or port
-forwarding. In **Settings > Sounds** you can choose separate cues for startup,
-shutdown, client connection, sign-in, rejection, disconnection, a full server
-and server errors. A client connection means the SSH client identified itself.
-Checking availability does not trigger this sound.
+forwarding. **Current connections** lists addresses, ports and sign-in states.
+Select a row and click **Disconnect** or click **Disconnect all**. Confirming
+ends the listed connections and their commands. The server keeps listening.
+
+**Settings > Sounds > Application** offers tones for SSH connection, refusal
+and disconnection. A connection means the SSH client identified itself. Start
+and stop use the information tone. Faults use the warning tone.
 
 ## Checking that it can be reached
 - **Check availability** connects to the server from this computer to confirm
@@ -715,7 +721,7 @@ Checking availability does not trigger this sound.
   administrator rights, and Windows asks for confirmation.
 
 ## Letting the model manage the server
-**Allow the model to configure and start the SSH server**, in the **Model**
+**Allow model control of the SSH server**, in the **Model**
 group, is selected initially. While it is selected, the model can use the
 yaca tool to read the state, check availability, change the port and user
 name, and start or stop the server; starting also requires that the

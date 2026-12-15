@@ -48,7 +48,7 @@ f.case("Navigation and repeated launch", function(root, data)
     f.wait(1350)
     assert(stamp(options) ~= initial, "clock sample did not advance")
     local sounds = f.menu(main, 1213, "Sounds")
-    for _, cue in ipairs({ "SSH sign-in", "Client connected", "Server error" }) do
+    for _, cue in ipairs({ "SSH connected", "SSH refused", "SSH disconnected" }) do
         assert(op(f.control(sounds, "Button", cue), "point", 0) == 1, "clipped sound: " .. cue)
     end
     local key = util.hex(native.sha256(util.canonical(native.fs_full_path(data)):lower()))

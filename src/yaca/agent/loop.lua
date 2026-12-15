@@ -170,6 +170,10 @@ local function run_call(agent, call, context, result)
     local unchanged = kind == "write" and #paths > 0 and watch_targets(paths)
     local description = tool.describe(context, args)
     local decision, reason = permission.decide(agent.settings.permission, kind, paths, context.workspace, agent.settings.user_rules, call.name)
+    -- A per-desktop user grant covers one view in Std. Opening a connection, custom permission
+    -- rules, explicit denials and the repeat guard keep their ordinary checks.
+    if desktop and args.action == "view" and desktop.auto_view == true and not agent.parent
+        and agent.settings.permission == "standard" and decision == "review" then decision = "allow" end
     if desktop and decision ~= "deny" and (desktop.prompt or "") ~= "" then
         context.introduced = context.introduced or {}
         if not context.introduced[desktop] then
@@ -202,6 +206,7 @@ local function run_call(agent, call, context, result)
         local mode, rules = agent.settings.permission, agent.settings.user_rules
         local request = { tool = tool.name, kind = kind, description = description,
             desktop_view = desktop and args.action == "view" or nil,
+            desktop_auto = desktop and args.action == "view" and desktop.auto_view or nil,
             reason = reason, workspace = context.workspace, automatic = decision == "review",
             arguments = call.arguments, paths = paths, application = tool.name == "yaca" and args or nil }
         local answer = ask(agent, request)

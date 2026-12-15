@@ -164,9 +164,10 @@ build/host/lua.exe test/shells.lua
 | `test/display.lua` | 仅限独立联调宿主和私有桌面。向宿主自身投递 DPI 消息，在十二个设置页检查同级控件交叠及 GDI 数量。不得在复用的用户配置中运行 |
 | `test/drafts.lua` | 用下述私有桌面宿主，传 `zh light 192` 等语言、配色、DPI。核对 INI 修复草稿、软换行、空行、精细滚轮、末尾回填、随问和临时对话 |
 | `test/symbols.lua` | 同一类宿主，六档 DPI 下核对真实按钮中的图形，检查子代理图标三个圆是否闭合及底部留白 |
-| `test/console.lua` | 同一类宿主，本地 CMD 连续输出、受保护提示符、延迟输出、历史位置和解释器切换 |
-| `test/ssh_sounds.lua` | 同一类宿主，仅回环。内置 SSH 客户端与临时服务核对接入、登录、断开，替代音频输出记录事件 |
-| `test/rdp_view.lua` | 同一类宿主，传 `zh light openai` 或 `en dark anthropic`。使用进程内模拟的远程显示控件和回环服务，检查窗口身份、拒绝、权限变化、手动草稿和图片字节。不能替代实机已登录的远程会话验收 |
+| `test/console.lua` | 私有桌面宿主，本地 CMD 连续输出、受保护提示符、延迟输出、历史位置和解释器切换。传 `zh light shots` 或 `en dark shots` 检查终端配色 |
+| `test/ssh_sounds.lua` | 同一类宿主，内置 SSH 客户端与临时服务器仅在回环上核对接入、拒绝、断开和通用提示音。使用替身记录音频事件 |
+| `test/ssh_clients.lua` | 同一类宿主，启动两个回环客户端，核对取消、断开指定连接、编号失效、重新连接、全部断开和继续监听 |
+| `test/rdp_view.lua` | 同一类宿主，传 `zh light openai` 或 `en dark anthropic`。使用模拟远程显示控件和回环服务核对身份、拒绝、手动草稿、按连接授权、撤销、权限变化和图片字节。不能替代实机已登录的远程会话验收 |
 | `test/settings_layout.lua` | 使用同样的私有桌面和全新 `build/display-<十六进制编号>/lua.exe`。传入 `zh light 790x620x96` 等语言、主题和窗口尺寸，检查十二类设置及临时服务器、RDP、编辑连接、选择渠道。检查同级控件重叠和整页横向滚动，客户区达到 774 × 564 逻辑像素时另检整页纵向滚动。第四参数 `shots` 可选，仅使用离线示例，截图可能含测试机路径与地址，不纳入发行包。 |
 | `test/workflow.lua` | 悬浮标记、分隔条、命令、快捷键、致谢、备份、运行中改名和 RDP 权限 |
 | `test/live.lua` | 仅明确授权实测时设置 `YACA_LIVE_PROFILE` 指向本机使用 Windows 保护的 DeepSeek 配置。第一参数为 exe 路径，第二参数留空验证五轮及随问，传 `review` 验证独立审批和中文多工具任务，传 `manage` 验证真实模型控制程序。使用独立工作目录和临时配置，产生 API 费用，未配置时跳过 |

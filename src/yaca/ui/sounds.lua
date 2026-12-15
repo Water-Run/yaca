@@ -2,7 +2,7 @@
 Author: WaterRun
 Date: 2026-12-15
 File: sounds.lua
-Description: Settings page for notification cues: the master switch that applies after a restart, the volume, and four groups of events in two columns, each with a switch and a preview button.
+Description: Four adaptive groups of notification settings with per-event switches and playback, live volume and a master switch applied at startup.
 ]]
 
 local native = require("yaca.native")
@@ -106,8 +106,8 @@ function M.show(owner, app, saved)
             local n = i > 3 and lower_cols or 1
             lines[i] = (#group.rows + n - 1) // n
         end
-        local row_count = wide and upper_rows + lines[4] + lines[5] or math.max(lines[1] + lines[2], lines[3]) + lines[4] + lines[5]
-        local headers = (wide and 3 or 4) * 34 + 3
+        local row_count = (wide and upper_rows or math.max(lines[1] + lines[2], lines[3])) + lines[4]
+        local headers = (wide and 2 or 3) * 34 + 3
         local pitch = math.max(25, math.min(34, (h - top - headers) // row_count))
         local first = (w - 12) // columns
         local lower_top = top + 34 + upper_rows * pitch
@@ -123,8 +123,12 @@ function M.show(owner, app, saved)
             end
             local gx, gy = kit.group(form, i + 1, group.title, 12 + side * first, start, width, 27 + lines[i] * pitch)
             for index, row in ipairs(group.rows) do
-                local left = gx + (index - 1) // lines[i] * step
-                local line = gy + (index - 1) % lines[i] * pitch
+                local cell = index - 1
+                if i == 4 and lower_cols >= 3 and row.event:match("^ssh_") then
+                    cell = (lower_cols - 1) * lines[i] + index - (#group.rows - 2)
+                end
+                local left = gx + cell // lines[i] * step
+                local line = gy + cell % lines[i] * pitch
                 kit.place(row.check, left, line, step - 39 - button, 25)
                 kit.place(row.play, left + step - 36 - button, line, button, 25)
             end

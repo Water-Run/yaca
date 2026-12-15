@@ -2,7 +2,7 @@
 Author: WaterRun
 Date: 2026-12-15
 File: rdp_view.lua
-Description: Test one approved RDP image through the real desktop, permission and model message pipeline using a synthetic presentation window and a loopback service.
+Description: Test manual and per-profile RDP sharing through the desktop, permission and model message pipeline with a synthetic presentation window and a loopback service.
 ]]
 
 package.path = "src/?.lua;" .. package.path
@@ -185,8 +185,58 @@ local function visit()
     op(assert(driver.find(manual, "Button", t("rdp_attach"))), "click")
     wait(230)
     assert(chat.window.images and #chat.window.images == 1 and not driver.request(60), "manual image not held as draft")
+    app.menu(1210)
+    wait(180)
+    local auto = assert(driver.find(section, "Button", t("rdp_auto")))
+    assert(op(auto, "checked") == 0, "auto sharing was not off by default")
+    op(auto, "click")
+    wait(100)
+    op(assert(driver.find(main, "Button", t("save"))), "click")
+    wait(300)
+    assert(config.load(data, true).remotes[1].auto_view, "grant not persisted")
+    app.menu(1001)
+    wait(180)
+    local direct = app.tabs.active.chat
+    assert(direct ~= chat and not direct.window.images)
+    direct.settings.permission = "standard"
+    assert(loop.submit(direct.agent, "Inspect one authorized frame"))
+    local start, offer = request()
+    assert(offer:find("On-demand aliases: lab", 1, true) and not offer:find(encoded, 1, true))
+    f.answer(start, f.stream(protocol, nil, { { "rdp", { target = "lab", action = "view" }, "automatic" } }))
+    local complete, payload = request()
+    assert(payload:find(encoded, 1, true) and not driver.find(0, "YacaWindow", title), "direct frame missing")
+    f.answer(complete, f.stream(protocol, "AUTOMATIC_OK"))
+    for _ = 1, 100 do if not direct.agent.running then break end wait(70) end
+    assert(not direct.agent.running)
+    app.menu(1001)
+    wait(160)
+    local blocked = app.tabs.active.chat
+    blocked.settings.permission = "readonly"
+    assert(loop.submit(blocked.agent, "Do not share images"))
+    local first, limited = request()
+    assert(not limited:find("On-demand aliases: lab", 1, true))
+    f.answer(first, f.stream(protocol, nil, { { "rdp", { target = "lab", action = "view" }, "blocked" } }))
+    local follow, refused = request()
+    assert(not refused:find(encoded, 1, true) and not driver.find(0, "YacaWindow", title))
+    f.answer(follow, f.stream(protocol, "BLOCKED_OK"))
+    for _ = 1, 100 do if not blocked.agent.running then break end wait(70) end
     driver.sample_desktop(false)
-    print("RDP preview, identity, explicit share, denial, changed permissions and draft checks PASS", protocol)
+    app.menu(1210)
+    wait(200)
+    local host = assert(driver.find(section, "Edit", nil, 2))
+    assert(op(host, "text") == "127.0.0.1")
+    op(host, "text", "127.0.0.2")
+    wait(170)
+    assert(op(auto, "checked") == 0, "grant followed a changed server")
+    op(assert(driver.find(main, "Button", t("cancel"))), "click")
+    wait(160)
+    assert(op(auto, "checked") == 1, "cancel did not restore the saved grant")
+    op(auto, "click")
+    wait(100)
+    op(assert(driver.find(main, "Button", t("save"))), "click")
+    wait(270)
+    assert(not config.load(data, true).remotes[1].auto_view, "revocation not persisted")
+    print("RDP preview, identity, one-frame grants, revocation, permission and draft checks PASS", protocol)
     native.ui_quit(0)
 end
 

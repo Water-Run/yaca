@@ -835,9 +835,9 @@ M.ssh = {
 
 M.rdp = {
     name = "rdp", kind = "exec",
-    description = "Open a saved Remote Desktop alias, or request one user-approved image of it with action=view. The user handles sign-in and chooses the image. No keyboard, mouse or credential access.",
+    description = "Open a saved Remote Desktop alias, or use action=view for one frame. A saved grant permits on-demand capture, otherwise the user reviews each frame. The user handles sign-in. No keyboard, mouse or credential access.",
     parameters = schema({ target = { type = "string", description = "Saved RDP alias." },
-        action = { type = "string", enum = json.array({ "open", "view" }), description = "Open the client (default) or ask the user to share one image." } }, { "target" }),
+        action = { type = "string", enum = json.array({ "open", "view" }), description = "Open the client (default) or request a current frame." } }, { "target" }),
     -- The desktop action has no local file operands.
     --@param context table Active task.
     --@param args table Validated alias.
@@ -857,7 +857,7 @@ M.rdp = {
     --@param args table Requested alias and optional operation.
     --@return string Launch or approval result, without image bytes or credentials.
     --@return boolean True on failure.
-    --@effect Opens an RDP window or waits for an explicit single-image share in the requesting chat.
+    --@effect Opens an RDP window or requests one image under the saved profile's sharing policy.
     run = function(context, args)
         local row = connections.desktop(context.ssh, args.target)
         if args.action == "view" then
@@ -971,6 +971,12 @@ function M.definitions(mode, user, shells, remote, settings)
             if name == "ssh" then description = description .. " Target aliases: " .. table.concat(aliases, ", ") end
             local parameters = tool.parameters
             if name == "rdp" then
+                local automatic = {}
+                for _, alias in ipairs(desktops) do
+                    local row = connections.desktop(remote, alias)
+                    if row and row.auto_view then automatic[#automatic + 1] = alias end
+                end
+                if #automatic > 0 then description = description .. " On-demand aliases: " .. table.concat(automatic, ", ") end
                 parameters = schema({ target = { type = "string", enum = json.array(desktops) },
                     action = tool.parameters.properties.action }, { "target" })
             end

@@ -9,6 +9,7 @@ local native = require("yaca.native")
 local kit = require("yaca.ui.kit")
 local sched = require("yaca.sched")
 local util = require("yaca.util")
+local ink = require("yaca.ui.ink")
 local t = require("yaca.i18n").t
 local M = {}
 
@@ -18,6 +19,84 @@ local M = {}
 local function decode(text)
     local value = utf8.len(text) and text or native.text_decode(text, "oem")
     return util.lf(util.valid_utf8(value:gsub("\27%[[%d;?]*[a-zA-Z]", ""):gsub("%z", "")))
+end
+
+-- Count RichEdit character positions in UTF-8 text whose line endings have already been normalized.
+--@param text string Valid UTF-8 text with LF breaks.
+--@return integer Number of UTF-16 code units.
+local function units(text)
+    local _, pairs = text:gsub("[\240-\244]", "")
+    return utf8.len(text) + pairs
+end
+
+-- Add one colored range without changing terminal text or its protected boundary.
+--@param spans table Destination array of native token positions.
+--@param first integer First UTF-16 position.
+--@param last integer Exclusive end position.
+--@param color table Foreground pair for both themes.
+--@param bold boolean|nil Emphasize prompts and command names.
+--@return nil No return value.
+--@effect Appends one nonempty range.
+local function mark(spans, first, last, color, bold)
+    if last > first then spans[#spans + 1] = { first, last, color[1], color[2], bold and 1 or 0, 0 } end
+end
+
+-- Recognize simple shell tokens without interpreting or expanding any input.
+--@param spans table Colored ranges to extend.
+--@param first integer UTF-16 start of the command.
+--@param text string Single typed or submitted command.
+--@param cmd boolean True for cmd.exe syntax.
+--@return nil No return value.
+--@effect Colors the executable, options, quoted strings, variables, pipes and comments.
+local function command(spans, first, text, cmd)
+    local pos, head, limit = 1, true, #spans + 512
+    while pos <= #text and #spans < limit do
+        local c, stop, color, bold = text:sub(pos, pos), nil, nil, false
+        if c:match("%s") then
+            stop = text:match("^%s+()", pos)
+        elseif c == "#" and not cmd then
+            stop, color = #text + 1, ink.muted
+        elseif c == '"' or c == "'" and not cmd then
+            local quote = text:find(c, pos + 1, true)
+            stop, color, head = (quote or #text) + 1, ink.green, false
+        elseif c:match("[|&;<>]") then
+            stop, color, head = pos + 1, ink.orange, c ~= ">" and c ~= "<"
+        else
+            stop = text:match(cmd and '^[^%s"|&<>;]+()' or [[^[^%s"'|&<>;]+()]], pos)
+            local token = text:sub(pos, stop - 1)
+            if cmd and head and token:lower() == "rem" then stop, color = #text + 1, ink.muted
+            elseif cmd and token:find("%%[^%%]+%%") or not cmd and c == "$" then color = ink.purple
+            elseif head then color, bold = ink.sky, true
+            elseif c == "-" or cmd and c == "/" then color = ink.purple
+            elseif tonumber(token) then color = ink.gold end
+            head = false
+        end
+        local last = first + units(text:sub(pos, stop - 1))
+        if color then mark(spans, first, last, color, bold) end
+        pos, first = stop, last
+    end
+end
+
+-- Decorate diagnostic lines only, with a bounded pass for unusually large process bursts.
+--@param spans table Destination for foreground ranges.
+--@param first integer Starting UTF-16 offset of this output batch.
+--@param text string Decoded process output.
+--@return nil No return value.
+--@effect Appends severity colors without interpreting terminal escape codes.
+local function diagnostics(spans, first, text)
+    local limit = #spans + 256
+    for line in text:gmatch("[^\n]*\n?") do
+        if #spans >= limit then break end
+        local lead = line:sub(1, 96)
+        local tag = (lead:match("^%s*%[?([%a]+)") or ""):upper()
+        local color
+        if tag == "ERROR" or tag == "FATAL" or tag == "FAILED" or tag == "FAIL" or lead:find("^%s*错误") then color = ink.red
+        elseif tag == "WARN" or tag == "WARNING" or lead:find("^%s*警告") then color = ink.orange
+        elseif tag == "OK" or tag == "SUCCESS" or tag == "PASS" or lead:find("^%s*成功") then color = ink.green end
+        local last = first + units(line)
+        if color then mark(spans, first, last, color) end
+        first = last
+    end
 end
 
 -- Install a line-oriented terminal on the interpreter page, without starting a process on selection.
@@ -52,24 +131,88 @@ function M.create(owner, form, app, names, installed)
         native.ui_enable(stop, selected.id ~= nil)
     end
 
-    -- Coalesce pipe bursts and cap retained display text independently of the process output limit.
-    --@param row table Interpreter session.
-    --@param text string UTF-8 text to display.
+
+    local delayed
+    -- Color only the modified suffix or all retained ranges when switching interpreters or themes.
+    --@param first integer|nil First modified UTF-16 position. Omit for a complete refresh.
+    --@param additions table|nil New output and command ranges, or nil for a full refresh.
     --@return nil No return value.
-    --@effect Appends only to the matching shell, clipping old output at a UTF-8 boundary.
-    local function append(row, text)
+    --@effect Changes RichEdit attributes while preserving the selection and scroll anchor.
+    local function paint(first, additions)
+        if delayed then delayed() delayed = nil end
+        if not selected then return end
+        local spans = {}
+        local prompt, input = native.ui_terminal(console, "bounds")
+        local retained = additions or selected.spans
+        table.move(retained, 1, #retained, 1, spans)
+        mark(spans, prompt, input, ink.indigo, true)
+        local draft = native.ui_terminal(console, "read")
+        if #draft <= 16384 then command(spans, input, draft, selected.name == "cmd") end
+        native.ui_tokens(console, spans, first or 0)
+    end
+    -- Style a burst of native input without redrawing the scrollback on every keystroke.
+    --@param event table Editable line change.
+    --@return nil No return value.
+    --@effect Schedules one suffix update for the active interpreter.
+    kit.on(console, "change", function(event)
+        if delayed then return end
+        -- Re-evaluate the command at the latest prompt, including output received in the interim.
+        --@param none Captures the active console.
+        --@return nil No return value.
+        --@effect Clears the timer and applies the live command palette.
+        delayed = sched.after(45, function()
+            delayed = nil
+            paint(native.ui_terminal(console, "bounds"), {})
+        end)
+    end)
+    -- Recolor the current interpreter without executing its history.
+    --@param event table Font or palette notification.
+    --@return nil No return value.
+    --@effect Reuses this interpreter's own token positions.
+    kit.on(console, "restyle", function(event) paint() end)
+
+    -- Coalesce output, retain a bounded set of color runs and keep their offsets aligned on trim.
+    --@param row table Interpreter session.
+    --@param text string Valid UTF-8 log fragment.
+    --@param style string|table|nil Command echo, diagnostic color pair or plain process output.
+    --@return nil No return value.
+    --@effect Appends only to the matching shell and colors the modified suffix.
+    local function append(row, text, style)
         if text == "" then return end
         local separator = row.log ~= "" and row.log:sub(-1) ~= "\n"
+        local first, added = row.units, {}
+        row.units = first + units(text)
+        if style == "command" then
+            local cursor = first + (separator and 1 or 0)
+            mark(added, cursor, cursor + #row.prompt, ink.indigo, true)
+            command(added, cursor + #row.prompt, text:sub(#row.prompt + (separator and 2 or 1), -2), row.name == "cmd")
+        elseif style then mark(added, first, row.units, style)
+        else diagnostics(added, first, text) end
+        table.move(added, 1, #added, #row.spans + 1, row.spans)
+        if #row.spans > 3072 then row.spans = table.move(row.spans, #row.spans - 2047, #row.spans, 1, {}) end
         row.log = row.log .. text
         local trim = #row.log > 384 * 1024
-        if trim then row.log = row.log:sub(utf8.offset(row.log, 0, #row.log - 256 * 1024)) end
+        if trim then
+            local cut = utf8.offset(row.log, 0, #row.log - 256 * 1024)
+            local removed, kept = units(row.log:sub(1, cut - 1)), {}
+            row.log, row.units = row.log:sub(cut), row.units - removed
+            for _, span in ipairs(row.spans) do
+                if span[1] >= removed then
+                    span[1], span[2] = span[1] - removed, span[2] - removed
+                    kept[#kept + 1] = span
+                end
+            end
+            row.spans = kept
+        end
         if row ~= selected then return end
         if trim then
             local draft = native.ui_terminal(console, "read")
             native.ui_terminal(console, "reset", row.log, row.prompt)
             native.ui_terminal(console, "edit", draft)
+            paint()
         else
             native.ui_terminal(console, "append", text, separator)
+            paint(first, added)
         end
     end
 
@@ -98,7 +241,7 @@ function M.create(owner, form, app, names, installed)
         local options = row.marker and (' /D /Q /K "prompt ' .. row.marker .. '"') or " -NoLogo -NoProfile -NoExit -Command -"
         row.cwd = app.workspace
         local id, reason = native.proc_start('"' .. path .. '"' .. options, row.cwd, nil, true)
-        if not id then append(row, tostring(reason) .. "\n") return false end
+        if not id then append(row, tostring(reason) .. "\n", ink.red) return false end
         row.id = id
         -- Deliver process notifications only while this session owns the same numeric id.
         --@param event table Native output, completed write, limit or process exit.
@@ -118,13 +261,13 @@ function M.create(owner, form, app, names, installed)
                 return
             elseif event.type == "sent" then
                 row.writing = nil
-                if event.number == 0 then append(row, t("terminal_end", 1) .. "\n") end
-            elseif event.type == "limit" then flush(row) append(row, t("terminal_limit") .. "\n")
+                if event.number == 0 then append(row, t("terminal_end", 1) .. "\n", ink.red) end
+            elseif event.type == "limit" then flush(row) append(row, t("terminal_limit") .. "\n", ink.red)
             elseif event.type == "exit" then
                 sched.off("proc", id)
                 row.id, row.writing = nil, nil
                 flush(row)
-                append(row, "\n" .. t("terminal_end", event.number) .. "\n")
+                append(row, "\n" .. t("terminal_end", event.number) .. "\n", event.number == 0 and ink.green or ink.red)
             end
             refresh()
         end)
@@ -144,16 +287,16 @@ function M.create(owner, form, app, names, installed)
         end
         local bytes = row.name == "pwsh" and text or native.text_ansi(text, 1)
         if not bytes or row.name ~= "pwsh" and native.text_decode(bytes, "oem") ~= text then
-            append(row, t("terminal_encoding") .. "\n")
+            append(row, t("terminal_encoding") .. "\n", ink.red)
             return
         end
         if not row.id and not launch(row) then return end
         local ok, reason = native.proc_write(row.id, bytes .. "\r\n")
-        if not ok then append(row, tostring(reason) .. "\n") return end
+        if not ok then append(row, tostring(reason) .. "\n", ink.red) return end
         row.writing = true
         flush(row)
         native.ui_terminal(console, "edit", "")
-        append(row, (row.log ~= "" and row.log:sub(-1) ~= "\n" and "\n" or "") .. row.prompt .. text .. "\n")
+        append(row, (row.log ~= "" and row.log:sub(-1) ~= "\n" and "\n" or "") .. row.prompt .. text .. "\n", "command")
         if text ~= "" and row.history[#row.history] ~= text then
             row.history[#row.history + 1] = text
             if #row.history > 60 then table.remove(row.history, 1) end
@@ -172,6 +315,7 @@ function M.create(owner, form, app, names, installed)
         if not row.cursor then row.temp, row.cursor = native.ui_terminal(console, "read"), #row.history + 1 end
         row.cursor = math.max(1, math.min(#row.history + 1, row.cursor + event.number))
         native.ui_terminal(console, "edit", row.history[row.cursor] or row.temp)
+        paint(native.ui_terminal(console, "bounds"), {})
     end)
     -- Stop only the selected process and any children in its job.
     --@param event table Stop button activation.
@@ -183,10 +327,11 @@ function M.create(owner, form, app, names, installed)
     --@return nil No return value.
     --@effect Removes buffered output and restores focus to the command line.
     kit.on(clear, "click", function(event)
-        selected.log, selected.chunks = "", {}
+        selected.log, selected.chunks, selected.units, selected.spans = "", {}, 0, {}
         local draft = native.ui_terminal(console, "read")
         native.ui_terminal(console, "reset", "", selected.prompt)
         native.ui_terminal(console, "edit", draft)
+        paint()
         native.ui_focus(console)
     end)
 
@@ -200,10 +345,11 @@ function M.create(owner, form, app, names, installed)
             selected.draft = native.ui_terminal(console, "read")
             selected.anchor = native.ui_terminal(console, "position")
         end
-        states[name] = states[name] or { name = name, prompt = name .. ">> ", history = {}, log = "", draft = "", chunks = {} }
+        states[name] = states[name] or { name = name, prompt = name .. ">> ", units = 0, spans = {}, history = {}, log = "", draft = "", chunks = {} }
         selected = states[name]
         native.ui_terminal(console, "reset", selected.log, selected.prompt)
         native.ui_terminal(console, "edit", selected.draft)
+        paint()
         if selected.anchor then native.ui_terminal(console, "restore", selected.anchor) end
         refresh()
     end
@@ -227,6 +373,7 @@ function M.create(owner, form, app, names, installed)
     --@return nil No return value.
     --@effect Detaches callbacks before terminating child jobs.
     function owner.cancel()
+        if delayed then delayed() delayed = nil end
         for _, row in pairs(states) do
             if row.timer then row.timer() row.timer = nil end
             if row.id then sched.off("proc", row.id) native.proc_kill(row.id) row.id = nil end

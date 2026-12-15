@@ -473,7 +473,7 @@ local function agent_ui(app)
         --@param context table Active loop with a cancellable tool request.
         --@return string Share status without image bytes.
         --@return boolean True if the user declined or the destination changed.
-        --@effect Waits for a user-selected image in this chat's own preview.
+        --@effect Applies the saved target's grant or shows this chat's private preview.
         rdp_view = function(row, context)
             return require("yaca.ui.desktop").request(app, row, context)
         end,

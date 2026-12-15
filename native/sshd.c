@@ -157,6 +157,8 @@ typedef struct sshd_channel {
 
 /* @struct sshd_session State of one accepted connection, owned by its session thread.
  * @field socket SOCKET Nonblocking connected socket.
+ * @field serial DWORD Process-local connection identity, independent of the socket and reusable table slot.
+ * @field disconnect LONG Set by the local UI while holding the registry lock.
  * @field peer char[64] Client address and port for events.
  * @field reason char[128] Why the connection ended, for the status note.
  * @field deadline DWORD Tick count by which the pending read must complete.
@@ -195,6 +197,8 @@ typedef struct sshd_channel {
  */
 typedef struct sshd_session {
   SOCKET socket;
+  DWORD serial;
+  volatile LONG disconnect;
   char peer[64];
   char reason[128];
   DWORD deadline, last;
@@ -223,7 +227,9 @@ typedef struct sshd_session {
 } sshd_session;
 
 /* @struct sshd_state Process-wide server state shared by Lua, the listener and the sessions.
- * @field lock CRITICAL_SECTION Guards the text fields; counters use interlocked operations.
+ * @field lock CRITICAL_SECTION Guards the text fields and the live client registry.
+ * @field clients sshd_session*[SSHD_SESSIONS] Borrowed session pointers removed before socket closure.
+ * @field sequence DWORD Last assigned identity, preserved across listener restarts.
  * @field ready int Nonzero after Winsock and the lock were initialized.
  * @field stop LONG Set to ask the listener and every session to end.
  * @field running LONG Nonzero while the listener thread owns the socket.
@@ -242,6 +248,8 @@ typedef struct sshd_session {
  */
 typedef struct sshd_state {
   CRITICAL_SECTION lock;
+  sshd_session *clients[SSHD_SESSIONS];
+  DWORD sequence;
   int ready;
   volatile LONG stop, running;
   HANDLE listener;
@@ -253,6 +261,32 @@ typedef struct sshd_state {
 } sshd_state;
 
 static sshd_state g_sshd;
+
+/* Register a socket before its worker starts or retire it before closing its handle.
+ * @param s sshd_session* Session whose lifetime includes this call.
+ * @param add int Nonzero to reserve a slot, zero to remove the exact pointer.
+ * @return int result Nonzero if the registry changed.
+ * @effect Publishes an opaque identity and notifies the local panel after releasing the lock.
+ * @ownership The listener or worker retains sole ownership of the socket and allocation.
+ */
+static int register_client(sshd_session *s, int add)
+{
+  int changed = 0;
+  EnterCriticalSection(&g_sshd.lock);
+  for (int i = 0; i < SSHD_SESSIONS; ++i) {
+    if (g_sshd.clients[i] != (add ? NULL : s)) continue;
+    if (add) {
+      if (!++g_sshd.sequence) ++g_sshd.sequence;
+      s->serial = g_sshd.sequence;
+    }
+    g_sshd.clients[i] = add ? s : NULL;
+    changed = 1;
+    break;
+  }
+  LeaveCriticalSection(&g_sshd.lock);
+  if (changed) yaca_event_push("sshd", 0, "clients", 0, NULL, 0);
+  return changed;
+}
 
 /* @struct sshd_reader Bounds-checked cursor over a received payload.
  * @field at const_unsigned_char* Next unread byte.
@@ -591,7 +625,7 @@ static int net_fill(sshd_session *s)
   s->raw_start = s->raw_end = 0;
   for (;;) {
     int got;
-    if (g_sshd.stop) return session_fail(s, "server stopped");
+    if (g_sshd.stop || s->disconnect) return session_fail(s, "connection stopped");
     if ((LONG)(GetTickCount() - s->deadline) >= 0) return session_fail(s, "timed out");
     got = recv(s->socket, (char *)s->raw, SSHD_RAW, 0);
     if (got > 0) { s->raw_end = (size_t)got; return 0; }
@@ -632,6 +666,7 @@ static int net_send(sshd_session *s, const unsigned char *data, size_t size)
 {
   DWORD started = GetTickCount();
   while (size) {
+    if (s->disconnect) return session_fail(s, "connection stopped");
     int sent = send(s->socket, (const char *)data, size > 65536 ? 65536 : (int)size, 0);
     if (sent > 0) {
       data += sent;
@@ -1830,6 +1865,7 @@ static void serve(sshd_session *s)
 {
   for (;;) {
     int busy = 0, ready, type;
+    if (s->disconnect) return;
     if (g_sshd.stop) { drop(s, REASON_BY_APPLICATION, "server stopped"); return; }
     if (GetTickCount() - s->last >= SSHD_IDLE_MS) { drop(s, REASON_BY_APPLICATION, "idle timeout"); return; }
     if (pump(s, &busy)) return;
@@ -1840,7 +1876,7 @@ static void serve(sshd_session *s)
     if (!ready) continue;
     s->deadline = GetTickCount() + SSHD_PACKET_MS;
     type = read_packet(s);
-    if (type < 0 || dispatch(s, type)) return;
+    if (type < 0 || s->disconnect || dispatch(s, type)) return;
   }
 }
 
@@ -1864,7 +1900,11 @@ static DWORD WINAPI session_main(LPVOID argument)
   mbedtls_ctr_drbg_init(&s->drbg);
   if (mbedtls_ctr_drbg_seed(&s->drbg, mbedtls_entropy_func, &s->entropy, personal, sizeof(personal) - 1) == 0
       && handshake(s) == 0 && authenticate(s) == 0) {
-    s->authenticated = 1;
+    EnterCriticalSection(&g_sshd.lock);
+    s->authenticated = !s->disconnect && !g_sshd.stop;
+    LeaveCriticalSection(&g_sshd.lock);
+  }
+  if (s->authenticated) {
     InterlockedIncrement(&g_sshd.sessions);
     state_note(g_sshd.peer, sizeof(g_sshd.peer), NULL, s->peer);
     yaca_event_push("sshd", 0, "login", g_sshd.sessions, s->peer, strlen(s->peer));
@@ -1872,6 +1912,7 @@ static DWORD WINAPI session_main(LPVOID argument)
   }
   channel_release(s);
   if (s->authenticated) InterlockedDecrement(&g_sshd.sessions);
+  register_client(s, 0);
   shutdown(s->socket, SD_BOTH);
   closesocket(s->socket);
   if (s->authenticated && !g_sshd.stop)
@@ -1930,10 +1971,16 @@ static DWORD WINAPI listener_main(LPVOID argument)
     }
     s->socket = client;
     memcpy(s->peer, peer, sizeof(peer));
+    if (!register_client(s, 1)) {
+      closesocket(client);
+      free(s);
+      continue;
+    }
     InterlockedIncrement(&g_sshd.connections);
     thread = CreateThread(NULL, 0, session_main, s, 0, NULL);
     if (!thread) {
       InterlockedDecrement(&g_sshd.connections);
+      register_client(s, 0);
       closesocket(client);
       free(s);
       continue;
@@ -2239,6 +2286,78 @@ static int l_sshd_status(lua_State *L)
   return 1;
 }
 
+/* @struct client_info Small non-secret snapshot used outside the registry lock.
+ * @field serial DWORD Session identity valid only in this process.
+ * @field peer char[64] Numeric address and client port.
+ * @field authenticated int Whether the session has signed in.
+ * @field closing int Whether a local disconnect has already been requested.
+ */
+typedef struct client_info {
+  DWORD serial;
+  char peer[64];
+  int authenticated, closing;
+} client_info;
+
+/* Lua: sshd_clients() snapshots the live connections for the local settings page.
+ * @param L lua_State* No arguments.
+ * @return int result One array of identities, endpoints and authentication states.
+ * @ownership Copies all data before unlocking. Lua never receives a socket or worker pointer.
+ */
+static int l_sshd_clients(lua_State *L)
+{
+  client_info items[SSHD_SESSIONS];
+  int count = 0;
+  if (g_sshd.ready) {
+    EnterCriticalSection(&g_sshd.lock);
+    for (int i = 0; i < SSHD_SESSIONS; ++i) {
+      sshd_session *s = g_sshd.clients[i];
+      if (!s) continue;
+      client_info *row = &items[count++];
+      row->serial = s->serial;
+      memcpy(row->peer, s->peer, sizeof(row->peer));
+      row->authenticated = s->authenticated;
+      row->closing = s->disconnect != 0;
+    }
+    LeaveCriticalSection(&g_sshd.lock);
+  }
+  lua_createtable(L, count, 0);
+  for (int i = 0; i < count; ++i) {
+    lua_createtable(L, 0, 4);
+    lua_pushinteger(L, items[i].serial); lua_setfield(L, -2, "id");
+    lua_pushstring(L, items[i].peer); lua_setfield(L, -2, "peer");
+    lua_pushboolean(L, items[i].authenticated); lua_setfield(L, -2, "authenticated");
+    lua_pushboolean(L, items[i].closing); lua_setfield(L, -2, "closing");
+    lua_rawseti(L, -2, i + 1);
+  }
+  return 1;
+}
+
+/* Lua: sshd_disconnect(id) requests termination of one previously displayed client.
+ * @param L lua_State* The process-local connection identity from sshd_clients.
+ * @return int result One boolean, false for a stale or already closing connection.
+ * @effect Interrupts the matching worker's socket. The listener and other clients stay active.
+ * @ownership The worker closes its own socket and releases its process and memory.
+ */
+static int l_sshd_disconnect(lua_State *L)
+{
+  lua_Integer id = luaL_checkinteger(L, 1);
+  int changed = 0;
+  if (g_sshd.ready) {
+    EnterCriticalSection(&g_sshd.lock);
+    for (int i = 0; i < SSHD_SESSIONS; ++i) {
+      sshd_session *s = g_sshd.clients[i];
+      if (!s || s->serial != id || s->disconnect) continue;
+      InterlockedExchange(&s->disconnect, 1);
+      shutdown(s->socket, SD_BOTH);
+      changed = 1;
+      break;
+    }
+    LeaveCriticalSection(&g_sshd.lock);
+  }
+  lua_pushboolean(L, changed);
+  return 1;
+}
+
 /* Lua: sshd_fingerprint(key_path) returns the fingerprint of an existing host key without creating one.
  * @param L lua_State* Absolute host key path.
  * @return int result The "SHA256:..." string, or nil and a message when the file is missing or invalid.
@@ -2469,6 +2588,8 @@ static const luaL_Reg sshd_functions[] = {
   {"sshd_start", l_sshd_start},
   {"sshd_stop", l_sshd_stop},
   {"sshd_status", l_sshd_status},
+  {"sshd_clients", l_sshd_clients},
+  {"sshd_disconnect", l_sshd_disconnect},
   {"sshd_fingerprint", l_sshd_fingerprint},
   {"sshd_probe", l_sshd_probe},
   {"sshd_addresses", l_sshd_addresses},

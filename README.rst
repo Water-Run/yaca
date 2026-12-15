@@ -899,7 +899,9 @@ or ``powershell>>`` and press ``Enter``. Up and Down recall commands.
 Scroll up to read earlier output and return to the bottom to follow
 new output. Each shell keeps its own directory, variables and draft.
 **Clear** empties the display. **Stop** ends the process. The terminal
-runs under your Windows account.
+runs under your Windows account. Colors distinguish prompts, commands,
+options, quoted text and variables. The terminal also highlights common
+error, warning and success messages.
 
 .. image:: docs/images/en/shells.png
    :alt: Selecting CMD and entering a command in the terminal
@@ -1014,11 +1016,20 @@ can remove it from the last active chat before sending. Keep the
 client opened by yaca visible. If it cannot provide a view, click
 **Choose image** and select a local PNG or JPEG file.
 
-The main model can also request a single image with the ``view``
-action of ``rdp``. Select the picture and click **Send image** each
-time. It goes to the current model and is saved with the chat. Check
-that the model supports images. Cancel to share nothing. This feature
-does not stream the desktop or send keystrokes or mouse actions.
+The main model can request one frame with the ``view`` action of ``rdp``.
+By default, review the picture and click **Send image** or cancel.
+For direct access, select the saved RDP connection, check **Allow
+on-demand images for this RDP profile** and save. The model can then
+request a current frame of that remote window, one at a time. Clear the
+box and save to revoke access. Changing the alias, host or port clears
+the grant. With a grant, ``Std`` allows the primary model to request a
+frame directly in the active chat. ``Readonly`` blocks the request and
+``User`` still applies the Shell rule.
+
+    **Caution**  Images go to the current model and are saved in the
+    chat. Hide sensitive content and check that the model supports
+    images before enabling access. The grant does not include keyboard
+    input, mouse control or continuous sharing.
 
 The second tab of the same page is the **Temporary SSH server**, also
 opened by **Tools > Temporary SSH server**. It lets another computer
@@ -1045,6 +1056,11 @@ command line. At most two sessions run at a time. The server accepts
 password sign-in only, offers no file transfer or port forwarding, and
 full-screen programs do not work.
 
+**Current connections** lists client addresses, ports and sign-in states.
+Select a row and click **Disconnect**, or click **Disconnect all**.
+Confirmation ends the listed connections and their running commands.
+The server keeps listening and clients can reconnect.
+
 **Check availability** connects to the server from this computer to
 confirm that it answers. If this computer can connect but others
 cannot, see the **Windows Firewall** line. It checks the local port
@@ -1052,7 +1068,7 @@ listed in the rule. If the query times out after 30 seconds, click
 **Check availability** again. **Allow** and **Remove rule** need
 administrator rights, and Windows asks for confirmation.
 
-**Allow the model to configure and start the SSH server** is selected
+**Allow model control of the SSH server** is selected
 by default. While it is selected, the model can use the ``yaca`` tool
 to read the state, change the port and user name, and start or stop
 the server; starting also requires that the **Shell and Lua** rule of
@@ -1341,7 +1357,7 @@ The words stay visible in every case.
 8.2 Notification sounds
 ~~~~~~~~~~~~~~~~~~~~~~~
 
-**Settings > Sounds** assigns a short tone to each of 29 events in five
+**Settings > Sounds** assigns a short tone to each of 24 events in four
 groups. **Play notification sounds** takes effect after a restart; the
 volume and each event apply at once. Message sent, reply started, side
 answer, context compacted and copied are off by default; all other
@@ -1358,10 +1374,8 @@ Conversation    Message sent, reply started, side answer, context
                 compacted
 Application     Information, confirmation, warning or error, update
                 available, connection test passed or failed, copied,
-                backup finished
-Temporary SSH   Server started, server stopped, client connected,
-                disconnected, SSH sign-in, sign-in refused, server full,
-                server error
+                backup finished, SSH connected, SSH refused,
+                SSH disconnected
 ==============  ==========================================================
 
 The first three application events sound when an information,
@@ -1372,9 +1386,12 @@ event for a description. Click **Play** to hear the tone at the current
 volume, even while the event is switched off. The tones are generated
 by the program, so no sound files are needed.
 
-The connection cue sounds when an SSH client identifies itself. The
-sign-in cue follows successful authentication. Checking availability
-does not trigger a connection cue. Closing Settings leaves cues active.
+The temporary SSH server uses the information tone for starting and
+stopping and the warning tone for faults. A connection tone signals a
+client identification, a refusal tone signals a failed login or a full
+server, and a disconnect tone signals a signed-in client leaving.
+Checking availability does not trigger a connection tone. Closing
+Settings leaves cues active.
 
 8.3 Keyboard shortcuts
 ~~~~~~~~~~~~~~~~~~~~~~

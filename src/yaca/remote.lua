@@ -21,7 +21,7 @@ local fields = { { "alias", "Alias" }, { "host", "Host" }, { "port", "Port" }, {
 --@return table Defaults for a new endpoint.
 function M.blank(kind)
     return { kind = kind or "ssh", alias = "", host = "", port = kind == "rdp" and 3389 or 22,
-        user = "", fingerprint = "", key = "", note = "", prompt = "", secret = "" }
+        user = "", fingerprint = "", key = "", note = "", prompt = "", secret = "", auto_view = false }
 end
 
 -- Check dotted decimal before treating a numeric literal as a DNS name.
@@ -135,7 +135,7 @@ function M.connect(row)
     return true
 end
 
--- Print the last client launched for this exact saved destination after a local click.
+-- Print the last client launched for this exact saved destination.
 --@param row table Saved RDP profile selected for preview.
 --@return string|nil Bounded PNG, or nil for a stale alias, closed window or unsupported client.
 --@return string|nil Optional local failure detail that never enters a model request.
@@ -159,6 +159,7 @@ function M.read(document)
         for _, field in ipairs(fields) do row[field[1]] = ini.get(document, name, field[2]) or row[field[1]] end
         row.prompt = row.prompt:gsub("%%0A", "\n"):gsub("%%25", "%%")
         row.port = math.tointeger(tonumber(row.port) or 0) or 0
+        row.auto_view = row.kind == "rdp" and ini.get(document, name, "AutoView") == "1"
         result[#result + 1] = row
     end
     return result
@@ -173,6 +174,7 @@ function M.write(doc, rows)
     ini.prune(doc, "Remote.", #rows)
     for i, row in ipairs(rows) do
         local name = "Remote." .. i
+        ini.set(doc, name, "AutoView", row.kind == "rdp" and row.auto_view == true and "1" or nil)
         for _, field in ipairs(fields) do
             local key = field[1]
             local value = row[key] or ""

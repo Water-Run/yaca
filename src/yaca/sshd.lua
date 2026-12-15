@@ -66,7 +66,7 @@ function M.start(settings, port, user, password, loopback)
         M.password = password
         M.watch(M.sink)
     end
-    sound.play(ok and "ssh_start" or "ssh_error")
+    sound.play(ok and "notice" or "warning")
     return ok, err
 end
 
@@ -77,7 +77,7 @@ end
 function M.stop()
     local running = native.sshd_status().running
     local stopped = native.sshd_stop()
-    if running then sound.play(stopped and "ssh_stop" or "ssh_error") end
+    if running then sound.play(stopped and "notice" or "warning") end
     return stopped
 end
 
@@ -227,8 +227,8 @@ function M.firewall(action, port, done)
     return true
 end
 
-local cues = { connect = "ssh_connect", login = "ssh_signin", reject = "ssh_reject",
-    disconnect = "ssh_disconnect", full = "ssh_full", stopped = "ssh_error" }
+local cues = { connect = "ssh_connect", reject = "ssh_reject", disconnect = "ssh_disconnect",
+    full = "ssh_reject", stopped = "warning" }
 
 -- Route server events whether started from the model or the settings page.
 --@param sink function|nil Called as sink(event); nil removes the listener.
