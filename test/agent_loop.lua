@@ -419,6 +419,28 @@ test("agent steering at tool boundary", function()
     equal(#agent.ui.errors, 0)
 end)
 
+-- Keep concurrent subagent retries apart without penalizing a parent or a cancelled sibling.
+--@param none Uses synthetic timestamps spanning the Windows tick rollover.
+--@return nil No return value.
+--@error Rejects a duplicate retry slot, shortened server delay or stale cancellation.
+test("sibling retry times and uptime wrap", function()
+    local wait = require("yaca.agent.delegate").retry_wait
+    local now = 0xffffff00
+    local parent = { children = {} }
+    local child = { parent = parent }
+    for i = 1, 4 do
+        local delay = wait(child, 1, now)
+        equal(delay, 2 * i - 1)
+        parent.children[i] = { retry_due = (now + delay * 1000) & 0xffffffff }
+    end
+    equal(wait(child, 1, now), 9)
+    equal(wait(parent, 1, now), 1)
+    equal(wait(child, 30, now), 30)
+    parent.children[2].retry_due = nil
+    equal(wait(child, 1, now), 3)
+    equal(wait(child, 1, 10000), 1)
+end)
+
 -- Bound the number of HTTP retries independently of the tool-step limit.
 --@param none No arguments.
 --@return nil No return value.
@@ -436,7 +458,7 @@ test("agent retry budget", function()
     equal(#requests, 3)
     equal(#agent.session.messages, 1)
     equal(agent.ui.errors[1], "HTTP 503")
-    assert(loop.can_resume(agent) and not agent.retry)
+    assert(loop.can_resume(agent) and not agent.retry and not agent.retry_due)
 end)
 
 -- The backoff timer must be interruptible and a cancelled retry must not send a request.

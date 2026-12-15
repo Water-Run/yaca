@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-14
+Date: 2026-12-15
 File: scriptlib.lua
 Description: Bundled libraries behind the lua tool's private require: workspace-bound SQLite, LPeg and re, PCRE2 regex, CSV, timestamps, bounded dumps, XML, YAML, TOML, diff, glob, fmt, archives, PE files, URLs, versions, UUIDs, read-only Windows inspection, DNS and TCP checks, Base64 and the text, INI, JSON, path, hash and zlib helpers. Larger modules live in yaca.agent.scriptlib.* and load on first use. No search path or DLL is involved.
 ]]
@@ -570,11 +570,12 @@ local function xml_all(node, name)
     return found
 end
 
--- Create the private require function for one lua tool run.
---@param resolve function Maps a script path to an absolute path in the workspace, as the fs helpers do.
---@param print function The script's captured print, used by re's debugging pattern.
+-- Describe the same factories for private execution and settings without opening any library.
+--@param resolve function|nil Path resolver for a script, absent during enumeration.
+--@param print function|nil Script output for re debugging, absent during enumeration.
 --@return function Loader returning a bundled module by name.
-function M.loader(resolve, print)
+--@return table Factories that the loader actually accepts.
+local function registry(resolve, print)
     local loaded, factories = {}, {}
     -- Return a bundled module, creating it once per run.
     --@param name string Public module name.
@@ -926,7 +927,26 @@ function M.loader(resolve, print)
             return assert(load(native.lpeg_re, "=re", "t", environment))()
         end,
     }
-    return load_module
+    return load_module, factories
+end
+
+-- Create an isolated require function with no access to the private factory map.
+--@param resolve function Resolves paths against this script's workspace.
+--@param print function Captures output from the script.
+--@return function Loader with a per-run cache.
+function M.loader(resolve, print)
+    return (registry(resolve, print))
+end
+
+-- List every supported require name in a stable order without initializing the modules.
+--@param none Reads only the built-in registry.
+--@return table Alphabetical list for the settings hint and its coverage check.
+function M.names()
+    local _, factories = registry()
+    local names = {}
+    for name in pairs(factories) do names[#names + 1] = name end
+    table.sort(names)
+    return names
 end
 
 return M

@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-13
+Date: 2026-12-15
 File: reader.lua
 Description: Load a generated Markdown document from the public command line and a saved chat through the normal history path. Exercise scrolling, source view and the lifetime of pending render work.
 ]]
@@ -57,6 +57,7 @@ f.case("Markdown opening and switching", function(root, data)
     op(reader, "highlight", a, b)
     local anchor = op(reader, "first_line")
     f.control(page, "Static", "Local, read-only")
+    assert(op(reader, "readonly") == 1, "formatted Markdown is editable")
     local last = op(reader, "first_line")
     local low, high = op(reader, "highlighted")
     local length = op(reader, "length")
@@ -78,8 +79,11 @@ f.case("Markdown opening and switching", function(root, data)
     f.control(page, "Button", "100%")
     f.click(page, "Show source")
     assert(op(reader, "text"):find("### Archive", 1, true))
+    assert(op(reader, "readonly") == 1, "Markdown source is editable")
     f.click(page, "Show source")
+    assert(op(reader, "readonly") == 1, "returning from source enabled editing")
     f.close(main, page)
+    assert(native.fs_read(file) == body, "viewer changed the original file")
     f.wait(330)
     assert(op(main, "sync") == 1)
     op(main, "close")

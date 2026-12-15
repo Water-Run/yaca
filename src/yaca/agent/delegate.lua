@@ -251,6 +251,28 @@ local function changed(parent, select_index)
     if parent.ui.children then parent.ui.children(select_index) end
 end
 
+-- Reserve space between sibling retries after a shared service failure. Search only
+-- current timers so cancellation and earlier conversations never block a fresh turn.
+--@param agent table Retrying parent or child.
+--@param minimum integer Local and server minimum delay in whole seconds.
+--@param now integer Low 32 bits of the millisecond uptime.
+--@return integer Earliest whole-second delay with at least two seconds between scheduled child requests.
+function M.retry_wait(agent, minimum, now)
+    if not agent.parent then return minimum end
+    local due = {}
+    for _, peer in pairs(agent.parent.children) do
+        if peer ~= agent and peer.retry_due then
+            local remaining = (peer.retry_due - now) & 0xffffffff
+            if remaining < 0x80000000 then due[#due + 1] = remaining end
+        end
+    end
+    table.sort(due)
+    for _, ms in ipairs(due) do
+        if math.abs(minimum * 1000 - ms) < 2000 then minimum = (ms + 2999) // 1000 end
+    end
+    return minimum
+end
+
 -- Update a child before a model decision and before each new action.
 --@param child table One live child agent with a parent and durable record.
 --@return boolean True when the effective capability matrix changed.

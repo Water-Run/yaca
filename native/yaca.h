@@ -561,6 +561,12 @@ void yaca_open_proc(lua_State *L);
  */
 size_t yaca_sound_wave(const char *name, int volume, unsigned char **out);
 
+/* Read the number of successful audio preview submissions for the test driver.
+ * @param none Reads a process-wide counter.
+ * @return LONG result Count of previews accepted by waveOutWrite.
+ */
+LONG yaca_preview_writes(void);
+
 /* Registers the notification sound function into the module table on top of the stack.
  * @param L lua_State* Lua state whose top value is the module table.
  * @return void result Adds functions to the table in place.

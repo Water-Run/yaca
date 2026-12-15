@@ -75,10 +75,10 @@ end
 -- Play a cue from the settings page, regardless of the switches, so it can be judged first.
 --@param event string One of M.events.
 --@param volume integer Loudness from 1 to 100.
---@return boolean True when playback started.
---@effect Starts asynchronous audio output.
+--@return boolean True when the preview worker accepted the request.
+--@effect Replaces a pending audition without changing regular notifications.
 function M.preview(event, volume)
-    return native.ui_sound(event, math.max(1, volume or 70)) == true
+    return native.ui_sound_preview(event, math.max(1, volume or 70))
 end
 
 return M

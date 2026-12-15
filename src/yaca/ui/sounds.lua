@@ -41,6 +41,13 @@ function M.show(owner, app, saved)
         end
         groups[g] = { title = t(group[1]), rows = members }
     end
+    -- Release the warm preview device when the property sheet changes or closes.
+    --@param visible boolean Whether this section is active.
+    --@return nil No return value.
+    --@effect Opens or retires the preview device asynchronously.
+    function owner.visibility(visible)
+        native.ui_sound_preview(visible)
+    end
     -- Show the stored switches, the volume and whether the master switch waits for a restart.
     --@param none Reads the shared preferences.
     --@return nil No return value.
@@ -135,8 +142,16 @@ function M.show(owner, app, saved)
         end
         native.ui_extent(form, top + headers + row_count * 25)
     end)
-    kit.on(form, "reload", reload)
-    reload()
+    -- Pre-open the output before the first click on each visit, even with automatic sounds disabled.
+    --@param event table|nil Reload event, absent at creation.
+    --@return nil No return value.
+    --@effect Queues device preparation and refreshes the controls.
+    local function activate(event)
+        owner.visibility(true)
+        reload()
+    end
+    kit.on(form, "reload", activate)
+    activate()
     kit.show_modal(form, owner)
     native.ui_focus(enabled)
     return form

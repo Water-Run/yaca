@@ -93,13 +93,13 @@ CLI、自检和 Lua 子进程不争用交互窗口。
 | `agent/scriptlib.lua`、`agent/scriptlib/`、`native/scriptlib*.c` | Lua 工具私有 `require` 的扩展库：sqlite、lpeg 与 re、regex（PCRE2，无 JIT）、csv、date、dump、xml、json、ini、text、path、hash、zlib、base64、diff、glob、archive、pe、只读 win、net、yaml、toml、fmt、url、version、uuid。较大的模块按需从 `scriptlib/` 载入，不搜索路径、不加载 DLL。sqlite 默认只读 |
 | `archive.lua`、`native/archive.c`、`ui/extract.lua` | ZIP 走专用校验，RAR、RAR5、CAB、TAR、TGZ 走静态 libarchive。统一检查路径和容量，在临时目录完成后一次改名 |
 | `git.lua` | 只读本地 SHA-1 松散对象和 v2 包索引，限定历史长度与解压上限 |
-| `ui/navigation.lua`、`native/navigation.c` | 管理标记、最近对话、可折叠工作树和右键菜单。工作树按 Context 登记项分组，含对话的文件夹用带实心圆的图标，只是路径上级的文件夹用普通图标。`native/ui.c` 在双行对话的状态行内逐层检查后续同级节点，接续对应的树线。新建工作目录时由后台枚举文件系统，丢弃迟到结果 |
+| `ui/navigation.lua`、`native/navigation.c` | 管理标记、最近对话、可折叠工作树和右键菜单。工作树按 Context 登记项分组，仅直接有对话的文件夹带固定圆点。盘符、纯父目录和对话没有点。运行中、待决定和失败三种状态按此顺序沿实际显示的祖先链合并。运行时图标与文字共用颜色相位，关闭动画时保持高亮。`native/ui.c` 在双行对话的状态行内逐层检查后续同级节点，接续对应的树线。新建工作目录时由后台枚举文件系统，丢弃迟到结果 |
 | `ui/help.lua`、`native/picture.c` | 入门由内嵌的 README 逐章转换（12 章，20 幅插图，`task` 录像以 `main` 静态图代替），按需从内存资源解码一幅截图。GDI+ 动态探测，不可用时保留文字 |
 | `ui/handbook.lua`、`ui/advanced.lua`、`ui/settings_book.lua`、`ui/reference_book.lua`、`ui/diagnostics_book.lua` | 进阶 20 个主题，顺序由 `handbook.ORDER` 固定。预设、接口地址、工具、常设规则、应用动作和界面提示从运行时注册表生成，命令示例随命令符改写。`handbook.gaps()` 报告未写入导引的工具、规则、动作和提示，单元测试据此失败 |
 | `backup.lua`、`native/backup.c` | 自选 XML 镜像。按电脑名和数据源目录区分实例，后台核对字节、加锁、校验、替换。配置、工作文件和日志不进入副本 |
 | `log.lua`、`ui/storage.lua` | 只追加固定事件名、时间、编号和数值。按天、小时或容量轮转，写锁竞争时采用独立文件 |
 | `ui/appearance.lua` | 按本机墙钟解释浅色时段。自动模式每分钟重读时间，固定模式撤销计时器 |
-| `sound.lua`、`ui/sounds.lua`、`native/sound.c` | 四组 24 种提示音在内存中合成为 22.05 kHz、16 位单声道 PCM。任务钟声、操作敲击、对话滑音、程序平稳音和 SSH 双脉冲分别设置起音、衰减及泛音。每个分音使用旋转递推，单个采样点不调用三角函数或指数函数。音频经运行时加载的 `winmm.dll` 的 `PlaySoundW` 异步播放，不嵌入音频文件，缺少音频组件时静默。总开关取启动时的值，音量与各事件即时生效。`sound.quiet` 中的消息已发送、开始答复、随问答复、上下文已压缩和已复制默认关闭，其余默认开启，试听不受开关限制。`sound.messages()` 替换 `ui_message`，按消息框类型播放提示信息、确认或警告音并抑制系统声音；临时 SSH 服务器在程序组提供接入、拒绝和断开音，启停和故障复用通用音。“开始答复”每轮只响一次，用户停止与模型自主判断不触发对应提示 |
+| `sound.lua`、`ui/sounds.lua`、`native/sound.c` | 四组 24 种提示音在内存中合成为 22.05 kHz、16 位单声道 PCM。任务钟声、操作敲击、对话滑音、程序平稳音和 SSH 双脉冲分别设置起音、衰减及泛音。每个分音使用旋转递推，单个采样点不调用三角函数或指数函数。程序通知由动态加载的 `PlaySoundW` 异步播放。试听页在工作线程预开 `waveOut`，复用一个缓冲区，新请求覆盖待播项，切页或空闲 12 秒后释放设备，不嵌入音频文件，缺少音频组件时静默。总开关取启动时的值，音量与各事件即时生效。`sound.quiet` 中的消息已发送、开始答复、随问答复、上下文已压缩和已复制默认关闭，其余默认开启，试听不受开关限制。`sound.messages()` 替换 `ui_message`，按消息框类型播放提示信息、确认或警告音并抑制系统声音；临时 SSH 服务器在程序组提供接入、拒绝和断开音，启停和故障复用通用音。“开始答复”每轮只响一次，用户停止与模型自主判断不触发对应提示 |
 | `ui/motion.lua`、`native/mark.c` | 以经过时间计算卫星、瞳孔、眼睑和嘴的位置。在目标像素尺寸绘制圆形图层，只刷新图标区域 |
 | `ui/question.lua`、`agent/btw.lua` | 非模态随问窗口与独立的一次性请求，不持有主任务的审批或取消句柄 |
 | `native/ui.c` | 保留系统窗口、菜单、编辑框和列表框。GDI 绘制按钮、图标、列表行、分隔线和输入框轮廓。字体取自系统，在高对比度下使用系统颜色 |

@@ -82,7 +82,7 @@ function M.show(owner, app, saved)
             native.ui_show(empty, false)
             for i = 1, 3 do native.ui_group(form, i, "", 0, 0, 0, 0) end
             local used = server.place(12, oy, w - 24)
-            native.ui_extent(form, oy + used + 5)
+            native.ui_extent(form, oy + used + 3)
             return
         end
         server.hide()

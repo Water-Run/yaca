@@ -836,15 +836,14 @@ local function context_tree(parent, app, selected, compact)
     --@param label string Display caption.
     --@param item table|nil Catalog entry for child leaves.
     --@param children boolean True for a nonempty workspace.
-    --@param chats boolean|nil True for a folder or drive root that holds yaca chats, not only a path to one.
+    --@param chats boolean|nil Only a folder with its own chats receives the fixed membership dot.
     --@return table Native and logical node information.
     --@effect Inserts one tree item and records the current catalog identity.
     local function add(owner, path, label, item, children, chats)
         browser.serial = browser.serial + 1
         local node = { path = path, item = item, handle = native.ui_tree(id, "add", owner,
             util.truncate(item and label or label:gsub("%c", " "), 420), browser.serial, children,
-            item and 2 or path:match("^%a:\\$") and (chats and 4 or 0) or chats and 3 or 1) }
-        node.badged = not item and chats == true
+            item and 2 or path:match("^%a:\\$") and 0 or chats and 3 or 1) }
         browser.nodes[browser.serial] = node
         return node
     end
@@ -857,7 +856,7 @@ local function context_tree(parent, app, selected, compact)
         native.ui_tip(id, "")
         browser.nodes, browser.current, browser.generation = {}, nil, nil
         browser.pending, browser.workspace, browser.live = nil, nil, {}
-        browser.breathing = nil
+        browser.breathing, browser.active_paths = nil, nil
     end
     -- Follow the foreground chat without moving keyboard focus away from its input.
     --@param key string|nil Context address or nil outside a chat.
@@ -873,6 +872,16 @@ local function context_tree(parent, app, selected, compact)
         if key and not leaf then native.ui_tree(id, "expand", node.handle) end
         native.ui_tree(id, "select", (leaf or node).handle)
     end
+    -- Resolve the same state used by the recent list without deriving it from translated text.
+    --@param item table Catalog entry or the live chat's id and workspace.
+    --@return integer Priority shared by the caption and icon. Activity takes precedence on common ancestors.
+    local function tone(item)
+        local state = M.activity(app, item)
+        if state == "running" then return 3 end
+        if state == "review" or state == "wait" then return 2 end
+        if state == "error" or state == "unreadable" then return 1 end
+        return 0
+    end
     -- Decorate each conversation leaf using the same state as its list row.
     --@param item table Current catalog header.
     --@return string Concise caption.
@@ -882,16 +891,35 @@ local function context_tree(parent, app, selected, compact)
         local title = item.title ~= "" and item.title or t("untitled")
         return util.truncate(title:gsub("%c", " "), 330) .. "\t" .. state, state
     end
-    -- Touch only the leaves for current or recently closed tabs, leaving the user's tree scroll untouched.
-    --@param none Captures the catalog tree and its owning frame.
+    -- Change only rows whose semantic status changed. Elapsed seconds do not reset the pulse.
+    --@param node table One live native row.
+    --@param value integer Idle, failure, approval or running.
     --@return nil No return value.
-    --@effect Updates native captions without reselecting, expanding or rebuilding the tree.
+    --@effect Recolors a row without rebuilding the tree or changing its scroll position.
+    local function recolor(node, value)
+        if (node.tone or 0) ~= value then
+            native.ui_tree(id, "tone", node.handle, value)
+            node.tone = value
+        end
+    end
+    -- Visit open conversations and their actual displayed ancestors, including collapsed paths.
+    --@param none Captures this tree and the application's current tabs.
+    --@return nil No return value.
+    --@effect Refreshes labels, propagates color and enrolls only running rows in one timer.
     function browser.activity()
         local live, changed = {}, browser.live or {}
+        local paths, handles = {}, {}
         for _, tab in ipairs(app.tabs.items) do
-            if tab.chat and not tab.chat.closed then
-                local key = tab.chat.session.id
+            local chat = tab.chat
+            if chat and not chat.closed then
+                local key = chat.session.id
                 live[key], changed[key] = true, true
+                local value = tone(chat.session)
+                local parent = browser.by_path[chat.session.workspace:lower()]
+                while value > 0 and parent and (paths[parent] or 0) < value do
+                    paths[parent] = value
+                    parent = parent.parent
+                end
             end
         end
         for key in pairs(changed) do
@@ -902,28 +930,19 @@ local function context_tree(parent, app, selected, compact)
                     native.ui_tree(id, "label", node.handle, label)
                     node.state = state
                 end
+                recolor(node, tone(node.item))
+                if node.tone == 3 then handles[#handles + 1] = node.handle end
             end
         end
+        for node in pairs(browser.active_paths or {}) do
+            if not paths[node] then recolor(node, 0) end
+        end
+        for node, value in pairs(paths) do
+            recolor(node, value)
+            if value == 3 then handles[#handles + 1] = node.handle end
+        end
+        browser.live, browser.active_paths = live, paths
         if browser.hover then native.ui_tip(id, M.tree_hint(app, browser.hover)) end
-        browser.live = live
-        -- A badge breathes while a chat in that folder or below it runs.
-        local running = {}
-        for _, tab in ipairs(app.tabs.items) do
-            local chat = tab.chat
-            if chat and not chat.closed and chat.agent and chat.agent.running then
-                running[#running + 1] = chat.session.workspace:lower()
-            end
-        end
-        local handles = {}
-        for _, node in pairs(browser.nodes) do
-            if node.badged and #running > 0 then
-                local root = node.path:lower()
-                local prefix = root:sub(-1) == "\\" and root or root .. "\\"
-                for _, path in ipairs(running) do
-                    if path == root or path:sub(1, #prefix) == prefix then handles[#handles + 1] = node.handle break end
-                end
-            end
-        end
         table.sort(handles)
         local key = table.concat(handles, ",")
         if key ~= browser.breathing then
@@ -953,7 +972,7 @@ local function context_tree(parent, app, selected, compact)
                         local registered = branches[key]
                         local chats = registered ~= nil and #registered.items > 0
                         node = add(owner, part.path, part.label, nil, part.descendants or chats, chats)
-                        node.group = registered
+                        node.group, node.parent = registered, previous
                         browser.by_path[key] = node
                     end
                     if previous then native.ui_tree(id, "expand", previous.handle) end
@@ -968,6 +987,7 @@ local function context_tree(parent, app, selected, compact)
             native.ui_tree(id, "select", node.handle)
             selected(node.path)
         end
+        browser.activity()
     end
     browser.reset = browser.roots
     -- Resolve hover details from the catalog in memory. Never open the XML or touch a remote drive.
@@ -1009,14 +1029,16 @@ local function context_tree(parent, app, selected, compact)
             local items = node.group.items
             for _ = 1, 80 do
                 local item = items[i]
-                if not item then return end
+                if not item then break end
                 local label, state = caption(item)
                 local leaf = add(node.handle, node.path, label, item, false)
                 leaf.state = state
                 browser.by_id[item.id] = leaf
+                recolor(leaf, tone(item))
                 if browser.pending == item.id then native.ui_tree(id, "select", leaf.handle) end
                 i = i + 1
             end
+            browser.activity()
             if items[i] then sched.after(16, batch) end
         end
         batch()

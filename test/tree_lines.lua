@@ -70,9 +70,9 @@ local function visit()
     local src = add(drive, "Projects", 1, true)
     local folder = add(src, "yaca", 3, true)
     add(folder, "Check layout\tComplete", 2, false)
-    add(folder, "Read log\tWorking", 2, false)
+    local running = add(folder, "Read log\tWorking", 2, false)
     add(src, "Assets", 1, false)
-    local disk = add(0, "D:", 4, true)
+    local disk = add(0, "D:", 0, true)
     add(disk, "Check backup\tComplete", 2, false)
     for _, id in ipairs({ drive, src, folder, disk }) do native.ui_tree(tree, "expand", id) end
     native.ui_tree(tree, "select", src)
@@ -134,50 +134,111 @@ local function visit()
         assert(dot(root, height + dy) and dot(parent, height + dy), "lost the off-screen parent")
         assert(not dot(leaf, height + dy), "scrolling revealed a dangling line")
     end
-    -- The native image list holds a plain icon, a full badge and five fading levels per shape.
-    -- Draw all of these directly to check the entire cycle without depending on the animation clock.
-    native.ui_tree(tree, "clear")
-    kit.place(tree, 10, 30, 245, 348)
-    for _, kind in ipairs({ "Folder", "Drive" }) do
-        local folder_row = kind == "Folder"
-        add(0, kind, folder_row and 1 or 0, false)
-        add(0, kind, folder_row and 3 or 4, false)
-        for frame = 1, 5 do add(0, kind .. " " .. frame, (folder_row and 4 or 9) + frame, false) end
+    -- A single color phase must reach the drive, both folder shapes and the selected chat.
+    local path = { drive, src, folder, running }
+    local shape = { 0, 1, 3, 2 }
+    native.ui_tree(tree, "live", path)
+    for i, row in ipairs(path) do
+        native.ui_tree(tree, "select", row)
+        assert(op(handle, "selected_icon") == 12 + shape[i], "wrong running shape at " .. i)
     end
-    wait(160)
+    native.ui_theme(theme == "dark", false, 100, true)
+    wait(385)
+    local phase = op(handle, "selected_icon") // 4
+    assert(phase >= 3 and phase <= 8, "missing live selected image")
+    for i, row in ipairs(path) do
+        native.ui_tree(tree, "select", row)
+        assert(op(handle, "selected_icon") == phase * 4 + shape[i], "phases differ")
+    end
+    print("active path phase", phase)
+    native.ui_theme(theme == "dark", false, 100, false)
+    assert(op(handle, "selected_icon") == 14)
+    native.ui_tree(tree, "tone", running, 1)
+    native.ui_tree(tree, "live", {})
+    assert(op(handle, "selected_icon") == 6, "completion erased failure")
+    native.ui_tree(tree, "tone", running, 2)
+    assert(op(handle, "selected_icon") == 10, "approval color missing")
+    native.ui_tree(tree, "tone", running, 0)
+    for i, row in ipairs(path) do
+        native.ui_tree(tree, "select", row)
+        assert(op(handle, "selected_icon") == shape[i], "bad idle shape")
+    end
+    -- Compare full icons at fixed phases independently of the system's animation preference.
+    native.ui_tree(tree, "clear")
+    kit.place(tree, 10, 30, 245, 354)
+    for _, shade in ipairs({ 0, 3, 8 }) do
+        for _, kind in ipairs({ 0, 1, 3 }) do add(0, "Workspace", shade * 4 + kind, false) end
+        add(0, "Chat\tStatus", shade * 4 + 2, false)
+    end
+    wait(155)
     w, h, rgb = driver.capture(handle)
     require("tools.png").write(util.join(output, "badges.png"), w, h, rgb)
     local side = native.ui_scale(16)
     local left = root + (side + native.ui_scale(4) + 1) // 2
+    -- Classic controls add padding to the image cell. Start after the horizontal
+    -- connector so its alternating dot phase cannot be mistaken for an icon change.
+    while left < root + step and (dot(left, height // 2) or dot(left + 1, height // 2)) do
+        left = left + 1
+    end
     local top = (height - side) // 2
-    -- Measure foreground coverage against the actual background in the captured image.
-    --@param row integer Zero-based tree row.
-    --@param x integer Pixel offset within the icon.
-    --@param y integer Pixel offset within the icon.
-    --@return integer Total channel contrast for this pixel.
+    -- Measure ink in the icon cell independently of hue and user-selected theme.
+    --@param row integer Zero-based row measured in single-line units.
+    --@param x integer Pixel offset from the start of the image.
+    --@param y integer Pixel offset from its top.
+    --@return integer Total channel difference from the empty canvas.
     local function contrast(row, x, y)
-        local pos = (row * height + top + y) * stride + (left + x) * 3 + 2
+        local pos = (row * height + top + y) * (3 * w + 1) + (left + x) * 3 + 2
         local sum = 0
         for c = 0, 2 do sum = sum + math.abs(rgb:byte(pos + c) - rgb:byte(2 + c)) end
         return sum
     end
-    for _, base in ipairs({ 0, 7 }) do
-        local previous
-        for frame = 1, 6 do
-            local added = 0
-            for y = 0, side - 1 do
-                for x = 0, side - 1 do
-                    local difference = contrast(base + frame, x, y) - contrast(base, x, y)
-                    assert(difference >= -4, "badge erased the base icon at " .. x .. "," .. y)
-                    if x < side // 2 or y < side // 2 then assert(difference == 0, "badge escaped its corner") end
-                    added = added + difference
+    for _, base in ipairs({ 0, 5, 10 }) do
+        local added = 0
+        for y = 0, side - 1 do
+            for x = 0, side + native.ui_scale(3) - 1 do
+                local diff = contrast(base + 2, x, y) - contrast(base + 1, x, y)
+                if x < side // 2 or y < side // 2 then assert(diff == 0, "membership dot escaped corner") end
+                if math.abs(diff) > 4 then added = added + 1 end
+                if base > 0 and x >= native.ui_scale(2) then
+                    for _, delta in ipairs({ 0, 1, 3 }) do
+                        local a, b = contrast(delta, x, y), contrast(base + delta, x, y)
+                        assert(not (a < 4 and b > 90), "activity added a mark to a plain icon")
+                    end
                 end
             end
-            assert(added > 0 and (not previous or added < previous), "badge opacity did not fall")
-            previous = added
         end
+        assert(added > 0, "folder membership dot missing")
     end
-    print("workspace tree branches PASS", dpi, theme)
+    -- Exercise the actual navigation controller with an initially collapsed chat,
+    -- a direct sibling and a second workspace that shares only the upper path.
+    local browser = app.nav.browser
+    local chat = app.tabs.active.chat
+    local id = chat.session.id
+    local project = "C:\\Demo\\Project"
+    local active = { id = id, title = "Task", workspace = project, transient = true }
+    local other = { id = "sibling", title = "Idle", workspace = project, transient = true }
+    app.groups = { { path = project, items = { active, other } }, { path = "C:\\Demo\\Other", items = {} } }
+    app.catalog = { active, other }
+    chat.session.workspace = project
+    chat.agent = { running = true }
+    browser.roots(project)
+    local project_node = assert(browser.by_path[project:lower()])
+    assert(project_node.tone == 3 and project_node.parent.tone == 3, "collapsed path did not light up")
+    native.ui_tree(browser.id, "expand", project_node.handle)
+    wait(140)
+    local child = assert(browser.by_id[id], "chat was not populated on expansion")
+    assert(child.tone == 3 and browser.by_id.sibling.tone ~= 3, "wrong chat activity")
+    assert(browser.by_path["c:\\demo\\other"].tone ~= 3, "sibling folder lit up")
+    chat.pending_approval = {}
+    browser.activity()
+    assert(child.tone == 2 and project_node.tone == 2, "approval path missing")
+    chat.pending_approval, chat.agent.running, chat.failed = nil, false, true
+    browser.activity()
+    assert(child.tone == 1 and project_node.tone == 1, "failed path missing")
+    chat.failed = false
+    browser.activity()
+    assert(child.tone == 0 and project_node.tone == 0, "idle path did not clear")
+    print("workspace tree branches and live path PASS", dpi, theme)
     native.ui_quit(0)
 end
 

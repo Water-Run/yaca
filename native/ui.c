@@ -18,9 +18,12 @@ Description: Win32 UI binding, including DPI-scaled drawing for native buttons a
 #include <string.h>
 
 #define UI_MAX_HANDLES 1024
-/* Workspace tree badge breathing: fading steps, rows per tree and the timer id. */
+/* Tree images share four fixed shapes. Activity affects only their tint. */
 #define BREATH_LEVELS 5
-#define BREATH_ITEMS 32
+#define TREE_SHAPES 4
+#define TREE_ACTIVE 3
+#define TREE_IMAGES (TREE_SHAPES * (TREE_ACTIVE + BREATH_LEVELS + 1))
+#define BREATH_ITEMS 256
 #define BREATH_TIMER 0x5a11
 #define UI_FIRST_ID 100
 #ifndef WM_DPICHANGED
@@ -2549,13 +2552,13 @@ static LRESULT CALLBACK scale_proc(HWND window, UINT message, WPARAM wparam, LPA
   return result;
 }
 
-/* Track paired tab buttons, splitters and hover without changing keyboard activation.
+/* Track paired tab buttons, splitters, immediate sound previews and hover.
  * @param window HWND Subclassed push button.
  * @param message UINT Window message identifier.
  * @param wparam WPARAM Original message parameter.
  * @param lparam LPARAM Original message parameter.
  * @return LRESULT result Original button procedure result.
- * @effect Invalidates the button on hover changes and requests mouse leave notification.
+ * @effect Tracks capture, dispatches previews on press and leaves keyboard commands to the button.
  */
 static LRESULT CALLBACK button_proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
 {
@@ -2563,6 +2566,22 @@ static LRESULT CALLBACK button_proc(HWND window, UINT message, WPARAM wparam, LP
   if (id && g_handles[id].standard && !g_dark)
     return CallWindowProcW(g_button_proc, window, message, wparam, lparam);
   if (id && message == WM_ERASEBKGND) return TRUE;
+  /* A preview has no side effects to confirm on release. Own the complete pointer
+     gesture so that the native button cannot send a second click on release. */
+  if (id && !strcmp(g_handles[id].symbol, "play")) {
+    if ((message == WM_LBUTTONDOWN || message == WM_LBUTTONDBLCLK) && IsWindowEnabled(window)) {
+      SetFocus(window);
+      SetCapture(window);
+      SendMessageW(window, BM_SETSTATE, TRUE, 0);
+      yaca_event_push("ui", id, "click", 0, NULL, 0);
+      return 0;
+    }
+    if (message == WM_LBUTTONUP || message == WM_CANCELMODE || message == WM_CAPTURECHANGED) {
+      SendMessageW(window, BM_SETSTATE, FALSE, 0);
+      if (message != WM_CAPTURECHANGED && GetCapture() == window) ReleaseCapture();
+      return 0;
+    }
+  }
   if (id && !strcmp(g_handles[id].symbol, "dayrange")) {
     ui_handle *bar = &g_handles[id];
     if (slide_pointer(bar, message, lparam, 1)) return 0;
@@ -3752,6 +3771,30 @@ typedef struct workspace_part {
   int part;
 } workspace_part;
 
+/* Resolve the status color shared by the image and caption at every depth.
+ * @param image int Shape in the low two bits, followed by its state and fade level.
+ * @param normal COLORREF Idle color, including selection where appropriate.
+ * @return COLORREF result Stable warning, activity pulse or the supplied idle color.
+ */
+static COLORREF workspace_ink(int image, COLORREF normal)
+{
+  int tone = image / TREE_SHAPES;
+  if (tone == 1) return signal_color(3);
+  if (tone == 2) return signal_color(2);
+  if (tone >= TREE_ACTIVE && image < TREE_IMAGES)
+    return yaca_fx_color(BLUE, GRAY60, (tone - TREE_ACTIVE) * 216 / BREATH_LEVELS);
+  return normal;
+}
+
+/* Recognize a conversation during every frame of its activity animation.
+ * @param image int Workspace image index.
+ * @return int result True for a conversation, regardless of activity and selection.
+ */
+static int workspace_chat(int image)
+{
+  return image >= 0 && image < TREE_IMAGES && image % TREE_SHAPES == 2;
+}
+
 /* Extend the system tree's one-pixel dotted lines only through space it leaves unpainted.
  * @param tree HWND Workspace tree with drive, folder and chat images.
  * @param dc HDC Borrowed item post-paint context clipped by the common control.
@@ -3779,7 +3822,9 @@ static void workspace_branches(HWND tree, HDC dc, HTREEITEM item, RECT row, int 
     int width, side;
     if (!TreeView_GetItemRect(tree, item, &label, TRUE) ||
         !ImageList_GetIconSize(TreeView_GetImageList(tree, TVSIL_NORMAL), &width, &side)) return;
-    x = label.left - width - (max(step, width) + 1) / 2 + (chat ? 0 : step);
+    /* Classic comctl32 reserves an entire indent for the icon, including padding.
+       Account for both slots or the continuation is several pixels to the right. */
+    x = label.left - step + width / 2 - (chat ? step : 0);
   }
   COLORREF line = palette(GRAY50, COLOR_GRAYTEXT);
   if (!chat) {
@@ -3914,21 +3959,28 @@ static LRESULT CALLBACK top_proc(HWND window, UINT message, WPARAM wparam, LPARA
       if (paint->nmcd.dwDrawStage == CDDS_PREPAINT) return CDRF_NOTIFYITEMDRAW;
       if (paint->nmcd.dwDrawStage == CDDS_ITEMPREPAINT) {
         int chosen = TreeView_GetSelection(note->hwndFrom) == (HTREEITEM)paint->nmcd.dwItemSpec;
-        int expanded = 0;
+        int expanded = 0, image = 0;
         if (GetPropW(note->hwndFrom, L"YacaWorkspaceProc")) {
           TVITEMW node = {0};
           node.mask = TVIF_IMAGE | TVIF_STATE;
           node.stateMask = TVIS_EXPANDED;
           node.hItem = (HTREEITEM)paint->nmcd.dwItemSpec;
           if (TreeView_GetItem(note->hwndFrom, &node)) {
-            if (node.iImage == 2) return CDRF_NOTIFYPOSTPAINT;
+            image = node.iImage;
+            if (workspace_chat(image)) {
+              if (!g_contrast) {
+                paint->nmcd.uItemState &= ~(CDIS_SELECTED | CDIS_FOCUS);
+                paint->clrTextBk = CANVAS;
+              }
+              return CDRF_NOTIFYPOSTPAINT;
+            }
             expanded = (node.state & TVIS_EXPANDED) != 0;
           }
         }
         if (g_contrast) return expanded ? CDRF_NOTIFYPOSTPAINT : CDRF_DODEFAULT;
         if (chosen) paint->nmcd.uItemState &= ~(CDIS_SELECTED | CDIS_FOCUS);
         paint->clrTextBk = chosen ? GRAY20 : CANVAS;
-        paint->clrText = chosen ? BLUE : INK;
+        paint->clrText = workspace_ink(image, chosen ? BLUE : INK);
         int marked = g_handles[child].row_action && (int)paint->nmcd.lItemlParam == g_handles[child].row_action;
         return CDRF_NEWFONT | (expanded || marked ? CDRF_NOTIFYPOSTPAINT : 0);
       }
@@ -3943,9 +3995,10 @@ static LRESULT CALLBACK top_proc(HWND window, UINT message, WPARAM wparam, LPARA
         item.pszText = label;
         item.cchTextMax = 512;
         if (!TreeView_GetItem(note->hwndFrom, &item)) return CDRF_DODEFAULT;
-        if (item.iImage == 2 || (item.state & TVIS_EXPANDED))
-          workspace_branches(note->hwndFrom, paint->nmcd.hdc, item.hItem, box, item.iImage == 2);
-        if (item.iImage == 2) {
+        int chat_row = workspace_chat(item.iImage);
+        if (chat_row || (item.state & TVIS_EXPANDED))
+          workspace_branches(note->hwndFrom, paint->nmcd.hdc, item.hItem, box, chat_row);
+        if (chat_row) {
           WCHAR *state = wcschr(label, L'\t');
           RECT title;
           if (!state || !TreeView_GetItemRect(note->hwndFrom, item.hItem, &title, TRUE)) return CDRF_DODEFAULT;
@@ -3959,7 +4012,8 @@ static LRESULT CALLBACK top_proc(HWND window, UINT message, WPARAM wparam, LPARA
           fill_area(dc, &box, palette(chosen ? GRAY20 : CANVAS, chosen ? COLOR_HIGHLIGHT : COLOR_WINDOW));
           SetBkMode(dc, TRANSPARENT);
           SelectObject(dc, g_font_ui);
-          SetTextColor(dc, palette(chosen ? BLUE : INK, chosen ? COLOR_HIGHLIGHTTEXT : COLOR_WINDOWTEXT));
+          SetTextColor(dc, palette(workspace_ink(item.iImage, chosen ? BLUE : INK),
+                                   chosen ? COLOR_HIGHLIGHTTEXT : COLOR_WINDOWTEXT));
           title = box;
           title.left += scale(3);
           title.right -= scale(4);
@@ -3969,7 +4023,8 @@ static LRESULT CALLBACK top_proc(HWND window, UINT message, WPARAM wparam, LPARA
           title.top = title.bottom;
           title.bottom = box.bottom;
           SelectObject(dc, g_font_small);
-          SetTextColor(dc, palette(GRAY60, chosen ? COLOR_HIGHLIGHTTEXT : COLOR_WINDOWTEXT));
+          SetTextColor(dc, palette(workspace_ink(item.iImage, GRAY60),
+                                   chosen ? COLOR_HIGHLIGHTTEXT : COLOR_WINDOWTEXT));
           DrawTextW(dc, state, -1, &title, flags);
           if (saved) RestoreDC(dc, saved);
           yaca_surface_end(paint->nmcd.hdc, dc, box);
@@ -5214,32 +5269,31 @@ static void rich_colors(CHARFORMAT2W *format, const ui_span *span)
   else format->crBackColor = RGB(back >> 16, back >> 8, back);
 }
 
-/* Rebuild a workspace tree's own five local images for its current palette and DPI.
- * @param window HWND Tree using drive, folder and conversation images, and badged drives and folders holding chats.
+/* Rebuild all four tree shapes in idle, failure, waiting and running colors.
+ * @param window HWND Workspace tree. Only folders directly holding conversations carry a fixed dot.
  * @return void result No return value.
  * @effect Replaces the normal image list without asking the shell to inspect any drive.
  * @ownership Destroys the previous image list after replacement and releases all temporary GDI objects.
  */
 static void workspace_icons(HWND window)
 {
-  static const char *names[] = {"drive", "folder", "chat", "folder", "drive"};
+  static const char *names[] = {"drive", "folder", "chat", "folder"};
   int side = scale(16), width = side + scale(4);
   COLORREF base = palette(CANVAS, COLOR_WINDOW);
   HDC screen = GetDC(window);
   HDC dc = screen ? CreateCompatibleDC(screen) : NULL;
   HBITMAP bitmap = dc ? CreateCompatibleBitmap(screen, width, side) : NULL;
-  HIMAGELIST images = bitmap ? ImageList_Create(width, side, ILC_COLOR32 | ILC_MASK, 5 + 2 * BREATH_LEVELS, 0) : NULL;
+  HIMAGELIST images = bitmap ? ImageList_Create(width, side, ILC_COLOR32 | ILC_MASK, TREE_IMAGES, 0) : NULL;
   if (images) {
     HGDIOBJ previous = SelectObject(dc, bitmap);
     RECT area = {0, 0, width, side};
-    /* The first five slots are static. The remaining slots vary only the badge opacity. */
-    for (int i = 0; i < 5 + 2 * BREATH_LEVELS; ++i) {
-      int kind = i < 5 ? i : 3 + (i - 5) / BREATH_LEVELS;
-      int level = i < 5 ? 0 : (i - 5) % BREATH_LEVELS + 1;
-      COLORREF ink = palette(kind == 2 ? GRAY70 : BLUE, COLOR_WINDOWTEXT);
+    /* Shape conveys membership. Color alone conveys activity, even on a drive. */
+    for (int i = 0; i < TREE_IMAGES; ++i) {
+      int kind = i % TREE_SHAPES;
+      COLORREF ink = palette(workspace_ink(i, kind == 2 ? GRAY70 : BLUE), COLOR_WINDOWTEXT);
       fill_area(dc, &area, base);
       draw_symbol(dc, names[kind], 0, 0, ink);
-      if (kind >= 3) yaca_symbol_badge(dc, 0, 0, side, ink, (BYTE)(255 - level * 44));
+      if (kind == 3) yaca_symbol_badge(dc, 0, 0, side, palette(BLUE, COLOR_WINDOWTEXT), 255);
       SelectObject(dc, previous);
       if (ImageList_AddMasked(images, bitmap, base) < 0) {
         ImageList_Destroy(images);
@@ -5259,9 +5313,9 @@ static void workspace_icons(HWND window)
   if (screen) ReleaseDC(window, screen);
 }
 
-/* @struct breath_set Tree rows whose chat badge breathes while a conversation below them runs.
+/* @struct breath_set Running leaves and their visible path, sharing one color phase.
  * @field tree HWND Owning tree, or NULL for a free slot.
- * @field items HTREEITEM[32] Drive or folder rows with activity badges.
+ * @field items HTREEITEM[256] Active conversations, folders and drives.
  * @field count int Number of rows in use.
  * @field phase int Animation step, from zero to twice BREATH_LEVELS.
  */
@@ -5292,22 +5346,11 @@ static breath_set *breath_find(HWND tree, int create)
   return create ? free_slot : NULL;
 }
 
-/* Map an image index to the badged folder (3) or drive (4).
- * @param image int Current image index of a row.
- * @return int result 3 or 4, or -1 for an image without a badge.
- */
-static int breath_base(int image)
-{
-  if (image == 3 || (image >= 5 && image < 5 + BREATH_LEVELS)) return 3;
-  if (image == 4 || (image >= 5 + BREATH_LEVELS && image < 5 + 2 * BREATH_LEVELS)) return 4;
-  return -1;
-}
-
 /* Show one animation level on every row of a set.
  * @param set breath_set* Rows of one tree.
- * @param level int Zero for the full badge, up to BREATH_LEVELS for the faintest.
+ * @param level int Negative restores idle images, zero shows full strength, higher values fade.
  * @return void result No return value.
- * @effect Changes the row images; the tree repaints only those icons.
+ * @effect Updates affected icons and their matching label colors without changing selection.
  */
 static void breath_show(breath_set *set, int level)
 {
@@ -5316,21 +5359,23 @@ static void breath_show(breath_set *set, int level)
     row.mask = TVIF_IMAGE | TVIF_HANDLE;
     row.hItem = set->items[i];
     if (!SendMessageW(set->tree, TVM_GETITEMW, 0, (LPARAM)&row)) continue;
-    int base = breath_base(row.iImage);
-    if (base < 0) continue;
+    if (row.iImage < 0 || row.iImage >= TREE_IMAGES) continue;
+    if (level < 0 && row.iImage / TREE_SHAPES < TREE_ACTIVE) continue;
     row.mask = TVIF_IMAGE | TVIF_SELECTEDIMAGE | TVIF_HANDLE;
-    row.iImage = row.iSelectedImage = level ? 5 + (base - 3) * BREATH_LEVELS + level - 1 : base;
+    int image = row.iImage % TREE_SHAPES + (level < 0 ? 0 : (TREE_ACTIVE + level) * TREE_SHAPES);
+    if (image == row.iImage) continue;
+    row.iImage = row.iSelectedImage = image;
     SendMessageW(set->tree, TVM_SETITEMW, 0, (LPARAM)&row);
   }
 }
 
-/* Put the full badge back on every row of a set.
+/* Restore idle shapes without erasing an incoming failure or approval color.
  * @param set breath_set* Rows of one tree.
  * @return void result No return value.
  */
 static void breath_restore(breath_set *set)
 {
-  breath_show(set, 0);
+  breath_show(set, -1);
 }
 
 /* Advance the breathing of one tree by a step.
@@ -5342,7 +5387,7 @@ static void breath_step(HWND tree)
 {
   breath_set *set = breath_find(tree, 0);
   if (!set || !set->count || !g_motion) {
-    if (set) breath_restore(set);
+    if (set) breath_show(set, 0);
     KillTimer(tree, BREATH_TIMER);
     return;
   }
@@ -5364,7 +5409,7 @@ static void breath_drop(HWND tree)
   set->count = 0;
 }
 
-/* Subclass procedure of the workspace tree: hover tracking, the new-chat plus and breathing badges.
+/* Workspace tree hover, new-chat commands and synchronized activity colors.
  * @param window HWND Workspace tree.
  * @param message UINT Window message.
  * @param wparam WPARAM Standard message argument.
@@ -5643,7 +5688,16 @@ static int l_ui_theme(lua_State *L)
     prefer_mono = mono;
     refresh_metrics(g_dpi);
   }
+  int prior_motion = g_motion;
   g_motion = g_system_motion && !contrast && (lua_isnoneornil(L, 4) || lua_toboolean(L, 4));
+  if (prior_motion != g_motion) {
+    for (size_t i = 0; i < sizeof(g_breath) / sizeof(g_breath[0]); ++i) {
+      breath_set *set = &g_breath[i];
+      if (!set->tree || !set->count) continue;
+      if (g_motion) SetTimer(set->tree, BREATH_TIMER, 160, NULL);
+      else breath_step(set->tree);
+    }
+  }
   yaca_fx_enable(g_motion);
   int recoloring = g_dark != dark || g_strong_contrast != contrast;
   int resizing = g_text_scale != zoom;
@@ -7845,7 +7899,7 @@ static int l_ui_message(lua_State *L)
 }
 
 /* Lua: ui_tree(id, operation, item, text, key, expandable, icon) manages native workspace tree nodes.
- * @param L lua_State* Tree, verb, parent or node, optional text, key, child indicator and image index.
+ * @param L lua_State* Tree, verb, parent or node, optional text or tone, key, child indicator and image index.
  * @return int result Native node identity on insertion, otherwise no return value.
  * @effect Changes only the browser's node hierarchy, captions and selection, without opening a file.
  * @ownership The tree copies captions and owns its nodes until reset or destruction.
@@ -7877,6 +7931,7 @@ static int l_ui_tree(lua_State *L)
       lua_pop(L, 1);
     }
     set->phase = 0;
+    breath_show(set, 0);
     if (set->count && g_motion) SetTimer(tree, BREATH_TIMER, 160, NULL);
     else {
       KillTimer(tree, BREATH_TIMER);
@@ -7894,7 +7949,7 @@ static int l_ui_tree(lua_State *L)
     if (lua_isinteger(L, 7)) {
       line.item.mask |= TVIF_IMAGE | TVIF_SELECTEDIMAGE;
       line.item.iSelectedImage = line.item.iImage = (int)lua_tointeger(L, 7);
-      if (line.item.iImage == 2 && GetPropW(tree, L"YacaWorkspaceProc")) {
+      if (workspace_chat(line.item.iImage) && GetPropW(tree, L"YacaWorkspaceProc")) {
         line.item.mask |= TVIF_INTEGRAL;
         line.itemex.iIntegral = 2;
       }
@@ -7908,6 +7963,18 @@ static int l_ui_tree(lua_State *L)
     return 1;
   }
   if (!strcmp(verb, "clear")) TreeView_DeleteAllItems(tree);
+  else if (!strcmp(verb, "tone")) {
+    int tone = (int)luaL_checkinteger(L, 4);
+    luaL_argcheck(L, tone >= 0 && tone <= TREE_ACTIVE, 4, "invalid workspace tone");
+    TVITEMW row = {0};
+    row.mask = TVIF_IMAGE;
+    row.hItem = item;
+    if (TreeView_GetItem(tree, &row) && row.iImage >= 0) {
+      row.mask = TVIF_IMAGE | TVIF_SELECTEDIMAGE;
+      row.iImage = row.iSelectedImage = row.iImage % TREE_SHAPES + tone * TREE_SHAPES;
+      TreeView_SetItem(tree, &row);
+    }
+  }
   else if (!strcmp(verb, "label")) {
     TVITEMW value;
     ZeroMemory(&value, sizeof(value));

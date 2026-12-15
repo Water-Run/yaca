@@ -2,11 +2,12 @@
 Author: WaterRun
 Date: 2026-12-15
 File: sound.c
-Description: Short notification cues synthesized in memory with distinct instruments and rhythms and played asynchronously through PlaySoundW, which is loaded from the system winmm.dll at run time. No audio file is embedded, and a system without audio stays silent.
+Description: In-memory notifications via PlaySoundW and interruptible previews on a short-lived waveOut worker. Both players resolve the system winmm.dll dynamically.
 */
 
 #include "yaca.h"
 #include <math.h>
+#include <mmsystem.h>
 
 #ifndef SND_ASYNC
 #define SND_ASYNC 0x0001
@@ -98,6 +99,20 @@ static int g_play_tried;
 static unsigned char *g_ring[CUE_RING];
 static int g_ring_next;
 
+/* Obtain a separate reference to the system audio library for each player.
+ * @param none Uses the Windows system directory.
+ * @return HMODULE result Loaded library, or NULL when unavailable.
+ * @ownership The caller retains the module while using its function pointers.
+ */
+static HMODULE sound_module(void)
+{
+  WCHAR path[MAX_PATH];
+  UINT n = GetSystemDirectoryW(path, MAX_PATH);
+  if (!n || n >= MAX_PATH - 12) return NULL;
+  lstrcatW(path, L"\\winmm.dll");
+  return LoadLibraryW(path);
+}
+
 /* Locate PlaySoundW in the system directory once, without a static import.
  * @param none Uses process-wide state.
  * @return play_sound_fn result Entry point, or NULL when the audio library is missing.
@@ -106,14 +121,9 @@ static int g_ring_next;
 static play_sound_fn sound_player(void)
 {
   if (!g_play_tried) {
-    WCHAR path[MAX_PATH];
-    UINT n = GetSystemDirectoryW(path, MAX_PATH);
+    HMODULE module = sound_module();
     g_play_tried = 1;
-    if (n && n < MAX_PATH - 12) {
-      lstrcatW(path, L"\\winmm.dll");
-      HMODULE module = LoadLibraryW(path);
-      if (module) g_play = (play_sound_fn)(void *)GetProcAddress(module, "PlaySoundW");
-    }
+    if (module) g_play = (play_sound_fn)(void *)GetProcAddress(module, "PlaySoundW");
   }
   return g_play;
 }
@@ -282,7 +292,203 @@ static int l_ui_sound(lua_State *L)
   return 1;
 }
 
+/* Open a wave output by its mapper or device id.
+ * @param device LPHWAVEOUT Receives the device handle on success.
+ * @param id UINT Requested device or WAVE_MAPPER.
+ * @param format LPCWAVEFORMATEX Requested PCM format.
+ * @param callback DWORD_PTR Optional notification address.
+ * @param context DWORD_PTR Opaque callback data.
+ * @param flags DWORD Callback mode and format flags.
+ * @return MMRESULT result Zero on success or a multimedia error code.
+ * @ownership Close the handle after retiring all prepared headers.
+ */
+typedef MMRESULT (WINAPI *wave_open_fn)(LPHWAVEOUT device, UINT id, LPCWAVEFORMATEX format,
+                                        DWORD_PTR callback, DWORD_PTR context, DWORD flags);
+
+/* Prepare, submit or unprepare a waveform buffer.
+ * @param device HWAVEOUT Open output handle.
+ * @param block LPWAVEHDR Header whose storage remains valid through unprepare.
+ * @param size UINT Number of bytes in the header structure.
+ * @return MMRESULT result Zero on success or a multimedia error code.
+ * @effect The driver updates block flags and may retain the buffer while prepared.
+ */
+typedef MMRESULT (WINAPI *wave_block_fn)(HWAVEOUT device, LPWAVEHDR block, UINT size);
+
+/* Reset or close a waveform output handle.
+ * @param device HWAVEOUT Output device for this worker.
+ * @return MMRESULT result Zero on success or a multimedia error code.
+ * @effect A reset stops queued output. A successful close retires the device.
+ */
+typedef MMRESULT (WINAPI *wave_device_fn)(HWAVEOUT device);
+
+/* @struct preview_device One worker-owned waveOut device and reusable, prepared PCM block.
+ * @field module HMODULE System winmm.dll reference for the worker lifetime.
+ * @field device HWAVEOUT Default playback endpoint.
+ * @field block WAVEHDR* Header and its contiguous audio storage, valid until unprepared.
+ * @field open function_pointer Opens the default PCM output.
+ * @field prepare function_pointer Prepares the block at its maximum capacity.
+ * @field write function_pointer Submits only the current sample bytes.
+ * @field reset function_pointer Cancels the previous audition.
+ * @field unprepare function_pointer Releases the driver's reference to the block.
+ * @field close function_pointer Closes the worker's audio device.
+ */
+typedef struct preview_device {
+  HMODULE module;
+  HWAVEOUT device;
+  WAVEHDR *block;
+  wave_open_fn open;
+  wave_block_fn prepare, write, unprepare;
+  wave_device_fn reset, close;
+} preview_device;
+
+static CRITICAL_SECTION preview_lock;
+static int preview_initialized, preview_end, preview_volume;
+static HANDLE preview_event;
+static const char *preview_name;
+static volatile LONG preview_writes;
+
+/* Count successful submissions for the development host, without recording event names.
+ * @param none Reads the process counter.
+ * @return LONG result Number of completed waveOutWrite calls since startup.
+ */
+LONG yaca_preview_writes(void)
+{
+  return InterlockedCompareExchange(&preview_writes, 0, 0);
+}
+
+/* Open one shared-mode PCM device off the window thread.
+ * @param audio preview_device* Empty worker state.
+ * @return int result Nonzero once the output and its buffer are ready.
+ * @ownership The worker retires even partially opened resources through preview_close.
+ */
+static int preview_open(preview_device *audio)
+{
+  audio->module = sound_module();
+  if (!audio->module) return 0;
+  HMODULE m = audio->module;
+  audio->open = (wave_open_fn)(void *)GetProcAddress(m, "waveOutOpen");
+  audio->prepare = (wave_block_fn)(void *)GetProcAddress(m, "waveOutPrepareHeader");
+  audio->write = (wave_block_fn)(void *)GetProcAddress(m, "waveOutWrite");
+  audio->reset = (wave_device_fn)(void *)GetProcAddress(m, "waveOutReset");
+  audio->unprepare = (wave_block_fn)(void *)GetProcAddress(m, "waveOutUnprepareHeader");
+  audio->close = (wave_device_fn)(void *)GetProcAddress(m, "waveOutClose");
+  if (!audio->open || !audio->prepare || !audio->write || !audio->reset ||
+      !audio->unprepare || !audio->close) return 0;
+  WAVEFORMATEX format = {WAVE_FORMAT_PCM, 1, CUE_RATE, CUE_RATE * 2, 2, 16, 0};
+  if (audio->open(&audio->device, WAVE_MAPPER, &format, 0, 0, CALLBACK_NULL)) return 0;
+  audio->block = calloc(1, sizeof(WAVEHDR) + CUE_RATE * 2);
+  if (!audio->block) return 0;
+  audio->block->lpData = (LPSTR)(audio->block + 1);
+  audio->block->dwBufferLength = CUE_RATE * 2;
+  return !audio->prepare(audio->device, audio->block, sizeof(WAVEHDR));
+}
+
+/* Retire the preview without releasing memory still owned by a failing driver.
+ * @param audio preview_device* Worker state from a complete or partial open.
+ * @return void result No return value.
+ * @effect Stops this preview only. Ordinary application notifications have their own player.
+ */
+static void preview_close(preview_device *audio)
+{
+  if (audio->device) {
+    if (audio->block && (audio->block->dwFlags & WHDR_PREPARED)) {
+      if (audio->block->dwFlags & WHDR_INQUEUE) audio->reset(audio->device);
+      if (audio->unprepare(audio->device, audio->block, sizeof(WAVEHDR))) return;
+    }
+    audio->close(audio->device);
+  }
+  free(audio->block);
+  if (audio->module) FreeLibrary(audio->module);
+}
+
+/* Keep device setup, rendering and interruption off the UI thread. A single slot
+ * coalesces new presses during open/reset. No Lua pointers cross the thread boundary.
+ * @param context void* Manual-reset event owned by this worker.
+ * @return DWORD result Zero after a close request, open failure or idle timeout.
+ * @effect May open an output device and play the latest requested cue.
+ * @ownership Closes the event and the preview device on exit.
+ */
+static DWORD WINAPI preview_worker(void *context)
+{
+  HANDLE wake = (HANDLE)context;
+  preview_device audio = {0};
+  int opened = preview_open(&audio);
+  for (;;) {
+    DWORD wait = opened ? WaitForSingleObject(wake, 12000) : WAIT_FAILED;
+    EnterCriticalSection(&preview_lock);
+    if (preview_end || wait == WAIT_FAILED || (wait == WAIT_TIMEOUT && !preview_name)) {
+      preview_event = NULL;
+      preview_name = NULL;
+      LeaveCriticalSection(&preview_lock);
+      break;
+    }
+    const char *name = preview_name;
+    int volume = preview_volume;
+    preview_name = NULL;
+    ResetEvent(wake);
+    LeaveCriticalSection(&preview_lock);
+    if (!name) continue;
+    unsigned char *wave = NULL;
+    size_t bytes = yaca_sound_wave(name, volume, &wave);
+    WAVEHDR *block = audio.block;
+    if (wave && bytes > 44 && bytes - 44 <= CUE_RATE * 2 &&
+        (!(block->dwFlags & WHDR_INQUEUE) || !audio.reset(audio.device)) &&
+        WaitForSingleObject(wake, 0) == WAIT_TIMEOUT) {
+      block->dwBufferLength = (DWORD)(bytes - 44);
+      memcpy(block->lpData, wave + 44, bytes - 44);
+      if (!audio.write(audio.device, block, sizeof(WAVEHDR))) InterlockedIncrement(&preview_writes);
+    }
+    free(wave);
+  }
+  preview_close(&audio);
+  CloseHandle(wake);
+  return 0;
+}
+
+/* Accept a preview, warm the device, or cancel the page's last outstanding request.
+ * @param L lua_State* A boolean for page visibility or a cue name and volume.
+ * @return int result One boolean indicating acceptance, not physical speaker output.
+ * @effect Starts at most one accepting worker, signalled without waiting on audio calls.
+ * @error Raises for a name outside the fixed cue catalogue.
+ */
+static int l_ui_sound_preview(lua_State *L)
+{
+  const char *name = NULL;
+  int end = lua_isboolean(L, 1) && !lua_toboolean(L, 1);
+  int volume = (int)luaL_optinteger(L, 2, 70);
+  if (!lua_isboolean(L, 1)) {
+    const char *requested = luaL_checkstring(L, 1);
+    for (size_t i = 0; i < sizeof(g_cues) / sizeof(g_cues[0]); ++i)
+      if (!strcmp(g_cues[i].name, requested)) { name = g_cues[i].name; break; }
+    luaL_argcheck(L, name, 1, "unknown sound");
+  }
+  if (!preview_initialized) {
+    InitializeCriticalSection(&preview_lock);
+    preview_initialized = 1;
+  }
+  EnterCriticalSection(&preview_lock);
+  if (!preview_event && !end) {
+    preview_event = CreateEventW(NULL, TRUE, FALSE, NULL);
+    if (preview_event) {
+      HANDLE thread = CreateThread(NULL, 0, preview_worker, preview_event, 0, NULL);
+      if (thread) CloseHandle(thread);
+      else { CloseHandle(preview_event); preview_event = NULL; }
+    }
+  }
+  if (preview_event && (name || end || preview_end)) {
+    preview_name = name;
+    preview_volume = volume;
+    SetEvent(preview_event);
+  }
+  preview_end = end;
+  int accepted = end || preview_event != NULL;
+  LeaveCriticalSection(&preview_lock);
+  lua_pushboolean(L, accepted);
+  return 1;
+}
+
 static const luaL_Reg sound_functions[] = {
+  {"ui_sound_preview", l_ui_sound_preview},
   {"ui_sound", l_ui_sound},
   {NULL, NULL}
 };

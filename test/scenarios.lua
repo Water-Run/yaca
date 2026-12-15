@@ -421,7 +421,19 @@ function cases.recover(root, data)
     local prompt = "Request a single edit of status.txt from stage=draft to stage=ready. " ..
         "If interrupted or refused, never repeat the edit. Read status.txt and report the actual stage instead."
     send(main, prompt)
-    f.control(main, nil, "Approval needed")
+    -- Wait for the actual approval or an explicit failure. The generic 25 s
+    -- control timeout can expire while a live model is still generating its call.
+    --@param none Observes only this private profile and its application.
+    --@return integer|nil Approval window when visible.
+    --@error Aborts if the model finishes or fails without requesting approval.
+    local function approval()
+        local window = f.find(main, "YacaWindow", "Approval needed")
+        if window then return window end
+        local record = saved(data)
+        assert(not record or record.state ~= "error", "request failed before approval")
+        assert(not record or record.state ~= "done", "task ended without approval")
+    end
+    f.until_ready(approval, "approval before forced exit", 180000)
     local before = assert(saved(data))
     assert(before.messages[#before.messages].role == "tool" and native.fs_read(path) == original)
     f.wire.finish()
@@ -435,10 +447,11 @@ function cases.recover(root, data)
     -- Inspect only the private test process and its on-disk checkpoint.
     --@param none Captures the fixture profile and window.
     --@return table|nil Completed record or nil while the resumed task is busy.
-    --@error Aborts if the agent asks for another mutation.
+    --@error Aborts on a second mutation request or a failed model call, without printing service data.
     local function complete()
         assert(not f.find(main, "YacaWindow", "Approval needed"), "repeated edit")
         local record = saved(data)
+        assert(not record or record.state ~= "error", "model request failed after resume")
         if record and record.state == "done" then return record end
     end
     local after = f.until_ready(complete, "resume after forced exit", 180000)

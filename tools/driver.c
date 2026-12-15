@@ -479,6 +479,14 @@ static int operate(lua_State *L)
     result = PostMessageW(GetParent(window), WM_COMMAND, MAKEWPARAM(GetDlgCtrlID(window), LBN_SELCHANGE), (LPARAM)window);
   }
   else if (!strcmp(action, "trees")) result = send_control(window, 0x1105, 0, 0);
+  else if (!strcmp(action, "selected_icon")) {
+    TVITEMW item = {0};
+    item.mask = TVIF_IMAGE | TVIF_SELECTEDIMAGE;
+    item.hItem = (HTREEITEM)send_control(window, TVM_GETNEXTITEM, TVGN_CARET, 0);
+    luaL_argcheck(L, GetWindowThreadProcessId(window, NULL) == GetCurrentThreadId(), 1, "private tree required");
+    result = item.hItem && send_control(window, TVM_GETITEMW, 0, (LPARAM)&item) &&
+        item.iImage == item.iSelectedImage ? item.iImage : -1;
+  }
   else if (!strcmp(action, "selection")) result = send_control(window, LB_GETCURSEL, 0, 0) + 1;
   else if (!strcmp(action, "top")) result = send_control(window, LB_GETTOPINDEX, 0, 0) + 1;
   else if (!strcmp(action, "choices")) result = send_control(window, CB_GETCOUNT, 0, 0);
@@ -854,6 +862,16 @@ static int sample_desktop(lua_State *L)
   return 1;
 }
 
+/* Observe asynchronous audio submissions without recording output or accessing a microphone.
+ * @param L lua_State* Empty argument stack.
+ * @return int result One integer count of successful writes in this test process.
+ */
+static int preview_writes(lua_State *L)
+{
+  lua_pushinteger(L, yaca_preview_writes());
+  return 1;
+}
+
 /* Inspect a notification waveform in the test host without accessing the desktop audio device.
  * @param L lua_State* Event name and volume percentage.
  * @return int result One binary string with the same WAVE data passed to PlaySoundW.
@@ -914,6 +932,7 @@ int luaopen_yaca_test(lua_State *L)
     {"observe_self", observe_self},
     {"sample_desktop", sample_desktop},
     {"sound_wave", sound_wave},
+    {"preview_writes", preview_writes},
     {"start", start}, {"wait", wait_child}, {"find", find_control}, {"op", operate}, {"finish", finish},
     {"listen", listen_local}, {"request", request}, {"respond", respond}, {"capture", capture},
     {"deflate", deflate_data}, {NULL, NULL}

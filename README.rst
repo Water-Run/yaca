@@ -150,6 +150,10 @@ The order is saved as you move them.
 
 The workspace tree groups chats by drive and folder. Follow a dotted
 line up to find the parent folder. Point to an item for its full path.
+Only folders with chats of their own carry a dot. A running chat, its
+parent folders and the drive pulse together. With animations off the
+highlight stays steady. Amber signals a pending decision and red a
+failure.
 Point to a folder or drive and click the plus to start a chat there.
 Click a heading to fold its section, or the arrow in a square to open
 the full list in a tab. Drag a divider to change the pane width or the
@@ -789,7 +793,9 @@ notes."
 **Subagents** help the main chat with independent tasks. To turn them
 off, use **Settings > Subagents** and restart. The default limit is
 three at a time, adjustable from one to five. Each task uses the parent
-connection and adds to model usage.
+connection and adds to model usage. If the service is busy, subagents
+in the same chat stagger their pending retries. You can still stop a
+task while it waits.
 
 Type ``/sub Check the backup log for failures`` to dispatch one subagent
 directly. ``/subagent`` works the same way. The command takes text only.
@@ -937,7 +943,8 @@ and can be disabled for the model on its own. It works on machines
 without PowerShell.
 
 **Enable extension libraries**, on by default, applies to your scripts
-and to model calls. ``require`` loads the bundled libraries: SQLite
+and to model calls. Point to the option for the full list of names.
+Use ``require`` to load the bundled libraries, including SQLite
 databases, PCRE2 regular expressions and LPeg; CSV, JSON, XML, YAML,
 TOML and INI parsing; dates, differences and file matching; ZIP and
 other archives and EXE or DLL details; read-only queries of the
@@ -1280,6 +1287,8 @@ and confirm. Changes made to files and the system remain.
 
 **Chat > View last reply** opens the reply in its own tab. Choose
 **Tools > Markdown viewer** or press ``Ctrl+M`` to open a file directly.
+Both the formatted view and the source are read-only. You can zoom
+and copy text in either view.
 **View code/text...** opens the source first. **Markdown preview** uses
 the same tab. Click **Back to source** or press ``Esc`` to return.
 Dropping a ``.md`` file on ``yaca.exe`` or naming it at startup opens the
@@ -1382,8 +1391,9 @@ The first three application events sound when an information,
 confirmation or warning message box appears, in place of the Windows
 sound; with these tones off, Windows plays its own. Approval needed
 sounds only when you decide; model review stays silent. Point to an
-event for a description. Click **Play** to hear the tone at the current
-volume, even while the event is switched off. The tones are generated
+event for a description. Press **Play** to hear the tone at the current
+volume, even while the event is switched off. Pressing another preview
+interrupts the previous one. The tones are generated
 by the program, so no sound files are needed.
 
 Tasks use ringing chimes, actions use short knocks, conversations use

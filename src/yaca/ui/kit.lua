@@ -556,7 +556,9 @@ function M.number(form, id, key, caption, default)
         last = config.number(key, native.ui_text(id)) or default, spin = spin, reset = reset, caption = caption }
     numbers[id] = state
     native.ui_tip(reset, title)
-    native.ui_tip(id, t("number_range", caption, range[1], range[2]))
+    local limits = t("number_range", caption, range[1], range[2])
+    native.ui_tip(id, limits)
+    native.ui_tip(spin, limits)
     -- Apply a single requested increment through the field's normal validation and notification path.
     --@param event table Native signed delta or reset click.
     --@return nil No return value.

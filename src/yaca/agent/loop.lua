@@ -330,9 +330,9 @@ local function backoff(agent, seconds)
         sched.wake(key)
     end
     local stop_timer = sched.after(seconds * 1000, wake)
-    agent.retry = wake
+    agent.retry, agent.retry_due = wake, (native.now_ms() + seconds * 1000) & 0xffffffff
     sched.wait(key)
-    agent.retry = nil
+    agent.retry, agent.retry_due = nil, nil
     stop_timer()
 end
 
@@ -424,7 +424,7 @@ local function complete(agent, settings, context, hooks)
         agent.http_id = nil
         if hooks.cancelled() then return nil, "cancelled" end
         if reply or not delay or attempt == 3 then return reply, err end
-        local seconds = math.max(delay, attempt)
+        local seconds = delegate.retry_wait(agent, math.max(delay, attempt * attempt), native.now_ms())
         agent.ui.on_notice("retrying", seconds, attempt)
         backoff(agent, seconds)
     end
