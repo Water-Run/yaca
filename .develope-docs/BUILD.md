@@ -141,6 +141,7 @@ build/host/lua.exe test/shells.lua
 | `test/window.lua` | 归档重建、远程设置、提权、工作树、服务预设、九类设置、数值越界、时间轴、草稿和托盘 |
 | `test/control.lua` | 应用工具的关闭、只读和控制三档，启动参数及跨页动作，拒绝越权设置 |
 | `test/tabs.lua` | 标签拖动与草稿隔离、导引翻页、查看代码/文本时取消选取、Markdown 预览返回、大文件分页与切换高亮时保留阅读位置 |
+| `test/tree_lines.lua` | 用下方的私有显示宿主逐像素核对工作树，覆盖多级目录、双行对话、末项、收起和滚动。参数依次为语言、主题和 DPI，如 `zh light 192` |
 | `test/interaction.lua` | 192 次拖动和 32 次页面切换，输出中位数、95 分位和 GDI 对象数 |
 | `test/drawing.lua` | 三种页面缩放、CPU 与 GDI 计数、流式阅读位置和恢复跟随 |
 | `test/orbits.lua` | 不带 exe 参数，在私有窗口站用 GDI 输出 `build/orbits.png`。上下两行分别为主对话和随问，前三列为等待，后两列为说话、审批。系统关闭动画时只输出静态姿态 |

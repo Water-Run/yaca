@@ -148,12 +148,13 @@ open its menu with the three dots, without switching chats. Drag marked
 entries, or press ``Ctrl+Up`` and ``Ctrl+Down``, to set their order.
 The order is saved as you move them.
 
-The workspace tree below shows drive letters and folders. Point to a
-node for its full path; on a folder or drive a plus appears, which
-starts a new chat there. Click a heading to fold its section, and the
-arrow in a square to open the full list in a tab. Drag a divider to
-change the pane width or the height of the recent list. Release the
-mouse button to apply the new size or press ``Esc`` to cancel. Press
+The workspace tree groups chats by drive and folder. Follow a dotted
+line up to find the parent folder. Point to an item for its full path.
+Point to a folder or drive and click the plus to start a chat there.
+Click a heading to fold its section, or the arrow in a square to open
+the full list in a tab. Drag a divider to change the pane width or the
+height of the recent list. Release the mouse button to apply the new
+size or press ``Esc`` to cancel. Press
 ``Ctrl+B`` to hide or show the pane. Settings and narrow windows hide
 the pane and disable its button and shortcut. Your previous choice
 returns when you leave Settings or make room for the pane.

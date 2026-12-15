@@ -1,0 +1,151 @@
+--[[
+Author: WaterRun
+Date: 2026-12-15
+File: tree_lines.lua
+Description: Check native workspace branches on an isolated desktop with synthetic drives, folders and chats.
+]]
+
+package.path = "src/?.lua;" .. package.path
+local native = require("yaca.native")
+local driver = require("yaca.test")
+local sched = require("yaca.sched")
+local config = require("yaca.config")
+local fs = require("yaca.fsx")
+local util = require("yaca.util")
+local op = driver.op
+local output = util.dirname(native.fs_exe_path())
+assert(util.is_within(output, native.fs_full_path("build")) and util.basename(output):match("^display%-%x+$"))
+local data = config.data_dir()
+assert(not native.fs_stat(data) and fs.mkdirs(data), "fresh display fixture required")
+driver.observe_self()
+local lang = arg[1] == "en" and "en" or "zh"
+local theme = arg[2] == "dark" and "dark" or "light"
+local settings = assert(config.load(data))
+local preferences = { language = lang, theme = theme, animate = false, automatic = false }
+assert(config.change(settings, preferences))
+local app = assert(require("yaca.app").start({ "--selftest", output }))
+local main = assert(driver.find(0, "YacaWindow"))
+
+-- Resume only after pending layout and native paint messages have reached the host.
+--@param delay integer Milliseconds before the next checkpoint.
+--@return nil No return value.
+--@effect Schedules one coroutine wakeup.
+local function wait(delay)
+    local key = "screen:" .. native.now_ms()
+    -- Wake this scenario inside the usual application message pump.
+    --@param none Captures the test wait key.
+    --@return nil No return value.
+    --@effect Resumes this test only.
+    sched.after(delay, function() sched.wake(key) end)
+    sched.wait(key)
+end
+
+-- Exercise the native workspace tree independently of disk discovery and the user's history.
+--@param none Uses the isolated application window and an optional simulated DPI.
+--@return nil No return value.
+--@effect Draws synthetic rows and records only the tree control in the test folder.
+--@error Raises on missing or stray lines, broken collapse or a failed capture.
+local function visit()
+    local dpi = tonumber(arg[3]) or 96
+    wait(210)
+    op(main, "scale_test", dpi, 860, 600)
+    wait(170)
+    local kit = require("yaca.ui.kit")
+    local tree = kit.create("tree", app.root, { workspace_tree = true, tip = "" })
+    kit.place(tree, 10, 80, 245, 296)
+    native.ui_show(tree, true)
+    local serial = 0
+    -- Insert a node with an actual application image, and a distinct native identity.
+    --@param parent integer Parent handle, or zero for a root drive.
+    --@param title string Short synthetic caption.
+    --@param icon integer Workspace image index.
+    --@param children boolean True for expandable nodes.
+    --@return integer Inserted tree item handle.
+    --@effect Updates only the private workspace tree.
+    local function add(parent, title, icon, children)
+        serial = serial + 1
+        return native.ui_tree(tree, "add", parent, title, serial, children, icon)
+    end
+    local drive = add(0, "C:", 0, true)
+    local src = add(drive, "Projects", 1, true)
+    local folder = add(src, "yaca", 3, true)
+    add(folder, "Check layout\tComplete", 2, false)
+    add(folder, "Read log\tWorking", 2, false)
+    add(src, "Assets", 1, false)
+    local disk = add(0, "D:", 4, true)
+    add(disk, "Check backup\tComplete", 2, false)
+    for _, id in ipairs({ drive, src, folder, disk }) do native.ui_tree(tree, "expand", id) end
+    native.ui_tree(tree, "select", src)
+    wait(180)
+    local handle = assert(driver.find(main, "SysTreeView32"))
+    local w, h, rgb = driver.capture(handle)
+    assert(op(handle, "trees") == 8)
+    require("tools.png").write(util.join(output, "tree.png"), w, h, rgb)
+    -- Compare the status rows with native columns from the title above, without assuming icon offsets.
+    local height = native.ui_scale(24)
+    local stride = 3 * w + 1
+    local line = theme == "dark" and string.char(125, 128, 143) or string.char(133, 140, 158)
+    -- Test one point in a top-down RGB scanline, skipping the PNG filter byte.
+    --@param x integer Zero-based column.
+    --@param y integer Zero-based row.
+    --@return boolean True for a tree line pixel in the selected theme.
+    local function dot(x, y)
+        local at = stride * y + 3 * x + 2
+        return rgb:sub(at, at + 2) == line
+    end
+    local columns = {}
+    for x = 0, w // 2 do
+        local y = 3 * height
+        if dot(x, y) and dot(x, y + 2) and dot(x, y + 4) then columns[#columns + 1] = x end
+    end
+    assert(#columns == 3, "expected native branches for the drive, folder and first chat")
+    local root, parent, leaf = table.unpack(columns)
+    local step = leaf - parent
+    assert(parent - root == step * 2, "an intermediate folder has no sibling and must not draw a branch")
+    for dy = 0, height - 2, 2 do
+        for _, row in ipairs({ 4, 6 }) do
+            local y = row * height + dy
+            assert(dot(root, y) and dot(parent, y), "interrupted ancestor at " .. y)
+            assert(not dot(root + step, y), "unexpected intermediate branch")
+            assert(dot(leaf, y) == (row == 4), "conversation branch ended on the wrong row")
+        end
+        assert(not dot(root, 10 * height + dy), "continued past the final drive")
+    end
+    for i, x in ipairs({ root + step, parent, leaf }) do
+        assert(dot(x, i * height - 2), "gap below the expanded parent icon")
+    end
+    assert(dot(root + step, 9 * height - 2), "gap below the drive with chats")
+    native.ui_focus(tree)
+    op(handle, "key", 37)
+    wait(180)
+    w, h, rgb = driver.capture(handle)
+    assert(not dot(parent, height * 2 - 2), "collapsed folder kept its outgoing branch")
+    native.ui_tree(tree, "expand", src)
+    wait(180)
+    w, h, rgb = driver.capture(handle)
+    assert(dot(parent, height * 2 - 2), "reopening the folder lost the child branch")
+    -- Clip every ancestor of the second chat above the viewport. The root and folder still continue.
+    kit.place(tree, 10, 80, 245, 144)
+    op(handle, "scrollbar", 7)
+    wait(160)
+    w, h, rgb = driver.capture(handle)
+    require("tools.png").write(util.join(output, "scroll.png"), w, h, rgb)
+    for dy = 0, height - 2, 2 do
+        assert(dot(root, height + dy) and dot(parent, height + dy), "lost the off-screen parent")
+        assert(not dot(leaf, height + dy), "scrolling revealed a dangling line")
+    end
+    print("workspace tree branches PASS", dpi, theme)
+    native.ui_quit(0)
+end
+
+-- Stop this private run with a usable diagnostic on the first unexpected condition.
+--@param message string Failure and stack trace from the scheduled test.
+--@return nil No return value.
+--@effect Prints the failure and exits only this test host.
+local function fail(message)
+    io.stderr:write(message, "\n")
+    native.ui_quit(1)
+end
+
+sched.spawn(visit, fail)
+os.exit(native.ui_run())

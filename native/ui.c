@@ -3587,6 +3587,61 @@ static int edit_command(HWND owner, int command, int perform)
   return enabled;
 }
 
+/* @struct workspace_part Layout of TVGETITEMPARTRECTINFO for the XP-targeted headers.
+ * @field item HTREEITEM Expanded folder or drive that owns the child column.
+ * @field bounds RECT* Receives the native expand button slot in client pixels.
+ * @field part int TVGIPR_BUTTON, the only requested tree item part.
+ */
+typedef struct workspace_part {
+  HTREEITEM item;
+  RECT *bounds;
+  int part;
+} workspace_part;
+
+/* Extend the system tree's one-pixel dotted lines only through space it leaves unpainted.
+ * @param tree HWND Workspace tree with drive, folder and chat images.
+ * @param dc HDC Borrowed item post-paint context clipped by the common control.
+ * @param item HTREEITEM Expanded workspace node or double-height conversation.
+ * @param row RECT Actual item bounds, including the status line of a conversation.
+ * @param chat int Nonzero for a conversation leaf.
+ * @return void result No return value.
+ * @effect Joins expanded icons to their first children and continues live ancestor lines below chat titles.
+ */
+static void workspace_branches(HWND tree, HDC dc, HTREEITEM item, RECT row, int chat)
+{
+  HTREEITEM parent = chat ? TreeView_GetParent(tree, item) : item;
+  if (!parent || (!chat && !TreeView_GetChild(tree, item))) return;
+  int step = TreeView_GetIndent(tree);
+  int height = TreeView_GetItemHeight(tree);
+  RECT slot;
+  workspace_part part = {parent, &slot, 1};
+  int x;
+  /* TVM_GETITEMPARTRECT reports the actual theme padding. Classic controls can
+     place the column from the label and the normal image list instead. */
+  if (SendMessageW(tree, TV_FIRST + 72, 0, (LPARAM)&part)) {
+    x = (slot.left + slot.right) / 2 + step;
+  } else {
+    RECT label;
+    int width, side;
+    if (!TreeView_GetItemRect(tree, item, &label, TRUE) ||
+        !ImageList_GetIconSize(TreeView_GetImageList(tree, TVSIL_NORMAL), &width, &side)) return;
+    x = label.left - width - (max(step, width) + 1) / 2 + (chat ? 0 : step);
+  }
+  COLORREF line = palette(GRAY50, COLOR_GRAYTEXT);
+  if (!chat) {
+    /* The next level starts below the icon, not below the parent's expand button. */
+    for (int y = row.bottom - 2; y >= row.top + height / 2 + scale(8); y -= 2)
+      SetPixelV(dc, x, y, line);
+    return;
+  }
+  /* Each level ends independently at its last sibling. A chat can end its own
+     branch while a folder or drive higher up still has siblings further down. */
+  for (HTREEITEM node = item; node && x >= 0; node = TreeView_GetParent(tree, node), x -= step) {
+    if (!TreeView_GetNextSibling(tree, node)) continue;
+    for (int y = row.top + height; y < row.bottom; y += 2) SetPixelV(dc, x, y, line);
+  }
+}
+
 /* Window procedure for top-level windows, embedded pages and dialogs; forwards user actions to the event queue.
  * @param window HWND Top-level window receiving the message.
  * @param message UINT Window message identifier.
@@ -3705,29 +3760,38 @@ static LRESULT CALLBACK top_proc(HWND window, UINT message, WPARAM wparam, LPARA
       if (paint->nmcd.dwDrawStage == CDDS_PREPAINT) return CDRF_NOTIFYITEMDRAW;
       if (paint->nmcd.dwDrawStage == CDDS_ITEMPREPAINT) {
         int chosen = TreeView_GetSelection(note->hwndFrom) == (HTREEITEM)paint->nmcd.dwItemSpec;
+        int expanded = 0;
         if (GetPropW(note->hwndFrom, L"YacaWorkspaceProc")) {
           TVITEMW node = {0};
-          node.mask = TVIF_IMAGE;
+          node.mask = TVIF_IMAGE | TVIF_STATE;
+          node.stateMask = TVIS_EXPANDED;
           node.hItem = (HTREEITEM)paint->nmcd.dwItemSpec;
-          if (TreeView_GetItem(note->hwndFrom, &node) && node.iImage == 2) return CDRF_NOTIFYPOSTPAINT;
+          if (TreeView_GetItem(note->hwndFrom, &node)) {
+            if (node.iImage == 2) return CDRF_NOTIFYPOSTPAINT;
+            expanded = (node.state & TVIS_EXPANDED) != 0;
+          }
         }
-        if (g_contrast) return CDRF_DODEFAULT;
+        if (g_contrast) return expanded ? CDRF_NOTIFYPOSTPAINT : CDRF_DODEFAULT;
         if (chosen) paint->nmcd.uItemState &= ~(CDIS_SELECTED | CDIS_FOCUS);
         paint->clrTextBk = chosen ? GRAY20 : CANVAS;
         paint->clrText = chosen ? BLUE : INK;
         int marked = g_handles[child].row_action && (int)paint->nmcd.lItemlParam == g_handles[child].row_action;
-        return CDRF_NEWFONT | (marked ? CDRF_NOTIFYPOSTPAINT : 0);
+        return CDRF_NEWFONT | (expanded || marked ? CDRF_NOTIFYPOSTPAINT : 0);
       }
       if (paint->nmcd.dwDrawStage == CDDS_ITEMPOSTPAINT) {
         int chosen = TreeView_GetSelection(note->hwndFrom) == (HTREEITEM)paint->nmcd.dwItemSpec;
         RECT client, box = paint->nmcd.rc;
         TVITEMW item = {0};
         WCHAR label[512] = {0};
-        item.mask = TVIF_IMAGE | TVIF_TEXT;
+        item.mask = TVIF_IMAGE | TVIF_TEXT | TVIF_STATE;
+        item.stateMask = TVIS_EXPANDED;
         item.hItem = (HTREEITEM)paint->nmcd.dwItemSpec;
         item.pszText = label;
         item.cchTextMax = 512;
-        if (TreeView_GetItem(note->hwndFrom, &item) && item.iImage == 2) {
+        if (!TreeView_GetItem(note->hwndFrom, &item)) return CDRF_DODEFAULT;
+        if (item.iImage == 2 || (item.state & TVIS_EXPANDED))
+          workspace_branches(note->hwndFrom, paint->nmcd.hdc, item.hItem, box, item.iImage == 2);
+        if (item.iImage == 2) {
           WCHAR *state = wcschr(label, L'\t');
           RECT title;
           if (!state || !TreeView_GetItemRect(note->hwndFrom, item.hItem, &title, TRUE)) return CDRF_DODEFAULT;
@@ -3757,6 +3821,8 @@ static LRESULT CALLBACK top_proc(HWND window, UINT message, WPARAM wparam, LPARA
           yaca_surface_end(paint->nmcd.hdc, dc, box);
           return CDRF_DODEFAULT;
         }
+        if (g_contrast || !g_handles[child].row_action ||
+            (int)paint->nmcd.lItemlParam != g_handles[child].row_action) return CDRF_DODEFAULT;
         int side = scale(16);
         GetClientRect(note->hwndFrom, &client);
         box.left = client.right - scale(28);
