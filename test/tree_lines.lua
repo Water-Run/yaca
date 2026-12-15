@@ -134,6 +134,49 @@ local function visit()
         assert(dot(root, height + dy) and dot(parent, height + dy), "lost the off-screen parent")
         assert(not dot(leaf, height + dy), "scrolling revealed a dangling line")
     end
+    -- The native image list holds a plain icon, a full badge and five fading levels per shape.
+    -- Draw all of these directly to check the entire cycle without depending on the animation clock.
+    native.ui_tree(tree, "clear")
+    kit.place(tree, 10, 30, 245, 348)
+    for _, kind in ipairs({ "Folder", "Drive" }) do
+        local folder_row = kind == "Folder"
+        add(0, kind, folder_row and 1 or 0, false)
+        add(0, kind, folder_row and 3 or 4, false)
+        for frame = 1, 5 do add(0, kind .. " " .. frame, (folder_row and 4 or 9) + frame, false) end
+    end
+    wait(160)
+    w, h, rgb = driver.capture(handle)
+    require("tools.png").write(util.join(output, "badges.png"), w, h, rgb)
+    local side = native.ui_scale(16)
+    local left = root + (side + native.ui_scale(4) + 1) // 2
+    local top = (height - side) // 2
+    -- Measure foreground coverage against the actual background in the captured image.
+    --@param row integer Zero-based tree row.
+    --@param x integer Pixel offset within the icon.
+    --@param y integer Pixel offset within the icon.
+    --@return integer Total channel contrast for this pixel.
+    local function contrast(row, x, y)
+        local pos = (row * height + top + y) * stride + (left + x) * 3 + 2
+        local sum = 0
+        for c = 0, 2 do sum = sum + math.abs(rgb:byte(pos + c) - rgb:byte(2 + c)) end
+        return sum
+    end
+    for _, base in ipairs({ 0, 7 }) do
+        local previous
+        for frame = 1, 6 do
+            local added = 0
+            for y = 0, side - 1 do
+                for x = 0, side - 1 do
+                    local difference = contrast(base + frame, x, y) - contrast(base, x, y)
+                    assert(difference >= -4, "badge erased the base icon at " .. x .. "," .. y)
+                    if x < side // 2 or y < side // 2 then assert(difference == 0, "badge escaped its corner") end
+                    added = added + difference
+                end
+            end
+            assert(added > 0 and (not previous or added < previous), "badge opacity did not fall")
+            previous = added
+        end
+    end
     print("workspace tree branches PASS", dpi, theme)
     native.ui_quit(0)
 end

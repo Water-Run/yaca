@@ -487,10 +487,10 @@ use**. For a folder that does not exist yet, check the path and click
    :align: center
 
 The tree follows ``CONTEXT`` in the data folder and shows each
-workspace with its conversations. A folder or drive whose icon has a
-dot holds conversations; a plain folder only leads to one. While a chat
-below it runs, the dot slowly brightens and dims, unless animations are
-off. The shortcut menu starts with **New chat**. Click **+** to add a
+workspace with its conversations. A dot in the lower right corner of a
+folder or drive icon means that the folder contains chats. The dot
+brightens and dims while a chat runs. It stays steady when animations
+are off. The shortcut menu starts with **New chat**. Click **+** to add a
 local or shared folder. Select a workspace and click **Use this
 folder** to work there.
 

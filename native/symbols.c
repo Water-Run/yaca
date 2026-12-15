@@ -129,24 +129,6 @@ static void badge(HDC dc, int side, COLORREF color)
   Ellipse(dc, unit(side, 10), unit(side, 10), unit(side, 16), unit(side, 16));
 }
 
-/* Draw only the corner badge of folder_chat and drive_chat, for example in a dimmer color.
- * @param dc HDC Destination.
- * @param x int Left edge of the icon box in pixels.
- * @param y int Top edge of the icon box in pixels.
- * @param side int Width of the icon grid in device pixels.
- * @param color COLORREF Badge color.
- * @return void result No return value.
- * @effect Paints one filled circle and restores the device context.
- */
-void yaca_symbol_badge(HDC dc, int x, int y, int side, COLORREF color)
-{
-  int saved = SaveDC(dc);
-  if (!saved) return;
-  OffsetViewportOrgEx(dc, x, y, NULL);
-  badge(dc, side, color);
-  RestoreDC(dc, saved);
-}
-
 /* Draw a compact line icon without relying on a particular symbol font.
  * @param dc HDC Device context with a saved outer state.
  * @param name const_char* ASCII icon name supplied by the view.
@@ -301,11 +283,7 @@ static int stroke(HDC dc, const char *name, int x, int y, COLORREF color, int si
     MoveToEx(dc, unit(side, 1), unit(side, 13), NULL); LineTo(dc, unit(side, 1), unit(side, 3));
     LineTo(dc, unit(side, 6), unit(side, 3)); LineTo(dc, unit(side, 8), unit(side, 5));
     LineTo(dc, unit(side, 15), unit(side, 5)); LineTo(dc, unit(side, 15), unit(side, 13)); LineTo(dc, unit(side, 1), unit(side, 13));
-  } else if (strcmp(name, "folder_chat") == 0) {
-    /* The outline stops short of the corner badge, leaving a clear gap around it. */
-    MoveToEx(dc, unit(side, 8), unit(side, 13), NULL); LineTo(dc, unit(side, 1), unit(side, 13));
-    LineTo(dc, unit(side, 1), unit(side, 3)); LineTo(dc, unit(side, 6), unit(side, 3));
-    LineTo(dc, unit(side, 8), unit(side, 5)); LineTo(dc, unit(side, 15), unit(side, 5)); LineTo(dc, unit(side, 15), unit(side, 9));
+  } else if (strcmp(name, "badge") == 0) {
     badge(dc, side, color);
   } else if (strcmp(name, "send") == 0) {
     MoveToEx(dc, unit(side, 2), unit(side, 8), NULL); LineTo(dc, unit(side, 8), unit(side, 2)); LineTo(dc, unit(side, 14), unit(side, 8));
@@ -341,12 +319,6 @@ static int stroke(HDC dc, const char *name, int x, int y, COLORREF color, int si
     LineTo(dc, unit(side, 15), unit(side, 9));
     Rectangle(dc, unit(side, 1), unit(side, 9), unit(side, 15) + 1, unit(side, 14) + 1);
     MoveToEx(dc, unit(side, 10), unit(side, 11), NULL); LineTo(dc, unit(side, 13), unit(side, 11));
-  } else if (!strcmp(name, "drive_chat")) {
-    /* The badge takes the place of the indicator; the case stops short of it. */
-    MoveToEx(dc, unit(side, 8), unit(side, 14), NULL); LineTo(dc, unit(side, 1), unit(side, 14));
-    LineTo(dc, unit(side, 1), unit(side, 9)); LineTo(dc, unit(side, 3), unit(side, 3));
-    LineTo(dc, unit(side, 13), unit(side, 3)); LineTo(dc, unit(side, 15), unit(side, 9)); LineTo(dc, unit(side, 1), unit(side, 9));
-    badge(dc, side, color);
   } else if (strcmp(name, "disk") == 0) {
     Ellipse(dc, unit(side, 1), unit(side, 1), unit(side, 15), unit(side, 15));
     MoveToEx(dc, unit(side, 8), unit(side, 1), NULL); LineTo(dc, unit(side, 8), unit(side, 8)); LineTo(dc, unit(side, 15), unit(side, 8));
@@ -397,21 +369,23 @@ static int coverage(HDC dc, const char *key)
     if (!strcmp(atlas.names[i], key)) return i;
   if (atlas.count == SYMBOL_LIMIT || strlen(key) >= sizeof(atlas.names[0])) return -1;
   int side = atlas.side, high = side * DETAIL;
-  if (!strcmp(key, "radio") || !strcmp(key, "radio_on") || !strcmp(key, "status_dot")) {
+  int corner = !strcmp(key, "badge");
+  if (corner || !strcmp(key, "radio") || !strcmp(key, "radio_on") || !strcmp(key, "status_dot")) {
     /* Integrate concentric circles at subpixel centers, with exact symmetry even on odd-size controls. */
     int slot = atlas.count++;
     strcpy(atlas.names[slot], key);
     atlas.inks[slot] = CLR_INVALID;
     BYTE *mask = atlas.masks + slot * side * side;
-    int ring = strcmp(key, "status_dot") != 0, dot = strcmp(key, "radio") != 0;
-    int outer = side * 15 / 2, inner = side * 13 / 2, center = side * 7 / 2;
+    int ring = !corner && strcmp(key, "status_dot") != 0, dot = strcmp(key, "radio") != 0;
+    int outer = side * 15 / 2, inner = side * 13 / 2, center = corner ? side * 3 : side * 7 / 2;
+    int origin = (corner ? 13 : 8) * side;
     for (int y = 0; y < side; ++y) {
       for (int x = 0; x < side; ++x) {
         int samples = 0;
         for (int v = 0; v < 8; ++v) {
-          int dy = 16 * y + 2 * v + 1 - 8 * side;
+          int dy = 16 * y + 2 * v + 1 - origin;
           for (int u = 0; u < 8; ++u) {
-            int dx = 16 * x + 2 * u + 1 - 8 * side;
+            int dx = 16 * x + 2 * u + 1 - origin;
             int d = dx * dx + dy * dy;
             samples += (ring && d <= outer * outer && d >= inner * inner) || (dot && d <= center * center);
           }
@@ -460,10 +434,11 @@ static int coverage(HDC dc, const char *key)
  * @param y int Top pixel.
  * @param side int Width and height in device pixels.
  * @param ink COLORREF Requested display color.
+ * @param opacity BYTE Constant alpha applied to the glyph's own coverage.
  * @return void result No return value.
  * @effect Reuses cached coverage and premultiplies on color changes. Falls back to a direct pen if needed.
  */
-void yaca_symbol(HDC dc, const char *name, int x, int y, int side, COLORREF ink)
+static void layer(HDC dc, const char *name, int x, int y, int side, COLORREF ink, BYTE opacity)
 {
   static blend_fn blend;
   static int tried;
@@ -487,9 +462,39 @@ void yaca_symbol(HDC dc, const char *name, int x, int y, int side, COLORREF ink)
         }
         atlas.inks[slot] = ink;
       }
-      BLENDFUNCTION alpha = {AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
+      BLENDFUNCTION alpha = {AC_SRC_OVER, 0, opacity, AC_SRC_ALPHA};
       if (blend(dc, x, y, side, side, atlas.dc, 0, slot * side, side, side, alpha)) return;
     }
   }
   stroke(dc, name, x, y, ink, side);
+}
+
+/* Paint a symbol at the requested physical resolution.
+ * @param dc HDC Destination.
+ * @param name const_char* Application symbol identifier.
+ * @param x int Left pixel.
+ * @param y int Top pixel.
+ * @param side int Size in device pixels.
+ * @param ink COLORREF Tint.
+ * @return void result No return value.
+ * @effect May cache the coverage for reuse.
+ */
+void yaca_symbol(HDC dc, const char *name, int x, int y, int side, COLORREF ink)
+{
+  layer(dc, name, x, y, side, ink, 255);
+}
+
+/* Composite a circular activity badge over an intact folder or drive.
+ * @param dc HDC Destination containing the complete base icon.
+ * @param x int Left edge of the icon box in pixels.
+ * @param y int Top edge of the icon box in pixels.
+ * @param side int Width of the icon grid in device pixels.
+ * @param color COLORREF Badge color.
+ * @param opacity BYTE Opacity of the circle alone, from zero to 255.
+ * @return void result No return value.
+ * @effect Blends the badge using cached coverage. Plain GDI retains the solid badge.
+ */
+void yaca_symbol_badge(HDC dc, int x, int y, int side, COLORREF color, BYTE opacity)
+{
+  if (opacity) layer(dc, "badge", x, y, side, color, opacity);
 }

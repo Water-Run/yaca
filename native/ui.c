@@ -1744,10 +1744,12 @@ static void paint_row(const ui_handle *handle, const DRAWITEMSTRUCT *item)
     }
   }
   /* Row icons: 1 folder, 2 file, 3 drive, 4 drive holding chats, 5 folder holding chats, 6 network, 7 disc. */
-  static const char *const row_symbols[] = {"", "folder", "file", "drive", "drive_chat", "folder_chat", "monitor", "disk"};
+  static const char *const row_symbols[] = {"", "folder", "file", "drive", "drive", "folder", "monitor", "disk"};
   if (!handle->reorder && data >= 1 && data <= 7) {
-    draw_symbol(dc, row_symbols[data], rect.left, (rect.top + rect.bottom - scale(16)) / 2,
-                palette(data == 2 ? GRAY60 : BLUE, COLOR_WINDOWTEXT));
+    int y = (rect.top + rect.bottom - scale(16)) / 2;
+    COLORREF color = palette(data == 2 ? GRAY60 : BLUE, COLOR_WINDOWTEXT);
+    draw_symbol(dc, row_symbols[data], rect.left, y, color);
+    if (data == 4 || data == 5) yaca_symbol_badge(dc, rect.left, y, scale(16), color, 255);
     rect.left += scale(24);
   } else if (!handle->reorder && data > 0) provider_icon(dc, data & 0xffff, &rect);
   if (handle->reorder) {
@@ -5063,7 +5065,7 @@ static void rich_colors(CHARFORMAT2W *format, const ui_span *span)
  */
 static void workspace_icons(HWND window)
 {
-  static const char *names[] = {"drive", "folder", "chat", "folder_chat", "drive_chat"};
+  static const char *names[] = {"drive", "folder", "chat", "folder", "drive"};
   int side = scale(16), width = side + scale(4);
   COLORREF base = palette(CANVAS, COLOR_WINDOW);
   HDC screen = GetDC(window);
@@ -5073,9 +5075,14 @@ static void workspace_icons(HWND window)
   if (images) {
     HGDIOBJ previous = SelectObject(dc, bitmap);
     RECT area = {0, 0, width, side};
-    for (int i = 0; i < 5; ++i) {
+    /* The first five slots are static. The remaining slots vary only the badge opacity. */
+    for (int i = 0; i < 5 + 2 * BREATH_LEVELS; ++i) {
+      int kind = i < 5 ? i : 3 + (i - 5) / BREATH_LEVELS;
+      int level = i < 5 ? 0 : (i - 5) % BREATH_LEVELS + 1;
+      COLORREF ink = palette(kind == 2 ? GRAY70 : BLUE, COLOR_WINDOWTEXT);
       fill_area(dc, &area, base);
-      draw_symbol(dc, names[i], 0, 0, palette(i == 2 ? GRAY70 : BLUE, COLOR_WINDOWTEXT));
+      draw_symbol(dc, names[kind], 0, 0, ink);
+      if (kind >= 3) yaca_symbol_badge(dc, 0, 0, side, ink, (BYTE)(255 - level * 44));
       SelectObject(dc, previous);
       if (ImageList_AddMasked(images, bitmap, base) < 0) {
         ImageList_Destroy(images);
@@ -5083,22 +5090,6 @@ static void workspace_icons(HWND window)
         break;
       }
       SelectObject(dc, bitmap);
-    }
-    /* Breathing frames: the same icon with the badge fading towards the background. */
-    for (int kind = 0; images && kind < 2; ++kind) {
-      for (int level = 1; level <= BREATH_LEVELS; ++level) {
-        RECT spot = {MulDiv(side, 10, 16), MulDiv(side, 10, 16), side, side};
-        fill_area(dc, &area, base);
-        draw_symbol(dc, names[3 + kind], 0, 0, palette(BLUE, COLOR_WINDOWTEXT));
-        fill_area(dc, &spot, base);
-        yaca_symbol_badge(dc, 0, 0, side, yaca_fx_color(base, palette(BLUE, COLOR_WINDOWTEXT), 256 - level * 44));
-        SelectObject(dc, previous);
-        if (ImageList_AddMasked(images, bitmap, base) < 0) {
-          ImageList_Destroy(images);
-          images = NULL;
-        }
-        SelectObject(dc, bitmap);
-      }
     }
     SelectObject(dc, previous);
     if (images) {
@@ -5113,7 +5104,7 @@ static void workspace_icons(HWND window)
 
 /* @struct breath_set Tree rows whose chat badge breathes while a conversation below them runs.
  * @field tree HWND Owning tree, or NULL for a free slot.
- * @field items HTREEITEM[32] Rows that show folder_chat or drive_chat.
+ * @field items HTREEITEM[32] Drive or folder rows with activity badges.
  * @field count int Number of rows in use.
  * @field phase int Animation step, from zero to twice BREATH_LEVELS.
  */
@@ -5144,7 +5135,7 @@ static breath_set *breath_find(HWND tree, int create)
   return create ? free_slot : NULL;
 }
 
-/* Map an image index to the base badge image, folder_chat (3) or drive_chat (4).
+/* Map an image index to the badged folder (3) or drive (4).
  * @param image int Current image index of a row.
  * @return int result 3 or 4, or -1 for an image without a badge.
  */

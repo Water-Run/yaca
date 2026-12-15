@@ -342,16 +342,17 @@ void yaca_symbols_reset(void);
  */
 void yaca_symbol(HDC dc, const char *name, int x, int y, int side, COLORREF ink);
 
-/* Draw only the corner badge of folder_chat and drive_chat, for example in a dimmer color.
- * @param dc HDC Destination.
+/* Composite a circular activity badge over an intact folder or drive.
+ * @param dc HDC Destination containing the complete base icon.
  * @param x int Left edge of the icon box in pixels.
  * @param y int Top edge of the icon box in pixels.
  * @param side int Width of the icon grid in device pixels.
  * @param color COLORREF Badge color.
+ * @param opacity BYTE Opacity of the circle alone, from zero to 255.
  * @return void result No return value.
- * @effect Paints one filled circle.
+ * @effect Blends the badge using cached coverage. Plain GDI retains the solid badge.
  */
-void yaca_symbol_badge(HDC dc, int x, int y, int side, COLORREF color);
+void yaca_symbol_badge(HDC dc, int x, int y, int side, COLORREF color, BYTE opacity);
 
 #define YACA_HOVER 1
 #define YACA_SELECT 2
