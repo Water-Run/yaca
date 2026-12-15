@@ -89,7 +89,7 @@ function M.show(owner, app, saved)
     kit.reflow(form, function(w, h)
         local zh = i18n.language == "zh"
         local wide = w >= (zh and 703 or 728)
-        local top = (zh or w >= 632) and 101 or 117
+        local top = wide and 90 or (zh or w >= 632) and 101 or 117
         local x, y, span = kit.group(form, 1, t("sounds_title"), 12, 6, w - 24, top - 14)
         local sx = x + (zh and 172 or 218)
         kit.place(enabled, x, y + 2, sx - x - 8, 25)
@@ -99,30 +99,38 @@ function M.show(owner, app, saved)
         kit.place(volume, sx + 65, y - 3, slider_w, 33)
         kit.place(amount, sx + 70 + slider_w, y + 4, 52, 23)
         local columns = wide and 3 or 2
-        local column = (w - 12) // columns
-        local longest = wide and math.max(#groups[1].rows, #groups[2].rows, #groups[3].rows)
-        local count = wide and longest + (#groups[4].rows + 2) // 3
-            or math.max(#groups[1].rows + #groups[2].rows, #groups[3].rows + #groups[4].rows)
-        local pitch = math.max(27, math.min(35, (h - top - 78) // count))
-        local tops = { top, top, top }
         local button = zh and 61 or 56
-        for g, group in ipairs(groups) do
-            local multi = wide and g == 4
-            local side = wide and (multi and 1 or g) or (g <= 2 and 1 or 2)
-            local start = multi and top + 39 + longest * pitch or tops[side]
-            local lines = multi and (#group.rows + 2) // 3 or #group.rows
-            local height = 29 + lines * pitch
-            local gx, gy = kit.group(form, g + 1, group.title, 12 + (side - 1) * column, start,
-                multi and w - 24 or column - 12, height)
-            for i, row in ipairs(group.rows) do
-                local left = gx + (i - 1) // lines * column
-                local line = gy + (i - 1) % lines * pitch
-                kit.place(row.check, left, line, column - 39 - button, 25)
-                kit.place(row.play, left + column - 36 - button, line, button, 25)
-            end
-            tops[side] = start + height + 10
+        local lower_cols = w >= (zh and 916 or 954) and 4 or columns
+        local upper_rows = math.max(#groups[1].rows, #groups[2].rows, #groups[3].rows)
+        local lines = {}
+        for i, group in ipairs(groups) do
+            local n = i > 3 and lower_cols or 1
+            lines[i] = (#group.rows + n - 1) // n
         end
-        native.ui_extent(form, top + 78 + count * 27)
+        local row_count = wide and upper_rows + lines[4] + lines[5] or math.max(lines[1] + lines[2], lines[3]) + lines[4] + lines[5]
+        local headers = (wide and 3 or 4) * 34 + 3
+        local pitch = math.max(25, math.min(34, (h - top - headers) // row_count))
+        local first = (w - 12) // columns
+        local lower_top = top + 34 + upper_rows * pitch
+        if not wide then lower_top = top + 68 + math.max(lines[1] + lines[2], lines[3]) * pitch end
+        for i, group in ipairs(groups) do
+            local side = wide and (i - 1) or (i == 3 and 1 or 0)
+            local start = not wide and i == 2 and top + 34 + lines[1] * pitch or top
+            local step, width = first, first - 12
+            if i > 3 then
+                start = lower_top
+                lower_top = start + 34 + lines[i] * pitch
+                side, step, width = 0, (w - 12) // lower_cols, w - 24
+            end
+            local gx, gy = kit.group(form, i + 1, group.title, 12 + side * first, start, width, 27 + lines[i] * pitch)
+            for index, row in ipairs(group.rows) do
+                local left = gx + (index - 1) // lines[i] * step
+                local line = gy + (index - 1) % lines[i] * pitch
+                kit.place(row.check, left, line, step - 39 - button, 25)
+                kit.place(row.play, left + step - 36 - button, line, button, 25)
+            end
+        end
+        native.ui_extent(form, top + headers + row_count * 25)
     end)
     kit.on(form, "reload", reload)
     reload()

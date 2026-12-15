@@ -1265,7 +1265,7 @@ The words stay visible in every case.
 8.2 Notification sounds
 ~~~~~~~~~~~~~~~~~~~~~~~
 
-**Settings > Sounds** assigns a short tone to each of 22 events in four
+**Settings > Sounds** assigns a short tone to each of 29 events in five
 groups. **Play notification sounds** takes effect after a restart; the
 volume and each event apply at once. Message sent, reply started, side
 answer, context compacted and copied are off by default; all other
@@ -1282,7 +1282,10 @@ Conversation    Message sent, reply started, side answer, context
                 compacted
 Application     Information, confirmation, warning or error, update
                 available, connection test passed or failed, copied,
-                backup finished, SSH sign-in
+                backup finished
+Temporary SSH   Server started, server stopped, client connected,
+                disconnected, SSH sign-in, sign-in refused, server full,
+                server error
 ==============  ==========================================================
 
 The first three application events sound when an information,
@@ -1292,6 +1295,10 @@ sounds only when you decide; model review stays silent. Point to an
 event for a description. Click **Play** to hear the tone at the current
 volume, even while the event is switched off. The tones are generated
 by the program, so no sound files are needed.
+
+The connection cue sounds when an SSH client identifies itself. The
+sign-in cue follows successful authentication. Checking availability
+does not trigger a connection cue. Closing Settings leaves cues active.
 
 8.3 Keyboard shortcuts
 ~~~~~~~~~~~~~~~~~~~~~~

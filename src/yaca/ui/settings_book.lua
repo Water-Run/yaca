@@ -631,7 +631,9 @@ ssh -p 2222 Administrator@192.168.1.20
 
 登录后得到一个 `cmd.exe` 命令提示符，也可以在 `ssh` 命令末尾直接附上一条命令。
 同时最多两个会话。服务器只接受密码登录，每次连接可试三次，空闲 10 分钟后断开，
-不提供文件传输和端口转发。有人登录时，yaca 播放 **SSH 登录** 提示音。
+不提供文件传输和端口转发。可以在 **设置 > 提示音** 分别设置启停、
+客户端接入、登录、拒绝、已登录会话断开、连接数已满和故障的提示音。
+接入只表示收到了 SSH 客户端标识。检查可用性不会触发接入提示音。
 
 ## 检查能否连通
 - **检查可用性** 从本机连接服务器，确认它在应答。本机能连通而其他电脑连不上时，
@@ -691,7 +693,10 @@ A signed-in user gets a `cmd.exe` command prompt, or can append a single
 command to the `ssh` command line. At most two sessions run at a time. The
 server accepts password sign-in only, allows three attempts per connection,
 disconnects after 10 idle minutes and offers no file transfer or port
-forwarding. yaca plays the **SSH sign-in** sound when someone signs in.
+forwarding. In **Settings > Sounds** you can choose separate cues for startup,
+shutdown, client connection, sign-in, rejection, disconnection, a full server
+and server errors. A client connection means the SSH client identified itself.
+Checking availability does not trigger this sound.
 
 ## Checking that it can be reached
 - **Check availability** connects to the server from this computer to confirm

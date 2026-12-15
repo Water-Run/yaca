@@ -1,8 +1,8 @@
 --[[
 Author: WaterRun
-Date: 2026-12-13
+Date: 2026-12-15
 File: sound.lua
-Description: Notification cues in four groups: tasks, actions, conversation and application. The master switch takes effect after a restart; the volume and every event apply at once. Events that report a result or need attention are on by default; frequent confirmations are off. Cues are synthesized by the native layer, so no audio file ships with the program.
+Description: Synthesized task, action, conversation, application and temporary SSH server cues. Volume and individual switches apply immediately. The master switch is sampled at startup.
 ]]
 
 local native = require("yaca.native")
@@ -13,7 +13,9 @@ local M = {
         { "sound_group_action", { "approval", "allowed", "denied", "step_failed" } },
         { "sound_group_chat", { "sent", "reply", "answer", "compacted" } },
         { "sound_group_app", { "notice", "question", "warning", "update", "connection_ok", "connection_failed",
-            "copied", "backup", "ssh_signin" } },
+            "copied", "backup" } },
+        { "sound_group_ssh", { "ssh_start", "ssh_stop", "ssh_connect", "ssh_disconnect",
+            "ssh_signin", "ssh_reject", "ssh_full", "ssh_error" } },
     },
     events = {},
     -- Frequent confirmations that would sound on almost every action stay off until chosen.

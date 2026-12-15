@@ -62,7 +62,11 @@ end
 --@effect Starts native threads and may write the host key file.
 function M.start(settings, port, user, password, loopback)
     local ok, err = native.sshd_start(port, user, password, M.key_path(settings), loopback == true)
-    if ok then M.password = password end
+    if ok then
+        M.password = password
+        M.watch(M.sink)
+    end
+    sound.play(ok and "ssh_start" or "ssh_error")
     return ok, err
 end
 
@@ -71,7 +75,10 @@ end
 --@return boolean True when all server threads ended in time.
 --@effect Terminates SSH sessions and their child processes.
 function M.stop()
-    return native.sshd_stop()
+    local running = native.sshd_status().running
+    local stopped = native.sshd_stop()
+    if running then sound.play(stopped and "ssh_stop" or "ssh_error") end
+    return stopped
 end
 
 -- Report the server state.
@@ -220,18 +227,22 @@ function M.firewall(action, port, done)
     return true
 end
 
--- Deliver connect, login, reject and disconnect events to one listener, replacing any previous one.
+local cues = { connect = "ssh_connect", login = "ssh_signin", reject = "ssh_reject",
+    disconnect = "ssh_disconnect", full = "ssh_full", stopped = "ssh_error" }
+
+-- Route server events whether started from the model or the settings page.
 --@param sink function|nil Called as sink(event); nil removes the listener.
 --@return nil No return value.
 --@effect Registers or removes the scheduler sink for the "sshd" source.
 function M.watch(sink)
     M.sink = sink
-    -- One permanent dispatcher: a sign-in sounds even when the settings page is closed.
+    -- Keep server notifications active when the page no longer listens.
     --@param event table Native "sshd" event.
     --@return nil No return value.
-    --@effect Plays the sign-in cue and forwards the event to the page, if one listens.
+    --@effect Plays the corresponding cue and forwards changes to the open page.
     sched.on("sshd", 0, function(event)
-        if event.type == "login" then sound.play("ssh_signin") end
+        local cue = cues[event.type]
+        if cue then sound.play(cue) end
         if M.sink then M.sink(event) end
     end)
 end

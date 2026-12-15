@@ -1085,6 +1085,7 @@ done:
 /* Exchange identification strings and run the first key exchange.
  * @param s sshd_session* Fresh session.
  * @return int result Zero once the transport is encrypted, -1 on failure.
+ * @effect Reports an incoming SSH client only after its identification, excluding banner-only probes.
  */
 static int handshake(sshd_session *s)
 {
@@ -1102,6 +1103,7 @@ static int handshake(sshd_session *s)
   if (n && s->version[n - 1] == '\r') n--;
   s->version[n] = 0;
   if (strncmp(s->version, "SSH-2.0-", 8) && strncmp(s->version, "SSH-1.99-", 9)) return session_fail(s, "unsupported protocol version");
+  yaca_event_push("sshd", 0, "connect", g_sshd.sessions, s->peer, strlen(s->peer));
   if (send_kexinit(s)) return -1;
   type = read_message(s);
   if (type < 0) return -1;
@@ -1860,7 +1862,6 @@ static DWORD WINAPI session_main(LPVOID argument)
   s->deadline = s->last + SSHD_LOGIN_MS;
   mbedtls_entropy_init(&s->entropy);
   mbedtls_ctr_drbg_init(&s->drbg);
-  yaca_event_push("sshd", 0, "connect", g_sshd.sessions, s->peer, strlen(s->peer));
   if (mbedtls_ctr_drbg_seed(&s->drbg, mbedtls_entropy_func, &s->entropy, personal, sizeof(personal) - 1) == 0
       && handshake(s) == 0 && authenticate(s) == 0) {
     s->authenticated = 1;
@@ -1873,7 +1874,8 @@ static DWORD WINAPI session_main(LPVOID argument)
   if (s->authenticated) InterlockedDecrement(&g_sshd.sessions);
   shutdown(s->socket, SD_BOTH);
   closesocket(s->socket);
-  yaca_event_push("sshd", 0, "disconnect", g_sshd.sessions, s->peer, strlen(s->peer));
+  if (s->authenticated && !g_sshd.stop)
+    yaca_event_push("sshd", 0, "disconnect", g_sshd.sessions, s->peer, strlen(s->peer));
   if (s->channel.input) mbedtls_platform_zeroize(s->channel.input, SSHD_INPUT);
   free(s->channel.input);
   free(s->kexinit);

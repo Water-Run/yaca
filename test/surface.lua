@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-14
+Date: 2026-12-15
 File: surface.lua
 Description: Check a posted second launch, draft navigation, the live clock, the last sound option and reader mode reversal.
 ]]
@@ -48,7 +48,9 @@ f.case("Navigation and repeated launch", function(root, data)
     f.wait(1350)
     assert(stamp(options) ~= initial, "clock sample did not advance")
     local sounds = f.menu(main, 1213, "Sounds")
-    assert(op(f.control(sounds, "Button", "SSH sign-in"), "point", 0) == 1, "last sound was clipped")
+    for _, cue in ipairs({ "SSH sign-in", "Client connected", "Server error" }) do
+        assert(op(f.control(sounds, "Button", cue), "point", 0) == 1, "clipped sound: " .. cue)
+    end
     local key = util.hex(native.sha256(util.canonical(native.fs_full_path(data)):lower()))
     local first, reason = native.ui_instance(key, path, false)
     assert(first == false, reason or "second launch acquired a duplicate profile")
