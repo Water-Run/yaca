@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-13
+Date: 2026-12-15
 File: typography.lua
 Description: Exercise real Markdown table layout, mixed scripts, narrow viewports and reading during a synthetic stream on a private desktop.
 ]]
@@ -81,16 +81,22 @@ local function visit()
 End of sample.]]
     op(main, "scale_test", 192, 1400, 750)
     wait(100)
-    window.render_conversation(view, { { role = "assistant", content = answer } })
+    local session = app.tabs.active.chat.session
+    session.messages = { { role = "assistant", content = answer } }
+    window.render_conversation(view, session.messages)
     local rich = assert(driver.find(main, "RICHEDIT50W") or driver.find(main, "RichEdit20W"))
     shot("wide")
     local text = op(rich, "text")
-    print("rendered bytes", #text)
+    print("rendered bytes", #text, op(rich, "class"), op(rich, "visible"), text:find("│", 1, true) and "plain" or "grid")
     assert(text:find("末列", 1, true) and text:find("End of sample.", 1, true))
     print("wide", op(rich, "viewport", 1))
-    op(main, "scale_test", 192, 765, 675)
+    -- An older RichEdit can keep the system font DPI when only the frame gets a
+    -- simulated DPI event. Force a physically narrow viewport for the horizontal check.
+    op(main, "scale_test", 96, 515, 615)
     shot("narrow")
     print("narrow", op(rich, "viewport", 1))
+    local _, extent = op(rich, "viewport", 1)
+    assert(extent > 0, "the test grid must overflow the narrow viewport")
     op(rich, "wheel", -1200, 4)
     shot("right")
     print("right", op(rich, "viewport", 1))

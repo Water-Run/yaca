@@ -1,6 +1,6 @@
 /*
 Author: WaterRun
-Date: 2026-12-14
+Date: 2026-12-15
 File: ui.c
 Description: Win32 UI binding, including DPI-scaled drawing for native buttons and history rows, keyboard navigation, Unicode clipboard access and RichEdit rendering.
 */
@@ -43,7 +43,7 @@ Description: Win32 UI binding, including DPI-scaled drawing for native buttons a
  * @field UI_LIST int Single-selection history list with title and detail rows.
  * @field UI_TREE int Lazy workspace tree view.
  * @field UI_BOOK int Native multiline property selector.
- * @field UI_SLIDER int Native horizontal text scale trackbar.
+ * @field UI_SLIDER int Horizontal trackbar with a per-control range, tick spacing and default.
  * @field UI_STEPPER int Native up-down buddy for a range-checked integer edit.
  * @field UI_GUTTER int Read-only line numbers adjacent to a native source editor.
  * @field UI_LOGO int Static application icon drawn at the view's requested size.
@@ -2255,12 +2255,12 @@ static LRESULT CALLBACK stepper_proc(HWND window, UINT message, WPARAM wparam, L
 }
 
 /* Supply a conventional double-click reset while retaining the system trackbar and arrow keys.
- * @param window HWND Native text-size slider.
+ * @param window HWND Native horizontal slider.
  * @param message UINT Window message.
  * @param wparam WPARAM Original parameter.
  * @param lparam LPARAM Original pointer location.
  * @return LRESULT result Zero on reset or the standard control response.
- * @effect Restores 100 percent and reports the same selection event as a drag.
+ * @effect Restores the configured default and reports the same selection event as a drag.
  * @ownership Detaches the stored procedure when Windows retires this instance.
  */
 static LRESULT CALLBACK scale_proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
@@ -2284,13 +2284,15 @@ static LRESULT CALLBACK scale_proc(HWND window, UINT message, WPARAM wparam, LPA
     fill_area(dc, &rail, GRAY30);
     rail.right = x;
     fill_area(dc, &rail, BLUE);
-    /* One tick per ten units. The text size slider also marks its 100% default. */
+    /* Paint the native tick positions for both continuous scales and discrete choices. */
     int low = (int)SendMessageW(window, TBM_GETRANGEMIN, 0, 0), high = (int)SendMessageW(window, TBM_GETRANGEMAX, 0, 0);
-    int steps = max(1, min(10, (high - low) / 10));
+    int steps = (int)SendMessageW(window, TBM_GETNUMTICS, 0, 0) - 1;
+    if (steps < 1) steps = 1;
+    int reset = g_handles[handle_id(window)].reset_value;
     for (int i = 0; i <= steps; ++i) {
       int tick = channel.left + MulDiv(channel.right - channel.left - 1, i, steps);
       RECT bar = {tick, box.bottom - scale(5), tick + max(1,scale(1)), box.bottom - scale(2)};
-      fill_area(dc, &bar, low == 80 && low + i * 10 == 100 ? BLUE : GRAY50);
+      fill_area(dc, &bar, low + MulDiv(high - low, i, steps) == reset ? BLUE : GRAY50);
     }
     fill_area(dc, &thumb, GetCapture() == window ? BLUE : ACCENT);
     outline(dc, thumb, BLUE, max(1, scale(1)));
@@ -5502,7 +5504,7 @@ static int l_ui_create(lua_State *L)
     if (SetPropW(window, L"YacaScaleProc", (HANDLE)GetWindowLongPtrW(window, GWLP_WNDPROC)))
       SetWindowLongPtrW(window, GWLP_WNDPROC, (LONG_PTR)scale_proc);
     SendMessageW(window, TBM_SETRANGE, FALSE, MAKELPARAM(option_int(L, "min", 80), option_int(L, "max", 150)));
-    SendMessageW(window, TBM_SETTICFREQ, 10, 0);
+    SendMessageW(window, TBM_SETTICFREQ, option_int(L, "tick", 10), 0);
     SendMessageW(window, TBM_SETPAGESIZE, 0, option_int(L, "step", 5));
     SendMessageW(window, TBM_SETPOS, TRUE, option_int(L, "value", 100));
     g_handles[id].reset_value = option_int(L, "default", 100);

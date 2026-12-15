@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-14
+Date: 2026-12-15
 File: typing.lua
 Description: Drive local command completion and literal messages in an isolated editor, checking that typos and local navigation never cause model traffic.
 ]]
@@ -48,6 +48,13 @@ f.case("Command choices and literal delivery", function(root, data)
     assert(type_keys("/tab ", 9) == "/tab 1 ", "active tab not listed")
     assert(type_keys("/theme d", 27) == "/theme d", "Esc should preserve the draft")
     assert(type_keys("/theme dark", 13) == "")
+    for _, command in ipairs({ "/view", "/editor" }) do
+        type_keys(command, 13)
+        f.control(main, nil, "Text viewer")
+        op(main, "menu", 1006)
+        f.wait(200)
+        assert(not f.wire.request(120))
+    end
     type_keys("/history Report 2026", 13)
     local page = f.control(main, nil, "Open conversation")
     local query = f.control(page, "Edit")

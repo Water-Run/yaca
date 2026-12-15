@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-14
+Date: 2026-12-15
 File: dialogs.lua
 Description: Application property pages, model and connection settings with a live connection test, the searchable conversation picker and standalone settings dialogs.
 ]]
@@ -1805,20 +1805,21 @@ function M.modes(owner, settings, saved)
     --@effect Keeps the rule matrix beside the mode order.
     kit.reflow(form, function(w, h)
         local narrow = w < 810
-        local extra = (narrow and 39 or 0) - 36
-        h = math.max(h, 516 + extra)
-        native.ui_extent(form, 516 + extra)
-        local x, y, span = kit.group(form, 1, t("default_behavior"), 12, 6, w - 24, 127 + extra)
+        local second_row = narrow and 37 or 0
+        local order_top = 112 + second_row
+        h = math.max(h, order_top + 374)
+        native.ui_extent(form, order_top + 374)
+        local x, y, span = kit.group(form, 1, t("default_behavior"), 12, 6, w - 24, order_top - 15)
         local split = math.min(330, (w - 36) * 39 // 100)
         kit.place(label, x, y + 6, 165, 24)
         kit.place(default, x + 170, y, 163, 178)
-        local tx, ty = x + (narrow and 0 or math.max(356, span // 2)), y + (narrow and 64 + extra or 0)
+        local tx, ty = x + (narrow and 0 or math.max(356, span // 2)), y + second_row
         kit.place(time_label, tx, ty + 6, 165, 23)
         kit.place(seconds, tx + 170, ty, 125, 30)
         kit.place(range, tx + 305, ty + 6, 74, 23)
-        kit.place(confirm, x, y + (narrow and 76 or 40), span, 25)
-        local mx, my, mw = kit.group(form, 2, t("mode_order"), 12, 142 + extra, split, 212)
-        local rx, ry, rw = kit.group(form, 3, t("user_rules"), split + 24, 142 + extra, w - split - 36, 212)
+        kit.place(confirm, x, ty + 38, span, 25)
+        local mx, my, mw = kit.group(form, 2, t("mode_order"), 12, order_top, split, 212)
+        local rx, ry, rw = kit.group(form, 3, t("user_rules"), split + 24, order_top, w - split - 36, 212)
         kit.place(modes, mx, my, mw, 136)
         kit.place(up, mx, my + 144, (mw - 6) // 2, 28)
         kit.place(down, mx + (mw + 6) // 2, my + 144, (mw - 6) // 2, 28)
@@ -1827,7 +1828,7 @@ function M.modes(owner, settings, saved)
             kit.place(labels[axis], rx, ry + 6 + (i - 1) * 35, caption - 3, 24)
             kit.place(fields[axis], rx + caption, ry + (i - 1) * 35, math.min(248, rw - caption), 160)
         end
-        x, y, span = kit.group(form, 4, t("user_prompt"), 12, 363 + extra, w - 24, h - 375 - extra)
+        x, y, span = kit.group(form, 4, t("user_prompt"), 12, order_top + 221, w - 24, h - order_top - 233)
         kit.place(text, x, y, span, h - y - 73)
         kit.place(note, x, h - 61, span, 44)
     end)

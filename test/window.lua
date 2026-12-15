@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-14
+Date: 2026-12-15
 File: window.lua
 Description: Exercise one private copy at a time, including startup recovery, native documents, live property pages, asynchronous workspaces, independent tasks, shortcuts and side questions.
 ]]
@@ -358,9 +358,15 @@ f.case("Provider menu, twelve live categories, time, drafts and tray", function(
     assert(not f.find(appearance, "Button", "Animate the mascot"))
     assert(not f.find(appearance, "Button", "Compact layout"))
     click(appearance, "Enable animations")
-    assert(config.load(data).animate)
+    -- Wait for the checkbox event and atomic settings commit before sending another click.
+    --@param none Captures the private data directory.
+    --@return boolean Whether the stored animation choice is enabled.
+    check(function() return config.load(data, true).animate end, "enable animation")
     click(appearance, "Enable animations")
-    assert(not config.load(data).animate)
+    -- Read without filling defaults while the application is saving.
+    --@param none Captures the private data directory.
+    --@return boolean Whether the stored animation choice is disabled.
+    check(function() return not config.load(data, true).animate end, "disable animation")
     click(appearance, "Enable animations")
     local slider = field(appearance, 1, "msctls_trackbar32")
     op(slider, "slider", 119)

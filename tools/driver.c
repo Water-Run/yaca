@@ -1,6 +1,6 @@
 /*
 Author: WaterRun
-Date: 2026-12-14
+Date: 2026-12-15
 File: driver.c
 Description: Test-host-only Win32 bridge for disposable yaca builds. Drives only the child started here and listens only on an ephemeral IPv4 loopback address. Not linked into the GUI.
 */
@@ -421,6 +421,8 @@ static int operate(lua_State *L)
   } else if (!strcmp(action, "scrollbar")) result = send_control(window, WM_VSCROLL, arg, 0);
   else if (!strcmp(action, "property")) result = send_control(window, TCM_SETCURFOCUS, arg - 1, 0);
   else if (!strcmp(action, "categories")) result = send_control(window, TCM_GETITEMCOUNT, 0, 0);
+  else if (!strcmp(action, "ticks")) result = send_control(window, TBM_GETNUMTICS, 0, 0);
+  else if (!strcmp(action, "position")) result = send_control(window, TBM_GETPOS, 0, 0);
   else if (!strcmp(action, "slider")) {
     send_control(window, TBM_SETPOS, TRUE, arg);
     result = PostMessageW(GetParent(window), WM_HSCROLL, TB_ENDTRACK, (LPARAM)window);

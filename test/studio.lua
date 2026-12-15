@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-13
+Date: 2026-12-15
 File: studio.lua
 Description: Desktop runtime regressions with a private workspace, local script source, no model configuration and no interactive remote connections.
 ]]
@@ -65,7 +65,10 @@ f.case("Integrated Lua, editor and shell preferences", function(root, data)
     local priority = f.control(shells, "ListBox")
     assert(op(priority, "count") == 3)
     f.click(shells, "Move down")
-    assert(config.load(data).shell_order[1] == "powershell")
+    -- Wait for the new priority to reach disk before moving the selected interpreter again.
+    --@param none Uses the isolated shell preferences.
+    --@return boolean True when the second entry moved to the top.
+    f.until_ready(function() return config.load(data, true).shell_order[1] == "powershell" end, "saved shell order")
     local down = f.control(shells, "Button", "Move down")
     assert(op(down, "point", 1) == 1)
     f.wait(240)

@@ -603,16 +603,20 @@ function M.replace(settings, original, bytes)
 end
 
 -- Examine a portable directory before creating any configuration or Context files.
---@param data_dir string Absolute folder beside the executable.
+--@param data_dir string Absolute application data directory.
+--@param probe boolean|nil Read an existing configuration without initializing or saving any files.
 --@return table|nil Initialized settings on success.
 --@return string|nil Failure description or list of conflicting entries.
 --@return table|nil Exact names eligible for a user-confirmed archive, never valid sibling data.
---@effect Creates missing directories and fills missing INI keys only in a recognized layout.
-function M.load(data_dir)
+--@effect Unless probing, creates missing directories and fills absent INI keys in recognized profiles.
+function M.load(data_dir, probe)
     local root = native.fs_stat(data_dir)
     if root and (root.reparse or not root.dir) then return nil, "Not a regular directory: " .. data_dir end
-    local made, reason = fsx.mkdirs(data_dir)
-    if not made then return nil, reason end
+    if not root then
+        if probe then return nil, "No data directory" end
+        local made, reason = fsx.mkdirs(data_dir)
+        if not made then return nil, reason end
+    end
     local entries, err = native.fs_list(data_dir)
     if not entries then return nil, err end
     local conflicts, extra, known, source, doc, why = {}, {}, false
@@ -668,11 +672,13 @@ function M.load(data_dir)
         table.sort(conflicts)
         return nil, table.concat(conflicts, "\n") .. (why and (" (" .. why .. ")") or ""), conflicts
     end
+    if probe and not doc then return nil, "No configuration" end
     local settings = read_settings(data_dir, doc or ini.new(), source)
     if settings.variant ~= "custom" then settings.endpoint = catalog.resolve(settings.endpoint, settings.protocol) end
     for _, row in ipairs(settings.alternatives) do
         if row.variant ~= "custom" then row.endpoint = catalog.resolve(row.endpoint, row.protocol) end
     end
+    if probe then return settings end
     local ok, failure = native.fs_mkdir(util.join(data_dir, "CONTEXT"))
     if not ok then return nil, failure end
     ok, failure = M.save(settings, true)

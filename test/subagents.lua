@@ -225,13 +225,22 @@ local function manual(root, data)
     local main = f.control()
     local input = f.control(main, "Edit")
     local options = f.menu(main, 1216, "Subagents")
-    local use = f.control(options, "ComboBox")
-    assert(op(use, "choices") == 5 and op(use, "index") == 3, "default initiative")
-    op(use, "choose", 1)
+    local use = f.control(options, "msctls_trackbar32")
+    assert(op(use, "ticks") == 5 and op(use, "position") == 2, "default initiative")
+    for value, name in ipairs({ "Manual dispatch only", "Only on explicit request", "Default", "More often", "Very often" }) do
+        op(use, "slider", value - 1)
+        f.control(options, "Static", name .. "    " .. value .. " / 5")
+    end
+    op(use, "double")
+    f.control(options, "Static", "Default    3 / 5")
+    op(use, "key", 37)
+    f.control(options, "Static", "Only on explicit request    2 / 5")
+    op(use, "key", 36)
+    f.control(options, "Static", "Manual dispatch only    1 / 5")
     -- Wait for durable publication before leaving the settings tab.
     --@param none Captures the temporary data path.
     --@return boolean True once the first option has been saved as the new zero value.
-    local function applied() return config.load(data).sub_use == 0 end
+    local function applied() return config.load(data, true).sub_use == 0 end
     f.until_ready(applied, "manual-only initiative")
     op(main, "menu", 1008)
     f.wait(150)

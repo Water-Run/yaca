@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-14
+Date: 2026-12-15
 File: datadir.lua
 Description: Where yaca keeps its data. Startup looks, in order, at a --data argument, the __yaca__ folder beside the program, a yaca-data.txt pointer beside the program and the user's local application data folder; a first run settles beside the program when it can write there. Switching copies the data, keeps the old folder renamed as a backup and restarts; a factory reset sets config.ini aside.
 ]]
@@ -31,16 +31,23 @@ end
 -- Resolve the data folder for this run and remove a --data argument from the command line.
 --@param argv table Command line arguments; a --data pair is taken out.
 --@param probe boolean|nil True for a command-line query: create nothing and return nil when no data folder exists.
---@return table|nil {mode = portable|device|custom, dir, reason = argument|found|pointer|first, others, candidates}; nil only when probing finds nothing.
+--@return table|nil {mode, dir, reason, others, candidates}, or nil when a query has no valid target.
+--@error Rejects a missing, repeated or unusable explicit data path on interactive startup.
 --@effect May create the portable folder on a first run, and records the result in M.current.
 function M.locate(argv, probe)
     local places, result = M.candidates(), nil
-    for i = 1, #argv - 1 do
+    for i = 1, #argv do
         if argv[i] == "--data" then
-            local path = native.fs_full_path(argv[i + 1])
+            local value = argv[i + 1]
+            local path = value and value:find("%S") and not value:match("^%-%-") and native.fs_full_path(value)
+            for j = i + 2, #argv do if argv[j] == "--data" then path = nil break end end
+            if not path then
+                if probe then return nil end
+                error("Expected one folder after --data.")
+            end
             table.remove(argv, i + 1)
             table.remove(argv, i)
-            if path then result = { mode = "custom", dir = util.canonical(path), reason = "argument" } end
+            result = { mode = "custom", dir = util.canonical(path), reason = "argument" }
             break
         end
     end

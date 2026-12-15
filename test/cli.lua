@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-13
+Date: 2026-12-15
 File: cli.lua
 Description: Verify redirected CLI discovery, local reference filtering and access modes against a disposable copy of the packaged application.
 ]]
@@ -50,6 +50,21 @@ end
 local function check(root, data)
     local help, result = command(root, "--help")
     assert(result == 0 and help:find("--commands", 1, true) and help:find("notices", 1, true))
+    local alt = root .. "\\read only"
+    local flag = '--data "' .. alt .. '"'
+    local _, missing = command(root, "--status " .. flag)
+    assert(missing ~= 0 and not native.fs_stat(alt), "query created a data directory")
+    assert(native.fs_mkdir(alt))
+    local path = alt .. "\\config.ini"
+    local raw = "[Agent]\r\nApplicationAccess=readonly\r\n"
+    assert(native.fs_write(path, raw, true))
+    for _, args in ipairs({ flag .. " --status --json", "--status " .. flag .. " --json", "--status --json " .. flag }) do
+        local text, code = command(root, args)
+        assert(code == 0 and json.decode(text).access == "readonly")
+    end
+    local ref, rc = command(root, flag .. " --commands editor")
+    assert(rc == 0 and ref:find("/editor", 1, true))
+    assert(native.fs_read(path) == raw and #native.fs_list(alt) == 1, "query modified the profile")
     for _, mode in ipairs({ "control", "readonly", "off" }) do
         f.configure(data, 1, "openai", "en", "ApiKey=fixture-marker-only\r\n[Agent]\r\nApplicationAccess=" .. mode .. "\r\n")
         local output, status = command(root, "--status --json")

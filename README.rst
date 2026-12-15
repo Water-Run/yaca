@@ -672,11 +672,11 @@ On the command line, ``yaca.exe --help`` lists the pages. With read or
 control access, ``yaca.exe --status`` summarizes the saved settings,
 and ``yaca.exe --status --json`` adds the default mode and available
 actions for scripts. ``yaca.exe --commands`` lists local commands, and
-``yaca.exe --commands rename`` filters them. These queries find the
-data folder as a normal start does and accept ``--data``, but never
-create a data folder. With control access, ``yaca.exe --page models``
-opens the connection list in a new window. Text output can be
-redirected to a file.
+``yaca.exe --commands rename`` filters them. Queries read existing
+settings without creating folders or writing defaults. Place ``--data``
+and the folder name before or after the query. With control access,
+``yaca.exe --page models`` opens the connection list. Text output can
+be redirected to a file.
 
 5.5 Prompts
 ~~~~~~~~~~~
@@ -748,13 +748,17 @@ the assignment and its result, then reports back with tools disabled
 for that reply. Manual tasks inherit the parent permissions unless you
 select a fixed mode.
 
+Drag the **Initiative** slider or use the arrow keys to change one
+level at a time. The current level appears above the slider. Double-click
+to return to **Default** in the middle.
+
 **Manual dispatch only** requires one of these commands. With **Only on
 explicit request**, you can also ask the main model to use subagents.
 For example, “Use two subagents to check the logs. Do not edit any files.”
 The other choices are **Default**, **More often** and **Very often**.
 To keep the work in the main chat, say “Do not use subagents.”
 
-By default, the primary model chooses permissions for each task. You
+When the main model delegates, it normally chooses permissions. You
 can instead inherit the parent mode or fix the mode at ``Std``,
 ``Readonly``, ``Yolo`` or ``User``. The parent chat limits all modes.
 Changing permissions invalidates affected approvals. The next action
@@ -1339,7 +1343,9 @@ command as plain text, start it with two slashes, as in ``//model 2``.
 ``/rename Check log``       Rename this conversation
 ``/tab 2``, ``/move 1``     Choose tab two or move this tab to the start
 ``/theme dark``             Use dark colors
-``/view``, ``/lua``         Open the text viewer or the Lua page
+``/view``, ``/editor``      Open the text viewer
+``/markdown``                Open the Markdown viewer
+``/shells``, ``/lua``       Open the command shells or Lua page
 ``/zip``, ``/git``          Open the archive reader or Git history
 ==========================  ==============================================
 

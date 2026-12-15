@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-13
+Date: 2026-12-15
 File: control.lua
 Description: Exercise the application tool through real local model traffic and verify that startup page selection follows the portable access preference.
 ]]
@@ -56,7 +56,7 @@ for _, mode in ipairs({ "off", "readonly", "control" }) do
         local last, reply = f.request()
         assert(reply.messages[#reply.messages].role == "tool")
         f.answer(last, f.stream("openai", "CONTROL_DONE"))
-        f.expect(main, "CONTROL_DONE")
+        f.finished(main, "CONTROL_DONE")
         f.op(main, "close")
         f.exit(0)
         assert(config.load(data).theme == (mode == "control" and "dark" or "light"))
@@ -126,7 +126,7 @@ f.case("Live application actions across tabs", function(root, data)
             "action " .. i .. " " .. tostring(answer.content))
     end
     f.answer(peer, f.stream("openai", "ACTIONS_FINISHED"))
-    f.expect(main, "ACTIONS_FINISHED")
+    f.finished(main, "ACTIONS_FINISHED")
     f.op(main, "close")
     f.exit(0)
     local saved = assert(config.load(data))

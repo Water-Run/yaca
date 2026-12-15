@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-13
+Date: 2026-12-15
 File: main.lua
 Description: Entry point of yaca.exe. Starts the window application, or one of the built-in self-tests, and turns any startup failure into a message box because the program has no console.
 ]]
@@ -11,19 +11,21 @@ local native = require("yaca.native")
 local argv = arg
 
 -- Redirectable commands expose a small public summary without opening model connections.
-if argv[1] == "--version" or argv[1] == "--help" or argv[1] == "--status" or argv[1] == "--commands" then
+local query = argv[1] == "--data" and argv[3] or argv[1]
+if query == "--version" or query == "--help" or query == "--status" or query == "--commands" then
     local control = require("yaca.agent.control")
     local version = require("yaca.app").VERSION
-    if argv[1] == "--help" then
-        io.write("yaca.exe [WORKSPACE] | --version | --status [--json] | --commands [FILTER] | --page NAME\n",
+    if query == "--help" then
+        io.write("yaca.exe [--data FOLDER] [WORKSPACE] | --version | --status [--json] | --commands [FILTER] | --page NAME\n",
             table.concat(control.page_names(), " "), "\n")
-    elseif argv[1] == "--version" then io.write("yaca ", version, " x86\n")
+    elseif query == "--version" then io.write("yaca ", version, " x86\n")
     else
         -- Find the data folder the way a normal start does, honoring --data, but never create one.
         local place = require("yaca.datadir").locate(argv, true)
         if not place then os.exit(1) end
+        if #argv > 2 or argv[1] ~= query or argv[2] == "--data" then os.exit(2) end
         local config = require("yaca.config")
-        local settings = config.load(place.dir)
+        local settings = config.load(place.dir, true)
         if not settings or control.mode(settings.control_mode) == "off" then os.exit(1) end
         if argv[1] == "--commands" then
             require("yaca.i18n").choose(settings.language, native.sys_info().ui_language)

@@ -37,6 +37,16 @@ test("local editor command prefixes", function()
         equal(tag, "ask")
         equal(body, "why?")
         equal(commands.parse(prefix .. "readonly", prefix), "readonly")
+        equal(commands.parse(prefix .. "btw test", prefix), "ask")
+        equal(commands.parse(prefix .. "editor", prefix), "view")
+        equal(commands.target.view, "editor")
+        equal(commands.target.markdown, "document")
+        assert(commands.reference(prefix, prefix .. "editor"):find(prefix .. "view", 1, true))
+        for _, letter in ipairs({ "a", "b", "e", "m", "s" }) do
+            for _, row in ipairs(commands.suggest(prefix .. letter, prefix)) do
+                assert(commands.parse(row.value, prefix), "unusable completion " .. row.value)
+            end
+        end
         equal(commands.parse(prefix .. "new project", prefix), nil)
         equal(commands.match(prefix .. "reado", prefix)[1], "readonly")
         equal(#commands.match(prefix .. "ask ", prefix), 0)

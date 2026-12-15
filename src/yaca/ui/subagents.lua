@@ -40,10 +40,19 @@ function M.show(owner, app, saved)
     local limit = kit.create("edit", form, { text = tostring(s.sub_limit) })
     kit.number(form, limit, "sub_limit", t("workers_limit"), 3)
     local use_label = kit.create("label", form, { text = t("workers_use") })
-    local use = kit.create("combo", form)
-    -- The manual option precedes the four original values without renumbering saved preferences.
-    kit.items(use, { t("workers_use_0"), t("workers_use_1"), t("workers_use_2"),
-        t("workers_use_3"), t("workers_use_4") }, s.sub_use + 1)
+    local use = kit.create("slider", form, { min = 0, max = 4, step = 1, tick = 1, value = s.sub_use, default = 2 })
+    local level = kit.create("label", form, { strong = true, right = true })
+    local labels = {}
+    for i = 0, 4 do labels[i + 1] = t("workers_use_" .. i) end
+    native.ui_tip(use, table.concat(labels, "  ·  "))
+    -- Show each discrete position immediately, including keyboard movement and double-click reset.
+    --@param none Reads the trackbar's zero-based position.
+    --@return nil No return value.
+    --@effect Updates the current localized level and ordinal without writing the profile.
+    local function show_level()
+        local position = native.ui_index(use) + 1
+        native.ui_text(level, labels[position] .. "    " .. position .. " / " .. #labels)
+    end
     local note = kit.create("label", form, { text = t("workers_note"), muted = true, small = true })
     local policy = kit.create("combo", form)
     local modes = kit.create("combo", form)
@@ -68,6 +77,8 @@ function M.show(owner, app, saved)
         native.ui_show(restart, pending)
         native.ui_checked(enabled, s.subagents)
         native.ui_text(enabled, t("workers_enabled") .. (pending and " *" or ""))
+        native.ui_index(use, s.sub_use)
+        show_level()
         native.ui_enable(modes, s.sub_policy == "fixed")
         native.ui_enable(history, app.last ~= nil and not app.last.closed)
         native.ui_text(feedback, t(pending and "restart_saved" or "workers_policy_note"))
@@ -80,7 +91,7 @@ function M.show(owner, app, saved)
         local count = config.number("sub_limit", native.ui_text(limit))
         if not count then owner.invalid = true native.ui_text(feedback, t("invalid_value", t("workers_limit"), 1, 5)) return end
         local ok, err = config.change(s, { subagents = native.ui_checked(enabled), sub_limit = count,
-            sub_use = native.ui_index(use) - 1, sub_policy = policies[native.ui_index(policy)],
+            sub_use = native.ui_index(use), sub_policy = policies[native.ui_index(policy)],
             sub_mode = permission.order[native.ui_index(modes)] })
         owner.invalid = not ok
         refresh()
@@ -92,7 +103,15 @@ function M.show(owner, app, saved)
     --@effect Schedules the limit validation.
     kit.on(limit, "change", function(event) kit.edited(owner, apply) end)
     kit.on(enabled, "click", apply)
-    for _, id in ipairs({ use, policy, modes }) do kit.on(id, "select", apply) end
+    -- Save the final choice once the thumb has settled.
+    --@param event table Native slider change.
+    --@return nil No return value.
+    --@effect Refreshes the label and replaces the pending settings timer.
+    kit.on(use, "select", function(event)
+        show_level()
+        kit.edited(owner, apply)
+    end)
+    for _, id in ipairs({ policy, modes }) do kit.on(id, "select", apply) end
     -- Keep the history accessible after a restart with delegation disabled.
     --@param event table Explicit history click.
     --@return nil No return value.
@@ -111,19 +130,20 @@ function M.show(owner, app, saved)
     kit.reflow(form, function(w, h)
         local wide = w >= 824
         local span = wide and (w - 36) // 2 or w - 24
-        local x, y, space = kit.group(form, 1, t("subagents"), 12, 6, span, 210)
+        local x, y, space = kit.group(form, 1, t("subagents"), 12, 6, span, 226)
         kit.place(enabled, x, y, space, 26)
         kit.place(number, x, y + 39, 135, 25)
         kit.place(limit, x + 138, y + 33, 141, 30)
-        kit.place(use_label, x, y + 78, 135, 25)
-        kit.place(use, x + 138, y + 72, space - 138, 192)
-        kit.place(note, x, y + 111, space, 61)
-        x, y, space = kit.group(form, 2, t("workers_permission"), wide and 24 + span or 12, wide and 6 or 224, span, 210)
+        kit.place(use_label, x, y + 67, 106, 23)
+        kit.place(level, x + 108, y + 67, space - 108, 23)
+        kit.place(use, x, y + 91, space, 32)
+        kit.place(note, x, y + 129, space, 62)
+        x, y, space = kit.group(form, 2, t("workers_permission"), wide and 24 + span or 12, wide and 6 or 240, span, wide and 226 or 210)
         kit.place(policy, x, y, space, 172)
         kit.place(mode_label, x, y + 43, 116, 23)
         kit.place(modes, x + 120, y + 36, space - 120, 180)
         kit.place(guard, x, y + 78, space, 93)
-        local top = wide and 232 or 448
+        local top = wide and 248 or 464
         local actions = w < 650 and 45 or 0
         kit.place(feedback, 18, top, w - (actions == 0 and 354 or 36), 43)
         kit.place(restart, w - 330, top + actions, 150, 32)

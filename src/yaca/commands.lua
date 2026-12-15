@@ -7,8 +7,8 @@ Description: Single typed registry for local chat commands, completion, argument
 
 local util = require("yaca.util")
 local t = require("yaca.i18n").t
--- aliases: other names that complete and run like a registered command, such as /btw for /ask.
-local M = { names = {}, target = {}, records = {}, aliases = { btw = "ask", sub = "subagent", editor = "view", markdown = "view" } }
+local M = { names = {}, target = {}, records = {} }
+local aliases = { ask = "btw", subagent = "sub", view = "editor" }
 local sections = {
     { "menu_chat",
         { "ask", "btw", "cmd_ask", "question" }, { "subagent", "children", "cmd_subagent", "task" },
@@ -32,7 +32,7 @@ local sections = {
         { "next", "next", "next_tab" }, { "prev", "previous", "previous_tab" },
         { "move", "move", "cmd_move", "index" }, { "follow", "follow", "follow_latest" } },
     { "menu_tools",
-        { "view", "document", "viewer_title" },
+        { "view", "editor", "viewer_title" }, { "markdown", "document", "reader" },
         { "lua", "lua", "lua_title" }, { "zip", "zip", "zip" }, { "git", "git", "git_title" },
         { "data", "data", "open_data" }, { "config", "config", "open_config" } },
     { "options",
@@ -47,6 +47,8 @@ for _, section in ipairs(sections) do
     for i = 2, #section do
         local item = section[i]
         M.names[#M.names + 1], M.records[item[1]], M.target[item[1]] = item[1], item, item[2]
+        local alias = aliases[item[1]]
+        if alias then M.records[alias] = item end
     end
 end
 
@@ -71,9 +73,8 @@ function M.parse(text, prefix)
     if token:lower() == "/sub" or token:lower() == "/subagent" then return "subagent", body end
     if token:sub(1, 1) ~= prefix then return nil end
     local name = token:sub(2):lower()
-    if name == "sub" then name = "subagent" end
     local item = M.records[name]
-    if item and (item[4] or body == "") then return name, body end
+    if item and (item[4] or body == "") then return item[1], body end
 end
 
 -- Keep a failed command local, including common typing errors such as /model-2 and /read_only.
@@ -108,9 +109,10 @@ function M.match(text, prefix)
     for _, command in ipairs(M.names) do
         if command:sub(1, #fragment) == fragment then matches[#matches + 1] = command end
     end
-    -- An alias appears once the typed part could only be the alias, so /a still lists /ask first.
-    for alias in pairs(M.aliases) do
-        if #fragment > 0 and alias:sub(1, #fragment) == fragment then matches[#matches + 1] = alias end
+    -- Keep the unfiltered list concise and order aliases consistently after canonical names.
+    for _, command in ipairs(M.names) do
+        local alias = aliases[command]
+        if alias and #fragment > 0 and alias:sub(1, #fragment) == fragment then matches[#matches + 1] = alias end
     end
     return matches
 end
@@ -126,7 +128,7 @@ function M.suggest(text, prefix, chat)
     local command, query = text:match("^.([%a]+)[ \t]+([^%s]*)$")
     if not command then
         for _, name in ipairs(M.match(text, prefix)) do
-            rows[#rows + 1] = { value = prefix .. name, label = M.label(M.aliases[name] or name) }
+            rows[#rows + 1] = { value = prefix .. name, label = M.label(name) }
         end
         return rows
     end
@@ -171,14 +173,16 @@ function M.reference(prefix, filter)
         for i = 2, #section do
             local name = section[i][1]
             local label = M.label(name)
-            if (prefix .. name .. " " .. label):lower():find(query, 1, true) then
+            local alias = aliases[name]
+            local lookup = prefix .. name .. " " .. label .. (alias and " " .. prefix .. alias or "")
+            if lookup:lower():find(query, 1, true) then
                 if first then
                     local title = t(section[1]):gsub("%(&%a%)", ""):gsub("&", "")
                     parts[#parts + 1] = "## " .. title .. "\n"
                     first = false
                 end
                 local token = tick .. prefix .. name .. tick
-                if name == "subagent" then token = token .. " / " .. tick .. prefix .. "sub" .. tick end
+                if alias then token = token .. " / " .. tick .. prefix .. alias .. tick end
                 parts[#parts + 1] = "- " .. token .. "  " .. label
             end
         end
