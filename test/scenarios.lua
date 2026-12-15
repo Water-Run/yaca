@@ -32,8 +32,8 @@ local cases = {}
 --@error Aborts before starting yaca if the expected permission rules were not loaded.
 local function configure(data, options)
     local style = options.style or "Pi"
-    f.configure(data, nil, protocol, "en", ("[Model]\nProtocol=%s\nName=%s\nEndpoint=%s\nApiKey=%s\n" ..
-        "MaxTokens=%d\nContextWindow=%d\n[Network]\nTimeoutSeconds=180\n[Agent]\nDefaultMode=User\n" ..
+    f.configure(data, nil, protocol, "en", ("[Connection.1]\nProtocol=%s\nName=%s\nEndpoint=%s\nApiKey=%s\n" ..
+        "MaxTokens=%d\nContextWindow=%d\nTimeoutSeconds=180\n[Agent]\nDefaultMode=User\n" ..
         "MaxSteps=%d\nApplicationAccess=off\nPromptStyle=%s\nCompactPercent=70\n" ..
         "[Permission.User]\nRead=allow\nWrite=%s\nShell=deny\nDelete=deny\nOutsideWorkspace=deny\n" ..
         "SystemPrompt=%s\n[Subagents]\nEnabled=%d\nLimit=%d\nInitiative=%d\nPolicy=fixed\nMode=Readonly\n" ..

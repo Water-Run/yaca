@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-14
+Date: 2026-12-15
 File: diagnostics_book.lua
 Description: Bilingual troubleshooting topics of the guide. Each entry names an interface message by its string key; the handbook uses the exact message text as the heading, so a message pasted into the guide's search box finds its remedy.
 ]]
@@ -26,12 +26,9 @@ the search box on the left to go straight to its entry.
           { "repair_kept",
             "这份对话的 XML 无法解析，文件没有被改动。先在资源管理器中查看文件大小：零字节的文件没有可以恢复的内容，请从备份目录取回副本。其他情况下先复制一份，再用 **新建修复对话** 请模型检查副本；修复提示词只包含路径，不附带文件内容。",
             "The XML of this conversation cannot be parsed, and the file was left unchanged. Check its size in Explorer first: a zero-byte file holds nothing to recover, so take a copy from the backup folder. Otherwise copy the file and use **Start repair chat** to have the model examine the copy; the repair prompt contains only the path, not the contents." },
-          { "imported",
-            "这份对话来自旧版本的文件格式，可以阅读。继续发送时，程序另存为新的 XML 文件，原文件保持不变。",
-            "This conversation uses the file format of an earlier version and can be read. When you continue it, yaca saves a new XML file and leaves the original unchanged." },
           { "invalid_ini",
-            "保存的配置文件没有通过检查，修改未生效。核对每节标题的方括号、每行只写一项、等号为半角；`[Yaca]` 节须有 `Format=2`，文件不超过 1 MiB，数值在允许的范围内，例如 `RecentCount` 为 1 至 100、`ContextWindow` 为 4096 至 10000000。",
-            "The saved configuration file failed the check, so the change was not applied. Check the brackets around each section name, one entry per line and plain equals signs; the `[Yaca]` section must contain `Format=2`, the file must not exceed 1 MiB and numbers must lie in range, for example 1 to 100 for `RecentCount` and 4096 to 10000000 for `ContextWindow`." },
+            "保存的配置文件未通过检查。请核对 `[Yaca]` 节中的 `Format=3`、从 1 连续编号的连接、数值范围和重复项。文件上限为 1 MiB。",
+            "The saved settings were rejected. Check `Format=3` in `[Yaca]`, consecutive profile numbers starting at 1, numeric ranges and duplicate keys. The file limit is 1 MiB." },
           { "pending_ini",
             "打开或保存配置文件之前，先让各对话的任务结束、关闭随问，并保存或放弃设置页中未完成的修改。",
             "Before the configuration file can be opened or saved, let running tasks finish, close side questions, and save or discard unfinished changes on the settings pages." },

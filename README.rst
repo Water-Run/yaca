@@ -1425,8 +1425,14 @@ these files before working on an unfamiliar project.
 9.2 Archiving and moving data
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
+In ``config.ini``, the ``[Yaca]`` section uses ``Format=3``. Model
+connections occupy consecutive sections from ``[Connection.1]``, each
+with its own proxy and timeout. Number remote connections from
+``[Remote.1]``. Do not change the format number by hand.
+
 If yaca reports an incompatible format at startup, review the listed
-items before you choose.
+items before you choose. After archiving the settings, set up the
+connections again. Chat XML files are stored separately.
 
 - **Yes** moves them into a separate folder under ``Archive`` and
   recreates the required files. Archived data is not imported.

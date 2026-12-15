@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-13
+Date: 2026-12-15
 File: manual_motion.lua
 Description: Record the README's animated page captures from the verified Win32 program: a new chat's welcome motion and one complete task with a tool step and a streamed answer. Uses synthetic text, a private loopback server and a fresh sample folder. No real key or model request is involved.
 ]]
@@ -65,8 +65,8 @@ local function record(root, data)
     local directory = util.join(output, language)
     assert(native.fs_mkdir(directory))
     local port = f.wire.listen()
-    assert(native.fs_write(util.join(data, "config.ini"), "[Interface]\r\nLanguage=" .. language
-        .. "\r\nTheme=light\r\nAnimate=1\r\n[Updates]\r\nAutomatic=0\r\n[Model]\r\nProtocol=openai\r\nName=local-chat\r\n"
+    assert(native.fs_write(util.join(data, "config.ini"), "[Yaca]\r\nFormat=3\r\n[Interface]\r\nLanguage=" .. language
+        .. "\r\nTheme=light\r\nAnimate=1\r\n[Updates]\r\nAutomatic=0\r\n[Connection.1]\r\nProtocol=openai\r\nName=local-chat\r\n"
         .. "Endpoint=http://127.0.0.1:" .. port .. "/v1/chat/completions\r\n[Agent]\r\nDefaultMode=Std\r\n"))
     assert(sessions.register(data, workspace))
     f.start(root, workspace)

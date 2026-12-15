@@ -686,7 +686,7 @@ local function agent_ui(app)
     }
 end
 
--- Find an open XML by its current mirror address, including a first save or an imported fork.
+-- Find an open XML by its current mirror address, including a first save or a rename.
 --@param app table Outer application.
 --@param id string Verified session address.
 --@return table|nil Existing conversation or nil when not yet open.

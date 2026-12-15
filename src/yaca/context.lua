@@ -1,8 +1,8 @@
 --[[
 Author: WaterRun
-Date: 2026-12-14
+Date: 2026-12-15
 File: context.lua
-Description: Versioned YacaContext XML. Original messages form the durable facts. The model view stores a summary and references to the retained messages. Older terminal documents are read as import sources only.
+Description: Versioned YacaContext XML. Original messages form the durable facts. The model view stores a summary and references to the retained messages.
 ]]
 
 local xml = require("yaca.xml")
@@ -46,26 +46,24 @@ local function metadata(root)
     local version = root.attrs.schemaVersion
     assert(root.name == "YacaContext" and version == M.VERSION, "unsupported Context schema")
     local hdr = child(root, "Header")
-    local title = child(hdr, "Title", true)
-    local state = child(hdr, "State", true)
+    local state = child(hdr, "State").value
+    assert(state == "done" or state == "error" or state == "paused" or state == "stopped" or state == "truncated",
+        "invalid Context state")
     local timing = child(hdr, "Timing", true)
-    local reference = child(hdr, "Id", true)
-    if reference then
-        assert(#reference.value == 16 and reference.value:match("^[0-9A-F]+$"), "invalid Context identifier")
-    end
+    local reference = child(hdr, "Id").value
+    assert(#reference == 16 and reference:match("^[0-9A-F]+$"), "invalid Context identifier")
     local name = child(hdr, "Name").value
     local generation = count(root.attrs.generation)
     assert(generation > 0 and name ~= "", "invalid Context header")
-    return { name = name, title = title and title.value or name, generation = generation,
-        hash = reference and reference.value,
+    return { name = name, title = name, generation = generation, hash = reference,
         created = seconds(child(hdr, "CreatedAt").value), updated = seconds(child(hdr, "UpdatedAt").value),
         elapsed = timing and count(timing.attrs.elapsed), finished = timing and timing.attrs.finished and seconds(timing.attrs.finished),
-        state = state and state.value }
+        state = state }
 end
 
 -- Parse only the bounded header portion of a Context for the conversation list.
 --@param head string Prefix up to and including the Header closing tag.
---@return table Common metadata plus the schema import flag.
+--@return table Validated catalog metadata.
 --@error Raises for a truncated or malformed header.
 function M.header(head)
     local stop = assert(head:find("</Header>", 1, true), "missing Context header")
@@ -106,7 +104,7 @@ local function message_xml(message, seq)
         out[#out + 1] = leaf("Image", picture.bytes)
     end
     for _, call in ipairs(message.tool_calls or {}) do
-        out[#out + 1] = "<Call>" .. leaf("Id", call.id) .. leaf("Name", call.name)
+        out[#out + 1] = (call.manual and '<Call origin="user">' or "<Call>") .. leaf("Id", call.id) .. leaf("Name", call.name)
             .. parameters.write(call.arguments) .. (call.signature and leaf("Signature", call.signature) or "") .. "</Call>"
     end
     if message.role == "tool" then
@@ -138,14 +136,16 @@ end
 --@effect Invokes progress only while no filesystem locks are held by the asynchronous caller.
 function M.encode(session, name, generation, updated, progress)
     local facts, view = session.facts or session.messages, session.messages
+    assert(session.hash and #session.hash == 16 and session.hash:match("^[0-9A-F]+$"), "invalid Context identifier")
+    assert(history.restore(facts))
+    if session.facts then assert(history.restore(view)) end
     local status = M.status(session)
     local time_format = "!%Y-%m-%dT%H:%M:%SZ"
     local timing = session.elapsed and string.format(' <Timing elapsed="%d"%s/>', session.elapsed,
         session.finished and (' finished="' .. os.date(time_format, session.finished) .. '"') or "") or ""
     local out = { '<?xml version="1.0" encoding="UTF-8"?>',
         string.format('<YacaContext schemaVersion="%s" generation="%d">', M.VERSION, generation),
-        "  <Header>" .. leaf("Name", name) .. leaf("Title", session.title or "")
-           .. (session.hash and leaf("Id", session.hash) or "")
+        "  <Header>" .. leaf("Name", name) .. leaf("Id", session.hash)
            .. leaf("CreatedAt", os.date(time_format, session.created))
            .. leaf("UpdatedAt", os.date(time_format, updated)) .. leaf("State", status) .. timing .. "</Header>",
         string.format('  <Session input="%d" output="%d" effort="%s"%s/>', session.usage.input, session.usage.output,
@@ -233,7 +233,9 @@ local function message_from(item, index)
             assert(role == "assistant", "tool calls outside assistant reply")
             local calls = message.tool_calls or {}
             local signature = child(node, "Signature", true)
+            assert(not node.attrs.origin or node.attrs.origin == "user", "invalid tool origin")
             calls[#calls + 1] = { id = child(node, "Id").value, name = child(node, "Name").value,
+                manual = node.attrs.origin == "user" or nil,
                 arguments = parameters.read(child(node, "Arguments")), signature = signature and signature.value }
             message.tool_calls = calls
         elseif node.name == "Image" then
@@ -249,7 +251,7 @@ end
 
 -- Read a stored conversation, separating full facts from any compressed model view.
 --@param bytes string|table Complete UTF-8 XML or a streamed document root.
---@return table Conversation without a workspace or permanent identifier.
+--@return table Conversation with its stable identifier. The directory provides its workspace.
 --@error Rejects malformed data and mismatched history rather than silently discarding it.
 function M.decode(bytes)
     local root = type(bytes) == "table" and bytes or xml.parse(bytes)

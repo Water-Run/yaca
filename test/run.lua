@@ -434,7 +434,7 @@ test("compact active exchange", function()
         { role = "user", content = "older question" }, { role = "assistant", content = "older answer" },
         { role = "user", content = "current question" }, { role = "assistant", content = "",
           tool_calls = { { id = "c1", name = "read", arguments = "{}" } } },
-        { role = "tool", tool_call_id = "c1", content = string.rep("current result", 600) },
+        { role = "tool", tool_call_id = "c1", name = "read", content = string.rep("current result", 600) },
     } }
     local prior = session.messages
     -- Mimic a successful summarizer and verify the active tool exchange stays out of its input.
@@ -455,6 +455,7 @@ test("compact active exchange", function()
     equal(session.facts, prior)
     session.usage, session.created = { input = 5, output = 8 }, os.time()
     local xml = require("yaca.context")
+    session.hash = "1234567890ABCDEF"
     local record = xml.decode(xml.encode(session, "Task", 2, session.created))
     equal(record.facts[1].content, "older question")
     assert(record.messages[1].summary and record.messages[1].content:find("earlier summary"))
@@ -567,7 +568,7 @@ test("settings save failure", function()
     settings.model, settings.path = "unsaved", directory
     local saved, err = config.save(settings)
     assert(not saved and err)
-    equal(ini.get(settings.document, "Model", "Name"), "original")
+    equal(ini.get(settings.document, "Connection.1", "Name"), "original")
     equal(config.load(directory).model, "original")
 end)
 
@@ -590,7 +591,8 @@ test("ssh server settings", function()
     local edited, count = loaded.source:gsub("Port = 2345", "Port = 70000")
     equal(count, 1, "port line")
     assert(native.fs_write(loaded.path, edited))
-    equal(config.load(directory).sshd_port, 2222, "out-of-range port")
+    assert(not config.load(directory) and not config.adopt(loaded), "accepted out-of-range port")
+    assert(loaded.sshd_port == 2345 and native.fs_read(loaded.path) == edited, "modified invalid profile")
 end)
 
 -- Compare literal text after streamed formatting, append, recolor, Unicode truncation and fallback.
@@ -1331,13 +1333,24 @@ test("sessions", function()
     fsx.mkdirs(util.join(data, "CONTEXT"))
     local session = sessions.new("C:\\work")
     session.title = "检查 \"磁盘\""
-    session.messages = { { role = "user", content = "hi" }, { role = "assistant", content = "", tool_calls = { { id = "1", name = "list", arguments = "{}" } } } }
+    session.messages = { { role = "user", content = "hi" } }
+    assert(require("yaca.agent.history").append(session.messages, {
+        text = "", tool_calls = { { id = "1", name = "list", arguments = "{}" } } }))
     assert(sessions.save(data, session))
     local loaded = sessions.load(data, session.id)
     equal(loaded.title, session.title, "title")
     equal(loaded.messages[2].tool_calls[1].name, "list", "tool calls")
     equal(loaded.messages[3].tool_call_id, "1")
     assert(loaded.messages[3].is_error and loaded.messages[3].content:find("Interrupted"))
+    local path = assert(sessions.path(data, session.id))
+    local original = assert(native.fs_read(path))
+    local context = require("yaca.context")
+    assert(not pcall(context.decode, (original:gsub("<Tool>list</Tool>", "<Tool>read</Tool>"))))
+    assert(not pcall(context.decode, (original:gsub('<Call>', '<Call origin="user">'))))
+    assert(not pcall(context.decode, (original:gsub('<Message seq="3".-</Message>', ''))))
+    assert(not pcall(context.decode, (original:gsub('<Id>%x+</Id>', '', 1))))
+    loaded.messages[3] = nil
+    assert(not sessions.save(data, loaded) and native.fs_read(path) == original)
     local list = sessions.list(data)
     equal(list[1].title, session.title, "listed title")
     equal(list[1].workspace, "C:\\work", "listed workspace")
@@ -1387,8 +1400,10 @@ test("Context validation and concurrency", function()
     placeholder.messages[1] = { role = "user", content = "Test" }
     assert(sessions.save(data, placeholder))
     local before, stable = placeholder.id, placeholder.hash
-    placeholder.title = "恢复标题"
+    placeholder.title = "普通标题"
     assert(sessions.save(data, placeholder))
+    equal(placeholder.id, before, "title text must not implicitly move a file")
+    assert(sessions.save(data, placeholder, "恢复标题"))
     assert(placeholder.id ~= before and not sessions.path(data, before))
     equal(sessions.load(data, placeholder.id).hash, stable)
     equal(placeholder.title, "恢复标题")
@@ -1481,9 +1496,9 @@ test("portable directory recovery", function()
     equal(native.fs_read(util.join(archive, "foreign.txt")), "foreign")
     local first = assert(config.load(root))
     assert(first.automatic and native.fs_stat(util.join(root, "CONTEXT")).dir)
-    equal(ini.get(first.document, "Yaca", "Format"), "2")
+    equal(ini.get(first.document, "Yaca", "Format"), "3")
     equal(ini.get(first.document, "Interface", "LightStart"), "07:15")
-    local text = "; user comment\r\n[Model]\r\nName=chosen\r\nPrivate=kept\r\n"
+    local text = "; user comment\r\n[Yaca]\r\nFormat=3\r\n[Connection.1]\r\nName=chosen\r\nPrivate=kept\r\n"
     assert(native.fs_write(first.path, text))
     local second = assert(config.load(root))
     equal(second.model, "chosen")
@@ -1685,7 +1700,7 @@ end)
 test("portable appearance", function()
     local root = util.join(scratch, "clock")
     assert(fsx.mkdirs(root))
-    assert(native.fs_write(util.join(root, "config.ini"), "[Interface]\r\nTheme=bad\r\nLightStart=oops\r\nLightEnd=05:00\r\n"))
+    assert(native.fs_write(util.join(root, "config.ini"), "[Yaca]\r\nFormat=3\r\n[Interface]\r\nTheme=bad\r\nLightStart=oops\r\nLightEnd=05:00\r\n"))
     local settings = config.load(root)
     equal(settings.theme, "time")
     equal(settings.light_start, "07:15")
@@ -1747,7 +1762,8 @@ test("subagent settings, requests and ceilings", function()
     assert(not delegate.offer(parent, { { role = "user", content = "Review this" } }))
     parent.sub_use = 2
     assert(delegate.offer(parent, { { role = "user", content = "Review this" } }))
-    assert(not delegate.offer(parent, { explicit[1], { role = "tool", name = "delegate", tool_call_id = "manual_123" } }))
+    assert(not delegate.offer(parent, { explicit[1], { role = "tool", name = "delegate", manual = true } }))
+    assert(delegate.offer(parent, { explicit[1], { role = "tool", name = "delegate", tool_call_id = "manual_123" } }))
     assert(not delegate.enabled({ subagents = true, startup = { subagents = false } }))
     assert(not delegate.enabled({ child = true, subagents = true }))
     equal(delegate.access(parent, "yolo"), "standard")
@@ -1793,7 +1809,7 @@ end)
 --@error Rejects lost history, accidentally retained control fields or changed request pairing.
 test("interrupted subagent archive", function()
     local record = sessions.new("C:\\Sample")
-    record.title = "Sample"
+    record.title, record.hash = "Sample", "1234567890ABCDEF"
     record.messages = { { role = "user", content = "work" } }
     record.workers = { { title = "Child", task = "sample & trace", answer = "", trace = "read",
         requested = "inherit", mode = "readonly", state = "wait", steps = 1, at = os.time(), preview = "TEMP_PREVIEW" } }
@@ -1963,6 +1979,37 @@ test("btw scope", function()
     assert(excerpt:find("log") and excerpt:find("stream") and not excerpt:find("hidden") and not excerpt:find("pending"))
 end)
 
+-- Verify that read, write and external edit all reject the same malformed profile list.
+--@param none Uses a temporary profile with no actual credentials.
+--@return nil No return value.
+--@effect Writes isolated INI samples and checks that rejected input is never rewritten.
+--@error Rejects numbering gaps, stale credentials or inconsistent validation.
+test("one numbered INI profile layout", function()
+    local directory = util.join(scratch, "numbered-profiles")
+    local current = assert(config.load(directory))
+    local prefix = "[Yaca]\r\nFormat=3\r\n"
+    local one = "[Connection.1]\r\nName=one\r\nTimeoutSeconds=87\r\nProxyUrl=fixture-one\r\n"
+    local two = "[Connection.2]\r\nName=two\r\nProtocol=anthropic\r\nTimeoutSeconds=52\r\nProxyUrl=fixture-two\r\n"
+    for _, invalid in ipairs({ "[Yaca]\nFormat=2\n[Model]\nName=old", "[Connection.1]\nName=none",
+        prefix .. two, prefix .. "[Connection.01]\nName=x", prefix .. one .. one,
+        prefix .. "[Connection.1]\nProtocol=unknown", prefix .. "[Connection.1]\nApiKey=a\nProtectedKey=b",
+        prefix .. "[Remote.2]\nType=ssh", prefix .. "[Subagents]\nInitiative=5",
+        prefix .. "[Subagents]\nEnabled=maybe", prefix .. "[Agent]\nMaxSteps=0", prefix .. "[Model]\nName=ignored" }) do
+        assert(not config.replace(current, current.source, invalid))
+        assert(native.fs_write(current.path, invalid))
+        assert(not config.load(directory) and not config.adopt(current) and native.fs_read(current.path) == invalid)
+    end
+    assert(native.fs_write(current.path, prefix .. two .. one .. "[Remote.1]\nType=rdp\nHost=localhost\nPort=3389"))
+    assert(config.adopt(current))
+    assert(current.model == "one" and current.timeout == 87 and current.proxy == "fixture-one")
+    local alt = current.alternatives[1]
+    assert(alt.model == "two" and alt.timeout == 52 and alt.proxy == "fixture-two" and alt.protocol == "anthropic")
+    assert(config.change(current, { alternatives = {}, remotes = {} }))
+    assert(not current.source:find("[Connection.2]", 1, true) and not current.source:find("[Remote.1]", 1, true))
+    assert(not current.source:find("fixture-two", 1, true))
+    assert(config.load(directory).source == current.source)
+end)
+
 -- Verify that the active and lower-priority connection retain independent settings.
 --@param none No arguments.
 --@return nil No return value.
@@ -1985,6 +2032,7 @@ test("connection priority and deleted credentials", function()
     assert(config.save(loaded))
     local final = assert(config.load(root))
     assert(not final.source:find("key-one", 1, true))
+    assert(not final.source:find("[Connection.2]", 1, true) and not final.source:find("[Model]", 1, true))
     equal(#final.alternatives, 0)
     equal(final.api_key, "key-two")
 end)

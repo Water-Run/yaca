@@ -464,7 +464,7 @@ local function append_user(agent, text, delivery)
     if task then
         -- Only the original in-memory call object authorizes local dispatch. Reloading XML,
         -- typing a quoted command or returning a matching model call id grants no authority.
-        local call = { name = "delegate", id = "manual_" .. util.hex(native.random_bytes(10)),
+        local call = { name = "delegate", manual = true, id = util.hex(native.random_bytes(12)),
             arguments = json.encode({ tasks = json.array({ { task = task, mode = "inherit" } }) }) }
         local reply = { text = "", at = item.at, tool_calls = { call } }
         manual = { reply = reply, results = assert(history.append(session.messages, reply)) }

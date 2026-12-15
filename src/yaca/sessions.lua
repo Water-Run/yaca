@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-14
+Date: 2026-12-15
 File: sessions.lua
 Description: Private XML contexts in a mirror of the workspace under __yaca__\CONTEXT. A logical path is the address, not a persistent session id. No separate index or credentials are stored.
 ]]
@@ -70,7 +70,7 @@ function M.location(id)
     return util.canonical(path), stem
 end
 
--- Derive the legacy 16-hex address from the exact slash-rooted UTF-8 path.
+-- Derive a transient lookup key for drafts and unreadable files without a valid saved identifier.
 --@param id string Relative Context path without extension.
 --@return string Short SHA-256 lookup value, recalculated after a move or rename.
 function M.hash(id)
@@ -397,7 +397,7 @@ end
 -- Save one complete generation. First writes and explicit renames resolve a safe title under the mirror lock.
 --@param data_dir string Absolute portable data directory.
 --@param session table In-memory session with its last published revision fingerprint.
---@param requested string|nil Explicit rename. Auto-generated placeholder names follow the title on the next save.
+--@param requested string|nil Explicit rename. Other saves keep the current address.
 --@param background boolean|nil Permit yielding for existing unchanged addresses in a scheduled UI turn.
 --@return boolean|nil True on successful publication.
 --@return string|nil Diagnostic on failure, leaving the prior file intact.
@@ -412,22 +412,21 @@ function M.save(data_dir, session, requested, background)
     local now = math.max(os.time(), session.updated)
     local base = requested or session.title
     if not requested and (not base or base == "") then base = session.messages[1].content or "" end
-    local placeholder = previous and previous:match("^Untitled Conversation %[%x+%]$") and base ~= previous
-    local name = (generation == 1 or requested or placeholder) and M.stem(base) or previous
+    local name = (generation == 1 or requested) and M.stem(base) or previous
     if name == "" then
         if requested then return nil, "invalid_title" end
         name = os.date("Chat %Y-%m-%d %H-%M-%S", session.created)
     end
     local directory = M.mirror(session.workspace)
     if not directory then return nil, "Invalid workspace" end
-    if background and generation > 1 and not requested and not placeholder and session.revision
+    if background and generation > 1 and not requested and session.revision
         and directory .. "\\" .. name == old and coroutine.isyieldable() then
-        return checkpoint(data_dir, session, name, generation, now, session.hash or M.hash(old))
+        return checkpoint(data_dir, session, name, generation, now, session.hash)
     end
     local prior, err = resolve(data_dir, id, generation == 1)
     if not prior then return nil, err end
     local path, revision
-    local ref = generation > 1 and (session.hash or M.hash(old)) or util.hex(native.random_bytes(8)):upper()
+    local ref = generation > 1 and session.hash or util.hex(native.random_bytes(8)):upper()
     -- Refuse to overwrite another window's newer generation or an unrelated file.
     --@param none Uses the validated target and expected revision.
     --@return boolean|nil True on atomic commit, nil on a conflict or I/O failure.
@@ -503,14 +502,13 @@ function M.load(data_dir, id)
     local workspace, name = M.location(id)
     if record.name ~= name then return nil, "Context name does not match its filename" end
     record.id, record.workspace, record.revision = id, workspace, digest
-    record.hash = record.hash or M.hash(id)
     return record
 end
 
 -- Build the disposable catalog from the mirror. Ignore locks, archive directories and links.
 --@param data_dir string Portable data folder.
 --@param limit integer|nil Maximum displayed rows.
---@param folders table|nil Optional index of explicit registrations, legacy empty leaves and directories with XML.
+--@param folders table|nil Optional index of explicit registrations and directories with XML.
 --@param cooperate function|nil Optional yield point for the startup reader. Never called while holding a file lock.
 --@return table Ordered summaries with the exact relative address of each XML.
 --@effect Reads up to 8192 bytes of each candidate. Malformed headers remain visible by filename.
@@ -526,7 +524,6 @@ function M.list(data_dir, limit, folders, cooperate)
         local entries = native.fs_list(parent)
         local workspace = M.location(relative .. "workspace-check")
         local key = workspace and workspace:lower()
-        if key and folders and entries and #entries == 0 then folders[key] = workspace end
         for i, entry in ipairs(entries or {}) do
             if cooperate and i % 8 == 0 then cooperate(#result) end
             if not entry.reparse then

@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-13
+Date: 2026-12-15
 File: remote.lua
 Description: Typed remote profiles shared by Settings, the SSH tool and the interactive Remote Desktop launcher. Notes, endpoints and authentication data never become advertised tool descriptions.
 ]]
@@ -134,7 +134,7 @@ end
 --@param document table Parsed portable INI.
 --@return table Ordered records with no passwords.
 function M.read(document)
-    local count = math.min(M.limit, tonumber(ini.get(document, "Remote", "Count") or "") or 0)
+    local count = ini.count(document, "Remote.", M.limit) or 0
     local result = {}
     for i = 1, count do
         local name = "Remote." .. i
@@ -153,18 +153,18 @@ end
 --@return nil No return value.
 --@effect Updates the candidate without writing passwords or private key passphrases.
 function M.write(doc, rows)
-    local old = math.min(M.limit, tonumber(ini.get(doc, "Remote", "Count") or "") or 0)
-    if #rows > 0 or ini.get(doc, "Remote", "Count") then ini.set(doc, "Remote", "Count", #rows) end
-    for i = 1, math.max(old, #rows) do
+    ini.prune(doc, "Remote.", #rows)
+    for i, row in ipairs(rows) do
         local name = "Remote." .. i
         for _, field in ipairs(fields) do
             local key = field[1]
-            local value = rows[i] and rows[i][key] or ""
+            local value = row[key] or ""
             if key == "prompt" then value = util.lf(value):gsub("%%", "%%25"):gsub("\n", "%%0A") end
-            if rows[i] and rows[i].kind == "rdp" and (key == "fingerprint" or key == "key" or key == "user") then
+            if row.kind == "rdp" and (key == "fingerprint" or key == "key" or key == "user") then
                 value = ""
             end
-            ini.set(doc, name, field[2], util.trim(tostring(value)))
+            value = util.trim(tostring(value))
+            ini.set(doc, name, field[2], value ~= "" and value or nil)
         end
     end
 end

@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-13
+Date: 2026-12-15
 File: live.lua
 Description: Opt-in DeepSeek acceptance test using a protected connection and a temporary desktop. Sends synthetic prompts only. Never print source configuration, requests, responses or credentials.
 ]]
@@ -30,10 +30,10 @@ local op = f.op
 --@error Stops before opening a window on invalid input or an unexpected origin.
 local function configure(data)
     local doc = ini.parse(assert(native.fs_read(source, 1048576)))
-    assert(not doc.invalid and ini.get(doc, "Model", "Endpoint") == endpoint)
-    local protected = ini.get(doc, "Model", "ProtectedKey")
+    assert(not doc.invalid and ini.get(doc, "Connection.1", "Endpoint") == endpoint)
+    local protected = ini.get(doc, "Connection.1", "ProtectedKey")
     assert(protected and protected:match("^win1:%x+$"), "Windows protection required")
-    f.configure(data, nil, "openai", "en", "[Model]\r\nProtocol=openai\r\nName=deepseek-flash\r\nEndpoint=" .. endpoint ..
+    f.configure(data, nil, "openai", "en", "[Connection.1]\r\nProtocol=openai\r\nName=deepseek-flash\r\nEndpoint=" .. endpoint ..
         "\r\nProtectedKey=" .. protected .. "\r\nEffort=high\r\nMaxTokens=2048\r\n[Agent]\r\nDefaultMode=User\r\n" ..
         "MaxSteps=" .. (managing and "11" or "7") .. "\r\nApplicationAccess=" .. (reviewing and "readonly" or "control") ..
         "\r\n[Permission.User]\r\nRead=allow\r\nWrite=" .. (reviewing and "review" or "confirm") ..

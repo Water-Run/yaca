@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-12
+Date: 2026-12-15
 File: parameters.lua
 Description: Translate protocol arguments to typed XML fields and reconstruct their wire representation only at the model boundary.
 ]]
@@ -44,11 +44,13 @@ function M.write(arguments)
     return "<Arguments>" .. encode(value, 0) .. "</Arguments>"
 end
 
--- Restore a scalar or ordered collection from the bounded XML tree.
+-- Restore a scalar or ordered collection within the same depth as the XML writer.
 --@param node table Typed value element.
+--@param depth integer Current nesting depth, starting at zero.
 --@return any Protocol input value.
 --@error Rejects unknown value types and malformed or duplicate fields.
-local function decode(node)
+local function decode(node, depth)
+    assert(depth <= 4, "tool arguments too deeply nested")
     local kind = node.name
     if kind == "Object" then
         local object = wire.object()
@@ -56,12 +58,12 @@ local function decode(node)
             assert(pair.name == "Field" and #pair.children == 2 and pair.children[1].name == "Key", "bad field")
             local key = pair.children[1].value
             assert(object[key] == nil, "duplicate tool parameter")
-            object[key] = decode(pair.children[2])
+            object[key] = decode(pair.children[2], depth + 1)
         end
         return object
     elseif kind == "Array" then
         local list = wire.array()
-        for index, item in ipairs(node.children) do list[index] = decode(item) end
+        for index, item in ipairs(node.children) do list[index] = decode(item, depth + 1) end
         return list
     end
     assert(#node.children == 0, "unexpected nested parameter")
@@ -82,8 +84,12 @@ end
 --@error Raises on malformed argument nodes.
 function M.read(node)
     assert(#node.children == 1, "missing tool input")
-    if node.children[1].name == "Invalid" then return "" end
-    return wire.encode(decode(node.children[1]))
+    local value = node.children[1]
+    if value.name == "Invalid" then
+        assert(#value.children == 0 and value.value == "", "invalid tool input marker")
+        return ""
+    end
+    return wire.encode(decode(value, 0))
 end
 
 return M

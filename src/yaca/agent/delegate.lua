@@ -66,8 +66,7 @@ end
 --@param message table|nil Latest conversation entry.
 --@return boolean Whether the parent should report a manually assigned task.
 function M.is_report(message)
-    return message ~= nil and message.role == "tool" and message.name == "delegate"
-        and (message.tool_call_id or ""):match("^manual_%x+$") ~= nil
+    return message ~= nil and message.role == "tool" and message.name == "delegate" and message.manual == true
 end
 
 -- Apply the latest direct delegation instruction in this turn, including live guidance.
@@ -77,7 +76,7 @@ end
 function M.requested(messages, automatic)
     for i = #messages, 1, -1 do
         local message = messages[i]
-        -- A local assignment already consumed this request. Its id only suppresses repeat offers.
+        -- A local assignment already consumed this request.
         if M.is_report(message) then return false end
         if message.role == "user" and not message.summary then
             local choice = direction(message.content or "")

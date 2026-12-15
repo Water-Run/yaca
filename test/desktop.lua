@@ -649,7 +649,7 @@ test("regional providers and Kimi Code", function()
     equal(catalog.filter(10, catalog.models(10), "K2.8")[1], row.model)
 end)
 
--- Migrate an existing close-to-tray installation and retain the preference while the icon is off.
+-- Keep the tray icon and the close action independent even when only one setting is specified.
 --@param none No arguments.
 --@return nil No return value.
 --@effect Writes a synthetic INI inside the test tree.
@@ -658,10 +658,10 @@ test("independent tray and close preferences", function()
     local data = temp("tray")
     local current = assert(config.load(data))
     assert(current.tray and current.close_to_tray and current.automatic and not current.confirm_exit)
-    assert(native.fs_write(current.path, "[Interface]\r\nSystemTray=0\r\nCloseToTray=0\r\n", false))
+    assert(native.fs_write(current.path, "[Yaca]\r\nFormat=3\r\n[Interface]\r\nSystemTray=0\r\nCloseToTray=0\r\n", false))
     current = assert(config.load(data))
     assert(not current.tray and not current.close_to_tray)
-    assert(native.fs_write(current.path, "[Interface]\r\nCloseToTray=1\r\n", false))
+    assert(native.fs_write(current.path, "[Yaca]\r\nFormat=3\r\n[Interface]\r\nCloseToTray=1\r\n", false))
     current = assert(config.load(data))
     assert(current.tray and current.close_to_tray)
     assert(config.change(current, { tray = false }))

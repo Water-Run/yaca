@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-14
+Date: 2026-12-15
 File: workflow.lua
 Description: Real desktop workflows for navigation, local commands, stable XML names, queued rename, backup selection, remote tool permissions and read-only help.
 ]]
@@ -137,7 +137,7 @@ end)
 f.case("RDP alias, additional instructions and user denial", function(root, data)
     if not native.ui_rdp() then print("Desktop client unavailable") return end
     f.configure(data, f.wire.listen(), "openai", "en", "[Agent]\r\nDefaultMode=User\r\n[Permission.User]\r\nShell=confirm\r\n" ..
-        "[Remote]\r\nCount=1\r\n[Remote.1]\r\nType=rdp\r\nAlias=lab\r\nHost=127.0.0.1\r\nPort=3389\r\nNote=LOCAL_NOTE\r\nInstructions=LAB_RULE\r\n")
+        "[Remote.1]\r\nType=rdp\r\nAlias=lab\r\nHost=127.0.0.1\r\nPort=3389\r\nNote=LOCAL_NOTE\r\nInstructions=LAB_RULE\r\n")
     f.start(root, root)
     local main = f.control(nil, nil, "New chat  -  yaca")
     send(main, "Check the saved lab target")

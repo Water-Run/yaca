@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-14
+Date: 2026-12-15
 File: reference_book.lua
 Description: Bilingual text of the guide's reference topics: the preset model list, the model tools and their permission rules, config.ini and the command-line options. Also holds the short purpose of each model tool that the handbook places in the tool table.
 ]]
@@ -159,9 +159,10 @@ commands".
   顺序、自主判断时限、步数上限和上次的工作目录。
 - `[Prompt]`：常设规则的开关。
 - `[Permission.User]`：User 模式的五项规则和附加提示词。
-- `[Model]`、`[Connection.2]` 等：第一条和其余的模型连接；`[Network]` 保存第一条
-  连接的代理和超时。
-- `[Remote]`、`[Remote.1]` 等：远程连接。
+- `[Subagents]` 保存子代理开关、并发上限、积极性和权限。积极性从 0 到 4，
+  0 表示仅手动派遣，2 为默认值。
+- `[Connection.1]` 起依次保存各模型连接，每项包含自己的代理和超时。
+- `[Remote.1]` 起依次保存各远程连接。两组均从 1 连续编号。
 - `[SSHServer]`：临时 SSH 服务器的端口、用户名和模型控制开关。
 - `[Lua]`：Lua 工具、扩展库和运行限制。
 - `[Backup]`、`[Log]`：对话备份和运行日志。
@@ -174,7 +175,7 @@ commands".
 
 ## 编辑文件
 **设置 > 打开配置文件** 用记事本打开它。此后半小时内，程序每两秒检查一次文件；
-保存的内容通过检查（语法、`[Yaca]` 节的 `Format=2` 和主要数值的范围）即载入，
+保存的内容通过检查（语法、`[Yaca]` 节的 `Format=3` 和主要数值的范围）即载入，
 打开的设置页随之关闭。不合格时程序说明原因，原有设置保持不变。超过半小时再编辑，
 或改用其他编辑器时，请先退出 yaca，以免运行中的程序保存设置时覆盖你的修改。
 
@@ -201,9 +202,12 @@ file directly when preparing several USB copies or checking a value.
 - `[Prompt]`: the standing rules that are on or off.
 - `[Permission.User]`: the five User mode rules and the additional
   instructions.
-- `[Model]`, `[Connection.2]` and so on: the first and the further model
-  connections; `[Network]` holds the proxy and timeout of the first one.
-- `[Remote]`, `[Remote.1]` and so on: remote connections.
+- `[Subagents]` holds the switch, limit, initiative and permissions.
+  Initiative ranges from 0 (manual dispatch only) to 4. The default is 2.
+- `[Connection.1]` starts the list of models, each with its own proxy
+  and timeout.
+- `[Remote.1]` starts the list of remote connections. Number both
+  lists consecutively from 1.
 - `[SSHServer]`: port, user name and model control of the temporary SSH
   server.
 - `[Lua]`: the Lua tool, extension libraries and run limits.
@@ -219,7 +223,7 @@ of model requests in one turn; the initial value is 80, and the range is 1 to
 ## Editing the file
 **Settings > Open configuration file** opens it in Notepad. For the next
 half hour yaca checks the file every two seconds; saved contents that pass the
-check (syntax, `Format=2` in the `[Yaca]` section and the ranges of the main
+check (syntax, `Format=3` in the `[Yaca]` section and the ranges of the main
 numbers) are taken over, and an open settings page closes. If the check fails,
 yaca says why and keeps the current settings. To edit later or in another
 editor, exit yaca first, so the running program does not write over the change

@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-14
+Date: 2026-12-15
 File: fixture.lua
 Description: Shared Lua test client for private Win32 instances, real controls, temporary Context data and synthetic local HTTP streams. No existing settings or external model is used.
 ]]
@@ -72,9 +72,9 @@ end
 --@effect Writes settings without a real endpoint, secret or automatic update check.
 --@error Propagates fixture creation failure.
 function M.configure(data, port, protocol, language, extra)
-    local source = "[Interface]\r\nLanguage=" .. (language or "en") .. "\r\nTheme=light\r\nAnimate=0\r\nSystemTray=0\r\nCloseToTray=0\r\n[Updates]\r\nAutomatic=0\r\n"
+    local source = "[Yaca]\r\nFormat=3\r\n[Interface]\r\nLanguage=" .. (language or "en") .. "\r\nTheme=light\r\nAnimate=0\r\nSystemTray=0\r\nCloseToTray=0\r\n[Updates]\r\nAutomatic=0\r\n"
     if port then
-        source = source .. "[Model]\r\nProtocol=" .. (protocol or "openai") .. "\r\nName=local-chat\r\nEndpoint=http://127.0.0.1:"
+        source = source .. "[Connection.1]\r\nProtocol=" .. (protocol or "openai") .. "\r\nName=local-chat\r\nEndpoint=http://127.0.0.1:"
             .. port .. "/v1/chat/completions\r\n"
     end
     assert(native.fs_write(util.join(data, "config.ini"), source .. (extra or "")))

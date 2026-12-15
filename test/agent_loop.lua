@@ -482,6 +482,7 @@ test("agent repeated summary keeps a bounded opening reference", function()
     decisions, requests = { reply(), reply() }, {}
     assert(compact.run(session, {}, 8192, {}))
     local xml = require("yaca.context")
+    session.hash = "ABCDEF1234567890"
     session = xml.decode(xml.encode(session, "Task", 1, session.created))
     local last = { role = "user", content = "final" }
     table.insert(session.messages, last)
@@ -502,12 +503,14 @@ test("manual report is bounded, read only and resumable", function()
     local agent = fixture()
     agent.settings.context_window, agent.settings.max_tokens = 4096, 512
     local raw = "ORIGINAL\n" .. string.rep("子代理", 1500) .. "\nLAST"
-    local id = "manual_abcdef"
+    local id = "abc123"
     agent.session.title = "Manual report"
+    local dispatch = call(id, "delegate", '{"tasks":[{"task":"inspect"}]}')
+    dispatch.manual = true
     agent.session.messages = {
         { role = "user", content = "/sub inspect" },
-        { role = "assistant", content = "", tool_calls = { call(id, "delegate", '{"tasks":[{"task":"inspect"}]}') } },
-        { role = "tool", name = "delegate", tool_call_id = id, content = raw },
+        { role = "assistant", content = "", tool_calls = { dispatch } },
+        { role = "tool", name = "delegate", manual = true, tool_call_id = id, content = raw },
     }
     local forbidden = util.join(root, "report-only.txt")
     decisions, requests = { reply(call("invented", "write", '{"path":"report-only.txt","content":"bad"}')) }, {}

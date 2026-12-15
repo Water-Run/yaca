@@ -20,13 +20,17 @@ local sound = require("yaca.sound")
 
 local M = { shell_defaults = { "pwsh", "powershell", "cmd" }, styles = control.options.prompt_style }
 
+M.FORMAT = "3"
+M.MAX_CONNECTIONS = 128
 M.REVIEW_SECONDS = 36
 -- Compaction starts when a request is estimated to fill this share of the context window, in percent.
 M.COMPACT_PERCENT = 75
 M.LIMITS = { context_window = { 4096, 10000000 }, max_tokens = { 0, 1000000 }, timeout = { 10, 3600 },
     review_seconds = control.bounds.review_seconds, compact_percent = control.bounds.compact_percent,
     sub_limit = { 1, 5 }, sub_use = { 0, 4 }, recent_limit = { 1, 100 }, log_size = { 1, 1024 }, lua_timeout = { 1, 1800 }, lua_budget = { 1, 1000 },
-    port = { 1, 65535 } }
+    port = { 1, 65535 }, steps = { 1, 1000 }, volume = { 0, 100 }, scale = control.bounds.text_scale,
+    nav_width = control.bounds.nav_width, nav_rows = control.bounds.nav_rows, collapsed = { 0, 7 },
+    date_style = control.bounds.date_style, message_date = { 1, 3 } }
 
 -- Parse an explicit decimal value using the bounds shared by settings and the INI reader.
 --@param key string Numeric model or network setting.
@@ -103,23 +107,51 @@ function M.connection(source)
     return row
 end
 
--- Read ordered alternatives, retaining the first model in the original Model and Network sections.
---@param document table Portable INI document.
---@return table Valid additional connection records.
-local function alternatives(document)
-    local list = {}
-    for index = 2, integer(document, "Model", "Count", 1, 1, 128) do
-        local name = "Connection." .. index
-        local row = {}
-        for key, field in pairs(M.connection_fields) do row[key] = ini.get(document, name, field) or "" end
-        row.context_window = M.number("context_window", row.context_window) or 128000
-        row.max_tokens = M.number("max_tokens", row.max_tokens) or 0
-        row.timeout = M.number("timeout", row.timeout) or 300
-        if row.protocol ~= "anthropic" then row.protocol = "openai" end
-        if row.protected_key ~= "" then row.api_key = "" end
-        list[#list + 1] = row
+local connection_order = { "label", "protocol", "endpoint", "model", "variant", "auto_endpoint", "effort",
+    "effort_levels", "context_window", "max_tokens", "timeout", "proxy", "protected_key", "key_hint", "api_key" }
+local connection_defaults = { protocol = "openai", endpoint = "", model = "", variant = "", auto_endpoint = "1",
+    effort = "default", effort_levels = "", context_window = 128000, max_tokens = 0, timeout = 300,
+    proxy = "", protected_key = "", key_hint = "", api_key = "", label = "" }
+
+-- Read every numbered connection through the same field map, including the first one.
+--@param document table Validated application INI.
+--@param index integer Position in the connection list.
+--@return table Independent profile with typed limits and a normalized preset endpoint.
+local function read_connection(document, index)
+    local section, row = "Connection." .. index, {}
+    for _, key in ipairs(connection_order) do
+        local value = ini.get(document, section, M.connection_fields[key])
+        local default = connection_defaults[key]
+        if type(default) == "number" then value = value and M.number(key, value) end
+        row[key] = value or default
     end
-    return list
+    if row.variant ~= "custom" then row.endpoint = catalog.resolve(row.endpoint, row.protocol) end
+    return row
+end
+
+-- Publish the actual ordered profiles, without an empty slot or a second copy of the network settings.
+--@param document table Editable copy of the settings document.
+--@param settings table Active primary settings and ordered additional connections.
+--@return nil No return value.
+--@effect Drops surplus numbered sections and eliminates empty or superseded credentials.
+local function write_connections(document, settings)
+    local others = settings.alternatives or {}
+    local size = #others + 1
+    if #others == 0 then
+        size = 0
+        for key, default in pairs(connection_defaults) do
+            if (settings[key] or default) ~= default then size = 1 break end
+        end
+    end
+    ini.prune(document, "Connection.", size)
+    for index = 1, size do
+        local row = index == 1 and settings or others[index - 1]
+        for _, key in ipairs(connection_order) do
+            local value = row[key] or connection_defaults[key]
+            if key == "api_key" and (row.protected_key or "") ~= "" then value = "" end
+            ini.set(document, "Connection." .. index, M.connection_fields[key], value ~= "" and value or nil)
+        end
+    end
 end
 
 M.symbols = { "/", ".", "?", ":", "!", "#" }
@@ -165,8 +197,6 @@ end
 --@return table Effective settings, keeping unknown keys and the previous on-disk revision.
 local function read_settings(data_dir, document, source)
     local path = util.join(data_dir, "config.ini")
-    local protocol = (ini.get(document, "Model", "Protocol") or "openai"):lower()
-    if protocol ~= "anthropic" then protocol = "openai" end
     local permission = profiles.mode(ini.get(document, "Agent", "DefaultMode"))
     local rules = {}
     local defaults = profiles.matrix("standard")
@@ -183,9 +213,6 @@ local function read_settings(data_dir, document, source)
     local rotation = ini.get(document, "Log", "Rotation")
     if rotation ~= "hourly" and rotation ~= "size" then rotation = "daily" end
     if theme ~= "light" and theme ~= "dark" then theme = "time" end
-    local tray = ini.get(document, "Interface", "SystemTray")
-    local close = ini.get(document, "Interface", "CloseToTray")
-    local hide = close == "1" or (close == nil and tray == nil and source == nil)
     local light_start, light_end = appearance.schedule(ini.get(document, "Interface", "LightStart") or appearance.default_start,
         ini.get(document, "Interface", "LightEnd") or appearance.default_end)
     local settings = {
@@ -215,8 +242,8 @@ local function read_settings(data_dir, document, source)
         backup_dir = ini.get(document, "Backup", "Directory") or "C:\\YACABAK",
         prefix = M.prefix(ini.get(document, "Input", "CommandPrefix")),
         confirm_yolo = ini.get(document, "Agent", "ConfirmYolo") ~= "0",
-        tray = tray == "1" or (tray == nil and hide),
-        close_to_tray = hide,
+        tray = ini.get(document, "Interface", "SystemTray") ~= "0",
+        close_to_tray = ini.get(document, "Interface", "CloseToTray") ~= "0",
         confirm_exit = ini.get(document, "Interface", "ConfirmExit") == "1",
         sidebar = ini.get(document, "Interface", "Navigation") ~= "0",
         nav_width = integer(document, "Interface", "NavWidth", 224, 174, 580),
@@ -240,30 +267,16 @@ local function read_settings(data_dir, document, source)
         viewer_highlight = ini.get(document, "Interface", "ViewerHighlight") ~= "0",
         data_dir = data_dir,
         document = document,
-        protocol = protocol,
-        variant = ini.get(document, "Model", "Variant") or "",
-        effort = ini.get(document, "Model", "Effort") or "default",
-        label = ini.get(document, "Model", "Label") or "", effort_levels = ini.get(document, "Model", "EffortLevels") or "",
-        auto_endpoint = ini.get(document, "Model", "AutoEndpoint") == "0" and "0" or "1",
-        endpoint = util.trim(ini.get(document, "Model", "Endpoint") or ""),
-        model = util.trim(ini.get(document, "Model", "Name") or ""),
-        api_key = (ini.get(document, "Model", "ProtectedKey") or "") == "" and util.trim(ini.get(document, "Model", "ApiKey") or "") or "",
-        protected_key = ini.get(document, "Model", "ProtectedKey") or "",
-        key_hint = ini.get(document, "Model", "KeyHint") or "",
-        max_tokens = integer(document, "Model", "MaxTokens", 0, table.unpack(M.LIMITS.max_tokens)),
-        context_window = integer(document, "Model", "ContextWindow", 128000, table.unpack(M.LIMITS.context_window)),
         permission = permission,
         default_mode = permission,
         mode_order = M.order(ini.get(document, "Agent", "ModeOrder"), profiles.order),
-        alternatives = alternatives(document),
+        alternatives = {},
         user_rules = profiles.matrix("user", rules),
         user_prompt = (ini.get(document, "Permission.User", "SystemPrompt") or ""):gsub("%%0A", "\n"):gsub("%%25", "%%"),
         max_steps = integer(document, "Agent", "MaxSteps", 80, 1, 1000),
         review_seconds = integer(document, "Agent", "ReviewSeconds", M.REVIEW_SECONDS, table.unpack(M.LIMITS.review_seconds)),
         compact_percent = integer(document, "Agent", "CompactPercent", M.COMPACT_PERCENT, table.unpack(M.LIMITS.compact_percent)),
         workspace = util.trim(ini.get(document, "Agent", "Workspace") or ""),
-        proxy = util.trim(ini.get(document, "Network", "ProxyUrl") or ""),
-        timeout = integer(document, "Network", "TimeoutSeconds", 300, table.unpack(M.LIMITS.timeout)),
         language = language,
         theme = theme,
         light_start = light_start or appearance.default_start,
@@ -273,6 +286,10 @@ local function read_settings(data_dir, document, source)
         sshd_user = util.trim(ini.get(document, "SSHServer", "User") or ""),
         sshd_model = ini.get(document, "SSHServer", "ModelControl") ~= "0",
     }
+    for key, value in pairs(read_connection(document, 1)) do settings[key] = value end
+    for index = 2, ini.count(document, "Connection.", M.MAX_CONNECTIONS) or 0 do
+        settings.alternatives[index - 1] = read_connection(document, index)
+    end
     settings.prompt_rules = {}
     for _, rule in ipairs(require("yaca.agent.prompt").RULES) do
         local value = ini.get(document, "Prompt", sound.key(rule[1]))
@@ -286,6 +303,76 @@ local function read_settings(data_dir, document, source)
     return settings
 end
 
+local sections = { Yaca = true, Updates = true, Agent = true, Interface = true, Input = true, Workspaces = true,
+    Subagents = true, Sound = true, Prompt = true, ["Permission.User"] = true, Lua = true, Log = true,
+    SSHServer = true, Backup = true }
+local flags = { Agent = { "ApplicationModes", "ConfirmYolo" }, Lua = { "OfferTool", "Libraries" },
+    Subagents = { "Enabled" }, Updates = { "Automatic" }, SSHServer = { "ModelControl" },
+    Backup = { "Enabled" }, Log = { "Enabled" }, Input = { "ReverseEnter" },
+    Interface = { "SystemTray", "CloseToTray", "ConfirmExit", "Navigation", "Animate",
+        "HighContrast", "PreferSans", "PreferMono", "ViewerHighlight" } }
+
+-- Identify unsupported configuration layouts without exposing any key values.
+--@param bytes string Raw file contents.
+--@return table|nil Validated document or nil for foreign, ambiguous or incompatible input.
+--@return string|nil Diagnostic containing no configuration values.
+local function validate(bytes)
+    if #bytes > 1048576 then return nil, "configuration exceeds 1 MiB" end
+    if not utf8.len(bytes) or bytes:find("[%z\1-\8\11\12\14-\31]") then return nil, "invalid UTF-8" end
+    local document = ini.parse(bytes)
+    if document.invalid then return nil, "line " .. document.invalid end
+    if ini.get(document, "Yaca", "Format") ~= M.FORMAT then return nil, "unsupported format" end
+    for _, name in ipairs(document.order) do
+        if name ~= "" and not sections[name] and not name:match("^Remote%.") and not name:match("^Connection%.") then
+            return nil, "unknown section"
+        end
+    end
+    for section, keys in pairs(flags) do
+        for _, key in ipairs(keys) do
+            local value = ini.get(document, section, key)
+            if value and value ~= "1" and value ~= "0" then return nil, "invalid switch" end
+        end
+    end
+    local size = ini.count(document, "Connection.", M.MAX_CONNECTIONS)
+    local targets = ini.count(document, "Remote.", remote.limit)
+    if not size or not targets then return nil, "invalid profile numbering" end
+    for index = 1, size do
+        local group = "Connection." .. index
+        local protocol = ini.get(document, group, "Protocol") or "openai"
+        if protocol ~= "openai" and protocol ~= "anthropic" then return nil, "invalid protocol" end
+        local auto = ini.get(document, group, "AutoEndpoint")
+        if auto and auto ~= "0" and auto ~= "1" then return nil, "invalid endpoint switch" end
+        if (ini.get(document, group, "ProtectedKey") or "") ~= "" and (ini.get(document, group, "ApiKey") or "") ~= "" then
+            return nil, "ambiguous credentials"
+        end
+        for _, key in ipairs({ "context_window", "max_tokens", "timeout" }) do
+            local value = ini.get(document, group, M.connection_fields[key])
+            if value and not M.number(key, value) then return nil, "invalid connection limit" end
+        end
+    end
+    for i = 1, targets do
+        local group = "Remote." .. i
+        local kind, port = ini.get(document, group, "Type"), ini.get(document, group, "Port")
+        if (kind ~= "ssh" and kind ~= "rdp") or (port and not M.number("port", port)) then
+            return nil, "invalid remote profile"
+        end
+    end
+    for _, field in ipairs({ { "Interface", "RecentCount", "recent_limit" }, { "Log", "SizeMB", "log_size" },
+        { "Interface", "TextScale", "scale" }, { "Interface", "DateStyle", "date_style" },
+        { "Interface", "MessageDate", "message_date" }, { "Interface", "NavWidth", "nav_width" },
+        { "Interface", "RecentHeight", "nav_rows" }, { "Interface", "Collapsed", "collapsed" },
+        { "Agent", "MaxSteps", "steps" }, { "Sound", "Volume", "volume" },
+        { "Lua", "TimeoutSeconds", "lua_timeout" }, { "Lua", "InstructionMillions", "lua_budget" },
+        { "Agent", "CompactPercent", "compact_percent" }, { "Agent", "ReviewSeconds", "review_seconds" },
+        { "Subagents", "Limit", "sub_limit" }, { "Subagents", "Initiative", "sub_use" }, { "SSHServer", "Port", "port" } }) do
+        local value = ini.get(document, field[1], field[2])
+        if value and not M.number(field[3], value) then return nil, "invalid numeric setting" end
+    end
+    local policy = ini.get(document, "Subagents", "Policy")
+    if policy and policy ~= "auto" and policy ~= "inherit" and policy ~= "fixed" then return nil, "invalid subagent policy" end
+    return document
+end
+
 -- Save settings in the existing key order, including unknown keys.
 --@param settings table Settings table from load.
 --@param fill boolean|nil Only supplement missing defaults during startup.
@@ -296,7 +383,11 @@ end
 function M.save(settings, fill, preferences_only)
     -- After a factory reset or a move of the data folder nothing may be written until the restart.
     if settings.frozen then return true end
-    local document = settings.document and ini.parse(ini.serialize(settings.document)) or ini.new()
+    if #(settings.alternatives or {}) >= M.MAX_CONNECTIONS or #(settings.remotes or {}) > remote.limit then
+        return nil, "Too many profiles."
+    end
+    local document = settings.source and ini.parse(settings.source) or ini.new()
+    ini.set(document, "Yaca", "Format", M.FORMAT)
     ini.set(document, "Updates", "Automatic", settings.automatic == false and "0" or "1")
     if not preferences_only then
         ini.set(document, "Subagents", "Enabled", settings.subagents == false and "0" or "1")
@@ -304,7 +395,6 @@ function M.save(settings, fill, preferences_only)
         ini.set(document, "Subagents", "Initiative", settings.sub_use or 2)
         ini.set(document, "Subagents", "Policy", settings.sub_policy or "auto")
         ini.set(document, "Subagents", "Mode", settings.sub_mode == "standard" and "Std" or settings.sub_mode or "readonly")
-        ini.set(document, "Yaca", "Format", "2")
         ini.set(document, "Log", "Enabled", settings.logging == false and "0" or "1")
         ini.set(document, "Log", "Rotation", settings.log_mode or "daily")
         ini.set(document, "Log", "SizeMB", settings.log_size or 4)
@@ -329,41 +419,7 @@ function M.save(settings, fill, preferences_only)
         ini.set(document, "Lua", "Libraries", settings.lua_libraries == false and "0" or "1")
         ini.set(document, "Lua", "TimeoutSeconds", settings.lua_timeout or 30)
         ini.set(document, "Lua", "InstructionMillions", settings.lua_budget or 200)
-        ini.set(document, "Model", "Protocol", settings.protocol)
-        if (settings.variant or "") ~= "" or ini.get(document, "Model", "Variant") then
-            ini.set(document, "Model", "Variant", settings.variant or "")
-        end
-        if settings.effort ~= "default" or ini.get(document, "Model", "Effort") then
-            ini.set(document, "Model", "Effort", settings.effort or "default")
-        end
-        ini.set(document, "Model", "Label", settings.label or "")
-        ini.set(document, "Model", "EffortLevels", settings.effort_levels or "")
-        ini.set(document, "Model", "AutoEndpoint", settings.auto_endpoint == "0" and 0 or 1)
-        ini.set(document, "Model", "Endpoint", settings.endpoint)
-        ini.set(document, "Model", "Name", settings.model)
-        local protected = settings.protected_key or ""
-        ini.set(document, "Model", "ApiKey", protected ~= "" and "" or settings.api_key)
-        if protected ~= "" or ini.get(document, "Model", "ProtectedKey") then
-            ini.set(document, "Model", "ProtectedKey", protected)
-        end
-        if (settings.key_hint or "") ~= "" or ini.get(document, "Model", "KeyHint") then
-            ini.set(document, "Model", "KeyHint", settings.key_hint or "")
-        end
-        ini.set(document, "Model", "MaxTokens", settings.max_tokens)
-        ini.set(document, "Model", "ContextWindow", settings.context_window)
-        local others = settings.alternatives or {}
-        local previous_count = integer(document, "Model", "Count", 1, 1, 128)
-        ini.set(document, "Model", "Count", 1 + #others)
-        for index = 2, math.max(1 + #others, previous_count) do
-            local row = others[index - 1] or {}
-            for key, field in pairs(M.connection_fields) do
-                local section, value = "Connection." .. index, row[key] or ""
-                if key == "api_key" and (row.protected_key or "") ~= "" then value = "" end
-                if value ~= "" or (key ~= "protected_key" and key ~= "key_hint" and key ~= "variant") or ini.get(document, section, field) then
-                    ini.set(document, section, field, value)
-                end
-            end
-        end
+        write_connections(document, settings)
         ini.set(document, "Agent", "ModeOrder", table.concat(settings.mode_order or profiles.order, ","))
         local mode = settings.default_mode or "standard"
         ini.set(document, "Agent", "DefaultMode", mode == "standard" and "Std" or mode:sub(1, 1):upper() .. mode:sub(2))
@@ -405,8 +461,6 @@ function M.save(settings, fill, preferences_only)
             ini.set(document, "Agent", "CompactPercent", settings.compact_percent or M.COMPACT_PERCENT)
         end
         ini.set(document, "Agent", "Workspace", settings.workspace)
-        ini.set(document, "Network", "ProxyUrl", settings.proxy)
-        ini.set(document, "Network", "TimeoutSeconds", settings.timeout)
         ini.set(document, "Interface", "Language", settings.language)
         ini.set(document, "Interface", "Theme", settings.theme or "time")
         ini.set(document, "Interface", "LightStart", settings.light_start or appearance.default_start)
@@ -433,6 +487,8 @@ function M.save(settings, fill, preferences_only)
     local source = settings.source
     local bytes = source and source ~= "" and ini.merge(source, document, fill) or ini.serialize(document, M.HEADER)
     if bytes == source then return true end
+    local verified, cause = validate(bytes)
+    if not verified then return nil, cause end
     -- Compare with the snapshot opened by this window before updating any preference.
     --@param none Uses the previous revision and newly rendered bytes.
     --@return boolean|nil True on publication.
@@ -448,7 +504,7 @@ function M.save(settings, fill, preferences_only)
         return native.fs_write(settings.path, bytes, not source)
     end
     local ok, err = native.fs_locked(settings.path .. ".lock", publish)
-    if ok then settings.document, settings.source = ini.parse(bytes), bytes end
+    if ok then settings.document, settings.source = verified, bytes end
     return ok, err
 end
 
@@ -485,13 +541,11 @@ end
 --@param replacement table|nil Validated fields to apply to that row.
 --@return boolean|nil True when published.
 --@return string|nil Write or revision error.
---@effect Writes the first connection into Model and Network and clears removed alternatives.
+--@effect Rewrites one ordered connection list and retires deleted entries after a successful save.
 function M.publish(settings, rows, edited, replacement)
     local values = {}
     for i, row in ipairs(rows) do values[i] = M.connection(row == edited and replacement or row) end
-    local patch = values[1] or { protocol = "openai", endpoint = "", model = "", api_key = "", effort = "default", variant = "",
-        timeout = 300, max_tokens = 0, context_window = 128000, proxy = "", protected_key = "", key_hint = "" }
-    patch.label, patch.effort_levels, patch.auto_endpoint = patch.label or "", patch.effort_levels or "", patch.auto_endpoint or "1"
+    local patch = values[1] or M.connection(connection_defaults)
     patch.alternatives = {}
     for i = 2, #values do patch.alternatives[i - 1] = values[i] end
     local ok, err = M.change(settings, patch)
@@ -503,53 +557,14 @@ function M.publish(settings, rows, edited, replacement)
     return true
 end
 
--- Identify unsupported configuration layouts without exposing any key values.
---@param bytes string Raw file contents.
---@return table|nil Validated document or nil for foreign, ambiguous or incompatible input.
---@return string|nil Diagnostic containing no configuration values.
-local function validate(bytes)
-    if not utf8.len(bytes) or bytes:find("[%z\1-\8\11\12\14-\31]") then return nil, "invalid UTF-8" end
-    local document = ini.parse(bytes)
-    if document.invalid then return nil, "line " .. document.invalid end
-    local format = ini.get(document, "Yaca", "Format")
-    if format and format ~= "2" then return nil, "unsupported format" end
-    local known = { Model = true, Agent = true, Interface = true, Input = true, Updates = true,
-        Network = true, Backup = true, Log = true, Remote = true, Lua = true, Sound = true, Prompt = true, SSHServer = true }
-    local recognized = format or #document.order == 1
-    for _, name in ipairs(document.order) do
-        if name == "SSH" or name:match("^Model%.") or (name:match("^Permission%.") and name ~= "Permission.User") then return nil, "legacy profiles" end
-        if known[name] or name == "Permission.User" then recognized = true end
-    end
-    if not recognized then return nil, "unrecognized sections" end
-    return document
-end
-
 -- Check a complete INI text and build the settings it describes, keeping session passwords of unchanged remotes.
 --@param settings table Current settings.
 --@param bytes string Candidate config.ini bytes.
 --@return table|nil Fresh settings.
 --@return string|nil "invalid_ini" when the text is not a valid configuration.
 local function candidate(settings, bytes)
-    local doc = #bytes <= 1048576 and validate(bytes)
-    if not doc or ini.get(doc, "Yaca", "Format") ~= "2" then return nil, "invalid_ini" end
-    for _, field in ipairs({ { "Interface", "RecentCount", "recent_limit" }, { "Log", "SizeMB", "log_size" },
-        { "Lua", "TimeoutSeconds", "lua_timeout" }, { "Lua", "InstructionMillions", "lua_budget" },
-        { "Network", "TimeoutSeconds", "timeout" }, { "SSHServer", "Port", "port" } }) do
-        local value = ini.get(doc, field[1], field[2])
-        if value and not M.number(field[3], value) then return nil, "invalid_ini" end
-    end
-    for _, group in ipairs(doc.order) do
-        if group == "Model" or group:match("^Connection%.%d+$") then
-            for _, key in ipairs({ "context_window", "max_tokens", "timeout" }) do
-                local value = ini.get(doc, group, M.connection_fields[key])
-                if value and value ~= "" and not M.number(key, value) then return nil, "invalid_ini" end
-            end
-        end
-    end
-    for _, key in ipairs({ "Limit", "Initiative" }) do
-        local value = ini.get(doc, "Subagents", key)
-        if value and not M.number(key == "Limit" and "sub_limit" or "sub_use", value) then return nil, "invalid_ini" end
-    end
+    local doc = validate(bytes)
+    if not doc then return nil, "invalid_ini" end
     local fresh = read_settings(settings.data_dir, doc, bytes)
     for i, target in ipairs(fresh.remotes) do
         local old = settings.remotes[i]
@@ -674,10 +689,6 @@ function M.load(data_dir, probe)
     end
     if probe and not doc then return nil, "No configuration" end
     local settings = read_settings(data_dir, doc or ini.new(), source)
-    if settings.variant ~= "custom" then settings.endpoint = catalog.resolve(settings.endpoint, settings.protocol) end
-    for _, row in ipairs(settings.alternatives) do
-        if row.variant ~= "custom" then row.endpoint = catalog.resolve(row.endpoint, row.protocol) end
-    end
     if probe then return settings end
     local ok, failure = native.fs_mkdir(util.join(data_dir, "CONTEXT"))
     if not ok then return nil, failure end

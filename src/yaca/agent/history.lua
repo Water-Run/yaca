@@ -75,6 +75,7 @@ local function validate(calls)
             return nil, "invalid tool call " .. index
         end
         if seen[call.id] then return nil, "duplicate tool call id: " .. call.id end
+        if call.manual and (call.name ~= "delegate" or #calls ~= 1) then return nil, "invalid manual assignment" end
         seen[call.id] = true
     end
     return true
@@ -85,7 +86,7 @@ end
 --@return table Error result suitable for either model protocol.
 local function interrupted(call)
     return {
-        role = "tool", tool_call_id = call.id, name = call.name, is_error = true,
+        role = "tool", tool_call_id = call.id, name = call.name, manual = call.manual, is_error = true,
         content = "Interrupted before a result was saved. The action may have run. Check its effects before continuing.",
     }
 end
@@ -111,37 +112,33 @@ function M.append(messages, reply)
     return results
 end
 
--- Pair adjacent tool results by id, filling gaps left by older interrupted sessions.
+-- Validate the result slots written with each batch, including explicit interruption placeholders.
 --@param messages table Decoded messages after field and role checks.
---@return table|nil Ordered history with one result per call, or nil for inconsistent data.
+--@return table|nil The input history in its original order or nil on any inconsistent pair.
 --@return string|nil Error for an orphan, duplicate or invalid call or result.
+--@effect Carries the dispatch origin from each validated call to its result for the parent report.
 function M.restore(messages)
-    local restored, index = {}, 1
+    local index = 1
     while index <= #messages do
         local message = messages[index]
         if message.role == "tool" then return nil, "orphan tool result at message " .. index end
-        restored[#restored + 1] = message
         index = index + 1
-        local calls = message.tool_calls or {}
-        if #calls > 0 then
+        local calls = message.tool_calls
+        if calls and #calls > 0 then
             if message.role ~= "assistant" then return nil, "tool calls outside an assistant reply" end
             local ok, err = validate(calls)
             if not ok then return nil, err end
-            local results = {}
-            while messages[index] and messages[index].role == "tool" do
+            for _, call in ipairs(calls) do
                 local result = messages[index]
-                if results[result.tool_call_id] then return nil, "duplicate tool result at message " .. index end
-                results[result.tool_call_id] = result
+                if not result or result.role ~= "tool" or result.tool_call_id ~= call.id or result.name ~= call.name then
+                    return nil, "missing or mismatched tool result at message " .. index
+                end
+                result.manual = call.manual
                 index = index + 1
             end
-            for _, call in ipairs(calls) do
-                restored[#restored + 1] = results[call.id] or interrupted(call)
-                results[call.id] = nil
-            end
-            if next(results) then return nil, "tool result does not match the preceding calls" end
         end
     end
-    return restored
+    return messages
 end
 
 return M
