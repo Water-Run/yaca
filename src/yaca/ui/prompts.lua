@@ -41,7 +41,7 @@ function M.show(owner, app, saved)
     end
     local threshold_label = kit.create("label", form, { text = t("compact_threshold") })
     local threshold = kit.create("slider", form, { min = 50, max = 95, value = settings.compact_percent or config.COMPACT_PERCENT,
-        default = config.COMPACT_PERCENT })
+        tick = 5, default = config.COMPACT_PERCENT })
     local threshold_value = kit.create("label", form, { right = true })
     local threshold_note = kit.create("label", form, { text = t("compact_note"), small = true, muted = true })
     native.ui_text(threshold_value, (settings.compact_percent or config.COMPACT_PERCENT) .. "%")
@@ -104,11 +104,10 @@ function M.show(owner, app, saved)
     -- Preview sliding, arrow-key changes and the reset gesture immediately.
     --@param event table Trackbar notification.
     --@return nil No return value.
-    --@effect Updates the percentage and defers the profile write until input settles.
-    kit.on(threshold, "select", function(event)
+    --@effect Displays the current compression threshold during the drag.
+    kit.track(owner, threshold, "select", function(event)
         native.ui_text(threshold_value, native.ui_index(threshold) .. "%")
-        kit.edited(owner, save_threshold)
-    end)
+    end, save_threshold)
     for _, id in ipairs(style) do kit.on(id, "click", changed) end
     for _, row in ipairs(rules) do kit.on(row.check, "click", changed) end
     -- Fit rules in readable columns and give the remaining height to the environment text.

@@ -1145,23 +1145,21 @@ function M.appearance(owner, settings, on_saved)
     --@param event table Native trackbar change, including keyboard steps.
     --@return nil No return value.
     --@effect Updates only the live text preview while the user is dragging.
-    kit.on(size, "select", function(event)
+    kit.track(owner, size, "select", function(event)
         local scale = native.ui_index(size)
         native.ui_text(amount, scale .. "%")
         native.ui_zoom(preview, scale)
-        kit.edited(owner, changed)
-    end)
+    end, changed)
     -- Show both endpoints immediately, including overnight intervals, but write only a settled pair.
     --@param event table Two packed eleven-bit local minute values.
     --@return nil No return value.
-    --@effect Updates the clock labels and schedules one settings write.
-    kit.on(range, "interval", function(event)
+    --@effect Updates both clock labels without publishing intermediate settings.
+    kit.track(owner, range, "interval", function(event)
         if kit.radio_index(mode) ~= 1 then return end
         morning, evening = event.number >> 11, event.number & 2047
         native.ui_text(start_label, t("light_start") .. "    " .. appearance.clock(morning, settings.clock12))
         native.ui_text(end_label, t("light_end") .. "    " .. appearance.clock(evening, settings.clock12))
-        kit.edited(owner, changed)
-    end)
+    end, changed)
     for _, control in ipairs({ contrast, sans, mono, animate, viewer_check }) do kit.on(control, "click", changed) end
     reload()
     kit.show_modal(form, owner)

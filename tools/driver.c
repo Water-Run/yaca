@@ -317,6 +317,7 @@ static int reachable(HWND window, POINT point)
  *   Viewport returns the full 32-bit position, last valid offset and visible page size.
  *   Highlighted returns the selection endpoints. Bounds returns the four screen edges.
  *   Split_drag returns the preview and immediate release coordinates. A true fourth argument cancels.
+ *   Slide sends one down, move, up or cancel message at a client x coordinate in a private window.
  *   Point checks or clicks an unobscured client point and returns success as an integer.
  *   Children returns a table of direct visible window identifiers. Class returns a control class.
  *   Option reads a bounded fixture list or combo caption. Expanded checks a combo's native popup state.
@@ -430,6 +431,15 @@ static int operate(lua_State *L)
   else if (!strcmp(action, "categories")) result = send_control(window, TCM_GETITEMCOUNT, 0, 0);
   else if (!strcmp(action, "ticks")) result = send_control(window, TBM_GETNUMTICS, 0, 0);
   else if (!strcmp(action, "position")) result = send_control(window, TBM_GETPOS, 0, 0);
+  else if (!strcmp(action, "slide")) {
+    RECT rect;
+    const char *phase = luaL_checkstring(L, 4);
+    UINT message = !strcmp(phase, "down") ? WM_LBUTTONDOWN : !strcmp(phase, "move") ? WM_MOUSEMOVE :
+        !strcmp(phase, "up") ? WM_LBUTTONUP : !strcmp(phase, "cancel") ? WM_CANCELMODE : 0;
+    luaL_argcheck(L, message && GetClientRect(window, &rect), 4, "invalid drag phase or control");
+    result = send_control(window, message, message == WM_MOUSEMOVE || message == WM_LBUTTONDOWN ? MK_LBUTTON : 0,
+        MAKELPARAM(arg, rect.bottom / 2));
+  }
   else if (!strcmp(action, "slider")) {
     send_control(window, TBM_SETPOS, TRUE, arg);
     result = PostMessageW(GetParent(window), WM_HSCROLL, TB_ENDTRACK, (LPARAM)window);

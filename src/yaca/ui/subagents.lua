@@ -115,14 +115,7 @@ function M.show(owner, app, saved)
     --@effect Schedules the limit validation.
     kit.on(limit, "change", function(event) kit.edited(owner, apply) end)
     kit.on(enabled, "click", apply)
-    -- Save the final choice once the thumb has settled.
-    --@param event table Native slider change.
-    --@return nil No return value.
-    --@effect Refreshes the label and replaces the pending settings timer.
-    kit.on(use, "select", function(event)
-        show_level()
-        kit.edited(owner, apply)
-    end)
+    kit.track(owner, use, "select", show_level, apply)
     for _, id in ipairs({ policy, modes }) do kit.on(id, "select", apply) end
     -- Keep the history accessible after a restart with delegation disabled.
     --@param event table Explicit history click.

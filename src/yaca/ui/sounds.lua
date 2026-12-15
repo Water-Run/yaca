@@ -67,11 +67,10 @@ function M.show(owner, app, saved)
     -- Show the level while dragging and save it once the thumb settles.
     --@param event table Trackbar change.
     --@return nil No return value.
-    --@effect Updates the label and schedules one write.
-    kit.on(volume, "select", function(event)
+    --@effect Shows the selected volume without changing playback during the drag.
+    kit.track(owner, volume, "select", function(event)
         native.ui_text(amount, native.ui_index(volume) .. "%")
-        kit.edited(owner, changed)
-    end)
+    end, changed)
     kit.on(enabled, "click", changed)
     for _, row in ipairs(rows) do
         kit.on(row.check, "click", changed)

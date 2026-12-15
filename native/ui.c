@@ -165,9 +165,9 @@ typedef struct ui_head {
  * @field code_capacity int Allocated pairs in codes.
  * @field code_button int Handle id of the copy button shown on the block under the pointer.
  * @field code_hot int One-based code block under the pointer, zero when none.
- * @field last_click DWORD Message time of a slider's previous button press, zero after a double-click.
- * @field click_x int Horizontal client position of that press.
- * @field click_y int Vertical client position of that press.
+ * @field last_click DWORD Tick of the last completed slider click, cleared on a drag or double-click.
+ * @field click_x int Horizontal client position of the last slider press.
+ * @field click_y int Vertical client position of the last slider press.
  * @field strip int Height of the document tab strip on the outer frame.
  * @field rule int Vertical position of the heading separator, zero to omit it.
  * @field composer RECT Input frame bounds relative to the main client area.
@@ -181,13 +181,13 @@ typedef struct ui_head {
  * @field agents int Two-line conversation switcher with an independent close target for child rows.
  * @field history int Three-line conversation entry with its own workspace path.
  * @field pinned int Accept drag and keyboard reorder without opening the item on press.
- * @field drag_edge int Direction of the short-lived bookmark edge-scroll timer.
- * @field drag_origin int Vertical position of the initial bookmark press.
+ * @field drag_edge int Bookmark edge-scroll direction or slider movement (1 for a jump, 2 for a drag).
+ * @field drag_origin int Initial bookmark y or unmodified slider value before capture.
  * @field landing int Target row that finishes the bookmark settlement animation.
- * @field drag_from int List index, tab phase or active time thumb. Zero when idle.
- * @field drag_to int Pending one-based row under the insertion gap.
- * @field drag_grip int Mouse offset within the grabbed row, in device pixels.
- * @field drag_top int Current top of the floating row, relative to the list client.
+ * @field drag_from int List index, tab phase or active slider thumb. Zero when idle.
+ * @field drag_to int Pending row or selected time endpoint.
+ * @field drag_grip int Grab offset in device pixels within a list row or slider thumb.
+ * @field drag_top int Floating row top or slider thumb center in client pixels.
  * @field row_hot int One-based hovered conversation or property tab, zero when outside.
  * @field row_action int Hovered quick command, one for bookmark or two for the menu.
  * @field row_press int Captured conversation command including the original item index.
@@ -944,6 +944,36 @@ static void paint_mode(HDC dc, RECT box, const ui_handle *handle, WCHAR *text, i
   DrawTextW(dc, text, -1, &box, DT_VCENTER | DT_SINGLELINE | DT_CENTER | DT_NOPREFIX);
 }
 
+/* Draw a solid handle and reserve space for the complete dotted focus rectangle.
+ * @param dc HDC Buffered slider or time bar surface.
+ * @param x int Horizontal center in pixels.
+ * @param mid int Center line of the track.
+ * @param ink COLORREF Outline and active rail color.
+ * @param enabled int Whether the setting accepts input.
+ * @param held int Whether this handle owns the current drag.
+ * @param focused int Whether to draw the focus cue for this handle.
+ * @param light int Nonzero for the light interval's leading handle.
+ * @return void result No return value.
+ * @effect Paints the handle and its focus cue using stock brushes.
+ */
+static void paint_grip(HDC dc, int x, int mid, COLORREF ink, int enabled, int held, int focused, int light)
+{
+  int half = scale(held ? 7 : 6), stroke = max(1, scale(1));
+  int gap = max(1, scale(2));
+  /* Independent DPI rounding can lose a pixel on a short track. Leave the top edge
+     inside the paintable area, even at the intermediate Windows scaling factors. */
+  int tall = max(1, min(scale(10), mid - gap - 1));
+  RECT knob = {x - half, mid - tall, x + half, mid + tall};
+  COLORREF face = light ? palette(CANVAS, COLOR_WINDOW) :
+      palette(enabled ? (held ? BLUE : ACCENT) : GRAY50, enabled ? COLOR_HIGHLIGHT : COLOR_GRAYTEXT);
+  fill_area(dc, &knob, face);
+  outline(dc, knob, ink, stroke);
+  if (focused && enabled) {
+    InflateRect(&knob, gap, gap);
+    DrawFocusRect(dc, &knob);
+  }
+}
+
 /* Paint a local 24-hour interval with separate sun-up and evening handles.
  * @param dc HDC Saved button surface.
  * @param box RECT Client area in device pixels.
@@ -954,8 +984,9 @@ static void paint_mode(HDC dc, RECT box, const ui_handle *handle, WCHAR *text, i
  */
 static void paint_day(HDC dc, RECT box, const ui_handle *h, int disabled)
 {
-  int x = scale(10), width = max(1, box.right - 2 * x), mid = box.bottom / 2;
+  int x = scale(12), width = max(1, box.right - 2 * x), mid = box.bottom / 2;
   int at[2] = { x + MulDiv(h->flag >> 11, width, 1439), x + MulDiv(h->flag & 2047, width, 1439) };
+  if (h->drag_from) at[h->drag_from - 1] = h->drag_top;
   COLORREF ink = palette(disabled ? GRAY50 : BLUE, disabled ? COLOR_GRAYTEXT : COLOR_HIGHLIGHT);
   COLORREF inactive = g_dark ? RGB(67,69,83) : RGB(194,199,211);
   COLORREF day = palette(disabled ? inactive : RGB(183,207,255), COLOR_WINDOW);
@@ -975,14 +1006,7 @@ static void paint_day(HDC dc, RECT box, const ui_handle *h, int disabled)
   }
   for (int n = 0; n < 2; n++) {
     int i = (n == 1) == (h->drag_to == 2);
-    int r = scale(h->drag_from == i + 1 ? 8 : 6);
-    RECT knob = {at[i] - r, mid - scale(10), at[i] + r, mid + scale(10)};
-    fill_area(dc, &knob, i ? ink : palette(CANVAS, COLOR_WINDOW));
-    outline(dc, knob, ink, max(1,scale(2)));
-    if (n == 1 && GetFocus() == h->window && !disabled) {
-      InflateRect(&knob, scale(2), scale(2));
-      DrawFocusRect(dc, &knob);
-    }
+    paint_grip(dc, at[i], mid, ink, !disabled, h->drag_from == i + 1, n == 1 && GetFocus() == h->window, !i);
   }
 }
 
@@ -1001,7 +1025,7 @@ static void day_adjust(ui_handle *h, int value)
   if (a == b || h->flag == pair) return;
   h->flag = pair;
   InvalidateRect(h->window, NULL, FALSE);
-  yaca_event_push("ui", handle_id(h->window), "interval", pair, NULL, 0);
+  yaca_event_push("ui", handle_id(h->window), h->drag_from ? "drag" : "interval", pair, NULL, 0);
 }
 
 /* Round one edge using a coverage ramp one device pixel wide.
@@ -2375,78 +2399,153 @@ static LRESULT CALLBACK stepper_proc(HWND window, UINT message, WPARAM wparam, L
   return CallWindowProcW(old, window, message, wparam, lparam);
 }
 
-/* Supply a conventional double-click reset while retaining the system trackbar and arrow keys.
+/* Handle the pointer for a horizontal setting using the same endpoints as its painter.
+ * @param h ui_handle* Native trackbar or light-interval button.
+ * @param message UINT Mouse, capture or cancellation notification.
+ * @param point LPARAM Mouse coordinates for pointer messages.
+ * @param day int Nonzero for the two-ended light interval.
+ * @return int result Nonzero when the native control should skip its default pointer handler.
+ * @effect Captures a grab, coalesces previews and commits the release position or restores the initial value.
+ */
+static int slide_pointer(ui_handle *h, UINT message, LPARAM point, int day)
+{
+  HWND window = h->window;
+  int id = handle_id(window);
+  const char *commit = day ? "interval" : "select";
+  int down = message == WM_LBUTTONDOWN || message == WM_LBUTTONDBLCLK;
+  if (h->drag_from && (message == WM_CAPTURECHANGED || message == WM_CANCELMODE ||
+      message == WM_ENABLE || message == WM_SHOWWINDOW || message == WM_KILLFOCUS)) {
+    h->drag_from = 0;
+    h->last_click = 0;
+    if (GetCapture() == window) ReleaseCapture();
+    if (day) h->flag = h->drag_origin;
+    else SendMessageW(window, TBM_SETPOS, FALSE, h->drag_origin);
+    InvalidateRect(window, NULL, FALSE);
+    if (h->drag_edge) yaca_event_push("ui", id, commit, h->drag_origin, NULL, 0);
+    return 0;
+  }
+  if (h->drag_from && message == WM_KEYDOWN) return 1;
+  if (!down && !(h->drag_from && (message == WM_MOUSEMOVE || message == WM_LBUTTONUP))) return 0;
+  if (!IsWindowEnabled(window)) return 0;
+  int x = (short)LOWORD(point), y = (short)HIWORD(point);
+  RECT box;
+  GetClientRect(window, &box);
+  int edge = scale(12), width = max(1, box.right - 2 * edge);
+  int low = day ? 0 : (int)SendMessageW(window, TBM_GETRANGEMIN, 0, 0);
+  int high = day ? 1439 : (int)SendMessageW(window, TBM_GETRANGEMAX, 0, 0);
+  if (high <= low) return 0;
+  if (down) {
+    DWORD now = GetTickCount();
+    int twice = message == WM_LBUTTONDBLCLK || (h->last_click && now - h->last_click <= GetDoubleClickTime() &&
+        abs(x - h->click_x) <= GetSystemMetrics(SM_CXDOUBLECLK) && abs(y - h->click_y) <= GetSystemMetrics(SM_CYDOUBLECLK));
+    SetFocus(window);
+    h->last_click = 0;
+    if (twice) {
+      int reset = day ? 435 * 2048 + 1125 : h->reset_value;
+      h->drag_from = 0;
+      if (GetCapture() == window) ReleaseCapture();
+      if (day) h->flag = reset;
+      else SendMessageW(window, TBM_SETPOS, FALSE, reset);
+      InvalidateRect(window, NULL, FALSE);
+      yaca_event_push("ui", id, commit, reset, NULL, 0);
+      return 1;
+    }
+    SetCapture(window);
+    if (GetCapture() != window) return 1;
+    h->drag_origin = day ? h->flag : (int)SendMessageW(window, TBM_GETPOS, 0, 0);
+    int at = edge + MulDiv((day ? h->flag >> 11 : h->drag_origin) - low, width, high - low);
+    if (day) {
+      int other = edge + MulDiv(h->flag & 2047, width, high);
+      h->drag_to = abs(x - at) <= abs(x - other) ? 1 : 2;
+      if (h->drag_to == 2) at = other;
+    }
+    h->drag_from = day ? h->drag_to : 1;
+    h->drag_grip = abs(x - at) <= scale(9) ? x - at : 0;
+    h->drag_top = at;
+    h->click_x = x;
+    h->click_y = y;
+    h->drag_edge = 0;
+    InvalidateRect(window, NULL, FALSE);
+  }
+  int at = max(edge, min(edge + width, x - h->drag_grip));
+  if (abs(x - h->click_x) >= GetSystemMetrics(SM_CXDRAG) ||
+      abs(y - h->click_y) >= GetSystemMetrics(SM_CYDRAG)) h->drag_edge = 2;
+  if (at != h->drag_top) {
+    int value = low + MulDiv(at - edge, high - low, width);
+    h->drag_top = at;
+    if (!h->drag_edge) h->drag_edge = 1;
+    if (day) {
+      day_adjust(h, value == high ? high : ((value + 2) / 5) * 5);
+    } else if (value != (int)SendMessageW(window, TBM_GETPOS, 0, 0)) {
+      SendMessageW(window, TBM_SETPOS, FALSE, value);
+      yaca_event_push("ui", id, "drag", value, NULL, 0);
+    }
+    InvalidateRect(window, NULL, FALSE);
+  }
+  if (message == WM_LBUTTONUP) {
+    int value = day ? h->flag : (int)SendMessageW(window, TBM_GETPOS, 0, 0);
+    h->drag_from = 0;
+    if (GetCapture() == window) ReleaseCapture();
+    if (h->drag_edge) yaca_event_push("ui", id, commit, value, NULL, 0);
+    if (h->drag_edge != 2) h->last_click = GetTickCount();
+    InvalidateRect(window, NULL, FALSE);
+  }
+  return 1;
+}
+
+/* Paint the scale from its logical range and handle pointer input independently of native thumb metrics.
  * @param window HWND Native horizontal slider.
  * @param message UINT Window message.
  * @param wparam WPARAM Original parameter.
  * @param lparam LPARAM Original pointer location.
- * @return LRESULT result Zero on reset or the standard control response.
- * @effect Restores the configured default and reports the same selection event as a drag.
+ * @return LRESULT result Zero for handled gestures or the standard control response.
+ * @effect Keeps keyboard and accessibility state on the trackbar and paints a DPI-scaled grip.
  * @ownership Detaches the stored procedure when Windows retires this instance.
  */
 static LRESULT CALLBACK scale_proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
 {
   WNDPROC original = (WNDPROC)GetPropW(window, L"YacaScaleProc");
   if (!original) return DefWindowProcW(window, message, wparam, lparam);
-  if (message == WM_MOUSEWHEEL) return SendMessageW(GetParent(window), message, wparam, lparam);
-  if (message == WM_ERASEBKGND && !g_contrast) return TRUE;
-  if (!g_contrast && (message == WM_PAINT || message == WM_PRINTCLIENT)) {
+  ui_handle *h = &g_handles[handle_id(window)];
+  if (message == WM_MOUSEWHEEL) return h->drag_from ? 0 : SendMessageW(GetParent(window), message, wparam, lparam);
+  if (slide_pointer(h, message, lparam, 0)) return 0;
+  if (message == WM_ERASEBKGND) return TRUE;
+  if (message == WM_PAINT || message == WM_PRINTCLIENT) {
     PAINTSTRUCT ps;
     HDC dest = message == WM_PAINT ? BeginPaint(window, &ps) : (HDC)wparam;
-    RECT box, channel = {0}, thumb = {0};
+    RECT box;
     GetClientRect(window, &box);
-    SendMessageW(window, TBM_GETCHANNELRECT, 0, (LPARAM)&channel);
-    SendMessageW(window, TBM_GETTHUMBRECT, 0, (LPARAM)&thumb);
     HDC dc = yaca_surface_begin(dest, box);
-    fill_area(dc, &box, CANVAS);
-    int mid = (thumb.top + thumb.bottom) / 2;
-    int x = (thumb.left + thumb.right) / 2;
-    RECT rail = {channel.left, mid - scale(2), channel.right, mid + scale(2)};
-    fill_area(dc, &rail, GRAY30);
+    fill_area(dc, &box, palette(CANVAS, COLOR_WINDOW));
+    int mid = (box.bottom - scale(5)) / 2;
+    int edge = scale(12), width = max(1, box.right - 2 * edge);
+    int low = (int)SendMessageW(window, TBM_GETRANGEMIN, 0, 0);
+    int high = (int)SendMessageW(window, TBM_GETRANGEMAX, 0, 0);
+    int value = (int)SendMessageW(window, TBM_GETPOS, 0, 0);
+    int x = h->drag_from ? h->drag_top : edge + MulDiv(value - low, width, max(1, high - low));
+    int enabled = IsWindowEnabled(window);
+    COLORREF ink = palette(enabled ? BLUE : GRAY50, enabled ? COLOR_HIGHLIGHT : COLOR_GRAYTEXT);
+    RECT rail = {edge, mid - scale(2), edge + width, mid + scale(2)};
+    fill_area(dc, &rail, palette(GRAY30, COLOR_GRAYTEXT));
     rail.right = x;
-    fill_area(dc, &rail, BLUE);
-    /* Paint the native tick positions for both continuous scales and discrete choices. */
-    int low = (int)SendMessageW(window, TBM_GETRANGEMIN, 0, 0), high = (int)SendMessageW(window, TBM_GETRANGEMAX, 0, 0);
+    fill_area(dc, &rail, ink);
     int steps = (int)SendMessageW(window, TBM_GETNUMTICS, 0, 0) - 1;
-    if (steps < 1) steps = 1;
-    int reset = g_handles[handle_id(window)].reset_value;
+    steps = max(1, steps);
     for (int i = 0; i <= steps; ++i) {
-      int tick = channel.left + MulDiv(channel.right - channel.left - 1, i, steps);
-      RECT bar = {tick, box.bottom - scale(5), tick + max(1,scale(1)), box.bottom - scale(2)};
-      fill_area(dc, &bar, low + MulDiv(high - low, i, steps) == reset ? BLUE : GRAY50);
+      int tick = edge + MulDiv(width, i, steps);
+      int level = low + MulDiv(high - low, i, steps);
+      RECT bar = {tick, box.bottom - scale(5), tick + max(1, scale(1)), box.bottom - scale(2)};
+      fill_area(dc, &bar, level == h->reset_value ? ink : palette(GRAY50, COLOR_GRAYTEXT));
     }
-    fill_area(dc, &thumb, GetCapture() == window ? BLUE : ACCENT);
-    outline(dc, thumb, BLUE, max(1, scale(1)));
-    if (GetFocus() == window) { InflateRect(&thumb, scale(2), scale(2)); DrawFocusRect(dc, &thumb); }
+    paint_grip(dc, x, mid, ink, enabled, h->drag_from, GetFocus() == window, 0);
     yaca_surface_end(dest, dc, box);
     if (message == WM_PAINT) EndPaint(window, &ps);
     return 0;
   }
-  /* Recognise a double-click from the press times as well, because the trackbar class may not
-     ask for WM_LBUTTONDBLCLK. A double-click returns the slider to its default value. */
-  if ((message == WM_LBUTTONDOWN || message == WM_LBUTTONDBLCLK) && IsWindowEnabled(window)) {
-    int id = handle_id(window);
-    ui_handle *h = &g_handles[id];
-    DWORD now = (DWORD)GetMessageTime();
-    int x = (short)LOWORD(lparam), y = (short)HIWORD(lparam);
-    int twice = message == WM_LBUTTONDBLCLK || (h->last_click && now - h->last_click <= GetDoubleClickTime() &&
-        abs(x - h->click_x) <= GetSystemMetrics(SM_CXDOUBLECLK) && abs(y - h->click_y) <= GetSystemMetrics(SM_CYDOUBLECLK));
-    if (twice) {
-      h->last_click = 0;
-      if (GetCapture() == window) ReleaseCapture();
-      SendMessageW(window, TBM_SETPOS, TRUE, h->reset_value);
-      InvalidateRect(window, NULL, FALSE);
-      yaca_event_push("ui", id, "select", h->reset_value, NULL, 0);
-      return 0;
-    }
-    h->last_click = now ? now : 1;
-    h->click_x = x;
-    h->click_y = y;
-  }
   if (message == WM_NCDESTROY) RemovePropW(window, L"YacaScaleProc");
   LRESULT result = CallWindowProcW(original, window, message, wparam, lparam);
-  if (message == TBM_SETPOS || message == WM_LBUTTONUP || message == WM_SETFOCUS || message == WM_KILLFOCUS ||
-      message == WM_KEYDOWN || (message == WM_MOUSEMOVE && (wparam & MK_LBUTTON))) InvalidateRect(window, NULL, FALSE);
+  if (message == TBM_SETPOS || message == WM_SETFOCUS || message == WM_KILLFOCUS || message == WM_KEYDOWN)
+    InvalidateRect(window, NULL, FALSE);
   return result;
 }
 
@@ -2464,36 +2563,11 @@ static LRESULT CALLBACK button_proc(HWND window, UINT message, WPARAM wparam, LP
   if (id && g_handles[id].standard && !g_dark)
     return CallWindowProcW(g_button_proc, window, message, wparam, lparam);
   if (id && message == WM_ERASEBKGND) return TRUE;
-  if (id && !strcmp(g_handles[id].symbol, "dayrange") && IsWindowEnabled(window)) {
+  if (id && !strcmp(g_handles[id].symbol, "dayrange")) {
     ui_handle *bar = &g_handles[id];
-    if (message == WM_LBUTTONDBLCLK) {
-      bar->flag = 435 * 2048 + 1125;
-      InvalidateRect(window, NULL, FALSE);
-      yaca_event_push("ui", id, "interval", bar->flag, NULL, 0);
-      return 0;
-    }
+    if (slide_pointer(bar, message, lparam, 1)) return 0;
+    if (!IsWindowEnabled(window)) return CallWindowProcW(g_button_proc, window, message, wparam, lparam);
     if (message == WM_GETDLGCODE) return DLGC_WANTARROWS | DLGC_BUTTON;
-    if (message == WM_LBUTTONDOWN || (bar->drag_from && (message == WM_MOUSEMOVE || message == WM_LBUTTONUP))) {
-      RECT box;
-      GetClientRect(window, &box);
-      int width = max(1, box.right - 2 * scale(10));
-      int x = max(0, min(width, (short)LOWORD(lparam) - scale(10)));
-      int value = MulDiv(x, 1439, width);
-      if (message == WM_LBUTTONDOWN) {
-        SetFocus(window);
-        SetCapture(window);
-        if (GetCapture() != window) return 0;
-        bar->drag_to = abs(value - (bar->flag >> 11)) <= abs(value - (bar->flag & 2047)) ? 1 : 2;
-        bar->drag_from = bar->drag_to;
-      }
-      day_adjust(bar, x == width ? 1439 : ((value + 2) / 5) * 5);
-      if (message == WM_LBUTTONUP) ReleaseCapture();
-      return 0;
-    }
-    if (message == WM_CAPTURECHANGED || message == WM_CANCELMODE) {
-      bar->drag_from = 0;
-      InvalidateRect(window, NULL, FALSE);
-    }
     if (message == WM_KEYDOWN) {
       int value = bar->drag_to == 2 ? bar->flag & 2047 : bar->flag >> 11;
       int step = GetKeyState(VK_SHIFT) < 0 ? 15 : 1;

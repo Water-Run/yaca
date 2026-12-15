@@ -253,6 +253,10 @@ names shorten and then give way to a drop-down list. Options appear in
 columns where space permits. Starred changes take effect after a
 restart. Other values apply when complete and valid.
 
+Click the track to choose a value or drag the handle to preview it.
+Release to save, or press ``Esc`` while dragging to cancel. Use the arrow
+keys for small adjustments. Double-click to restore the default.
+
 .. image:: docs/images/en/general.png
    :alt: General settings: language, dates, window, navigation, data location
    :align: center

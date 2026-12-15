@@ -189,7 +189,7 @@ function M.flush(tab)
     if tab.current then M.flush(tab.current) end
     if not tab.pending then return end
     local apply = tab.pending
-    tab.stop_edit()
+    if tab.stop_edit then tab.stop_edit() end
     tab.pending, tab.stop_edit = nil, nil
     apply()
 end
@@ -252,6 +252,31 @@ end
 function M.on(id, event_type, handler)
     handlers[id] = handlers[id] or {}
     handlers[id][event_type] = handler
+end
+
+-- Separate live slider feedback from configuration writes.
+--@param owner table Settings section whose pending edits are flushed when leaving.
+--@param control integer Trackbar or two-ended interval handle.
+--@param commit string Selection event sent on release, keyboard input or reset.
+--@param preview function Displays an unsaved value.
+--@param apply function Validates and persists the completed selection.
+--@return nil No return value.
+--@effect Defers a pending save while dragging and resumes normal validation at release.
+function M.track(owner, control, commit, preview, apply)
+    -- Update feedback on either notification and arm the save timer only at the end.
+    --@param event table Drag preview or final selection.
+    --@return nil No return value.
+    --@effect Updates local labels and the owning settings section's pending timer.
+    local function update(event)
+        if event.type == "drag" then
+            if owner.stop_edit then owner.stop_edit() owner.stop_edit = nil end
+        else
+            M.edited(owner, apply)
+        end
+        preview(event)
+    end
+    M.on(control, "drag", update)
+    M.on(control, commit, update)
 end
 
 -- Deliver a user interface event to its handler.
