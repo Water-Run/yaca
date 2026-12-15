@@ -63,11 +63,19 @@ end
 --@effect Selects a row or syntax-checks a short editor sample in the disposable profile.
 --@error Fails if a required child is missing or input cannot be delivered.
 local function example(name)
-    if name == "connections" or name == "shells" then
+    if name == "connections" then
         local list = assert(driver.find(main, "ListBox"))
         op(list, "row", 2)
         wait(180)
         assert(op(list, "selection") == 2)
+    elseif name == "shells" then
+        local page = assert(driver.find(main, "YacaWindow", t("shells_title")))
+        local picker = assert(driver.find(page, "ComboBox"))
+        op(picker, "choose", 3)
+        wait(160)
+        local console = assert(driver.find(page, "RICHEDIT50W") or driver.find(page, "RichEdit20W"))
+        op(console, "replace", "dir backup.log")
+        wait(120)
     elseif name == "lua" then
         local page = assert(driver.find(main, "YacaWindow", t("lua_title")))
         local source = assert(driver.find(page, "RICHEDIT50W") or driver.find(page, "RichEdit20W"))

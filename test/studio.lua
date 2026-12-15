@@ -62,8 +62,11 @@ f.case("Integrated Lua, editor and shell preferences", function(root, data)
     f.start(root, root)
     local main = f.control(nil, nil, "New chat  -  yaca")
     local shells = f.menu(main, 1211, "Command shells")
+    f.click(shells, "Preference order")
     local priority = f.control(shells, "ListBox")
     assert(op(priority, "count") == 3)
+    op(priority, "row", 1)
+    f.wait(130)
     f.click(shells, "Move down")
     -- Wait for both persistence and the rebuilt list before moving the selected interpreter again.
     --@param none Uses the isolated shell preferences.

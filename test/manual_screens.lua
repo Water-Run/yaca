@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-13
+Date: 2026-12-15
 File: manual_screens.lua
 Description: Capture bilingual documentation from the verified Win32 program with synthetic conversations, a private loopback server and a fresh local workspace. No real key or model request is involved.
 ]]
@@ -110,7 +110,7 @@ local function illustrate(root, data)
     show(1210, "ssh_title")
     shot("ssh")
     local shells = show(1211, "shells_title")
-    f.op(f.control(shells, "ListBox"), "row", 2)
+    f.op(f.control(shells, "ComboBox"), "choose", 3)
     shot("shells")
     local interpreter = show(1212, "lua_title")
     local code = f.rich(interpreter)

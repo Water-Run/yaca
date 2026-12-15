@@ -827,19 +827,20 @@ Windows version. Commands run in the background without input, so avoid
 programs that wait for a password or an answer.
 
 **Settings > Command shells** sets the order, by default pwsh, Windows
-PowerShell, then CMD. Drag entries or use the move buttons. The model
-is offered only the shells installed on the computer. To keep the
+PowerShell, then CMD. Click **Preference order** to drag entries or
+use the move buttons. The model can use only installed shells. To keep the
 model from running commands, set **Shell and Lua** to **Blocked** in
 **User** mode, or use **Readonly**.
 
-The **Interactive terminal** below the list is for your own commands.
-Select an interpreter, type a command and press ``Enter``. The process
-keeps its directory and variables, and Up and Down recall commands.
-**Clear** empties the display and **Stop** ends the process. The
-terminal runs under your Windows account.
+Select a shell at the top. Type a command at ``cmd>>``, ``pwsh>>``
+or ``powershell>>`` and press ``Enter``. Up and Down recall commands.
+Scroll up to read earlier output and return to the bottom to follow
+new output. Each shell keeps its own directory, variables and draft.
+**Clear** empties the display. **Stop** ends the process. The terminal
+runs under your Windows account.
 
 .. image:: docs/images/en/shells.png
-   :alt: Shell priority, availability and executable location
+   :alt: Selecting CMD and entering a command in the terminal
    :align: center
 
 Where ``where`` is available, ask yaca to run these commands separately

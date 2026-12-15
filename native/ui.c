@@ -141,7 +141,9 @@ typedef struct ui_head {
  * @field theme_due int Deferred palette change for an inactive read-only view, two if fonts changed too.
  * @field zoom_wheel int Fractional Ctrl+wheel motion for the local reader.
  * @field chapters int The guide may continue into a neighbouring chapter at its document boundary.
- * @field terminal int Line editor with private Up and Down history.
+ * @field terminal int Local console, one for user input or two during a protected application write.
+ * @field prompt_at LONG RichEdit offset before the console prompt.
+ * @field command_at LONG First editable offset after the console prompt.
  * @field copy_button int Optional sibling button for copying one message.
  * @field info_button int Optional sibling button for message details.
  * @field completed int Number of messages available for interaction.
@@ -233,6 +235,7 @@ typedef struct ui_handle {
   int paused, chat, code, wheel, magnification, zoom_wheel, theme_due;
   int input_line, input_height;
   int chapters, blocks, terminal;
+  LONG prompt_at, command_at;
   int copy_button, info_button, completed;
   DWORD page_turn;
   LONG saved_line;
@@ -2837,6 +2840,7 @@ static int l_ui_insert_path(lua_State *L)
 }
 
 #define YACA_INPUT_FIT (WM_APP + 24)
+#define YACA_TERMINAL_TAIL (WM_APP + 25)
 
 /* Coalesce text, font and width changes after EDIT has updated its visual line breaks.
  * @param input ui_handle* Native draft editor.
@@ -3540,7 +3544,7 @@ static int edit_command(HWND owner, int command, int perform)
   DWORD first = 0, last = 0;
   SendMessageW(target, EM_GETSEL, (WPARAM)&first, (LPARAM)&last);
   LONG style = GetWindowLongW(target, GWL_STYLE);
-  int writable = !(style & ES_READONLY) && (kind != UI_RICH || g_handles[id].code);
+  int writable = !(style & ES_READONLY) && (kind != UI_RICH || g_handles[id].code || g_handles[id].terminal);
   int copy = last > first && !(style & ES_PASSWORD);
   int enabled = 0;
   UINT action = 0;
@@ -3639,6 +3643,10 @@ static LRESULT CALLBACK top_proc(HWND window, UINT message, WPARAM wparam, LPARA
   case WM_NOTIFY: {
     NMHDR *note = (NMHDR *)lparam;
     int child = handle_id(note->hwndFrom);
+    if (child && g_handles[child].terminal == 1 && note->code == EN_PROTECTED) {
+      ENPROTECTED *change = (ENPROTECTED *)note;
+      return change->msg != EM_SETCHARFORMAT && change->chrg.cpMin < g_handles[child].command_at;
+    }
     if (child && g_handles[child].kind == UI_STEPPER && note->code == UDN_DELTAPOS) {
       yaca_event_push("ui", child, "step", ((NMUPDOWN *)note)->iDelta, NULL, 0);
       return TRUE;
@@ -3999,7 +4007,7 @@ static void track_reader(int id, int direction)
 {
   ui_handle *view = g_handles + id;
   SCROLLINFO info = {.cbSize = sizeof(info), .fMask = SIF_POS | SIF_RANGE | SIF_PAGE};
-  if (!view->chat || view->flag || view->sizing || !GetScrollInfo(view->window, SB_VERT, &info)) return;
+  if ((!view->chat && !view->terminal) || view->flag || view->sizing || !GetScrollInfo(view->window, SB_VERT, &info)) return;
   int end = max(info.nMin, info.nMax - max(0, (int)info.nPage - 1));
   int paused = info.nPage && end > info.nMin && (direction < 0 || info.nPos < end - scale(3));
   /* Older RichEdit can report a nonzero thumb and an obsolete page size after a short reply.
@@ -4016,6 +4024,7 @@ static void track_reader(int id, int direction)
     paused = 1;
   if (view->paused != paused) {
     view->paused = paused;
+    if (view->terminal) return;
     yaca_event_push("ui", id, "scroll", paused, NULL, 0);
   }
 }
@@ -4500,6 +4509,41 @@ static int l_ui_actions(lua_State *L)
 static LRESULT CALLBACK transcript_proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
 {
   int id = handle_id(window);
+  if (id && g_handles[id].terminal == 1) {
+    ui_handle *term = g_handles + id;
+    if (message == YACA_TERMINAL_TAIL) {
+      term->resize_queued = 0;
+      CHARRANGE selection;
+      SendMessageW(window, EM_EXGETSEL, 0, (LPARAM)&selection);
+      if (!term->paused && selection.cpMin == selection.cpMax)
+        SendMessageW(window, WM_VSCROLL, SB_BOTTOM, 0);
+      return 0;
+    }
+    if (message == WM_IME_STARTCOMPOSITION) term->composing = 1;
+    if (message == WM_IME_ENDCOMPOSITION || message == WM_KILLFOCUS) term->composing = 0;
+    if (message == WM_CHAR && !term->composing && (wparam == '\r' || wparam == '\n')) return 0;
+    if (message == WM_KEYDOWN && wparam == VK_HOME && GetKeyState(VK_CONTROL) >= 0 &&
+        GetKeyState(VK_SHIFT) >= 0 && !term->composing) {
+      SendMessageW(window, EM_SETSEL, term->command_at, term->command_at);
+      SendMessageW(window, EM_SCROLLCARET, 0, 0);
+      return 0;
+    }
+    if (message == WM_PASTE || message == WM_CHAR || message == WM_CUT || message == WM_CLEAR ||
+        (message == WM_KEYDOWN && (wparam == VK_DELETE || wparam == VK_BACK))) {
+      CHARRANGE range;
+      SendMessageW(window, EM_EXGETSEL, 0, (LPARAM)&range);
+      if ((message == WM_CHAR || message == WM_KEYDOWN) && wparam == VK_BACK &&
+          range.cpMin == range.cpMax && range.cpMin <= term->command_at) return 0;
+      if (range.cpMin < term->command_at) {
+        if (message == WM_CHAR && wparam < 32 && wparam != 22)
+          return CallWindowProcW(g_transcript_proc, window, message, wparam, lparam);
+        if (message != WM_CHAR && message != WM_PASTE) return 0;
+        SendMessageW(window, EM_SETSEL, 0x7ffffffe, 0x7ffffffe);
+      }
+      if (message == WM_PASTE)
+        return SendMessageW(window, EM_PASTESPECIAL, CF_UNICODETEXT, 0);
+    }
+  }
   if (id && g_handles[id].code_button) {
     ui_handle *view = g_handles + id;
     if (message == WM_MOUSEMOVE) {
@@ -5299,7 +5343,7 @@ static void recolor(ui_handle *handle, int faces)
     rich_colors(&format, span);
     if (faces) {
       format.dwMask |= CFM_FACE;
-      wcsncpy(format.szFaceName, span && span->mono ? g_mono_face : g_logfont_ui.lfFaceName, LF_FACESIZE - 1);
+      wcsncpy(format.szFaceName, handle->terminal || (span && span->mono) ? g_mono_face : g_logfont_ui.lfFaceName, LF_FACESIZE - 1);
     }
     SendMessageW(window, EM_EXSETSEL, 0, (LPARAM)&range);
     SendMessageW(window, EM_SETCHARFORMAT, SCF_SELECTION, (LPARAM)&format);
@@ -5546,8 +5590,9 @@ static int l_ui_create(lua_State *L)
   case UI_RICH:
     class_name = g_rich_class;
     style |= WS_CLIPSIBLINGS | WS_TABSTOP | WS_VSCROLL | ES_MULTILINE | ES_AUTOVSCROLL | ES_NOHIDESEL;
-    style |= WS_HSCROLL | (option_flag(L, "code") ? ES_AUTOHSCROLL | (option_flag(L, "readonly") ? ES_READONLY : 0)
-                                                    : ES_READONLY);
+    if (!option_flag(L, "terminal"))
+      style |= WS_HSCROLL | (option_flag(L, "code") ? ES_AUTOHSCROLL | (option_flag(L, "readonly") ? ES_READONLY : 0)
+                                                     : ES_READONLY);
     break;
   case UI_COMBO:
     class_name = L"COMBOBOX";
@@ -5711,12 +5756,13 @@ static int l_ui_create(lua_State *L)
     SetWindowLongPtrW(window, GWLP_WNDPROC, (LONG_PTR)input_proc);
   }
   if (kind == UI_INPUT || kind == UI_MULTILINE || kind == UI_EDIT) {
-    g_handles[id].terminal = kind == UI_EDIT && option_flag(L, "terminal");
     SendMessageW(window, EM_SETLIMITTEXT, kind == UI_EDIT ? 4096 : 0x7ffffffe, 0);
   }
   if (kind == UI_RICH) {
     CHARFORMAT2W format;
     g_handles[id].code = option_flag(L, "code");
+    g_handles[id].terminal = option_flag(L, "terminal");
+    if (g_handles[id].terminal) SendMessageW(window, EM_SETEVENTMASK, 0, ENM_PROTECTED);
     if (g_handles[id].code) {
       SendMessageW(window, EM_SETEVENTMASK, 0, ENM_CHANGE);
       SendMessageW(window, EM_SETUNDOLIMIT, 200, 0);
@@ -5729,7 +5775,7 @@ static int l_ui_create(lua_State *L)
       g_transcript_proc = (WNDPROC)GetWindowLongPtrW(window, GWLP_WNDPROC);
       SetWindowLongPtrW(window, GWLP_WNDPROC, (LONG_PTR)transcript_proc);
     }
-    SendMessageW(window, EM_EXLIMITTEXT, 0, g_handles[id].code ? 2097152 : 0x7ffffffe);
+    SendMessageW(window, EM_EXLIMITTEXT, 0, g_handles[id].terminal ? 524288 : g_handles[id].code ? 2097152 : 0x7ffffffe);
     SendMessageW(window, EM_SETBKGNDCOLOR, 0, (LPARAM)palette(CANVAS, COLOR_WINDOW));
     SendMessageW(window, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN,
                  MAKELONG(scale(g_handles[id].chat ? RAIL_GUTTER : 3), scale(3)));
@@ -6642,6 +6688,138 @@ static LONG rich_length(HWND window)
   query.flags = GTL_NUMCHARS | GTL_PRECISE;
   query.codepage = 1200;
   return (LONG)SendMessageW(window, EM_GETTEXTLENGTHEX, (WPARAM)&query, 0);
+}
+
+/* Replace one terminal range, converting LF output to a single RichEdit paragraph separator.
+ * @param window HWND Private terminal control.
+ * @param first LONG First character of the replaced range.
+ * @param last LONG End of the range or -1 for the end of the document.
+ * @param text WCHAR* Owned mutable text, normalized before insertion.
+ * @return LONG result Position immediately after the inserted characters.
+ * @effect Changes only the specified range and moves the selection to its end.
+ */
+static LONG terminal_replace(HWND window, LONG first, LONG last, WCHAR *text)
+{
+  CHARRANGE range = {first, last};
+  for (WCHAR *p = text; *p; ++p) if (*p == L'\n') *p = L'\r';
+  SendMessageW(window, EM_EXSETSEL, 0, (LPARAM)&range);
+  SendMessageW(window, EM_REPLACESEL, FALSE, (LPARAM)text);
+  SendMessageW(window, EM_EXGETSEL, 0, (LPARAM)&range);
+  return range.cpMax;
+}
+
+/* Format a protected output range or the live command line using the shell's monospace face.
+ * @param window HWND RichEdit terminal.
+ * @param first LONG Start of the range.
+ * @param last LONG End of the range.
+ * @param locked int Nonzero for completed output and the prompt.
+ * @return void result No return value.
+ * @effect Updates colors, typeface and EN_PROTECTED notifications for the selected range.
+ */
+static void terminal_style(HWND window, LONG first, LONG last, int locked)
+{
+  CHARRANGE range = { first, last };
+  CHARFORMAT2W format = {0};
+  format.cbSize = sizeof(format);
+  format.dwMask = CFM_FACE | CFM_COLOR | CFM_PROTECTED;
+  format.dwEffects = locked ? CFE_PROTECTED : 0;
+  format.crTextColor = palette(INK, COLOR_WINDOWTEXT);
+  wcsncpy(format.szFaceName, g_mono_face, LF_FACESIZE - 1);
+  SendMessageW(window, EM_EXSETSEL, 0, (LPARAM)&range);
+  SendMessageW(window, EM_SETCHARFORMAT, SCF_SELECTION, (LPARAM)&format);
+}
+
+/* Lua: ui_terminal(id, action, text?, prompt?) edits a single line after immutable scrollback.
+ * @param L lua_State* Terminal, operation, optional output, draft or anchor, and reset prompt or partial-line flag.
+ * @return int result Command text for read, first visible character for position, no values for updates.
+ * @effect Appends before the prompt, preserving draft selection and an older reading position.
+ * @ownership Releases converted strings before returning. No console data is written to a file.
+ * @error Rejects other controls, unknown actions and invalid input strings.
+ */
+static int l_ui_terminal(lua_State *L)
+{
+  ui_handle *h = check_handle(L, 1);
+  luaL_argcheck(L, h->kind == UI_RICH && h->terminal, 1, "expected terminal");
+  HWND window = h->window;
+  const char *op = luaL_checkstring(L, 2);
+  if (!strcmp(op, "position")) {
+    if (!h->paused) return 0;
+    LONG line = (LONG)SendMessageW(window, EM_GETFIRSTVISIBLELINE, 0, 0);
+    lua_pushinteger(L, SendMessageW(window, EM_LINEINDEX, line, 0));
+    return 1;
+  }
+  if (!strcmp(op, "restore")) {
+    LONG line = (LONG)SendMessageW(window, EM_EXLINEFROMCHAR, 0, (LPARAM)luaL_checkinteger(L, 3));
+    LONG now = (LONG)SendMessageW(window, EM_GETFIRSTVISIBLELINE, 0, 0);
+    if (line >= 0) {
+      SendMessageW(window, EM_LINESCROLL, 0, line - now);
+      track_reader(handle_id(window), 0);
+    }
+    return 0;
+  }
+  if (!strcmp(op, "read")) {
+    LONG n = max(0, rich_length(window) - h->command_at);
+    WCHAR *buffer = lua_newuserdatauv(L, (size_t)(n + 1) * sizeof(WCHAR), 0);
+    TEXTRANGEW tr = { { h->command_at, h->command_at + n }, buffer };
+    LONG used = n ? (LONG)SendMessageW(window, EM_GETTEXTRANGE, 0, (LPARAM)&tr) : 0;
+    yaca_push_wide(L, buffer, max(0, used));
+    return 1;
+  }
+  int append = !strcmp(op, "append"), reset = !strcmp(op, "reset");
+  luaL_argcheck(L, append || reset || !strcmp(op, "edit"), 2, "unknown terminal operation");
+  WCHAR *prompt = NULL;
+  WCHAR *value = reset ? yaca_check_wide_pair(L, 3, 4, &prompt) : yaca_check_wide(L, 3);
+  CHARRANGE selection;
+  POINT position = {0, 0};
+  SendMessageW(window, EM_EXGETSEL, 0, (LPARAM)&selection);
+  LONG first = remember_view(window, &position);
+  int reading = append && (selection.cpMin != selection.cpMax || h->paused);
+  int held = redraw_hold(window);
+  h->terminal = 2;
+  if (reset) {
+    h->prompt_at = terminal_replace(window, 0, -1, value);
+    if (*value && value[wcslen(value) - 1] != L'\r') {
+      WCHAR gap[] = L"\r";
+      h->prompt_at = terminal_replace(window, h->prompt_at, -1, gap);
+    }
+    h->command_at = terminal_replace(window, h->prompt_at, -1, prompt);
+    terminal_style(window, 0, h->command_at, 1);
+    terminal_style(window, h->command_at, h->command_at, 0);
+    selection.cpMin = selection.cpMax = h->command_at;
+  } else if (append) {
+    LONG before = h->prompt_at;
+    LONG start = before - (before > 0 && lua_toboolean(L, 4));
+    LONG at = terminal_replace(window, start, before, value);
+    if (*value && value[wcslen(value) - 1] != L'\r') {
+      WCHAR gap[] = L"\r";
+      at = terminal_replace(window, at, at, gap);
+    }
+    LONG length = at - before;
+    h->prompt_at += length;
+    h->command_at += length;
+    terminal_style(window, start, at, 1);
+    if (selection.cpMin >= before) selection.cpMin += length;
+    if (selection.cpMax > before || selection.cpMin > before) selection.cpMax += length;
+  } else {
+    LONG at = terminal_replace(window, h->command_at, -1, value);
+    terminal_style(window, h->command_at, at, 0);
+    selection.cpMin = selection.cpMax = at;
+  }
+  free(value);
+  free(prompt);
+  SendMessageW(window, EM_EXSETSEL, 0, (LPARAM)&selection);
+  h->terminal = 1;
+  /* RichEdit only publishes its new range when WM_SETREDRAW is released. */
+  redraw_release(window, held);
+  if (reading) restore_view(window, &position, first);
+  else {
+    h->paused = 0;
+    SendMessageW(window, EM_SCROLLCARET, 0, 0);
+    if (!h->resize_queued)
+      h->resize_queued = PostMessageW(window, YACA_TERMINAL_TAIL, 0, 0) != 0;
+  }
+  InvalidateRect(window, NULL, FALSE);
+  return 0;
 }
 
 /* Reads an integer style field from the table at stack index 3.
@@ -8401,7 +8579,13 @@ static int l_ui_run(lua_State *L)
         continue;
       }
       if (!dialog && message.message == WM_KEYDOWN && !g_handles[child].composing) {
-        if (child && g_handles[child].terminal && (message.wParam == VK_UP || message.wParam == VK_DOWN)) {
+        if (child && g_handles[child].terminal && !g_handles[child].composing && message.wParam == VK_RETURN) {
+          if (!(message.lParam & 0x40000000)) yaca_event_push("ui", child, "submit", 0, NULL, 0);
+          continue;
+        }
+        if (child && g_handles[child].terminal && !g_handles[child].composing &&
+            GetKeyState(VK_SHIFT) >= 0 && GetKeyState(VK_CONTROL) >= 0 &&
+            (message.wParam == VK_UP || message.wParam == VK_DOWN)) {
           yaca_event_push("ui", child, "history", message.wParam == VK_UP ? -1 : 1, NULL, 0);
           continue;
         }
@@ -8502,6 +8686,7 @@ static const luaL_Reg ui_functions[] = {
   {"ui_checked", l_ui_checked},
   {"ui_reverse", l_ui_reverse},
   {"ui_rich_append", l_ui_rich_append},
+  {"ui_terminal", l_ui_terminal},
   {"ui_rich_runs", l_ui_rich_runs},
   {"ui_actions", l_ui_actions},
   {"ui_rich_length", l_ui_rich_length},

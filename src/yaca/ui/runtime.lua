@@ -23,7 +23,10 @@ local M = {}
 --@effect Resolves interpreter paths once per visit and stores order only, never machine-specific paths.
 function M.shells(owner, app, saved)
     local settings = app.settings
-    local form = kit.form(owner, { text = t("shells_title"), resize = true, min_width = 438, min_height = 402 })
+    local form = kit.form(owner, { text = t("shells_title"), resize = true, min_width = 438, min_height = 270 })
+    local picker = kit.create("combo", form, { tip = t("shells_title") })
+    local order = kit.create("button", form, { text = t("shell_priority") })
+    local expanded = false
     local hint = kit.create("label", form, { text = t("shell_hint"), muted = true })
     local list = kit.create("list", form, { reorder = true, row_height = 36 })
     local up = kit.create("button", form, { text = t("move_up") })
@@ -39,22 +42,29 @@ function M.shells(owner, app, saved)
     --@effect Changes path and action availability only.
     local function selected(event)
         local index = native.ui_index(list)
+        if event and event.id == picker then
+            index = native.ui_index(picker)
+            native.ui_index(list, index)
+        else native.ui_index(picker, index) end
         local name = settings.shell_order[index]
         terminal.select(name)
         native.ui_text(path, installed[name] or t("shell_no"))
         kit.enable(up, index > 1, list)
         kit.enable(down, index > 0 and index < 3, list)
+        if event and event.id == picker and installed[name] then native.ui_focus(terminal.console) end
     end
     -- Rebuild the three rows using the last committed priority order.
     --@param index integer Selection to retain.
     --@return nil No return value.
     --@effect Updates availability without starting a shell.
     local function draw(index)
-        local rows = {}
+        local rows, options = {}, {}
         for i, key in ipairs(settings.shell_order) do
             local status = installed[key] and "shell_installed" or "shell_no"
+            options[i] = names[key] .. (installed[key] and "" or "   ·   " .. t(status))
             rows[i] = i .. "    " .. names[key] .. "\t" .. t(status)
         end
+        kit.items(picker, options, index)
         kit.items(list, rows, index)
         selected()
     end
@@ -73,20 +83,43 @@ function M.shells(owner, app, saved)
         if ok then saved() else native.ui_message(form, t("shells_title"), tostring(err), "error") end
         draw(ok and last or first)
     end
-    -- Arrange the interpreter priority and its controls in a single fieldset.
+    -- Keep the terminal full size except while reordering the interpreters.
     --@param w integer Logical width.
     --@param h integer Logical height.
     --@return nil No return value.
     --@effect Keeps the list and its buttons aligned on small screens.
-    kit.reflow(form, function(w, h)
-        local x, y, span = kit.group(form, 1, t("shell_priority"), 12, 6, w - 24, 193)
-        kit.place(hint, x, y, span, 25)
-        kit.place(list, x, y + 27, span - 111, 108)
-        kit.place(up, x + span - 102, y + 27, 102, 30)
-        kit.place(down, x + span - 102, y + 65, 102, 30)
-        kit.place(path, x, y + 140, span, 24)
-        terminal.layout(w, math.max(h, 402), 209)
+    local function arrange(w, h)
+        local top = expanded and 235 or 49
+        local minimum = top + 194
+        native.ui_extent(form, minimum)
+        local picker_w = math.min(266, w - 323)
+        kit.place(picker, 10, 8, picker_w, 200)
+        kit.place(order, 16 + picker_w, 8, 131, 32)
+        native.ui_text(order, t(expanded and "shell_collapse" or "shell_priority"))
+        for _, id in ipairs({ hint, list, up, down, path }) do native.ui_show(id, expanded) end
+        if expanded then
+            local span = w - 28
+            kit.place(hint, 14, 50, span, 33)
+            kit.place(list, 14, 85, span - 111, 108)
+            kit.place(up, w - 116, 85, 102, 30)
+            kit.place(down, w - 116, 123, 102, 30)
+            kit.place(path, 14, 199, span, 24)
+        end
+        terminal.layout(w, math.max(h, minimum), top)
+    end
+    kit.reflow(form, arrange)
+    -- Toggle sorting without replacing the current console or discarding its unsubmitted line.
+    --@param event table Priority command button.
+    --@return nil No return value.
+    --@effect Reflows the panel and gives focus to the active editor or the selected priority row.
+    kit.on(order, "click", function(event)
+        expanded = not expanded
+        local w, h = native.ui_size(form)
+        local dpi = kit.px(96)
+        native.ui_layout(form, arrange, w * 96 // dpi, h * 96 // dpi)
+        native.ui_focus(expanded and list or terminal.console)
     end)
+    kit.on(picker, "select", selected)
     kit.on(list, "select", selected)
     kit.on(list, "reorder", apply)
     for _, button in ipairs({ up, down }) do kit.on(button, "click", apply) end
@@ -95,9 +128,11 @@ function M.shells(owner, app, saved)
     --@return nil No return value.
     --@effect Cancels terminal listeners and closes this section.
     kit.on(form, "close", function(event) owner.cancel() kit.close_modal(form) end)
-    draw(1)
+    local first = 1
+    for i, name in ipairs(settings.shell_order) do if installed[name] then first = i break end end
+    draw(first)
     kit.show_modal(form, owner)
-    native.ui_focus(list)
+    native.ui_focus(terminal.console)
 end
 
 -- Provide a manual Lua script editor independent of chat permissions and network connections.

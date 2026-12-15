@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-13
+Date: 2026-12-15
 File: terminal.lua
 Description: Exercise the selected persistent local interpreter in a disposable test copy. No model, personal configuration or network connection is used.
 ]]
@@ -20,23 +20,35 @@ f.case("Interactive local interpreter", function(root, data)
     f.start(root, root)
     local main = f.control(nil, nil, "New chat  -  yaca")
     local page = f.menu(main, 1211, "Command shells")
-    local list = f.control(page, "ListBox")
-    local edit = f.control(page, "Edit")
+    local list = f.control(page, "ComboBox")
+    local edit = f.rich(page)
+    -- Submit only through the live prompt, never through the scrollback document.
+    --@param text string Single synthetic local command.
+    --@return nil No return value.
+    --@effect Types into the editable tail and posts Enter to the selected shell.
+    local function line(text)
+        op(edit, "replace", text)
+        op(edit, "key", 13)
+    end
     local stop = f.control(page, "Button", "Stop")
-    op(list, "row", 3)
+    op(list, "choose", 3)
     f.wait(180)
     assert(op(stop, "enabled") == 0)
-    op(edit, "text", "set YACA_LOCAL_SAMPLE=seventeen")
-    f.click(page, "Run")
+    assert(op(edit, "text") == "cmd>> ")
+    line("set YACA_LOCAL_SAMPLE=seventeen")
     f.wait(380)
-    op(edit, "text", "echo value-%YACA_LOCAL_SAMPLE%")
-    f.click(page, "Run")
+    line("echo value-%YACA_LOCAL_SAMPLE%")
     f.expect(page, "value-seventeen")
-    assert(not op(f.rich(page), "text"):find(">> echo", 1, true), "duplicate prompt")
-    op(list, "row", 1)
+    assert(not op(edit, "text"):find("cmd>> cmd>>", 1, true), "duplicate prompt")
+    op(edit, "key", 38)
+    f.wait(160)
+    assert(op(edit, "text"):find("cmd>> echo value%-%%YACA_LOCAL_SAMPLE%%$"), "command recall")
+    op(edit, "key", 40)
+    f.wait(160)
+    op(list, "choose", 1)
     f.wait(120)
-    assert(op(stop, "enabled") == 0 and op(f.rich(page), "length") == 0)
-    op(list, "row", 3)
+    assert(op(stop, "enabled") == 0 and op(edit, "text") == "pwsh>> ")
+    op(list, "choose", 3)
     f.wait(130)
     f.expect(page, "value-seventeen")
     if arg[2] then
@@ -49,16 +61,14 @@ f.case("Interactive local interpreter", function(root, data)
     --@return boolean True after the shell has exited.
     f.until_ready(function() return op(stop, "enabled") == 0 end, "terminal exit")
     f.click(page, "Clear")
-    assert(op(f.rich(page), "length") == 0)
+    assert(op(edit, "text") == "cmd>> ")
     for index = 1, 2 do
-        op(list, "row", index)
+        op(list, "choose", index)
         f.wait(200)
         if op(edit, "enabled") == 1 then
-            op(edit, "text", "$sample = 12")
-            f.click(page, "Run")
+            line("$sample = 12")
             f.wait(140)
-            op(edit, "text", "'SAVED_' + ($sample + 7)")
-            f.click(page, "Run")
+            line("'SAVED_' + ($sample + 7)")
             f.expect(page, "SAVED_19")
             print("PowerShell session", index, "PASS")
             f.click(page, "Stop")

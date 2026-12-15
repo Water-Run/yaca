@@ -321,6 +321,7 @@ static int reachable(HWND window, POINT point)
  *   Children returns a table of direct visible window identifiers. Class returns a control class.
  *   Option reads a bounded fixture list or combo caption. Expanded checks a combo's native popup state.
  *   Focus reports keyboard focus in the target thread. Readonly checks the live text control style.
+ *   Replace enters Unicode text at the current selection through the ordinary edit message.
  * @effect Exercises only the child frame and measures synchronized pointer, CPU and GDI work.
  * @ownership Releases temporary text buffers.
  * @error Raises for stale controls, unrecognized actions or hung windows.
@@ -358,6 +359,12 @@ static int operate(lua_State *L)
                   3, "invalid display scenario");
     RECT target = {0, 0, MulDiv(width, arg, 96), MulDiv(height, arg, 96)};
     SendMessageW(window, 0x02e0, MAKEWPARAM(arg, arg), (LPARAM)&target);
+    return 0;
+  }
+  if (!strcmp(action, "replace")) {
+    WCHAR *text = yaca_check_wide(L, 3);
+    send_control(window, EM_REPLACESEL, TRUE, (LPARAM)text);
+    free(text);
     return 0;
   }
   if (!strcmp(action, "text")) {
