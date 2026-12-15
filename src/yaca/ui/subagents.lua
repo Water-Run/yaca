@@ -2,7 +2,7 @@
 Author: WaterRun
 Date: 2026-12-15
 File: subagents.lua
-Description: Settings, status and read-only history of child tasks. One right pane follows the selected chat and never acquires approval authority.
+Description: Subagent policy controls and an agent switcher bound to the active conversation. The primary chat retains approval authority.
 ]]
 
 local native = require("yaca.native")
@@ -12,6 +12,8 @@ local motion = require("yaca.ui.motion")
 local tabs = require("yaca.ui.tabs")
 local permission = require("yaca.agent.permission")
 local delegate = require("yaca.agent.delegate")
+local sessions = require("yaca.sessions")
+local agent_chat = require("yaca.ui.agent_chat")
 local util = require("yaca.util")
 local i18n = require("yaca.i18n")
 local t = i18n.t
@@ -163,112 +165,247 @@ function M.show(owner, app, saved)
     kit.show_modal(form, owner)
 end
 
--- Build one panel whose selection and open state are owned by individual chat tabs.
---@param app table Main application with an initialized tab strip.
---@return table Panel controller with place, refresh, open and toggle functions.
---@effect Creates one shared child viewport. Closing it never cancels the underlying jobs.
+-- Build a process-wide switcher. Each tab owns its selection, history and independent drafts.
+--@param app table Main desktop controller.
+--@return table Switcher and central child editor.
+--@effect Creates a right-hand list and a shared center page. Only the primary page hosts approvals.
 function M.panel(app)
-    local pane = { page = kit.create("page", app.root, { text = t("subagents") }) }
-    local root = pane.page
-    local head = kit.create("label", root, { text = t("subagents"), strong = true })
+    local pane = { page = kit.create("page", app.root, { text = t("multi_panel"), rail = true }) }
+    local root, serial = pane.page, 0
+    local head = kit.create("label", root, { text = t("multi_panel"), strong = true, end_ellipsis = true })
+    local count = kit.create("label", root, { muted = true, small = true })
     local mark = { hero = kit.create("logo", root), side = true }
-    local close = kit.create("button", root, { text = t("close"), tab = 3, symbol = "close" })
-    native.ui_tip(close, t("workers_toggle"))
-    local list = kit.create("list", root, { row_height = 30 })
+    local close = kit.create("button", root, { text = t("close"), tab = 3, symbol = "close", tip = t("workers_toggle") })
+    local list = kit.create("list", root, { row_height = 53, agents = true })
+    local empty = kit.create("label", root, { muted = true, center = true })
+    local create = kit.create("button", root, { text = t("multi_new"), symbol = "plus", primary = true })
+    local history = kit.create("button", root, { text = t("workers_history"), flat = true })
+    local settings = kit.create("button", root, { text = t("options"), flat = true, symbol = "settings" })
     pane.focus = list
-    local meta = kit.create("label", root, { small = true, muted = true, end_ellipsis = true })
-    local details = kit.create("rich", root, {})
-    local stop = kit.create("button", root, { text = t("workers_stop"), danger = true })
-    local settings = kit.create("button", root, { text = t("options"), flat = true })
-    local selected, rendered, current
-    -- Display task details without reloading or clearing the conversation's RichEdit.
-    --@param event table|nil List notification, or nil for a live update.
-    --@return nil No return value.
-    --@effect Updates text only when it changed, preserving the reading position for the same child.
-    local function inspect(event)
-        if not current then return end
-        local records = current.session.workers or {}
-        if event then current.child_index = native.ui_index(list) end
-        local row = records[current.child_index or #records]
-        local running = row and current.agent.children and current.agent.children[row]
-        local caption = row and t("workers_meta", t("workers_" .. row.state),
-            permission.labels[index(permission.order, row.mode)], row.steps) or t("workers_none")
-        native.ui_text(meta, caption)
-        native.ui_tip(meta, caption)
-        native.ui_enable(stop, running ~= nil and running ~= false)
-        local content = row and table.concat({ t("workers_task"), row.task, "",
-            t("workers_answer"), row.preview or row.answer, "", t("workers_trace"), row.trace .. (row.action or "") }, "\n")
-            or t(delegate.enabled(app.settings) and "workers_note" or "workers_off")
-        if row == selected and rendered == content then return end
-        native.ui_reading(details, true)
-        native.ui_rich_truncate(details, 0)
-        native.ui_rich_append(details, content, {})
-        if selected == row then native.ui_reading(details, false) else native.ui_reading(details, false, 0) end
-        selected, rendered = row, content
+    local current, bindings, displayed, archive = nil, {}, nil, false
+
+    -- Persist a UI-only choice through the parent checkpoint, rolling it back on a rejected idle save.
+    --@param chat table Owning chat.
+    --@param row table Verified child.
+    --@param key string UI preference field.
+    --@param value any New local preference.
+    --@return boolean True if saved or queued for the running parent's next checkpoint.
+    --@effect Writes only the owning conversation when it is idle.
+    local function update(chat, row, key, value)
+        local previous = row[key]
+        row[key] = value
+        if row.fresh then return true end
+        if chat.agent.running then chat.worker_changed = true return true end
+        local ok, err = sessions.save(app.settings.data_dir, chat.session)
+        if not ok then
+            row[key] = previous
+            native.ui_message(app.root, t("multi_panel"), tostring(err), "error")
+            return false
+        end
+        return true
     end
-    -- Update visible tasks and the current running count in the right pane.
-    --@param chat table Source conversation controller.
+
+    -- Flush changes made during a running checkpoint once its owner is idle.
+    --@param chat table Owning conversation.
     --@return nil No return value.
-    --@effect Invalidates only the visible panel and its status indicator.
-    function pane.refresh(chat)
-        if not chat or chat.closed or chat ~= current then return end
-        local records, labels, colors = chat.session.workers or {}, {}, {}
-        local lines = math.max(2, math.min(5, #records))
-        if pane.lines ~= lines then
-            pane.lines = lines
-            if pane.layout then pane.layout() end
+    --@effect Serializes the final archive and access flags without racing a background save.
+    function pane.commit(chat)
+        if not chat.worker_changed or chat.agent.save_failed then return end
+        local ok, err = sessions.save(app.settings.data_dir, chat.session)
+        if ok then chat.worker_changed = nil
+        else native.ui_message(app.root, t("multi_panel"), tostring(err), "error") end
+    end
+
+    -- Change only the selected agent's additional ceiling. The parent and live global policy always win.
+    --@param chat table Primary chat.
+    --@param row table Child whose access is being adjusted.
+    --@param choice string One of inherit, standard, readonly or user.
+    --@return nil No return value.
+    --@effect Confirms wider access, persists the restriction and invalidates pending grants.
+    function pane.limit(chat, row, choice)
+        if chat ~= current or row ~= chat.worker or not delegate.enabled(chat.settings) then return end
+        local cap = choice ~= "inherit" and choice or nil
+        if row.cap == cap then return end
+        local _, before = delegate.effective(chat.settings, row)
+        local _, after = delegate.access(chat.settings, row.requested, cap)
+        for _, axis in ipairs(permission.axes) do
+            if index(permission.choices, after[axis]) < index(permission.choices, before[axis]) then
+                if native.ui_message(app.root, t("workers_permission"), t("multi_elevate"), "yesno") ~= "yes" then
+                    pane.refresh(chat)
+                    return
+                end
+                break
+            end
         end
-        local count = 0
-        for i, row in ipairs(records) do
-            local busy = row.state == "running" or row.state == "wait"
-            if busy then count = count + 1 end
-            labels[i] = i .. "  " .. row.title .. "   ·   " .. t("workers_" .. row.state)
-            colors[i] = row.state == "wait" and 2 or row.state == "running" and 4 or row.state == "error" and 3 or 0
+        if current ~= chat or chat.worker ~= row or row.closed then return end
+        if update(chat, row, "cap", cap) then delegate.revise(chat.agent) end
+        app.worker_menu()
+        pane.refresh(chat)
+    end
+
+    -- Activate a destination without changing tabs. In a narrow frame, selecting a row dismisses the picker.
+    --@param chat table Current parent conversation.
+    --@param row table|nil Child destination or nil for the primary editor.
+    --@return nil No return value.
+    --@effect Changes the displayed page, preserving both drafts and the selected tab's navigation.
+    function pane.select(chat, row)
+        if not chat or chat.closed or app.tabs.active ~= chat.tab then return end
+        if row and (row.closed or not delegate.owns(chat.agent, row)) then return end
+        if row and chat.pending_approval then
+            pane.refresh(chat)
+            native.ui_message(app.root, t("multi_panel"), t("multi_denied"), "info")
+            return
         end
-        chat.child_index = math.max(1, math.min(#records, chat.child_index or #records))
-        kit.items(list, labels, chat.child_index, colors)
-        native.ui_text(head, t("subagents") .. "   " .. count .. " / " .. app.settings.sub_limit)
-        if not mark.shown then motion.stop(mark) return end
-        mark.active = count > 0
+        if row and not pane.editor then
+            if native.ui_available() < 42 then
+                native.ui_message(app.root, t("multi_panel"), t("tab_limit"), "info")
+                pane.refresh(chat)
+                return
+            end
+            pane.editor = agent_chat.create(app, pane)
+        end
+        if pane.full then chat.children_open = false end
+        chat.worker, chat.archive = row, false
+        if not row then chat.parent_reply = nil end
+        app.reflow()
+        app.worker_menu()
+        native.ui_focus(row and pane.editor.input or chat.window.input)
+    end
+
+    -- Close exactly one list entry. Completed records stay in XML and are available from History.
+    --@param chat table Owner captured before entering the confirmation dialog.
+    --@param row table Child captured by stable binding identity.
+    --@return nil No return value.
+    --@effect Stops only the confirmed child, then falls back to the primary conversation when needed.
+    function pane.dismiss(chat, row)
+        if not chat or current ~= chat or not row or row.closed or not delegate.owns(chat.agent, row) then return end
+        local child = chat.agent.children and chat.agent.children[row]
+        local ticket = row.ticket
+        if child or ticket then
+            if native.ui_message(app.root, t("multi_close"), t("multi_confirm", row.title), "yesno") ~= "yes" then return end
+        elseif row.fresh and row.draft then
+            if native.ui_message(app.root, t("multi_new"), t("multi_ask_draft"), "yesno") ~= "yes" then return end
+        end
+        if current ~= chat or chat.closed or row.closed then return end
+        local live = chat.agent.children and chat.agent.children[row]
+        if (live and live ~= child) or (row.ticket and row.ticket ~= ticket) then return end
+        if live or row.ticket then delegate.stop(chat.agent, row) end
+        if row.fresh then chat.fresh = nil
+        elseif not update(chat, row, "closed", true) then return end
+        if chat.worker == row then pane.select(chat, nil) else pane.refresh(chat) end
+    end
+
+    -- Rebuild row bindings only when membership changes. The serial also guards delayed mouse releases.
+    --@param chat table Current primary controller.
+    --@return boolean True when the list has no subagents to show.
+    --@effect Updates only row titles, status, selection and running counts.
+    local function rows(chat)
+        local records = chat.session.workers or {}
+        local visible = {}
+        if chat.archive then
+            for i = #records, 1, -1 do
+                if records[i].closed then visible[#visible + 1] = records[i] end
+            end
+        else
+            visible[1] = chat
+            if chat.fresh and chat.fresh.fresh then visible[#visible + 1] = chat.fresh end
+            for i = #records, 1, -1 do
+                if not records[i].closed then visible[#visible + 1] = records[i] end
+            end
+        end
+        local labels, flags, bind, selected = {}, {}, {}, 0
+        for i, row in ipairs(visible) do
+            if not row.binding then serial = serial + 1 row.binding = serial end
+            local main = row == chat
+            local busy = main and chat.agent.running or row.state == "running"
+            local approval = main and chat.pending_approval or row.state == "wait"
+            local signal = approval and 2 or busy and 4 or row.state == "error" and 3 or row.state == "done" and 1 or 0
+            local mode = main and chat.settings.permission or delegate.effective(chat.settings, row)
+            local state = main and (approval and t("workers_wait") or busy and t("workers_running") or t("multi_idle"))
+                or agent_chat.state(row)
+            if main and chat.parent_reply and not approval then signal, state = 1, t("multi_unread") end
+            local label = main and t("multi_parent") or row.number and (row.number .. "   " .. row.title) or row.title
+            local line = state .. "   ·   " .. agent_chat.mode(mode)
+            if main then line = line .. "   ·   " .. chat.settings.model
+            elseif not row.fresh then line = line .. "   ·   " .. t("multi_step", row.steps) end
+            labels[i] = util.truncate(label:gsub("%c", " "), 150) .. "\t" .. line
+            flags[i] = row.binding * 16 + signal + (not main and not chat.archive and 8 or 0)
+            bind[row.binding] = row
+            if row == (displayed or chat) then selected = i end
+        end
+        bindings, archive = bind, chat.archive or false
+        kit.items(list, labels, selected, flags)
+        local vacant = #visible == (archive and 0 or 1)
+        native.ui_text(empty, t(archive and "multi_blank" or delegate.enabled(chat.settings) and "multi_intro" or "workers_off"))
+        native.ui_show(empty, vacant)
+        native.ui_show(list, #visible > 0)
+        native.ui_text(history, t(archive and "multi_open" or "workers_history"))
+        native.ui_text(head, t(archive and "multi_archive" or "multi_panel"))
+        native.ui_enable(create, delegate.enabled(chat.settings) and not chat.pending_approval)
+        local total = delegate.active()
+        native.ui_text(count, t("multi_running", total, app.settings.sub_limit))
+        mark.active = total > 0
         mark.reduced = not app.settings.animate or app.settings.high_contrast
-        motion.set(mark, motion.quiet(mark))
-        inspect()
+        if mark.shown then motion.set(mark, motion.quiet(mark)) else motion.stop(mark) end
+        return vacant
     end
-    -- Fit the list, transcript and stop action to the available panel height.
+
+    local width, height, idle
+    -- Preserve a stable header and footer when the active list grows or collapses.
     --@param w integer Logical pane width.
     --@param h integer Logical pane height.
     --@return nil No return value.
-    --@effect Resizes native child controls in one sibling transaction.
+    --@effect Positions the scrollable rows and keeps the two navigation actions visible.
     local function arrange(w, h)
-        local rows = math.min((pane.lines or 2) * 30 + 4, math.max(64, (h - 132) // 3))
-        kit.place(mark.hero, 9, 5, 38, 38)
-        kit.place(head, 53, 15, w - 99, 24)
-        kit.place(close, w - 40, 7, 32, 32)
-        kit.place(list, 10, 50, w - 20, rows)
-        kit.place(meta, 12, rows + 58, w - 24, 23)
-        kit.place(details, 10, rows + 86, w - 20, math.max(16, h - rows - 140))
-        kit.place(settings, 10, h - 42, 83, 32)
-        kit.place(stop, w - 153, h - 42, 143, 32)
+        width, height = w, h
+        native.ui_frame(root, 0, kit.px(h - 49))
+        kit.place(mark.hero, 10, 8, 39, 39)
+        kit.place(head, 56, 6, w - 104, 23)
+        kit.place(count, 56, 29, w - 104, 20)
+        kit.place(close, w - 40, 10, 32, 32)
+        kit.place(create, 11, 57, w - 22, 32)
+        kit.place(list, 7, 99, w - 14, idle and 54 or math.max(53, h - 150))
+        kit.place(empty, 17, 166, w - 34, math.max(1, math.min(72, h - 219)))
+        kit.place(history, 8, h - 41, (w - 20) // 2, 32)
+        kit.place(settings, w // 2, h - 41, w // 2 - 8, 32)
     end
     kit.reflow(root, arrange)
-    -- Adapt the reserved list height to the number of tasks without rebuilding the pane.
-    --@param none Uses the current viewport dimensions and row count.
+
+    -- Update the bound destination on an action boundary. Hidden agents never take focus.
+    --@param chat table Source parent.
     --@return nil No return value.
-    --@effect Resizes the list and its read-only detail surface.
-    function pane.layout()
-        local width, height = native.ui_size(root)
-        local dpi = kit.px(96)
-        if width > 0 then native.ui_layout(root, arrange, width * 96 // dpi, height * 96 // dpi) end
+    --@effect Reconciles the active page and shared limit label without selecting any new agent.
+    function pane.refresh(chat)
+        if not current or app.quitting or current.closed then return end
+        if chat ~= current then
+            if current.children_open then
+                local total = delegate.active()
+                native.ui_text(count, t("multi_running", total, app.settings.sub_limit))
+                mark.active = total > 0
+                if mark.shown then motion.set(mark, motion.quiet(mark)) end
+            end
+            return
+        end
+        if chat.fresh and not chat.fresh.fresh then chat.fresh = nil end
+        if displayed then pane.editor.bind(chat, displayed) end
+        if chat.children_open then
+            local vacant = rows(chat)
+            if vacant ~= idle and width then
+                idle = vacant
+                native.ui_layout(root, arrange, width, height)
+            end
+        end
     end
-    -- Anchor to the right. A very narrow window switches between the two surfaces.
-    --@param chat table|nil Active conversation or nil while an unrelated page is open.
-    --@param width integer Logical frame width.
+
+    -- Place the right-hand picker. Pending approvals always reveal the issuing primary view.
+    --@param chat table|nil Active chat or nil on a utility page.
+    --@param w integer Frame width in logical pixels.
     --@param top integer Tab strip height.
-    --@param height integer Logical client height below the strip.
-    --@return integer Reserved width, including the whole body on small displays.
-    --@effect Restores per-tab visibility and suspends the inactive mark.
-    function pane.place(chat, width, top, height)
-        local blocked = chat and chat.pending_approval and width < 780
+    --@param h integer Remaining logical height.
+    --@return integer Reserved width for the list, full width in compact selection mode.
+    --@effect Restores per-chat visibility and keeps an active agent visible after the picker closes.
+    function pane.place(chat, w, top, h)
+        local blocked = chat and chat.pending_approval and w < 780
         if blocked then chat.children_open = false end
         local visible = chat and chat.children_open or false
         if app.tabs.children then
@@ -277,34 +414,38 @@ function M.panel(app)
                 or not chat and t("workers_return", target.tab.title) or t("workers_toggle")
             tabs.action(app.tabs, app.tabs.children, "agents", visible, target ~= nil and not blocked, tip)
         end
-        if current ~= chat or not visible then
-            motion.stop(mark)
-            mark.shown, current, selected, rendered = false, nil, nil, nil
-        end
+        local full = visible and w < 780
+        local row = chat and not chat.pending_approval and chat.worker or nil
+        if row and (row.closed or not delegate.owns(chat.agent, row)) then chat.worker, row = nil, nil end
+        if displayed and displayed ~= row then pane.editor.release() end
+        current, displayed = chat, row
+        pane.showing = row ~= nil
+        mark.shown = visible and not app.minimized
+        if not mark.shown then motion.stop(mark) end
         native.ui_show(root, visible)
-        local full = visible and width < 780
         if full and not pane.full then native.ui_focus(list) end
         pane.full = full
-        if not visible then return 0 end
-        local span = width < 780 and width or math.min(370, math.max(256, width // 4))
-        kit.place(root, width - span, top, span, height)
-        current, mark.shown = chat, not app.minimized
-        pane.refresh(chat)
+        local span = visible and (full and w or math.min(348, math.max(259, w // 4))) or 0
+        if visible then kit.place(root, w - span, top, span, h) end
+        if chat then pane.refresh(chat) end
+        if pane.editor then native.ui_show(pane.editor.page, pane.showing and not full) end
         return span
     end
-    -- Select the requested chat's records and focus the task list.
-    --@param chat table Live conversation.
+
+    -- Reveal the requested conversation's selection and keyboard navigation.
+    --@param chat table Open primary conversation controller.
     --@return nil No return value.
-    --@effect Reflows the application and focuses the panel.
+    --@effect Reflows the application and focuses the switcher.
     function pane.open(chat)
         chat.children_open = true
         app.reflow()
         native.ui_focus(list)
     end
-    -- Toggle the active right panel without losing the chat's editor contents or selection.
-    --@param chat table|nil Current conversation or nil when opening from another document.
+
+    -- Toggle the switcher and return focus to the correct draft.
+    --@param chat table|nil Current conversation or nil to return from a utility tab.
     --@return nil No return value.
-    --@effect Returns to the last open chat from a utility tab, giving compact approvals priority.
+    --@effect Selects the most recently visited open chat from outside the conversation area.
     function pane.toggle(chat)
         local target = chat or app.last
         if not target or target.closed then return end
@@ -313,25 +454,58 @@ function M.panel(app)
         if not chat or not target.children_open then pane.open(target) return end
         target.children_open = false
         app.reflow()
-        native.ui_focus(target.window.input)
+        native.ui_focus(displayed and pane.editor.input or target.window.input)
     end
-    kit.on(list, "select", inspect)
-    -- Return to the editor without cancelling work.
-    --@param event table Panel close click.
+
+    -- Resolve the exact row the control displayed at activation, never a newly sorted numeric index.
+    --@param event table Selection carrying the stable agent identity.
     --@return nil No return value.
-    --@effect Collapses the currently visible panel.
-    kit.on(close, "click", function(event) pane.toggle(current) end)
-    -- Stop just the selected child of this conversation.
-    --@param event table Local stop click.
-    --@return nil No return value.
-    --@effect Cancels the child's network, approval or process hook.
-    kit.on(stop, "click", function(event)
-        if current and selected then delegate.stop(current.agent, selected) end
+    --@effect Reopens an archived entry only on explicit selection and switches the center page.
+    kit.on(list, "select", function(event)
+        local chat, row = current, bindings[event.number]
+        if not chat or not chat.children_open or not row then return end
+        if row == chat then pane.select(chat, nil) return end
+        if not delegate.owns(chat.agent, row) or archive ~= (row.closed == true) then return end
+        if chat.pending_approval then pane.select(chat, row) return end
+        if row.closed and not update(chat, row, "closed", nil) then return end
+        pane.select(chat, row)
     end)
-    -- Open the independent subagent preferences page.
-    --@param event table Settings click.
+    -- Close a single row without activating or stopping its siblings.
+    --@param event table Close glyph or Delete key carrying the originating row identity.
     --@return nil No return value.
-    --@effect Activates the global property sheet.
+    --@effect Runs confirmation before cancellation or archiving.
+    kit.on(list, "agent_close", function(event)
+        local row = bindings[event.number]
+        if current and current.children_open and row and row ~= current then pane.dismiss(current, row) end
+    end)
+    -- Open a local assignment draft. A model is contacted only after explicit submission.
+    --@param event table New subagent button.
+    --@return nil No return value.
+    --@effect Keeps one unsent assignment per primary conversation.
+    kit.on(create, "click", function(event)
+        if not current or current.pending_approval or not delegate.enabled(current.settings) then return end
+        current.fresh = current.fresh or { fresh = current.agent, title = t("multi_new"), requested = "inherit" }
+        pane.select(current, current.fresh)
+    end)
+    -- Switch between archived entries and the list of available destinations.
+    --@param event table History click.
+    --@return nil No return value.
+    --@effect Changes the list without reopening a task or affecting its draft.
+    kit.on(history, "click", function(event)
+        if not current then return end
+        current.archive = not current.archive
+        pane.refresh(current)
+        native.ui_focus(list)
+    end)
+    -- Hide the switcher while keeping the current conversation visible.
+    --@param event table Panel close button.
+    --@return nil No return value.
+    --@effect Returns to the active input.
+    kit.on(close, "click", function(event) if current then pane.toggle(current) end end)
+    -- Open the independent global subagent preferences.
+    --@param event table Settings button.
+    --@return nil No return value.
+    --@effect Selects the dedicated property page.
     kit.on(settings, "click", function(event) app.menu(require("yaca.ui.window").MENU.subagents) end)
     native.ui_show(root, false)
     return pane

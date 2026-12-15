@@ -232,7 +232,7 @@ local function run_call(agent, call, context, result)
     end
     if call.name == "lua" and agent.settings.lua_enabled == false then return "Lua tool disabled.", true end
     agent.ui.on_tool(call, description, "running", result.decision)
-    if manual then return delegate.run(agent, args, M, true) end
+    if manual then return delegate.run(agent, args, M, true, context.ticket) end
     return tool.run(context, args)
 end
 
@@ -433,8 +433,11 @@ end
 --@effect Commits the user entry and any local assignment together. Rolls both back on failure.
 local function append_user(agent, text, delivery)
     local session = agent.session
-    local pictures, task
-    if type(text) == "table" then text, pictures, task = text.content, text.images, text.assignment end
+    local pictures, task, ticket
+    if type(text) == "table" then
+        if text.target then ticket = text end
+        text, pictures, task = text.content, text.images, text.assignment
+    end
     local previous, previous_state = session.title, session.state
     local count, facts = #session.messages, session.facts and #session.facts
     session.state = nil
@@ -447,13 +450,13 @@ local function append_user(agent, text, delivery)
         local call = { name = "delegate", manual = true, id = util.hex(native.random_bytes(12)),
             arguments = json.encode({ tasks = json.array({ { task = task, mode = "inherit" } }) }) }
         local reply = { text = "", at = item.at, tool_calls = { call } }
-        manual = { reply = reply, results = assert(history.append(session.messages, reply)) }
+        manual = { reply = reply, results = assert(history.append(session.messages, reply)), ticket = ticket }
     end
     if session.facts then
         for i = count + 1, #session.messages do session.facts[#session.facts + 1] = session.messages[i] end
     end
     if session.title == "" then
-        local name = sessions.stem(text)
+        local name = sessions.stem(task or text)
         local cut = utf8.offset(name, 65)
         session.title = cut and name:sub(1, cut - 1) or name
     end
@@ -494,12 +497,18 @@ local function turn(agent, hooks)
     local model_settings = config.model(settings)
     local manual = agent.manual
     agent.manual = nil
+    agent.handoff = manual and manual.ticket
     if manual and not hooks.cancelled() then
         local calls = manual.reply.tool_calls
-        context.manual_call = calls[1]
+        context.manual_call, context.ticket = calls[1], manual.ticket
         agent.ui.on_assistant_end(manual.reply)
         dispatch(agent, context, calls, manual.results)
-        context.manual_call = nil
+        if manual.ticket and manual.ticket.target.ticket == manual.ticket then
+            delegate.restore(manual.ticket.target, manual.ticket.assignment)
+            manual.ticket.target.ticket = nil
+            if agent.ui.children then agent.ui.children() end
+        end
+        context.manual_call, context.ticket, agent.handoff = nil, nil, nil
         if hooks.cancelled() then return end
     end
     local compact_failed = false
@@ -660,7 +669,12 @@ local function start(agent, operation, initial)
             agent.session.finished = os.time()
             save(agent)
         end
-        agent.running, agent.manual = false, nil
+        local ticket = agent.handoff or agent.manual and agent.manual.ticket
+        if ticket and ticket.target.ticket == ticket then
+            ticket.target.ticket = nil
+            delegate.restore(ticket.target, ticket.assignment)
+        end
+        agent.running, agent.manual, agent.handoff = false, nil, nil
         for i = #agent.inserts, 1, -1 do table.insert(agent.guides, 1, agent.inserts[i]) end
         if agent.ui.on_return then agent.ui.on_return(agent.guides, agent.queue) end
         agent.guides, agent.queue, agent.inserts = {}, {}, {}
@@ -790,13 +804,26 @@ end
 --@param agent table Parent chat selected by the user.
 --@param text string Complete command shown in the transcript and restored on a rejected save.
 --@param task string Trimmed task text passed to the child without the command prefix.
+--@param target table|nil Explicit user-selected thread, never supplied by a model.
 --@return boolean True when the assignment has been accepted or queued.
---@effect Starts a normal cancellable turn or enqueues an envelope specific to this conversation.
-function M.assign(agent, text, task)
-    if delegate.manual_issue(agent, task) then return false end
-    local input = { content = text, assignment = task }
-    if agent.running then return M.steer(agent, input, "queue") end
-    return M.submit(agent, input)
+--@effect Starts a cancellable turn, queues a continuation or sends guidance only to the live child.
+function M.assign(agent, text, task, target)
+    if delegate.manual_issue(agent, task, target) then return false end
+    local live = target and agent.children and agent.children[target]
+    if live then
+        if not M.steer(live, task, "guide") then return false end
+        target.guides = #live.guides
+        if agent.ui.children then agent.ui.children() end
+        return true
+    end
+    local input = { content = text, assignment = task, target = target }
+    if target then target.ticket = input end
+    local accepted
+    if agent.running then accepted = M.steer(agent, input, "queue")
+    else accepted = M.submit(agent, input) end
+    if target and not accepted then target.ticket = nil end
+    if target and agent.ui.children then agent.ui.children() end
+    return accepted
 end
 
 -- Compact the conversation on request.

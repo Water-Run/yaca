@@ -225,7 +225,7 @@ The buttons at the ends of the tab strip depend on the current page.
 Point to a button to see its destination.
 
 ===============  ==============  =======================  ===============
-Current page     Navigation      Subagents                Settings
+Current page     Navigation      Multi-agent panel        Settings
 ===============  ==============  =======================  ===============
 Chats            Toggle pane     Toggle this chat's pane  Open Settings
 Tools and help   Toggle pane     Open in last chat        Open Settings
@@ -238,7 +238,7 @@ temporary SSH server are in Settings. Separate windows such as side
 questions and temporary chats have no tab strip.
 
 The last chat is the most recently viewed chat still open. With no
-chat open, the Subagents button is disabled. The settings icon opens
+chat open, the multi-agent button is disabled. The settings icon opens
 **General** on first use and returns to the current category on later
 visits. Click it again to return to the last other tab still open,
 keeping Settings and unfinished edits in place. With only Settings
@@ -790,7 +790,7 @@ connection and adds to model usage.
 Type ``/sub Check the backup log for failures`` to dispatch one subagent
 directly. ``/subagent`` works the same way. The command takes text only.
 If the chat is busy, the task waits in the queue. The subagent's reply
-appears under its step and in the right pane. The main model receives
+appears under its step in the main chat. The main model receives
 the assignment and its result, then reports back with tools disabled
 for that reply. Manual tasks inherit the parent permissions unless you
 select a fixed mode.
@@ -799,8 +799,9 @@ Drag the **Initiative** slider or use the arrow keys to change one
 level at a time. The current level appears above the slider. Double-click
 to return to **Default** in the middle.
 
-**Manual dispatch only** requires one of these commands. With **Only on
-explicit request**, you can also ask the main model to use subagents.
+**Manual dispatch only** accepts these commands and assignments from
+the panel. With **Only on explicit request**, you can also ask the
+main model to use subagents.
 For example, “Use two subagents to check the logs. Do not edit any files.”
 The other choices are **Default**, **More often** and **Very often**.
 To keep the work in the main chat, say “Do not use subagents.”
@@ -811,17 +812,29 @@ can instead inherit the parent mode or fix the mode at ``Std``,
 Changing permissions invalidates affected approvals. The next action
 uses the new rules. Changes already made remain in place.
 
-Click **Subagents** beside the settings icon to see tasks and replies.
-Each chat remembers whether its pane is open. The pane appears on the
-right in wide windows and fills the page in narrow ones. Close it to
-return to the chat. Pending approvals take priority in narrow windows.
-Model requests can run concurrently. Local actions and approvals run
-one at a time. Stop a selected task from the right pane. Hiding the
-pane or switching tabs leaves work running. Stopping the parent stops
-its children. Reopening a conversation restores records without
-replaying interrupted actions. After you disable subagents and restart,
-the button disappears. To see past records, open the original chat
-and choose **Settings > Subagents > View subagents**.
+Click **Multi-agent panel** beside the settings icon. The list on the
+right shows the primary agent and the subagents in this chat. Select an
+agent to display its conversation and editor in the center. Each agent
+keeps a separate draft. In narrow windows the panel closes on selection.
+
+Choose **New subagent**, enter a task and click **Assign**. While it runs,
+use **Guide** to send instructions before its next model request. Once
+it finishes, **Follow up** continues that agent's conversation. Results
+return to the main chat. Select **Primary agent** to return there.
+Hiding the panel or switching tabs leaves tasks running.
+
+**Access limit** can further restrict the selected agent. Click **Access**
+to check its five effective rules. Both the parent and global policy
+remain in force. Approvals appear in the main chat. Model requests may
+run concurrently. Local actions and approvals run one at a time.
+**Stop** in a subagent stops only that task. Stopping the primary task
+also stops its children.
+
+Click **×** beside a subagent to close it. If it is running, confirm
+before stopping it. Select a closed agent in **History** to reopen it
+without replaying actions. After disabling subagents and restarting,
+open the original chat and use **Settings > Subagents > Multi-agent
+panel** to read past conversations.
 
 After changing the master switch or prompt style, click **Restart
 application**. The program checks for unfinished work and asks for

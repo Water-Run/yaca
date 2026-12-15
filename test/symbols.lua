@@ -107,7 +107,7 @@ end
 local function visit()
     local t = require("yaca.i18n").t
     wait(140)
-    local workers = assert(driver.find(main, "Button", t("subagents")))
+    local workers = assert(driver.find(main, "Button", t("multi_panel")))
     for _, dpi in ipairs({ 96, 120, 144, 168, 192, 240 }) do
         op(main, "scale_test", dpi, 888, 640)
         wait(180)

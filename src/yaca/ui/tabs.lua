@@ -173,7 +173,10 @@ local function arrange(deck)
         M.action(deck, deck.toggle, "panel", deck.dock.visible, deck.dock.available, t(hint))
     end
     local covered = panel == width
-    native.ui_move(deck.active.page, covered and -w or kit.px(offset), kit.px(height),
+    local switched = deck.workers and deck.workers.showing
+    local body = switched and deck.workers.editor.page or deck.active.page
+    native.ui_show(deck.active.page, not switched and not covered)
+    native.ui_move(body, covered and -w or kit.px(offset), kit.px(height),
         covered and w or w - kit.px(offset) - kit.px(panel), below)
 end
 
@@ -207,9 +210,9 @@ function M.select(tab)
     if old then M.caption(old, old.title, old.symbol, old.attention) end
     M.caption(tab, tab.title, tab.symbol, tab.attention)
     M.layout(deck)
-    native.ui_show(tab.page, true)
     local focus = tab.focus
     if deck.workers and deck.workers.full then native.ui_focus(deck.workers.focus)
+    elseif deck.workers and deck.workers.showing then native.ui_focus(deck.workers.editor.input)
     elseif focus and kit.belongs(focus, tab.page) then native.ui_focus(focus)
     else native.ui_focus(tab.button) end
     deck.enter(tab)
@@ -372,7 +375,7 @@ function M.create(root, callbacks, menu)
     end
     native.ui_menu_enable(root, menu.admin, deck.badge == nil)
     if callbacks.workers then
-        deck.children = button("subagents", "agents", menu.children)
+        deck.children = button("multi_panel", "agents", menu.children)
     end
     deck.settings = button("options", "settings", menu.settings_toggle)
     native.ui_tip(deck.more, t("new_page"))

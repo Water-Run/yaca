@@ -114,6 +114,7 @@ function M.show(view, request, answer, takeover)
     local role = ({ yaca = "approval_app", rdp = "approval_rdp", delete = "approval_delete" })[request.tool]
     if request.desktop_view then role = "approval_rdp_view" end
     panel.caption = t(role or "approval_kind_" .. request.kind) .. "  ·  " .. request.tool
+    if request.worker then panel.caption = request.worker .. "  ·  " .. panel.caption end
     panel.reason = t(role and request.reason ~= "repeated" and role .. "_note" or "reason_" .. request.reason)
     local description = util.lf(request.description)
     local preview = util.truncate(description:match("^%s*([^\n]+)") or description, 550):gsub("%c", " ")

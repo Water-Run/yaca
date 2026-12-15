@@ -107,20 +107,25 @@ local function menu_state(app)
     local tab = app.tabs.active
     local chat = tab and tab.chat
     local menu = window.MENU
-    local idle = chat ~= nil and not chat.agent.running
+    local pane = app.tabs.workers
+    local row = chat and pane and pane.showing and chat.worker
+    local idle = chat ~= nil and not chat.agent.running and not row
+    local mode_now = row and delegate.effective(chat.settings, row) or chat and chat.settings.permission
     for _, mode in ipairs(permission.order) do
-        native.ui_menu_enable(app.root, menu[mode], chat ~= nil)
-        native.ui_menu_check(app.root, menu[mode], chat ~= nil and chat.settings.permission == mode)
+        native.ui_menu_enable(app.root, menu[mode], chat ~= nil and (not row or mode ~= "yolo" and delegate.enabled(chat.settings)))
+        native.ui_menu_check(app.root, menu[mode], mode_now == mode)
     end
     native.ui_menu_enable(app.root, menu.workspace, true)
     local can_mark = chat and #chat.session.messages > 0
     native.ui_menu_enable(app.root, menu.mark, not not can_mark)
     native.ui_menu_enable(app.root, menu.rename, not not can_mark)
     native.ui_menu_check(app.root, menu.mark, not not (can_mark and app.settings.marked[chat.session.hash or sessions.hash(chat.session.id)]))
-    native.ui_menu_enable(app.root, menu.btw, chat ~= nil)
-    native.ui_menu_enable(app.root, menu.copy, chat ~= nil and chat.window.copyable)
-    native.ui_menu_enable(app.root, menu.preview, chat ~= nil and chat.window.copyable)
-    native.ui_menu_enable(app.root, menu.stop, chat ~= nil and chat.agent.running)
+    local copyable = chat and (row and (row.answer or "") ~= "" or not row and chat.window.copyable)
+    native.ui_menu_enable(app.root, menu.btw, chat ~= nil and not row)
+    native.ui_menu_enable(app.root, menu.copy, not not copyable)
+    native.ui_menu_enable(app.root, menu.preview, not not copyable)
+    native.ui_menu_enable(app.root, menu.stop, not not (chat and (not row and chat.agent.running
+        or row and (row.ticket or chat.agent.children and chat.agent.children[row]))))
     native.ui_menu_enable(app.root, menu.resume, idle and loop.can_resume(chat.agent))
     native.ui_menu_enable(app.root, menu.compact, idle and compact.can_compact(chat.session.messages))
     native.ui_menu_enable(app.root, menu.permissions, current(app) ~= nil)
@@ -358,7 +363,12 @@ local function retire_approval(chat)
     local panel = chat.pending_approval
     chat.pending_approval, chat.deferred, chat.reviewing = nil, nil, nil
     if panel then panel.close() end
-    if panel and chat.tab.selected and not chat.closed and not chat.host.quitting then chat.host.reflow() end
+    if panel and chat.tab.selected and not chat.closed and not chat.host.quitting then
+        chat.host.reflow()
+        local pane = chat.host.tabs.workers
+        if pane and pane.showing and not pane.full then native.ui_focus(pane.editor.input) end
+        menu_state(chat.host)
+    end
 end
 
 -- Present a pending operation in its own visible chat. Background requests wait for that tab.
@@ -412,7 +422,7 @@ local function review(chat)
         return
     end
     chat.pending_approval = panel
-    if native.ui_size(chat.host.root) < kit.px(780) then chat.host.reflow() end
+    if chat.worker or native.ui_size(chat.host.root) < kit.px(780) then chat.host.reflow() end
     motion.set(chat.window, "approval")
     if not request.automatic then return end
     -- Apply time updates and accept one final verdict, ignoring stale callbacks after manual intervention.
@@ -510,6 +520,19 @@ local function agent_ui(app)
         --@return nil No return value.
         --@effect Returns unsent text to the editor without executing it.
         on_return = function(guides, queue)
+            for _, entries in ipairs({ guides, queue }) do
+                for i = #entries, 1, -1 do
+                    local input = entries[i]
+                    if type(input) == "table" and input.target then
+                        local row = input.target
+                        if row.ticket == input then
+                            row.ticket = nil
+                            delegate.restore(row, input.assignment)
+                        end
+                        table.remove(entries, i)
+                    end
+                end
+            end
             if #guides + #queue == 0 then return end
             local draft = native.ui_text(view.input)
             for _, item in ipairs(queue) do guides[#guides + 1] = item end
@@ -565,6 +588,7 @@ local function agent_ui(app)
         --@return nil No return value.
         on_assistant_end = function(reply)
             window.end_reply(view, reply.text, reply)
+            if app.worker and reply.text ~= "" then app.parent_reply = true end
         end,
         -- Show a tool call and update the status bar.
         --@param call table Tool call.
@@ -632,7 +656,14 @@ local function agent_ui(app)
                     or app.agent.limited and "truncated" or not app.tab.selected and "background" or "done")
             end
             refresh(app, busy and t("thinking") or t("ready"))
-            if not busy and app.tab.selected and not app.question then native.ui_focus(view.input) end
+            local pane = app.host.tabs.workers
+            if pane then
+                if not busy then pane.commit(app) end
+                pane.refresh(app)
+            end
+            if not busy and app.tab.selected and not app.question and not (pane and (pane.full or pane.showing)) then
+                native.ui_focus(view.input)
+            end
             if not busy then
                 if app.pending_title then
                     local title = app.pending_title
@@ -673,19 +704,30 @@ local function agent_ui(app)
             refresh(app, t("waiting_approval"))
             review(app)
         end,
+        -- Route a coalesced child text fragment without invalidating other rows or focus.
+        --@param row table Originating child record.
+        --@return nil No return value.
+        --@effect Updates the matching central conversation only.
+        child_text = function(row)
+            local pane = app.host.tabs.workers
+            if not app.closed and not app.host.quitting and pane and pane.editor then pane.editor.streamed(row) end
+        end,
         -- Reflect child progress in its originating chat only. Do not steal focus from another tab.
         --@param select_index integer|nil Newly dispatched manual task to inspect in this chat.
         --@return nil No return value.
         --@effect Opens the first batch on wide displays unless the user has explicitly hidden it.
         children = function(select_index)
             if app.closed or app.host.quitting then return end
-            if select_index then app.child_index = select_index end
+            if select_index then app.archive = false end
             local deck = app.host.tabs
             if app.children_open == nil and app.agent.children and native.ui_size(app.host.root) >= kit.px(780) then
                 app.children_open = true
                 if app.tab.selected then app.host.reflow() end
             end
-            if deck.workers then deck.workers.refresh(app) end
+            if deck.workers then
+                deck.workers.refresh(app)
+                if app.tab.selected then menu_state(app.host) end
+            end
         end,
         -- Withdraw an obsolete child request before waking its original waiter.
         --@param none Uses only the parent that owns this callback.
@@ -784,7 +826,7 @@ local function use_session(app, session, listed)
         --@return boolean True when the originating draft can be cleared.
         --@effect Submits to the originating conversation.
         submit = function(text, priority)
-            return tab.selected and app.submit(chat, text, priority)
+            return tab.selected and not chat.worker and app.submit(chat, text, priority)
         end,
     })
     tab.focus = chat.window.input
@@ -949,7 +991,7 @@ function M.preflight(app)
         local busy = tab.running or chat and (chat.agent.running or chat.testing or chat.question and chat.question.request)
         for _, section in pairs(tab.sections or {}) do busy = busy or section.running or section.probing end
         if busy then active[#active + 1] = tab.title
-        elseif changed or chat and (chat.question or chat.window.images or native.ui_text(chat.window.input) ~= "") then
+        elseif changed or chat and (chat.question or delegate.drafts(chat) or chat.window.images or native.ui_text(chat.window.input) ~= "") then
             pending[#pending + 1] = tab.title
         end
     end
@@ -1037,7 +1079,7 @@ local function close_tab(tab)
             elseif native.ui_message(tab.root, tab.title, t("offer_busy"), "okcancel") == "ok" then tabs.select(tab) end
             return
         end
-        if chat.window.images or native.ui_text(chat.window.input) ~= "" or chat.question then
+        if delegate.drafts(chat) or chat.window.images or native.ui_text(chat.window.input) ~= "" or chat.question then
             if native.ui_message(tab.root, tab.title, t("close_draft"), "yesno") ~= "yes" then return end
         end
         discard(chat)
@@ -1198,6 +1240,8 @@ end
 local function on_menu(app, id)
     local menu, deck, owner = window.MENU, app.tabs, app.root
     local selected, chat = deck.active, current(app)
+    local pane = deck.workers
+    local worker = selected and selected.chat and pane and pane.showing and chat.worker
     -- Apply a verified change to the live editor controls.
     --@param none Uses the global preferences.
     --@return nil No return value.
@@ -1215,6 +1259,7 @@ local function on_menu(app, id)
     elseif id == menu.save_form then
         local section = selected and selected.current
         if section and section.save then section.save() end
+    elseif id == menu.close_tab and worker then pane.dismiss(chat, worker)
     elseif id == menu.close_tab then close_tab(selected)
     elseif id == menu.previous or id == menu.next then tabs.cycle(deck, id == menu.next and 1 or -1)
     elseif id == menu.move_left or id == menu.move_right then
@@ -1283,7 +1328,7 @@ local function on_menu(app, id)
         if not chat then navigate("new") return end
         tabs.select(chat.tab)
         if deck.workers and deck.workers.full then deck.workers.toggle(chat) end
-        native.ui_focus(chat.window.input)
+        native.ui_focus(deck.workers and deck.workers.showing and deck.workers.editor.input or chat.window.input)
     elseif id == menu.data then
         local ok, err = native.ui_file(owner, app.settings.data_dir, "folder")
         if not ok then native.ui_message(owner, t("about_data"), tostring(err), "error") end
@@ -1539,6 +1584,7 @@ local function on_menu(app, id)
         menu_state(app)
     elseif id == menu.rename and selected.chat and #selected.chat.session.messages > 0 then
         app.rename(selected.chat.session)
+    elseif id == menu.permissions and worker then require("yaca.ui.agent_chat").permissions(chat, worker)
     elseif id == menu.permissions and chat then
         local tab = utility(app, "permissions", t("permissions"), "shield", false)
         if tab then
@@ -1547,6 +1593,9 @@ local function on_menu(app, id)
         end
     elseif not selected.chat then
         if id == menu.stop and not (selected.back_step and selected.back_step()) then close_tab(selected) end
+    elseif id == menu.stop and pane and pane.full then pane.toggle(chat)
+    elseif id == menu.stop and worker then
+        if not delegate.stop(chat.agent, worker) then pane.select(chat, nil) end
     elseif id == menu.stop then
         if chat.agent.running and not chat.agent.cancelled then
             chat.stop_tick = native.now_ms()
@@ -1559,7 +1608,7 @@ local function on_menu(app, id)
         end
     elseif id == menu.check then test_model(chat)
     elseif id == menu.btw or id == menu.resume or id == menu.compact then
-        if not ready(chat) then return end
+        if worker or not ready(chat) then return end
         if id ~= menu.btw and chat.agent.running then native.ui_message(owner, t("app_title"), t("busy"), "info") return end
         -- Keep authenticated actions bound to the selected conversation.
         --@param none Uses the active command and tab.
@@ -1573,19 +1622,23 @@ local function on_menu(app, id)
         end
         if keys.ready(owner, chat.settings, run) then run() end
     elseif id == menu.copy or id == menu.preview then
-        local text = last_reply(chat.session.facts or chat.session.messages)
-        if not text then return end
+        local text = worker and (worker.answer or "") or last_reply(chat.session.facts or chat.session.messages)
+        if not text or text == "" then return end
         if id == menu.copy then
             local copied = native.ui_copy(owner, (util.lf(text):gsub("\n", "\r\n")))
-            native.ui_text(chat.window.status, t(copied and "copied" or "copy_failed"))
+            native.ui_text(worker and pane.editor.status or chat.window.status, t(copied and "copied" or "copy_failed"))
             if copied then sound.play("copied") end
         else
             local tab = utility(app, "reply:" .. chat.session.id .. ":" .. util.hex(native.sha256(text)),
                 t("reader_reply"), "chat", false)
-            if tab then reader.show(tab, chat.session.title, util.lf(text)) end
+            if tab then reader.show(tab, worker and worker.title or chat.session.title, util.lf(text)) end
         end
     elseif id == menu.standard or id == menu.readonly or id == menu.yolo or id == menu.user then
         for _, mode in ipairs(permission.order) do
+            if worker and id == menu[mode] then
+                if mode ~= "yolo" then pane.limit(chat, worker, mode) end
+                return
+            end
             if id == menu[mode] and mode ~= chat.settings.permission then
                 if mode ~= "yolo" or not app.settings.confirm_yolo or native.ui_message(owner, "Yolo", t("mode_confirm"), "yesno") == "yes" then
                     chat.settings.permission = mode
@@ -1593,6 +1646,7 @@ local function on_menu(app, id)
                 end
             end
         end
+        if pane then pane.refresh(chat) end
         refresh(chat)
     elseif chat.agent.running then native.ui_message(owner, t("app_title"), t("busy"), "info")
 
@@ -1778,7 +1832,7 @@ function M.quit(app, confirmed)
     local pending = false
     for _, tab in ipairs(app.tabs.items) do
         local chat = tab.chat
-        if kit.changed(tab) or (chat and (chat.agent.running or chat.question or chat.window.images or native.ui_text(chat.window.input) ~= "")) then
+        if kit.changed(tab) or (chat and (chat.agent.running or chat.question or delegate.drafts(chat) or chat.window.images or native.ui_text(chat.window.input) ~= "")) then
             pending = true
         end
     end
@@ -1909,6 +1963,47 @@ function M.start(argv)
     --@return boolean True when consumed.
     --@effect Routes to the originating document.
     app.submit = function(chat, text, priority) return on_submit(app, chat, text, priority) end
+    -- Synchronize global commands with the destination now occupying the center.
+    --@param none Uses the selected document and its current switcher binding.
+    --@return nil No return value.
+    --@effect Updates command check marks and enabled states.
+    app.worker_menu = function() menu_state(app) end
+    -- Bind an explicit editor submission to the same tab, row, draft and credentials through asynchronous unlock.
+    --@param chat table Owning primary conversation.
+    --@param row table Child record or unsent local assignment.
+    --@param text string Nonempty user text, never interpreted as a primary command.
+    --@return nil No return value.
+    --@effect Directs live guidance to this child or schedules a continuation with a report to the parent.
+    function app.send_child(chat, row, text)
+        local pane = app.tabs.workers
+        local editor = pane.editor
+        if chat.closed or not chat.tab.selected or chat.worker ~= row or editor.row ~= row
+            or pane.full or chat.pending_approval or row.closed then return end
+        local issue = delegate.manual_issue(chat.agent, text, row)
+        if issue then editor.hint(t(issue), true) return end
+        if not ready(chat) then return end
+        -- Unlocking must never replay a draft into a different selection.
+        --@param none Captures the verified row and original draft.
+        --@return nil No return value.
+        --@effect Revalidates the binding before explicit dispatch.
+        local function resume()
+            if editor.row == row and util.trim(util.lf(native.ui_text(editor.input))) == text then
+                app.send_child(chat, row, text)
+            end
+        end
+        if not keys.ready(app.root, chat.settings, resume) then return end
+        local fresh = row.fresh ~= nil
+        local label = fresh and (chat.settings.prefix .. "sub " .. text) or (t("multi_follow", row.title) .. "\n" .. text)
+        if not chat.agent.running then remember_workspace(app, chat.session.workspace) end
+        if not loop.assign(chat.agent, label, text, row) then editor.hint(t("busy"), true) return end
+        if editor.row == row and util.trim(util.lf(native.ui_text(editor.input))) == text then
+            native.ui_text(editor.input, "")
+            row.draft = nil
+            native.ui_focus(editor.input)
+        end
+        pane.refresh(chat)
+        sound.play("sent")
+    end
     require("yaca.ui.timeline").prefs = settings
     sound.attach(settings)
     sound.messages()
@@ -2120,7 +2215,7 @@ function M.start(argv)
         for _, tab in ipairs(app.tabs.items) do
             local chat = tab.chat
             if chat and chat.session.workspace:lower() == path:lower() then
-                if chat.agent.running or chat.question or chat.window.images or native.ui_text(chat.window.input) ~= "" then
+                if chat.agent.running or chat.question or delegate.drafts(chat) or chat.window.images or native.ui_text(chat.window.input) ~= "" then
                     native.ui_message(app.root, title, t("workspace_guard"), "info")
                     return false
                 end
@@ -2223,7 +2318,7 @@ function M.start(argv)
     --@effect Verifies pending work, requests confirmation and removes the selected file and mark only.
     app.remove = function(item)
         local chat = opened(app, item.id)
-        if chat and (chat.agent.running or chat.question or chat.window.images or native.ui_text(chat.window.input) ~= "") then
+        if chat and (chat.agent.running or chat.question or delegate.drafts(chat) or chat.window.images or native.ui_text(chat.window.input) ~= "") then
             native.ui_message(app.root, t("delete"), t("in_use"), "info")
             return
         end

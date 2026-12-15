@@ -95,16 +95,97 @@ function M.offer(settings, messages)
     return M.enabled(settings) and settings.sub_use ~= M.MANUAL and M.requested(messages, settings.sub_use ~= 1)
 end
 
+-- Check the destination by object identity so another tab or a stale saved index cannot receive a message.
+--@param agent table Owning primary agent.
+--@param row table Existing record or an unsent assignment created by the local editor.
+--@return boolean True for a record owned by this agent.
+function M.owns(agent, row)
+    if row.fresh then return row.fresh == agent end
+    for _, item in ipairs(agent.session.workers or {}) do if item == row then return true end end
+    return false
+end
+
+-- Describe the selected child's effective access without changing the global policy.
+--@param settings table Live parent preferences.
+--@param row table Saved or unsent assignment.
+--@return string Effective preset.
+--@return table Capability matrix, including the optional per-agent ceiling.
+function M.effective(settings, row)
+    return M.access(settings, row.requested, row.cap)
+end
+
+-- Reconstruct only the visible text of a child thread for reading or a fresh continuation.
+--@param row table Stored child record.
+--@return table Independent user and assistant entries, without private tools, credentials or grants.
+function M.thread(row)
+    if row.fresh then return {} end
+    local entries = { { role = "user", content = row.task, at = row.at } }
+    for _, part in ipairs(row.dialogue or {}) do
+        entries[#entries + 1] = { role = part.role, content = part.content, at = part.at }
+    end
+    if row.answer ~= "" then
+        entries[#entries + 1] = { role = "assistant", content = row.answer, at = row.finished or row.answered or row.at }
+    end
+    return entries
+end
+
+-- Retain the last answer before a new message arrives on the same thread.
+--@param row table Durable conversation summary.
+--@param text string|nil Optional user follow-up or guidance accepted by the loop.
+--@return nil No return value.
+--@effect Extends the visible dialogue and moves the current answer into it.
+local function advance(row, text)
+    local dialogue = row.dialogue or {}
+    row.dialogue = dialogue
+    if row.answer ~= "" then
+        dialogue[#dialogue + 1] = { role = "assistant", content = row.answer, at = row.finished or row.answered or row.at }
+        row.answer = ""
+    end
+    if text then dialogue[#dialogue + 1] = { role = "user", content = text, at = os.time() } end
+    row.answered = nil
+end
+
+-- Restore a rejected message to its originating editor without touching the primary draft.
+--@param row table Child destination.
+--@param text string Text which was not consumed.
+--@return nil No return value.
+--@effect Marks a draft for the panel to merge on its next update.
+function M.restore(row, text)
+    row.returned = row.returned and (row.returned .. "\n\n" .. text) or text
+end
+
+-- Check whether closing the parent would discard any unsubmitted child messages.
+--@param chat table Parent chat, including its optional new assignment editor.
+--@return boolean True if closing needs a draft warning.
+function M.drafts(chat)
+    if chat.fresh and (chat.fresh.draft or chat.fresh.returned) then return true end
+    for _, row in ipairs(chat.session.workers or {}) do
+        if row.draft or row.returned then return true end
+    end
+    return false
+end
+
+-- Read the real number of occupied process-wide slots, including background conversations.
+--@param none Uses the live scheduler counter.
+--@return integer Number of concurrently running children.
+function M.active()
+    return active
+end
+
 -- Reject invalid local assignments before opening credentials or consuming the draft.
 --@param agent table Issuing agent. Busy chats queue behind the current turn.
 --@param task string Trimmed text following the command.
+--@param row table|nil Selected child for guidance or continuation.
 --@return string|nil Localized message key on rejection, nil if the task can be submitted.
-function M.manual_issue(agent, task)
+function M.manual_issue(agent, task, row)
     local settings = agent.settings
     if not M.enabled(settings) then return "workers_off" end
     if not task:find("%S") or task:find("\0", 1, true) then return "workers_usage" end
     if #task > M.TASK_BYTES then return "workers_long" end
-    if permission.matrix(settings.permission, settings.user_rules).Read == "deny" then return "workers_denied" end
+    if row and (not M.owns(agent, row) or row.closed) then return "workers_missing" end
+    if row and row.ticket then return "workers_queued" end
+    local _, access = M.effective(settings, row or {})
+    if access.Read == "deny" then return "workers_denied" end
     if not agent.running and active >= math.min(M.MAX, settings.sub_limit or 3) then return "workers_full" end
 end
 
@@ -121,22 +202,26 @@ end
 -- Combine requested access and current parent restrictions, including the user's live custom rules.
 --@param parent table Parent settings with a named permission mode.
 --@param requested string|nil Model's per-task preference.
+--@param cap string|nil Additional user-selected restriction for this particular child.
 --@return string Effective preset or user for a restricted intersection.
 --@return table Effective capability matrix, independent of the parent's mutable values.
-function M.access(parent, requested)
+function M.access(parent, requested, cap)
     local policy = parent.sub_policy or "auto"
     local target = policy == "fixed" and parent.sub_mode or policy == "inherit" and parent.permission or requested
     if not target or target == "inherit" then target = parent.permission end
     local base = permission.matrix(parent.permission, parent.user_rules)
     local proposed = permission.matrix(target, parent.user_rules)
-    local rules, same, identical = {}, true, true
+    local ceiling = cap and permission.matrix(cap, parent.user_rules)
+    local rules, same, identical, capped = {}, true, true, ceiling ~= nil
     for _, axis in ipairs(permission.axes) do
         local a, b = base[axis], proposed[axis]
         rules[axis] = rank[a] >= rank[b] and a or b
+        if ceiling and rank[ceiling[axis]] > rank[rules[axis]] then rules[axis] = ceiling[axis] end
+        if ceiling and rules[axis] ~= ceiling[axis] then capped = false end
         if rules[axis] ~= a then same = false end
         if rules[axis] ~= b then identical = false end
     end
-    return same and parent.permission or identical and target or "user", rules
+    return same and parent.permission or identical and target or capped and cap or "user", rules
 end
 
 -- Check the nested task schema again at dispatch, even for a tool the model invented.
@@ -172,8 +257,8 @@ end
 --@effect Replaces policy references only on change, invalidating stale grants without mutating parent settings.
 function M.sync(child)
     local source, target = child.parent.settings, child.settings
-    local mode, rules = M.access(source, child.record.requested)
-    local altered = target.permission ~= mode
+    local mode, rules = M.effective(source, child.record)
+    local altered = target.permission ~= mode or target.user_rules == source.user_rules
     for _, axis in ipairs(permission.axes) do
         if not target.user_rules or target.user_rules[axis] ~= rules[axis] then altered = true end
     end
@@ -236,6 +321,16 @@ end
 --@return boolean True for a live child.
 --@effect Cancels only this worker's current request or tool and removes its matching prompt.
 function M.stop(parent, record)
+    if not M.owns(parent, record) then return false end
+    if record.ticket then
+        local ticket = record.ticket
+        ticket.withdrawn, record.ticket = true, nil
+        for i, input in ipairs(parent.queue) do
+            if input == ticket then table.remove(parent.queue, i) break end
+        end
+        changed(parent)
+        return true
+    end
     local child = parent.children and parent.children[record]
     if not child then return false end
     if parent.reviewer == child and parent.ui.dismiss_child then parent.ui.dismiss_child() end
@@ -264,13 +359,17 @@ end
 --@param child table Child holding the action gate.
 --@param request table Single proposed operation with a unique coroutine key.
 --@return nil No return value.
---@effect Binds the shared approval strip to this child, preserving only the current tool grant.
+--@effect Binds the shared approval strip to this child's identity and effective authority.
 function M.ask(child, request)
     local parent, record = child.parent, child.record
     parent.pending_question, parent.reviewer = request.key, child
     record.state = "wait"
+    local latest = record.dialogue and record.dialogue[#record.dialogue]
+    local note = latest and latest.role == "user" and latest.content or ""
+    local t = require("yaca.i18n").t
+    request.worker = t("multi_number", record.number) .. " · " .. record.mode
     request.description = "[" .. record.title .. "] " .. request.description
-    request.delegated = record.task
+    request.delegated = record.task .. (note ~= "" and "\nFollow-up: " .. note or "")
     changed(parent)
     parent.ui.ask(request)
 end
@@ -296,37 +395,79 @@ end
 --@param parent table Primary agent waiting for this batch.
 --@param group table Shared queue and batch completion state.
 --@param task table Validated child task including an optional title and requested mode.
+--@param target table|nil Verified destination for a user-initiated continuation.
 --@return table Child agent registered with the parent.
---@effect Adds one bounded inspection record to the parent and registers a new child turn.
-local function create(parent, group, task)
+--@effect Registers a fresh child loop without reusing a previous grant or live tool result.
+local function create(parent, group, task, target)
     local settings = {}
     for key, value in pairs(parent.settings) do settings[key] = value end
     settings.child, settings.control_mode, settings.control_modes, settings.sshd_model = true, "off", false, false
     local records = parent.session.workers
     local title = task.title and util.trim(task.title) or ""
     if title == "" then title = util.truncate(task.task:gsub("%c", " "), 68) end
-    local row = { title = title, task = task.task, requested = task.mode or "inherit", state = "running",
-        answer = "", trace = "", steps = 0, at = os.time() }
-    records[#records + 1] = row
+    local row = target or {}
+    local session = sessions.new(parent.session.workspace)
+    if not target or target.fresh then
+        row.title, row.task, row.requested = title, task.task, task.mode or "inherit"
+        row.fresh, row.answer, row.trace, row.steps, row.at = nil, "", "", 0, os.time()
+        row.number = #records + 1
+        records[#records + 1] = row
+    else
+        session.messages = M.thread(row)
+        advance(row, task.task)
+    end
+    row.state, row.finished, row.ticket, row.guides = "running", nil, nil, nil
+    row.preview, row.action, row.closed = nil, nil, nil
     local ui = { yield_batch = true, on_notice = ignore, on_reasoning = ignore, on_usage = ignore }
-    local child = group.loop.new(settings, sessions.new(parent.session.workspace), ui)
+    local child = group.loop.new(settings, session, ui)
     child.parent, child.group, child.record = parent, group, row
     parent.children[row] = child
     M.sync(child)
-    -- Stream only plain answer text into the transient detail preview, coalescing frequent updates.
+    -- Publish guidance only when the child has accepted it at an operation boundary.
+    --@param text string User text without commands or surrounding context.
+    --@param delivery string|nil Delivery route, absent for the initial assignment.
+    --@return nil No return value.
+    --@effect Records only accepted guidance and includes it in the report to the primary model.
+    function ui.on_submitted(text, delivery)
+        if not delivery then return end
+        advance(row, text)
+        child.guidance = util.clip_middle((child.guidance or "") .. text .. "\n", M.TASK_BYTES)
+        row.guides = #child.guides - 1
+        changed(parent)
+    end
+    -- Return unconsumed guidance to this child's private draft.
+    --@param guides table Pending messages in submission order.
+    --@param queue table Remaining explicit queued messages.
+    --@return nil No return value.
+    --@effect Retains unsent text across cancellation or a failed write.
+    function ui.on_return(guides, queue)
+        for _, text in ipairs(guides) do M.restore(row, text) end
+        for _, text in ipairs(queue) do M.restore(row, text) end
+        row.guides = nil
+    end
+    local fragments = {}
+    -- Coalesce streamed text once per interval. Background tokens never rebuild the switcher.
     --@param text string New visible fragment from this child.
     --@return nil No return value.
     --@effect Updates a bounded preview and arms at most one delayed redraw.
     function ui.on_text(text)
-        row.preview = util.clip_middle((row.preview or "") .. text, 6000)
+        fragments[#fragments + 1] = text
         if row.timer then return end
         -- Deliver the latest coalesced preview only while the child exists.
         --@param none Uses the parent and this row's live identity.
         --@return nil No return value.
-        --@effect Releases the pending timer reference and requests a panel update.
-        row.timer = sched.after(120, function()
+        --@effect Releases the pending timer reference and updates only this thread's visible suffix.
+        row.timer = sched.after(72, function()
             row.timer = nil
-            if parent.children and parent.children[row] then changed(parent) end
+            if not parent.children or parent.children[row] ~= child then return end
+            local text = (row.preview or "") .. table.concat(fragments)
+            fragments = {}
+            if not row.preview then
+                local _, last = text:find("^%s*[\r\n]")
+                if last then text = text:sub(last + 1) end
+            end
+            if text ~= "" then row.preview = util.clip_middle(text, 16000) end
+            if parent.ui.child_text then parent.ui.child_text(row) end
         end)
     end
     -- Capture the final plain answer of a completed model decision.
@@ -334,8 +475,12 @@ local function create(parent, group, task)
     --@return nil No return value.
     --@effect Replaces the transient stream and discards provider-only continuation data.
     function ui.on_assistant_end(reply)
-        row.preview = nil
-        if reply.text ~= "" then row.answer = util.clip_middle(reply.text, 16000) end
+        if row.timer then row.timer() row.timer = nil end
+        row.preview, fragments = nil, {}
+        if reply.text ~= "" then
+            advance(row)
+            row.answer, row.answered = util.clip_middle(reply.text, 16000), os.time()
+        end
         changed(parent)
     end
     -- Publish a short action label without copying shell arguments or tool output to the child record.
@@ -392,10 +537,11 @@ end
 --@param args table Validated array of independent task descriptions.
 --@param loop table Agent loop API passed by the caller to avoid a require cycle.
 --@param manual boolean|nil True only for the locally created assignment, never a model argument.
+--@param ticket table|nil In-memory dispatch ticket issued by the local editor only.
 --@return string Bounded ordered answers or a validation diagnostic.
 --@return boolean True when any child failed, stopped or could not be started.
 --@effect Schedules independent model requests and installs a parent cancellation callback until completion.
-function M.run(parent, args, loop, manual)
+function M.run(parent, args, loop, manual, ticket)
     local settings = parent.settings
     local limit = math.max(1, math.min(M.MAX, settings.sub_limit or 3))
     if not M.enabled(settings) or (not manual and not M.offer(settings, parent.session.messages)) then
@@ -404,11 +550,18 @@ function M.run(parent, args, loop, manual)
     if not M.valid(args.tasks, limit) or active + #args.tasks > limit then
         return "Invalid tasks or insufficient free subagent slots. Limit: " .. limit, true
     end
+    local target = ticket and ticket.target
+    if target and (not manual or #args.tasks ~= 1 or ticket.withdrawn or target.ticket ~= ticket
+        or not M.owns(parent, target) or target.closed) then return "Assignment withdrawn.", true end
+    if target then
+        local _, access = M.effective(settings, target)
+        if access.Read == "deny" then return "The selected subagent no longer has read access.", true end
+    end
     local group = { key = "delegate:" .. tostring(parent), left = #args.tasks, loop = loop, action = {}, write = {} }
     local children = {}
     parent.session.workers = parent.session.workers or {}
     parent.children = {}
-    for _, task in ipairs(args.tasks) do children[#children + 1] = create(parent, group, task) end
+    for _, task in ipairs(args.tasks) do children[#children + 1] = create(parent, group, task, target) end
     active = active + #children
     -- Cancel the owned batch without touching another tab or its side question.
     --@param none Uses this batch's registered children.
@@ -418,15 +571,15 @@ function M.run(parent, args, loop, manual)
         for _, child in ipairs(children) do M.stop(parent, child.record) end
     end
     parent.canceller = cancel
-    changed(parent, manual and #parent.session.workers or nil)
+    changed(parent, manual and not target and #parent.session.workers or nil)
     -- Commit the assignments before the first child can contact the model or change a file.
     local published = parent.publish(parent)
-    for _, child in ipairs(children) do
+    for i, child in ipairs(children) do
         if not published or child.cancelled or parent.cancelled or parent.steered then
             child.cancelled = true
             child.ui.on_busy(false)
         else
-            local ok, accepted = pcall(loop.submit, child, child.record.task)
+            local ok, accepted = pcall(loop.submit, child, args.tasks[i].task)
             if not ok or not accepted then
                 child.failed = true
                 child.ui.on_busy(false)
@@ -439,14 +592,17 @@ function M.run(parent, args, loop, manual)
     if manual then
         local record = children[1].record
         local t = require("yaca.i18n").t
-        return t("subagents") .. " · " .. t("workers_" .. record.state) .. "\n" .. record.answer, record.state ~= "done"
+        local notes = children[1].guidance
+        return t("subagents") .. " · " .. t("workers_" .. record.state) .. "\n"
+            .. (notes and ("User guidance:\n" .. notes) or "") .. record.answer, record.state ~= "done"
     end
     local results, failed = {}, false
     for i, child in ipairs(children) do
         local record = child.record
         if record.state ~= "done" then failed = true end
         results[i] = ("%d. %s [%s]\n%s"):format(i, record.title, record.state,
-            util.clip_middle(record.answer, 28000 // #children))
+            util.clip_middle((child.guidance and ("User guidance:\n" .. child.guidance) or "") .. record.answer,
+                28000 // #children))
     end
     return table.concat(results, "\n\n"), failed
 end

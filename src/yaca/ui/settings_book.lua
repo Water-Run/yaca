@@ -61,7 +61,7 @@ M.topics = {
 分类排在页面上方，窗口较窄时改为下拉列表。设置写入 `config.ini`。标有星号的
 项目在重新启动后生效。
 
-设置页暂时收起导航栏。点击设置图标左侧的 **子代理**，会回到最近查看且仍打开
+设置页暂时收起导航栏。点击设置图标左侧的 **多代理面板**，会回到最近查看且仍打开
 的对话并展开面板。没有打开的对话时，这个按钮停用。
 
 - **常规**：界面语言，日期和时间格式，托盘与关闭方式，启动时检查更新，导航栏和
@@ -91,7 +91,7 @@ Click it again to return to the last other tab still open. The category list
 becomes a drop-down list in narrow windows. Changes are saved in `config.ini`.
 Starred items take effect after a restart.
 
-Settings temporarily hides navigation. Click **Subagents** beside the settings
+Settings temporarily hides navigation. Click **Multi-agent panel** beside the settings
 icon to open the pane in the last chat you viewed that is still open. The
 button is disabled when no chat is open.
 

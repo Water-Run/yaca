@@ -180,11 +180,22 @@ function M.encode(session, name, generation, updated, progress)
     if session.workers and #session.workers > 0 then
         out[#out + 1] = "  <Subagents>"
         for _, job in ipairs(session.workers) do
-            local row = "    <Child>" .. leaf("Title", job.title) .. leaf("Task", job.task)
-                .. leaf("State", job.state) .. leaf("Mode", job.mode) .. leaf("Requested", job.requested)
-                .. leaf("Started", job.at) .. leaf("Finished", job.finished or 0)
-                .. leaf("Steps", job.steps) .. leaf("Trace", job.trace) .. leaf("Answer", job.answer)
-                .. "</Child>"
+            local attributes = job.closed and ' closed="true"' or ""
+            if job.cap then
+                assert(job.cap == "readonly" or job.cap == "standard" or job.cap == "user", "invalid subagent ceiling")
+                attributes = attributes .. ' cap="' .. job.cap .. '"'
+            end
+            local parts = { "    <Child" .. attributes .. ">", leaf("Title", job.title), leaf("Task", job.task),
+                leaf("State", job.state), leaf("Mode", job.mode), leaf("Requested", job.requested),
+                leaf("Started", job.at), leaf("Finished", job.finished or 0), leaf("Steps", job.steps),
+                leaf("Trace", job.trace), leaf("Answer", job.answer) }
+            -- Intermediate turns contain only visible text. Never serialize a child tool call or its arguments.
+            for _, entry in ipairs(job.dialogue or {}) do
+                assert(entry.role == "user" or entry.role == "assistant", "invalid subagent speaker")
+                parts[#parts + 1] = '<Turn role="' .. entry.role .. '" at="' .. count(tostring(entry.at)) .. '">'
+                    .. leaf("Content", entry.content) .. "</Turn>"
+            end
+            local row = table.concat(parts) .. "</Child>"
             fact_bytes = fact_bytes + #row
             assert(fact_bytes <= xml.LIMIT, "Context exceeds 32 MiB")
             out[#out + 1] = row
@@ -266,7 +277,18 @@ function M.decode(bytes)
             assert(({ done = true, error = true, stopped = true, paused = true, interrupted = true })[state],
                 "invalid subagent status")
             local finished = count(child(node, "Finished").value)
+            local cap = node.attrs.cap
+            assert(not cap or cap == "readonly" or cap == "standard" or cap == "user", "invalid subagent ceiling")
+            local dialogue = {}
+            for _, part in ipairs(node.children) do
+                if part.name == "Turn" then
+                    local role = part.attrs.role
+                    assert(role == "user" or role == "assistant", "invalid subagent speaker")
+                    dialogue[#dialogue + 1] = { role = role, content = child(part, "Content").value, at = count(part.attrs.at) }
+                end
+            end
             session.workers[i] = { title = child(node, "Title").value, task = child(node, "Task").value,
+                dialogue = dialogue, closed = node.attrs.closed == "true", cap = cap, number = i,
                 state = state, mode = child(node, "Mode").value, requested = child(node, "Requested").value,
                 at = count(child(node, "Started").value), finished = finished > 0 and finished or nil,
                 steps = count(child(node, "Steps").value), trace = child(node, "Trace").value,

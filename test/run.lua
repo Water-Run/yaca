@@ -1917,6 +1917,57 @@ test("interrupted subagent archive", function()
     equal(saved.workers[1].state, "interrupted")
     equal(saved.workers[1].task, "sample & trace")
     equal(#saved.messages, 1)
+    local row = saved.workers[1]
+    row.closed, row.cap, row.answer = true, "readonly", "second result"
+    row.draft = "PRIVATE_DRAFT"
+    row.dialogue = {
+        { role = "assistant", content = "first result", at = row.at },
+        { role = "user", content = "next <step>", at = row.at },
+    }
+    local again = context.encode(saved, saved.title, 2, os.time())
+    assert(not again:find("PRIVATE_DRAFT"))
+    local worker = context.decode(again).workers[1]
+    assert(worker.closed and worker.cap == "readonly" and worker.number == 1)
+    local thread = require("yaca.agent.delegate").thread(worker)
+    equal(#thread, 4)
+    equal(thread[2].content, "first result")
+    equal(thread[3].content, "next <step>")
+    equal(thread[4].content, "second result")
+    assert(not pcall(context.decode, (again:gsub('<Turn role="user"', '<Turn role="tool"'))))
+    assert(not pcall(context.decode, (again:gsub('cap="readonly"', 'cap="yolo"'))))
+end)
+
+-- Intersect every supported child ceiling with each parent and fixed policy without granting new rights.
+--@param none Uses only synthetic permission matrices.
+--@return nil No return value.
+--@error Rejects any axis below the required restriction or an inconsistent advertised mode.
+test("multi-agent authority intersections", function()
+    local delegate = require("yaca.agent.delegate")
+    local access = require("yaca.agent.permission")
+    local order = { allow = 1, review = 2, confirm = 3, deny = 4 }
+    local settings = { user_rules = { Read = "confirm", Write = "deny", Delete = "deny",
+        Shell = "allow", OutsideWorkspace = "review" } }
+    for _, main in ipairs(access.order) do
+        settings.permission = main
+        for _, policy in ipairs({ "inherit", "fixed", "auto" }) do
+            settings.sub_policy = policy
+            for _, mode in ipairs(access.order) do
+                settings.sub_mode = mode
+                for _, cap in ipairs({ false, "standard", "readonly", "user" }) do
+                    local child = { requested = mode, cap = cap }
+                    local effective, actual = delegate.effective(settings, child)
+                    local base = access.matrix(main, settings.user_rules)
+                    local requested = access.matrix(policy == "inherit" and main or mode, settings.user_rules)
+                    local ceiling = access.matrix(cap or "yolo", settings.user_rules)
+                    local advertised = access.matrix(effective, actual)
+                    for _, axis in ipairs(access.axes) do
+                        equal(order[actual[axis]], math.max(order[base[axis]], order[requested[axis]], order[ceiling[axis]]))
+                        equal(advertised[axis], actual[axis])
+                    end
+                end
+            end
+        end
+    end
 end)
 
 -- Check custom wire choices, URL completion and preservation of nonstandard routes.
