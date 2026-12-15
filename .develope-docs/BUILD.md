@@ -170,6 +170,7 @@ build/host/lua.exe test/shells.lua
 | `test/surface.lua` | 重复启动、文件转交、时钟、声音末项、空白草稿与 Markdown 返回 |
 | `test/trial.lua` | 临时对话、连接别名、URL 补全、自定义思考等级与历史隔离。第二参数为协议 |
 | `test/subagents.lua` | 第二参数为 openai 或 anthropic。手动派遣、忙时排队、仅手动模式、主对话汇报、中断恢复、并行请求、权限变更、停止及禁用时的历史 |
+| `test/ssh_pair.lua` | 在同一个隔离宿主中启动只监听回环的临时服务，内置客户端先拒绝错误指纹，再核对正确指纹、固定回显和退出码。停止后验证监听关闭 |
 | `test/large_context.lua` | 记录 XML 大小、目录扫描、读取及保存耗时，不含排版 |
 | `test/checkpoints.lua` | 大会话分段编码和后台提交时的计时器响应，验证过期版本、插入和停止时序 |
 | `test/shells.lua` | 运行本机可用的 Windows PowerShell 和 pwsh |
@@ -235,7 +236,7 @@ build/host/ssh_fixture.exe
 |---|---|
 | `yaca.exe --selftest-core <目录> <报告>` | 在临时目录里检查本地基础工具：中文路径、编辑、搜索、`cmd` 输出、超时终止、Lua |
 | `yaca.exe --selftest-net <URL> <报告> [代理]` | 内置 HTTPS 客户端完成一次 GET |
-| `yaca.exe --selftest-ui <目录>` | 捕获主窗口、各设置页、文本查看器等窗口及标签页 BMP 并逐张做布局审计，核对导引“入门 12 章 + 进阶 20 个主题”、解码 40 幅配图，报告写出 `guide chapters`、`layout issues` 和 `result=` 行 |
+| `yaca.exe --selftest-ui <目录>` | 默认在输出目录下新建随机命名的临时配置。捕获主窗口、各设置页、文本查看器等窗口及标签页 BMP 并逐张做布局审计，核对导引“入门 12 章 + 进阶 20 个主题”、解码 40 幅配图，报告写出 `guide chapters`、`layout issues` 和 `result=` 行 |
 | `yaca.exe --lua-stdio <指令上限> [extended]` | Lua 工具的子进程入口：从标准输入读取脚本，`extended` 时开放扩展库。可直接用于在目标机上验证 sqlite、re、csv、date 等模块 |
 | `yaca.exe --selftest-agent <接口> <openai\|anthropic> <目录> <报告>` | 对一个模型接口跑完整一轮：流式、工具调用、确认、回传结果 |
 

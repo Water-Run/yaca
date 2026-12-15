@@ -1,8 +1,8 @@
 /*
 Author: WaterRun
-Date: 2026-12-14
+Date: 2026-12-15
 File: sshd.c
-Description: Optional temporary SSH server on the statically linked Mbed TLS primitives: curve25519-sha256 key exchange, an ECDSA P-256 host key, AES-CTR with HMAC-SHA-256, password login and one session channel running cmd.exe through anonymous pipes. One listener thread and at most two session threads exist, and only after Lua starts the server.
+Description: Temporary SSH server using Mbed TLS for X25519 or P-256 key exchange, an ECDSA P-256 host key and AES-CTR with HMAC-SHA-256. At most two authenticated sessions use a single command channel each.
 */
 
 #include "yaca.h"
@@ -79,7 +79,11 @@ Description: Optional temporary SSH server on the statically linked Mbed TLS pri
 #define REASON_BY_APPLICATION 11
 #define REASON_NO_MORE_AUTH_METHODS 14
 
-static const char *const kex_names[] = { "curve25519-sha256", "curve25519-sha256@libssh.org" };
+#define KEX_CURVE "curve25519-sha256"
+#define KEX_CURVE_LIBSSH "curve25519-sha256@libssh.org"
+#define KEX_P256 "ecdh-sha2-nistp256"
+#define KEX_OFFER KEX_CURVE "," KEX_CURVE_LIBSSH "," KEX_P256
+static const char *const kex_names[] = { KEX_CURVE, KEX_CURVE_LIBSSH, KEX_P256 };
 static const char *const cipher_names[] = { "aes128-ctr", "aes192-ctr", "aes256-ctr" };
 static const unsigned cipher_bits[] = { 128, 192, 256 };
 static const char *const key_names[] = { "ecdsa-sha2-nistp256" };
@@ -836,8 +840,7 @@ static int send_kexinit(sshd_session *s)
   if (random_fill(s, cookie, sizeof(cookie))) return session_fail(s, "random generator failed");
   out_raw(s, cookie, sizeof(cookie));
   /* The strict key exchange marker is valid only in the first KEXINIT. */
-  out_text(s, s->kex_done ? "curve25519-sha256,curve25519-sha256@libssh.org"
-                          : "curve25519-sha256,curve25519-sha256@libssh.org,kex-strict-s-v00@openssh.com");
+  out_text(s, s->kex_done ? KEX_OFFER : KEX_OFFER ",kex-strict-s-v00@openssh.com");
   out_text(s, "ecdsa-sha2-nistp256");
   for (int i = 0; i < 2; ++i) out_text(s, "aes128-ctr,aes192-ctr,aes256-ctr");
   for (int i = 0; i < 2; ++i) out_text(s, "hmac-sha2-256");
@@ -854,15 +857,16 @@ static int send_kexinit(sshd_session *s)
   return send_packet(s);
 }
 
-/* Run X25519 with a fresh ephemeral key, as curve25519-sha256 (RFC 8731) requires.
+/* Perform RFC 5656 P-256 or RFC 8731 X25519 agreement with a fresh ephemeral pair.
  * @param s sshd_session* Session providing the random generator.
- * @param peer const_unsigned_char* Client public key, 32 bytes.
- * @param mine unsigned_char* Receives this server's public key, 32 bytes.
- * @param shared unsigned_char* Receives the 32-byte X25519 output.
+ * @param peer const_unsigned_char* Client point with validated wire length and encoding prefix.
+ * @param point_len size_t Negotiated public key length, 32 for X25519 or 65 for P-256.
+ * @param mine unsigned_char* Receives this server's public key in the negotiated encoding.
+ * @param shared unsigned_char* Receives the 32 bytes to convert into the SSH positive integer K.
  * @return int result Zero on success, -1 on an invalid point or an all-zero secret.
  * @effect Zeroizes the ephemeral private key.
  */
-static int x25519(sshd_session *s, const unsigned char *peer, unsigned char *mine, unsigned char *shared)
+static int agree_key(sshd_session *s, const unsigned char *peer, size_t point_len, unsigned char *mine, unsigned char *shared)
 {
   mbedtls_ecp_group group;
   mbedtls_ecp_point q, p;
@@ -875,19 +879,22 @@ static int x25519(sshd_session *s, const unsigned char *peer, unsigned char *min
   mbedtls_ecp_point_init(&p);
   mbedtls_mpi_init(&d);
   mbedtls_mpi_init(&z);
-  ret = mbedtls_ecp_group_load(&group, MBEDTLS_ECP_DP_CURVE25519);
+  int p256 = point_len == 65;
+  ret = mbedtls_ecp_group_load(&group, p256 ? MBEDTLS_ECP_DP_SECP256R1 : MBEDTLS_ECP_DP_CURVE25519);
+  if (!ret) ret = mbedtls_ecp_point_read_binary(&group, &p, peer, point_len);
+  if (!ret) ret = mbedtls_ecp_check_pubkey(&group, &p);
   if (!ret) ret = mbedtls_ecdh_gen_public(&group, &d, &q, mbedtls_ctr_drbg_random, &s->drbg);
-  if (!ret) ret = mbedtls_ecp_point_write_binary(&group, &q, MBEDTLS_ECP_PF_UNCOMPRESSED, &written, mine, 32);
-  if (!ret) ret = mbedtls_ecp_point_read_binary(&group, &p, peer, 32);
+  if (!ret) ret = mbedtls_ecp_point_write_binary(&group, &q, MBEDTLS_ECP_PF_UNCOMPRESSED, &written, mine, point_len);
   if (!ret) ret = mbedtls_ecdh_compute_shared(&group, &z, &p, &d, mbedtls_ctr_drbg_random, &s->drbg);
-  if (!ret) ret = mbedtls_mpi_write_binary_le(&z, shared, 32);
+  /* RFC 8731 uses the X25519 byte string verbatim. RFC 5656 uses the integer x-coordinate. */
+  if (!ret) ret = p256 ? mbedtls_mpi_write_binary(&z, shared, 32) : mbedtls_mpi_write_binary_le(&z, shared, 32);
   for (int i = 0; !ret && i < 32; ++i) any |= shared[i];
   mbedtls_mpi_free(&z);
   mbedtls_mpi_free(&d);
   mbedtls_ecp_point_free(&p);
   mbedtls_ecp_point_free(&q);
   mbedtls_ecp_group_free(&group);
-  return ret || written != 32 || !any ? -1 : 0;
+  return ret || written != point_len || !any ? -1 : 0;
 }
 
 /* Sign an exchange hash with the host key and encode the ecdsa-sha2-nistp256 signature blob.
@@ -931,19 +938,20 @@ static int host_sign(sshd_session *s, const unsigned char *hash, unsigned char *
   return ret ? -1 : 0;
 }
 
-/* Compute H for curve25519-sha256 over both versions, both KEXINITs, the host key, both public keys and K.
+/* Compute the exchange hash over both versions, both KEXINITs, the host key, both public keys and K.
  * @param s sshd_session* Session with both version strings and this server's KEXINIT.
  * @param client const_unsigned_char* Client KEXINIT payload.
  * @param client_len size_t Client KEXINIT length.
- * @param qc const_unsigned_char* Client public key, 32 bytes.
- * @param qs const_unsigned_char* Server public key, 32 bytes.
+ * @param qc const_unsigned_char* Client public key in wire form.
+ * @param qs const_unsigned_char* Server public key in wire form.
+ * @param point_len size_t Length of each encoded public key.
  * @param k const_unsigned_char* Shared secret already encoded as an mpint.
  * @param k_len size_t Encoded secret length.
  * @param out unsigned_char* Receives the 32-byte hash.
  * @return void result No return value.
  */
 static void exchange_hash(sshd_session *s, const unsigned char *client, size_t client_len, const unsigned char *qc,
-                          const unsigned char *qs, const unsigned char *k, size_t k_len, unsigned char *out)
+                          const unsigned char *qs, size_t point_len, const unsigned char *k, size_t k_len, unsigned char *out)
 {
   mbedtls_sha256_context hash;
   mbedtls_sha256_init(&hash);
@@ -953,8 +961,8 @@ static void exchange_hash(sshd_session *s, const unsigned char *client, size_t c
   hash_string(&hash, client, client_len);
   hash_string(&hash, s->kexinit, s->kexinit_len);
   hash_string(&hash, g_sshd.host_blob, SSHD_BLOB);
-  hash_string(&hash, qc, 32);
-  hash_string(&hash, qs, 32);
+  hash_string(&hash, qc, point_len);
+  hash_string(&hash, qs, point_len);
   mbedtls_sha256_update(&hash, k, k_len);
   mbedtls_sha256_finish(&hash, out);
   mbedtls_sha256_free(&hash);
@@ -993,7 +1001,7 @@ static int kex_run(sshd_session *s)
   sshd_reader r;
   const unsigned char *lists[10], *peer;
   size_t sizes[10], peer_len, client_len = s->payload_len, k_len, sig_len = 0;
-  unsigned char *client = NULL, shared[32], k[40], hash[32], qs[32], qc[32], sig[128], keys[6][32];
+  unsigned char *client = NULL, shared[32], k[40], hash[32], qs[65], sig[128], keys[6][32];
   int initial = !s->kex_done, result = -1, skip = 0, kex, host, enc_in, enc_out, mac_in, mac_out, comp_in, comp_out;
   int type;
   if (client_len < 17) return protocol_error(s, REASON_PROTOCOL_ERROR, "short KEXINIT");
@@ -1006,7 +1014,7 @@ static int kex_run(sshd_session *s)
   skip = (int)read_u8(&r);
   read_u32(&r);
   if (r.bad) { protocol_error(s, REASON_PROTOCOL_ERROR, "malformed KEXINIT"); goto done; }
-  kex = pick(lists[0], sizes[0], kex_names, 2);
+  kex = pick(lists[0], sizes[0], kex_names, (int)(sizeof(kex_names) / sizeof(kex_names[0])));
   host = pick(lists[1], sizes[1], key_names, 1);
   enc_in = pick(lists[2], sizes[2], cipher_names, 3);
   enc_out = pick(lists[3], sizes[3], cipher_names, 3);
@@ -1035,17 +1043,22 @@ static int kex_run(sshd_session *s)
   }
   reader_init(&r, s->payload + 1, s->payload_len - 1);
   peer = read_string(&r, &peer_len);
-  if (r.bad || peer_len != 32) { protocol_error(s, REASON_KEY_EXCHANGE_FAILED, "invalid client key"); goto done; }
-  memcpy(qc, peer, 32);
-  if (x25519(s, qc, qs, shared)) { protocol_error(s, REASON_KEY_EXCHANGE_FAILED, "key agreement failed"); goto done; }
-  /* RFC 8731: the X25519 output bytes are read as a big-endian integer K. */
+  int p256 = !strcmp(kex_names[kex], KEX_P256);
+  if (r.bad || r.left || peer_len != (p256 ? 65u : 32u) || (p256 && peer[0] != 4)) {
+    protocol_error(s, REASON_KEY_EXCHANGE_FAILED, "invalid client key");
+    goto done;
+  }
+  if (agree_key(s, peer, peer_len, qs, shared)) {
+    protocol_error(s, REASON_KEY_EXCHANGE_FAILED, "key agreement failed");
+    goto done;
+  }
   k_len = mpint_encode(shared, 32, k);
-  exchange_hash(s, client, client_len, qc, qs, k, k_len, hash);
+  exchange_hash(s, client, client_len, peer, qs, peer_len, k, k_len, hash);
   if (initial) memcpy(s->session_id, hash, 32);
   if (host_sign(s, hash, sig, &sig_len)) { protocol_error(s, REASON_KEY_EXCHANGE_FAILED, "host key signature failed"); goto done; }
   out_begin(s, MSG_KEX_ECDH_REPLY);
   out_string(s, g_sshd.host_blob, SSHD_BLOB);
-  out_string(s, qs, 32);
+  out_string(s, qs, peer_len);
   out_string(s, sig, sig_len);
   if (send_packet(s)) goto done;
   out_begin(s, MSG_NEWKEYS);

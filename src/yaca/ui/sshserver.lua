@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-14
+Date: 2026-12-15
 File: sshserver.lua
 Description: The temporary SSH server view of the Remote connections page: account and password, start and stop
 with a status lamp, host fingerprint and local addresses, a reachability check, the Windows Firewall rule, and
@@ -196,7 +196,8 @@ function M.create(form, settings, group)
             kit.mask(server.password, true)
         end
         if port ~= settings.sshd_port or user ~= settings.sshd_user then
-            config.change(settings, { sshd_port = port, sshd_user = user })
+            local saved, issue = config.change(settings, { sshd_port = port, sshd_user = user })
+            if not saved then refuse(tostring(issue), server.port) return end
         end
         local ok, err = sshd.start(settings, port, user, password)
         if not ok then failure = t("sshd_failed", tostring(err)) end

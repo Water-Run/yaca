@@ -88,7 +88,7 @@ CLI、自检和 Lua 子进程不争用交互窗口。
 | `ui/viewer.lua` | 只读文本查看器，取代原代码编辑器。按约 128 KB 在换行处分页，按偏移读取当前页；后台每次读 1 MiB 统计行数和页起点。高亮自动、关闭或指定语言，过长的页面不着色。二进制文件拒绝打开，Markdown 可切到排版阅读器，命令行或拖放的非 Markdown、非压缩包文件在这里打开 |
 | `ui/prompts.lua`、`agent/prompt.lua` | 提示词页：五种风格、`prompt.RULES` 常设规则、上下文压缩阈值（50–95 %，默认 75 %，即时生效）和只读的本机环境提示。风格、规则和 User 附加提示词在启动时冻结进 `settings.startup.prompt`，运行期间提示词前缀不变，服务端可复用缓存 |
 | `ui/runtime.lua`、`remote.lua` | 控制 Lua 运行预算、扩展库、解释器顺序和多个远程配置。按别名隔离附加说明 |
-| `ui/remote.lua`、`ui/sshserver.lua`、`sshd.lua`、`native/sshd.c` | 远程连接页分为连接列表和临时 SSH 服务器两个标签。服务器只在点击或模型动作后启动，端口和用户名存入 `[SSHServer]`，密码只在内存，主机密钥存为数据文件夹的 `sshd_host_key`。curve25519、ECDSA P-256、AES-CTR 与 HMAC-SHA-256，至多两个会话、每连接三次密码、空闲 10 分钟断开。可用性检查连接本机回环，防火墙规则经提权的 `netsh` 增删，退出程序时停止 |
+| `ui/remote.lua`、`ui/sshserver.lua`、`sshd.lua`、`native/sshd.c` | 远程连接页分为连接列表和临时 SSH 服务器两个标签。端口和用户名存入 `[SSHServer]`，主机密钥存为数据文件夹的 `sshd_host_key`。支持 [X25519](https://www.rfc-editor.org/rfc/rfc8731.html) 与 [ECDH P-256](https://www.rfc-editor.org/rfc/rfc5656.html)，使用 ECDSA P-256 主机密钥、AES-CTR 与 HMAC-SHA-256。至多两个会话、每连接三次密码、空闲 10 分钟断开。可用性检查连接本机回环，防火墙规则经提权的 `netsh` 增删，退出程序时停止 |
 | `datadir.lua` | 数据位置：`--data`、程序旁 `__yaca__`、`yaca-data.txt` 指针、`%LOCALAPPDATA%\yaca` 依次查找，首次运行在程序目录可写时用原地。切换时复制数据、原标准目录改名为 `.moved-时间` 后重启；恢复出厂设置把 `config.ini` 改名为 `.reset-时间`。数据在可移动磁盘时，同盘工作目录记为 `CONTEXT\~`。命令行查询只查找、不创建 |
 | `agent/scriptlib.lua`、`agent/scriptlib/`、`native/scriptlib*.c` | Lua 工具私有 `require` 的扩展库：sqlite、lpeg 与 re、regex（PCRE2，无 JIT）、csv、date、dump、xml、json、ini、text、path、hash、zlib、base64、diff、glob、archive、pe、只读 win、net、yaml、toml、fmt、url、version、uuid。较大的模块按需从 `scriptlib/` 载入，不搜索路径、不加载 DLL。sqlite 默认只读 |
 | `archive.lua`、`native/archive.c`、`ui/extract.lua` | ZIP 走专用校验，RAR、RAR5、CAB、TAR、TGZ 走静态 libarchive。统一检查路径和容量，在临时目录完成后一次改名 |

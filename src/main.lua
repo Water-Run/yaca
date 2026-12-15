@@ -65,8 +65,14 @@ end
 --@return integer Process exit code.
 --@effect Runs the user interface or a self-test.
 local function main()
-    -- Settle the data folder first; this also takes a --data pair out of the command line.
-    require("yaca.datadir").locate(argv)
+    -- A test must never initialize, display or rewrite the user's portable settings.
+    if argv[1] == "--selftest-ui" then
+        local util = require("yaca.util")
+        local path = util.join(argv[2] or "selftest", "profile-" .. util.hex(native.random_bytes(8)))
+        require("yaca.datadir").locate({ "--data", path })
+    elseif not (argv[1] or ""):match("^%-%-selftest%-") then
+        require("yaca.datadir").locate(argv)
+    end
     local app = require("yaca.app")
     local command = argv[1]
     if command == "--selftest-ui" then

@@ -940,7 +940,9 @@ whether sign-in succeeded.
 The second tab of the same page is the **Temporary SSH server**, also
 opened by **Tools > Temporary SSH server**. It lets another computer
 sign in to this one over SSH for a while and work at a command prompt,
-which suits remote assistance on a local network.
+which suits remote assistance on a local network. You can also use yaca
+on the other computer as the SSH client. Add a connection there and
+check the host fingerprint before running a command.
 
 1. Check the **Port** (2222 by default) and the **User name** (the
    current Windows account by default). Click **Generate** for a random

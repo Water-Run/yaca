@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-12
+Date: 2026-12-15
 File: ssh.lua
 Description: Verify the native client against a private loopback fixture. No user profile, external address or actual command interpreter is involved.
 ]]
@@ -24,12 +24,12 @@ local function ignore(cancel) end
 --@effect Opens only local test sessions. Never invokes a remote command interpreter.
 --@error Raises on accidental exposure, pin bypass or lost output.
 local function exercise()
-    local context = { ssh = target, set_canceller = ignore }
+    local context = { ssh = { target }, set_canceller = ignore }
     assert(ssh.ready(target))
-    local definitions = tools.definitions("standard", nil, {}, target)
+    local definitions = tools.definitions("standard", nil, {}, context.ssh)
     assert(#definitions == 10 and definitions[10].name == "ssh")
     assert(not require("yaca.json").encode(definitions):find("fixture-only", 1, true))
-    assert(#tools.definitions("readonly", nil, {}, target) == 3)
+    assert(#tools.definitions("readonly", nil, {}, context.ssh) == 3)
     local args = { command = "fixture-message", target = "fixture", timeout = 10 }
     target.fingerprint = "SHA256:" .. string.rep("A", 43)
     local message, denied = ssh.run(context, args)

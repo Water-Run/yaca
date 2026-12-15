@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-13
+Date: 2026-12-15
 File: control_targets.lua
 Description: Use a loopback model with manual approval to verify application commands keep their original target while the user visits the issuing conversation.
 ]]
@@ -22,10 +22,14 @@ local permissions = "[Agent]\r\nApplicationAccess=control\r\nDefaultMode=User\r\
 --@error Rejects a missing pending task or a stand-alone confirmation window.
 local function propose(main, peer, id, action, value)
     f.answer(peer, f.stream("openai", nil, { { "yaca", { action = action, value = value }, id } }))
-    f.wait(180)
-    if not f.find(main, "YacaWindow", "Approval needed") then
-        f.click(main, "Approval needed · SELF_CONTROL")
+    -- The pending approval can arrive on either the visible editor or a background tab.
+    --@param none Uses the window of the issued action.
+    --@return string|nil Visible approval location, or nil while the checkpoint is saving.
+    local function location()
+        if f.find(main, "YacaWindow", "Approval needed") then return "editor" end
+        if f.find(main, "Button", "Approval needed · SELF_CONTROL") then return "tab" end
     end
+    if f.until_ready(location, "approval for " .. id) == "tab" then f.click(main, "Approval needed · SELF_CONTROL") end
     local panel = f.control(main, nil, "Approval needed")
     assert(op(main, "enabled") == 1 and not f.find(0, "YacaWindow", nil, 2))
     return panel
@@ -75,7 +79,7 @@ local function done(main, peer)
     f.answer(peer, f.stream("openai", "CONTROL_COMPLETE"))
     f.wait(280)
     if not f.find(main, "Button", "Send") then f.menu(main, 1008) end
-    f.expect(main, "CONTROL_COMPLETE")
+    f.finished(main, "CONTROL_COMPLETE")
     op(main, "close")
     f.exit(0)
 end

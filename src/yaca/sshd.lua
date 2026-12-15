@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-14
+Date: 2026-12-15
 File: sshd.lua
 Description: Control of the optional temporary SSH server. Wraps the native listener, keeps the password only in memory for this run and stores the host key as sshd_host_key in the data folder.
 ]]
@@ -51,7 +51,7 @@ function M.generate(length)
     return table.concat(out)
 end
 
--- Start listening on all IPv4 addresses. The host key is created on the first start.
+-- Publish a password only after the corresponding listener actually starts.
 --@param settings table Loaded settings with data_dir.
 --@param port integer TCP port from 1 to 65535.
 --@param user string Login name, compared without ASCII case.
@@ -61,8 +61,9 @@ end
 --@return string|nil Failure message.
 --@effect Starts native threads and may write the host key file.
 function M.start(settings, port, user, password, loopback)
-    M.password = password
-    return native.sshd_start(port, user, password, M.key_path(settings), loopback == true)
+    local ok, err = native.sshd_start(port, user, password, M.key_path(settings), loopback == true)
+    if ok then M.password = password end
+    return ok, err
 end
 
 -- Stop the listener, disconnect every client and end their processes.
@@ -96,6 +97,7 @@ end
 function M.shutdown()
     sched.off("sshd", 0)
     native.sshd_stop()
+    M.password = ""
 end
 
 -- Connect to the listener from this computer and read its identification line.

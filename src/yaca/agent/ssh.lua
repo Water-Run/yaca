@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-12
+Date: 2026-12-15
 File: ssh.lua
 Description: Resolve configured SSH targets by unique alias. User notes, RDP records, host pins and local authentication material never become model arguments.
 ]]
@@ -60,7 +60,6 @@ end
 --@return table Public SSH aliases, in configuration order.
 function M.aliases(rows)
     if not rows then return {} end
-    if rows.alias then rows = { rows } end
     local names = {}
     for _, row in ipairs(rows) do
         if M.target(rows, row.alias) == row then names[#names + 1] = row.alias end
