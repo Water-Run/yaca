@@ -38,9 +38,16 @@ f.case("Hover actions, live rename, list selection and documentation", function(
     local dock = f.control(main, nil, "Navigation")
     local recent = f.control(dock, "ListBox")
     local list = sessions.list(data)
+    -- A cold catalog can be published after the navigation window becomes visible.
+    --@param none Uses the two saved fixture conversations.
+    --@return boolean True when both history rows are ready for pointer input.
+    f.until_ready(function() return op(recent, "count") == #list end, "saved history rows")
     op(recent, "bookmark", 1)
-    f.wait(350)
-    assert(config.load(data).marked[list[1].hash] and op(main, "text") == "New chat  -  yaca")
+    -- Wait for the actual bookmark commit, independently of disk or desktop load.
+    --@param none Uses the newest saved row and the isolated settings directory.
+    --@return boolean True once the selected conversation has a stored bookmark rank.
+    f.until_ready(function() return config.load(data).marked[list[1].hash] ~= nil end, "bookmark saved")
+    assert(op(main, "text") == "New chat  -  yaca", "bookmark activated a chat")
     local splitter = f.control(main, "Button", "Resize navigation pane")
     local width = op(dock, "width")
     local origin = op(splitter, "left")

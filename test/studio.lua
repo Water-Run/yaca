@@ -112,7 +112,7 @@ f.case("Integrated Lua, editor and shell preferences", function(root, data)
     for _, entry in ipairs(native.fs_list(data)) do assert(not entry.name:match("lua%-.*%.tmp$")) end
     op(editor, "text", "")
     f.wait(410)
-    local page = f.menu(main, 1022, "Text viewer")
+    local page = f.menu(main, 1022, "View code/text")
     f.control(page, "Static", "Click Open... to choose a file. Files are read only and never changed.")
     f.menu(main, 1023, "Git repository")
     op(main, "close")

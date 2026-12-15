@@ -211,9 +211,9 @@ Edit      Undo, cut, copy, paste, delete, select all or find text.
 View      Show the navigation pane, focus the editor or switch tabs.
 Chat      Ask a side question, mark a chat, stop or resume a task, inspect
           permissions or copy a reply.
-Tools     Open the Markdown or text viewer, command shells, Lua, the
-          archive tool, the Git repository viewer or the temporary SSH
-          server.
+Tools     Read Markdown, view code or text, or open the command shells,
+          Lua, the archive tool, the Git repository viewer or the
+          temporary SSH server.
 Settings  Open each settings category or the configuration file, or
           restart as administrator.
 Help      Read Getting started, review commands and shortcuts or check for
@@ -1039,22 +1039,22 @@ the server appears in the chat and is saved with the conversation file.
    server only when needed, stop it as soon as you are done, and never
    open the port on an untrusted network.
 
-6.5 Text viewer
-~~~~~~~~~~~~~~~
+6.5 View code/text
+~~~~~~~~~~~~~~~~~~
 
-**Tools > Text viewer** shows a text file read-only
-with line numbers and never changes it. A large file is shown in pages
-of about 128 KB; turn them with the arrows at the bottom right. Lines
-are counted in the background, and the status line shows the path,
-encoding, size, current line range and counting progress. Binary files
-cannot be opened.
+Choose **Tools > View code/text...** and select a source file, log or
+other text file. The tab shows the original text with line numbers and
+is read-only. Large files are read on demand in pages of up to 128 KiB.
+Use the arrows at the bottom right to turn pages. Reading progress
+appears beside the page number. The status line shows the line range,
+encoding, size and path. Binary files cannot be opened.
 
-**Highlight** offers **Automatic**, **Off** or a chosen language;
-automatic highlighting follows the file type. **Highlight in the text
-viewer automatically** in **Settings > Appearance** sets the initial
-choice. Very long pages stay plain. To change the file, click **Open in
-Notepad**. For a Markdown file, **Formatted view** opens the reader
-described in section 7.5.
+Set **Highlight** to **Automatic**, **Off** or a language. Automatic
+highlighting follows the file type. Changing it keeps your place. Very
+long lines or pages stay plain. **Auto-highlight code and text** in
+**Settings > Appearance** sets the initial choice. To edit the file,
+click **Open in Notepad**. For Markdown files, **Markdown preview**
+shows the formatted document as described in section 7.5.
 
 A file dropped on ``yaca.exe`` or named on the command line also opens
 here.
@@ -1238,11 +1238,11 @@ and confirm. Changes made to files and the system remain.
 
 **Chat > View last reply** opens the reply in its own tab. Choose
 **Tools > Markdown viewer** or press ``Ctrl+M`` to open a file directly.
-In the text viewer, **Formatted view** uses the same tab. Click
-**Back to text viewer** or press ``Esc`` to return. A ``.md`` file
-dropped on ``yaca.exe`` or named at
-startup opens formatted directly. UTF-8 and local ANSI files up to
-2 MiB are supported.
+**View code/text...** opens the source first. **Markdown preview** uses
+the same tab. Click **Back to source** or press ``Esc`` to return.
+Dropping a ``.md`` file on ``yaca.exe`` or naming it at startup opens the
+formatted document directly. The reader supports UTF-8 and local ANSI
+files up to 2 MiB.
 
 .. code:: bat
 
@@ -1278,8 +1278,8 @@ Double-click the time bar or the text size slider to restore it.
 **High contrast** strengthens text and borders. **Text size** ranges
 from 80% to 150%. yaca prefers sans-serif text and monospace code and
 falls back to the fonts available. A star marks a font or size change
-until yaca restarts or the choice is restored. **Highlight in the text
-viewer automatically** is selected by default; see section 6.5.
+until yaca restarts or the choice is restored. **Auto-highlight code and
+text** is selected by default. See section 6.5.
 
 Under **Conversation**, **Message time** places the time beside the
 sender's name or at the right end of that line. **Reasoning** folds the
@@ -1418,7 +1418,7 @@ command as plain text, start it with two slashes, as in ``//model 2``.
 ``/rename Check log``       Rename this conversation
 ``/tab 2``, ``/move 1``     Choose tab two or move this tab to the start
 ``/theme dark``             Use dark colors
-``/view``, ``/editor``      Open the text viewer
+``/view``, ``/editor``      Switch to the View code/text tab
 ``/markdown``                Open the Markdown viewer
 ``/shells``, ``/lua``       Open the command shells or Lua page
 ``/zip``, ``/git``          Open the archive reader or Git history

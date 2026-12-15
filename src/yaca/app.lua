@@ -1258,9 +1258,9 @@ local function on_menu(app, id)
     elseif id == menu.more then
         -- The first five entries stay on the first level; the rest open from More.
         local actions = { "new", "workspace", "add_workspace", "about", "updates",
-            "open", "marked", "options", "editor", "git", "help", "shortcuts" }
+            "open", "marked", "options", "view_file", "git", "help", "shortcuts" }
         local key = native.ui_popup(deck.more, { t("new"), t("folders"), t("workspace_new"), t("about_short"), t("updates"),
-            t("history"), t("marked"), t("options"), t("viewer_title"), t("menu_git"), t("guide_title"), t("shortcuts") }, false,
+            t("history"), t("marked"), t("options"), t("viewer_title") .. "...", t("menu_git"), t("guide_title"), t("shortcuts") }, false,
             { "chat", "folder", "plus", "info", "update", "search", "mark", "settings", "file", "folder", "home", "keyboard" },
             6, t("more_pages"))
         if actions[key] then navigate(actions[key]) end
@@ -1286,9 +1286,6 @@ local function on_menu(app, id)
     elseif id == menu.data then
         local ok, err = native.ui_file(owner, app.settings.data_dir, "folder")
         if not ok then native.ui_message(owner, t("about_data"), tostring(err), "error") end
-    elseif id == menu.editor then
-        local tab = utility(app, "viewer", t("viewer_title"), "file", false)
-        if tab then tab.viewer = require("yaca.ui.viewer").show(tab, app.settings, nil) end
     elseif id == menu.zip then
         local tab = utility(app, "zip", t("zip"), "folder", false)
         if tab then require("yaca.ui.extract").show(tab, app.archive_path) end
@@ -1297,18 +1294,24 @@ local function on_menu(app, id)
         local path = chat and chat.session.workspace or app.workspace
         local tab = utility(app, "git:" .. path:lower(), t("git_title"), "folder", false)
         if tab then require("yaca.ui.git").show(tab, path) end
-    elseif id == menu.document then
-        -- A Markdown file given on the command line opens formatted, any other file in the text viewer.
-        local document = app.document
-        app.document = nil
-        if not document or require("yaca.ui.ink").language(util.basename(document)) == "md" then
-            rendered_reader(app, owner)(document)
-            return
+    elseif id == menu.document or id == menu.view_file or id == menu.editor then
+        local path, file
+        if id == menu.document then
+            path, app.document = app.document, nil
+            if not path or require("yaca.ui.ink").language(path) == "md" then
+                rendered_reader(app, owner)(path)
+                return
+            end
+        end
+        -- Page navigation reselects the tab. Explicit file actions choose a file before changing tabs.
+        local viewer = require("yaca.ui.viewer")
+        if id ~= menu.editor then
+            file = viewer.open(owner, path)
+            if not file then return end
         end
         local tab = utility(app, "viewer", t("viewer_title"), "file", false)
-        if tab then tab.viewer = require("yaca.ui.viewer").show(tab, app.settings, nil) end
-        local open = deck.active and deck.active.viewer
-        if open then open.open(document) end
+        if tab then tab.viewer = viewer.show(tab, app.settings) end
+        if file and deck.active and deck.active.viewer then deck.active.viewer(file) end
     elseif id == menu.settings_toggle then
         if selected.key == "options" then
             local previous = tabs.recent(deck, false)
@@ -2344,7 +2347,7 @@ function M.start(argv)
             on_menu(app, window.MENU.document)
         end
     elseif argv[1] and argv[1]:sub(1, 2) ~= "--" then
-        -- Any other file dropped on yaca.exe, such as a log, opens in the text viewer.
+        -- Any other file dropped on yaca.exe, such as a log, opens as source text.
         local file = native.fs_full_path(argv[1])
         local info = file and native.fs_stat(file)
         if info and not info.dir then

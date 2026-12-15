@@ -154,12 +154,12 @@ message.
 
     { id = "trouble_tools",
       zh = { "排错：操作确认、文件与工具", [[
-下列提示出现在操作确认、文本查看器、Markdown 排版视图、解压缩、交互式终端和
+下列提示出现在操作确认、查看代码/文本、Markdown 预览、解压缩、交互式终端和
 Lua 页面中。
 ]] },
       en = { "Troubleshooting: approvals, files and tools", [[
-These messages appear during approvals and in the text viewer, the formatted
-Markdown view, the archive tool, the interactive terminal and the Lua page.
+These messages appear during approvals and in View code/text, Markdown
+preview, the archive tool, the interactive terminal and the Lua page.
 ]] },
       entries = {
           { "review_timeout",
@@ -175,8 +175,8 @@ Markdown view, the archive tool, the interactive terminal and the Lua page.
             "操作的完整内容无法显示，程序已直接拒绝。查看对话中最近的工具结果，请模型改为范围更小、能够完整核对的操作。",
             "The full operation could not be displayed, so yaca refused it. Look at the latest tool results and ask the model for a smaller operation that can be checked in full." },
           { "code_limit",
-            "Lua 页面只打开不超过 2 MB 的脚本。查看大文件请用 **工具 > 文本查看器**，它按页读取；也可以让模型按行分段读取，或用内置 Lua 统计。",
-            "The Lua page opens scripts of up to 2 MB. To look at a large file, use **Tools > Text viewer**, which reads it in pages, or have the model read it in ranges of lines or count with the built-in Lua." },
+            "Lua 页面只打开不超过 2 MB 的脚本。查看大文件请用 **工具 > 查看代码/文本...** 按页读取，也可以让模型按行分段读取，或用内置 Lua 统计。",
+            "The Lua page opens scripts of up to 2 MB. Use **Tools > View code/text...** to read large files in pages. You can also ask the model to read ranges of lines or count with the built-in Lua." },
           { "code_conflict",
             "打开之后，磁盘上的文件被其他程序或模型改动或删除了。用 **另存为** 把编辑内容保存为新文件，再比较两份内容。",
             "The file on disk was changed or deleted by another program or by the model after you opened it. Use **Save as** to keep your edits in a new file, then compare the two." },
@@ -208,8 +208,8 @@ Markdown view, the archive tool, the interactive terminal and the Lua page.
             "在交互式终端中，当前解释器的代码页无法表示命令里的某些字符，常见于在 CMD 中输入其他语言的文字。改用 pwsh，或把文件名等内容改写为 ASCII 字符。",
             "In the interactive terminal, the code page of the current shell cannot represent some characters of the command, which is common when typing other languages in CMD. Switch to pwsh, or write names in ASCII." },
           { "terminal_limit",
-            "一条命令的输出超过了 4 MiB，进程已停止。缩小范围，或者把输出重定向到文件，再用文本查看器查看。",
-            "The output of a command exceeded 4 MiB and the process was stopped. Narrow the command, or redirect its output to a file and open that in the text viewer." },
+            "一条命令的输出超过了 4 MiB，进程已停止。缩小范围，或者把输出重定向到文件，再用 **工具 > 查看代码/文本...** 打开。",
+            "The output of a command exceeded 4 MiB and the process was stopped. Narrow the command, or redirect its output to a file and open it with **Tools > View code/text...**." },
           { "lua_unavailable",
             "**设置 > Lua** 中的工作目录无法访问。核对路径和磁盘连接，或改用一个现有的文件夹。",
             "The working folder on the **Settings > Lua** page cannot be reached. Check the path and the disk connection, or choose an existing folder." },

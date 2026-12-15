@@ -84,8 +84,8 @@ CLI、自检和 Lua 子进程不争用交互窗口。
 | `ui/dialogs.lua` | 模型设置、连接测试和对话检索。有效设置原子写入后更新共享状态 |
 | `ui/question.lua` | 随问窗口单独保存输入、最近八项临时答复和正在进行的请求。复用问题只填写空白草稿，关闭释放窗口及计时器 |
 | `agent/control.lua`、`ui/operations.lua` | 按实时策略解释具名操作，复用标签、设置和阅读器的控制器。窗口句柄、凭据、提权和审批入口不对模型开放。`mode` 动作另需常规页的单独开关（默认关闭），`ssh_server` 动作受服务器标签的开关约束（默认开启），启动服务器还要求 Shell 未被禁止。`view` 报告打开的对话框、正文绘制状态、截断的控件和近期界面错误 |
-| `ui/source.lua`、`text.lua` | 共用 RichEdit 源码缓冲区，供 Lua 页和文本查看器使用，行号列读取可见行的实际位置。原编码往返不一致时拒绝覆盖 |
-| `ui/viewer.lua` | 只读文本查看器，取代原代码编辑器。按约 128 KB 在换行处分页，按偏移读取当前页；后台每次读 1 MiB 统计行数和页起点。高亮自动、关闭或指定语言，过长的页面不着色。二进制文件拒绝打开，Markdown 可切到排版阅读器，命令行或拖放的非 Markdown、非压缩包文件在这里打开 |
+| `ui/source.lua`、`text.lua` | Lua 页和只读代码页共用编解码与语法高亮。行号列读取可见行的实际位置。编辑时原编码往返不一致则拒绝覆盖 |
+| `ui/viewer.lua` | “查看代码/文本...”先选文件，再复用只读标签。每次读取最多 128 KiB，优先在行末切页。仅保留当前页文本和已走过的页边界，切换高亮只改格式。Markdown 原文可在同一标签预览并返回。命令行或拖放的 Markdown 默认排版，其他普通文件显示原文 |
 | `ui/prompts.lua`、`agent/prompt.lua` | 提示词页：五种风格、`prompt.RULES` 常设规则、上下文压缩阈值（50–95 %，默认 75 %，即时生效）和只读的本机环境提示。风格、规则和 User 附加提示词在启动时冻结进 `settings.startup.prompt`，运行期间提示词前缀不变，服务端可复用缓存 |
 | `ui/runtime.lua`、`remote.lua` | 控制 Lua 运行预算、扩展库、解释器顺序和多个远程配置。按别名隔离附加说明 |
 | `ui/remote.lua`、`ui/sshserver.lua`、`sshd.lua`、`native/sshd.c` | 远程连接页分为连接列表和临时 SSH 服务器两个标签。端口和用户名存入 `[SSHServer]`，主机密钥存为数据文件夹的 `sshd_host_key`。支持 [X25519](https://www.rfc-editor.org/rfc/rfc8731.html) 与 [ECDH P-256](https://www.rfc-editor.org/rfc/rfc5656.html)，使用 ECDSA P-256 主机密钥、AES-CTR 与 HMAC-SHA-256。至多两个会话、每连接三次密码、空闲 10 分钟断开。可用性检查连接本机回环，防火墙规则经提权的 `netsh` 增删，退出程序时停止 |

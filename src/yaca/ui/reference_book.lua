@@ -252,7 +252,7 @@ conversations.
 | `文件夹路径` | 以该文件夹为工作目录启动 |
 | `文件.md` | 以排版视图打开 Markdown 文档 |
 | `压缩包` | 在解压缩工具中打开 ZIP、RAR、TAR、CAB 等压缩包 |
-| `其他文件` | 在文本查看器中打开，例如日志 |
+| `其他文件` | 以只读方式查看代码或文本，例如日志 |
 | `--data 文件夹` | 本次运行使用指定的数据文件夹 |
 | `--version` | 输出版本号 |
 | `--help` | 输出用法和可以打开的页面名 |
@@ -275,7 +275,7 @@ prompt, text output can be redirected to a file, for example
 | `folder` | Starts with that folder as the workspace |
 | `file.md` | Opens the Markdown document formatted |
 | `archive` | Opens a ZIP, RAR, TAR, CAB or similar archive in the archive tool |
-| `other file` | Opens it in the text viewer, for example a log |
+| `other file` | Opens code or text, such as a log, in a read-only tab |
 | `--data folder` | Uses the given data folder for this run |
 | `--version` | Prints the version |
 | `--help` | Prints the usage and the page names that can be opened |

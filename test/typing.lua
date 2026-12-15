@@ -50,7 +50,7 @@ f.case("Command choices and literal delivery", function(root, data)
     assert(type_keys("/theme dark", 13) == "")
     for _, command in ipairs({ "/view", "/editor" }) do
         type_keys(command, 13)
-        f.control(main, nil, "Text viewer")
+        f.control(main, nil, "View code/text")
         op(main, "menu", 1006)
         f.wait(200)
         assert(not f.wire.request(120))

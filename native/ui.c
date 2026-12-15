@@ -7326,8 +7326,8 @@ static int l_ui_rdp(lua_State *L)
 /* Lua: ui_tokens(id, spans) replaces only text attributes without rewriting the user's document.
  * @param L lua_State* Editable RichEdit and bounded UTF-16 token spans with day and night RGB values.
  * @return int result No values.
- * @effect Suspends undo recording during decoration. Restores selection, scroll position and change mask.
- * @ownership Releases both COM interfaces on every normal or unsupported path.
+ * @effect Batches layout and suspends undo during decoration. Restores selection, scroll position and change mask.
+ * @ownership Balances successful freezes and releases the document on every supported path.
  * @error Rejects stale handles and malformed span lists before entering the paint operation.
  */
 static int l_ui_tokens(lua_State *L)
@@ -7352,6 +7352,9 @@ static int l_ui_tokens(lua_State *L)
   SendMessageW(window, EM_EXGETSEL, 0, (LPARAM)&selection);
   LONG first_line = remember_view(window, &position);
   int held = redraw_hold(window);
+  /* WM_SETREDRAW alone still makes RichEdit lay out the document for every color range. */
+  LONG depth = 0;
+  int frozen = count > 0 && SUCCEEDED(doc->lpVtbl->Freeze(doc, &depth));
   SendMessageW(window, EM_SETBKGNDCOLOR, 0, palette(CANVAS, COLOR_WINDOW));
   CHARFORMAT2W format = {0};
   format.cbSize = sizeof(format);
@@ -7380,11 +7383,19 @@ static int l_ui_tokens(lua_State *L)
     SendMessageW(window, EM_SETCHARFORMAT, SCF_SELECTION, (LPARAM)&format);
   }
   SendMessageW(window, EM_EXSETSEL, 0, (LPARAM)&selection);
+  if (frozen) doc->lpVtbl->Unfreeze(doc, &depth);
   doc->lpVtbl->Undo(doc, tomResume, &undo);
   doc->lpVtbl->Release(doc);
   SendMessageW(window, EM_SETEVENTMASK, 0, mask);
   redraw_release(window, held);
   restore_view(window, &position, first_line);
+  /* On a long page the first scroll after thawing can round past the requested line.
+     Correct the residual in display lines without applying the scaled pixel offset again. */
+  LONG current = (LONG)SendMessageW(window, EM_GETFIRSTVISIBLELINE, 0, 0);
+  if (current != first_line) {
+    SendMessageW(window, EM_LINESCROLL, 0, first_line - current);
+    if (first_line > current) clamp_end(window);
+  }
   InvalidateRect(window, NULL, FALSE);
   return 0;
 }

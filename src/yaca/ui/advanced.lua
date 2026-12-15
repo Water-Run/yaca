@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-14
+Date: 2026-12-15
 File: advanced.lua
 Description: Bilingual text of the guide topics about working with yaca: a routine for on-site work, older Windows releases, the course of a task, long conversations and their files, and copying from replies. The handbook module numbers and assembles the topics.
 ]]
@@ -86,7 +86,7 @@ Windows XP 和 Windows Server 2003 通常没有 PowerShell，Windows 7 自带的
 ## 文字编码
 没有字节顺序标记的文本通常使用本机的 ANSI 代码页：简体中文系统为 GBK，繁体
 中文系统为 Big5。程序会把代码页告诉模型。读取旧日志出现乱码时，在要求中注明
-编码，例如“按 GBK 读取 backup.log”。文本查看器的状态栏显示它识别出的编码，可以
+编码，例如“按 GBK 读取 backup.log”。“查看代码/文本”状态栏显示识别出的编码，可以
 用来核对。
 
 ## 64 位 Windows 上的文件和注册表视图
@@ -123,8 +123,8 @@ the built-in Lua instead of long batch commands.
 Text without a byte order mark usually uses the ANSI code page of the system:
 GBK on Simplified Chinese Windows and Big5 on Traditional Chinese Windows.
 yaca tells the model the code page. If an old log appears garbled, name the
-encoding in your request, for example "read backup.log as GBK". The text
-viewer shows the encoding it detected in its status line.
+encoding in your request, for example "read backup.log as GBK". The
+**View code/text** status line shows the detected encoding.
 
 ## File and registry views on 64-bit Windows
 yaca is a 32-bit program, so its file tools and the commands it starts work in

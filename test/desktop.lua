@@ -27,6 +27,53 @@ local function temp(name)
     return util.join(scratch, name .. "-" .. util.hex(native.random_bytes(6)))
 end
 
+-- Verify byte and line boundaries by reassembling full source text from successive bounded reads.
+--@param none Uses a disposable file under the test staging directory.
+--@return nil No return value.
+--@effect Replaces a synthetic fixture with each encoding and boundary case.
+--@error Raises on skipped, duplicated or split characters, incorrect line offsets or binary input accepted as text.
+test("code and text page boundaries", function()
+    local viewer, codec = require("yaca.ui.viewer"), require("yaca.text")
+    local path, limit = temp("pages"), viewer.PAGE
+    local samples = {
+        { "UTF-8", "" },
+        { "UTF-8", ("a"):rep(limit) },
+        { "UTF-8", ("a"):rep(limit - 1) .. "\r\n结束" },
+        { "UTF-8", ("b"):rep(limit - 2) .. "🚀" .. ("c"):rep(limit) .. "\nlast" },
+        { "UTF-8 BOM", ("行\r\n"):rep(30000) },
+        { "UTF-16 LE", ("上"):rep(limit // 2 - 2) .. "🚀\r\nend" },
+        { "UTF-16 BE", ("上"):rep(limit // 2 - 2) .. "🚀\r\nend" },
+        { "GBK", ("你"):rep(limit // 2 - 1) .. "x好\n" },
+    }
+    for _, sample in ipairs(samples) do
+        local bytes = assert(codec.encode(sample[2], sample[1]))
+        assert(native.fs_write(path, bytes))
+        local doc = { path = path, pages = { { offset = 0, line = 0 } } }
+        if sample[1] == "GBK" then doc.encoding = "GBK" end
+        local parts, lines = {}, 0
+        repeat
+            local n = #parts + 1
+            local start = doc.pages[n]
+            equal(start.line, lines)
+            assert(viewer.page(doc, n))
+            local following = doc.pages[n + 1]
+            local count = (following and following.offset or #bytes) - start.offset
+            assert(count <= limit and (count > 0 or #bytes == 0))
+            local _, breaks = doc.text:gsub("\n", "")
+            lines, parts[n] = lines + breaks, doc.text
+        until not following
+        equal(doc.progress, 100)
+        assert(table.concat(parts) == util.lf(sample[2]), sample[1] .. " page boundary")
+        assert(viewer.page(doc, 1))
+        assert(doc.text == parts[1])
+        if #bytes <= limit then equal(#parts, 1) end
+    end
+    assert(native.fs_write(path, "MZ\0\0\0"))
+    local rejected = { path = path, pages = { { offset = 0, line = 0 } } }
+    local ok, reason = viewer.page(rejected, 1)
+    assert(not ok and reason == "viewer_binary" and not rejected.text)
+end)
+
 -- Check each command prefix and keep partial ordinary text out of local dispatch.
 --@param none No arguments.
 --@return nil No return value.

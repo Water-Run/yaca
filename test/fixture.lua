@@ -168,6 +168,44 @@ function M.click(parent, caption, index)
     return id
 end
 
+-- Locate the filename edit nested in the standard Windows common dialog combo.
+--@param parent integer Window belonging to the disposable application.
+--@return integer|nil Editable child or nil before the dialog has initialized.
+local function filename(parent)
+    for _, child in ipairs(driver.op(parent, "children")) do
+        if driver.op(child, "class") == "ComboBox" then
+            local input = M.find(child, "Edit")
+            if input then return input end
+        end
+        local edit = filename(child)
+        if edit then return edit end
+    end
+end
+
+-- Fill one standard Windows file dialog with a generated path.
+--@param title string Expected picker title.
+--@param file string|nil Fixture-owned file, or nil to cancel.
+--@return nil No return value.
+--@effect Completes the file picker, including the standard missing-folder prompt.
+--@error Rejects a missing or disabled filename edit.
+function M.browse(title, file)
+    local picker = M.control(nil, "#32770", title)
+    M.wait(320)
+    -- Server 2008 can remember the first disposable directory after the fixture has removed it.
+    local missing = M.find(0, "#32770", "位置不可用") or M.find(0, "#32770", "Location is not available")
+    if missing and driver.op(picker, "enabled") == 0 then
+        driver.op(missing, "menu", 1)
+        -- Wait for the file picker to regain control after the missing-directory notice.
+        --@param none Uses the fixture-owned common dialog.
+        --@return boolean True after Windows accepts filename input again.
+        M.until_ready(function() return driver.op(picker, "enabled") == 1 end, "file picker enabled")
+    end
+    if not file then driver.op(picker, "menu", 2) return end
+    local path = assert(filename(picker) or M.find(picker, "Edit"), "missing filename edit")
+    driver.op(path, "text", file)
+    driver.op(picker, "menu", 1)
+end
+
 -- Invoke a shared application command and optionally wait for a named page.
 --@param main integer Main frame.
 --@param id integer Registered menu command.

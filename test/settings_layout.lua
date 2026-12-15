@@ -17,7 +17,8 @@ local op = driver.op
 local output = util.dirname(native.fs_exe_path())
 local guide = arg[4] == "guide"
 local illustrations = { options = "general", modes = "settings", connections = "connections", ssh = "ssh",
-    shells = "shells", lua = "lua", priorities = "priorities", choose = "providers", preset = "connection" }
+    shells = "shells", lua = "lua", priorities = "priorities", choose = "providers", preset = "connection",
+    appearance = "appearance" }
 assert(util.is_within(output, native.fs_full_path("build")) and util.basename(output):match("^display%-%x+$"))
 local data = config.data_dir()
 assert(not native.fs_stat(data) and fs.mkdirs(data), "fresh settings host required")
