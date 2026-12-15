@@ -35,6 +35,69 @@ function M.estimate(messages)
     return math.floor(bytes / 3)
 end
 
+-- Reserve space for a tool-free request including its system message and protocol framing.
+--@param window integer Configured context capacity in tokens.
+--@param system string Static request instructions.
+--@param messages table Complete messages offered to the model.
+--@return integer Estimated tokens available for output, zero when input alone fills the window.
+function M.text_space(window, system, messages)
+    return math.max(0, window - 32 - (#system + 2) // 3 - M.estimate(messages))
+end
+
+-- Limit a private request without mutating the selected connection or the next parent decision.
+--@param model_settings table Model request options.
+--@param free integer Positive output budget in tokens.
+--@return table Original options when they fit or an independent copy with a smaller output allowance.
+function M.fit(model_settings, free)
+    local requested = model_settings.max_tokens or 0
+    if requested == 0 and model_settings.protocol == "anthropic" then requested = 8192 end
+    if requested <= free then return model_settings end
+    local options = {}
+    for key, value in pairs(model_settings) do options[key] = value end
+    options.max_tokens = free
+    return options
+end
+
+-- Fit the newest protected tool batch even when search, shell or child output fills the window.
+--@param messages table Ordered active messages, including any historical summary.
+--@param capacity integer Context tokens after charging the system prompt and tool definitions.
+--@return table Wire view, sharing unmodified messages with the input.
+--@return integer Estimated remaining reply tokens, nonpositive when no useful request can fit.
+function M.request_view(messages, capacity)
+    local free = capacity - M.estimate(messages)
+    local last = #messages
+    if free >= 512 or last == 0 or messages[last].role ~= "tool" then return messages, free end
+    local lengths, total = {}, 0
+    for i = last, 1, -1 do
+        if messages[i].role ~= "tool" then break end
+        local bytes = #history.model_text(messages[i])
+        lengths[#lengths + 1], total = bytes, total + bytes
+    end
+    local room = free + total // 3
+    local budget = (room - math.min(512, room // 2)) * 3
+    if budget < 128 * #lengths or budget >= total then return messages, free end
+    -- Small results stay intact. Divide their unused share among the larger results.
+    table.sort(lengths)
+    local limit
+    for i, size in ipairs(lengths) do
+        limit = budget // (#lengths - i + 1)
+        if size > limit then break end
+        budget = budget - size
+    end
+    local view = table.move(messages, 1, last, 1, {})
+    for i = last - #lengths + 1, last do
+        local result = messages[i]
+        local text = history.model_text(result)
+        if #text > limit then
+            local copy = {}
+            for key, value in pairs(result) do copy[key] = value end
+            copy.content = util.clip_middle(text, limit)
+            view[i] = copy
+        end
+    end
+    return view, capacity - M.estimate(view)
+end
+
 -- Locate the last user request and the newest complete assistant/tool group.
 --@param messages table Paired session history.
 --@return integer Index of the last real user request, or zero.
@@ -144,7 +207,9 @@ function M.run(session, model_settings, context_window, hooks, trigger)
     end
     local budget = math.floor(context_window * 1.5)
     local request = { { role = "user", content = "Summarize this conversation:\n\n" .. transcript(older, budget) } }
-    local reply, err = model.complete(model_settings, M.SUMMARY_PROMPT, request, {}, { on_start = hooks.on_start })
+    local free = M.text_space(context_window, M.SUMMARY_PROMPT, request)
+    if free == 0 then return nil, "No room for a summary." end
+    local reply, err = model.complete(M.fit(model_settings, free), M.SUMMARY_PROMPT, request, {}, { on_start = hooks.on_start })
     if hooks.cancelled and hooks.cancelled() then return nil, "cancelled" end
     if not reply then return nil, err end
     if reply.stop_reason == "max_tokens" or #(reply.tool_calls or {}) > 0 then

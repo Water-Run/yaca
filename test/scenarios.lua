@@ -335,6 +335,38 @@ end
 cases.logs = cases.long
 cases.supervised = cases.long
 
+-- Compare repeated reads with a single scoped query over the same twelve generated logs.
+--@param root string Fresh installation.
+--@param data string Disposable profile.
+--@return nil No return value.
+--@effect Sends one extraction task. The model receives no expected identifier in the prompt.
+--@error Rejects missing files, swapped values, fabricated identifiers or a second operation.
+function cases.batch(root, data)
+    local main, work = start(root, data, { style = "DSH", context = 8192, steps = 3 })
+    local expected = {}
+    for i = 1, 12 do
+        local name = ("part%02d.log"):format(i)
+        local value = "EVENT_" .. util.hex(native.random_bytes(4))
+        local input = ("routine maintenance completed successfully\r\n"):rep(35) .. "event=" .. value .. "\r\n"
+        assert(native.fs_write(util.join(work, name), input, true))
+        expected[name] = value
+    end
+    local chat, answer, used = turn(main, data, "Use one search for event= across part*.log. " ..
+        "Return one line per file, with its exact filename and event value. Only use search.")
+    assert(used.search == 1 and #chat.messages == 4)
+    local result = chat.messages[3]
+    assert(result.name == "search" and not result.is_error)
+    for name, value in pairs(expected) do
+        assert(result.content:find(name .. ":36: event=" .. value, 1, true), "missing source line")
+        local matched = false
+        for line in answer:gmatch("[^\r\n]+") do
+            if line:find(name, 1, true) and line:find(value, 1, true) then matched = true break end
+        end
+        assert(matched, "wrong file and event pairing")
+    end
+    close(main)
+end
+
 -- Reopen the sole saved chat from a newly started portable copy.
 --@param root string Absolute path of the current installation.
 --@param work string Original workspace.

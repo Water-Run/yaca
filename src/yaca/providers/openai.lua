@@ -126,6 +126,9 @@ function M.feed(state, event_name, data, emit)
     if type(delta.tool_calls) == "table" then
         for _, part in ipairs(delta.tool_calls) do
             if not json.is_object(part) then return "Invalid streamed tool call." end
+            if #delta.tool_calls > 1 and json.value(part.index) == nil then
+                return "Missing index in a parallel tool batch."
+            end
             local position = math.tointeger(json.value(part.index) or 0)
             if not position or position < 0 or position >= 1024 then return "Invalid streamed tool index." end
             local index = position + 1

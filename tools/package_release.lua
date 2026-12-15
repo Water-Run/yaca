@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-13
+Date: 2026-12-15
 File: package_release.lua
 Description: Validate all public version markers and stage one audited Win32 GUI image with a separate GitHub release description, using only the existing Lua build host.
 ]]
@@ -36,6 +36,7 @@ local function check_version()
         ["src/yaca/app.lua"] = { 'M.VERSION = "' .. version .. '"' },
         ["src/yaca/http.lua"] = { 'M.USER_AGENT = "yaca/' .. version .. '"' },
         ["native/yaca.manifest"] = { 'name="WaterRun.yaca" version="' .. version .. '.0"' },
+        ["native/sshd.c"] = { '#define SSHD_VERSION "SSH-2.0-yaca_' .. version:match("^%d+%.%d+") .. '"' },
         ["native/yaca.rc"] = { "FILEVERSION " .. number, "PRODUCTVERSION " .. number,
             '"FileVersion", "' .. version .. '"', '"ProductVersion", "' .. version .. '"' },
     }
@@ -53,6 +54,7 @@ end
 --@error Rejects an unexpected architecture, an occupied release directory or failed publication.
 local function stage()
     local version, exe = check_version(), read("build/out/yaca.exe")
+    assert(#exe < 10000000, "The release image must be smaller than 10 MB")
     local offset = string.unpack("<I4", exe, 61) + 1
     assert(exe:sub(1, 2) == "MZ" and exe:sub(offset, offset + 5) == "PE\0\0\x4c\x01"
         and string.unpack("<I2", exe, offset + 24) == 0x10b and string.unpack("<I2", exe, offset + 92) == 2,

@@ -393,32 +393,9 @@ local function complete(agent, settings, context, hooks)
     for attempt = 1, 3 do
         if hooks.cancelled() then return nil, "cancelled" end
         contract(agent, context)
-        local messages = agent.session.messages
-        local free = agent.settings.context_window - context.overhead - compact.estimate(messages)
-        if context.reporting and free < 512 then
-            -- The newest result is protected from compaction. Shorten only its wire copy,
-            -- preserving the complete saved report for the chat and the right pane.
-            local result = messages[#messages]
-            local room = free + #result.content // 3
-            local bytes = (room - math.min(512, room // 2)) * 3
-            if bytes >= 128 and bytes < #result.content then
-                local copy = {}
-                for key, value in pairs(result) do copy[key] = value end
-                copy.content = util.clip_middle(result.content, bytes)
-                messages = table.move(messages, 1, #messages, 1, {})
-                messages[#messages] = copy
-                free = agent.settings.context_window - context.overhead - compact.estimate(messages)
-            end
-        end
+        local messages, free = compact.request_view(agent.session.messages, agent.settings.context_window - context.overhead)
         if free < 1 then return nil, "The estimated request exceeds the context window. Compact the conversation or start a new one." end
-        local requested = settings.max_tokens or 0
-        if requested == 0 and settings.protocol == "anthropic" then requested = 8192 end
-        local options = settings
-        if requested > free then
-            options = {}
-            for k, v in pairs(settings) do options[k] = v end
-            options.max_tokens = free
-        end
+        local options = compact.fit(settings, free)
         local sample = { tick = native.now_ms() }
         agent.request = sample
         local reply, err, delay = model.complete(options, context.system, messages, context.definitions, hooks)

@@ -252,9 +252,11 @@ test("anthropic stream", function()
     anthropic.feed(state, "message_start", '{"type":"message_start","message":{"usage":{"input_tokens":7}}}', emit)
     anthropic.feed(state, "content_block_start", '{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}', emit)
     anthropic.feed(state, "content_block_delta", '{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Ok"}}', emit)
+    anthropic.feed(state, "content_block_stop", '{"type":"content_block_stop","index":0}', emit)
     anthropic.feed(state, "content_block_start", '{"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"t1","name":"exec","input":{}}}', emit)
     anthropic.feed(state, "content_block_delta", '{"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"{\\"command\\":"}}', emit)
     anthropic.feed(state, "content_block_delta", '{"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"\\"ver\\"}"}}', emit)
+    anthropic.feed(state, "content_block_stop", '{"type":"content_block_stop","index":1}', emit)
     anthropic.feed(state, "message_delta", '{"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":3}}', emit)
     local reply = anthropic.finish(state)
     equal(reply.text, "Ok")
@@ -323,6 +325,7 @@ test("streamed batch integrity", function()
     local anth = anthropic.new_state()
     local block = '{"index":0,"content_block":{"type":"tool_use","name":"read","id":"r","input":{"path":"file"}}}'
     assert(not anthropic.feed(anth, "content_block_start", block, ignore))
+    assert(not anthropic.feed(anth, "content_block_stop", '{"index":0}', ignore))
     anth.stop_reason = "tool_use"
     equal(assert(anthropic.finish(anth)).tool_calls[1].arguments, '{"path":"file"}')
     anth.stop_reason = "refusal"
@@ -411,6 +414,23 @@ test("conversation metadata and delivery order", function()
     for _, value in ipairs({ "queue,queue,insert", "foo", ",", "insert,guide,queue,guide" }) do
         equal(table.concat(config.order(value), ","), "guide,insert,queue")
     end
+end)
+
+-- Bound auxiliary replies before sending them and preserve the original model connection.
+--@param none No arguments.
+--@return nil No return value.
+--@error Rejects an oversized question, an unclamped implicit Messages limit or changed preferences.
+test("tool-free request budgets", function()
+    local settings = { protocol = "anthropic", max_tokens = 0, context_window = 4096 }
+    local space = compact.text_space(settings.context_window, "sample", { { role = "user", content = ("a"):rep(9000) } })
+    assert(space > 0 and space < 1096)
+    equal(compact.fit(settings, space).max_tokens, space)
+    equal(settings.max_tokens, 0)
+    settings.max_tokens = 300
+    equal(compact.fit(settings, space).max_tokens, 300)
+    local side = require("yaca.agent.btw")
+    equal(side.space(settings, ("中"):rep(4096)), 0)
+    assert(side.space(settings, "short") > 1024)
 end)
 
 -- Compaction triggers by estimated size.
@@ -570,6 +590,82 @@ test("settings save failure", function()
     assert(not saved and err)
     equal(ini.get(settings.document, "Connection.1", "Name"), "original")
     equal(config.load(directory).model, "original")
+end)
+
+-- Distinguish the local port from other numbers and exercise timeout and stale-result cancellation.
+--@param none Uses a controlled process id and an in-memory scheduler callback.
+--@return nil No return value.
+--@effect Temporarily substitutes the read-only query worker and restores all bindings even on failure.
+--@error Rejects a false port match, duplicate completion or a stale event after cancellation.
+test("bounded firewall rule lookup", function()
+    local server, sched = require("yaca.sshd"), require("yaca.sched")
+    local listing = "Program: C:\\2222\\yaca.exe\r\nLocalPort: 3322\r\nRemotePort: 2222\n"
+    equal(server.rule_state(listing, 2222, true, 0), "other_port")
+    equal(server.rule_state(" 本地端口:   2222\r\n", 2222, true, 0), "matched")
+    equal(server.rule_state("2222 TCP Enable All yaca SSH", 2222, false, 0), "matched")
+    equal(server.rule_state("No rules match the specified criteria.", 2222, true, 1), "missing")
+    equal(server.rule_state("service failed", 2222, true, 1), "unknown")
+    local start, kill, after, info = native.proc_start, native.proc_kill, sched.after, native.sys_info
+    local reports, killed, expiry, id = {}, 0, nil, 90351
+    -- Use a deterministic target even if this test is run on another supported platform.
+    --@param none No arguments.
+    --@return table Version numbers for Server 2008.
+    native.sys_info = function() return { major = 6, minor = 0 } end
+    -- Verify that only a read-only query is submitted.
+    --@param command string Windows command line.
+    --@param directory string System directory.
+    --@return integer Synthetic process id.
+    --@error Fails on a rule modification request.
+    native.proc_start = function(command, directory)
+        assert(directory and command:find("show rule", 1, true))
+        return id
+    end
+    -- Count cancellation of the one owned lookup.
+    --@param worker integer Mock process id.
+    --@return nil No return value.
+    --@effect Records one stop.
+    --@error Fails on an unrelated process.
+    native.proc_kill = function(worker) assert(worker == id) killed = killed + 1 end
+    -- Detach the simulated one-shot timer.
+    --@param none No arguments.
+    --@return nil No return value.
+    --@effect Retires its callback.
+    local function disarm() expiry = nil end
+    -- Substitute a manual clock for the 30-second deadline.
+    --@param delay integer Requested deadline in milliseconds.
+    --@param callback function Timer operation.
+    --@return function Timer cancellation.
+    --@effect Stores the callback for the controlled timeout.
+    --@error Rejects an incorrect timeout.
+    sched.after = function(delay, callback) assert(delay == 30000) expiry = callback return disarm end
+    -- Record a result without requiring any actual network configuration.
+    --@param result string Lookup state.
+    --@return nil No return value.
+    --@effect Extends the completion log.
+    local function done(result) reports[#reports + 1] = result end
+    -- Deliver completion and cancellation events in different orders.
+    --@param none Captures the temporary process and timer bindings.
+    --@return nil No return value.
+    --@effect Exercises the native event route with a fixed id.
+    --@error Raises if a worker outlives its owner or emits a second result.
+    local function exercise()
+        local stop = server.firewall_state(2222, done)
+        expiry()
+        stop()
+        assert(not sched.dispatch({ source = "proc", id = id, type = "exit", number = 0 }))
+        stop = server.firewall_state(2222, done)
+        stop()
+        assert(not expiry and killed == 2 and #reports == 1 and reports[1] == "timeout")
+        stop = server.firewall_state(3322, done)
+        sched.dispatch({ source = "proc", id = id, type = "data", data = listing })
+        sched.dispatch({ source = "proc", id = id, type = "exit", number = 0 })
+        stop()
+        assert(not expiry and killed == 2 and #reports == 2 and reports[2] == "matched")
+    end
+    local ok, err = pcall(exercise)
+    native.proc_start, native.proc_kill, sched.after, native.sys_info = start, kill, after, info
+    sched.off("proc", id)
+    assert(ok, err)
 end)
 
 -- The temporary SSH server keeps its port and user in [SSHServer] only after first use and never stores a password.

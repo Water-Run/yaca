@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-14
+Date: 2026-12-15
 File: question.lua
 Description: Resizable side questions with independent cancellation, a bounded in-memory answer history and a separate draft. Only recent main-chat context accompanies each question.
 ]]
@@ -170,6 +170,7 @@ local function ask(app, view, supplied)
     local text = util.trim(util.lf(supplied or native.ui_text(view.input)))
     if text == "" or view.active or app.question ~= view then return false end
     local missing = config.missing(app.settings)
+    if not missing and btw.space(app.settings, text) == 0 then missing = "question_too_long" end
     if missing then
         native.ui_text(view.status, t(missing))
         native.ui_show(view.status, true)

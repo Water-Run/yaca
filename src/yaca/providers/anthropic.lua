@@ -93,6 +93,22 @@ function M.new_state()
     return { text = {}, blocks = {}, stop_reason = nil, usage = {}, done = false }
 end
 
+-- Count uncached, cached and newly cached input consistently for streamed and complete replies.
+--@param state table Current message state.
+--@param usage table|nil Provider-reported counters.
+--@return nil No return value.
+--@effect Replaces available totals without discarding counters omitted in a later delta.
+local function usage_totals(state, usage)
+    if type(usage) ~= "table" then return end
+    local input = math.tointeger(usage.input_tokens)
+    if input then
+        state.usage.input = input + (math.tointeger(usage.cache_read_input_tokens) or 0)
+            + (math.tointeger(usage.cache_creation_input_tokens) or 0)
+        state.usage.cached = math.tointeger(usage.cache_read_input_tokens)
+    end
+    state.usage.output = math.tointeger(usage.output_tokens) or state.usage.output
+end
+
 -- Fold one Server-Sent Event into the stream state.
 --@param state table Stream state from new_state.
 --@param event_name string SSE event name such as content_block_delta.
@@ -111,25 +127,29 @@ function M.feed(state, event_name, data, emit)
         return tostring(err.message or data)
     elseif kind == "message_start" then
         local usage = type(event.message) == "table" and event.message.usage or nil
-        if type(usage) == "table" then
-            state.usage.input = (math.tointeger(usage.input_tokens) or 0)
-                + (math.tointeger(usage.cache_read_input_tokens) or 0)
-                + (math.tointeger(usage.cache_creation_input_tokens) or 0)
-            state.usage.cached = math.tointeger(usage.cache_read_input_tokens)
-        end
+        usage_totals(state, usage)
     elseif kind == "content_block_start" then
         local block = type(event.content_block) == "table" and event.content_block or {}
         local index = math.tointeger(json.value(event.index) or 0)
         if index ~= #state.blocks then return "Unexpected Messages content block index." end
         state.blocks[index + 1] = { type = block.type, id = block.id, name = block.name,
             input = block.input, json = {} }
-        if block.type == "tool_use" then emit({ type = "tool", name = block.name }) end
+        if block.type == "tool_use" then
+            emit({ type = "tool", name = block.name })
+        elseif block.type == "text" and type(block.text) == "string" and block.text ~= "" then
+            state.text[#state.text + 1] = block.text
+            emit({ type = "text", text = block.text })
+        elseif block.type == "thinking" and type(block.thinking) == "string" and block.thinking ~= "" then
+            emit({ type = "reasoning", text = block.thinking })
+        end
     elseif kind == "content_block_delta" then
-        local index = (math.tointeger(json.value(event.index)) or 0) + 1
+        local index = math.tointeger(json.value(event.index) or 0)
+        if not index or index < 0 then return "Invalid Messages content block index." end
         local delta = type(event.delta) == "table" and event.delta or {}
-        local block = state.blocks[index]
+        local block = state.blocks[index + 1]
         if block and block.closed then return "Content arrived after the end of a Messages block." end
         if delta.type == "text_delta" and type(delta.text) == "string" then
+            if block and block.type ~= "text" then return "Unexpected text in a Messages block." end
             state.text[#state.text + 1] = delta.text
             emit({ type = "text", text = delta.text })
         elseif delta.type == "thinking_delta" and type(delta.thinking) == "string" then
@@ -145,14 +165,15 @@ function M.feed(state, event_name, data, emit)
     elseif kind == "content_block_stop" then
         local index = math.tointeger(json.value(event.index) or 0)
         local block = index and state.blocks[index + 1]
-        if block then block.closed = true end
+        if not block or block.closed then return "Unexpected end of a Messages block." end
+        block.closed = true
     elseif kind == "message_delta" then
         local delta = type(event.delta) == "table" and event.delta or {}
         if state.stop_reason and type(delta.stop_reason) == "string" and delta.stop_reason ~= state.stop_reason then
             return "Conflicting Messages stop reasons."
         end
         if type(delta.stop_reason) == "string" then state.stop_reason = delta.stop_reason end
-        if type(event.usage) == "table" then state.usage.output = math.tointeger(event.usage.output_tokens) end
+        usage_totals(state, event.usage)
     elseif kind == "message_stop" then
         state.done = true
     end
@@ -182,8 +203,7 @@ function M.single(state, body, emit)
                 input = block.input, json = {}, closed = true }
         end
     end
-    local usage = type(item.usage) == "table" and item.usage or {}
-    state.usage.input, state.usage.output = usage.input_tokens, usage.output_tokens
+    usage_totals(state, item.usage)
     state.stop_reason, state.done = item.stop_reason, true
     return nil
 end
@@ -206,7 +226,13 @@ function M.finish(state)
     for index = 1, #state.blocks do
         local block = state.blocks[index]
         if block and block.type == "tool_use" then
+            if not block.closed or type(block.name) ~= "string" or not block.name:find("%S") then
+                return nil, "Incomplete Messages tool block."
+            end
             local arguments = table.concat(block.json)
+            if arguments ~= "" and json.is_object(block.input) and next(block.input) then
+                return nil, "Conflicting Messages tool arguments."
+            end
             if arguments == "" and block.input ~= nil then arguments = json.encode(block.input) end
             calls[#calls + 1] = { id = block.id or ("toolu_" .. index), name = block.name or "", arguments = arguments ~= "" and arguments or "{}" }
         end

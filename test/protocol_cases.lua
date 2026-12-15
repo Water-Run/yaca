@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-13
+Date: 2026-12-15
 File: protocol_cases.lua
 Description: Exercise provider completion boundaries and error handling with deterministic response bytes. No secrets, files or external services are used.
 ]]
@@ -65,6 +65,32 @@ test("model interruption never dispatches an action", function()
     local block = 'data: {"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"fixture","name":"list","input":{}}}\n\n'
     assert(not complete("anthropic", block .. 'data: {"type":"message_delta","delta":{"stop_reason":"pause_turn"}}\n\n'))
     assert(not complete("anthropic", 'data: {"type":"message_stop"}\n\n' .. block))
+end)
+
+-- Require an unambiguous end to every tool block and preserve the first streamed text.
+--@param none Uses split synthetic Messages and Chat Completions responses.
+--@return nil No return value.
+--@error Rejects premature or ambiguous tool execution, dropped text and inconsistent token totals.
+test("streamed tool boundary and initial text", function()
+    local start = 'data: {"type":"content_block_start","index":0,"content_block":'
+    local close = 'data: {"type":"content_block_stop","index":0}\n\n'
+    local finish = 'data: {"type":"message_delta","delta":{"stop_reason":"tool_use"}}\n\ndata: {"type":"message_stop"}\n\n'
+    local tool = start .. '{"type":"tool_use","id":"abc","name":"list","input":{}}}\n\n'
+    assert(not complete("anthropic", tool .. finish))
+    assert(not complete("anthropic", tool .. close .. close .. finish))
+    assert(#assert(complete("anthropic", tool .. close .. finish)).tool_calls == 1)
+    local text = start .. '{"type":"text","text":"开"}}\n\ndata: {"type":"content_block_delta","index":0,'
+        .. '"delta":{"type":"text_delta","text":"始"}}\n\n'
+    equal(assert(complete("anthropic", text .. close .. finish:gsub("tool_use", "end_turn"))).text, "开始")
+    local single = '{"type":"message","role":"assistant","content":[{"type":"text","text":"A"}],"stop_reason":"end_turn",'
+        .. '"usage":{"input_tokens":7,"cache_read_input_tokens":5,"cache_creation_input_tokens":3,"output_tokens":4}}'
+    local usage = assert(complete("anthropic", single)).usage
+    equal(usage.input, 15)
+    equal(usage.cached, 5)
+    equal(usage.output, 4)
+    local ambiguous = 'data: {"choices":[{"delta":{"tool_calls":[{"function":{"name":"li"}},'
+        .. '{"function":{"name":"st","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}\n\ndata: [DONE]\n\n'
+    assert(not complete("openai", ambiguous))
 end)
 
 -- Some compatible endpoints return one JSON object despite a stream request.

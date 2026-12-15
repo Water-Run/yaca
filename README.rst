@@ -347,9 +347,11 @@ a nonstandard service. A complete endpoint can be used as entered.
 Enter **Reasoning levels** as a comma-separated list of values accepted
 by the service, such as ``low,medium,high,max``. **Default** omits the
 level. Click **Temporary chat** under **Selected connection** to open a
-separate window. It uses up to eight recent exchanges, has no workspace
-access or tools and clears its text when closed. The selected service
-may charge for these requests.
+separate window without workspace access or tools. It keeps up to eight
+complete exchanges, dropping the oldest as needed. A reply cut short
+remains visible but is left out of later requests. A question too long
+to send stays in the editor. Closing the window clears the chat. The
+selected service may charge for these requests.
 
 Leave the key blank for a local service that does not require one.
 ``127.0.0.1`` means the
@@ -964,8 +966,10 @@ full-screen programs do not work.
 
 **Check availability** connects to the server from this computer to
 confirm that it answers. If this computer can connect but others
-cannot, see the **Windows Firewall** line. **Allow** and **Remove rule**
-need administrator rights, and Windows asks for confirmation.
+cannot, see the **Windows Firewall** line. It checks the local port
+listed in the rule. If the query times out after 30 seconds, click
+**Check availability** again. **Allow** and **Remove rule** need
+administrator rights, and Windows asks for confirmation.
 
 **Allow the model to configure and start the SSH server** is selected
 by default. While it is selected, the model can use the ``yaca`` tool
@@ -1159,6 +1163,13 @@ summary at any time. The original messages stay in the XML file.
 The summary includes a short excerpt of the first request for
 reference. The chat total includes the usage reported for each saved
 summary.
+
+If the latest batch of tool results is too large, yaca keeps short
+results intact and marks omitted bytes in the longer ones sent to
+the model. Saved results stay unchanged. To find the same field across
+many logs, give a file pattern and a search term. Ask for the file
+name, line number and original value of each match.
+
 Before sending a request, yaca includes new instructions in the estimate
 and limits the reply to the space available. If no room appears to
 remain for a reply, the task stops. Compact the context or start a new

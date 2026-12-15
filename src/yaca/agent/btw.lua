@@ -1,11 +1,12 @@
 --[[
 Author: WaterRun
-Date: 2026-12-12
+Date: 2026-12-15
 File: btw.lua
 Description: One-shot side questions use a bounded snapshot of recent text. The caller owns an independent request, with no agent loop, tool registry, approval grants or session writes.
 ]]
 
 local config = require("yaca.config")
+local compact = require("yaca.agent.compact")
 local model = require("yaca.model")
 local native = require("yaca.native")
 local sched = require("yaca.sched")
@@ -58,6 +59,14 @@ function M.excerpt(messages, partial, budget)
     return table.concat(rows, "\n")
 end
 
+-- Account for the question before spending the remaining space on optional context.
+--@param settings table Current conversation preferences.
+--@param question string Submitted side question.
+--@return integer Estimated remaining tokens for the reply and conversation excerpt.
+function M.space(settings, question)
+    return compact.text_space(settings.context_window, SYSTEM, { { content = "Recent context:\n\n\nSide question:\n" .. question } })
+end
+
 -- Start a single, tool-free request with no shared history or cancellation key.
 --@param state table Side view state with an optional active request.
 --@param settings table Model configuration read for this question.
@@ -66,15 +75,17 @@ end
 --@param question string Nonempty text from the question editor.
 --@param delta function Called with streamed answer text.
 --@param finish function Receives final text or nil, an error or nil, and a truncation flag.
---@return boolean True if accepted, false while a previous question is active or input is empty.
+--@return boolean True if accepted, false for busy, empty or oversized questions.
 --@effect Snapshots context, starts an HTTP request, streams to the side view and retires its request.
 function M.ask(state, settings, messages, partial, question, delta, finish)
     if state.request or util.trim(question) == "" then return false end
+    local free = M.space(settings, question)
+    if free == 0 then return false end
     local request = {}
     state.request = request
     local options = config.model(settings)
-    options.max_tokens = math.min(options.max_tokens > 0 and options.max_tokens or 1024, 1024)
-    local context = M.excerpt(messages, partial, math.min(12000, settings.context_window))
+    options.max_tokens = math.min(options.max_tokens > 0 and options.max_tokens or 1024, 1024, free)
+    local context = M.excerpt(messages, partial, math.min(12000, settings.context_window, (free - options.max_tokens) * 3))
     local body = (context ~= "" and ("Recent context:\n" .. context .. "\n\n") or "")
         .. "Side question:\n" .. question
     -- Discard late events after cancellation or closing the window.

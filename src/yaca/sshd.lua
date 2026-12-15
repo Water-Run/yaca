@@ -115,11 +115,39 @@ function M.addresses()
     return native.sshd_addresses()
 end
 
--- Find out whether Windows Firewall has the inbound rule for this program, without administrator rights.
+-- Read only local port fields. An address, a remote port or a number in a program path is not evidence.
+--@param output string Complete netsh listing decoded from the system console code page.
+--@param port integer Current local listener port.
+--@param modern boolean True for the advanced firewall rule listing.
+--@param code integer Process exit status.
+--@return string matched, other_port, missing or unknown. Rule presence cannot prove network reachability.
+function M.rule_state(output, port, modern, code)
+    local seen = false
+    for raw in output:gmatch("[^\r\n]+") do
+        local line = raw:lower():gsub("：", ":")
+        local value
+        if modern then
+            value = line:match("^%s*local%s*port%s*:%s*(%d+)%s*$") or line:match("^%s*本地端口%s*:%s*(%d+)%s*$")
+        elseif line:find("yaca ssh", 1, true) then
+            value = line:match("^%s*(%d+)%s+tcp%s")
+        end
+        if value then
+            seen = true
+            if tonumber(value) == port and code == 0 then return "matched" end
+        end
+    end
+    if seen and code == 0 then return "other_port" end
+    local lower = output:lower()
+    if lower:find("no rules match", 1, true) or lower:find("没有与指定标准相匹配的规则", 1, true)
+        or (not modern and code == 0 and not lower:find("yaca ssh", 1, true)) then return "missing" end
+    return "unknown"
+end
+
+-- Query the local rule without elevation or leaving a stalled read-only process alive.
 --@param port integer Port the rule should open.
---@param done function Receives "allowed", "other_port", "missing", "unsupported" or "unknown".
---@return nil No return value.
---@effect Runs netsh once in the background; Windows 2000 has no built-in firewall.
+--@param done function Receives a rule status, unsupported, unknown or timeout.
+--@return function|nil Cancel function when the query started, nil on immediate completion.
+--@effect Runs a bounded netsh lookup in the background. Cancellation detaches the observer.
 function M.firewall_state(port, done)
     local info = native.sys_info()
     local major, minor = info.major or 0, info.minor or 0
@@ -130,22 +158,46 @@ function M.firewall_state(port, done)
         (modern and 'advfirewall firewall show rule name="yaca SSH" verbose' or "firewall show portopening")
     local id = native.proc_start(command, system)
     if not id then done("unknown") return end
-    local output = {}
+    local output, active, timer = {}, true, nil
+    -- Retire this query before cancellation can deliver a late native event.
+    --@param none Captures only the query's worker and timer.
+    --@return nil No return value.
+    --@effect Stops the owned lookup and unregisters both callbacks.
+    local function cancel()
+        if not active then return end
+        active = false
+        sched.off("proc", id)
+        if timer then timer() end
+        native.proc_kill(id)
+    end
+    -- An unavailable firewall service must not indefinitely block a fresh check.
+    --@param none Uses this query's callback.
+    --@return nil No return value.
+    --@effect Cancels only the read-only query and reports its timeout once.
+    local function expired()
+        if active then cancel() done("timeout") end
+    end
+    local armed, handle = pcall(sched.after, 30000, expired)
+    if not armed then cancel() done("unknown") return end
+    timer = handle
     -- Collect the listing and decide when netsh exits.
     --@param event table Native proc event ("data" or "exit").
     --@return nil No return value.
-    --@effect Calls done exactly once.
+    --@effect Stops the timer and reports only the still-current result.
     sched.on("proc", id, function(event)
+        if not active then return end
         if event.type == "data" then
             if #output < 256 then output[#output + 1] = event.data end
         elseif event.type == "exit" then
+            active = false
             sched.off("proc", id)
+            timer()
             local text = table.concat(output)
-            local listed = modern and event.number == 0 or not modern and text:find("yaca SSH", 1, true)
-            if not listed then done("missing") return end
-            done(text:find("%f[%d]" .. port .. "%f[%D]") and "allowed" or "other_port")
+            if not utf8.len(text) then text = native.text_decode(text, "oem") or "" end
+            done(M.rule_state(text, port, modern, event.number))
         end
     end)
+    return cancel
 end
 
 -- Add or remove the inbound firewall rule through an elevated netsh run.

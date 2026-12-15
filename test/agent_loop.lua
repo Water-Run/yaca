@@ -312,6 +312,32 @@ test("agent shares small context between reads", function()
     end
 end)
 
+-- Search a wide pair of logs without losing the next model request or truncating on-disk evidence.
+--@param none Uses two generated logs and the actual bounded search implementation.
+--@return nil No return value.
+--@effect Writes two logs and a conversation in the disposable workspace.
+--@error Rejects a missing decision, damaged UTF-8, lost tail, changed facts or missing omission marker.
+test("large search batch preserves facts and leaves reply space", function()
+    local agent = fixture()
+    agent.settings.permission = "readonly"
+    agent.settings.context_window, agent.settings.max_tokens = 8192, 2048
+    for _, name in ipairs({ "one-search.log", "two-search.log" }) do
+        local row = "status " .. string.rep("中", 27) .. "\r\n"
+        assert(native.fs_write(util.join(root, name), row:rep(175) .. "status LAST_ROW\r\n"))
+    end
+    decisions, requests = { reply(call("a", "search", '{"glob":"one-search.log","query":"status"}'),
+        call("b", "search", '{"glob":"two-search.log","query":"status"}')), reply() }, {}
+    assert(loop.submit(agent, "compare matching rows"))
+    assert(not agent.failed and #requests == 2 and requests[2].limit >= 500, "second decision did not fit")
+    local last = requests[2].content
+    assert(utf8.len(last) and last:find("bytes omitted", 1, true) and last:find("LAST_ROW", 1, true))
+    local saved = assert(sessions.load(data, agent.session.id))
+    for i = 3, 4 do
+        local result = saved.messages[i]
+        assert(result.name == "search" and #result.content > 16000 and not result.content:find("bytes omitted", 1, true))
+    end
+end)
+
 -- Preserve the editor's ownership of text rejected before the first asynchronous wait.
 --@param none Uses a saved conversation and an intentionally absent mirror root.
 --@return nil No return value.

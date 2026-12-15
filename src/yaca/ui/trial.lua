@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-14
+Date: 2026-12-15
 File: trial.lua
 Description: Independent short-lived connection chat with bounded memory, streamed text and cancellation. No agent tools, project prompt or transcript files are involved.
 ]]
@@ -10,6 +10,8 @@ local kit = require("yaca.ui.kit")
 local config = require("yaca.config")
 local sched = require("yaca.sched")
 local model = require("yaca.model")
+local compact = require("yaca.agent.compact")
+local SYSTEM = "Answer the user's question. You have no tools."
 local util = require("yaca.util")
 local motion = require("yaca.ui.motion")
 local t = require("yaca.i18n").t
@@ -104,12 +106,19 @@ function M.open(app, profile)
         if pending then return end
         local question = util.trim(util.lf(native.ui_text(input)))
         if question == "" then return end
-        if not require("yaca.ui.keys").ready(dialog, snapshot, submit) then return end
-        local options = config.model(snapshot)
-        local request = { parts = {} }
-        pending = request
         local messages = { table.unpack(history) }
         messages[#messages + 1] = { role = "user", content = question }
+        local free = compact.text_space(snapshot.context_window, SYSTEM, messages)
+        while free < 512 and #messages > 1 do
+            table.remove(messages, 1)
+            table.remove(messages, 1)
+            free = compact.text_space(snapshot.context_window, SYSTEM, messages)
+        end
+        if free == 0 then show(t("question_too_long")) return end
+        if not require("yaca.ui.keys").ready(dialog, snapshot, submit) then return end
+        local options = compact.fit(config.model(snapshot), free)
+        local request = { parts = {} }
+        pending = request
         native.ui_text(input, "")
         native.ui_rich_append(text, t("you") .. "\n", { bold = true })
         native.ui_rich_append(text, question .. "\n\nyaca\n", {})
@@ -156,7 +165,7 @@ function M.open(app, profile)
         --@return nil No return value.
         --@effect Contacts the chosen endpoint without tool definitions and streams answer text.
         local function run()
-            local reply, err = model.complete(options, "Answer the user's question. You have no tools.",
+            local reply, err = model.complete(options, SYSTEM,
                 messages, {}, { on_start = started, on_event = receive })
             if request ~= pending then return end
             if not reply then fail(err or t("btw_empty")) return end
@@ -164,10 +173,16 @@ function M.open(app, profile)
             if request.timer then request.timer() end
             flush()
             if not request.printed then native.ui_rich_append(text, reply.text, {}) end
+            if reply.stop_reason == "max_tokens" then
+                native.ui_rich_append(text, "\n" .. t("max_tokens") .. "\n\n", {})
+                pending = nil
+                show(t("status_truncated"))
+                return
+            end
             native.ui_rich_append(text, " \n\n", {})
             pending = nil
             messages[#messages + 1] = { role = "assistant", content = reply.text }
-            while #messages > 16 or (#messages > 0 and require("yaca.agent.compact").estimate(messages) > snapshot.context_window // 2) do
+            while #messages > 16 or (#messages > 0 and compact.estimate(messages) > snapshot.context_window // 2) do
                 table.remove(messages, 1)
                 table.remove(messages, 1)
             end

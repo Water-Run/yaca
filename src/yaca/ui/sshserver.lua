@@ -59,6 +59,7 @@ function M.create(form, settings, group)
     local beacon = { hero = kit.create("logo", form), shown = false }
     native.ui_show(beacon.hero, false)
     local serial, waiting, timer, running_port = 0
+    local cancel_query
     -- Keep the independent query animation and timer scoped to this visible server page.
     --@param visible boolean Whether the server group is currently shown.
     --@return nil No return value.
@@ -104,6 +105,7 @@ function M.create(form, settings, group)
         if busy then return end
         local port = current_port()
         if waiting and view.query_port == port then return end
+        if cancel_query then cancel_query() cancel_query = nil end
         serial = serial + 1
         local token = serial
         waiting, view.query_port = native.now_ms(), port
@@ -111,19 +113,19 @@ function M.create(form, settings, group)
         native.ui_enable(revoke, false)
         view.visible(view.shown == true)
         -- Show the answer unless the page has closed meanwhile.
-        --@param state string allowed, other_port, missing, unsupported or unknown.
+        --@param state string Matching rule, other port, absent, unsupported, timeout or unknown.
         --@return nil No return value.
         --@effect Updates the firewall line and the two rule buttons.
-        sshd.firewall_state(port, function(state)
+        cancel_query = sshd.firewall_state(port, function(state)
             if closed or token ~= serial then return end
-            waiting, view.query_port = nil, nil
+            waiting, view.query_port, cancel_query = nil, nil, nil
             view.visible(view.shown == true)
             if port ~= current_port() then firewall_refresh() return end
             view.checked_at, view.last_port = native.now_ms(), port
             native.ui_text(wall_state, t("sshd_fw_" .. state, port))
             native.ui_tip(wall_state, t("sshd_fw_" .. state, port))
             native.ui_enable(allow, state ~= "unsupported" and not busy)
-            native.ui_enable(revoke, (state == "allowed" or state == "other_port") and not busy)
+            native.ui_enable(revoke, (state == "matched" or state == "other_port") and not busy)
         end)
     end
 
@@ -355,6 +357,7 @@ function M.create(form, settings, group)
     --@effect Removes the event sink and ignores late firewall results.
     function view.close()
         closed = true
+        if cancel_query then cancel_query() cancel_query = nil end
         view.visible(false)
         sshd.watch(nil)
     end
