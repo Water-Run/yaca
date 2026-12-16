@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-15
+Date: 2026-12-16
 File: terminal.lua
 Description: Exercise the selected persistent local interpreter in a disposable test copy. No model, personal configuration or network connection is used.
 ]]
@@ -36,7 +36,12 @@ f.case("Interactive local interpreter", function(root, data)
     assert(op(stop, "enabled") == 0)
     assert(op(edit, "text") == "cmd>> ")
     line("set YACA_LOCAL_SAMPLE=seventeen")
-    f.wait(380)
+    -- Wait for the posted Enter before a synchronous paste can change the same command.
+    --@param none Reads the private terminal and Stop button.
+    --@return boolean True when CMD owns a new empty prompt after the assignment.
+    f.until_ready(function()
+        return op(stop, "enabled") == 1 and op(edit, "text"):find("seventeen[\r\n]+cmd>> $") ~= nil
+    end, "CMD assignment accepted")
     line("echo value-%YACA_LOCAL_SAMPLE%")
     f.expect(page, "value-seventeen")
     assert(not op(edit, "text"):find("cmd>> cmd>>", 1, true), "duplicate prompt")
@@ -66,8 +71,8 @@ f.case("Interactive local interpreter", function(root, data)
         op(list, "choose", index)
         f.wait(200)
         if op(edit, "enabled") == 1 then
-            line("$sample = 12")
-            f.wait(140)
+            line("$sample = 12; 'READY_' + $sample")
+            f.expect(page, "READY_12")
             line("'SAVED_' + ($sample + 7)")
             f.expect(page, "SAVED_19")
             print("PowerShell session", index, "PASS")

@@ -2157,6 +2157,7 @@ function M.choose(setting, ui_language)
 end
 
 local singular = { code_lines = "%d line", workspace_count = "%d chat", folder_count = "%d item",
+    multi_step = "%d step",
     more_lines = "… %d more line", sshd_sessions = "%d session signed in on port %d" }
 
 -- Retrieve a fixed diagnostic for the offline index without changing the language of open windows.
