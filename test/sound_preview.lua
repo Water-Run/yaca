@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-15
+Date: 2026-12-16
 File: sound_preview.lua
 Description: Exercise preview presses, output progress, rapid replacement, idle reopening and Lua module hints on a private settings page.
 ]]
@@ -169,6 +169,7 @@ local function visit()
     end
     app.menu(menu.lua)
     wait(100)
+    print("preview and hints PASS")
     native.ui_quit(0)
 end
 

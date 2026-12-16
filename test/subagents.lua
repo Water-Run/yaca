@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-15
+Date: 2026-12-16
 File: subagents.lua
 Description: Drive a real parent, concurrent model streams, child approvals, permission revocation, stopping and archived records in a private loopback fixture.
 ]]
@@ -42,7 +42,7 @@ end
 --@effect Publishes a single harmless marker in the test-owned directory, uses loopback and reopens saved XML.
 --@error Raises for unexpected concurrency, authority, side effects, child tabs or recovery behavior.
 local function children(root, data)
-    f.configure(data, f.wire.listen(), protocol)
+    f.configure(data, f.wire.listen(), protocol, nil, "[Subagents]\r\nEnabled=1\r\n")
     f.start(root, root)
     local main = f.control()
     local editor = f.control(main, "Edit")
@@ -123,7 +123,7 @@ end
 --@effect Starts two controlled batches, denies a stale write and interrupts a later child.
 --@error Rejects a stale permission grant, leaked capability or orphan request.
 local function revoke(root, data)
-    f.configure(data, f.wire.listen(), protocol)
+    f.configure(data, f.wire.listen(), protocol, nil, "[Subagents]\r\nEnabled=1\r\n")
     f.start(root, root)
     local main = f.control()
     local input = f.control(main, "Edit")
@@ -165,7 +165,7 @@ end
 --@error Rejects implicit use, excessive permissions, a lost sibling or an incorrectly cancelled parent.
 local function ceiling(root, data)
     f.configure(data, f.wire.listen(), protocol, nil,
-        "[Subagents]\r\nLimit=5\r\nPolicy=fixed\r\nMode=Readonly\r\nInitiative=1\r\n")
+        "[Subagents]\r\nEnabled=1\r\nLimit=5\r\nPolicy=fixed\r\nMode=Readonly\r\nInitiative=1\r\n")
     f.start(root, root)
     local main = f.control()
     local input = f.control(main, "Edit")
@@ -223,7 +223,7 @@ end
 --@error Rejects extra launches, missing parent evidence, silent mode changes or lost history.
 local function manual(root, data)
     f.configure(data, f.wire.listen(), protocol, nil,
-        "[Subagents]\r\nPolicy=fixed\r\nMode=Readonly\r\nLimit=1\r\n")
+        "[Subagents]\r\nEnabled=1\r\nPolicy=fixed\r\nMode=Readonly\r\nLimit=1\r\n")
     f.start(root, root)
     local main = f.control()
     local input = f.control(main, "Edit")
@@ -315,7 +315,7 @@ end
 --@effect Interrupts the owned process during a child request, then resumes through the real editor.
 --@error Rejects automatic replay, missing interruption metadata or a lost queued command on failure.
 local function recovery(root, data)
-    f.configure(data, f.wire.listen(), protocol)
+    f.configure(data, f.wire.listen(), protocol, nil, "[Subagents]\r\nEnabled=1\r\n")
     f.start(root, root)
     local main = f.control()
     local input = f.control(main, "Edit")
@@ -327,7 +327,7 @@ local function recovery(root, data)
     local chat = assert(sessions.load(data, sessions.list(data)[1].id))
     assert(#chat.workers == 1 and chat.workers[1].state == "interrupted")
     assert(#chat.messages == 3 and chat.messages[3].is_error and chat.messages[3].name == "delegate")
-    f.configure(data, f.wire.listen(), protocol)
+    f.configure(data, f.wire.listen(), protocol, nil, "[Subagents]\r\nEnabled=1\r\n")
     f.start(root, "--reopen", root, chat.title)
     main = f.control()
     local resume = f.control(main, "Button", "Resume task")
@@ -352,22 +352,45 @@ local function recovery(root, data)
     f.exit(0)
 end
 
--- Confirm a disabled master switch blocks local dispatch without erasing or sending the draft.
+-- Check an absent switch, pending opt-in and restart with the same private profile.
 --@param root string Fresh installation.
 --@param data string Private application data.
 --@return nil No return value.
---@effect Submits a disabled command to the private editor and closes the program.
---@error Raises on any provider request, conversation or missing draft.
+--@effect Drives two test processes and one ordinary loopback request. No provider is contacted.
+--@error Rejects a lost draft, implicit opt-in, leaked delegation capability or stale launch switch.
 local function disabled(root, data)
-    f.configure(data, f.wire.listen(), protocol, nil, "[Subagents]\r\nEnabled=0\r\n")
+    f.configure(data, f.wire.listen(), protocol)
+    assert(config.load(data).subagents == false, "missing switch must be off")
     f.start(root, root)
     local main = f.control()
+    assert(not f.find(main, "Button", "Multi-agent panel"), "unexpected subagent button at first launch")
     local input = f.control(main, "Edit")
-    op(input, "text", "/sub keep this draft")
-    f.click(main, "Send")
-    assert(not f.wire.request(300) and op(input, "text") == "/sub keep this draft")
+    for _, draft in ipairs({ "/sub keep this draft", "/subagent keep this draft" }) do
+        op(input, "text", draft)
+        f.click(main, "Send")
+        assert(not f.wire.request(300) and op(input, "text") == draft, "disabled dispatch " .. draft)
+    end
     assert(#sessions.list(data) == 0)
-    op(input, "text", "")
+    op(input, "text", "Please use two subagents.")
+    f.click(main, "Send")
+    local peer, request = f.request()
+    assert(not offers(request, "delegate"), "delegation exposed while disabled")
+    f.answer(peer, f.stream(protocol, "MAIN_ONLY"))
+    f.finished(main, "MAIN_ONLY")
+    local page = f.menu(main, 1216, "Subagents")
+    local toggle = f.control(page, "Button", "Enable subagents")
+    assert(op(toggle, "checked") == 0)
+    f.click(page, "Enable subagents")
+    f.control(page, "Button", "Restart application")
+    assert(config.load(data).subagents == true)
+    f.menu(main, 1008)
+    assert(not f.find(main, "Button", "Multi-agent panel"), "applied before restart")
+    op(main, "menu", 1005)
+    f.exit(0)
+    f.wire.finish()
+    f.start(root, root)
+    main = f.control()
+    f.control(main, "Button", "Multi-agent panel")
     op(main, "menu", 1005)
     f.exit(0)
 end

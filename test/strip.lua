@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-15
+Date: 2026-12-16
 File: strip.lua
 Description: Exercise the three permanent tab strip commands, compact approvals and package time refresh in a private host without network access.
 ]]
@@ -21,7 +21,7 @@ driver.observe_self()
 local lang = arg[1] == "en" and "en" or "zh"
 local theme = arg[2] == "dark" and "dark" or "light"
 local settings = assert(config.load(data))
-local preferences = { language = lang, theme = theme, animate = false, automatic = false }
+local preferences = { language = lang, theme = theme, animate = false, automatic = false, subagents = true }
 assert(config.change(settings, preferences))
 local app = assert(require("yaca.app").start({ "--selftest", output }))
 local main = assert(driver.find(0, "YacaWindow"))

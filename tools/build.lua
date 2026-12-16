@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-15
+Date: 2026-12-16
 File: build.lua
 Description: Builds the single-file yaca.exe: verifies pinned sources, builds stock Lua 5.5 and a static yaca.native module including Mbed TLS, SQLite, LPeg, PCRE2 and libyaml, packages src/ with luainstaller (no-extract single file) and audits the result for Windows XP compatibility.
 ]]
@@ -675,12 +675,12 @@ end
 
 -- Link a 32-bit console interpreter from the same static library, used to run luainstaller and tests.
 --@param lua_dir string Extracted Lua source directory.
+--@param display boolean Include the same manifest, DPI settings and icons as the packaged application.
 --@return string Interpreter path.
 --@effect Links lua.exe for ordinary tools, or display.exe with the GUI resources for isolated layout tests.
 --@error Stops if compilation of the application resources or the final link fails.
-local function build_host_lua(lua_dir)
+local function build_host_lua(lua_dir, display)
     mkdir(BUILD .. "/host")
-    local display = arg[1] == "display"
     local exe = BUILD .. (display and "/host/display.exe" or "/host/lua.exe")
     local arguments = { GCC }
     for _, flag in ipairs(CFLAGS) do arguments[#arguments + 1] = flag end
@@ -792,6 +792,9 @@ local function main()
         remove_product(BUILD .. "/preview/imports.txt")
         remove_product(OUT .. "/yaca.exe")
         remove_product(OUT .. "/imports.txt")
+        remove_product(OUT .. "/regression.sha256")
+        remove_product(BUILD .. "/candidate/regression.sha256")
+        remove_product(BUILD .. "/preview/regression.sha256")
         if version then
             remove_product(BUILD .. "/release/v" .. version .. "/yaca.exe")
             remove_product(BUILD .. "/release/v" .. version .. ".md")
@@ -815,8 +818,10 @@ local function main()
     local pcre2 = extract(deps.pcre2, fetch(deps.pcre2))
     local yaml = extract(deps.libyaml, fetch(deps.libyaml))
     build_library(lua_dir, tls_dir, pem, markdown, expat, ssh, sqlite, lpeg, pcre2, yaml)
-    local host_lua = build_host_lua(lua_dir)
-    if arg[1] == "host" or arg[1] == "display" then return end
+    if arg[1] == "display" then build_host_lua(lua_dir, true) return end
+    local host_lua = build_host_lua(lua_dir, false)
+    if arg[1] == "host" then return end
+    local display = build_host_lua(lua_dir, true)
     local luainstaller
     if PREVIEW then
         if not arg[2] or not exists(arg[2] .. "/bin/luai.lua") then die("preview needs a LuaInstaller checkout") end
@@ -835,7 +840,12 @@ local function main()
         "install audited yaca.exe")
     write_file(OUT .. "/imports.txt", imports)
     local size = #read_file(OUT .. "/yaca.exe")
-    say("done", OUT .. "/yaca.exe", string.format("%.1f KiB", size / 1024), "sha256=" .. sha256(OUT .. "/yaca.exe"))
+    local digest = sha256(OUT .. "/yaca.exe")
+    local hosts = { digest, sha256(host_lua), sha256(display) }
+    for _, identity in ipairs(hosts) do assert(#identity == 64, "Missing desktop test binary hash") end
+    write_file(OUT .. "/regression.sha256", table.concat(hosts, "\n") .. "\n")
+    say("done", OUT .. "/yaca.exe", string.format("%.1f KiB", size / 1024), "sha256=" .. digest)
+    say("desktop tests pending", "build/host/lua.exe test/regression.lua build/" .. OUT:match("[^/]+$") .. "/yaca.exe")
     if arg[1] == "dist" then
         run({ host_lua, "tools/package_release.lua" }, "stage x86 program and release notes")
     end

@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-15
+Date: 2026-12-16
 File: sliders.lua
 Description: Drive the real settings sliders on an isolated desktop, including hit testing, cancellation and deferred commits.
 ]]
@@ -21,7 +21,7 @@ driver.observe_self()
 local lang = arg[1] == "en" and "en" or "zh"
 local theme = arg[2] == "dark" and "dark" or "light"
 local settings = assert(config.load(data))
-local preferences = { language = lang, theme = theme, animate = false, automatic = false }
+local preferences = { language = lang, theme = theme, animate = false, automatic = false, subagents = true }
 assert(config.change(settings, preferences))
 local app = assert(require("yaca.app").start({ "--selftest", output }))
 local main = assert(driver.find(0, "YacaWindow"))

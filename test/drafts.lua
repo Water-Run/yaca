@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-15
+Date: 2026-12-16
 File: drafts.lua
 Description: Exercise review drafts, wrapping, direction changes, selection and the edit scrollbar on an isolated private desktop.
 ]]
@@ -148,6 +148,7 @@ local function visit()
     wait(220)
     scroll(entry, wrapped)
     assert(op(edit, "text") == "" and op(edit, "first_line") == 0)
+    print("draft scrolling PASS")
     native.ui_quit(0)
 end
 

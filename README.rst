@@ -249,7 +249,9 @@ Getting started, About and update checks. Command shells, Lua and the
 temporary SSH server are in Settings. Separate windows such as side
 questions and temporary chats have no tab strip.
 
-The last chat is the most recently viewed chat still open. With no
+The multi-agent button appears beside Settings after you enable
+subagents and restart (section 5.6). The last chat is the most
+recently viewed chat still open. With no
 chat open, the multi-agent button is disabled. The settings icon opens
 **General** on first use and returns to the current category on later
 visits. Click it again to return to the last other tab still open,
@@ -801,8 +803,9 @@ notes."
 5.6 Subagents
 ~~~~~~~~~~~~~
 
-**Subagents** help the main chat with independent tasks. To turn them
-off, use **Settings > Subagents** and restart. The default limit is
+**Subagents** are off by default. To delegate independent tasks, select
+**Enable subagents** in **Settings > Subagents** and restart. Turning
+them off also requires a restart. The default limit is
 three at a time, adjustable from one to five. Each task uses the parent
 connection and adds to model usage. If the service is busy, subagents
 in the same chat stagger their pending retries. You can still stop a
@@ -838,7 +841,7 @@ level at a time. The current level appears above the slider. Double-click
 to return to **Default** in the middle.
 
 .. image:: docs/screens/en/subagents.png
-   :alt: Concurrency, five initiative levels and subagent permissions
+   :alt: Concurrency, initiative and permissions with subagents enabled
    :align: center
 
 **Manual dispatch only** accepts these commands and assignments from

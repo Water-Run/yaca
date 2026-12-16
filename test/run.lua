@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-15
+Date: 2026-12-16
 File: run.lua
 Description: Unit tests for the pure-Lua parts of yaca and the file-system native functions. Run with the 32-bit interpreter the build produces: build\host\lua.exe test\run.lua
 ]]
@@ -52,6 +52,21 @@ local tools = require("yaca.agent.tools")
 local sessions = require("yaca.sessions")
 local fsx = require("yaca.fsx")
 local config = require("yaca.config")
+
+-- Reject missing, blocked or contradictory desktop evidence even if a child returns zero.
+--@param none Uses synthetic process results only.
+--@return nil No return value.
+--@error Propagates a mismatch between an observed result and the required status.
+test("desktop regression verdicts", function()
+    local classify = require("test.regression_result").classify
+    equal(classify(0, false, "finished PASS", "finished PASS"), "PASS")
+    equal(classify(1, false, "finished PASS", "finished PASS"), "FAIL")
+    equal(classify(0, false, "other PASS", "finished PASS"), "FAIL")
+    equal(classify(0, false, "SKIP pixels\nfinished PASS", "finished PASS"), "BLOCKED")
+    equal(classify(1, false, "BLOCKED: no visible desktop", "finished PASS"), "BLOCKED")
+    equal(classify(0, false, "  FAIL stale title\nfinished PASS", "finished PASS"), "FAIL")
+    equal(classify(0, true, "finished PASS", "finished PASS"), "TIMEOUT")
+end)
 
 -- JSON round trip, escapes and explicit empty containers.
 --@param none No arguments.

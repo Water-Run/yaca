@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-15
+Date: 2026-12-16
 File: symbols.lua
 Description: Check coverage inside actual tab buttons and all three connected subagent rings on the private Windows desktop.
 ]]
@@ -21,7 +21,7 @@ driver.observe_self()
 local lang = arg[1] == "en" and "en" or "zh"
 local theme = arg[2] == "dark" and "dark" or "light"
 local settings = assert(config.load(data))
-local preferences = { language = lang, theme = theme, animate = false, automatic = false }
+local preferences = { language = lang, theme = theme, animate = false, automatic = false, subagents = true }
 assert(config.change(settings, preferences))
 local app = assert(require("yaca.app").start({ "--selftest", output }))
 local main = assert(driver.find(0, "YacaWindow"))
@@ -123,6 +123,7 @@ local function visit()
         native.ui_tab(app.tabs.children, false, "agents")
     end
     assert(issues == 0, "symbol exceptions: " .. issues)
+    print("symbol coverage PASS")
     native.ui_quit(0)
 end
 

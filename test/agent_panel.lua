@@ -43,7 +43,7 @@ end
 --@effect Sends loopback messages, switches agents, archives the child and reopens the original conversation.
 --@error Rejects a wrong recipient, lost draft, privilege increase, extra conversation or unsolicited network action.
 local function continuation(root, data)
-    f.configure(data, f.wire.listen(), protocol, nil, "[Subagents]\r\nInitiative=0\r\n")
+    f.configure(data, f.wire.listen(), protocol, nil, "[Subagents]\r\nEnabled=1\r\nInitiative=0\r\n")
     f.start(root, root)
     local main = f.control()
     local primary = f.control(main, "Edit")
@@ -138,7 +138,7 @@ local function continuation(root, data)
     op(main, "menu", 1005)
     f.exit(0)
     f.wire.finish()
-    f.configure(data, f.wire.listen(), protocol)
+    f.configure(data, f.wire.listen(), protocol, nil, "[Subagents]\r\nEnabled=1\r\n")
     f.start(root, "--reopen", root, session.title)
     main = f.control()
     panel = f.menu(main, 1034, "Multi-agent panel")
@@ -170,7 +170,7 @@ end
 --@effect Runs two synthetic workers, shows and cancels a real approval, exercises both confirmation choices.
 --@error Rejects a misrouted stop, an unauthorized marker, or dismissal of the foreground draft.
 local function close_one(root, data)
-    f.configure(data, f.wire.listen(), protocol)
+    f.configure(data, f.wire.listen(), protocol, nil, "[Subagents]\r\nEnabled=1\r\n")
     f.start(root, root)
     local main = f.control()
     op(f.control(main, "Edit"), "text", "Two tasks")
@@ -232,7 +232,7 @@ end
 --@effect Supplies an obsolete tool call, refuses an attempted expansion, and checks the XML record.
 --@error Rejects a changed target, a write under a new restriction or a stale authorization.
 local function restrict(root, data)
-    f.configure(data, f.wire.listen(), protocol)
+    f.configure(data, f.wire.listen(), protocol, nil, "[Subagents]\r\nEnabled=1\r\n")
     f.start(root, root)
     local main = f.control()
     op(f.control(main, "Edit"), "text", "/sub LIVE_RESTRICTION")
@@ -285,7 +285,7 @@ f.case(protocol .. " live child access ceiling", restrict)
 --@effect Exercises the four roles with one locally requested, isolated model exchange.
 --@error Rejects a hidden choice, wrong parent handoff, stale permission display or unrecoverable role.
 f.case(protocol .. " specialist editor", function(root, data)
-    f.configure(data, f.wire.listen(), protocol, nil, "[Subagents]\r\nInitiative=0\r\nPolicy=inherit\r\n")
+    f.configure(data, f.wire.listen(), protocol, nil, "[Subagents]\r\nEnabled=1\r\nInitiative=0\r\nPolicy=inherit\r\n")
     f.start(root, root)
     local main = f.control()
     local panel = f.menu(main, 1034, "Multi-agent panel")

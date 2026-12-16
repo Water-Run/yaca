@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-15
+Date: 2026-12-16
 File: desktop.lua
 Description: Offline desktop preference, command, provider, release catalog, append-only log and background XML mirror tests, using only disposable folders and the Lua host.
 ]]
@@ -128,11 +128,20 @@ test("manual subagent commands and initiative", function()
     local path = temp("initiative")
     assert(require("yaca.fsx").mkdirs(path))
     local prefs = assert(config.load(path))
+    equal(prefs.subagents, false)
+    equal(prefs.sub_limit, 3)
+    equal(prefs.sub_policy, "auto")
     equal(prefs.sub_use, 2)
     for _, setting in ipairs({ 1, 2, 3, 4, 0 }) do
         assert(config.change(prefs, { sub_use = setting }))
         prefs = assert(config.load(path))
         equal(prefs.sub_use, setting)
+        equal(prefs.subagents, false)
+    end
+    for _, enabled in ipairs({ true, false }) do
+        assert(config.change(prefs, { subagents = enabled }))
+        prefs = assert(config.load(path))
+        equal(prefs.subagents, enabled)
     end
     assert(not config.number("sub_use", "5"))
 end)

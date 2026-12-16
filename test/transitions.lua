@@ -147,8 +147,10 @@ local function visit()
     op(main, "scale_test", dpi, tonumber(arg[4]) or 930, 650)
     wait(230)
     local first = deck.active
-    assert(native.ui_painting(app.root) == "painting", "use an isolated desktop on the interactive station")
-    assert(app.motion_enabled and not first.chat.window.reduced, "motion unavailable")
+    assert(native.ui_painting(app.root) == "painting", "BLOCKED: use a visible desktop in the interactive station")
+    assert(app.motion_enabled and not first.chat.window.reduced, "BLOCKED: animation policy disabled")
+    assert(native.ui_scale(96) == dpi, "BLOCKED: requested DPI was not applied")
+    print("CHECK tab stripe: switch, move pointer, then reverse")
     local full = stripe(first, true)
     app.menu(menu.new)
     local second = deck.active
@@ -166,7 +168,8 @@ local function visit()
     stripe(first, true)
     assert(stripe(second, false) == 0)
     for _, index in ipairs({ 2, 3, 4, 1 }) do
-        assert(op(button(policy.labels[index]), "point", 1) == 1)
+        print("CHECK active caption, underline and three initials", policy.labels[index])
+        assert(op(button(policy.labels[index]), "point", 1) == 1, "unreachable mode " .. policy.labels[index])
         sweep(300)
         settled_mode(policy.order[index])
     end
@@ -185,6 +188,7 @@ local function visit()
     sweep(260)
     stripe(first, true)
     settled_mode("yolo")
+    print("CHECK navigation fold and disable motion during a switch")
     if not app.nav.visible then
         op(main, "scale_test", 96, 1050, 700)
         wait(350)
@@ -219,9 +223,11 @@ end
 -- Stop this private run with a usable diagnostic on the first unexpected condition.
 --@param message string Failure and stack trace from the scheduled test.
 --@return nil No return value.
---@effect Prints the failure and exits only this test host.
+--@effect Prints the failure, attempts to save the private frame and exits only this test host.
 local function fail(message)
     io.stderr:write(message, "\n")
+    local ok, w, h, pixels = pcall(driver.capture, main)
+    if ok then pcall(require("tools.png").write, util.join(output, "failure.png"), w, h, pixels) end
     native.ui_quit(1)
 end
 

@@ -1,6 +1,6 @@
 /*
 Author: WaterRun
-Date: 2026-12-15
+Date: 2026-12-16
 File: driver.c
 Description: Test-host-only Win32 bridge for disposable yaca builds. Drives only the child started here and listens only on an ephemeral IPv4 loopback address. Not linked into the GUI.
 */
@@ -311,6 +311,35 @@ static int reachable(HWND window, POINT point)
   return 0;
 }
 
+/* Observe a choice control in the private display host without triggering a repaint.
+ * @param window HWND Test-owned control that already has the production choice procedure.
+ * @param message UINT Original window message.
+ * @param wparam WPARAM Unmodified first parameter.
+ * @param lparam LPARAM Unmodified second parameter.
+ * @return LRESULT result Production procedure's result.
+ * @effect Counts caption writes and real paints. WM_PRINTCLIENT does not settle a pending paint.
+ * @ownership Observation properties are local to this control and removed at destruction.
+ */
+static LRESULT CALLBACK watch_choice(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
+{
+  WNDPROC inner = (WNDPROC)GetPropW(window, L"YacaTestChoice");
+  if (message == WM_SETTEXT) {
+    UINT_PTR count = (UINT_PTR)GetPropW(window, L"YacaTestWrites");
+    SetPropW(window, L"YacaTestWrites", (HANDLE)(count + 1));
+    SetPropW(window, L"YacaTestPending", (HANDLE)1);
+  } else if (message == WM_PAINT) {
+    UINT_PTR count = (UINT_PTR)GetPropW(window, L"YacaTestPaints");
+    SetPropW(window, L"YacaTestPaints", (HANDLE)(count + 1));
+    RemovePropW(window, L"YacaTestPending");
+  } else if (message == WM_NCDESTROY) {
+    RemovePropW(window, L"YacaTestWrites");
+    RemovePropW(window, L"YacaTestPaints");
+    RemovePropW(window, L"YacaTestPending");
+    RemovePropW(window, L"YacaTestChoice");
+  }
+  return CallWindowProcW(inner, window, message, wparam, lparam);
+}
+
 /* Exercise a fixed set of control operations without system-wide keyboard or pointer input.
  * @param L lua_State* Owned handle, action and optional numeric or text argument.
  * @return int result A scalar or no value for ordinary actions. A sweep returns samples and the selected row.
@@ -323,6 +352,7 @@ static int reachable(HWND window, POINT point)
  *   Option reads a bounded fixture list or combo caption. Expanded checks a combo's native popup state.
  *   Focus reports keyboard focus in the target thread. Readonly checks the live text control style.
  *   Replace enters Unicode text at the current selection through the ordinary edit message.
+ *   Choice_watch starts observation and returns caption writes, paints and any unpainted change.
  * @effect Exercises only the child frame and measures synchronized pointer, CPU and GDI work.
  * @ownership Releases temporary text buffers.
  * @error Raises for stale controls, unrecognized actions or hung windows.
@@ -351,6 +381,20 @@ static int operate(lua_State *L)
       }
     }
     return 1;
+  }
+  if (!strcmp(action, "choice_watch")) {
+    luaL_argcheck(L, !child && private_desktop && pid == GetCurrentProcessId() &&
+                  GetPropW(window, L"YacaChoiceProc"), 1, "expected private choice control");
+    if (!GetPropW(window, L"YacaTestChoice")) {
+      WNDPROC inner = (WNDPROC)GetWindowLongPtrW(window, GWLP_WNDPROC);
+      if (!inner || !SetPropW(window, L"YacaTestChoice", (HANDLE)inner) ||
+          !SetWindowLongPtrW(window, GWLP_WNDPROC, (LONG_PTR)watch_choice))
+        return luaL_error(L, "could not observe choice painting");
+    }
+    lua_pushinteger(L, (INT_PTR)GetPropW(window, L"YacaTestWrites"));
+    lua_pushinteger(L, (INT_PTR)GetPropW(window, L"YacaTestPaints"));
+    lua_pushboolean(L, GetPropW(window, L"YacaTestPending") != NULL);
+    return 3;
   }
   if (!strcmp(action, "scale_test")) {
     luaL_argcheck(L, !child && private_desktop && pid == GetCurrentProcessId() &&

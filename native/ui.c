@@ -2814,7 +2814,7 @@ static void paint_choice(HWND window, HDC dc)
  * @param wparam WPARAM Original first parameter.
  * @param lparam LPARAM Original second parameter.
  * @return LRESULT result Zero after custom drawing, otherwise the original control's result.
- * @effect Repaints on selection, enabled and focus changes.
+ * @effect Restores the custom face after native button changes, even with animations off.
  */
 static LRESULT CALLBACK choice_proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
 {
@@ -2845,7 +2845,12 @@ static LRESULT CALLBACK choice_proc(HWND window, UINT message, WPARAM wparam, LP
   }
   if (message == WM_NCDESTROY) RemovePropW(window, L"YacaChoiceProc");
   result = CallWindowProcW(original, window, message, wparam, lparam);
-  if (id && !g_contrast && (message == WM_SETFOCUS || message == WM_KILLFOCUS || message == BM_SETCHECK ||
+  /* BUTTON can paint its themed glyph directly during WM_SETTEXT, outside WM_PAINT.
+     Restore the whole check/radio face now, without waiting for hover or a timer. */
+  if (id && !g_contrast && g_handles[id].kind == UI_CHECK && message == WM_SETTEXT) {
+    RedrawWindow(window, NULL, NULL, RDW_INVALIDATE | RDW_NOERASE | RDW_UPDATENOW);
+  } else if (id && !g_contrast && (message == WM_SETFOCUS || message == WM_KILLFOCUS || message == BM_SETCHECK ||
+      message == BM_SETSTATE || message == WM_SETFONT || message == WM_UPDATEUISTATE ||
       message == CB_SETCURSEL || message == WM_ENABLE || message == WM_LBUTTONUP || message == WM_KEYUP))
     InvalidateRect(window, NULL, FALSE);
   return result;
@@ -4241,11 +4246,11 @@ static LRESULT CALLBACK top_proc(HWND window, UINT message, WPARAM wparam, LPARA
       return 0;
     }
     if (message == WM_EXITSIZEMOVE && window == g_resizing_frame) g_resizing_frame = NULL;
-    if (message == WM_TIMER && wparam != 0x593f) break;
+    if (message == WM_TIMER && wparam != YACA_TIMER_RESIZE) break;
     if (id && g_handles[id].resize_queued) {
       ui_handle *frame = &g_handles[id];
       RECT client;
-      KillTimer(window, 0x593f);
+      KillTimer(window, YACA_TIMER_RESIZE);
       frame->resize_queued = 0;
       frame->resize_tick = GetTickCount();
       if (!IsIconic(window) && GetClientRect(window, &client))
@@ -4272,12 +4277,12 @@ static LRESULT CALLBACK top_proc(HWND window, UINT message, WPARAM wparam, LPARA
         DWORD age = now - frame->resize_tick;
         if (wparam == SIZE_RESTORED && age < interval && frame->resize_tick) {
           if (frame->resize_queued) return 0;
-          if (SetTimer(window, 0x593f, interval - age, NULL)) {
+          if (SetTimer(window, YACA_TIMER_RESIZE, interval - age, NULL)) {
             frame->resize_queued = 1;
             return 0;
           }
         }
-        if (frame->resize_queued) KillTimer(window, 0x593f);
+        if (frame->resize_queued) KillTimer(window, YACA_TIMER_RESIZE);
         frame->resize_queued = 0;
         frame->resize_tick = now;
       }
@@ -4311,7 +4316,7 @@ static LRESULT CALLBACK top_proc(HWND window, UINT message, WPARAM wparam, LPARA
     yaca_event_push("ui", id, "close", 0, NULL, 0);
     return 0;
   case WM_DESTROY:
-    if (id && g_handles[id].resize_queued) KillTimer(window, 0x593f);
+    if (id && g_handles[id].resize_queued) KillTimer(window, YACA_TIMER_RESIZE);
     yaca_menu_release(window);
     if (id && g_handles[id].kind == UI_WINDOW) yaca_surface_reset();
     if (tray_owner == window) { tray_icon(window, 0, NULL); tray_owner = NULL; tray_enabled = tray_hide = 0; }
@@ -6437,7 +6442,7 @@ static int l_ui_text(lua_State *L)
   ui_handle *handle = check_handle(L, 1);
   if (!lua_isnoneornil(L, 2)) {
     WCHAR *text = yaca_check_wide(L, 2);
-    if (handle->kind == UI_LABEL || handle->kind == UI_BUTTON || handle->kind == UI_WINDOW) {
+    if (handle->kind == UI_LABEL || handle->kind == UI_BUTTON || handle->kind == UI_CHECK || handle->kind == UI_WINDOW) {
       WCHAR previous[512] = {0};
       if (wcslen(text) < 511 && GetWindowTextW(handle->window, previous, 512) < 511 &&
           !wcscmp(previous, text)) { free(text); return 0; }

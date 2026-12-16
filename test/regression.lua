@@ -1,0 +1,240 @@
+--[[
+Author: WaterRun
+Date: 2026-12-16
+File: regression.lua
+Description: Run isolated Win32 checks serially against a matched package and display host. Publish per-case logs, replay commands and a machine-readable verdict even if another case fails.
+]]
+
+package.path = "src/?.lua;" .. package.path
+local native = require("yaca.native")
+local sched = require("yaca.sched")
+local util = require("yaca.util")
+local fs = require("yaca.fsx")
+local json = require("yaca.json")
+local verdict = require("test.regression_result")
+local program = arg[1] or "build/out/yaca.exe"
+local only = arg[2]
+local host = "build/host/lua.exe"
+local display = "build/host/display.exe"
+local root = assert(native.fs_full_path("."))
+local run = util.hex(native.random_bytes(8))
+local folder = "build/regression/" .. run
+local cases = {}
+
+-- Register a fixed test command. No command text from the caller is evaluated.
+--@param id string Unique replay key.
+--@param title string User-visible behavior under examination.
+--@param kind string display runs the in-process UI, desktop drives the real EXE, private isolates clipboard, unit runs offline logic.
+--@param script string Base name of a checked-in Lua test.
+--@param args string Space-separated constants from this catalog only.
+--@param checkpoint string Final observable success marker.
+--@param seconds integer|nil Timeout in seconds, default 60.
+--@return nil No return value.
+--@effect Appends to the ordered plan and verifies keys are unique.
+local function add(id, title, kind, script, args, checkpoint, seconds)
+    for _, row in ipairs(cases) do assert(row.id ~= id, id) end
+    cases[#cases + 1] = { id = id, title = title, kind = kind, script = script,
+        args = args, checkpoint = checkpoint, seconds = seconds or 60 }
+end
+
+add("package", "成品窗口的标签与四种权限", "desktop", "packaged_strip", folder .. "/package.png", "Packaged strip PASS")
+for _, item in ipairs({ "zh light 96 930", "en dark 120 930", "zh dark 144 795", "en light 192 810" }) do
+    add("motion-" .. item:match("%d+"), "指针移动、反向选择与后台切换", "display",
+        "transitions", item, "transition endpoints PASS")
+end
+add("gaze", "关于页与欢迎页的轨道和双眼跟随", "display", "gaze", "zh dark shots", "About and welcome motion PASS")
+add("checks-zh", "关闭动画时复选框无需悬停恢复", "display", "choice_paint", "zh light 192", "choice repaint PASS")
+add("checks-en", "恢复动效和复选框标题改名", "display", "choice_paint", "en dark 120", "choice repaint PASS")
+add("symbols", "多代理及工具图标的边界和闭合", "display", "symbols", "en dark shots", "symbol coverage PASS")
+add("tree", "工作树连线、目录标记和运行状态", "display", "tree_lines", "zh dark 144", "workspace tree branches and live path PASS")
+add("draft", "长草稿、换行、选区与随问滚动", "display", "drafts", "zh light 96 shots", "draft scrolling PASS")
+add("sliders", "滑块拖动、焦点、取消与复位", "display", "sliders", "zh dark 120", "interval PASS")
+add("navigation", "切换设置、多代理面板与关闭返回", "display", "strip", "en light", "strip navigation, settings return, subagents and close fallback PASS")
+add("agents", "多代理窄窗、折叠、职责与草稿", "display", "agent_layout", "zh light 96", "role selection PASS")
+add("sounds", "试听按下、连续切换与 Lua 悬浮提示", "display", "sound_preview", "zh light", "preview and hints PASS")
+add("console", "命令高亮、滚动锚点与切换解释器", "display", "console", "zh light shots", "console navigation PASS")
+for _, lang in ipairs({ "zh light 790x620x96", "en dark 860x610x120" }) do
+    add("settings-" .. lang:sub(1, 2), "全部设置分类、远程页及模型表单", "display",
+        "settings_layout", lang, "exceptions\t0")
+end
+add("tabs", "拖动排序、切换、源码与预览返回", "private", "tabs", "", "View code/text pages through a large file PASS")
+add("scroll", "流式答复和长文滚动定位", "private", "scroll", "", "Read notices during loading PASS")
+add("thinking", "展开思考、时间及消息操作", "private", "timeline", "", "Conversation timing and disclosure PASS")
+add("guide", "中英文导引看图、返回与滚动换页", "private", "illustration", "", "Illustration round trip en PASS")
+add("approval", "双语审批倒计时、缩放及切换", "desktop", "inline", "", "Inline decision geometry zh PASS", 100)
+add("connection", "连接配置中按钮可见且能点击", "desktop", "geometry", "", "Reachable model actions en PASS")
+add("temporary", "临时对话、停止和独立历史", "private", "trial", "openai", "Temporary connection chat PASS")
+add("handoff", "子代理追问、关闭、恢复和权限", "private", "agent_panel", "openai", "specialist editor PASS", 160)
+add("dispatch", "手动派遣、主对话回传和停止", "private", "subagents", "anthropic", "five children and individual stop PASS", 180)
+add("recovery", "损坏配置和对话恢复", "private", "recovery", "", "Unreadable XML repair chat PASS")
+add("terminal", "CMD 与可用的 PowerShell 会话", "private", "terminal", "", "Interactive local interpreter PASS")
+add("unit", "协议、权限、存储、提示音与报告判定", "unit", "run", "", "passed, 0 failed", 240)
+
+local results = json.array({})
+local report = { run = run, program = program, filter = only, results = results, total = #cases, passed = 0, failed = 0 }
+local osinfo = native.sys_info()
+report.system = { major = osinfo.major, minor = osinfo.minor, build = osinfo.build,
+    service_pack = osinfo.service_pack, server = osinfo.server, wow64 = osinfo.wow64 }
+local command = host .. " test/regression.lua " .. program
+
+-- Persist the running verdict after every case so an interrupted suite cannot look complete.
+--@param state string RUNNING, PASS, FAIL or BLOCKED.
+--@return nil No return value.
+--@effect Replaces the current JSON report in the new run folder.
+--@error Fails closed if the report cannot be written.
+local function save(state)
+    report.state = state
+    assert(native.fs_write(folder .. "/report.json", json.encode(report)))
+end
+
+-- Verify all three binary identities before opening a desktop or touching fixture data.
+--@param none Uses the build receipt next to the requested EXE.
+--@return string Display host image for private per-case copies.
+--@error Rejects ambiguous scripts, stale builds, missing files or unknown test names.
+local function preflight()
+    assert(not arg[3] and (program == "build/out/yaca.exe" or program == "build/candidate/yaca.exe"),
+        "Usage: build/host/lua.exe test/regression.lua build/out/yaca.exe [case-id]")
+    if only then
+        local found
+        for _, row in ipairs(cases) do if row.id == only then found = true end end
+        assert(found, "Unknown case " .. only)
+        report.total = 1
+    end
+    local receipt = program:gsub("yaca%.exe$", "regression.sha256")
+    local expected = {}
+    for digest in assert(native.fs_read(receipt)):gmatch("%S+") do expected[#expected + 1] = digest end
+    assert(#expected == 3, "Invalid build receipt " .. receipt)
+    local image
+    for i, file in ipairs({ program, native.fs_exe_path(), display }) do
+        image = assert(native.fs_read(file))
+        assert(util.hex(native.sha256(image)):lower() == expected[i], "Different build: " .. file)
+    end
+    report.sha256 = expected[1]
+    return image
+end
+
+-- Collect output until the process exits. A timeout never counts as a successful checkpoint.
+--@param line string Checked-in program and arguments, passed directly to CreateProcess.
+--@param seconds integer Per-child wall-clock allowance.
+--@return integer Process exit code.
+--@return boolean Whether the watchdog fired.
+--@return string Combined stdout and stderr.
+--@effect Starts a child, cancels its process job on timeout and retires the event handlers.
+--@error Propagates launch or scheduler errors.
+local function execute(line, seconds)
+    local id = assert(native.proc_start(line, root))
+    local key, chunks, expired = "regression:" .. id, {}, false
+    -- Retain the complete diagnostic, including a crash that did not pass through a Lua assertion.
+    --@param event table Process output or termination record.
+    --@return nil No return value.
+    --@effect Appends to the log or resumes the waiting case on exit.
+    sched.on("proc", id, function(event)
+        if event.type == "data" then chunks[#chunks + 1] = event.data
+        elseif event.type == "exit" then sched.wake(key, event.number) end
+    end)
+    -- Stop only the child owned by the currently pending case.
+    --@param none Captures the process slot.
+    --@return nil No return value.
+    --@effect Marks the result and requests termination of this job.
+    local cancel = sched.after(seconds * 1000, function()
+        expired = true
+        native.proc_kill(id)
+    end)
+    local code = sched.wait(key)
+    cancel()
+    sched.off("proc", id)
+    return code, expired, table.concat(chunks)
+end
+
+-- Give every display scenario its own isolated data directory and fresh native host.
+--@param row table Selected test with fixed arguments.
+--@param image string Matched display.exe bytes.
+--@param result table Destination for reproduction details.
+--@return string Captured log.
+--@effect Creates the private host, runs one child and records its verdict.
+--@error Rejects an occupied staging directory, invalid fixture or unavailable process.
+local function check(row, image, result)
+    local exe, flags = host, ""
+    if row.kind == "display" then
+        result.evidence = "build/display-" .. run .. string.format("%04x", #results)
+        assert(not native.fs_stat(result.evidence) and native.fs_mkdir(result.evidence), "occupied fixture")
+        exe = result.evidence .. "/lua.exe"
+        assert(native.fs_write(exe, image, true))
+    end
+    if row.kind ~= "unit" then
+        local isolate = row.kind == "private" and "'.',true" or "'.'"
+        flags = ' -e "require(\'yaca.test\').isolate(' .. isolate .. ')"'
+    end
+    local target = (row.kind == "desktop" or row.kind == "private") and (" " .. program) or ""
+    local line = exe:gsub("/", "\\") .. " -E" .. flags .. " test/" .. row.script .. ".lua" .. target .. " " .. row.args
+    local code, expired, log = execute(line, row.seconds)
+    if row.kind == "display" then native.fs_remove(exe) end
+    if row.id == "package" and native.fs_stat(row.args) then result.evidence = row.args end
+    result.code = code
+    result.state, result.reason = verdict.classify(code, expired, log, row.checkpoint)
+    return log
+end
+
+-- Run the selected plan in order. Continue after a failure and make every unverified case visible.
+--@param none Uses the fixed catalog, optional exact case id and a unique report directory.
+--@return nil No return value.
+--@effect Writes report.json, summary.txt and per-case logs, then exits with a failing code unless all pass.
+--@error Propagates preflight or report errors to the suite failure handler.
+local function run_checks()
+    local image = preflight()
+    local system = ("Windows %d.%d.%d %s %s %s"):format(osinfo.major, osinfo.minor, osinfo.build,
+        osinfo.service_pack, osinfo.server and "Server" or "Workstation", osinfo.wow64 and "WOW64" or "x86")
+    print(system, "Report " .. folder .. "/report.json  SHA256 " .. report.sha256)
+    local lines = { system, "SHA256 " .. report.sha256 }
+    for _, row in ipairs(cases) do
+        if not only or only == row.id then
+            local label = row.id .. "  " .. row.title .. "  " .. row.args
+            local result = { id = row.id, title = row.title, args = row.args, script = row.script,
+                state = "RUNNING", log = folder .. "/" .. row.id .. ".log", replay = command .. " " .. row.id }
+            results[#results + 1] = result
+            save("RUNNING")
+            print(("[%d/%d] %s"):format(#results, report.total, label))
+            io.stdout:flush()
+            local start = native.now_ms()
+            local ok, log = pcall(check, row, image, result)
+            result.ms = (native.now_ms() - start) & 0xffffffff
+            if not ok then result.state, result.reason, log = "BLOCKED", tostring(log), tostring(log) end
+            assert(native.fs_write(result.log, log))
+            local text = ("%s %d ms  %s"):format(result.state, result.ms, label)
+            if result.state == "PASS" then
+                report.passed = report.passed + 1
+            else
+                report.failed = report.failed + 1
+                text = text .. "\n  " .. result.reason .. "\n  Log " .. result.log .. "\n  Retry " .. result.replay
+                if result.evidence then text = text .. "\n  Evidence " .. result.evidence end
+            end
+            lines[#lines + 1] = text
+            print(text)
+            io.stdout:flush()
+            save("RUNNING")
+        end
+    end
+    assert(#results == report.total and report.total > 0)
+    local summary = ("%d/%d passed, %d failed or unverified"):format(report.passed, report.total, report.failed)
+    print(summary, folder)
+    assert(native.fs_write(folder .. "/summary.txt", summary .. "\n" .. table.concat(lines, "\n") .. "\n"))
+    save(report.failed == 0 and "PASS" or "FAIL")
+    native.ui_quit(report.failed == 0 and 0 or 1)
+end
+
+-- Retain a failed preflight or harness crash independently of individual test assertions.
+--@param message string Error and traceback from the coordinator.
+--@return nil No return value.
+--@effect Records a blocked run and exits with status 2 even if the report disk is unavailable.
+local function abort(message)
+    report.error = message
+    io.stderr:write("BLOCKED  ", folder, "\n", message, "\n")
+    pcall(save, "BLOCKED")
+    native.ui_quit(2)
+end
+
+assert(not native.fs_stat(folder) and fs.mkdirs(folder))
+native.ui_init()
+native.events_set_handler(sched.dispatch)
+sched.spawn(run_checks, abort)
+os.exit(native.ui_run())

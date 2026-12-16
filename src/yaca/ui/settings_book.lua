@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-15
+Date: 2026-12-16
 File: settings_book.lua
 Description: Bilingual text of the guide topics about settings: the settings pages, key storage, the Prompts page, the data location, the workspace picker, the yaca tool and the temporary SSH server. Also holds the descriptions of the standing rules and the grouping of application actions that the handbook turns into lists.
 ]]
@@ -70,7 +70,7 @@ M.topics = {
 - **权限模式**：新对话默认模式，模式排序，切换到 Yolo 时确认，User 模式的规则和
   附加提示词，自主判断时限。
 - **提示词**：提示词风格，常设规则，上下文压缩阈值，本机环境提示。
-- **子代理**：总开关、同时运行数、使用积极性和权限。总开关重启后生效。子任务共享主对话的权限上限。
+- **子代理** 默认关闭。更改总开关后需要重启。可设置同时运行数、使用积极性和权限。子任务受主对话权限限制。
 - **外观**：深浅色和浅色时段，高对比度，正文字号和字体，消息时间与思考过程的
   显示，界面动画。
 - **提示音**：总开关，音量，各事件的开关与试听。
@@ -103,7 +103,8 @@ button is disabled when no chat is open.
 - **Permission modes**: default for new chats, mode order, confirmation before
   Yolo, User mode rules and additional instructions, review timeout.
 - **Prompts**: prompt style, standing rules, compaction threshold and notes about this computer.
-- **Subagents** controls the launch-time switch, concurrency, initiative and permission ceiling.
+- **Subagents** are off by default. Restart after changing the switch.
+  Other settings control concurrency, initiative and the permission ceiling.
 - **Appearance**: light and dark hours, high contrast, text size and fonts,
   display of message times and reasoning, interface animation.
 - **Sounds**: master switch, volume, individual events and preview.

@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-15
+Date: 2026-12-16
 File: reference_book.lua
 Description: Bilingual text of the guide's reference topics: the preset model list, the model tools and their permission rules, config.ini and the command-line options. Also holds the short purpose of each model tool that the handbook places in the tool table.
 ]]
@@ -159,8 +159,8 @@ commands".
   顺序、自主判断时限、步数上限和上次的工作目录。
 - `[Prompt]`：常设规则的开关。
 - `[Permission.User]`：User 模式的五项规则和附加提示词。
-- `[Subagents]` 保存子代理开关、并发上限、积极性和权限。积极性从 0 到 4，
-  0 表示仅手动派遣，2 为默认值。
+- `[Subagents]` 保存子代理开关、并发上限、积极性和权限。默认关闭。
+  设置 `Enabled=1` 并重启后启用。积极性从 0 到 4，0 表示仅手动派遣，2 为默认值。
 - `[Connection.1]` 起依次保存各模型连接，每项包含自己的代理和超时。
 - `[Remote.1]` 起依次保存各远程连接。两组均从 1 连续编号。
 - `[SSHServer]`：临时 SSH 服务器的端口、用户名和模型控制开关。
@@ -204,6 +204,7 @@ file directly when preparing several USB copies or checking a value.
 - `[Permission.User]`: the five User mode rules and the additional
   instructions.
 - `[Subagents]` holds the switch, limit, initiative and permissions.
+  Subagents are off by default. Set `Enabled=1` and restart to enable them.
   Initiative ranges from 0 (manual dispatch only) to 4. The default is 2.
 - `[Connection.1]` starts the list of models, each with its own proxy
   and timeout.

@@ -66,7 +66,7 @@ local function illustrate(root, data)
     local directory = util.join(output, language)
     assert(native.fs_mkdir(directory))
     f.configure(data, f.wire.listen(), "openai", language, "[Agent]\r\nDefaultMode=Std\r\n")
-    assert(config.change(assert(config.load(data)), { animate = true, tray = true, close_to_tray = true }))
+    assert(config.change(assert(config.load(data)), { animate = true, tray = true, close_to_tray = true, subagents = true }))
     assert(sessions.register(data, workspace))
     local markdown = root .. "\\backup.md"
     assert(native.fs_write(markdown, text.example .. "```log\n" .. log .. "```\n"))

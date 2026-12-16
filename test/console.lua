@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-15
+Date: 2026-12-16
 File: console.lua
 Description: Probe scrollback, editable prompt boundaries and on-screen output on an isolated local command shell.
 ]]
@@ -126,6 +126,7 @@ local function visit()
     op(assert(driver.find(page, "Button", t("stop"))), "click")
     wait(500)
     app.tabs.active.current.cancel()
+    print("console navigation PASS")
     native.ui_quit(0)
 end
 

@@ -354,9 +354,13 @@ void yaca_symbol(HDC dc, const char *name, int x, int y, int side, COLORREF ink)
  */
 void yaca_symbol_badge(HDC dc, int x, int y, int side, COLORREF color, BYTE opacity);
 
-/* Both timers belong to the same frame. A pointer repaint must never cancel the effects clock. */
+/* SetTimer replaces an existing timer with the same HWND and id, even with another callback. */
+#define YACA_TIMER_RESIZE  0x593f
 #define YACA_TIMER_EFFECTS 0x5941
 #define YACA_TIMER_GAZE    0x5942
+#if YACA_TIMER_EFFECTS == YACA_TIMER_GAZE || YACA_TIMER_EFFECTS == YACA_TIMER_RESIZE || YACA_TIMER_GAZE == YACA_TIMER_RESIZE
+#error "The frame resize, animation and pointer timers must have distinct identifiers"
+#endif
 
 #define YACA_HOVER 1
 #define YACA_SELECT 2

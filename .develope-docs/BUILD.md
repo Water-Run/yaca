@@ -90,6 +90,18 @@ lua55 tools/build.lua dist
 
 ## 测试
 
+界面、启动默认值与打包先走[桌面回归](DESKTOP-REGRESSION.md)。
+在已登录的目标机测试会话中，从测试副本的根目录运行：
+
+```text
+build\host\lua.exe test/regression.lua build/out/yaca.exe
+```
+
+常规构建和 `candidate` 都会生成两个宿主和程序旁的 `regression.sha256`。
+测试副本使用同一次构建的三份二进制、摘要文件和对应的源码。输出目录是
+`build/regression/<编号>/`，进程出错、证据缺失、超时或跳过均以非零码退出。
+下方命令供专项复查，完整入口已包含单元测试。注释检查和独立自检另行运行。
+
 先构建程序，再依次运行下列命令。前两行生成独立的注释检查程序并导出声明清单。
 
 ```sh

@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-15
+Date: 2026-12-16
 File: config.lua
 Description: Locates the portable data folder next to yaca.exe and loads or saves __yaca__/config.ini as a typed settings table.
 ]]
@@ -229,7 +229,7 @@ local function read_settings(data_dir, document, source)
         lua_libraries = ini.get(document, "Lua", "Libraries") ~= "0",
         lua_timeout = integer(document, "Lua", "TimeoutSeconds", 30, 1, 1800),
         lua_budget = integer(document, "Lua", "InstructionMillions", 200, 1, 1000),
-        subagents = ini.get(document, "Subagents", "Enabled") ~= "0",
+        subagents = ini.get(document, "Subagents", "Enabled") == "1",
         sub_limit = integer(document, "Subagents", "Limit", 3, 1, 5),
         sub_use = integer(document, "Subagents", "Initiative", 2, 0, 4),
         sub_policy = ({ auto = "auto", inherit = "inherit", fixed = "fixed" })[ini.get(document, "Subagents", "Policy")] or "auto",
@@ -391,7 +391,7 @@ function M.save(settings, fill, preferences_only)
     ini.set(document, "Yaca", "Format", M.FORMAT)
     ini.set(document, "Updates", "Automatic", settings.automatic == false and "0" or "1")
     if not preferences_only then
-        ini.set(document, "Subagents", "Enabled", settings.subagents == false and "0" or "1")
+        ini.set(document, "Subagents", "Enabled", settings.subagents == true and "1" or "0")
         ini.set(document, "Subagents", "Limit", settings.sub_limit or 3)
         ini.set(document, "Subagents", "Initiative", settings.sub_use or 2)
         ini.set(document, "Subagents", "Policy", settings.sub_policy or "auto")
