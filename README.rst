@@ -25,12 +25,16 @@ English | `简体中文 <README-zh.rst>`__
 --------
 
 yaca, short for Yet Another Coding Agent, is a general-purpose AI agent
-with a traditional Windows interface. One self-contained ``yaca.exe``
-under 10 MB includes the full agent loop, subagents, permission checks,
-conversation storage, file tools, Lua 5.5.1 and an illustrated guide.
+with a traditional Windows interface. A single self-contained
+``yaca.exe`` under 10 MB can read and edit files, run commands, delegate
+tasks, request approval and save conversations. It includes Lua 5.5.1
+and an illustrated guide. You choose the model service, which can run
+on your local network.
+
+The same 32-bit program targets Windows XP SP3 through Windows 11.
 Copy it to a USB drive and run it without installation or a separate
-runtime. You choose the model service, which can run on your local
-network.
+runtime. Windows 2000 is also a compatibility target. Section 2.1
+describes the systems tested.
 
 yaca can handle long development tasks and is especially useful for
 on-site troubleshooting. If a backup stops halfway, one subagent can
@@ -54,7 +58,9 @@ it is written.
 
 To try yaca, connect a model as described in section 3 and follow the
 backup example in section 4. Stop after section 4.2 for a read-only
-trial. The figures show Windows 11 with a local test service.
+trial. The screenshots and recordings show Windows Server 2008 SP2.
+The paths, connections and conversations are examples. A local test
+service supplied the replies.
 
 
 2. Requirements and installation
@@ -101,9 +107,9 @@ section 9.2.
 2.3 Working with tabs
 ~~~~~~~~~~~~~~~~~~~~~
 
-The **New chat** page opens first. Type a task, or click an example
-and edit it. When you send the first message, the tab becomes that
-conversation.
+The **New chat** page opens first. A blue line along the top marks the
+selected tab. Type a task, or click an example and edit it. The tab
+shows the conversation title after you send the first message.
 
 Long drafts wrap. The editor grows upwards to show up to six lines
 where space allows. For longer text, use the wheel over the editor or
@@ -194,24 +200,22 @@ reopens the current saved chat.
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 Press ``F1`` for **Getting started**. Its contents are divided into
-**Basics** and **Advanced**, and the search covers both. Basics holds
-the chapters of this guide with the same figures. Advanced has twenty
-topics covering on-site routine, older Windows, how a task runs, long
-conversations, the settings, keys, prompts, the data location, tools
-and permission rules, ``config.ini``, command-line options and the
-handling of common messages. Click a
-figure to enlarge it, and click **Zoom out** or press ``Esc`` to return
-to your place. **Previous** and **Next** follow the list on the left.
+**Basics** and **Advanced**. The search covers both. Basics includes
+the chapters of this guide and 20 illustrations. Advanced has twenty
+topics covering on-site troubleshooting, older Windows, task progress,
+long chats, settings, keys, prompts, data storage, tools, permissions,
+``config.ini``, command-line options and common messages. Click a figure
+to enlarge it. Click **Zoom out** or press ``Esc`` to return to your
+place. **Previous** and **Next** follow the list on the left.
 
 **Scroll across pages** is selected by default. Scroll past the bottom
 of the text to open the next topic, or past the top to return to the
 previous one. Clear the box to keep scrolling within the current topic.
 yaca remembers your choice.
 
-In the main window, check three things before sending a task: the
-workspace below the title, the mode below the editor and the model
-beside **Send**. Relative paths start in the workspace. A task keeps
-running when you switch to another tab.
+Before sending a task, check the workspace below the title, the mode
+below the editor and the model beside **Send**. Relative paths start
+in the workspace. A task keeps running when you switch tabs.
 
 ========  =================================================================
 File      Start, open or close a chat, choose a workspace, open the data
@@ -290,7 +294,7 @@ private.
 ~~~~~~~~~~~~~~~~~~~~~~~~
 
 By default yaca looks for a stable release at startup. **Help > About
-yaca** and **Check for available updates** show the package time in
+yaca** and **Check for updates** show the package time in
 the current Windows time zone with its UTC offset. Release dates also
 use local time, with previews labelled. Click **luainstaller** beside
 the package time in About to open its module page on LuaRocks.
@@ -603,9 +607,9 @@ the report, check it in Notepad. Return to **Readonly** afterwards.
 5.1 Choose a mode
 ~~~~~~~~~~~~~~~~~
 
-The active mode is spelled out below the editor and the other three
-show their initials. Click a button, or send its command as a message
-of its own.
+Below the editor, the active mode shows its full name with a colored
+underline. The other three show their initials. Click a button or send
+its command as a message of its own.
 
 ========  ============  =============  =====================================
 Button    Mode          Command        Tool access
@@ -750,6 +754,10 @@ results, and changes no permission. The default is **Codewhale**. Each
 style is named after the coding agent whose approach it follows. yaca
 writes the prompts and has no affiliation with these projects.
 
+.. image:: docs/screens/en/prompts.png
+   :alt: Prompt styles, standing rules, compression and local environment
+   :align: center
+
 ==============  ==========================================================
 Style           Approach
 ==============  ==========================================================
@@ -829,6 +837,10 @@ Drag the **Initiative** slider or use the arrow keys to change one
 level at a time. The current level appears above the slider. Double-click
 to return to **Default** in the middle.
 
+.. image:: docs/screens/en/subagents.png
+   :alt: Concurrency, five initiative levels and subagent permissions
+   :align: center
+
 **Manual dispatch only** accepts these commands and assignments from
 the panel. With **Only on explicit request**, you can also ask the
 main model to use subagents.
@@ -847,13 +859,27 @@ right shows the primary agent and the subagents in this chat. Select an
 agent to display its conversation and editor in the center. Each agent
 keeps a separate draft. In narrow windows the panel closes on selection.
 
-Choose **New subagent**, select a role, enter a task and click **Assign**.
-You can check the effective permissions before sending. While it runs,
-use **Guide** to send instructions before its next model request. Once
-it finishes, **Follow up** continues that agent's conversation. Results
-return to the main chat. Point to a message and click **Info** to check
-the agent number and task title. Select **Primary agent** to return to
-the main chat. Hiding the panel or switching tabs leaves tasks running.
+Choose **New subagent**, select a role in the center and type a task.
+Check **Access** before clicking **Assign**. For example, select
+**Review** and ask whether ``backup.log`` identifies the account that
+failed to write. A reviewer has read-only access.
+
+.. image:: docs/screens/en/roles.png
+   :alt: Checking the Review role and read-only access before assignment
+   :align: center
+
+While the task runs, use **Guide** to send instructions before the
+next model request. Once it finishes, **Follow up** continues the
+same conversation. If the log has no account name, for example, ask
+which details to check next. Results return to the main chat.
+
+.. image:: docs/screens/en/team.png
+   :alt: A reviewer's reply and a follow-up in the selected agent's chat
+   :align: center
+
+Point to a message and click **Info** to check the agent number and
+task title. Choose **Primary agent** to return to the main chat.
+Hiding the panel or switching tabs leaves tasks running.
 
 **Access limit** can further restrict the selected agent. Click **Access**
 to check its five effective rules. Both the parent and global policy
@@ -952,7 +978,7 @@ options, quoted text and variables. The terminal also highlights common
 error, warning and success messages.
 
 .. image:: docs/images/en/shells.png
-   :alt: Selecting CMD and entering a command in the terminal
+   :alt: Displaying backup.log with the type command in CMD
    :align: center
 
 Where ``where`` is available, ask yaca to run these commands separately
@@ -1413,10 +1439,14 @@ The words stay visible in every case.
 ~~~~~~~~~~~~~~~~~~~~~~~
 
 **Settings > Sounds** assigns a short tone to each of 24 events in four
-groups. **Play notification sounds** takes effect after a restart; the
-volume and each event apply at once. Message sent, reply started, side
-answer, context compacted and copied are off by default; all other
-events are on.
+groups. **Play notification sounds** takes effect after a restart.
+Volume and individual event settings apply at once. Five events are
+off by default. They are message sent, reply started, side answer,
+context compacted and copied.
+
+.. image:: docs/screens/en/sounds.png
+   :alt: Volume, preview buttons and SSH alerts in the Program group
+   :align: center
 
 ==============  ==========================================================
 Group           Events

@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-13
+Date: 2026-12-16
 File: interactive.lua
 Description: Run window checks on a private desktop in a logged-in session. Supply an absolute script path, a fresh run id and optionally verify to skip handbook capture on disconnected displays.
 ]]
@@ -50,7 +50,7 @@ local function run()
     if verify_only then return end
     arg = { executable, "figures-" .. id, "C:\\YacaSample" }
     dofile("test/manual_screens.lua")
-    out:write("Manual: 20 pictures per language PASS\r\n")
+    out:write("Manual: 25 pictures per language PASS\r\n")
 end
 
 local ok, message = xpcall(run, debug.traceback)

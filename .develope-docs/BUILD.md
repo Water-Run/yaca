@@ -400,15 +400,22 @@ PNG 到各自的测试目录。检查不含私人路径和凭据、示例脚本�
 运行界面自检核对导引插图。将最后一项换为 `actions` 可检查自定义
 数据目录的切换、输入留存及压缩滑块连续变化后的保存，不会搬移数据。
 
-`build/host/lua.exe test/manual_screens.lua build/out/yaca.exe <新目录>` 在隔离
-程序中生成两种语言各 20 张静态图，复制到 `docs/images/<语言>/`。这些图随 README
-编进程序，供上手导引使用。高 DPI 抓图按整数倍合并像素缩到 96 DPI，再按出现频率
-收敛到 256 色，以调色板 PNG 保存，控制程序体积。
+完整图集在已登录的测试会话内生成。下面两条命令依次运行，输出目录须为空缺。
 
-常规设置页的配图显示数据文件夹的完整路径，即测试夹具在当前目录 `build\qa-<随机>`
-下建立的私有副本。不要在含用户名或开发机目录的位置运行：先建一个中性的目录联接，
-例如 `mklink /J D:\yaca <仓库根目录>`，在 `D:\yaca` 中运行两个脚本，结束后用
-`rmdir D:\yaca` 只删除联接。图中不得出现真实密钥和个人路径。
+```text
+build\host\lua.exe -e "require('yaca.test').isolate('.')" test/manual_screens.lua build/out/yaca.exe stills
+build\host\lua.exe -e "require('yaca.test').isolate('.')" test/manual_motion.lua build/out/yaca.exe movies
+```
+
+每种语言有 25 张静态图。将 `prompts`、`subagents`、`roles`、`team`、
+`sounds` 五张 PNG 放在 `docs/screens/<语言>/`，供仓库和离线 HTML 阅读。
+其余 20 张放在 `docs/images/<语言>/`，随 README 编进上手导引。
+导引以 `main` 代替 `task` 录像。高 DPI 抓图按整数倍缩至 96 DPI，
+收敛到 256 色后保存，控制程序体积。
+
+测试程序使用独立副本和回环模型。常规页用示例路径替代随机临时目录的
+只读标签，实际数据仍在测试副本内。静态图遇到黑块重拍整帧。提交前
+检查中英文标题、正文、权限和附图，确认图中没有真实密钥和私人路径。
 
 ## 体积与自包含
 
@@ -439,7 +446,7 @@ gcc -Os -std=gnu11 -march=i686 -static -static-libgcc -mwindows `
 对重链接的程序再运行核心自检、导出和清单核对。此复核产物使用完整数组，
 大小不代表发行程序。常规构建不会自动导出材料。
 
-`build/host/lua.exe test/manual_motion.lua build/out/yaca.exe <新目录>` 录制
+`test/manual_motion.lua` 录制
 `welcome.png` 和 `task.png` 两段 APNG，复制到 `docs/motion/<语言>/`。录像只用于
 GitHub 和离线 HTML，导引解析器只收 `docs/images/` 下的图。`tools/png.lua` 的
 录制器只保留上一帧，后续帧只存变化的矩形，未变的像素透明并以 OVER 叠加。
