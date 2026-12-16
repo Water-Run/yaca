@@ -1,6 +1,6 @@
 /*
 Author: WaterRun
-Date: 2026-12-15
+Date: 2026-12-16
 File: ui.c
 Description: Win32 UI binding, including DPI-scaled drawing for native buttons and history rows, keyboard navigation, Unicode clipboard access and RichEdit rendering.
 */
@@ -411,7 +411,6 @@ static int g_motion = 1, g_remote;
 static HWND gaze_root;
 static POINT gaze_screen;
 static DWORD gaze_tick;
-#define GAZE_TIMER 0x5941
 static HWND g_resizing_frame;
 
 /* Select the high-contrast system color instead of a design color when requested by Windows.
@@ -790,9 +789,15 @@ static void paint_tab(const ui_handle *handle, const DRAWITEMSTRUCT *item)
   fill_area(dc, &rect, palette(face, active || on ? COLOR_HIGHLIGHT : COLOR_WINDOW));
   if (active) {
     line.bottom = line.top + scale(3);
-    if (handle->tab == 1) {
-      int phase = yaca_fx_value(handle->window, YACA_SELECT, 256);
-      line.right = line.left + MulDiv(line.right - line.left, phase, 256);
+    int phase = yaca_fx_value(title->window, YACA_SELECT, 256);
+    if (phase < 256) {
+      /* Intersect one growing line with the two adjacent button rectangles. */
+      int width = rect.right - rect.left;
+      RECT other;
+      int peer = handle->peer && GetClientRect(g_handles[handle->peer].window, &other) ? other.right : 0;
+      int end = MulDiv(width + peer, phase, 256);
+      if (handle->tab == 2) end -= peer;
+      line.right = line.left + max(0, min(width, end));
     }
     fill_area(dc, &line, ink);
   } else if (handle->tab == 3) {
@@ -944,7 +949,7 @@ static void paint_mode(HDC dc, RECT box, const ui_handle *handle, WCHAR *text, i
   }
   SelectObject(dc, active ? g_font_strong : g_font_ui);
   SIZE size;
-  if (!GetTextExtentPoint32W(dc, text, lstrlenW(text), &size) || size.cx + scale(6) > box.right - box.left)
+  if (!active || !GetTextExtentPoint32W(dc, text, lstrlenW(text), &size) || size.cx + scale(6) > box.right - box.left)
     text[1] = 0;
   SetTextColor(dc, palette(tone, active ? COLOR_HIGHLIGHTTEXT : COLOR_WINDOWTEXT));
   SetBkMode(dc, TRANSPARENT);
@@ -2902,8 +2907,8 @@ static void repaint_gaze(HWND root, int immediate)
 {
   DWORD now = GetTickCount(), interval = g_remote ? 42 : 16;
   if (!immediate && now - gaze_tick < interval &&
-      SetTimer(root, GAZE_TIMER, interval - (now - gaze_tick), NULL)) return;
-  KillTimer(root, GAZE_TIMER);
+      SetTimer(root, YACA_TIMER_GAZE, interval - (now - gaze_tick), NULL)) return;
+  KillTimer(root, YACA_TIMER_GAZE);
   gaze_tick = now;
   for (int i = UI_FIRST_ID; i < UI_MAX_HANDLES; ++i) {
     const ui_handle *h = &g_handles[i];
@@ -4231,7 +4236,7 @@ static LRESULT CALLBACK top_proc(HWND window, UINT message, WPARAM wparam, LPARA
     break;
   case WM_EXITSIZEMOVE:
   case WM_TIMER:
-    if (message == WM_TIMER && wparam == GAZE_TIMER) {
+    if (message == WM_TIMER && wparam == YACA_TIMER_GAZE) {
       repaint_gaze(window, 1);
       return 0;
     }
@@ -6505,8 +6510,11 @@ static int l_ui_caption_width(lua_State *L)
 static int l_ui_tab(lua_State *L)
 {
   ui_handle *button = check_handle(L, 1);
-  if (!button->primary && lua_toboolean(L, 2) && button->tab == 1)
-    yaca_fx_start(button->window, YACA_SELECT, 0, 256, 150, 0, NULL, NULL);
+  if (button->tab == 1 && button->primary != lua_toboolean(L, 2)) {
+    if (button->primary) yaca_fx_cancel(button->window, YACA_SELECT);
+    else yaca_fx_start(button->window, YACA_SELECT, 0, 256, 150, 0,
+                       button->peer ? g_handles[button->peer].window : NULL, NULL);
+  }
   button->primary = lua_toboolean(L, 2);
   const char *symbol = luaL_checkstring(L, 3);
   snprintf(button->symbol, sizeof(button->symbol), "%s", symbol);

@@ -368,6 +368,20 @@ schtasks /Delete /TN yacaui /F
 
 ## 文档截图与录像
 
+验证动画时，在已登录的测试会话里创建单独的桌面，每轮使用全新的
+显示宿主目录。示例中的解释器由下文的 `display` 命令生成。
+
+```text
+build\display-a1\lua.exe -e "require('yaca.test').isolate('.')" test/transitions.lua zh light 96
+build\display-a2\lua.exe -e "require('yaca.test').isolate('.')" test/transitions.lua en dark 144 795
+```
+
+最后一项可指定窗口宽度。检查会移动测试窗口内的指针，测量标签选中线、
+四个模式的字形和按钮宽度，并检查快速反向选择、切到后台、折叠导航和
+中途关闭动画。此处不用第二个参数 `true`，独立剪贴板的窗口站在
+Server 2008 上会令 `IsWindowVisible` 返回假，动画直接到达终点。
+涉及剪贴板的测试仍使用自己的窗口站。
+
 设置页也可以在 Server 2008 的隔离桌面内单独重拍。开发机执行
 `lua55 tools/build.lua display`，生成带相同窗口清单、图标和资源的
 `build/host/display.exe`。该解释器只作联调，发行包保持单个 GUI 程序。

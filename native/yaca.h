@@ -1,6 +1,6 @@
 /*
 Author: WaterRun
-Date: 2026-12-15
+Date: 2026-12-16
 File: yaca.h
 Description: Shared declarations for the yaca native layer: UTF-8/UTF-16 helpers, the cross-thread event queue and per-subsystem Lua registration.
 */
@@ -353,6 +353,10 @@ void yaca_symbol(HDC dc, const char *name, int x, int y, int side, COLORREF ink)
  * @effect Blends the badge using cached coverage. Plain GDI retains the solid badge.
  */
 void yaca_symbol_badge(HDC dc, int x, int y, int side, COLORREF color, BYTE opacity);
+
+/* Both timers belong to the same frame. A pointer repaint must never cancel the effects clock. */
+#define YACA_TIMER_EFFECTS 0x5941
+#define YACA_TIMER_GAZE    0x5942
 
 #define YACA_HOVER 1
 #define YACA_SELECT 2

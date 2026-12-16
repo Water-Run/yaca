@@ -1,6 +1,6 @@
 /*
 Author: WaterRun
-Date: 2026-12-12
+Date: 2026-12-16
 File: effects.c
 Description: Bounded per-window transitions driven by one demand-only Win32 clock. Timelines are sampled by elapsed time and may be stopped, reversed or completed without blocking input.
 */
@@ -9,7 +9,6 @@ Description: Bounded per-window transitions driven by one demand-only Win32 cloc
 #include <richedit.h>
 
 #define TRACK_LIMIT 64
-#define CLOCK_ID 0x5941
 
 /* @struct motion_track One transient visual change. Owned only by the UI thread.
  * @field window HWND Control being updated.
@@ -56,7 +55,7 @@ static int find_track(HWND window, int effect)
 static void stop_idle(void)
 {
   if (armed && !active) {
-    KillTimer(clock_window, CLOCK_ID);
+    KillTimer(clock_window, YACA_TIMER_EFFECTS);
     armed = 0;
   }
 }
@@ -79,7 +78,7 @@ static void present(const motion_track *track, int last)
     }
   } else {
     int partial = !IsRectEmpty(&track->area);
-    if (track->effect == YACA_HOVER && track->paint != track->window)
+    if ((track->effect == YACA_HOVER || track->effect == YACA_SELECT) && track->paint != track->window)
       InvalidateRect(track->window, NULL, FALSE);
     InvalidateRect(track->paint, partial ? &track->area : NULL, partial);
   }
@@ -95,7 +94,7 @@ static void present(const motion_track *track, int last)
  */
 static void CALLBACK advance(HWND window, UINT message, UINT_PTR timer, DWORD stamp)
 {
-  if (!armed || window != clock_window || timer != CLOCK_ID) return;
+  if (!armed || window != clock_window || timer != YACA_TIMER_EFFECTS) return;
   DWORD now = GetTickCount();
   int hidden = IsIconic(window) || !IsWindowVisible(window);
   for (int i = active - 1; i >= 0; --i) {
@@ -177,7 +176,7 @@ int yaca_fx_start(HWND window, int effect, int from, int to, DWORD duration, int
   }
   if (!armed) {
     UINT interval = GetSystemMetrics(SM_REMOTESESSION) ? 42 : 16;
-    if (!SetTimer(clock_window, CLOCK_ID, interval, advance)) return 0;
+    if (!SetTimer(clock_window, YACA_TIMER_EFFECTS, interval, advance)) return 0;
     armed = 1;
   }
   motion_track *slot = &tracks[active++];
