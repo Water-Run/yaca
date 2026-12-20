@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-15
+Date: 2026-12-21
 File: commands.lua
 Description: Single typed registry for local chat commands, completion, argument hints and the offline reference. Only complete tokens can become commands.
 ]]
@@ -8,18 +8,18 @@ Description: Single typed registry for local chat commands, completion, argument
 local util = require("yaca.util")
 local t = require("yaca.i18n").t
 local M = { names = {}, target = {}, records = {} }
-local aliases = { ask = "btw", subagent = "sub", view = "editor" }
+local aliases = { ask = "btw", view = "editor" }
 local sections = {
     { "menu_chat",
-        { "ask", "btw", "cmd_ask", "question" }, { "subagent", "children", "cmd_subagent", "task" },
+        { "ask", "btw", "cmd_ask", "question" },
         { "new", "new", "new" }, { "stop", "stop", "stop" },
         { "resume", "resume", "cmd_resume" }, { "compact", "compact", "cmd_compact" },
         { "rename", "rename", "rename_chat", "title" }, { "mark", "mark", "key_mark" },
         { "copy", "copy", "copy" }, { "preview", "preview", "reader_reply" }, { "status", "status", "cmd_status" } },
     { "connections",
         { "model", "connections", "connections", "index" }, { "test", "check", "test" },
-        { "effort", "effort", "effort", "level" }, { "remote", "ssh", "ssh_title" },
-        { "shells", "shells", "shells_title" } },
+        { "effort", "effort", "effort", "level" },
+    },
     { "permission_modes",
         { "std", "standard", "cmd_std" }, { "readonly", "readonly", "cmd_readonly" },
         { "yolo", "yolo", "cmd_yolo" }, { "user", "user", "cmd_user" },
@@ -32,6 +32,7 @@ local sections = {
         { "next", "next", "next_tab" }, { "prev", "previous", "previous_tab" },
         { "move", "move", "cmd_move", "index" }, { "follow", "follow", "follow_latest" } },
     { "menu_tools",
+        { "shells", "shells", "shells_title" },
         { "view", "editor", "viewer_title" }, { "markdown", "document", "reader" },
         { "lua", "lua", "lua_title" }, { "zip", "zip", "zip" }, { "git", "git", "git_title" },
         { "data", "data", "open_data" }, { "config", "config", "open_config" } },
@@ -70,7 +71,6 @@ function M.parse(text, prefix)
     local token, body = util.trim(text):match("^(%S+)%s*(.*)$")
     if not token then return nil end
     if token:lower() == "/btw" then return "ask", body end
-    if token:lower() == "/sub" or token:lower() == "/subagent" then return "subagent", body end
     if token:sub(1, 1) ~= prefix then return nil end
     local name = token:sub(2):lower()
     local item = M.records[name]

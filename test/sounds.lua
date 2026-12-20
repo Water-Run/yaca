@@ -1,8 +1,8 @@
 --[[
 Author: WaterRun
-Date: 2026-12-15
+Date: 2026-12-21
 File: sounds.lua
-Description: Check the actual PCM sent to Windows, including category timbres and the SSH two-pulse prefix, without opening an audio device.
+Description: Check the actual PCM sent to Windows, including category timbres and volume levels, without opening an audio device.
 ]]
 
 local test = ...
@@ -54,7 +54,7 @@ end
 --@error Rejects missing events, duplicates, invalid headers, clicks, clipping or a broken volume control.
 test("notification PCM levels and fades", function()
     local seen = {}
-    assert(#events == 24 and not pcall(render, "invalid", 100))
+    assert(#events == 21 and not pcall(render, "invalid", 100))
     for _, event in ipairs(events) do
         local wave = render(event, 100)
         assert(wave:sub(1, 4) == "RIFF" and wave:sub(9, 16) == "WAVEfmt " and wave:sub(37, 40) == "data", event)
@@ -85,28 +85,4 @@ test("notification family contrast", function()
     local _, low = measure(window(drop, 6, 30))
     local _, high = measure(window(drop, 52, 76))
     assert(high > low * 1.3)
-end)
-
--- Verify an identical two-pulse call sign, then a rise, two low pulses or a continuous fall.
---@param none Uses the three application-group SSH notifications.
---@return nil No return value.
---@error Rejects a missing prefix, reused call sign or ambiguous outcome.
-test("SSH audible prefix and endings", function()
-    local up, no, down = render("ssh_connect", 70), render("ssh_reject", 70), render("ssh_disconnect", 70)
-    local prefix = window(up, 0, 130)
-    for _, event in ipairs(events) do
-        assert((window(render(event, 70), 0, 130) == prefix) == (event:sub(1, 4) == "ssh_"), event)
-    end
-    assert(measure(window(up, 4, 30)) > 2000 and measure(window(up, 40, 53)) == 0)
-    assert(measure(window(up, 60, 88)) > 2000 and measure(window(up, 96, 130)) == 0)
-    local _, first = measure(window(up, 140, 170))
-    local _, last = measure(window(up, 204, 234))
-    assert(last > first * 1.3)
-    local _, high = measure(window(down, 145, 190))
-    local _, low = measure(window(down, 293, 338))
-    assert(high > low * 1.6 and measure(window(down, 227, 261)) > 1000)
-    local a, left = measure(window(no, 145, 206))
-    local b, right = measure(window(no, 275, 336))
-    assert(a > 2000 and b > 2000 and measure(window(no, 227, 261)) == 0)
-    assert(math.abs(left - right) <= 1 and left < 30)
 end)

@@ -1,6 +1,6 @@
 /*
 Author: WaterRun
-Date: 2026-12-15
+Date: 2026-12-21
 File: symbols.c
 Description: Small monochrome Win32 symbols, rasterized on an oversampled grid once per display scale. A bounded coverage atlas lets hover colors follow the active theme without allocating a pen on every frame.
 */
@@ -171,15 +171,6 @@ static int stroke(HDC dc, const char *name, int x, int y, COLORREF color, int si
       EndPath(dc);
       FillPath(dc);
     }
-  } else if (strcmp(name, "agents") == 0) {
-    Ellipse(dc, unit(side, 5), unit(side, 1), unit(side, 11), unit(side, 7));
-    /* Center the links on each half-unit child axis. Leave room for the pen below both rings. */
-    int left = MulDiv(side, 7, 32), right = side - left, branch = MulDiv(side, 17, 32);
-    MoveToEx(dc, unit(side, 8), unit(side, 7), NULL); LineTo(dc, unit(side, 8), branch);
-    MoveToEx(dc, left, unit(side, 10), NULL); LineTo(dc, left, branch);
-    LineTo(dc, right, branch); LineTo(dc, right, unit(side, 10));
-    Ellipse(dc, unit(side, 1), unit(side, 10), unit(side, 6), unit(side, 15));
-    Ellipse(dc, unit(side, 10), unit(side, 10), unit(side, 15), unit(side, 15));
   } else if (strcmp(name, "panel") == 0) {
     Rectangle(dc, unit(side, 1), unit(side, 2), unit(side, 15), unit(side, 14));
     MoveToEx(dc, unit(side, 6), unit(side, 3), NULL); LineTo(dc, unit(side, 6), unit(side, 13));

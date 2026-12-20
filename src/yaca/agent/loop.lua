@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-15
+Date: 2026-12-21
 File: loop.lua
 Description: The agent loop. One user message starts a turn in a coroutine: call the model, stream its reply, check permission for each tool call, run the tool, feed results back and repeat until the model answers without tools, the step limit is reached or the user stops it.
 ]]
@@ -15,13 +15,9 @@ local sessions = require("yaca.sessions")
 local history = require("yaca.agent.history")
 local prompt = require("yaca.agent.prompt")
 local tools = require("yaca.agent.tools")
-local ssh = require("yaca.agent.ssh")
-local remote = require("yaca.remote")
 local permission = require("yaca.agent.permission")
 local control = require("yaca.agent.control")
 local compact = require("yaca.agent.compact")
-local delegate = require("yaca.agent.delegate")
-local team = require("yaca.agent.team")
 
 local M = {}
 
@@ -52,16 +48,7 @@ local function tool_context(agent)
         workspace = util.canonical(agent.session.workspace),
         data_dir = agent.settings.data_dir and util.canonical(agent.settings.data_dir),
         isolated_lua = true,
-        -- Launch independent child decisions inside this turn only.
-        --@param args table Validated task batch.
-        --@param slot table Reserved primary tool result for incremental recovery.
-        --@return string Ordered child outcomes.
-        --@return boolean True if any child did not finish.
-        --@effect Waits for the owned group and forwards cancellation.
-        delegate = function(args, slot) return delegate.run(agent, args, M, false, nil, slot) end,
         control = agent.ui.control,
-        rdp_view = not agent.parent and agent.ui.rdp_view or nil,
-        ssh = agent.settings.remotes,
         -- Tell a long-running tool that the user pressed Stop.
         --@param none No arguments.
         --@return boolean True after cancel.
@@ -87,9 +74,8 @@ local function ask(agent, request)
     agent.question = agent.question + 1
     request.key = "permission:" .. tostring(agent) .. ":" .. agent.question
     agent.pending_question = request.key
-    if agent.parent then delegate.ask(agent, request) else agent.ui.ask(request) end
+    agent.ui.ask(request)
     local answer = sched.wait(request.key)
-    if agent.parent then delegate.answered(agent) end
     agent.pending_question = nil
     return answer or "deny"
 end
@@ -125,15 +111,6 @@ end
 --@return boolean True when the call failed or was refused.
 --@effect Records a completed review for display only and runs permitted tools, which may change files or start processes.
 local function run_call(agent, call, context, result)
-    if agent.parent then
-        delegate.sync(agent)
-        if call.name == "delegate" or call.name == "yaca" then return "A child cannot delegate or control the application.", true end
-    end
-    local manual = call == context.manual_call
-    if call.name == "delegate" and not manual and (not agent.settings.offer_children
-        or not delegate.offer(agent.settings, agent.session.messages)) then
-        return "Delegation is not available for this turn.", true
-    end
     local tool = tools.get(call.name)
     if not tool then return "Unknown tool: " .. tostring(call.name), true end
     if (call.name == "pwsh" or call.name == "powershell") and not context.shells[call.name] then
@@ -147,18 +124,6 @@ local function run_call(agent, call, context, result)
         if not kind or not context.control then return "Application control unavailable or denied.", true end
     end
     if call.name == "lua" and agent.settings.lua_enabled == false then return "Lua tool disabled.", true end
-    local desktop
-    if call.name == "rdp" then
-        if args.action == "view" and not context.rdp_view then return "Interactive RDP preview unavailable.", true end
-        desktop = remote.desktop(context.ssh, args.target)
-        if not desktop or context.ssh ~= agent.settings.remotes or not native.ui_rdp() then
-            return "Remote Desktop alias unavailable.", true
-        end
-    end
-    if call.name == "ssh" and (not ssh.target(context.ssh, args.target)
-        or context.ssh ~= agent.settings.remotes) then
-        return "SSH target unavailable.", true
-    end
     local ok_paths, paths = pcall(tool.paths, context, args)
     if not ok_paths then return "Invalid arguments: " .. tostring(paths), true end
     if context.data_dir and (kind == "read" or kind == "write") then
@@ -172,29 +137,6 @@ local function run_call(agent, call, context, result)
     local unchanged = kind == "write" and #paths > 0 and watch_targets(paths)
     local description = tool.describe(context, args)
     local decision, reason = permission.decide(agent.settings.permission, kind, paths, context.workspace, agent.settings.user_rules, call.name)
-    if kind == "write" and decision ~= "deny" then
-        local owner = delegate.claim(agent, paths, false)
-        if owner then
-            agent.ui.on_tool(call, description, "denied")
-            return ("Overlapping edit blocked. Agent #%d already targeted this path in the batch. Report the conflict to the parent."):format(owner), true
-        end
-    end
-    -- A per-desktop user grant covers one view in Std. Opening a connection, custom permission
-    -- rules, explicit denials and the repeat guard keep their ordinary checks.
-    if desktop and args.action == "view" and desktop.auto_view == true and not agent.parent
-        and agent.settings.permission == "standard" and decision == "review" then decision = "allow" end
-    if desktop and decision ~= "deny" and (desktop.prompt or "") ~= "" then
-        context.introduced = context.introduced or {}
-        if not context.introduced[desktop] then
-            context.introduced[desktop] = true
-            return "RDP has not started. Read the user's instructions for " .. desktop.alias ..
-                " and request the same alias again only if appropriate.\n" .. desktop.prompt, false
-        end
-    end
-    if call.name == "ssh" and decision ~= "deny" then
-        local instructions = ssh.instructions(context, args.target)
-        if instructions then return instructions, false end
-    end
     -- Count equivalent calls across steps. Repeated actions require review even in an unattended mode.
     local signature = native.sha256(tool.name .. "\n" .. json.encode(args))
     local recent = context.recent or {}
@@ -214,8 +156,6 @@ local function run_call(agent, call, context, result)
     if decision == "ask" or decision == "review" then
         local mode, rules = agent.settings.permission, agent.settings.user_rules
         local request = { tool = tool.name, kind = kind, description = description,
-            desktop_view = desktop and args.action == "view" or nil,
-            desktop_auto = desktop and args.action == "view" and desktop.auto_view or nil,
             reason = reason, workspace = context.workspace, automatic = decision == "review",
             arguments = call.arguments, paths = paths, application = tool.name == "yaca" and args or nil }
         local answer = ask(agent, request)
@@ -226,7 +166,6 @@ local function run_call(agent, call, context, result)
             if answer == "review_deny" then return "Independent review denied this operation. Do not retry or route around the refusal.", true end
             return "The user denied this action. Do not retry it; ask or choose another way.", true
         end
-        if agent.parent then delegate.sync(agent) end
         local current, why = permission.decide(agent.settings.permission, kind, paths,
             context.workspace, agent.settings.user_rules, call.name)
         if current == "deny" or mode ~= agent.settings.permission or rules ~= agent.settings.user_rules
@@ -241,14 +180,8 @@ local function run_call(agent, call, context, result)
         end
         result.decision = answer
     end
-    if (call.name == "ssh" or desktop) and context.ssh ~= agent.settings.remotes then
-        return "Remote connection changed before dispatch.", true
-    end
     if call.name == "lua" and agent.settings.lua_enabled == false then return "Lua tool disabled.", true end
-    if kind == "write" then delegate.claim(agent, paths, true) end
     agent.ui.on_tool(call, description, "running", result.decision)
-    if manual then return delegate.run(agent, args, M, true, context.ticket) end
-    if call.name == "delegate" then return tool.run(context, args, result) end
     return tool.run(context, args)
 end
 
@@ -257,7 +190,6 @@ end
 --@return boolean True when it is safe to proceed.
 --@effect Waits for scheduled UI checkpoints. Reports failures before allowing another tool.
 local function save(agent)
-    if agent.parent then return delegate.checkpoint(agent, save) end
     if agent.turn_tick then
         agent.session.elapsed = (native.now_ms() - agent.turn_tick) & 0xffffffff
     end
@@ -299,32 +231,24 @@ local function dispatch(agent, context, calls, results)
         -- Let queued Stop and mode changes reach the executor between synchronous file operations.
         if index > 1 and not agent.cancelled and not agent.steered and agent.ui.yield_batch then sched.tick() end
         local result = results[index]
-        if agent.cancelled or agent.steered or not delegate.enter(agent, "action") then
+        if agent.cancelled or agent.steered then
             for i = index, #calls do results[i].content = "Skipped before execution because the user interrupted the turn." end
             break
         end
-        if agent.parent and (agent.parent.cancelled or agent.parent.steered) then agent.cancelled = true end
-        if agent.cancelled or agent.steered then
-            result.content = "Skipped before execution because the user interrupted the turn."
-        else
-            local tick = native.now_ms()
-            result.at = os.time()
-            if call.name == "read" then
-                context.read_bytes = remaining // reads
-                reads = reads - 1
-            end
-            local ok, text, failed = pcall(run_call, agent, call, context, result)
-            result.elapsed = (native.now_ms() - tick) & 0xffffffff
-            if not ok then text, failed = "Tool error: " .. tostring(text), true end
-            result.content = util.clip_middle(util.valid_utf8(text), tools.RESULT_LIMIT)
-            if reads > 0 then remaining = math.max(0, remaining - #result.content) end
-            result.is_error = failed or nil
-            local saved = save(agent)
-            delegate.leave(agent, "action")
-            if not saved then return end
-            agent.ui.on_tool_result(call, result.content, failed, result.decision, result)
+        local tick = native.now_ms()
+        result.at = os.time()
+        if call.name == "read" then
+            context.read_bytes = remaining // reads
+            reads = reads - 1
         end
-        if agent.group and agent.group.action.owner == agent then delegate.leave(agent, "action") end
+        local ok, text, failed = pcall(run_call, agent, call, context, result)
+        result.elapsed = (native.now_ms() - tick) & 0xffffffff
+        if not ok then text, failed = "Tool error: " .. tostring(text), true end
+        result.content = util.clip_middle(util.valid_utf8(text), tools.RESULT_LIMIT)
+        if reads > 0 then remaining = math.max(0, remaining - #result.content) end
+        result.is_error = failed or nil
+        if not save(agent) then return end
+        agent.ui.on_tool_result(call, result.content, failed, result.decision, result)
     end
     if agent.cancelled or agent.steered then save(agent) end
 end
@@ -356,55 +280,35 @@ end
 --@return nil No return value.
 --@effect Refreshes advertised tools and prompt for the next request, including retries.
 local function contract(agent, context)
-    if agent.parent then delegate.sync(agent) end
     local settings = agent.settings
-    local messages = agent.session.messages
-    local reporting = delegate.reporting(messages)
-    local available = delegate.available(settings)
-    settings.offer_children = available > 0 and delegate.offer(settings, agent.session.messages)
     -- The approach, standing rules and extra instructions are fixed for the run, which keeps the
     -- prompt identical between requests and lets the service reuse its cache. Changes need a restart.
     local frozen = settings.startup and settings.startup.prompt or {}
-    local style, standing = team.style(settings), frozen.rules or settings.prompt_rules
+    local style, standing = frozen.style or settings.prompt_style or "Codewhale", frozen.rules or settings.prompt_rules
     local extra = frozen.user or settings.user_prompt
-    local parent_user = agent.parent and agent.parent.settings.permission == "user" or false
-    if context.reporting == reporting and context.offer == settings.offer_children
-        and context.available == available and context.parent_user == parent_user
-        and context.sub_use == settings.sub_use and context.sub_limit == settings.sub_limit
-        and context.sub_policy == settings.sub_policy and context.mode == settings.permission and context.user_rules == settings.user_rules
-        and context.control_mode == settings.control_mode and context.control_modes == settings.control_modes and context.sshd_model == settings.sshd_model
-        and context.ssh == settings.remotes and context.shell_order == settings.shell_order
+    if context.mode == settings.permission and context.user_rules == settings.user_rules
+        and context.control_mode == settings.control_mode and context.control_modes == settings.control_modes
+        and context.shell_order == settings.shell_order
         and context.lua_enabled == settings.lua_enabled and context.lua_budget == settings.lua_budget
         and context.lua_libraries == settings.lua_libraries
         and context.lua_timeout == settings.lua_timeout and context.prompt_style == style
         and context.prompt_rules == standing and context.user_prompt == extra then return end
-    context.offer, context.sub_use, context.sub_limit, context.sub_policy = settings.offer_children, settings.sub_use, settings.sub_limit, settings.sub_policy
-    context.reporting, context.user_rules, context.user_prompt = reporting, settings.user_rules, extra
-    context.available, context.parent_user = available, parent_user
+    context.user_rules, context.user_prompt = settings.user_rules, extra
     context.prompt_rules = standing
-    context.ssh, context.shell_order = settings.remotes, settings.shell_order
+    context.shell_order = settings.shell_order
     context.lua_enabled, context.lua_budget, context.lua_timeout = settings.lua_enabled, settings.lua_budget, settings.lua_timeout
     context.lua_libraries = settings.lua_libraries
     context.prompt_style = style
     context.control_mode, context.control_modes = settings.control_mode, settings.control_modes
-    context.sshd_model = settings.sshd_model
     context.mode = settings.permission
     local rules = permission.matrix(context.mode, settings.user_rules)
     context.shells = tools.shells(rules.Shell ~= "deny")
-    context.definitions = reporting and {} or tools.definitions(context.mode, settings.user_rules, context.shells, context.ssh, settings)
+    context.definitions = tools.definitions(context.mode, settings.user_rules, context.shells, settings)
     context.system = prompt.build({ workspace = context.workspace, data_dir = settings.data_dir,
         permission = context.mode, user_rules = settings.user_rules, user_prompt = extra,
         prompt_style = style, prompt_rules = standing, lua_budget = settings.lua_budget, lua_timeout = settings.lua_timeout,
         lua_libraries = settings.lua_libraries,
         definitions = context.definitions })
-    if agent.parent then
-        if parent_user and context.mode ~= "user" and extra and extra ~= "" then
-            context.system = context.system .. "\nParent user instructions (within current permissions):\n" .. extra
-        end
-        context.system = context.system .. "\n" .. team.child(agent)
-    elseif reporting then
-        context.system = context.system .. "\n" .. team.report(settings)
-    end
     context.overhead = math.floor((#context.system + #json.encode(json.array(context.definitions))) / 3)
 end
 
@@ -443,7 +347,7 @@ local function complete(agent, settings, context, hooks)
         agent.http_id = nil
         if hooks.cancelled() then return nil, "cancelled" end
         if reply or not delay or attempt == 3 then return reply, err end
-        local seconds = delegate.retry_wait(agent, math.max(delay, attempt * attempt), native.now_ms())
+        local seconds = math.max(delay, attempt * attempt)
         agent.ui.on_notice("retrying", seconds, attempt)
         backoff(agent, seconds)
     end
@@ -451,49 +355,32 @@ end
 
 -- Attach the same message to the full history and the active model view.
 --@param agent table Current agent.
---@param text string|table User text, an image envelope or an explicit local assignment.
+--@param text string|table User text or an image envelope.
 --@param delivery string|nil Mode selected for instructions entered during a running turn.
 --@return boolean True if the instruction was committed.
---@effect Commits the user entry and any local assignment together. Rolls both back on failure.
+--@effect Saves the user entry and rolls it back on failure.
 local function append_user(agent, text, delivery)
     local session = agent.session
-    local pictures, task, ticket, role
-    if type(text) == "table" then
-        if text.target then ticket = text end
-        text, pictures, task, role = text.content, text.images, text.assignment, text.worker_role
-    end
+    local pictures
+    if type(text) == "table" then text, pictures = text.content, text.images end
     local previous, previous_state = session.title, session.state
     local count, facts = #session.messages, session.facts and #session.facts
     session.state = nil
     local item = { role = "user", content = text, delivery = delivery, images = pictures, at = os.time() }
     session.messages[#session.messages + 1] = item
-    local manual
-    if task then
-        -- Only the original in-memory call object authorizes local dispatch. Reloading XML,
-        -- typing a quoted command or returning a matching model call id grants no authority.
-        local call = { name = "delegate", manual = true, id = util.hex(native.random_bytes(12)),
-            arguments = json.encode({ tasks = json.array({ { task = task, mode = "inherit", role = role } }) }) }
-        local reply = { text = "", at = item.at, tool_calls = { call } }
-        manual = { reply = reply, results = assert(history.append(session.messages, reply)), ticket = ticket }
-    end
-    if session.facts then
-        for i = count + 1, #session.messages do session.facts[#session.facts + 1] = session.messages[i] end
-    end
+    if session.facts then session.facts[facts + 1] = item end
     if session.title == "" then
-        local name = sessions.stem(task or text)
+        local name = sessions.stem(text)
         local cut = utf8.offset(name, 65)
         session.title = cut and name:sub(1, cut - 1) or name
     end
     if save(agent) then
-        agent.manual = manual
         if agent.ui.on_submitted then agent.ui.on_submitted(text, delivery, pictures, item) end
         return true
     end
     session.title, session.state = previous, previous_state
-    for i = #session.messages, count + 1, -1 do session.messages[i] = nil end
-    if session.facts then
-        for i = #session.facts, facts + 1, -1 do session.facts[i] = nil end
-    end
+    session.messages[count + 1] = nil
+    if session.facts then session.facts[facts + 1] = nil end
     return false
 end
 
@@ -519,22 +406,6 @@ local function turn(agent, hooks)
     local session, settings = agent.session, agent.settings
     local context = tool_context(agent)
     local model_settings = config.model(settings)
-    local manual = agent.manual
-    agent.manual = nil
-    agent.handoff = manual and manual.ticket
-    if manual and not hooks.cancelled() then
-        local calls = manual.reply.tool_calls
-        context.manual_call, context.ticket = calls[1], manual.ticket
-        agent.ui.on_assistant_end(manual.reply)
-        dispatch(agent, context, calls, manual.results)
-        if manual.ticket and manual.ticket.target.ticket == manual.ticket then
-            delegate.restore(manual.ticket.target, manual.ticket.assignment)
-            manual.ticket.target.ticket = nil
-            if agent.ui.children then agent.ui.children() end
-        end
-        context.manual_call, context.ticket, agent.handoff = nil, nil, nil
-        if hooks.cancelled() then return end
-    end
     local compact_failed = false
     for step = 1, settings.max_steps do
         if hooks.cancelled() or not guide(agent) or hooks.cancelled() then return end
@@ -558,9 +429,6 @@ local function turn(agent, hooks)
         -- A second instruction may have arrived while waiting for the summary.
         if hooks.cancelled() or not guide(agent) then return end
         local reply, err = complete(agent, model_settings, context, hooks)
-        if reply and context.reporting and #reply.tool_calls > 0 then
-            reply, err = nil, require("yaca.i18n").t("workers_report_only")
-        end
         if not reply then
             if not hooks.cancelled() then
                 agent.failed = true
@@ -641,7 +509,6 @@ local function start(agent, operation, initial)
         agent.turn_tick = native.now_ms()
     end
     agent.accepts_input = operation == turn
-    agent.publish = save
     agent.ui.on_busy(true)
     local hooks = {
         -- Record the active HTTP request for Stop.
@@ -676,7 +543,7 @@ local function start(agent, operation, initial)
         --@param none No arguments.
         --@return boolean True once the user has stopped or redirected this model request.
         cancelled = function()
-            return agent.cancelled or agent.steered or agent.parent ~= nil and (agent.parent.cancelled or agent.parent.steered)
+            return agent.cancelled or agent.steered
         end,
     }
     -- Restore the idle state on success, cancellation or a coroutine error.
@@ -693,16 +560,7 @@ local function start(agent, operation, initial)
             agent.session.finished = os.time()
             save(agent)
         end
-        local ticket = agent.handoff or agent.manual and agent.manual.ticket
-        if ticket and ticket.target.ticket == ticket then
-            ticket.target.ticket = nil
-            delegate.restore(ticket.target, ticket.assignment)
-        end
-        if agent.group then
-            delegate.leave(agent, "action")
-            delegate.leave(agent, "write")
-        end
-        agent.running, agent.manual, agent.handoff = false, nil, nil
+        agent.running = false
         for i = #agent.inserts, 1, -1 do table.insert(agent.guides, 1, agent.inserts[i]) end
         if agent.ui.on_return then agent.ui.on_return(agent.guides, agent.queue) end
         agent.guides, agent.queue, agent.inserts = {}, {}, {}
@@ -760,7 +618,7 @@ end
 
 -- Route input during a task. Guidance waits for the next safe request, queued tasks wait for the turn to end.
 --@param agent table Agent running a normal turn.
---@param text string|table New text, an image envelope or a queued local assignment.
+--@param text string|table New text or an image envelope.
 --@param mode string|nil guide (default), insert or queue.
 --@return boolean True if the message was accepted.
 --@effect Queues guidance or work. An insert interrupts the turn but waits for an in-flight checkpoint.
@@ -771,10 +629,9 @@ function M.steer(agent, text, mode)
         pending[#pending + 1] = text
         return true
     end
-    if agent.saving or agent.children then
+    if agent.saving then
         agent.inserts[#agent.inserts + 1] = text
         agent.steered = true
-        if agent.children and agent.canceller then agent.canceller() end
         return true
     end
     local accepted = append_user(agent, text, "insert")
@@ -814,7 +671,7 @@ end
 
 -- Start a turn for a new user message.
 --@param agent table Agent state.
---@param text string|table User text, an image envelope or a local assignment from M.assign.
+--@param text string|table User text or an image envelope.
 --@return boolean True when the turn started, false while another turn runs.
 --@effect Saves the user's message before contacting the model and starts the turn coroutine.
 function M.submit(agent, text)
@@ -826,35 +683,6 @@ function M.submit(agent, text)
     if not append_user(agent, text) then return false end
     start(agent, turn)
     return true
-end
-
--- Submit one explicit text-only assignment, deferring a busy chat until its current turn ends.
---@param agent table Parent chat selected by the user.
---@param text string Complete command shown in the transcript and restored on a rejected save.
---@param task string Trimmed task text passed to the child without the command prefix.
---@param target table|nil Explicit user-selected thread, never supplied by a model.
---@param role string|nil Optional specialist for a new local assignment.
---@return boolean True when the assignment has been accepted or queued.
---@effect Starts a cancellable turn, queues a continuation or sends guidance only to the live child.
-function M.assign(agent, text, task, target, role)
-    if target and target.fresh then role = target.role end
-    if not team.valid(role) or (target and not target.fresh and role) then return false end
-    if delegate.manual_issue(agent, task, target) then return false end
-    local live = target and agent.children and agent.children[target]
-    if live then
-        if not M.steer(live, task, "guide") then return false end
-        target.guides = #live.guides
-        if agent.ui.children then agent.ui.children() end
-        return true
-    end
-    local input = { content = text, assignment = task, target = target, worker_role = role }
-    if target then target.ticket = input end
-    local accepted
-    if agent.running then accepted = M.steer(agent, input, "queue")
-    else accepted = M.submit(agent, input) end
-    if target and not accepted then target.ticket = nil end
-    if target and agent.ui.children then agent.ui.children() end
-    return accepted
 end
 
 -- Compact the conversation on request.
@@ -874,7 +702,6 @@ end
 function M.cancel(agent)
     if not agent.running then return end
     agent.cancelled = true
-    if agent.waiting_action then delegate.withdraw(agent) return end
     if agent.http_id then native.http_cancel(agent.http_id) end
     if agent.canceller then agent.canceller() end
     if agent.retry then agent.retry() end

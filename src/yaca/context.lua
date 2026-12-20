@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-15
+Date: 2026-12-21
 File: context.lua
 Description: Versioned YacaContext XML. Original messages form the durable facts. The model view stores a summary and references to the retained messages.
 ]]
@@ -9,7 +9,6 @@ local xml = require("yaca.xml")
 local native = require("yaca.native")
 local history = require("yaca.agent.history")
 local parameters = require("yaca.agent.parameters")
-local team = require("yaca.agent.team")
 local M = { VERSION = "1.0.0" }
 local leaf, child = xml.leaf, xml.child
 
@@ -105,7 +104,7 @@ local function message_xml(message, seq)
         out[#out + 1] = leaf("Image", picture.bytes)
     end
     for _, call in ipairs(message.tool_calls or {}) do
-        out[#out + 1] = (call.manual and '<Call origin="user">' or "<Call>") .. leaf("Id", call.id) .. leaf("Name", call.name)
+        out[#out + 1] = "<Call>" .. leaf("Id", call.id) .. leaf("Name", call.name)
             .. parameters.write(call.arguments) .. (call.signature and leaf("Signature", call.signature) or "") .. "</Call>"
     end
     if message.role == "tool" then
@@ -178,41 +177,6 @@ function M.encode(session, name, generation, updated, progress)
     else
         out[#out + 1] = "  <ModelView/>"
     end
-    if session.workers and #session.workers > 0 then
-        out[#out + 1] = "  <Subagents>"
-        for _, job in ipairs(session.workers) do
-            local attributes = job.closed and ' closed="true"' or ""
-            assert(team.valid(job.role), "invalid subagent role")
-            if job.role and job.role ~= "general" then attributes = attributes .. ' role="' .. job.role .. '"' end
-            if job.failure then
-                assert(job.failure:match("^%d%d%d$"), "invalid subagent HTTP status")
-                attributes = attributes .. ' http="' .. job.failure .. '"'
-            end
-            if job.usage then
-                attributes = attributes .. (' input="%d" output="%d"'):format(
-                    count(tostring(job.usage.input)), count(tostring(job.usage.output)))
-            end
-            if job.cap then
-                assert(job.cap == "readonly" or job.cap == "standard" or job.cap == "user", "invalid subagent ceiling")
-                attributes = attributes .. ' cap="' .. job.cap .. '"'
-            end
-            local parts = { "    <Child" .. attributes .. ">", leaf("Title", job.title), leaf("Task", job.task),
-                leaf("State", job.state), leaf("Mode", job.mode), leaf("Requested", job.requested),
-                leaf("Started", job.at), leaf("Finished", job.finished or 0), leaf("Steps", job.steps),
-                leaf("Trace", job.trace), leaf("Answer", job.answer) }
-            -- Intermediate turns contain only visible text. Never serialize a child tool call or its arguments.
-            for _, entry in ipairs(job.dialogue or {}) do
-                assert(entry.role == "user" or entry.role == "assistant", "invalid subagent speaker")
-                parts[#parts + 1] = '<Turn role="' .. entry.role .. '" at="' .. count(tostring(entry.at)) .. '">'
-                    .. leaf("Content", entry.content) .. "</Turn>"
-            end
-            local row = table.concat(parts) .. "</Child>"
-            fact_bytes = fact_bytes + #row
-            assert(fact_bytes <= xml.LIMIT, "Context exceeds 32 MiB")
-            out[#out + 1] = row
-        end
-        out[#out + 1] = "  </Subagents>"
-    end
     out[#out + 1] = "</YacaContext>\r\n"
     local bytes = table.concat(out, "\r\n")
     assert(#bytes <= xml.LIMIT, "Context exceeds 32 MiB")
@@ -253,11 +217,10 @@ local function message_from(item, index)
     for _, node in ipairs(item.children) do
         if node.name == "Call" then
             assert(role == "assistant", "tool calls outside assistant reply")
+            assert(not next(node.attrs), "unexpected tool call attribute")
             local calls = message.tool_calls or {}
             local signature = child(node, "Signature", true)
-            assert(not node.attrs.origin or node.attrs.origin == "user", "invalid tool origin")
             calls[#calls + 1] = { id = child(node, "Id").value, name = child(node, "Name").value,
-                manual = node.attrs.origin == "user" or nil,
                 arguments = parameters.read(child(node, "Arguments")), signature = signature and signature.value }
             message.tool_calls = calls
         elseif node.name == "Image" then
@@ -278,40 +241,6 @@ end
 function M.decode(bytes)
     local root = type(bytes) == "table" and bytes or xml.parse(bytes)
     local session = metadata(root)
-    local archive = child(root, "Subagents", true)
-    if archive then
-        session.workers = {}
-        for i, node in ipairs(archive.children) do
-            assert(node.name == "Child", "invalid subagent record")
-            local state = child(node, "State").value
-            if state == "running" or state == "wait" then state = "interrupted" end
-            assert(({ done = true, error = true, stopped = true, paused = true, interrupted = true })[state],
-                "invalid subagent status")
-            local finished = count(child(node, "Finished").value)
-            local cap = node.attrs.cap
-            local specialist = node.attrs.role or "general"
-            assert(team.valid(specialist), "invalid subagent role")
-            assert(not node.attrs.http or node.attrs.http:match("^%d%d%d$"), "invalid subagent HTTP status")
-            assert((node.attrs.input == nil) == (node.attrs.output == nil), "incomplete subagent usage")
-            assert(not cap or cap == "readonly" or cap == "standard" or cap == "user", "invalid subagent ceiling")
-            local dialogue = {}
-            for _, part in ipairs(node.children) do
-                if part.name == "Turn" then
-                    local role = part.attrs.role
-                    assert(role == "user" or role == "assistant", "invalid subagent speaker")
-                    dialogue[#dialogue + 1] = { role = role, content = child(part, "Content").value, at = count(part.attrs.at) }
-                end
-            end
-            session.workers[i] = { title = child(node, "Title").value, task = child(node, "Task").value,
-                role = specialist, failure = node.attrs.http,
-                usage = { input = count(node.attrs.input or "0"), output = count(node.attrs.output or "0") },
-                dialogue = dialogue, closed = node.attrs.closed == "true", cap = cap, number = i,
-                state = state, mode = child(node, "Mode").value, requested = child(node, "Requested").value,
-                at = count(child(node, "Started").value), finished = finished > 0 and finished or nil,
-                steps = count(child(node, "Steps").value), trace = child(node, "Trace").value,
-                answer = child(node, "Answer").value }
-        end
-    end
     local options = child(root, "Session").attrs
     session.effort = options.effort
     local facts, view = child(root, "Facts").children, child(root, "ModelView").children

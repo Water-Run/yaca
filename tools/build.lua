@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-16
+Date: 2026-12-21
 File: build.lua
 Description: Builds the single-file yaca.exe: verifies pinned sources, builds stock Lua 5.5 and a static yaca.native module including Mbed TLS, SQLite, LPeg, PCRE2 and libyaml, packages src/ with luainstaller (no-extract single file) and audits the result for Windows XP compatibility.
 ]]
@@ -283,7 +283,7 @@ end
 --@param entry table Dependency entry with directory name.
 --@param archive string Verified archive path.
 --@return string Extracted source directory.
---@effect Runs tar and applies verified Mbed TLS and libssh2 integration patches.
+--@effect Runs tar and applies the verified Mbed TLS compatibility patch.
 --@error Stops if archive extraction or the pinned patch check or application fails.
 local function extract(entry, archive)
     local directory = SRC .. "/" .. entry.directory
@@ -520,14 +520,13 @@ end
 --@param pem string Verified CA bundle path.
 --@param markdown string Extracted MD4C source tree.
 --@param expat string Extracted Expat source tree.
---@param ssh string Extracted libssh2 source tree.
 --@param sqlite string Extracted SQLite amalgamation directory.
 --@param lpeg string Extracted LPeg source tree.
 --@param pcre2 string Extracted PCRE2 source tree.
 --@param yaml string Extracted libyaml source tree.
 --@return nil No return value.
 --@effect Compiles sources and writes build/prefix/{include,lib}.
-local function build_library(lua_dir, tls_dir, pem, markdown, expat, ssh, sqlite, lpeg, pcre2, yaml)
+local function build_library(lua_dir, tls_dir, pem, markdown, expat, sqlite, lpeg, pcre2, yaml)
     mkdir(OBJ)
     local stamp = OBJ .. "/dependency-inputs.txt"
     local identity = table.concat({ deps.lua.sha256, deps.mbedtls.sha256, deps.mbedtls.patch_sha256,
@@ -566,7 +565,7 @@ local function build_library(lua_dir, tls_dir, pem, markdown, expat, ssh, sqlite
     end
     archive("liblua.a", compile(lua_sources, OBJ .. "/lua", { lua_dir .. "/src" }, {}))
     -- Cache a byte-exact dependency snapshot. Include generated geometry and all local headers.
-    local fingerprint = { identity, deps.expat.sha256, deps.md4c.sha256, deps.libssh2.sha256, deps.libssh2.patch_sha256,
+    local fingerprint = { identity, deps.expat.sha256, deps.md4c.sha256,
         deps.sqlite.sha256, deps.lpeg.sha256, deps.pcre2.sha256, deps.libyaml.sha256 }
     local regex_include, regex_private = generate_pcre2(pcre2)
     local yaml_config = generate_yaml()
@@ -582,26 +581,11 @@ local function build_library(lua_dir, tls_dir, pem, markdown, expat, ssh, sqlite
         write_file(native_stamp, snapshot)
     end
     local codec = extract(deps.libarchive, fetch(deps.libarchive)) .. "/libarchive"
-    local includes = { lua_dir .. "/src", tls_dir .. "/include", markdown .. "/src", expat .. "/lib", ssh .. "/include", ROOT .. "/native", GEN, codec, sqlite,
+    local includes = { lua_dir .. "/src", tls_dir .. "/include", markdown .. "/src", expat .. "/lib", ROOT .. "/native", GEN, codec, sqlite,
         regex_include, yaml .. "/include" }
     local flags = { "-Wall", "-Wextra", "-Wno-unused-parameter", "-DXML_STATIC" }
     local objects = compile(native_sources, OBJ .. "/native", includes, flags)
     for _, object in ipairs(compile(tls_sources, OBJ .. "/mbedtls", { tls_dir .. "/include", tls_dir .. "/library" }, {})) do
-        objects[#objects + 1] = object
-    end
-    local ssh_sources = {}
-    local ssh_dir = OBJ .. "/libssh2"
-    local ssh_stamp = table.concat({ identity, deps.libssh2.sha256, deps.libssh2.patch_sha256 }, "\n")
-    if not exists(ssh_dir .. "/inputs.txt") or read_file(ssh_dir .. "/inputs.txt") ~= ssh_stamp then
-        rmtree(ssh_dir)
-        mkdir(ssh_dir)
-        write_file(ssh_dir .. "/inputs.txt", ssh_stamp)
-    end
-    local files = read_file(ssh .. "/src/Makefile.inc"):match("CSOURCES%s*=(.-)HHEADERS")
-    for file in files:gmatch("([%w_%-]+%.c)") do ssh_sources[#ssh_sources + 1] = ssh .. "/src/" .. file end
-    for _, object in ipairs(compile(ssh_sources, ssh_dir,
-        { ssh .. "/include", ssh .. "/src", tls_dir .. "/include" },
-        { "-DLIBSSH2_MBEDTLS", "-DLIBSSH2_STATIC", "-DLIBSSH2_NO_DSA" })) do
         objects[#objects + 1] = object
     end
     local readers = {}
@@ -812,12 +796,11 @@ local function main()
     local pem = fetch(deps.cacert)
     local markdown = extract(deps.md4c, fetch(deps.md4c))
     local expat = extract(deps.expat, fetch(deps.expat))
-    local ssh = extract(deps.libssh2, fetch(deps.libssh2))
     local sqlite = extract(deps.sqlite, fetch(deps.sqlite))
     local lpeg = extract(deps.lpeg, fetch(deps.lpeg))
     local pcre2 = extract(deps.pcre2, fetch(deps.pcre2))
     local yaml = extract(deps.libyaml, fetch(deps.libyaml))
-    build_library(lua_dir, tls_dir, pem, markdown, expat, ssh, sqlite, lpeg, pcre2, yaml)
+    build_library(lua_dir, tls_dir, pem, markdown, expat, sqlite, lpeg, pcre2, yaml)
     if arg[1] == "display" then build_host_lua(lua_dir, true) return end
     local host_lua = build_host_lua(lua_dir, false)
     if arg[1] == "host" then return end

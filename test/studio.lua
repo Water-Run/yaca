@@ -1,8 +1,8 @@
 --[[
 Author: WaterRun
-Date: 2026-12-15
+Date: 2026-12-21
 File: studio.lua
-Description: Desktop runtime regressions with a private workspace, local script source, no model configuration and no interactive remote connections.
+Description: Desktop runtime regressions with a private workspace, local script source, no model configuration and local output checks.
 ]]
 
 package.path = "src/?.lua;" .. package.path

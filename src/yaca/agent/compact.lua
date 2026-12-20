@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-15
+Date: 2026-12-21
 File: compact.lua
 Description: Keeps long conversations inside the model's context window: estimates the size of the next request and, when it gets too large, replaces older history with a model-written summary while keeping the latest request and its most recent tool exchange.
 ]]
@@ -58,7 +58,7 @@ function M.fit(model_settings, free)
     return options
 end
 
--- Fit the newest protected tool batch even when search, shell or child output fills the window.
+-- Fit the newest protected tool batch even when search or shell output fills the window.
 --@param messages table Ordered active messages, including any historical summary.
 --@param capacity integer Context tokens after charging the system prompt and tool definitions.
 --@return table Wire view, sharing unmodified messages with the input.
@@ -91,8 +91,7 @@ function M.request_view(messages, capacity)
         if #text > limit then
             local copy = {}
             for key, value in pairs(result) do copy[key] = value end
-            copy.content = result.name == "delegate" and not result.manual
-                and require("yaca.agent.team").fit(text, limit) or util.clip_middle(text, limit)
+            copy.content = util.clip_middle(text, limit)
             view[i] = copy
         end
     end

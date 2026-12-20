@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-15
+Date: 2026-12-21
 File: deps.lua
 Description: Pinned third-party inputs of the yaca build. Every archive is verified by SHA-256 before use; luainstaller is pinned by tag and commit.
 ]]
@@ -31,16 +31,6 @@ return {
         patch = "third_party/patches/mbedtls-3.6.7-winxp.patch",
         patch_sha256 = "500c30ccad77f5e33d95c2241b97b6f879dcc1525de6c58b0456fbdd9c6dd4f2",
         license = "Apache-2.0 OR GPL-2.0-or-later",
-    },
-    libssh2 = {
-        version = "1.11.1",
-        url = "https://www.libssh2.org/download/libssh2-1.11.1.tar.gz",
-        file = "libssh2-1.11.1.tar.gz",
-        sha256 = "d9ec76cbe34db98eec3539fe2c899d26b0c837cb3eb466a56b0f109cabf658f7",
-        directory = "libssh2-1.11.1",
-        patch = "third_party/patches/libssh2-1.11.1-mbedtls.patch",
-        patch_sha256 = "5b285c32c0573c89f80fb41fff47a37dfb64023da4ebf7fd724edc5efb018d36",
-        license = "BSD-3-Clause",
     },
     expat = {
         version = "2.11.0",

@@ -1,6 +1,6 @@
 /*
 Author: WaterRun
-Date: 2026-12-15
+Date: 2026-12-21
 File: sound.c
 Description: In-memory notifications via PlaySoundW and event-driven shared output for interruptible previews. The worker falls back to waveOut when Core Audio is unavailable.
 */
@@ -32,9 +32,8 @@ Description: In-memory notifications via PlaySoundW and event-driven shared outp
  * @field BLOCK Dry wooden taps for approvals and tool actions.
  * @field DROP Soft pitch bends for conversation events.
  * @field REED Rounded, gently sustained application tones.
- * @field RADIO A two-pulse call sign and a distinct SSH outcome.
  */
-typedef enum cue_voice { BELL, BLOCK, DROP, REED, RADIO } cue_voice;
+typedef enum cue_voice { BELL, BLOCK, DROP, REED } cue_voice;
 
 /* @struct cue_note One note, optionally bending from hz to end_hz.
  * @field hz unsigned_short Initial pitch in hertz, zero in unused slots.
@@ -57,8 +56,6 @@ typedef struct cue_shape {
   cue_note notes[4];
 } cue_shape;
 
-/* Two short data pulses identify SSH before the rising, blocked or falling response. */
-#define SSH_PREFIX {1047, 0, 36, 0}, {1397, 56, 36, 0}
 
 static const cue_shape g_cues[] = {
   {"done",              BELL,  {{523, 0, 310, 0}, {784, 123, 390, 0}}},
@@ -85,10 +82,6 @@ static const cue_shape g_cues[] = {
   {"connection_failed", REED,  {{440, 0, 127, 0}, {330, 142, 234, 0}}},
   {"copied",            REED,  {{1047, 0, 73, 0}}},
   {"backup",            REED,  {{392, 0, 190, 0}, {784, 160, 240, 0}}},
-
-  {"ssh_connect",       RADIO, {SSH_PREFIX, {659, 137, 102, 1175}, {1175, 256, 65, 0}}},
-  {"ssh_reject",        RADIO, {SSH_PREFIX, {392, 137, 86, 0}, {392, 267, 86, 0}}},
-  {"ssh_disconnect",    RADIO, {SSH_PREFIX, {1047, 137, 218, 349}}},
 };
 
 /* Signature of PlaySoundW in winmm.dll.
@@ -214,11 +207,6 @@ static void mix_note(short *dst, const cue_note *note, cue_voice voice, double g
     case REED:
       mix_partial(dst, n, 260, f, f, 1.8, gain * .80);
       mix_partial(dst, n, 310, f * 3, f * 3, 2.8, gain * .17);
-      break;
-    case RADIO:
-      mix_partial(dst, n, 58, f, end, .65, gain * .56);
-      mix_partial(dst, n, 58, f * 2, end * 2, 1.2, gain * .23);
-      mix_partial(dst, n, 58, f * 3, end * 3, 1.1, gain * .16);
       break;
   }
 }

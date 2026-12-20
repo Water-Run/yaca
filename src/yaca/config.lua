@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-16
+Date: 2026-12-21
 File: config.lua
 Description: Locates the portable data folder next to yaca.exe and loads or saves __yaca__/config.ini as a typed settings table.
 ]]
@@ -10,7 +10,6 @@ local catalog = require("yaca.providers.catalog")
 local secret = require("yaca.secret")
 local ini = require("yaca.ini")
 local profiles = require("yaca.agent.permission")
-local remote = require("yaca.remote")
 local control = require("yaca.agent.control")
 local http = require("yaca.http")
 local util = require("yaca.util")
@@ -20,15 +19,15 @@ local sound = require("yaca.sound")
 
 local M = { shell_defaults = { "pwsh", "powershell", "cmd" }, styles = control.options.prompt_style }
 
-M.FORMAT = "3"
+M.FORMAT = "1"
 M.MAX_CONNECTIONS = 128
 M.REVIEW_SECONDS = 36
 -- Compaction starts when a request is estimated to fill this share of the context window, in percent.
 M.COMPACT_PERCENT = 75
 M.LIMITS = { context_window = { 4096, 10000000 }, max_tokens = { 0, 1000000 }, timeout = { 10, 3600 },
     review_seconds = control.bounds.review_seconds, compact_percent = control.bounds.compact_percent,
-    sub_limit = { 1, 5 }, sub_use = { 0, 4 }, recent_limit = { 1, 100 }, log_size = { 1, 1024 }, lua_timeout = { 1, 1800 }, lua_budget = { 1, 1000 },
-    port = { 1, 65535 }, steps = { 1, 1000 }, volume = { 0, 100 }, scale = control.bounds.text_scale,
+    recent_limit = { 1, 100 }, log_size = { 1, 1024 }, lua_timeout = { 1, 1800 }, lua_budget = { 1, 1000 },
+    steps = { 1, 1000 }, volume = { 0, 100 }, scale = control.bounds.text_scale,
     nav_width = control.bounds.nav_width, nav_rows = control.bounds.nav_rows, collapsed = { 0, 7 },
     date_style = control.bounds.date_style, message_date = { 1, 3 } }
 
@@ -204,7 +203,6 @@ local function read_settings(data_dir, document, source)
         rules[key] = (ini.get(document, "Permission.User", key) or defaults[key]):lower()
     end
     local language = (ini.get(document, "Interface", "Language") or "auto"):lower()
-    local remotes = remote.read(document)
     local configured = (ini.get(document, "Agent", "PromptStyle") or ""):lower()
     local style = M.styles[1]
     for _, name in ipairs(M.styles) do if name:lower() == configured then style = name break end end
@@ -218,7 +216,6 @@ local function read_settings(data_dir, document, source)
     local settings = {
         path = path,
         source = source,
-        remotes = remotes,
         prompt_style = style,
         control_mode = control.mode(ini.get(document, "Agent", "ApplicationAccess")),
         control_modes = ini.get(document, "Agent", "ApplicationModes") == "1",
@@ -229,11 +226,6 @@ local function read_settings(data_dir, document, source)
         lua_libraries = ini.get(document, "Lua", "Libraries") ~= "0",
         lua_timeout = integer(document, "Lua", "TimeoutSeconds", 30, 1, 1800),
         lua_budget = integer(document, "Lua", "InstructionMillions", 200, 1, 1000),
-        subagents = ini.get(document, "Subagents", "Enabled") == "1",
-        sub_limit = integer(document, "Subagents", "Limit", 3, 1, 5),
-        sub_use = integer(document, "Subagents", "Initiative", 2, 0, 4),
-        sub_policy = ({ auto = "auto", inherit = "inherit", fixed = "fixed" })[ini.get(document, "Subagents", "Policy")] or "auto",
-        sub_mode = profiles.mode(ini.get(document, "Subagents", "Mode") or "Readonly"),
         automatic = ini.get(document, "Updates", "Automatic") ~= "0",
         logging = ini.get(document, "Log", "Enabled") ~= "0",
         log_mode = rotation,
@@ -283,9 +275,6 @@ local function read_settings(data_dir, document, source)
         light_start = light_start or appearance.default_start,
         light_end = light_end or appearance.default_end,
         animate = ini.get(document, "Interface", "Animate") ~= "0",
-        sshd_port = integer(document, "SSHServer", "Port", 2222, table.unpack(M.LIMITS.port)),
-        sshd_user = util.trim(ini.get(document, "SSHServer", "User") or ""),
-        sshd_model = ini.get(document, "SSHServer", "ModelControl") ~= "0",
     }
     for key, value in pairs(read_connection(document, 1)) do settings[key] = value end
     for index = 2, ini.count(document, "Connection.", M.MAX_CONNECTIONS) or 0 do
@@ -305,11 +294,10 @@ local function read_settings(data_dir, document, source)
 end
 
 local sections = { Yaca = true, Updates = true, Agent = true, Interface = true, Input = true, Workspaces = true,
-    Subagents = true, Sound = true, Prompt = true, ["Permission.User"] = true, Lua = true, Log = true,
-    SSHServer = true, Backup = true }
+    Sound = true, Prompt = true, ["Permission.User"] = true, Lua = true, Log = true,
+    Backup = true }
 local flags = { Agent = { "ApplicationModes", "ConfirmYolo" }, Lua = { "OfferTool", "Libraries" },
-    Subagents = { "Enabled" }, Updates = { "Automatic" }, SSHServer = { "ModelControl" },
-    Backup = { "Enabled" }, Log = { "Enabled" }, Input = { "ReverseEnter" },
+    Updates = { "Automatic" }, Backup = { "Enabled" }, Log = { "Enabled" }, Input = { "ReverseEnter" },
     Interface = { "SystemTray", "CloseToTray", "ConfirmExit", "Navigation", "Animate",
         "HighContrast", "PreferSans", "PreferMono", "ViewerHighlight", "GuideAutoTurn" } }
 
@@ -324,7 +312,7 @@ local function validate(bytes)
     if document.invalid then return nil, "line " .. document.invalid end
     if ini.get(document, "Yaca", "Format") ~= M.FORMAT then return nil, "unsupported format" end
     for _, name in ipairs(document.order) do
-        if name ~= "" and not sections[name] and not name:match("^Remote%.") and not name:match("^Connection%.") then
+        if name ~= "" and not sections[name] and not name:match("^Connection%.") then
             return nil, "unknown section"
         end
     end
@@ -335,8 +323,7 @@ local function validate(bytes)
         end
     end
     local size = ini.count(document, "Connection.", M.MAX_CONNECTIONS)
-    local targets = ini.count(document, "Remote.", remote.limit)
-    if not size or not targets then return nil, "invalid profile numbering" end
+    if not size then return nil, "invalid profile numbering" end
     for index = 1, size do
         local group = "Connection." .. index
         local protocol = ini.get(document, group, "Protocol") or "openai"
@@ -351,26 +338,16 @@ local function validate(bytes)
             if value and not M.number(key, value) then return nil, "invalid connection limit" end
         end
     end
-    for i = 1, targets do
-        local group = "Remote." .. i
-        local kind, port = ini.get(document, group, "Type"), ini.get(document, group, "Port")
-        if (kind ~= "ssh" and kind ~= "rdp") or (port and not M.number("port", port)) then
-            return nil, "invalid remote profile"
-        end
-    end
     for _, field in ipairs({ { "Interface", "RecentCount", "recent_limit" }, { "Log", "SizeMB", "log_size" },
         { "Interface", "TextScale", "scale" }, { "Interface", "DateStyle", "date_style" },
         { "Interface", "MessageDate", "message_date" }, { "Interface", "NavWidth", "nav_width" },
         { "Interface", "RecentHeight", "nav_rows" }, { "Interface", "Collapsed", "collapsed" },
         { "Agent", "MaxSteps", "steps" }, { "Sound", "Volume", "volume" },
         { "Lua", "TimeoutSeconds", "lua_timeout" }, { "Lua", "InstructionMillions", "lua_budget" },
-        { "Agent", "CompactPercent", "compact_percent" }, { "Agent", "ReviewSeconds", "review_seconds" },
-        { "Subagents", "Limit", "sub_limit" }, { "Subagents", "Initiative", "sub_use" }, { "SSHServer", "Port", "port" } }) do
+        { "Agent", "CompactPercent", "compact_percent" }, { "Agent", "ReviewSeconds", "review_seconds" } }) do
         local value = ini.get(document, field[1], field[2])
         if value and not M.number(field[3], value) then return nil, "invalid numeric setting" end
     end
-    local policy = ini.get(document, "Subagents", "Policy")
-    if policy and policy ~= "auto" and policy ~= "inherit" and policy ~= "fixed" then return nil, "invalid subagent policy" end
     return document
 end
 
@@ -384,24 +361,18 @@ end
 function M.save(settings, fill, preferences_only)
     -- After a factory reset or a move of the data folder nothing may be written until the restart.
     if settings.frozen then return true end
-    if #(settings.alternatives or {}) >= M.MAX_CONNECTIONS or #(settings.remotes or {}) > remote.limit then
+    if #(settings.alternatives or {}) >= M.MAX_CONNECTIONS then
         return nil, "Too many profiles."
     end
     local document = settings.source and ini.parse(settings.source) or ini.new()
     ini.set(document, "Yaca", "Format", M.FORMAT)
     ini.set(document, "Updates", "Automatic", settings.automatic == false and "0" or "1")
     if not preferences_only then
-        ini.set(document, "Subagents", "Enabled", settings.subagents == true and "1" or "0")
-        ini.set(document, "Subagents", "Limit", settings.sub_limit or 3)
-        ini.set(document, "Subagents", "Initiative", settings.sub_use or 2)
-        ini.set(document, "Subagents", "Policy", settings.sub_policy or "auto")
-        ini.set(document, "Subagents", "Mode", settings.sub_mode == "standard" and "Std" or settings.sub_mode or "readonly")
         ini.set(document, "Log", "Enabled", settings.logging == false and "0" or "1")
         ini.set(document, "Log", "Rotation", settings.log_mode or "daily")
         ini.set(document, "Log", "SizeMB", settings.log_size or 4)
         ini.set(document, "Backup", "Enabled", settings.backup and "1" or "0")
         ini.set(document, "Backup", "Directory", settings.backup_dir or "C:\\YACABAK")
-        remote.write(document, settings.remotes or {})
         ini.set(document, "Agent", "PromptStyle", settings.prompt_style or "Codewhale")
         ini.set(document, "Agent", "ApplicationAccess", control.mode(settings.control_mode))
         ini.set(document, "Agent", "ApplicationModes", settings.control_modes and "1" or "0")
@@ -478,13 +449,6 @@ function M.save(settings, fill, preferences_only)
         ini.set(document, "Interface", "PreferMono", settings.prefer_mono == false and "0" or "1")
         ini.set(document, "Interface", "ViewerHighlight", settings.viewer_highlight == false and "0" or "1")
         ini.set(document, "Interface", "GuideAutoTurn", settings.guide_auto_turn == false and "0" or "1")
-        -- The temporary SSH server section appears once it has been used. Its password is never saved.
-        if (settings.sshd_user or "") ~= "" or ini.get(document, "SSHServer", "Port") or settings.sshd_model == false
-            or ini.get(document, "SSHServer", "ModelControl") then
-            ini.set(document, "SSHServer", "Port", settings.sshd_port or 2222)
-            ini.set(document, "SSHServer", "User", settings.sshd_user or "")
-            ini.set(document, "SSHServer", "ModelControl", settings.sshd_model == false and "0" or "1")
-        end
     end
     local source = settings.source
     local bytes = source and source ~= "" and ini.merge(source, document, fill) or ini.serialize(document, M.HEADER)
@@ -559,7 +523,7 @@ function M.publish(settings, rows, edited, replacement)
     return true
 end
 
--- Check a complete INI text and build the settings it describes, keeping session passwords of unchanged remotes.
+-- Validate the complete INI text before preparing a replacement for the live settings.
 --@param settings table Current settings.
 --@param bytes string Candidate config.ini bytes.
 --@return table|nil Fresh settings.
@@ -567,14 +531,7 @@ end
 local function candidate(settings, bytes)
     local doc = validate(bytes)
     if not doc then return nil, "invalid_ini" end
-    local fresh = read_settings(settings.data_dir, doc, bytes)
-    for i, target in ipairs(fresh.remotes) do
-        local old = settings.remotes[i]
-        if old and old.kind == target.kind and old.host == target.host and old.port == target.port and
-            old.alias == target.alias and old.user == target.user and old.fingerprint == target.fingerprint and
-            old.key == target.key then target.secret = old.secret end
-    end
-    return fresh
+    return read_settings(settings.data_dir, doc, bytes)
 end
 
 -- Take over config.ini after it was changed outside yaca, for example in Notepad.
@@ -680,7 +637,7 @@ function M.load(data_dir, probe)
                     if not recognized then conflicts[#conflicts + 1] = item.name end
                 end
             end
-        elseif name ~= "agents.md" and name ~= "config.ini.lock" and name ~= "sshd_host_key" then
+        elseif name ~= "agents.md" and name ~= "config.ini.lock" then
             extra[#extra + 1] = item.name
         end
     end

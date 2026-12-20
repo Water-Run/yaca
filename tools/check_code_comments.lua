@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-12
+Date: 2026-12-21
 File: check_code_comments.lua
 Description: Audit every maintained C and Lua declaration using the pinned Tree-sitter grammars. Verify headers, parameter order, fields, explicit returns and one-to-one comment ownership.
 ]]
@@ -274,12 +274,21 @@ local function check(path, extension)
     visit(root, extension == "lua")
 end
 
-local paths = assert(io.popen("git ls-files --cached --others --exclude-standard -z", "r"))
+-- Git reports an unstaged deletion as both a cached path and a removed path.
+-- Audit the working tree, including new files, without suppressing any read errors.
+local paths = assert(io.popen("git ls-files -t --cached --deleted --others --exclude-standard -z", "r"))
 local tracked = paths:read("a")
 assert(paths:close())
-for path in tracked:gmatch("[^%z]+") do
+local deleted = {}
+for record in tracked:gmatch("[^%z]+") do
+    if record:sub(1, 2) == "R " then deleted[record:sub(3)] = true end
+end
+for record in tracked:gmatch("[^%z]+") do
+    local path = assert(record:match("^. (.+)$"), "invalid git ls-files record")
     local suffix = path:match("%.([%w]+)$")
-    if suffix == "lua" or suffix == "c" or suffix == "h" or resources[suffix] then check(path, suffix) end
+    if not deleted[path] and (suffix == "lua" or suffix == "c" or suffix == "h" or resources[suffix]) then
+        check(path, suffix)
+    end
 end
 if inventory then inventory:close() end
 print(("comment coverage: files=%d declarations=%d violations=%d %s"):format(files, total, failures,

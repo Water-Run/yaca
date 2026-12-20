@@ -1,13 +1,12 @@
 --[[
 Author: WaterRun
-Date: 2026-12-15
+Date: 2026-12-21
 File: workflow.lua
-Description: Real desktop workflows for navigation, local commands, stable XML names, queued rename, backup selection, remote tool permissions and read-only help.
+Description: Real desktop workflows for navigation, local commands, stable XML names, queued rename, backup selection and read-only help.
 ]]
 
 package.path = "src/?.lua;" .. package.path
 local f = require("test.fixture")
-local native = require("yaca.native")
 local config = require("yaca.config")
 local sessions = require("yaca.sessions")
 local op = f.op
@@ -80,7 +79,7 @@ f.case("Hover actions, live rename, list selection and documentation", function(
     local notices = f.control(main, nil, "Third-party notices")
     f.expect(notices, "Components")
     f.expect(notices, "GNU Lesser General Public License v3.0")
-    f.expect(notices, "6. libarchive license notices")
+    f.expect(notices, "5. libarchive license notices")
     local excerpt = op(f.rich(notices), "text")
     assert(not excerpt:find(".. code::", 1, true) and not excerpt:find("`Lua`_", 1, true))
     local back = f.control(notices, "Button", "Back to credits")
@@ -131,42 +130,6 @@ f.case("Hover actions, live rename, list selection and documentation", function(
     op(f.control(edit, "Edit"), "text", "Review results")
     f.click(edit, "Save")
     f.control(nil, nil, "Review results  -  yaca")
-    op(main, "close")
-    f.exit(0)
-end)
-
--- A configured desktop appears only under enabled Shell permission, and rejection never launches it.
---@param root string Temporary installation.
---@param data string Disposable portable configuration.
---@return nil No return value.
---@effect Simulates an RDP tool request through the loopback service and denies it at the native approval prompt.
---@error Raises if private remote properties are advertised or if denial is ignored.
-f.case("RDP alias, additional instructions and user denial", function(root, data)
-    if not native.ui_rdp() then print("Desktop client unavailable") return end
-    f.configure(data, f.wire.listen(), "openai", "en", "[Agent]\r\nDefaultMode=User\r\n[Permission.User]\r\nShell=confirm\r\n" ..
-        "[Remote.1]\r\nType=rdp\r\nAlias=lab\r\nHost=127.0.0.1\r\nPort=3389\r\nNote=LOCAL_NOTE\r\nInstructions=LAB_RULE\r\n")
-    f.start(root, root)
-    local main = f.control(nil, nil, "New chat  -  yaca")
-    send(main, "Check the saved lab target")
-    local peer, body = f.request()
-    local offered = false
-    for _, item in ipairs(body.tools) do
-        local spec = item["function"]
-        if spec.name == "rdp" then
-            offered = spec.parameters.properties.target.enum[1] == "lab"
-            assert(not spec.description:find("LOCAL_NOTE", 1, true))
-        end
-    end
-    assert(offered)
-    f.answer(peer, f.stream("openai", nil, { { "rdp", { target = "lab" }, "rdp1" } }))
-    local second, question = f.request()
-    assert(question.messages[#question.messages].content:find("LAB_RULE", 1, true))
-    f.answer(second, f.stream("openai", nil, { { "rdp", { target = "lab" }, "rdp2" } }))
-    f.click(f.control(main, nil, "Approval needed"), "Deny")
-    local final, answer = f.request()
-    assert(answer.messages[#answer.messages].content:find("denied", 1, true))
-    f.answer(final, f.stream("openai", "RDP_DENIED"))
-    f.finished(main, "RDP_DENIED")
     op(main, "close")
     f.exit(0)
 end)

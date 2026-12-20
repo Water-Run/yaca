@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-15
+Date: 2026-12-21
 File: fixture.lua
 Description: Shared Lua test client for private Win32 instances, real controls, temporary Context data and synthetic local HTTP streams. No existing settings or external model is used.
 ]]
@@ -72,7 +72,7 @@ end
 --@effect Writes settings without a real endpoint, secret or automatic update check.
 --@error Propagates fixture creation failure.
 function M.configure(data, port, protocol, language, extra)
-    local source = "[Yaca]\r\nFormat=3\r\n[Interface]\r\nLanguage=" .. (language or "en") .. "\r\nTheme=light\r\nAnimate=0\r\nSystemTray=0\r\nCloseToTray=0\r\n[Updates]\r\nAutomatic=0\r\n"
+    local source = "[Yaca]\r\nFormat=1\r\n[Interface]\r\nLanguage=" .. (language or "en") .. "\r\nTheme=light\r\nAnimate=0\r\nSystemTray=0\r\nCloseToTray=0\r\n[Updates]\r\nAutomatic=0\r\n"
     if port then
         source = source .. "[Connection.1]\r\nProtocol=" .. (protocol or "openai") .. "\r\nName=local-chat\r\nEndpoint=http://127.0.0.1:"
             .. port .. "/v1/chat/completions\r\n"
@@ -200,7 +200,14 @@ function M.browse(title, file)
         --@return boolean True after Windows accepts filename input again.
         M.until_ready(function() return driver.op(picker, "enabled") == 1 end, "file picker enabled")
     end
-    if not file then driver.op(picker, "menu", 2) return end
+    if not file then
+        assert(driver.op(picker, "menu", 2) == 1)
+        -- Wait for Windows to dismiss the modal picker before posting another command to its owner.
+        --@param none Observes the child process and the exact picker that received Cancel.
+        --@return boolean True after the original picker leaves the visible window list.
+        M.until_ready(function() return not M.find(0, "#32770", title) end, "dismiss " .. title)
+        return
+    end
     local path = assert(filename(picker) or M.find(picker, "Edit"), "missing filename edit")
     driver.op(path, "text", file)
     driver.op(picker, "menu", 1)

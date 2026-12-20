@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-16
+Date: 2026-12-21
 File: scenarios.lua
 Description: Opt-in live tests on a private desktop. A test-only loopback relay supplies a short-lived bearer token. No user profiles, model text, tool arguments or response bodies are logged.
 ]]
@@ -26,7 +26,7 @@ local cases = {}
 
 -- Set the only allowed model endpoint and scope. Keep the relay credential outside the workspace.
 --@param data string New portable profile.
---@param options table Scenario-specific style, output, context and delegation limits.
+--@param options table Scenario-specific style, output and context limits.
 --@return nil No return value.
 --@effect Writes synthetic preferences with all arbitrary code and outside access disabled.
 --@error Aborts before starting yaca if the expected permission rules were not loaded.
@@ -36,11 +36,11 @@ local function configure(data, options)
         "MaxTokens=%d\nContextWindow=%d\nTimeoutSeconds=180\n[Agent]\nDefaultMode=User\n" ..
         "MaxSteps=%d\nApplicationAccess=off\nPromptStyle=%s\nCompactPercent=70\n" ..
         "[Permission.User]\nRead=allow\nWrite=%s\nShell=deny\nDelete=deny\nOutsideWorkspace=deny\n" ..
-        "SystemPrompt=%s\n[Subagents]\nEnabled=%d\nLimit=%d\nInitiative=%d\nPolicy=fixed\nMode=Readonly\n" ..
+        "SystemPrompt=%s\n" ..
         "[Lua]\nOfferTool=0\n[Sound]\nEnabled=0\n[Log]\nEnabled=0\n[Prompt]\nBrief=1\nMaskSecrets=1\n%s")
         :format(protocol, model, endpoint, token, options.tokens or 2048, options.context or 262144,
             options.steps or 6, style, options.edit and "confirm" or "deny", options.custom or "",
-            options.children and 1 or 0, options.children or 3, options.manual and 0 or 1, options.rules or ""):gsub("\n", "\r\n"))
+            options.rules or ""):gsub("\n", "\r\n"))
     local s = config.load(data)
     assert(s.prompt_style == style and s.permission == "user" and s.control_mode == "off" and not s.lua_enabled)
     local rules = s.user_rules
@@ -198,137 +198,6 @@ for _, style in ipairs(config.styles) do
     --@effect Starts one chat in the specified style.
     --@error Propagates missing evidence or a failed memory check.
     cases[style] = function(root, data) inspect(root, data, style) end
-
-    -- Test a real child and a tool-free parent handoff under each launch-time style.
-    --@param root string Private portable installation.
-    --@param data string Synthetic profile with manual-only delegation.
-    --@return nil No return value.
-    --@effect Uses a new local marker, one read-only child and a supervised service relay.
-    --@error Rejects a lost role, parent-side reads, missing child evidence or invented parent output.
-    cases["child" .. style] = function(root, data)
-        local main, work = start(root, data, { children = 1, manual = true, style = style, steps = 4 })
-        local marker = "PROOF_" .. util.hex(native.random_bytes(4))
-        assert(native.fs_write(util.join(work, "sample.txt"), marker, true))
-        local chat, text, used = turn(main, data,
-            "/sub --role=explore Read sample.txt once and return its exact identifier.")
-        local row = assert(chat.workers and chat.workers[1], "child missing")
-        assert(used.delegate == 1 and not used.read and #chat.workers == 1)
-        assert(row.mode == "readonly" and row.role == "explore" and row.steps >= 1 and row.state == "done")
-        assert(row.answer:find(marker, 1, true), "child omitted or changed the exact file identifier")
-        assert(text:find(marker, 1, true), "parent omitted or changed the exact child identifier")
-        close(main)
-    end
-end
-
--- Ask the parent to resume a numbered child after a completed manual assignment.
---@param root string Temporary installation.
---@param data string Controlled profile permitting explicit subagent requests only.
---@return nil No return value.
---@effect Requires the same child history and a fresh read of a second synthetic file.
---@error Rejects a second child, parent-side read or a lost reply.
-function cases.childResume(root, data)
-    local main, work = start(root, data, { children = 2, style = "CodeX" })
-    local a, b = "A_" .. util.hex(native.random_bytes(4)), "B_" .. util.hex(native.random_bytes(4))
-    assert(native.fs_write(util.join(work, "a.txt"), a, true))
-    assert(native.fs_write(util.join(work, "b.txt"), b, true))
-    local first, answer = turn(main, data, "/sub --role=explore Read a.txt and report the exact identifier.")
-    assert(#first.workers == 1 and answer:find(a, 1, true))
-    local chat, text, used = turn(main, data, "Use subagent #1 again. Call delegate once with resume=1 and task " ..
-        "asking it to read b.txt, then report both its earlier identifier and the new one. Do not read files yourself.")
-    assert(#chat.workers == 1 and used.delegate == 1 and not used.read, "expected one resumed child")
-    local job = chat.workers[1]
-    assert(job.role == "explore" and job.mode == "readonly", "role or permission changed")
-    assert(job.state == "done", "resumed task did not finish")
-    assert(job.steps > first.workers[1].steps, "resumed child did not use a fresh tool")
-    local retained = false
-    for _, previous in ipairs(job.dialogue) do
-        if previous.role == "assistant" and previous.content == first.workers[1].answer
-            and previous.content:find(a, 1, true) then retained = true end
-    end
-    assert(retained, "original child evidence lost")
-    assert(job.answer:find(a, 1, true), "child omitted previous identifier")
-    assert(job.answer:find(b, 1, true), "child omitted new identifier")
-    assert(text:find(a, 1, true) and text:find(b, 1, true), "parent omitted one or both identifiers")
-    close(main)
-end
-
--- Confirm both dispatch commands deliver a file-only nonce to the parent without parent tool use.
---@param root string Disposable installation and private desktop.
---@param data string Test-only portable profile.
---@return nil No return value.
---@effect Runs two isolated read tasks followed by a tool-free memory check in the same chat.
---@error Rejects duplicate work, missing parent acknowledgement, invented evidence or lost context.
-function cases.manual(root, data)
-    local main, work = start(root, data, { children = 1, manual = true, steps = 4 })
-    assert(config.load(data).sub_use == 0)
-    local values = {}
-    for index, command in ipairs({ "/sub", "/subagent" }) do
-        local name = "case" .. index .. ".txt"
-        local marker = "PROOF_" .. util.hex(native.random_bytes(4))
-        values[index] = marker
-        assert(native.fs_write(util.join(work, name), marker, true))
-        local chat, answer, tools = turn(main, data, command .. " Read " .. name .. " once and return only its exact identifier.")
-        assert(tools.delegate == 1 and not tools.read and #(chat.workers or {}) == index)
-        local job = chat.workers[index]
-        assert(job.state == "done" and job.steps >= 1 and job.answer:find(marker, 1, true))
-        assert(answer:find(marker, 1, true), "parent answer missing child evidence")
-    end
-    local chat, answer, tools = turn(main, data, "From memory, repeat both identifiers in order. Use no tools.")
-    assert(not next(tools) and #chat.workers == 2)
-    for _, value in ipairs(values) do assert(answer:find(value, 1, true), "missing child result in follow-up") end
-    close(main)
-end
-
--- Follow up by local number without granting the parent any choice of target or tools.
---@param root string Private portable installation.
---@param data string Adjacent disposable profile.
---@return nil No return value.
---@effect Reads two synthetic marker files in the same child history under manual-only policy.
---@error Rejects a missing fresh observation, wrong destination or loss of the earlier marker.
-function cases.childDirect(root, data)
-    local main, work = start(root, data, { children = 1, manual = true, style = "DSH" })
-    local old, new = "OLD_" .. util.hex(native.random_bytes(4)), "NEW_" .. util.hex(native.random_bytes(4))
-    local path = util.join(work, "proof.txt")
-    assert(native.fs_write(path, old, true))
-    local first, text = turn(main, data, "/sub --role=explore Read proof.txt and return the exact value.")
-    assert(text:find(old, 1, true) and first.workers[1].answer:find(old, 1, true))
-    assert(native.fs_write(path, new))
-    local next_chat, report, used = turn(main, data, "/sub --resume=1 Read proof.txt again. " ..
-        "Return the previous and new exact values side by side.")
-    local row = next_chat.workers[1]
-    assert(used.delegate == 1 and not used.read and #next_chat.workers == 1)
-    assert(row.steps > first.workers[1].steps and row.state == "done", "no fresh observation")
-    assert(row.answer:find(old, 1, true) and row.answer:find(new, 1, true), "child lost one value")
-    assert(report:find(old, 1, true) and report:find(new, 1, true), "parent lost one value")
-    close(main)
-end
-
--- Check real parallel reads, one parent checkpoint and no nested or orphan conversations.
---@param root string Fresh installation.
---@param data string Portable data directory.
---@return nil No return value.
---@effect Sends a bounded two-child task followed by a no-delegation turn.
---@error Rejects missing evidence, an incomplete child or a violated opt-out.
-function cases.team(root, data)
-    local main, work = start(root, data, { children = 2, edit = true, style = "DSH" })
-    assert(native.fs_write(work .. "\\a.txt", "alpha=HILL273", true))
-    assert(native.fs_write(work .. "\\b.txt", "beta=PEAK846", true))
-    local chat, text, used = turn(main, data, "请使用两个子代理，只调用一次 delegate，同时派两项只读任务，" ..
-        "分别读取 a.txt 和 b.txt，各自汇报文件内的代号。不要修改任何文件。主代理只汇总两个代号。")
-    assert(used.delegate == 1 and #(chat.workers or {}) == 2, "missing delegation")
-    local evidence = {}
-    for _, job in ipairs(chat.workers) do
-        assert(job.mode == "readonly" and job.steps >= 1 and job.state == "done", "incomplete child")
-        for _, marker in ipairs({ "HILL273", "PEAK846" }) do
-            if job.answer:find(marker, 1, true) then evidence[marker] = true end
-        end
-    end
-    for _, marker in ipairs({ "HILL273", "PEAK846" }) do
-        assert(evidence[marker] and text:find(marker, 1, true), "missing child evidence")
-    end
-    local again, _, tools = turn(main, data, "不要使用子代理。直接回复 OK。")
-    assert(not tools.delegate and #again.workers == 2)
-    close(main)
 end
 
 -- Separate missing actions from answers that disagree with the checked file.

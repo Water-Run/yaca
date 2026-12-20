@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-15
+Date: 2026-12-21
 File: display.lua
 Description: Drive the actual property pages in a fresh private development host through synthetic per-monitor DPI messages. Inspect exposed sibling rectangles and capture only generated profiles.
 ]]
@@ -61,7 +61,7 @@ local function visit()
         op(main, "scale_test", dpi, width, 690)
         wait(150)
         assert(native.ui_scale(96) == dpi)
-        for _, menu in ipairs({ 1206, 1205, 1209, 1011, 1012, 1210, 1019, 1211, 1212, 1213, 1214, 1216 }) do
+        for _, menu in ipairs({ 1206, 1205, 1209, 1011, 1012, 1019, 1211, 1212, 1213, 1214 }) do
             app.menu(menu)
             wait(75)
             assert(app.tabs.active.key == "options" and app.tabs.active.current)

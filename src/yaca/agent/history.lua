@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-15
+Date: 2026-12-21
 File: history.lua
 Description: Keeps each assistant tool batch paired with its results, including on disk during execution and after reopening an interrupted conversation.
 ]]
@@ -75,7 +75,6 @@ local function validate(calls)
             return nil, "invalid tool call " .. index
         end
         if seen[call.id] then return nil, "duplicate tool call id: " .. call.id end
-        if call.manual and (call.name ~= "delegate" or #calls ~= 1) then return nil, "invalid manual assignment" end
         seen[call.id] = true
     end
     return true
@@ -86,7 +85,7 @@ end
 --@return table Error result suitable for either model protocol.
 local function interrupted(call)
     return {
-        role = "tool", tool_call_id = call.id, name = call.name, manual = call.manual, is_error = true,
+        role = "tool", tool_call_id = call.id, name = call.name, is_error = true,
         content = "Interrupted before a result was saved. The action may have run. Check its effects before continuing.",
     }
 end
@@ -133,7 +132,6 @@ function M.restore(messages)
                 if not result or result.role ~= "tool" or result.tool_call_id ~= call.id or result.name ~= call.name then
                     return nil, "missing or mismatched tool result at message " .. index
                 end
-                result.manual = call.manual
                 index = index + 1
             end
         end

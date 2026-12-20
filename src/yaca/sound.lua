@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-15
+Date: 2026-12-21
 File: sound.lua
 Description: Synthesized task, action, conversation and application cues. Volume and individual switches apply immediately. The master switch is sampled at startup.
 ]]
@@ -13,7 +13,7 @@ local M = {
         { "sound_group_action", { "approval", "allowed", "denied", "step_failed" } },
         { "sound_group_chat", { "sent", "reply", "answer", "compacted" } },
         { "sound_group_app", { "notice", "question", "warning", "update", "connection_ok", "connection_failed",
-            "copied", "backup", "ssh_connect", "ssh_reject", "ssh_disconnect" } },
+            "copied", "backup" } },
     },
     events = {},
     -- Frequent confirmations that would sound on almost every action stay off until chosen.

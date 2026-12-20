@@ -32,16 +32,15 @@ licenses apply to the parts supplied by each project.
 Component                    Purpose                 License
 ===========================  ======================  ========================
 `Lua`_ 5.5.1                 Application runtime     MIT License (section 2)
-`libssh2`_ 1.11.1            SSH commands            BSD license (section 5)
 `Expat`_ 2.11.0              XML parser              MIT License (section 4)
 `MD4C`_ 0.6.0                Markdown parser         MIT License (section 3)
 `Mbed TLS`_ 3.6.7            HTTPS connections       Apache License 2.0
-`libarchive`_ 3.8.11         Archive readers         BSD license (section 6)
-`LPeg`_ 1.1.0                Pattern matching        MIT License (section 7)
-`PCRE2`_ 10.49               Regular expressions     BSD license (section 8)
-`libyaml`_ 0.2.5             YAML parser             MIT License (section 9)
+`libarchive`_ 3.8.11         Archive readers         BSD license (section 5)
+`LPeg`_ 1.1.0                Pattern matching        MIT License (section 6)
+`PCRE2`_ 10.49               Regular expressions     BSD license (section 7)
+`libyaml`_ 0.2.5             YAML parser             MIT License (section 8)
 `SQLite`_ 3.53.4             SQL database engine     Public domain
-                                                     (section 10)
+                                                     (section 9)
 `zlib`_ 1.4                  Compression             zlib License
 `Mozilla CA list`_           Trusted certificates    Mozilla Public License
                                                      2.0
@@ -86,7 +85,6 @@ copy here is a raster of the original SVG.
 
 .. _Lua: https://www.lua.org/
 .. _zlib: https://zlib.net/zlib_license.html
-.. _libssh2: https://libssh2.org/
 .. _libarchive: https://github.com/libarchive/libarchive/tree/v3.8.11
 .. _LPeg: https://www.inf.puc-rio.br/~roberto/lpeg/
 .. _PCRE2: https://github.com/PCRE2Project/pcre2/tree/pcre2-10.49
@@ -182,56 +180,7 @@ copy here is a raster of the original SVG.
    SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 
-5. libssh2 license notice
--------------------------
-
-::
-
-   Copyright (C) 2004-2007 Sara Golemon <sarag@libssh2.org>
-   Copyright (C) 2005,2006 Mikhail Gusarov <dottedmag@dottedmag.net>
-   Copyright (C) 2006-2007 The Written Word, Inc.
-   Copyright (C) 2007 Eli Fant <elifantu@mail.ru>
-   Copyright (C) 2009-2023 Daniel Stenberg
-   Copyright (C) 2008, 2009 Simon Josefsson
-   Copyright (C) 2000 Markus Friedl
-   Copyright (C) 2015 Microsoft Corp.
-   All rights reserved.
-
-   Redistribution and use in source and binary forms,
-   with or without modification, are permitted provided
-   that the following conditions are met:
-
-     Redistributions of source code must retain the above
-     copyright notice, this list of conditions and the
-     following disclaimer.
-
-     Redistributions in binary form must reproduce the above
-     copyright notice, this list of conditions and the following
-     disclaimer in the documentation and/or other materials
-     provided with the distribution.
-
-     Neither the name of the copyright holder nor the names
-     of any other contributors may be used to endorse or
-     promote products derived from this software without
-     specific prior written permission.
-
-   THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND
-   CONTRIBUTORS "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES,
-   INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES
-   OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
-   ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT OWNER OR
-   CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
-   SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING,
-   BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
-   SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
-   INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY,
-   WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING
-   NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE
-   USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY
-   OF SUCH DAMAGE.
-
-
-6. libarchive license notices
+5. libarchive license notices
 -----------------------------
 
 The application uses selected readers from libarchive 3.8.11, including
@@ -305,7 +254,7 @@ which come from NetBSD.
    SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 
-7. LPeg license notice
+6. LPeg license notice
 ----------------------
 
 The notice covers LPeg and its ``re`` module.
@@ -334,7 +283,7 @@ The notice covers LPeg and its ``re`` module.
    SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 
-8. PCRE2 licence notice
+7. PCRE2 licence notice
 -----------------------
 
 PCRE2 is distributed under the BSD licence with the exemption for
@@ -409,7 +358,7 @@ basic library functions applies.
    imposed on package B unless it uses PCRE2 independently.
 
 
-9. libyaml license notice
+8. libyaml license notice
 -------------------------
 
 ::
@@ -437,7 +386,7 @@ basic library functions applies.
    SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 
-10. SQLite notice
+9. SQLite notice
 -----------------
 
 SQLite is in the public domain. Its source carries the following text

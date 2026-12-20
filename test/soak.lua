@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-13
+Date: 2026-12-21
 File: soak.lua
 Description: Repeatedly enter and leave real settings and reading views on a private desktop. Exercise pointer hit testing, focus, capture cancellation, bounded resizing and post-input stability without using a user profile.
 ]]
@@ -75,7 +75,7 @@ f.case("Document and property sheet endurance", function(root, data)
         assert(math.abs(op(dock, "width") - before_width) <= 4, "divider drift")
         local settings = f.menu(main, 1206, "Settings")
         for _, item in ipairs({ {1205,"Appearance"}, {1209,"Model connections"}, {1011,"Permission modes"},
-             {1012,"Input and sending"}, {1210,"Remote connections"}, {1019,"Backup and logs"},
+             {1012,"Input and sending"}, {1019,"Backup and logs"},
              {1211,"Command shells"}, {1212,"Lua"}, {1206,"General"} }) do
             f.menu(main, item[1], item[2])
         end

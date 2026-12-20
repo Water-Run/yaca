@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-15
+Date: 2026-12-21
 File: help.lua
 Description: Searchable offline chapters from the packaged bilingual manual and an independent keyboard reference reflecting the current editor preferences.
 ]]
@@ -16,7 +16,7 @@ local util = require("yaca.util")
 local t = i18n.t
 local M = {}
 local illustrations = { "main", "start", "updates", "connection", "connections", "workspace", "question",
-    "approval", "settings", "ssh", "priorities", "history", "markdown", "appearance", "dark", "storage",
+    "approval", "settings", "prompts", "priorities", "history", "markdown", "appearance", "dark", "storage",
     "general", "providers", "shells", "lua" }
 -- The guide is offline and still. A recording appears there as the illustration of its final state.
 local recordings = { task = "main" }

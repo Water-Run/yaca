@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-16
+Date: 2026-12-21
 File: manual_screens.lua
 Description: Capture bilingual documentation from the verified Win32 program with synthetic conversations, a private loopback server and a fresh local workspace. No real key or model request is involved.
 ]]
@@ -32,10 +32,6 @@ local words = {
         summary = "08:30:04  访问 D:\\Archive\\orders.zip 被拒绝。\n请核对备份任务的运行账号和目标文件的权限。",
         denied = "未写入 summary.txt。原日志保持不变。",
         prompt = "修改前说明原因。",
-        review = "复核 backup.log。日志能证明是哪一个账号写入失败吗？",
-        finding = "## 日志没有记录账号\n第 2 行只记录了时间、拒绝访问和目标路径。请核对计划任务的运行账号，再检查该账号对现有压缩包的权限。",
-        report = "复核完成。日志没有记录账号，需要另查计划任务的运行身份。",
-        follow = "请列出下一步要核对的两项信息。",
         example = "# 备份任务检查\n\n**检查对象**　`orders.zip`　·　*每天 08:30 运行*\n\n| 时间 | 步骤 | 结果 |\n|:---|:---|:---|\n| 08:30:00 | 启动计划任务 | 成功 |\n| 08:30:04 | 写入压缩包 | 拒绝访问 |\n\n## 复查清单\n\n- [x] 核对日志时间\n- [ ] 确认任务的运行账号\n- [ ] 检查目标目录与现有文件的权限\n\n> 先保留原始日志，再决定是否调整权限。\n\n",
     },
     en = {
@@ -47,10 +43,6 @@ local words = {
         summary = "08:30:04  Access denied to D:\\Archive\\orders.zip.\nCheck the backup account and permissions on the archive.",
         denied = "Nothing was written to summary.txt. The original log is unchanged.",
         prompt = "Explain each change before making it.",
-        review = "Review backup.log. Does it identify the account that failed to write?",
-        finding = "## No account appears in the log\nLine 2 gives the time, the access error and the destination. Check which account runs the scheduled task, then check its access to the existing archive.",
-        report = "Review complete. Check the scheduled task to identify the account.",
-        follow = "Which two details should I check next?",
         example = "# Backup review\n\n**Archive**   `orders.zip`   ·   *Daily at 08:30*\n\n| Time | Step | Result |\n|:---|:---|:---|\n| 08:30:00 | Start scheduled task | Success |\n| 08:30:04 | Write archive | Access denied |\n\n## Checklist\n\n- [x] Check the timestamp\n- [ ] Identify the task account\n- [ ] Check folder and file permissions\n\n> Keep the original log before changing access rights.\n\n",
     },
 }
@@ -66,7 +58,7 @@ local function illustrate(root, data)
     local directory = util.join(output, language)
     assert(native.fs_mkdir(directory))
     f.configure(data, f.wire.listen(), "openai", language, "[Agent]\r\nDefaultMode=Std\r\n")
-    assert(config.change(assert(config.load(data)), { animate = true, tray = true, close_to_tray = true, subagents = true }))
+    assert(config.change(assert(config.load(data)), { animate = true, tray = true, close_to_tray = true }))
     assert(sessions.register(data, workspace))
     local markdown = root .. "\\backup.md"
     assert(native.fs_write(markdown, text.example .. "```log\n" .. log .. "```\n"))
@@ -131,8 +123,6 @@ local function illustrate(root, data)
     shot("general")
     show(1214, "prompts_title")
     shot("prompts")
-    show(1216, "subagents")
-    shot("subagents")
     show(1213, "sounds_title")
     shot("sounds")
     local modes = show(1011, "permission_modes")
@@ -140,8 +130,6 @@ local function illustrate(root, data)
     shot("settings")
     show(1012, "send_options")
     shot("priorities")
-    show(1210, "ssh_title")
-    shot("ssh")
     local shells = show(1211, "shells_title")
     f.op(f.control(shells, "ComboBox"), "choose", 3)
     f.wait(200)
@@ -242,38 +230,12 @@ local function illustrate(root, data)
     f.op(main, "resize_end")
     assert(not native.fs_stat(util.join(workspace, "summary.txt")))
     f.wait(500)
-    local panel = f.menu(main, 1034, t("multi_panel"))
-    f.click(panel, t("multi_new"))
-    local child = f.control(main, nil, t("multi_child"))
-    local input = f.control(child, "Edit")
-    f.click(child, t("worker_review"))
-    f.control(child, "Button", t("multi_access", "Readonly"))
-    f.op(input, "text", text.review)
-    shot("roles")
-    f.click(child, t("multi_start"))
-    local scan = f.request()
-    f.answer(scan, f.stream("openai", nil, { { "read", { path = "backup.log" }, "review_log" } }))
-    local result, evidence = f.request()
-    assert(evidence.messages[#evidence.messages].content:find("Access denied", 1, true))
-    f.answer(result, f.stream("openai", text.finding))
-    local parent, receipt = f.request()
-    assert(not receipt.tools)
-    f.answer(parent, f.stream("openai", text.report))
-    f.control(child, "Button", t("multi_resume"))
-    f.control(child, "Button", language == "en" and "1 step" or "1 步")
-    f.op(input, "text", text.follow)
-    shot("team")
-    f.op(input, "text", "")
-    f.wait(360)
-    f.click(child, t("multi_parent"))
-    f.finished(main, text.report)
-    f.menu(main, 1034)
     local theme = show(1205, "appearance")
     shot("appearance")
     f.click(theme, t("dark"))
     f.wait(200)
     f.menu(main, 1008)
-    f.expect(main, text.report)
+    f.expect(main, text.denied)
     f.op(f.rich(main), "scrollbar", 6)
     f.wait(540)
     shot("dark")
@@ -301,7 +263,7 @@ local function run()
     assert(native.fs_write(sample, log, true))
     for _, language in ipairs({ "en", "zh" }) do
         i18n.choose(language, 0)
-        f.case("Manual " .. language .. " (25 figures)", illustrate)
+        f.case("Manual " .. language .. " (21 figures)", illustrate)
     end
 end
 

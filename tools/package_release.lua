@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-16
+Date: 2026-12-21
 File: package_release.lua
 Description: Validate all public version markers and stage one audited Win32 GUI image with a separate GitHub release description, using only the existing Lua build host.
 ]]
@@ -36,7 +36,6 @@ local function check_version()
         ["src/yaca/app.lua"] = { 'M.VERSION = "' .. version .. '"' },
         ["src/yaca/http.lua"] = { 'M.USER_AGENT = "yaca/' .. version .. '"' },
         ["native/yaca.manifest"] = { 'name="WaterRun.yaca" version="' .. version .. '.0.0"' },
-        ["native/sshd.c"] = { '#define SSHD_VERSION "SSH-2.0-yaca_' .. version .. '"' },
         ["native/yaca.rc"] = { "FILEVERSION " .. number, "PRODUCTVERSION " .. number,
             '"FileVersion", "' .. version .. '"', '"ProductVersion", "' .. version .. '"' },
     }

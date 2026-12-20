@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-15
+Date: 2026-12-21
 File: advanced.lua
 Description: Bilingual text of the guide topics about working with yaca: a routine for on-site work, older Windows releases, the course of a task, long conversations and their files, and copying from replies. The handbook module numbers and assembles the topics.
 ]]
@@ -102,7 +102,7 @@ Windows Vista 及以后的 64 位系统。
 物理内存不超过 1 GB 时，程序提示模型分页读取大文件、控制输出长度。旧硬盘、
 U 盘和网络共享读取较慢，可以先让模型读一小段样本，确定方向后再扩大范围。
 
-**另请参阅**  提示词；入门第 6 章“文件与命令”。
+**另请参阅**  提示词、入门第 6 章“文件与命令”和第 6.4 节“查看代码/文本”。
 ]] },
       en = { "Working on older Windows", [[
 yaca targets Windows 2000 through Windows 11. Legacy tests use Windows Server
@@ -143,7 +143,7 @@ in pages and keep its output short. Old disks, USB drives and network shares
 are slow; ask the model to read a small sample first and widen the scope once
 the direction is clear.
 
-**See also**  Prompts; Basics, chapter 6, "Files and commands".
+**See also**  Prompts, Basics chapter 6, "Files and commands", and section 6.4, "View code/text".
 ]] } },
 
     { id = "loop",

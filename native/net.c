@@ -1,8 +1,8 @@
 /*
 Author: WaterRun
-Date: 2026-12-12
+Date: 2026-12-21
 File: net.c
-Description: SSH command and HTTP/1.1 clients over Winsock and statically linked Mbed TLS. Each request runs on a worker thread and streams its response head and decoded body to Lua as events, so TLS 1.2/1.3 works on Windows XP without system TLS.
+Description: HTTP/1.1 client over Winsock and statically linked Mbed TLS. Each request runs on a worker thread and streams its response head and decoded body to Lua as events, so TLS 1.2/1.3 works on Windows XP without system TLS.
 */
 
 #include "yaca.h"
@@ -20,8 +20,6 @@ Description: SSH command and HTTP/1.1 clients over Winsock and statically linked
 #include "mbedtls/ssl.h"
 #include "mbedtls/x509_crt.h"
 #include "psa/crypto.h"
-#define LIBSSH2_STATIC
-#include "libssh2.h"
 
 #define NET_BUFFER 65536
 #define NET_SLICE_MS 200
@@ -31,13 +29,7 @@ extern const char yaca_ca_bundle[];
 /* Byte length of yaca_ca_bundle including its terminating NUL, as mbedtls_x509_crt_parse requires. */
 extern const size_t yaca_ca_bundle_size;
 
-/* @struct http_job Single HTTP request or named SSH command owned by its worker thread.
- * @field ssh_user char* SSH account for a configured target, NULL for HTTP.
- * @field ssh_pin char* Expected 32-byte SHA-256 server key fingerprint.
- * @field ssh_secret char* Per-process password or optional private key passphrase.
- * @field ssh_key char* Optional in-memory private key.
- * @field ssh_key_size size_t Byte length of the private key.
- * @field exit_code int Status of the completed SSH command or zero for HTTP.
+/* @struct http_job Single HTTP request owned by its worker thread.
  * @field id int Public request id reported to Lua.
  * @field host char* Target host name used for DNS, SNI and certificate checks.
  * @field port int Target TCP port.
@@ -52,9 +44,6 @@ extern const size_t yaca_ca_bundle_size;
  */
 typedef struct http_job {
   int id;
-  char *ssh_user, *ssh_pin, *ssh_secret, *ssh_key;
-  size_t ssh_key_size;
-  int exit_code;
   char *host;
   int port;
   int tls;
@@ -130,12 +119,6 @@ static int net_init(void)
 static void job_free(http_job *job)
 {
   if (job == NULL) return;
-  free(job->ssh_user);
-  free(job->ssh_pin);
-  if (job->ssh_secret) SecureZeroMemory(job->ssh_secret, strlen(job->ssh_secret));
-  if (job->ssh_key) SecureZeroMemory(job->ssh_key, job->ssh_key_size);
-  free(job->ssh_key);
-  free(job->ssh_secret);
   free(job->host);
   free(job->proxy_host);
   free(job->request);
@@ -595,125 +578,6 @@ static int read_response(http_conn *conn)
   return stream_body(conn, -1);
 }
 
-/* Run one authenticated SSH command with a pinned server fingerprint. All libssh2 calls occur
- * under the same crypto lock as HTTPS. Socket waits and event delivery never hold that lock.
- * @param conn http_conn* Worker-owned connected nonblocking socket and immutable SSH options.
- * @return int result Zero after receipt of a remote exit status, -1 for failure or cancellation.
- * @effect Authenticates only after checking the raw host key and sends a single noninteractive command.
- * @ownership The worker owns the socket. This function releases the session and channel before returning.
- */
-static int ssh_command(http_conn *conn)
-{
-  /* @enum ssh_phase Nonblocking operations, retried only on socket backpressure.
-   * @field HANDSHAKE int Establish transport and verify the pinned host key.
-   * @field AUTH int Authenticate using the selected local method.
-   * @field OPEN int Create one session channel.
-   * @field MERGE int Route standard error into captured output.
-   * @field EXECUTE int Submit the approved command.
-   * @field INPUT_EOF int Signal that no interactive input will follow.
-   * @field READ int Drain bounded output until remote EOF.
-   * @field CLOSE int Complete channel shutdown and record the exit code.
-   */
-  enum ssh_phase { HANDSHAKE, AUTH, OPEN, MERGE, EXECUTE, INPUT_EOF, READ, CLOSE } phase = HANDSHAKE;
-  static const char *const names[] = { "handshake", "authentication", "channel", "stderr", "exec", "stdin", "read", "close" };
-  http_job *job = conn->job;
-  LIBSSH2_CHANNEL *channel = NULL;
-  LIBSSH2_SESSION *session;
-  DWORD started = GetTickCount();
-  unsigned char key_hash[32];
-  int result = -1;
-  size_t total = 0;
-  EnterCriticalSection(&g_tls_lock);
-  session = libssh2_session_init();
-  if (session) libssh2_session_set_blocking(session, 0);
-  LeaveCriticalSection(&g_tls_lock);
-  if (!session) return conn_fail(conn, "SSH initialization failed", 0);
-  while (!job->cancelled) {
-    int status = 0, wait = 0, write = 0, output = 0, complete = 0;
-    if (GetTickCount() - started >= (DWORD)job->timeout_ms) {
-      conn_fail(conn, "SSH timeout", 0);
-      break;
-    }
-    EnterCriticalSection(&g_tls_lock);
-    switch (phase) {
-    case HANDSHAKE:
-      status = libssh2_session_handshake(session, conn->socket);
-      if (!status) {
-        size_t length = 0;
-        int kind = 0;
-        const char *key = libssh2_session_hostkey(session, &length, &kind);
-        if (!key || mbedtls_sha256((const unsigned char *)key, length, key_hash, 0)
-            || memcmp(key_hash, job->ssh_pin, 32) != 0) {
-          conn_fail(conn, "SSH host key mismatch", 0);
-          status = -1;
-        } else phase = AUTH;
-      }
-      break;
-    case AUTH:
-      if (job->ssh_key)
-        status = libssh2_userauth_publickey_frommemory(session, job->ssh_user, strlen(job->ssh_user),
-            NULL, 0, job->ssh_key, job->ssh_key_size, job->ssh_secret);
-      else
-        status = libssh2_userauth_password(session, job->ssh_user, job->ssh_secret);
-      if (!status) phase = OPEN;
-      break;
-    case OPEN:
-      channel = libssh2_channel_open_session(session);
-      if (!channel) status = libssh2_session_last_errno(session);
-      else phase = MERGE;
-      break;
-    case MERGE:
-      status = libssh2_channel_handle_extended_data2(channel, LIBSSH2_CHANNEL_EXTENDED_DATA_MERGE);
-      if (!status) phase = EXECUTE;
-      break;
-    case EXECUTE:
-      status = libssh2_channel_exec(channel, job->request);
-      if (!status) phase = INPUT_EOF;
-      break;
-    case INPUT_EOF:
-      status = libssh2_channel_send_eof(channel);
-      if (!status) phase = READ;
-      break;
-    case READ:
-      status = (int)libssh2_channel_read(channel, conn->buffer, sizeof(conn->buffer));
-      if (status > 0) { output = status; status = 0; }
-      else if (status == 0 && libssh2_channel_eof(channel)) phase = CLOSE;
-      else if (status == 0) status = LIBSSH2_ERROR_EAGAIN;
-      break;
-    case CLOSE:
-      status = libssh2_channel_close(channel);
-      if (!status) {
-        job->exit_code = libssh2_channel_get_exit_status(channel);
-        complete = 1;
-      }
-      break;
-    }
-    if (status == LIBSSH2_ERROR_EAGAIN) {
-      wait = 1;
-      write = (libssh2_session_block_directions(session) & LIBSSH2_SESSION_BLOCK_OUTBOUND) != 0;
-    }
-    LeaveCriticalSection(&g_tls_lock);
-    if (complete) { result = 0; break; }
-    if (wait) {
-      if (conn_wait(conn, write) <= 0) { conn_fail(conn, "SSH timeout or disconnected", 0); break; }
-    } else if (status) {
-      if (!conn->error[0]) snprintf(conn->error, sizeof(conn->error), "SSH %s failed (%d)", names[phase], status);
-      break;
-    } else if (output) {
-      total += (size_t)output;
-      if (total > 4 * 1024 * 1024) { conn_fail(conn, "SSH output exceeds 4 MiB", 0); break; }
-      emit_body(conn, conn->buffer, (size_t)output);
-    }
-  }
-  if (job->cancelled) conn_fail(conn, "cancelled", 0);
-  shutdown(conn->socket, SD_BOTH);
-  EnterCriticalSection(&g_tls_lock);
-  if (channel) libssh2_channel_free(channel);
-  libssh2_session_free(session);
-  LeaveCriticalSection(&g_tls_lock);
-  return result;
-}
-
 /* Performs one complete request on a worker thread. TLS calls share a lock; socket waits never hold it.
  * @param parameter LPVOID The http_job owned by this thread.
  * @return DWORD result Always 0.
@@ -741,10 +605,6 @@ static DWORD WINAPI http_worker(LPVOID parameter)
   }
   if (conn_connect(conn, job->proxy_host != NULL ? job->proxy_host : job->host,
                    job->proxy_host != NULL ? job->proxy_port : job->port) != 0) goto report;
-  if (job->ssh_user) {
-    status = ssh_command(conn);
-    goto report;
-  }
   if (job->proxy_host != NULL && job->tls && conn_tunnel(conn) != 0) goto report;
   if (job->tls) {
     int code;
@@ -803,7 +663,7 @@ static DWORD WINAPI http_worker(LPVOID parameter)
 tls_failure:
   LeaveCriticalSection(&g_tls_lock);
 report:
-  if (status == 0) yaca_event_push("http", job->id, "done", job->exit_code, NULL, 0);
+  if (status == 0) yaca_event_push("http", job->id, "done", 0, NULL, 0);
   else yaca_event_push("http", job->id, "error", 0, conn->error, strlen(conn->error));
   if (tls_ready) {
     EnterCriticalSection(&g_tls_lock);
@@ -874,16 +734,14 @@ static int integer_field(lua_State *L, const char *name, int fallback)
   return value;
 }
 
-/* Start one bounded HTTP or preconfigured SSH operation with an independent cancellation id.
+/* Start one bounded HTTP request with an independent cancellation id.
  * @param L lua_State* Lua state whose argument 1 is the options table.
- * @param ssh int True for an authenticated SSH command, false for HTTP.
  * @return int result 1 on success (request id), 2 on startup failure (nil, message).
  * @error Raises on invalid options or insufficient memory for the job.
  * @effect Starts a worker thread that performs network I/O.
  */
-static int start_job(lua_State *L, int ssh)
+static int l_http_start(lua_State *L)
 {
-  static int ssh_ready;
   http_job *job;
   HANDLE thread;
   luaL_checktype(L, 1, LUA_TTABLE);
@@ -892,12 +750,6 @@ static int start_job(lua_State *L, int ssh)
     lua_pushliteral(L, "network stack initialization failed");
     return 2;
   }
-  if (ssh && !ssh_ready) {
-    EnterCriticalSection(&g_tls_lock);
-    ssh_ready = libssh2_init(0) == 0;
-    LeaveCriticalSection(&g_tls_lock);
-    if (!ssh_ready) return luaL_error(L, "SSH initialization failed");
-  }
   job = (http_job *)calloc(1, sizeof(http_job));
   if (job == NULL) return luaL_error(L, "out of memory");
   if (!copy_field(L, "host", &job->host, NULL) || !copy_field(L, "request", &job->request, &job->request_size)
@@ -905,19 +757,7 @@ static int start_job(lua_State *L, int ssh)
     job_free(job);
     return luaL_error(L, "out of memory copying HTTP options");
   }
-  if (ssh) {
-    size_t pin_size = 0;
-    if (!copy_field(L, "user", &job->ssh_user, NULL) || !copy_field(L, "pin", &job->ssh_pin, &pin_size)
-        || !copy_field(L, "secret", &job->ssh_secret, NULL)
-        || !copy_field(L, "key", &job->ssh_key, &job->ssh_key_size)
-        || !job->ssh_user || !*job->ssh_user || !job->ssh_pin || pin_size != 32
-        || (!job->ssh_key && (!job->ssh_secret || !*job->ssh_secret))
-        || !job->request || strlen(job->request) != job->request_size || job->proxy_host) {
-      job_free(job);
-      return luaL_error(L, "incomplete SSH options");
-    }
-  }
-  job->port = integer_field(L, "port", ssh ? 22 : 443);
+  job->port = integer_field(L, "port", 443);
   job->proxy_port = integer_field(L, "proxy_port", 8080);
   job->timeout_ms = integer_field(L, "timeout_ms", 300000);
   lua_getfield(L, 1, "tls");
@@ -946,28 +786,6 @@ static int start_job(lua_State *L, int ssh)
   }
   CloseHandle(thread);
   return 1;
-}
-
-/* Lua: http_start(options) submits an HTTP request to the shared worker pool.
- * @param L lua_State* Table containing host, port and serialized HTTP request.
- * @return int result Worker id or nil plus a startup error.
- * @effect Starts a cancellable request.
- * @error Raises for invalid request options.
- */
-static int l_http_start(lua_State *L)
-{
-  return start_job(L, 0);
-}
-
-/* Lua: ssh_start(options) runs one noninteractive command on the configured remote endpoint.
- * @param L lua_State* Options holding an exact target, pin, user, local authentication material and command.
- * @return int result Worker id or nil plus a startup error.
- * @effect Sends output and exit status through the network event queue.
- * @error Raises for a missing host key fingerprint, credential or invalid parameters.
- */
-static int l_ssh_start(lua_State *L)
-{
-  return start_job(L, 1);
 }
 
 /* Lua: http_cancel(id) requests cancellation of a job that has not yet left the active list.
@@ -999,7 +817,6 @@ static int l_http_cancel(lua_State *L)
 
 static const luaL_Reg net_functions[] = {
   {"http_start", l_http_start},
-  {"ssh_start", l_ssh_start},
   {"http_cancel", l_http_cancel},
   {NULL, NULL}
 };

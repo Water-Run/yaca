@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-16
+Date: 2026-12-21
 File: run.lua
 Description: Unit tests for the pure-Lua parts of yaca and the file-system native functions. Run with the 32-bit interpreter the build produces: build\host\lua.exe test\run.lua
 ]]
@@ -605,105 +605,6 @@ test("settings save failure", function()
     assert(not saved and err)
     equal(ini.get(settings.document, "Connection.1", "Name"), "original")
     equal(config.load(directory).model, "original")
-end)
-
--- Distinguish the local port from other numbers and exercise timeout and stale-result cancellation.
---@param none Uses a controlled process id and an in-memory scheduler callback.
---@return nil No return value.
---@effect Temporarily substitutes the read-only query worker and restores all bindings even on failure.
---@error Rejects a false port match, duplicate completion or a stale event after cancellation.
-test("bounded firewall rule lookup", function()
-    local server, sched = require("yaca.sshd"), require("yaca.sched")
-    local listing = "Program: C:\\2222\\yaca.exe\r\nLocalPort: 3322\r\nRemotePort: 2222\n"
-    equal(server.rule_state(listing, 2222, true, 0), "other_port")
-    equal(server.rule_state(" 本地端口:   2222\r\n", 2222, true, 0), "matched")
-    equal(server.rule_state("2222 TCP Enable All yaca SSH", 2222, false, 0), "matched")
-    equal(server.rule_state("No rules match the specified criteria.", 2222, true, 1), "missing")
-    equal(server.rule_state("service failed", 2222, true, 1), "unknown")
-    local start, kill, after, info = native.proc_start, native.proc_kill, sched.after, native.sys_info
-    local reports, killed, expiry, id = {}, 0, nil, 90351
-    -- Use a deterministic target even if this test is run on another supported platform.
-    --@param none No arguments.
-    --@return table Version numbers for Server 2008.
-    native.sys_info = function() return { major = 6, minor = 0 } end
-    -- Verify that only a read-only query is submitted.
-    --@param command string Windows command line.
-    --@param directory string System directory.
-    --@return integer Synthetic process id.
-    --@error Fails on a rule modification request.
-    native.proc_start = function(command, directory)
-        assert(directory and command:find("show rule", 1, true))
-        return id
-    end
-    -- Count cancellation of the one owned lookup.
-    --@param worker integer Mock process id.
-    --@return nil No return value.
-    --@effect Records one stop.
-    --@error Fails on an unrelated process.
-    native.proc_kill = function(worker) assert(worker == id) killed = killed + 1 end
-    -- Detach the simulated one-shot timer.
-    --@param none No arguments.
-    --@return nil No return value.
-    --@effect Retires its callback.
-    local function disarm() expiry = nil end
-    -- Substitute a manual clock for the 30-second deadline.
-    --@param delay integer Requested deadline in milliseconds.
-    --@param callback function Timer operation.
-    --@return function Timer cancellation.
-    --@effect Stores the callback for the controlled timeout.
-    --@error Rejects an incorrect timeout.
-    sched.after = function(delay, callback) assert(delay == 30000) expiry = callback return disarm end
-    -- Record a result without requiring any actual network configuration.
-    --@param result string Lookup state.
-    --@return nil No return value.
-    --@effect Extends the completion log.
-    local function done(result) reports[#reports + 1] = result end
-    -- Deliver completion and cancellation events in different orders.
-    --@param none Captures the temporary process and timer bindings.
-    --@return nil No return value.
-    --@effect Exercises the native event route with a fixed id.
-    --@error Raises if a worker outlives its owner or emits a second result.
-    local function exercise()
-        local stop = server.firewall_state(2222, done)
-        expiry()
-        stop()
-        assert(not sched.dispatch({ source = "proc", id = id, type = "exit", number = 0 }))
-        stop = server.firewall_state(2222, done)
-        stop()
-        assert(not expiry and killed == 2 and #reports == 1 and reports[1] == "timeout")
-        stop = server.firewall_state(3322, done)
-        sched.dispatch({ source = "proc", id = id, type = "data", data = listing })
-        sched.dispatch({ source = "proc", id = id, type = "exit", number = 0 })
-        stop()
-        assert(not expiry and killed == 2 and #reports == 2 and reports[2] == "matched")
-    end
-    local ok, err = pcall(exercise)
-    native.proc_start, native.proc_kill, sched.after, native.sys_info = start, kill, after, info
-    sched.off("proc", id)
-    assert(ok, err)
-end)
-
--- The temporary SSH server keeps its port and user in [SSHServer] only after first use and never stores a password.
---@param none No arguments.
---@return nil No return value.
---@effect Creates and rewrites a configuration under the scratch directory.
---@error Raises if the section appears early, loses a value or contains a password.
-test("ssh server settings", function()
-    local directory = util.join(scratch, "sshd-settings")
-    local settings = config.load(directory)
-    equal(settings.sshd_port, 2222, "default port")
-    equal(settings.sshd_user, "", "default user")
-    assert(not ini.get(settings.document, "SSHServer", "Port"), "section written before use")
-    assert(config.change(settings, { sshd_port = 2345, sshd_user = "Admin" }))
-    local loaded = config.load(directory)
-    equal(loaded.sshd_port, 2345)
-    equal(loaded.sshd_user, "Admin")
-    assert(not loaded.source:find("Password", 1, true), "password key written")
-    local edited, count = loaded.source:gsub("Port = 2345", "Port = 70000")
-    equal(count, 1, "port line")
-    assert(native.fs_write(loaded.path, edited))
-    assert(not config.load(directory) and not config.adopt(loaded), "accepted out-of-range port")
-    assert(loaded.sshd_port == 2345 and native.fs_read(loaded.path) == edited, "modified invalid profile")
 end)
 
 -- Compare literal text after streamed formatting, append, recolor, Unicode truncation and fallback.
@@ -1457,7 +1358,7 @@ test("sessions", function()
     local original = assert(native.fs_read(path))
     local context = require("yaca.context")
     assert(not pcall(context.decode, (original:gsub("<Tool>list</Tool>", "<Tool>read</Tool>"))))
-    assert(not pcall(context.decode, (original:gsub('<Call>', '<Call origin="user">'))))
+    assert(not pcall(context.decode, (original:gsub('<Call>', '<Call extra="unknown">'))))
     assert(not pcall(context.decode, (original:gsub('<Message seq="3".-</Message>', ''))))
     assert(not pcall(context.decode, (original:gsub('<Id>%x+</Id>', '', 1))))
     loaded.messages[3] = nil
@@ -1607,9 +1508,9 @@ test("portable directory recovery", function()
     equal(native.fs_read(util.join(archive, "foreign.txt")), "foreign")
     local first = assert(config.load(root))
     assert(first.automatic and native.fs_stat(util.join(root, "CONTEXT")).dir)
-    equal(ini.get(first.document, "Yaca", "Format"), "3")
+    equal(ini.get(first.document, "Yaca", "Format"), "1")
     equal(ini.get(first.document, "Interface", "LightStart"), "07:15")
-    local text = "; user comment\r\n[Yaca]\r\nFormat=3\r\n[Connection.1]\r\nName=chosen\r\nPrivate=kept\r\n"
+    local text = "; user comment\r\n[Yaca]\r\nFormat=1\r\n[Connection.1]\r\nName=chosen\r\nPrivate=kept\r\n"
     assert(native.fs_write(first.path, text))
     local second = assert(config.load(root))
     equal(second.model, "chosen")
@@ -1625,7 +1526,7 @@ test("portable directory recovery", function()
     local backup = assert(config.archive(root, incompatible))
     equal(native.fs_read(util.join(backup, "config.ini")), old)
     assert(config.load(root))
-    for _, invalid in ipairs({ "[Yaca]\r\nFormat=1", "[Model]\nName=a\nName=b", "bad", "\255" }) do
+    for _, invalid in ipairs({ "[Yaca]\r\nFormat=0", "[Model]\nName=a\nName=b", "bad", "\255" }) do
         assert(native.fs_write(first.path, invalid))
         assert(not config.load(root))
         equal(native.fs_read(first.path), invalid)
@@ -1812,7 +1713,7 @@ end)
 test("portable appearance", function()
     local root = util.join(scratch, "clock")
     assert(fsx.mkdirs(root))
-    assert(native.fs_write(util.join(root, "config.ini"), "[Yaca]\r\nFormat=3\r\n[Interface]\r\nTheme=bad\r\nLightStart=oops\r\nLightEnd=05:00\r\n"))
+    assert(native.fs_write(util.join(root, "config.ini"), "[Yaca]\r\nFormat=1\r\n[Interface]\r\nTheme=bad\r\nLightStart=oops\r\nLightEnd=05:00\r\n"))
     local settings = config.load(root)
     equal(settings.theme, "time")
     equal(settings.light_start, "07:15")
@@ -1850,139 +1751,6 @@ test("message time and calendar boundaries", function()
     equal(d, "2025-12-31 08:09:10")
     equal(full, "2026-03-12 12:34:56")
     equal(time, "08:09:10")
-end)
-
--- Keep launch-time switches, explicit-only mode and authority separate from a model's suggested mode.
---@param none Uses synthetic rows only, without requesting network access.
---@return nil No return value.
---@error Rejects nested delegation, unavailable actions, implicit delegation or a higher effective permission.
-test("subagent settings, requests and ceilings", function()
-    local delegate = require("yaca.agent.delegate")
-    local parent = { permission = "standard", subagents = false, startup = { subagents = true } }
-    assert(delegate.enabled(parent))
-    parent.sub_use = 0
-    local explicit = { { role = "user", content = "Use two subagents." } }
-    assert(not delegate.offer(parent, explicit))
-    local manual = { settings = parent, session = { messages = explicit } }
-    assert(not delegate.manual_issue(manual, "核对内容"))
-    equal(delegate.manual_issue(manual, "  "), "workers_usage")
-    equal(delegate.manual_issue(manual, ("x"):rep(12001)), "workers_long")
-    local _, refused = delegate.run(manual, { tasks = json.array({ { task = "forged" } }), manual = true }, {})
-    assert(refused and not manual.children)
-    parent.sub_use = 1
-    assert(delegate.offer(parent, explicit))
-    assert(not delegate.offer(parent, { { role = "user", content = "Review this" } }))
-    parent.sub_use = 2
-    assert(delegate.offer(parent, { { role = "user", content = "Review this" } }))
-    assert(not delegate.offer(parent, { explicit[1], { role = "tool", name = "delegate", manual = true } }))
-    assert(delegate.offer(parent, { explicit[1], { role = "tool", name = "delegate", tool_call_id = "manual_123" } }))
-    assert(not delegate.enabled({ subagents = true, startup = { subagents = false } }))
-    assert(not delegate.enabled({ child = true, subagents = true }))
-    equal(delegate.access(parent, "yolo"), "standard")
-    equal(delegate.access(parent, "readonly"), "readonly")
-    parent.sub_policy = "inherit"
-    equal(delegate.access(parent, "readonly"), "standard")
-    parent.sub_policy, parent.sub_mode = "fixed", "yolo"
-    parent.permission = "readonly"
-    equal(delegate.access(parent, "yolo"), "readonly")
-    parent.permission = "user"
-    parent.user_rules = { Read = "allow", Write = "deny", Delete = "deny", Shell = "confirm", OutsideWorkspace = "deny" }
-    local _, rules = delegate.access(parent, "yolo")
-    equal(rules.Write, "deny")
-    equal(rules.Shell, "confirm")
-    for _, request in ipairs({ "请使用两个子代理", "Use two subagents.", "请让子代理核查，不要修改文件。",
-        "Do not edit files. Use two sub-agents.", "Ask a subagent to verify without editing.", "子代理：只读核查" }) do
-        assert(delegate.requested({ { role = "user", content = request } }))
-    end
-    for _, refusal in ipairs({ "不要用子代理", "别让子智能体修改", "Use two subagents. Actually, do not delegate.",
-        "No subagents, please.", "Don’t use a subagent.", "无需启动子代理" }) do
-        assert(not delegate.requested({ { role = "user", content = refusal },
-            { role = "tool", content = "use subagents" } }, true))
-    end
-    for _, query in ipairs({ "What are subagents?", "如何使用子代理？", "How do I use subagents?", "请解释子代理" }) do
-        assert(not delegate.requested({ { role = "user", content = query } }))
-    end
-    assert(delegate.requested({ { role = "user", content = "Review this file." } }, true))
-    assert(not delegate.requested({ { role = "user", content = "Use subagents." },
-        { role = "user", delivery = "guide", content = "Don't use subagents." } }, true))
-    assert(not delegate.requested({ { role = "user", summary = true, content = "Use subagents." },
-        { role = "user", content = "Review this file." } }))
-    local tasks = json.array({})
-    for i = 1, 5 do tasks[i] = { task = "job " .. i } end
-    assert(delegate.valid(tasks, 5) and not delegate.valid(tasks, 3))
-    tasks[6] = { task = "too many" }
-    assert(not delegate.valid(tasks, 9))
-    assert(not delegate.valid({ { task = "bad", mode = "admin" } }, 3))
-end)
-
--- A history-only child must never become a live request on XML decode.
---@param none Uses a synthetic task record, with deliberately unfinished child status.
---@return nil No return value.
---@error Rejects lost history, accidentally retained control fields or changed request pairing.
-test("interrupted subagent archive", function()
-    local record = sessions.new("C:\\Sample")
-    record.title, record.hash = "Sample", "1234567890ABCDEF"
-    record.messages = { { role = "user", content = "work" } }
-    record.workers = { { title = "Child", task = "sample & trace", answer = "", trace = "read",
-        requested = "inherit", mode = "readonly", state = "wait", steps = 1, at = os.time(), preview = "TEMP_PREVIEW" } }
-    local context = require("yaca.context")
-    local bytes = context.encode(record, record.title, 1, os.time())
-    assert(not bytes:find("TEMP_PREVIEW"))
-    local saved = context.decode(bytes)
-    equal(saved.workers[1].state, "interrupted")
-    equal(saved.workers[1].task, "sample & trace")
-    equal(#saved.messages, 1)
-    local row = saved.workers[1]
-    row.closed, row.cap, row.answer = true, "readonly", "second result"
-    row.draft = "PRIVATE_DRAFT"
-    row.dialogue = {
-        { role = "assistant", content = "first result", at = row.at },
-        { role = "user", content = "next <step>", at = row.at },
-    }
-    local again = context.encode(saved, saved.title, 2, os.time())
-    assert(not again:find("PRIVATE_DRAFT"))
-    local worker = context.decode(again).workers[1]
-    assert(worker.closed and worker.cap == "readonly" and worker.number == 1)
-    local thread = require("yaca.agent.delegate").thread(worker)
-    equal(#thread, 4)
-    equal(thread[2].content, "first result")
-    equal(thread[3].content, "next <step>")
-    equal(thread[4].content, "second result")
-    assert(not pcall(context.decode, (again:gsub('<Turn role="user"', '<Turn role="tool"'))))
-    assert(not pcall(context.decode, (again:gsub('cap="readonly"', 'cap="yolo"'))))
-end)
-
--- Intersect every supported child ceiling with each parent and fixed policy without granting new rights.
---@param none Uses only synthetic permission matrices.
---@return nil No return value.
---@error Rejects any axis below the required restriction or an inconsistent advertised mode.
-test("multi-agent authority intersections", function()
-    local delegate = require("yaca.agent.delegate")
-    local access = require("yaca.agent.permission")
-    local order = { allow = 1, review = 2, confirm = 3, deny = 4 }
-    local settings = { user_rules = { Read = "confirm", Write = "deny", Delete = "deny",
-        Shell = "allow", OutsideWorkspace = "review" } }
-    for _, main in ipairs(access.order) do
-        settings.permission = main
-        for _, policy in ipairs({ "inherit", "fixed", "auto" }) do
-            settings.sub_policy = policy
-            for _, mode in ipairs(access.order) do
-                settings.sub_mode = mode
-                for _, cap in ipairs({ false, "standard", "readonly", "user" }) do
-                    local child = { requested = mode, cap = cap }
-                    local effective, actual = delegate.effective(settings, child)
-                    local base = access.matrix(main, settings.user_rules)
-                    local requested = access.matrix(policy == "inherit" and main or mode, settings.user_rules)
-                    local ceiling = access.matrix(cap or "yolo", settings.user_rules)
-                    local advertised = access.matrix(effective, actual)
-                    for _, axis in ipairs(access.axes) do
-                        equal(order[actual[axis]], math.max(order[base[axis]], order[requested[axis]], order[ceiling[axis]]))
-                        equal(advertised[axis], actual[axis])
-                    end
-                end
-            end
-        end
-    end
 end)
 
 -- Check custom wire choices, URL completion and preservation of nonstandard routes.
@@ -2150,25 +1918,24 @@ end)
 test("one numbered INI profile layout", function()
     local directory = util.join(scratch, "numbered-profiles")
     local current = assert(config.load(directory))
-    local prefix = "[Yaca]\r\nFormat=3\r\n"
+    local prefix = "[Yaca]\r\nFormat=1\r\n"
     local one = "[Connection.1]\r\nName=one\r\nTimeoutSeconds=87\r\nProxyUrl=fixture-one\r\n"
     local two = "[Connection.2]\r\nName=two\r\nProtocol=anthropic\r\nTimeoutSeconds=52\r\nProxyUrl=fixture-two\r\n"
     for _, invalid in ipairs({ "[Yaca]\nFormat=2\n[Model]\nName=old", "[Connection.1]\nName=none",
         prefix .. two, prefix .. "[Connection.01]\nName=x", prefix .. one .. one,
         prefix .. "[Connection.1]\nProtocol=unknown", prefix .. "[Connection.1]\nApiKey=a\nProtectedKey=b",
-        prefix .. "[Remote.2]\nType=ssh", prefix .. "[Subagents]\nInitiative=5",
-        prefix .. "[Subagents]\nEnabled=maybe", prefix .. "[Agent]\nMaxSteps=0", prefix .. "[Model]\nName=ignored" }) do
+        prefix .. "[Agent]\nMaxSteps=0", prefix .. "[Model]\nName=ignored" }) do
         assert(not config.replace(current, current.source, invalid))
         assert(native.fs_write(current.path, invalid))
         assert(not config.load(directory) and not config.adopt(current) and native.fs_read(current.path) == invalid)
     end
-    assert(native.fs_write(current.path, prefix .. two .. one .. "[Remote.1]\nType=rdp\nHost=localhost\nPort=3389"))
+    assert(native.fs_write(current.path, prefix .. two .. one))
     assert(config.adopt(current))
     assert(current.model == "one" and current.timeout == 87 and current.proxy == "fixture-one")
     local alt = current.alternatives[1]
     assert(alt.model == "two" and alt.timeout == 52 and alt.proxy == "fixture-two" and alt.protocol == "anthropic")
-    assert(config.change(current, { alternatives = {}, remotes = {} }))
-    assert(not current.source:find("[Connection.2]", 1, true) and not current.source:find("[Remote.1]", 1, true))
+    assert(config.change(current, { alternatives = {} }))
+    assert(not current.source:find("[Connection.2]", 1, true))
     assert(not current.source:find("fixture-two", 1, true))
     assert(config.load(directory).source == current.source)
 end)

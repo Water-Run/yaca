@@ -1,8 +1,8 @@
 --[[
 Author: WaterRun
-Date: 2026-12-16
+Date: 2026-12-21
 File: symbols.lua
-Description: Check coverage inside actual tab buttons and all three connected subagent rings on the private Windows desktop.
+Description: Check the boundaries and contrast of tab strip symbols at several desktop scales.
 ]]
 
 package.path = "src/?.lua;" .. package.path
@@ -21,7 +21,7 @@ driver.observe_self()
 local lang = arg[1] == "en" and "en" or "zh"
 local theme = arg[2] == "dark" and "dark" or "light"
 local settings = assert(config.load(data))
-local preferences = { language = lang, theme = theme, animate = false, automatic = false, subagents = true }
+local preferences = { language = lang, theme = theme, animate = false, automatic = false }
 assert(config.change(settings, preferences))
 local app = assert(require("yaca.app").start({ "--selftest", output }))
 local main = assert(driver.find(0, "YacaWindow"))
@@ -46,7 +46,7 @@ end
 --@param key string Name of the painted symbol.
 --@param dpi integer Simulated monitor scale.
 --@return nil No return value.
---@effect Counts clipped bounds and hollow ring failures. Optionally saves the original button.
+--@effect Counts symbols that extend beyond the button artwork. Optionally saves the original button.
 --@error Rejects missing ink, a blank image or a button smaller than its symbol.
 local function inspect(button, key, dpi)
     local w, h, pixels = driver.capture(button)
@@ -65,36 +65,17 @@ local function inspect(button, key, dpi)
         local r, g, b = pixels:byte(at, at + 2)
         return math.max(math.abs(r - br), math.abs(g - bg), math.abs(b - bb))
     end
-    local peak, bottom, outside = 0, -1, 0
+    local peak, outside = 0, 0
     for y = -1, side do
         for x = -1, side do
             local value = ink(x, y)
             peak = math.max(peak, value)
             if x < 0 or y < 0 or x >= side or y >= side then outside = math.max(outside, value) end
-            if value > 15 then bottom = y end
         end
     end
     assert(peak > 30, "missing " .. key)
     if outside > 15 then print("outside", dpi, key) issues = issues + 1 end
-    if key == "agents" then
-        local threshold = peak * 0.45
-        print("agents", dpi, side, bottom, peak)
-        if side >= 32 and bottom >= side - 1 then issues = issues + 1 print("clipped bottom", dpi) end
-        for _, center in ipairs({ { 8, 4 }, { 3.5, 12.5 }, { 12.5, 12.5 } }) do
-            local cx, cy = math.floor(center[1] * side / 16), math.floor(center[2] * side / 16)
-            if ink(cx, cy) > threshold then issues = issues + 1 print("filled", dpi, cx, cy) end
-            for _, axis in ipairs({ {0,1}, {0,-1}, {1,0}, {-1,0} }) do
-                local found = false
-                for r = 1, math.ceil(side / 4) do
-                    local x, y = cx + r * axis[1], cy + r * axis[2]
-                    if x < 0 or y < 0 or x >= side or y >= side then break end
-                    if ink(x, y) >= threshold then found = true break end
-                end
-                if not found then issues = issues + 1 print("open", dpi, cx, cy, axis[1], axis[2]) end
-            end
-        end
-    end
-    if arg[3] == "shots" and (key == "agents" or dpi == 192) then
+    if arg[3] == "shots" and dpi == 192 then
         require("tools.png").write(util.join(output, key .. dpi .. ".png"), w, h, pixels)
     end
 end
@@ -103,11 +84,11 @@ end
 --@param none Uses only the disposable application's main window.
 --@return nil No return value.
 --@effect Changes DPI and the test button's symbol before exiting.
---@error Fails if any symbol is missing, extends outside the box or loses a subagent node.
+--@error Fails if any symbol is missing or extends outside the box.
 local function visit()
     local t = require("yaca.i18n").t
     wait(140)
-    local workers = assert(driver.find(main, "Button", t("multi_panel")))
+    local button = assert(driver.find(main, "Button", t("options")))
     for _, dpi in ipairs({ 96, 120, 144, 168, 192, 240 }) do
         op(main, "scale_test", dpi, 888, 640)
         wait(180)
@@ -115,12 +96,11 @@ local function visit()
         for label, symbol in pairs({ navigation = "panel", new_page = "down", options = "settings" }) do
             inspect(assert(driver.find(main, "Button", t(label))), symbol, dpi)
         end
-        inspect(workers, "agents", dpi)
         for _, name in ipairs({ "plus", "prev", "next", "file", "copy", "eye", "hidden", "monitor", "keyboard" }) do
-            native.ui_tab(app.tabs.children, false, name)
-            inspect(workers, name, dpi)
+            native.ui_tab(app.tabs.settings, false, name)
+            inspect(button, name, dpi)
         end
-        native.ui_tab(app.tabs.children, false, "agents")
+        native.ui_tab(app.tabs.settings, false, "settings")
     end
     assert(issues == 0, "symbol exceptions: " .. issues)
     print("symbol coverage PASS")

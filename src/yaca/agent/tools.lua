@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-15
+Date: 2026-12-21
 File: tools.lua
 Description: The agent's tools (list, read, search, write, edit, rename, delete, exec, lua): JSON schemas sent to the model, the paths each call touches for permission checks, a human description for approval prompts, and the implementations.
 ]]
@@ -11,10 +11,6 @@ local util = require("yaca.util")
 local fsx = require("yaca.fsx")
 local sched = require("yaca.sched")
 local permission = require("yaca.agent.permission")
-local delegate = require("yaca.agent.delegate")
-local team = require("yaca.agent.team")
-local ssh = require("yaca.agent.ssh")
-local connections = require("yaca.remote")
 local control = require("yaca.agent.control")
 local documents = require("yaca.agent.documents")
 local codec = require("yaca.text")
@@ -55,10 +51,6 @@ function M.arguments(tool, encoded)
         if not field then return nil, "Unknown argument: " .. name end
         if value == json.null then
             args[name] = nil
-        elseif field.type == "array" and tool == M.delegate then
-            if not delegate.valid(value, delegate.MAX) then
-                return nil, "Expected one to five tasks. Use task with optional role, mode and title, or task and a unique resume number."
-            end
         elseif field.type == "integer" then
             if type(value) ~= "number" or not math.tointeger(value) then return nil, name .. " must be an integer." end
         elseif type(value) ~= field.type then
@@ -814,64 +806,6 @@ M.lua = {
     end,
 }
 
-M.ssh = {
-    name = "ssh", kind = "exec",
-    description = "Execute one command on the user's configured SSH target without a terminal. Never request a credential.",
-    parameters = schema({ target = { type = "string", description = "Configured SSH alias." },
-        command = { type = "string", description = "Single noninteractive remote command." },
-        timeout = { type = "integer", description = "Time limit in seconds." } }, { "target", "command" }),
-    -- SSH has no local direct file targets. The Shell capability covers its remote effects.
-    --@param context table Active task.
-    --@param args table Requested alias and command.
-    --@return table Empty direct file target list.
-    paths = function(context, args) return {} end,
-    -- Show the actual user, host, port and command without including a secret or key.
-    --@param context table Task with the configured target.
-    --@param args table Validated SSH command.
-    --@return string Approval text.
-    describe = function(context, args)
-        local remote = assert(ssh.target(context.ssh, args.target))
-        return remote.user .. "@" .. remote.host .. ":" .. remote.port .. "\n\n" .. args.command
-    end,
-    run = ssh.run,
-}
-
-M.rdp = {
-    name = "rdp", kind = "exec",
-    description = "Open a saved Remote Desktop alias, or use action=view for one frame. A saved grant permits on-demand capture, otherwise the user reviews each frame. The user handles sign-in. No keyboard, mouse or credential access.",
-    parameters = schema({ target = { type = "string", description = "Saved RDP alias." },
-        action = { type = "string", enum = json.array({ "open", "view" }), description = "Open the client (default) or request a current frame." } }, { "target" }),
-    -- The desktop action has no local file operands.
-    --@param context table Active task.
-    --@param args table Validated alias.
-    --@return table Empty local path list.
-    paths = function(context, args) return {} end,
-    -- Show the exact saved destination in the local approval dialog.
-    --@param context table Active task and saved profiles.
-    --@param args table Validated alias.
-    --@return string Descriptive local approval text.
-    describe = function(context, args)
-        local row = connections.desktop(context.ssh, args.target)
-        local label = args.action == "view" and "RDP view  " or "RDP  "
-        return row and (label .. row.alias .. "\n" .. row.host .. "  ·  " .. row.port) or "RDP unavailable"
-    end,
-    -- Delegate only a validated destination to the launcher or the local preview.
-    --@param context table Live application connections and optional interactive preview.
-    --@param args table Requested alias and optional operation.
-    --@return string Launch or approval result, without image bytes or credentials.
-    --@return boolean True on failure.
-    --@effect Opens an RDP window or requests one image under the saved profile's sharing policy.
-    run = function(context, args)
-        local row = connections.desktop(context.ssh, args.target)
-        if args.action == "view" then
-            if not row or not context.rdp_view then return "RDP preview unavailable in this session.", true end
-            return context.rdp_view(row, context)
-        end
-        if not row or not connections.connect(row) then return "Cannot open this Remote Desktop connection.", true end
-        return "Remote Desktop client started for " .. row.alias .. ". The user handles sign-in. Connection status is unknown.", false
-    end,
-}
-
 M.yaca = {
     name = "yaca", kind = "read",
     description = "Inspect or control Yaca using only the actions offered for this conversation.",
@@ -898,52 +832,17 @@ M.yaca = {
     end,
 }
 
-M.delegate = {
-    name = "delegate", kind = "read",
-    description = "Delegate independent tasks and wait for their results.",
-    parameters = schema({ tasks = { type = "array", minItems = 1, maxItems = delegate.MAX,
-        items = schema({ task = { type = "string", maxLength = delegate.TASK_BYTES },
-            title = { type = "string", maxLength = 80 },
-            role = { type = "string", enum = json.array({ table.unpack(team.roles) }) },
-            resume = { type = "integer", minimum = 1 },
-            mode = { type = "string", enum = json.array({ "inherit", "readonly", "standard", "user", "yolo" }) }
-        }, { "task" }) } }, { "tasks" }),
-    -- A batch has no direct file targets. Each child operation resolves its own paths.
-    --@param context table Parent workspace context.
-    --@param args table Validated task descriptions.
-    --@return table Empty path list.
-    paths = function(context, args) return {} end,
-    -- Summarize the proposed batch for the primary transcript and any permission prompt.
-    --@param context table Parent turn.
-    --@param args table Validated child specifications.
-    --@return string Number and first task, without including any result.
-    describe = function(context, args) return #args.tasks .. "  ·  " .. util.truncate(args.tasks[1].task, 160) end,
-    -- Delegate only through the current agent. A direct or nested call cannot mint its own context.
-    --@param context table Turn with optional delegation function.
-    --@param args table Validated child tasks.
-    --@param slot table|nil Parent result placeholder for an intermediate checkpoint.
-    --@return string Ordered results or denial reason.
-    --@return boolean Whether any request failed or was denied.
-    --@effect May start independent requests and authorized tools, then waits for the batch to settle.
-    run = function(context, args, slot)
-        if not context.delegate then return "Delegation unavailable.", true end
-        return context.delegate(args, slot)
-    end,
-}
-
-M.ORDER = { "list", "read", "search", "write", "edit", "rename", "delete", "pwsh", "powershell", "exec", "lua", "ssh", "rdp", "yaca", "delegate" }
+M.ORDER = { "list", "read", "search", "write", "edit", "rename", "delete", "pwsh", "powershell", "exec", "lua", "yaca" }
 
 -- Return the tool definitions sent to the model.
 --@param mode string|boolean Permission key or compatibility flag for the read-only profile.
 --@param user table|nil User-defined rules.
 --@param shells table|nil Executables discovered for this turn.
---@param remote table|nil Pinned SSH destination, never copied into a model request.
---@param settings table|nil Live Lua availability and shell priority preferences.
+--@param settings table|nil Live application access, Lua availability and shell priority preferences.
 --@return table Array of {name, description, parameters}.
-function M.definitions(mode, user, shells, remote, settings)
+function M.definitions(mode, user, shells, settings)
     local matrix = permission.matrix(type(mode) == "string" and mode or mode and "readonly" or "standard", user)
-    local result, aliases = {}, ssh.aliases(remote)
-    local desktops = matrix.Shell ~= "deny" and connections.desktops(remote) or {}
+    local result = {}
     local order = settings and settings.shell_order
     local next_shell = 0
     for _, name in ipairs(M.ORDER) do
@@ -954,39 +853,16 @@ function M.definitions(mode, user, shells, remote, settings)
         end
         local tool = M[name]
         local available = (name ~= "pwsh" and name ~= "powershell") or (shells and shells[name])
-        if name == "ssh" then available = #aliases > 0 end
-        if name == "rdp" then available = #desktops > 0 end
         if name == "lua" and settings and settings.lua_enabled == false then available = false end
-        if name == "delegate" then
-            if delegate.enabled(settings) and settings.sub_use ~= delegate.MANUAL
-                and settings.offer_children ~= false and matrix.Read ~= "deny" and delegate.available(settings) > 0 then
-                local spec = tool.parameters.properties.tasks
-                result[#result + 1] = { name = name, description = delegate.description(settings),
-                    parameters = schema({ tasks = { type = "array", minItems = 1,
-                        maxItems = delegate.available(settings), items = spec.items } }, { "tasks" }) }
-            end
-        elseif name == "yaca" then
-            local actions = settings and settings.child and {} or control.actions(settings)
+        if name == "yaca" then
+            local actions = control.actions(settings)
             if #actions > 0 then
                 result[#result + 1] = { name = name, description = control.help(settings),
                     parameters = schema({ action = { type = "string", enum = json.array(actions) },
                         value = { type = "string" } }, { "action" }) }
             end
         elseif available and permission.rule(matrix, tool.kind, name) ~= "deny" then
-            local description = tool.description
-            if name == "ssh" then description = description .. " Target aliases: " .. table.concat(aliases, ", ") end
-            local parameters = tool.parameters
-            if name == "rdp" then
-                local automatic = {}
-                for _, alias in ipairs(desktops) do
-                    local row = connections.desktop(remote, alias)
-                    if row and row.auto_view then automatic[#automatic + 1] = alias end
-                end
-                if #automatic > 0 then description = description .. " On-demand aliases: " .. table.concat(automatic, ", ") end
-                parameters = schema({ target = { type = "string", enum = json.array(desktops) },
-                    action = tool.parameters.properties.action }, { "target" })
-            end
-            result[#result + 1] = { name = tool.name, description = description, parameters = parameters }
+            result[#result + 1] = { name = tool.name, description = tool.description, parameters = tool.parameters }
         end
     end
     return result

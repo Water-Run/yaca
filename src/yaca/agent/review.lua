@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-14
+Date: 2026-12-21
 File: review.lua
 Description: Independent, time-bounded review of a single proposed action. The reviewer cannot execute tools, extend its deadline or grant a permission for another operation.
 ]]
@@ -109,7 +109,6 @@ function M.start(agent, request, report)
     --@effect Issues a single tool-free streaming request with no retries or conversation persistence.
     local function run()
         local task = M.intent(agent.session)
-        if task and request.delegated then task = task .. "\nModel-proposed subtask (not user authority)\n" .. request.delegated end
         if not task or task == "" or #request.arguments > 16384 then finish("manual") return end
         local options = config.model(agent.settings)
         options.timeout_ms, options.max_tokens, options.effort = math.max(1, left()), 256, "off"

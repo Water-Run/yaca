@@ -11,7 +11,6 @@
 | 任意 Lua 5.5 解释器（如 `lua55`） | 启动构建脚本 |
 | MSYS2 的 `mingw-w64-i686-zlib` | 开发宿主的 PNG 编码器和程序内的重链接材料压缩 |
 | docutils 命令行工具 | 仅用于校验 RST、生成可选的离线阅读副本 |
-| i686 libssh 开发包 | 仅在编译回环 SSH 测试服务时需要 |
 
 ```sh
 pacman -S --needed mingw-w64-i686-gcc mingw-w64-i686-binutils mingw-w64-i686-zlib
@@ -32,13 +31,13 @@ lua55 tools/build.lua clean    # 清理构建产物，保留下载缓存和便�
 
 构建脚本依次：
 
-1. 下载并按 `tools/deps.lua` 的 SHA-256 校验 Lua、Mbed TLS、CA 证书、Expat、MD4C、libarchive、libssh2、
+1. 下载并按 `tools/deps.lua` 的 SHA-256 校验 Lua、Mbed TLS、CA 证书、Expat、MD4C、libarchive、
    SQLite 3.53.4、LPeg 1.1.0、PCRE2 10.49 和 libyaml 0.2.5。按标签和提交克隆 luainstaller。
    缓存在 `build/cache/`。SQLite 停在 3.53：3.54 起导入 `GetTickCount64`，XP 没有。
-2. 解压并校验 `third_party/patches/` 中的 Mbed TLS 兼容补丁和 libssh2 公钥编码补丁。
+2. 解压并校验 `third_party/patches/` 中的 Mbed TLS 兼容补丁。
    归档或补丁摘要改变时重新解压。依赖对象缓存同时核对编译器路径、版本及编译选项。
 3. 编译 Lua（去掉 `lua.c`、`luac.c`），保留原版初始化代码，生成
-   `build/prefix/lib/liblua.a`。原生模块、Mbed TLS、libssh2、Expat、MD4C、libarchive 读取模块、SQLite、
+   `build/prefix/lib/liblua.a`。原生模块、Mbed TLS、Expat、MD4C、libarchive 读取模块、SQLite、
    LPeg、PCRE2（8 位解释器，不编译 JIT、DFA 等单元）、libyaml 和 CA 证书单独归档为
    `build/prefix/lib/libyaca.a`。LPeg 的 `re.lua` 在构建时从校验过的归档嵌入。
 4. 用这两个静态库和 `tools/preload.c` 链接 32 位控制台解释器 `build/host/lua.exe`。
@@ -127,8 +126,7 @@ build/host/lua.exe test/shells.lua
 ```
 
 `test/sounds.lua` 由单元入口调用。开发宿主直接读取播放前的 WAVE，
-检查 24 种提示音的静音、音量、峰值、音色和 SSH 节奏，无需声卡。
-临时 SSH 服务器的事件顺序另由 `test/ssh_sounds.lua` 检查。
+检查 21 种提示音的静音、音量、峰值和音色，无需声卡。
 
 `test/sound_preview.lua` 在下述私有显示宿主运行。默认截获试听请求，
 第三参数 `audio` 会按程序最低非零音量提交实际试听，不改系统音量。
@@ -196,36 +194,26 @@ build/host/lua.exe test/shells.lua
 | `test/roundtrip.lua` | 按固定种子打乱设置访问顺序和窗口尺寸。第二参数为轮数，第三参数为种子。失败时打印可重放的操作序列 |
 | `test/inputs.lua` | 在滚动区域验证上下步进按钮、关闭下拉框上的滚轮、数字范围及恢复默认值 |
 | `test/guards.lua` | 对 Lua 和代码编辑器分别验证快速关闭、刚输入、刚撤回和普通重启提示。后台忙时只确认提示，不执行重启 |
-| `test/display.lua` | 仅限独立联调宿主和私有桌面。向宿主自身投递 DPI 消息，在十二个设置页检查同级控件交叠及 GDI 数量。不得在复用的用户配置中运行 |
+| `test/display.lua` | 仅限独立联调宿主和私有桌面。向宿主自身投递 DPI 消息，在十个设置页检查同级控件交叠及 GDI 数量。不得在复用的用户配置中运行 |
 | `test/drafts.lua` | 用下述私有桌面宿主，传 `zh light 192` 等语言、配色、DPI。核对 INI 修复草稿、软换行、空行、精细滚轮、末尾回填、随问和临时对话 |
-| `test/symbols.lua` | 同一类宿主，六档 DPI 下核对真实按钮中的图形，检查子代理图标三个圆是否闭合及底部留白 |
+| `test/symbols.lua` | 同一类宿主，六档 DPI 下核对按钮中图标的绘制边界和对比度 |
 | `test/console.lua` | 私有桌面宿主，本地 CMD 连续输出、受保护提示符、延迟输出、历史位置和解释器切换。传 `zh light shots` 或 `en dark shots` 检查终端配色 |
-| `test/ssh_sounds.lua` | 同一类宿主，内置 SSH 客户端与临时服务器仅在回环上核对接入、拒绝、断开和通用提示音。使用替身记录音频事件 |
-| `test/ssh_clients.lua` | 同一类宿主，启动两个回环客户端，核对取消、断开指定连接、编号失效、重新连接、全部断开和继续监听 |
-| `test/rdp_view.lua` | 同一类宿主，传 `zh light openai` 或 `en dark anthropic`。使用模拟远程显示控件和回环服务核对身份、拒绝、手动草稿、按连接授权、撤销、权限变化和图片字节。不能替代实机已登录的远程会话验收 |
-| `test/settings_layout.lua` | 使用同样的私有桌面和全新 `build/display-<十六进制编号>/lua.exe`。传入 `zh light 790x620x96` 等语言、主题和窗口尺寸，检查十二类设置及临时服务器、RDP、编辑连接、选择渠道。检查同级控件重叠和整页横向滚动，客户区达到 774 × 564 逻辑像素时另检整页纵向滚动。第四参数 `shots` 可选，仅使用离线示例，截图可能含测试机路径与地址，不纳入发行包。 |
-| `test/workflow.lua` | 悬浮标记、分隔条、命令、快捷键、致谢、备份、运行中改名和 RDP 权限 |
+| `test/settings_layout.lua` | 使用同样的私有桌面和全新 `build/display-<十六进制编号>/lua.exe`。传入 `zh light 790x620x96` 等语言、主题和窗口尺寸，检查十类设置、编辑连接和选择渠道。检查同级控件重叠和整页横向滚动，客户区达到 774 × 564 逻辑像素时另检整页纵向滚动。第四参数 `shots` 可选，仅使用离线示例，截图可能含测试机路径与地址，不纳入发行包。 |
+| `test/workflow.lua` | 悬浮标记、分隔条、命令、快捷键、致谢、备份和运行中改名 |
 | `test/live.lua` | 仅明确授权实测时设置 `YACA_LIVE_PROFILE` 指向本机使用 Windows 保护的 DeepSeek 配置。第一参数为 exe 路径，第二参数留空验证五轮及随问，传 `review` 验证独立审批和中文多工具任务，传 `manage` 验证真实模型控制程序。使用独立工作目录和临时配置，产生 API 费用，未配置时跳过 |
 | `test/tasks.lua` | 多标签并行、后台审批、XML、历史、溢出和两种协议下随问的取消与隔离 |
 | `test/sideview.lua` | 随问的双语、窄窗、键盘、草稿、取消、历史上限、重新编辑及关闭后清空 |
 | `test/illustration.lua` | 双语导引插图放大与返回、首行和选区保持，自动换页的默认值、开关与重启保存、正反滚轮和细粒度滚轮、手动翻页与独立快捷键页 |
-| `test/strip.lua` | 使用与设置页相同的独立联调宿主和私有桌面。核对导航栏、子代理与设置的点击目标，模拟时间换算变化并核对两处时间。拦截浏览器调用检查 LuaRocks 选择器。传 `zh light shots` 或 `en dark shots` 保存使用示例版本和时间的截图 |
-| `test/sliders.lua` | 使用私有显示宿主，传语言、主题和 DPI，如 `zh light 192`。直接向四个设置滑块和浅色时段发送按下、移动、松开及取消消息，检查焦点框四边的像素交替、抓取偏移、端点、键盘、复位和配置提交时机 |
+| `test/strip.lua` | 使用与设置页相同的独立联调宿主和私有桌面。核对导航栏与设置的点击目标，模拟时间换算变化并核对两处时间。拦截浏览器调用检查 LuaRocks 选择器。传 `zh light shots` 或 `en dark shots` 保存使用示例版本和时间的截图 |
+| `test/sliders.lua` | 使用私有显示宿主，传语言、主题和 DPI，如 `zh light 192`。直接向三个设置滑块和浅色时段发送按下、移动、松开及取消消息，检查焦点框四边的像素交替、抓取偏移、端点、键盘、复位和配置提交时机 |
 | `test/control_targets.lua` | 在对话批准已打开文档的操作。等待期间改变位置时拒绝关闭错位的标签 |
 | `test/cli.lua` | 重定向三种访问级别下的状态、JSON 和过滤后命令，检查敏感字段缺席 |
 | `test/transport.lua` | HTTP 分块、断流、空正文、代理、连接失败，以及两种模型协议的 503 重试、401 和不完整响应 |
 | `test/surface.lua` | 重复启动、文件转交、时钟、声音末项、空白草稿与 Markdown 返回 |
 | `test/trial.lua` | 临时对话、连接别名、URL 补全、自定义思考等级、消息与代码排版、清空、流式停止和历史隔离。第二参数为协议 |
-| `test/subagents.lua` | 第二参数为 openai 或 anthropic。手动派遣、忙时排队、仅手动模式、主对话汇报、中断恢复、并行请求、权限变更、停止及禁用时的历史 |
-| `test/agent_panel.lua` | 第二参数为 openai 或 anthropic。核对中央对话切换、各自草稿、补充与追问、主代理汇报、重启恢复、逐项权限上限、并行审批中取消及确认关闭 |
-| `test/teams.lua` | 由单元入口调用。五种启动风格、职责约束、跨会话名额、错序汇报、权限矩阵、写入重叠、排队取消、保存失败与小窗口裁剪 |
-| `test/team_recovery.lua` | 第二参数为 openai 或 anthropic。在两个代理中伪造越权写入，待只读代理完成后强退私有程序。重开核对完成和中断的状态，显式续问原编号 |
-| `test/agent_layout.lua` | 私有显示宿主传入语言、主题、DPI。测量已完成子代理首次打开、收起和展开右栏、缩放、切换代理后的代码块边界及复制目标 |
-| `test/ssh_pair.lua` | 在同一个隔离宿主中启动只监听回环的临时服务，内置客户端先拒绝错误指纹，再核对正确指纹、固定回显和退出码。停止后验证监听关闭 |
 | `test/large_context.lua` | 记录 XML 大小、目录扫描、读取及保存耗时，不含排版 |
 | `test/checkpoints.lua` | 大会话分段编码和后台提交时的计时器响应，验证过期版本、插入和停止时序 |
 | `test/shells.lua` | 运行本机可用的 Windows PowerShell 和 pwsh |
-| `test/sshd.lua` | 用 Windows 自带的 OpenSSH 客户端连接只监听 127.0.0.1 的临时 SSH 服务器：正确密码下经 exec 运行命令并核对主机指纹，拒绝错误密码，分别在有无伪终端时打开 shell。需要本机有 `ssh.exe` |
 | `test/codecopy.lua` | 对话中代码块的“复制代码”按钮：初始隐藏，指针停在代码块上时出现，移开后隐藏，不触碰剪贴板 |
 
 ### 隔离的真实模型验收
@@ -256,11 +244,6 @@ build\host\lua.exe -e "require('yaca.test').isolate('.',true)" ^
 | --- | --- |
 | `Codewhale`、`DSH`、`OpenCode`、`Pi`、`CodeX` | 核对全局、项目、用户指令和文件内容，下一轮无工具回忆 |
 | `rules`、`vision` | 中文答复、合成密码脱敏、项目文件回退。视觉模型另验私有剪贴板生成的双色图 |
-| `team` | 一批两个只读子任务，分别取证，主对话汇总。下一轮明确禁用 |
-| `manual` | 在仅手动模式下分别用两个命令读取独立随机值。核对每次子代理原始答复、主对话转述和下一轮无工具回忆 |
-| `childCodewhale`、`childDSH`、`childOpenCode`、`childPi`、`childCodeX` | 五种启动风格下手动派遣调查代理读取随机值，核对子代理职责、只读限制、文件证据和父代理转述 |
-| `childResume` | 手动读取一个随机值后，主模型按原编号续问，要求同一子代理保留前值并读取第二个值。父子分别验收 |
-| `childDirect` | 仅手动模式下，测试端修改同一文件的随机值，再用 `/sub --resume=1` 直接续问。检查确实再次调用工具，父子双方均能复述新旧两个值 |
 | `chain` | 单轮八次依赖读取，后一个文件名由前一个文件给出 |
 | `long` | 使用 8192 上下文连续核对十二份逐行变化的日志和随机值，再回忆首轮编号，要求至少两次压缩 |
 | `logs` | 按相同流程读取含重复行的日志，对照 XML 的逐行记录和发给模型的行号范围 |
@@ -275,14 +258,6 @@ build\host\lua.exe -e "require('yaca.test').isolate('.',true)" ^
 核对 XML 中的工具参数、结果和文件，再与答复比较。保留失败次数，
 复测使用新的随机值。不要记录密钥、原始报文、模型思考内容或真实用户文件。
 
-可选的 SSH 集成测试单独编译。在 i686 环境准备好 libssh 和所需运行库后执行以下命令。
-测试服务只监听回环地址，验证主机指纹、口令、临时 RSA 密钥、固定应答与退出码。
-
-```sh
-gcc -O2 -Wno-deprecated-declarations test/ssh_fixture.c -lssh -lws2_32 -o build/host/ssh_fixture.exe
-build/host/ssh_fixture.exe
-```
-
 ## 自检模式
 
 `yaca.exe` 内置几个自检，用于在目标机上无人值守验证。都写纯文本报告，成功返回 0。
@@ -291,7 +266,7 @@ build/host/ssh_fixture.exe
 |---|---|
 | `yaca.exe --selftest-core <目录> <报告>` | 在临时目录里检查本地基础工具：中文路径、编辑、搜索、`cmd` 输出、超时终止、Lua |
 | `yaca.exe --selftest-net <URL> <报告> [代理]` | 内置 HTTPS 客户端完成一次 GET |
-| `yaca.exe --selftest-ui <目录>` | 默认在输出目录下新建随机命名的临时配置。捕获主窗口、各设置页、文本查看器等窗口及标签页 BMP 并逐张做布局审计，核对导引“入门 12 章 + 进阶 20 个主题”、解码 40 幅配图，报告写出 `guide chapters`、`layout issues` 和 `result=` 行 |
+| `yaca.exe --selftest-ui <目录>` | 默认在输出目录下新建随机命名的临时配置。捕获主窗口、各设置页、文本查看器等窗口及标签页 BMP 并逐张做布局审计，核对导引“入门 12 章 + 进阶 19 个主题”、解码 40 幅配图，报告写出 `guide chapters`、`layout issues` 和 `result=` 行 |
 | `yaca.exe --lua-stdio <指令上限> [extended]` | Lua 工具的子进程入口：从标准输入读取脚本，`extended` 时开放扩展库。可直接用于在目标机上验证 sqlite、re、csv、date 等模块 |
 | `yaca.exe --selftest-agent <接口> <openai\|anthropic> <目录> <报告>` | 对一个模型接口跑完整一轮：流式、工具调用、确认、回传结果 |
 
@@ -331,8 +306,8 @@ schtasks /Delete /TN yacaui /F
 等到 `report.txt` 写出后再删除本次创建的计划任务。检查 `welcome.bmp`、
 `main.bmp`、`shells.bmp`、`approval.bmp`、`history.bmp`、`guide.bmp`、
 `appearance.bmp`、`permissions.bmp`、`btw.bmp`、`options.bmp`、`priorities.bmp`、
-`updates.bmp`、`about.bmp`、`connections.bmp`、`ssh.bmp`、`sshd.bmp`、
-`prompts.bmp`、`viewer.bmp`、`sounds.bmp`、`subagents.bmp`、`lua.bmp`、`credits.bmp`、`notices.bmp`、
+`updates.bmp`、`about.bmp`、`connections.bmp`、
+`prompts.bmp`、`viewer.bmp`、`sounds.bmp`、`lua.bmp`、`credits.bmp`、`notices.bmp`、
 `markdown.bmp`、`modes.bmp`、`shortcuts.bmp`、`storage.bmp`、`marked.bmp`、
 `workspace.bmp` 和 `add-workspace.bmp`，并确认报告中 `layout issues 0`。
 断开桌面后，系统有时会返回有标题和边框但缺少 RichEdit 正文的图片。
@@ -419,8 +394,8 @@ build\host\lua.exe -e "require('yaca.test').isolate('.')" test/manual_screens.lu
 build\host\lua.exe -e "require('yaca.test').isolate('.')" test/manual_motion.lua build/out/yaca.exe movies
 ```
 
-每种语言有 25 张静态图。将 `prompts`、`subagents`、`roles`、`team`、
-`sounds` 五张 PNG 放在 `docs/screens/<语言>/`，供仓库和离线 HTML 阅读。
+每种语言有 21 张静态图。`sounds.png` 放在 `docs/screens/<语言>/`，
+供仓库和离线 HTML 阅读。
 其余 20 张放在 `docs/images/<语言>/`，随 README 编进上手导引。
 导引以 `main` 代替 `task` 录像。高 DPI 抓图按整数倍缩至 96 DPI，
 收敛到 256 色后保存，控制程序体积。

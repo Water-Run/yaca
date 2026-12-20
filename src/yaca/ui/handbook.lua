@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-14
+Date: 2026-12-21
 File: handbook.lua
 Description: Assembles the Advanced book of the offline guide. Topic text lives in the content modules; this module fixes the topic order, fills the reference lists from the live registries (provider catalog, model tools, standing rules, application actions and interface messages), adapts command examples to the current prefix and reports undocumented entries for the tests.
 ]]
@@ -15,7 +15,7 @@ local M = {}
 
 -- Topic order of the Advanced book. Every id names exactly one record in the content modules.
 M.ORDER = { "routine", "legacy", "loop", "context", "copying", "settings", "presets", "keys", "prompts",
-    "data", "picker", "control", "sshd", "tools", "ini", "cli",
+    "data", "picker", "control", "tools", "ini", "cli",
     "trouble_start", "trouble_model", "trouble_tools", "trouble_other" }
 
 local advanced = require("yaca.ui.advanced")
@@ -153,7 +153,6 @@ end
 local function tool_rule(name, language)
     local kind = tools[name].kind
     local read, write = caption(language, "axis_Read"), caption(language, "axis_Write")
-    if name == "delegate" then return language == "zh" and "主对话权限上限" or "Parent permissions" end
     if name == "yaca" then return join({ read, write }, language) end
     if kind == "read" then return read end
     if kind == "exec" or kind == "lua" then return caption(language, "axis_Shell") end
@@ -196,7 +195,7 @@ end
 --@return table Set of action names.
 local function offered_actions()
     local names = {}
-    local full = { control_mode = "control", control_modes = true, sshd_model = true, permission = "yolo" }
+    local full = { control_mode = "control", control_modes = true, permission = "yolo" }
     for _, name in ipairs(control.actions(full)) do names[name] = true end
     return names
 end

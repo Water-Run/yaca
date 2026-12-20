@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-15
+Date: 2026-12-21
 File: sounds.lua
 Description: Four adaptive groups of notification settings with per-event switches and playback, live volume and a master switch applied at startup.
 ]]
@@ -143,9 +143,6 @@ function M.show(owner, app, saved)
             local gx, gy = kit.group(form, i + 1, group.title, 12 + side * first, start, width, 27 + lines[i] * pitch)
             for index, row in ipairs(group.rows) do
                 local cell = index - 1
-                if i == 4 and lower_cols >= 3 and row.event:match("^ssh_") then
-                    cell = (lower_cols - 1) * lines[i] + index - (#group.rows - 2)
-                end
                 local left = gx + cell // lines[i] * step
                 local line = gy + cell % lines[i] * pitch
                 kit.place(row.check, left, line, step - 39 - button, 25)

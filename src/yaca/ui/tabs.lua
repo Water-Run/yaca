@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-15
+Date: 2026-12-21
 File: tabs.lua
 Description: Document strip for the Win32 shell. Each page owns its child windows, focus and callbacks. A narrow window scrolls the strip without destroying hidden documents.
 ]]
@@ -58,11 +58,10 @@ end
 --@param first integer Previous leading tab.
 --@param pages table|nil Optional page descriptors with native caption measurements.
 --@param elevated boolean|nil Reserve one shield only for an elevated process.
---@param workers boolean|nil Reserve the optional subagent toggle next to Settings.
 --@return table Strip geometry, including the selected tab even when the strip overflows.
-function M.measure(width, count, selected, first, pages, elevated, workers)
+function M.measure(width, count, selected, first, pages, elevated)
     local compact = width < 810
-    local actions = 38 + (elevated and 34 or 0) + (workers and 38 or 0)
+    local actions = 38 + (elevated and 34 or 0)
     local available = width - actions - 102
     local minimum = 112
     local overflow = count * minimum > available
@@ -135,7 +134,7 @@ local function arrange(deck)
         deck.measured_dpi = dpi
     end
     local width = w * 96 // dpi
-    local g = M.measure(width, #deck.items, index(deck, deck.active), deck.first, deck.items, deck.badge ~= nil, deck.children ~= nil)
+    local g = M.measure(width, #deck.items, index(deck, deck.active), deck.first, deck.items, deck.badge ~= nil)
     deck.first = g.first
     local height = M.height
     native.ui_frame(deck.root, kit.px(height), 0)
@@ -157,27 +156,21 @@ local function arrange(deck)
     kit.place(deck.more, g.plus + 36, 0, 24, height)
     local x = g.actions
     if deck.badge then kit.place(deck.badge, x, 0, 34, height) x = x + 34 end
-    if deck.children then kit.place(deck.children, x, 0, 38, height) x = x + 38 end
     kit.place(deck.settings, x, 0, 38, height)
     local settings = deck.active.key == "options"
     local destination = settings and M.recent(deck, false)
     M.action(deck, deck.settings, "settings", settings, not settings or destination ~= nil,
         destination and t("strip_return", destination.title) or t("options"))
     local below = math.max(1, h - kit.px(height))
-    local panel = deck.workers and deck.workers.place(deck.active.chat, width, height, below * 96 // dpi) or 0
     local offset = deck.dock and native.ui_layout(deck.dock.page, deck.dock.layout,
-        width - panel, below * 96 // dpi, height, settings) or 0
+        width, below * 96 // dpi, height, settings) or 0
     if deck.dock then
         local hint = settings and "nav_in_settings" or not deck.dock.available and "nav_narrow"
             or deck.dock.visible and "nav_hide" or "nav_show"
         M.action(deck, deck.toggle, "panel", deck.dock.visible, deck.dock.available, t(hint))
     end
-    local covered = panel == width
-    local switched = deck.workers and deck.workers.showing
-    local body = switched and deck.workers.editor.page or deck.active.page
-    native.ui_show(deck.active.page, not switched and not covered)
-    native.ui_move(body, covered and -w or kit.px(offset), kit.px(height),
-        covered and w or w - kit.px(offset) - kit.px(panel), below)
+    native.ui_show(deck.active.page, true)
+    native.ui_move(deck.active.page, kit.px(offset), kit.px(height), w - kit.px(offset), below)
 end
 
 -- Commit the tab strip and its selected page in one native window operation.
@@ -211,9 +204,7 @@ function M.select(tab)
     M.caption(tab, tab.title, tab.symbol, tab.attention)
     M.layout(deck)
     local focus = tab.focus
-    if deck.workers and deck.workers.full then native.ui_focus(deck.workers.focus)
-    elseif deck.workers and deck.workers.showing then native.ui_focus(deck.workers.editor.input)
-    elseif focus and kit.belongs(focus, tab.page) then native.ui_focus(focus)
+    if focus and kit.belongs(focus, tab.page) then native.ui_focus(focus)
     else native.ui_focus(tab.button) end
     deck.enter(tab)
 end
@@ -374,9 +365,6 @@ function M.create(root, callbacks, menu)
         end)
     end
     native.ui_menu_enable(root, menu.admin, deck.badge == nil)
-    if callbacks.workers then
-        deck.children = button("multi_panel", "agents", menu.children)
-    end
     deck.settings = button("options", "settings", menu.settings_toggle)
     native.ui_tip(deck.more, t("new_page"))
     native.ui_tip(deck.add, t("new"))

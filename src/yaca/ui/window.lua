@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-15
+Date: 2026-12-21
 File: window.lua
 Description: Outer window commands and independent chat pages with a welcome view, RichEdit transcript, workspace, mode buttons and a task editor.
 ]]
@@ -18,7 +18,6 @@ local util = require("yaca.util")
 local json = require("yaca.json")
 
 local t, place = i18n.t, kit.place
-local probe = require("yaca.probe")
 local commands = require("yaca.commands")
 local attachments = require("yaca.ui.attachments")
 local timeline = require("yaca.ui.timeline")
@@ -28,15 +27,15 @@ M.MENU = {
     new = 1001, open = 1002, workspace = 1003, data = 1004, exit = 1005, close_tab = 1006, document = 1007,
     previous = 1008, next = 1009, focus = 1010, modes = 1011, priorities = 1012,
     stop = 1101, compact = 1102, resume = 1103, copy = 1104, btw = 1105, preview = 1106,
-    standard = 1202, readonly = 1203, permissions = 1204, appearance = 1205, options = 1206, yolo = 1207, user = 1208, connections = 1209, ssh = 1210,
+    standard = 1202, readonly = 1203, permissions = 1204, appearance = 1205, options = 1206, yolo = 1207, user = 1208, connections = 1209,
     about = 1301, help = 1302, updates = 1303, shortcuts = 1304, credits = 1305,
     project = 1306, issues = 1307,
     toggle = 1013, more = 1014, check = 1015, admin = 1016,
     marked = 1017, mark = 1018, storage = 1019,
-    add_workspace = 1021, shells = 1211, lua = 1212, sounds = 1213, prompts = 1214, sshd = 1215, editor = 1022, git = 1023,
+    add_workspace = 1021, shells = 1211, lua = 1212, sounds = 1213, prompts = 1214, editor = 1022, git = 1023,
     config = 1024, move_left = 1025, move_right = 1026,
     zip = 1027, save_form = 1028, restart = 1029, rename = 1030, commands = 1031, notices = 1032,
-    restart_now = 1033, subagents = 1216, children = 1034, settings_toggle = 1035, view_file = 1036,
+    restart_now = 1033, settings_toggle = 1035, view_file = 1036,
 }
 
 M.COLORS = {
@@ -176,18 +175,15 @@ function M.shell(handlers)
             { separator = true },
             { id = M.MENU.zip, text = t("menu_zip") },
             { id = M.MENU.git, text = t("menu_git") },
-            { id = M.MENU.sshd, text = t("sshd_group") },
         } },
         { text = t("menu_settings"), items = {
             { id = M.MENU.options, text = t("general") },
             { id = M.MENU.connections, text = t("menu_model") .. "\tCtrl+," },
             { id = M.MENU.modes, text = t("permission_modes") },
             { id = M.MENU.prompts, text = t("prompts_title") },
-            { id = M.MENU.subagents, text = t("subagents") },
             { id = M.MENU.appearance, text = t("menu_appearance") },
             { id = M.MENU.sounds, text = t("sounds_title") },
             { id = M.MENU.priorities, text = t("send_options") },
-            { id = M.MENU.ssh, text = t("ssh_title") },
             { id = M.MENU.shells, text = t("shells_title") },
             { id = M.MENU.lua, text = t("lua_title") },
             { id = M.MENU.storage, text = t("storage") },
@@ -1252,10 +1248,6 @@ local function step_detail(name, arguments)
     elseif name == "rename" then detail = (text("from") or "") .. "  →  " .. (text("to") or "")
     elseif name == "exec" or name == "pwsh" or name == "powershell" then detail = first_line(args.command)
     elseif name == "lua" then detail = first_line(args.code)
-    elseif name == "ssh" then detail = (text("target") or "") .. "  " .. first_line(args.command)
-    elseif name == "delegate" and type(args.tasks) == "table" and type(args.tasks[1]) == "table" then
-        detail = #args.tasks .. "  ·  " .. first_line(args.tasks[1].title or args.tasks[1].task)
-    elseif name == "rdp" then detail = text("target") or ""
     elseif name == "yaca" then detail = (text("action") or "") .. " " .. (text("value") or "")
     else detail = json.encode(args) or "" end
     detail = util.lf(detail):gsub("%s*\n%s*", "  ")

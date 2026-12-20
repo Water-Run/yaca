@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-15
+Date: 2026-12-21
 File: window.lua
 Description: Exercise one private copy at a time, including startup recovery, native documents, live property pages, asynchronous workspaces, independent tasks, shortcuts and side questions.
 ]]
@@ -10,8 +10,6 @@ local f = require("test.fixture")
 local native = require("yaca.native")
 local config = require("yaca.config")
 local sessions = require("yaca.sessions")
-local util = require("yaca.util")
-local json = require("yaca.json")
 local op, click, menu, wait = f.op, f.click, f.menu, f.wait
 local check = f.until_ready
 
@@ -64,13 +62,13 @@ local function answer(title, answer)
     check(function() return not op(dialog, "exists") end, "dismiss message")
 end
 
--- Test incompatible storage, explicit archival, ephemeral SSH secrets and process-level elevation.
+-- Test incompatible storage, explicit archival and process-level elevation.
 --@param root string Temporary installation.
 --@param data string Temporary preferences.
 --@return nil No return value.
 --@effect Cancels the first recovery, accepts the second and declines actual elevation.
---@error Raises on lost data, an exposed credential, a stale context or an unexpected prompt.
-f.case("Recovery, SSH settings, reopening and administrator menu", function(root, data)
+--@error Raises on lost data, a stale context or an unexpected prompt.
+f.case("Recovery, reopening and administrator menu", function(root, data)
     f.configure(data)
     local ini = data .. "\\config.ini"
     local original = "; preserve this text\r\n" .. native.fs_read(ini)
@@ -86,45 +84,8 @@ f.case("Recovery, SSH settings, reopening and administrator menu", function(root
     local main = page()
     local copies = assert(native.fs_list(data .. "\\Archive"))
     assert(#copies == 1 and native.fs_read(data .. "\\Archive\\" .. copies[1].name .. "\\sessions\\former.dat") == "unrelated file")
-    local ssh = menu(main, 1210, "Remote connections")
-    click(ssh, "Save")
-    assert(op(field(ssh, 1), "focus") == 1, "missing alias not focused")
-    op(field(ssh, 1), "text", "fixture")
-    click(ssh, "Save")
-    assert(op(field(ssh, 2), "focus") == 1, "missing host not focused")
-    for _, row in ipairs({ { 1, "fixture" }, { 2, "127.0.0.1" }, { 4, "test-user" },
-        { 5, "SHA256:" .. string.rep("A", 43) }, { 7, "TEST-ONLY-SECRET" } }) do
-        op(field(ssh, row[1]), "text", row[2])
-        wait(55)
-    end
-    op(field(ssh, 8), "text", "Test note")
-    op(field(ssh, 9), "text", "First line\r\nSecond line")
-    wait(420)
-    assert(#config.load(data).remotes == 0)
-    click(ssh, "Save")
-    click(ssh, "Add")
-    op(field(ssh, 1, "ComboBox"), "choose", 2)
-    wait(150)
-    op(field(ssh, 1), "text", "desk")
-    op(field(ssh, 2), "text", "127.0.0.1:3389")
-    click(ssh, "Save")
-    assert(op(field(ssh, 2), "focus") == 1 and #config.load(data).remotes == 1)
-    op(field(ssh, 2), "text", "localhost")
-    click(ssh, "Save")
-    -- Both profile edits use a deferred write and may take longer on a busy Server 2008 session.
-    --@param none Reads the fixture directory.
-    --@return table|nil Complete two-row snapshot when committed.
-    local saved = check(function()
-        local snapshot = config.load(data)
-        if snapshot and #snapshot.remotes == 2 then return snapshot end
-    end, "both remote profiles written")
-    assert(#saved.remotes == 2 and saved.remotes[1].note == "Test note")
-    assert(saved.remotes[1].prompt == "First line\nSecond line" and saved.remotes[2].prompt == "")
-    assert(saved.remotes[2].port == 3389 and saved.remotes[2].kind == "rdp")
-    assert(not saved.source:find("TEST-ONLY", 1, true))
-    f.close(main, ssh)
     local bytes = assert(native.fs_read(ini))
-    assert(bytes:find("; preserve this text", 1, true) and bytes:find("Alias = fixture") and not bytes:find("TEST-ONLY", 1, true))
+    assert(bytes:find("; preserve this text", 1, true))
     op(main, "close")
     f.exit(0)
     local chat = f.session(data, root, "Reopen")
@@ -262,7 +223,7 @@ end)
 --@return nil No return value.
 --@effect Uses two inactive loopback records, never submitting a model request.
 --@error Raises for any unexpected edit loss, secret transfer, stuck tray or misassigned field.
-f.case("Provider menu, twelve live categories, time, drafts and tray", function(root, data)
+f.case("Provider menu, ten live categories, time, drafts and tray", function(root, data)
     f.configure(data)
     f.start(root, root)
     local main = page()
@@ -350,8 +311,8 @@ f.case("Provider menu, twelve live categories, time, drafts and tray", function(
     click(general, "Show yaca in the notification area")
     click(general, "Minimize to tray")
     local book = field(settings, 1, "SysTabControl32")
-    assert(op(book, "categories") == 12)
-    op(book, "property", 6)
+    assert(op(book, "categories") == 10)
+    op(book, "property", 5)
     local appearance = page("Appearance")
     local effects = button(appearance, "Enable animations")
     assert(op(effects, "checked") == 0)
@@ -404,7 +365,7 @@ f.case("Provider menu, twelve live categories, time, drafts and tray", function(
         wait(150)
         assert(op(axis, "enabled") == 0)
     end
-    op(book, "property", 8)
+    op(book, "property", 7)
     local input = page("Input and sending")
     local actions = field(input, 1, "ListBox")
     assert(op(actions, "count") == 3)

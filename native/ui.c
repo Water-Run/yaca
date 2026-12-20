@@ -1,6 +1,6 @@
 /*
 Author: WaterRun
-Date: 2026-12-16
+Date: 2026-12-21
 File: ui.c
 Description: Win32 UI binding, including DPI-scaled drawing for native buttons and history rows, keyboard navigation, Unicode clipboard access and RichEdit rendering.
 */
@@ -181,7 +181,6 @@ typedef struct ui_head {
  * @field keycaps int Use a monospace face only for actual key combinations in the trailing field.
  * @field line_base int Gutter only: number of lines before the first shown line, for a paged document.
  * @field clearable int A click on the empty area below the rows clears the selection, as in Explorer.
- * @field agents int Two-line conversation switcher with an independent close target for child rows.
  * @field history int Three-line conversation entry with its own workspace path.
  * @field pinned int Accept drag and keyboard reorder without opening the item on press.
  * @field drag_edge int Bookmark edge-scroll direction or slider movement (1 for a jump, 2 for a drag).
@@ -257,7 +256,7 @@ typedef struct ui_handle {
   RECT composer;
   int editing;
   int composing;
-  int reverse, reorder, keycaps, drag_from, clearable, agents, line_base;
+  int reverse, reorder, keycaps, drag_from, clearable, line_base;
   int history, pinned, drag_edge, drag_origin, landing;
   int drag_to, drag_grip, drag_top;
   int row_hot, row_action, row_press;
@@ -1544,23 +1543,6 @@ static void list_hover(HWND window, ui_handle *h)
   refresh_list_row(window, row);
 }
 
-/* Identify the closable agent under the pointer by stable item data, even after scrolling.
- * @param window HWND Agent list.
- * @param point LPARAM Mouse coordinates in the list client.
- * @return int result Positive binding identity or zero outside a child close button.
- */
-static int agent_close_hit(HWND window, LPARAM point)
-{
-  LRESULT hit = SendMessageW(window, LB_ITEMFROMPOINT, 0, point);
-  RECT row;
-  if (HIWORD(hit) || SendMessageW(window, LB_GETITEMRECT, LOWORD(hit), (LPARAM)&row) == LB_ERR) return 0;
-  int data = (int)SendMessageW(window, LB_GETITEMDATA, LOWORD(hit), 0);
-  int mid = (row.top + row.bottom) / 2;
-  POINT p = {(short)LOWORD(point), (short)HIWORD(point)};
-  RECT target = {row.right - scale(36), mid - scale(16), row.right - scale(4), mid + scale(16)};
-  return data > 0 && (data & 8) && PtInRect(&target, p) ? data >> 4 : 0;
-}
-
 /* Give plain owner-drawn lists a pointer highlight that stays under the pointer while scrolling.
  * @param window HWND Subclassed list.
  * @param message UINT Window message.
@@ -1575,36 +1557,6 @@ static LRESULT CALLBACK rows_proc(HWND window, UINT message, WPARAM wparam, LPAR
   if (!original) return DefWindowProcW(window, message, wparam, lparam);
   int id = handle_id(window);
   if (message == WM_NCDESTROY) RemovePropW(window, L"YacaRowsProc");
-  if (id && g_handles[id].agents) {
-    ui_handle *h = g_handles + id;
-    /* Leave keyboard browsing in the list until Enter. Arrow keys must not reopen a closed thread. */
-    if (message == WM_KEYDOWN && wparam >= VK_PRIOR && wparam <= VK_DOWN) {
-      h->row_action = 1;
-      LRESULT moved = CallWindowProcW(original, window, message, wparam, lparam);
-      h->row_action = 0;
-      InvalidateRect(window, NULL, FALSE);
-      return moved;
-    }
-    if (message == WM_CAPTURECHANGED || message == WM_CANCELMODE) h->row_press = 0;
-    if (message == WM_LBUTTONDOWN || message == WM_LBUTTONDBLCLK) {
-      int key = agent_close_hit(window, lparam);
-      if (key) { h->row_press = key; SetCapture(window); return 0; }
-    }
-    if (message == WM_LBUTTONUP && h->row_press) {
-      int key = h->row_press;
-      h->row_press = 0;
-      if (GetCapture() == window) ReleaseCapture();
-      if (key == agent_close_hit(window, lparam)) yaca_event_push("ui", id, "agent_close", key, NULL, 0);
-      return 0;
-    }
-    if (message == WM_KEYDOWN && (wparam == VK_DELETE || wparam == VK_RETURN)) {
-      int row = (int)SendMessageW(window, LB_GETCURSEL, 0, 0);
-      int data = row < 0 ? 0 : (int)SendMessageW(window, LB_GETITEMDATA, row, 0);
-      if (data > 0 && !(lparam & (1L << 30)) && (wparam == VK_RETURN || (data & 8)))
-        yaca_event_push("ui", id, wparam == VK_DELETE ? "agent_close" : "select", data >> 4, NULL, 0);
-      return 0;
-    }
-  }
   if (id && message == WM_MOUSELEAVE) {
     refresh_list_row(window, g_handles[id].row_hot);
     g_handles[id].row_hot = 0;
@@ -1811,31 +1763,6 @@ static void paint_row(const ui_handle *handle, const DRAWITEMSTRUCT *item)
   rect.left += scale(10);
   rect.right -= scale(10);
   int data = (int)item->itemData;
-  if (handle->agents) {
-    WCHAR *state = wcschr(text, L'\t');
-    if (state) *state++ = 0;
-    int mid = (rect.top + rect.bottom) / 2;
-    UINT flags = DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS;
-    COLORREF muted = palette(active ? BLUE : GRAY60, active ? COLOR_HIGHLIGHTTEXT : COLOR_WINDOWTEXT);
-    draw_symbol(dc, data & 8 ? "agents" : "chat", rect.left, mid - scale(18), ink);
-    draw_symbol(dc, "status_dot", rect.left, mid + scale(3), g_contrast ? ink : signal_color(data & 7));
-    rect.left += scale(24);
-    if (data & 8) {
-      draw_symbol(dc, "close", rect.right - scale(18), mid - scale(8), hovered && !g_contrast ? RED : muted);
-      rect.right -= scale(27);
-    }
-    RECT title = rect;
-    title.top += scale(4);
-    title.bottom = mid;
-    SelectObject(dc, active ? g_font_strong : g_font_ui);
-    DrawTextW(dc, text, -1, &title, flags);
-    rect.top = mid;
-    rect.bottom -= scale(4);
-    SelectObject(dc, g_font_small);
-    SetTextColor(dc, muted);
-    if (state) DrawTextW(dc, state, -1, &rect, flags);
-    return;
-  }
   if (completion) {
     RECT frame;
     WCHAR *label = wcschr(text, L'\t');
@@ -4185,11 +4112,6 @@ static LRESULT CALLBACK top_proc(HWND window, UINT message, WPARAM wparam, LPARA
                         code == EN_SETFOCUS ? 256 : 0, 130, 0, window, &g_handles[id].composer);
           InvalidateRect(window, &g_handles[id].composer, TRUE);
         }
-      } else if (choice->agents && (code == LBN_SELCHANGE || code == LBN_DBLCLK)) {
-        if (choice->row_action) return 0;
-        int row = (int)SendMessageW(choice->window, LB_GETCURSEL, 0, 0);
-        int data = row < 0 ? 0 : (int)SendMessageW(choice->window, LB_GETITEMDATA, row, 0);
-        if (data > 0) yaca_event_push("ui", control, "select", data >> 4, NULL, 0);
       } else if (g_handles[control].kind == UI_LIST && (code == LBN_DBLCLK ||
                  (g_handles[control].flag && code == LBN_SELCHANGE))) {
         yaca_event_push("ui", control, "activate", 0, NULL, 0);
@@ -6097,7 +6019,6 @@ static int l_ui_create(lua_State *L)
     g_handles[id].reorder = option_flag(L, "reorder");
     g_handles[id].keycaps = option_flag(L, "keycaps");
     g_handles[id].clearable = option_flag(L, "clearable");
-    g_handles[id].agents = option_flag(L, "agents");
     g_handles[id].history = option_flag(L, "history");
     g_handles[id].pinned = g_handles[id].history && option_flag(L, "pinned");
     SendMessageW(window, LB_SETITEMHEIGHT, 0, scale(g_handles[id].density ? g_handles[id].density :
@@ -7632,50 +7553,6 @@ static int l_ui_markdown_file(lua_State *L)
   return 1;
 }
 
-/* Lua: ui_rdp(host?, port?) probes or opens the Windows Remote Desktop client without a shell.
- * @param L lua_State* No arguments for detection, or a validated host and port. No credentials.
- * @return int result Availability, or true and an optional private process identity on launch, or nil and an error.
- * @effect Opens an interactive client only after a desktop command or authorized tool request.
- * @ownership Closes both process handles immediately.
- * @error Rejects invalid addresses or ports.
- */
-static int l_ui_rdp(lua_State *L)
-{
-  WCHAR program[MAX_PATH], command[1024];
-  UINT n = GetSystemDirectoryW(program, MAX_PATH);
-  if (!n || n > MAX_PATH - 16) return yaca_push_win_error(L, "mstsc.exe", ERROR_PATH_NOT_FOUND);
-  wcscat(program, L"\\mstsc.exe");
-  if (lua_gettop(L) == 0) {
-    DWORD attrs = GetFileAttributesW(program);
-    lua_pushboolean(L, attrs != INVALID_FILE_ATTRIBUTES && !(attrs & FILE_ATTRIBUTE_DIRECTORY));
-    return 1;
-  }
-  const char *host = luaL_checkstring(L, 1);
-  int port = (int)luaL_checkinteger(L, 2);
-  luaL_argcheck(L, *host && strlen(host) <= 255 && port > 0 && port < 65536 &&
-                strspn(host, "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz.-_:[]") == strlen(host),
-                1, "invalid Remote Desktop target");
-  WCHAR *target = yaca_check_wide(L, 1);
-  wsprintfW(command, L"\"%s\" /v:%s:%d", program, target, port);
-  free(target);
-  STARTUPINFOW start = {0};
-  PROCESS_INFORMATION process;
-  start.cb = sizeof(start);
-  if (!CreateProcessW(program, command, NULL, NULL, FALSE, 0, NULL, NULL, &start, &process))
-    return yaca_push_win_error(L, "mstsc.exe", GetLastError());
-  FILETIME created, exited, kernel, user;
-  BOOL timed = GetProcessTimes(process.hProcess, &created, &exited, &kernel, &user);
-  CloseHandle(process.hThread);
-  CloseHandle(process.hProcess);
-  lua_pushboolean(L, 1);
-  if (timed) {
-    DWORD identity[] = { process.dwProcessId, created.dwLowDateTime, created.dwHighDateTime };
-    lua_pushlstring(L, (const char *)identity, sizeof(identity));
-    return 2;
-  }
-  return 1;
-}
-
 /* Lua: ui_tokens(id, spans, from?) replaces only text attributes without rewriting the user's document.
  * @param L lua_State* Source or terminal RichEdit, bounded UTF-16 color runs and optional terminal suffix start.
  * @return int result No values.
@@ -9124,8 +9001,6 @@ static const luaL_Reg ui_functions[] = {
   {"ui_popup", l_ui_popup},
   {"ui_file", l_ui_file},
   {"ui_gutter_base", l_ui_gutter_base},
-  {"ui_rdp", l_ui_rdp},
-  {"ui_rdp_snapshot", yaca_rdp_snapshot},
   {"ui_tokens", l_ui_tokens},
   {"ui_instance", l_ui_instance},
   {"ui_tray", l_ui_tray},

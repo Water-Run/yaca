@@ -1,8 +1,8 @@
 --[[
 Author: WaterRun
-Date: 2026-12-15
+Date: 2026-12-21
 File: settings_layout.lua
-Description: Measure settings viewports and optionally capture the twelve categories and nested editors in a fresh private host. Uses synthetic connections and never connects to a service.
+Description: Measure settings viewports and optionally capture the ten categories and nested editors in a fresh private host. Uses synthetic connections and never connects to a service.
 ]]
 
 package.path = "src/?.lua;" .. package.path
@@ -16,7 +16,7 @@ local t = require("yaca.i18n").t
 local op = driver.op
 local output = util.dirname(native.fs_exe_path())
 local guide = arg[4] == "guide"
-local illustrations = { options = "general", modes = "settings", connections = "connections", ssh = "ssh",
+local illustrations = { options = "general", modes = "settings", connections = "connections", prompts = "prompts",
     shells = "shells", lua = "lua", priorities = "priorities", choose = "providers", preset = "connection",
     appearance = "appearance" }
 assert(util.is_within(output, native.fs_full_path("build")) and util.basename(output):match("^display%-%x+$"))
@@ -182,13 +182,13 @@ local function exercise(key)
         while app.settings.compact_percent ~= 88 and ((native.now_ms() - started) & 0xffffffff) < 4000 do wait(50) end
         assert(config.load(data).compact_percent == 88, "threshold was not saved")
         op(slider, "slider", original)
-        app.menu(require("yaca.ui.window").MENU.subagents)
+        app.menu(require("yaca.ui.window").MENU.appearance)
         wait(390)
         assert(config.load(data).compact_percent == original, "switching pages lost the threshold edit")
     end
 end
 
--- Visit each top-level settings page and both types of connection editor.
+-- Visit each top-level settings page and the model connection editors.
 --@param none Uses this test's private process and generated data.
 --@return nil No return value.
 --@effect Measures each page, then exits the test message loop.
@@ -208,13 +208,6 @@ local function visit()
         inspect(category[1], require("yaca.ui.window").MENU[category[1]])
         if arg[4] == "actions" then exercise(category[1]) end
     end
-    inspect("server", 1215)
-    app.tabs.active.current.select_view(1)
-    wait(160)
-    local remote = assert(driver.find(main, "YacaWindow", t("ssh_title")))
-    local combo = assert(driver.find(remote, "ComboBox"))
-    op(combo, "choose", 2)
-    inspect("rdp")
     app.menu(1209)
     wait(160)
     click("edit_connection")

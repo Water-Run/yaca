@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-15
+Date: 2026-12-21
 File: pictures.lua
 Description: Exercise image selection, draft isolation, preview, removal, model delivery and XML history through an isolated process. Both model protocols use loopback only.
 ]]
@@ -37,48 +37,6 @@ local function choose(main, file, path_only)
         f.control(main, "Button", "Preview image 1")
     end
 end
-
--- Verify the packaged RDP tool can still accept a user-selected screenshot without a live client.
---@param root string Disposable installation.
---@param data string Private profile containing only a synthetic RDP alias.
---@return nil No return value.
---@effect Sends one local picture through the confirmation dialog to a loopback fixture.
---@error Rejects a missing preview, unconfirmed transfer or a path sent with the image.
-f.case("RDP file fallback and confirmation", function(root, data)
-    if not native.ui_rdp() then print("Desktop client unavailable") return end
-    f.configure(data, f.wire.listen(), "openai", "en", "[Agent]\r\nDefaultMode=User\r\n[Permission.User]\r\nShell=confirm\r\n" ..
-        "[Remote.1]\r\nType=rdp\r\nAlias=lab\r\nHost=127.0.0.1\r\nPort=3389\r\n")
-    local file = root .. "\\local-screen.png"
-    png.write(file, 96, 64, ("\0" .. string.char(51, 90, 180):rep(96)):rep(64))
-    local encoded = native.base64(assert(native.fs_read(file)), false)
-    f.start(root, root)
-    local main = f.control(nil, nil, "New chat  -  yaca")
-    op(f.control(main, "Edit"), "text", "Please look at lab")
-    f.click(main, "Send")
-    local peer = f.request()
-    f.answer(peer, f.stream("openai", nil, { { "rdp", { target = "lab", action = "view" }, "snapshot1" } }))
-    f.click(f.control(main, nil, "Approval needed"), "Allow")
-    local preview = f.control(nil, "YacaWindow", "Preview  ·  lab")
-    local send = f.control(preview, "Button", "Send image")
-    assert(op(send, "enabled") == 0)
-    f.click(preview, "Get view")
-    assert(op(send, "enabled") == 0)
-    f.click(preview, "Choose image…")
-    f.browse("Choose image…", file)
-    -- Wait for actual decoding before testing consent.
-    --@param none Captures the positive preview button.
-    --@return boolean True once the test picture is available.
-    f.until_ready(function() return op(send, "enabled") == 1 end, "preview decoded")
-    assert(not f.wire.request(110))
-    f.click(preview, "Send image")
-    local next_peer, body = f.request()
-    local json = require("yaca.json").encode(body)
-    assert(json:find(encoded, 1, true) and not json:find("local-screen.png", 1, true))
-    f.answer(next_peer, f.stream("openai", "RDP_SCREEN_RECEIVED"))
-    f.finished(main, "RDP_SCREEN_RECEIVED")
-    op(main, "close")
-    f.exit(0)
-end)
 
 for _, protocol in ipairs({ "openai", "anthropic" }) do
     -- Verify that the image, and no file path, is associated with the correct message.

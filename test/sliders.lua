@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-16
+Date: 2026-12-21
 File: sliders.lua
 Description: Drive the real settings sliders on an isolated desktop, including hit testing, cancellation and deferred commits.
 ]]
@@ -21,7 +21,7 @@ driver.observe_self()
 local lang = arg[1] == "en" and "en" or "zh"
 local theme = arg[2] == "dark" and "dark" or "light"
 local settings = assert(config.load(data))
-local preferences = { language = lang, theme = theme, animate = false, automatic = false, subagents = true }
+local preferences = { language = lang, theme = theme, animate = false, automatic = false }
 assert(config.change(settings, preferences))
 local app = assert(require("yaca.app").start({ "--selftest", output }))
 local main = assert(driver.find(0, "YacaWindow"))
@@ -204,7 +204,7 @@ local function interval()
     print("interval PASS")
 end
 
--- Run all four slider settings and the appearance interval at one simulated DPI.
+-- Run all three slider settings and the appearance interval at one simulated DPI.
 --@param none Uses command-line theme, language and DPI in the private application.
 --@return nil No return value.
 --@effect Drives only private controls and terminates the test message loop.
@@ -215,7 +215,6 @@ local function visit()
     op(main, "scale_test", dpi, 1000, 680)
     wait(180)
     assert(native.ui_scale(96) == dpi)
-    exercise("subagents", "sub_use", 0, 4, 2)
     exercise("sounds", "sound_volume", 0, 100, 70)
     exercise("prompts", "compact_percent", 50, 95, config.COMPACT_PERCENT)
     exercise("appearance", "text_scale", 80, 150, 100)

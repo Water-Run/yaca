@@ -1,6 +1,6 @@
 /*
 Author: WaterRun
-Date: 2026-12-15
+Date: 2026-12-21
 File: yaca.rc
 Description: Application icon, provider marks, both illustrated manuals, manifest, version information and the bundled license notices linked into yaca.exe.
 */
@@ -34,7 +34,7 @@ Description: Application icon, provider marks, both illustrated manuals, manifes
 407 RCDATA "../docs/images/zh/question.png"
 408 RCDATA "../docs/images/zh/approval.png"
 409 RCDATA "../docs/images/zh/settings.png"
-410 RCDATA "../docs/images/zh/ssh.png"
+410 RCDATA "../docs/images/zh/prompts.png"
 411 RCDATA "../docs/images/zh/priorities.png"
 412 RCDATA "../docs/images/zh/history.png"
 413 RCDATA "../docs/images/zh/markdown.png"
@@ -54,7 +54,7 @@ Description: Application icon, provider marks, both illustrated manuals, manifes
 507 RCDATA "../docs/images/en/question.png"
 508 RCDATA "../docs/images/en/approval.png"
 509 RCDATA "../docs/images/en/settings.png"
-510 RCDATA "../docs/images/en/ssh.png"
+510 RCDATA "../docs/images/en/prompts.png"
 511 RCDATA "../docs/images/en/priorities.png"
 512 RCDATA "../docs/images/en/history.png"
 513 RCDATA "../docs/images/en/markdown.png"

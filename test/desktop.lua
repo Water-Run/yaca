@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-16
+Date: 2026-12-21
 File: desktop.lua
 Description: Offline desktop preference, command, provider, release catalog, append-only log and background XML mirror tests, using only disposable folders and the Lua host.
 ]]
@@ -103,47 +103,22 @@ test("local editor command prefixes", function()
     equal(commands.parse(".ask x", "/"), nil)
 end)
 
--- Resolve explicit assignments independently from provider tool availability or chat completion.
---@param none Uses the local command registry and a synthetic profile.
+-- Check the full settings list and the model-facing tool registry together with their localized labels.
+--@param none Uses the application registries without creating a window or sending a request.
 --@return nil No return value.
---@effect Writes a disposable INI to check migration and round-trip the manual-only option.
---@error Rejects command capture, a shifted initiative value or a missing offline reference.
-test("manual subagent commands and initiative", function()
-    for _, prefix in ipairs(config.symbols) do
-        for _, token in ipairs({ "/sub", "/SUBAGENT", prefix .. "sub", prefix .. "subagent" }) do
-            local name, task = commands.parse(token .. "  检查 A\n和 B  ", prefix)
-            equal(name, "subagent")
-            equal(task, "检查 A\n和 B")
-        end
-        local matches = commands.suggest(prefix .. "sub", prefix)
-        equal(#matches, 2)
-        equal(matches[1].value, prefix .. "subagent")
-        equal(matches[2].value, prefix .. "sub")
-        local reference = commands.reference(prefix, prefix .. "sub")
-        assert(reference:find(prefix .. "subagent", 1, true) and reference:find(prefix .. "sub" .. string.char(96), 1, true))
-        equal(commands.literal("//sub explain", prefix), "/sub explain")
-        equal(commands.parse("/subdir/notes", prefix), nil)
-        equal(commands.parse(prefix .. "submit", prefix), nil)
+--@error Rejects missing, extra or reordered categories, stale short labels and unexpected model tools.
+test("settings and tool registries", function()
+    local categories = require("yaca.ui.preferences").categories
+    local names = {}
+    for i, category in ipairs(categories) do names[i] = category[1] end
+    equal(table.concat(names, " "), "options connections modes prompts appearance sounds priorities shells lua storage")
+    for _, language in ipairs({ "en", "zh" }) do
+        local labels = require("yaca.i18n").diagnostic(language, "category_short")
+        local _, separators = labels:gsub("|", "")
+        equal(separators + 1, #categories)
     end
-    local path = temp("initiative")
-    assert(require("yaca.fsx").mkdirs(path))
-    local prefs = assert(config.load(path))
-    equal(prefs.subagents, false)
-    equal(prefs.sub_limit, 3)
-    equal(prefs.sub_policy, "auto")
-    equal(prefs.sub_use, 2)
-    for _, setting in ipairs({ 1, 2, 3, 4, 0 }) do
-        assert(config.change(prefs, { sub_use = setting }))
-        prefs = assert(config.load(path))
-        equal(prefs.sub_use, setting)
-        equal(prefs.subagents, false)
-    end
-    for _, enabled in ipairs({ true, false }) do
-        assert(config.change(prefs, { subagents = enabled }))
-        prefs = assert(config.load(path))
-        equal(prefs.subagents, enabled)
-    end
-    assert(not config.number("sub_use", "5"))
+    local registry = require("yaca.agent.tools")
+    equal(table.concat(registry.ORDER, " "), "list read search write edit rename delete pwsh powershell exec lua yaca")
 end)
 
 -- Keep literal file paths distinct from mistyped commands, even with multiple similar choices.
@@ -358,7 +333,7 @@ test("application tool and conversation permissions", function()
         for _, profile in ipairs({ "standard", "readonly", "yolo" }) do
             s.permission = profile
             local actions
-            for _, item in ipairs(tool.definitions(profile, s.user_rules, {}, {}, s)) do
+            for _, item in ipairs(tool.definitions(profile, s.user_rules, {}, s)) do
                 if item.name == "yaca" then actions = item.parameters.properties.action.enum end
             end
             if mode == "off" then equal(actions, nil)
@@ -413,7 +388,7 @@ test("editor encodings and portable configuration conflict", function()
     end
     local prefs = assert(config.load(temp("editor-ini")))
     local original = prefs.source
-    assert(not config.replace(prefs, original, "[Yaca]\nFormat=1"))
+    assert(not config.replace(prefs, original, "[Yaca]\nFormat=0"))
     local change = original:gsub("RecentCount%s*=%s*12", "RecentCount = 38")
     assert(config.replace(prefs, original, change))
     equal(prefs.recent_limit, 38)
@@ -508,7 +483,7 @@ test("legacy interpreter fallback and style", function()
     equal(table.concat(settings.shell_order, ","), "pwsh,powershell,cmd")
     assert(settings.prefer_sans and settings.prefer_mono and settings.lua_enabled)
     local names = {}
-    local definitions = tools.definitions("standard", nil, {}, nil, settings)
+    local definitions = tools.definitions("standard", nil, {}, settings)
     for _, tool in ipairs(definitions) do names[tool.name] = true end
     assert(names.exec and names.lua and not names.pwsh and not names.powershell)
     local text = prompt.guidance({ definitions = definitions }, { major = 5, minor = 1 })
@@ -518,7 +493,7 @@ test("legacy interpreter fallback and style", function()
     local saved = assert(config.load(settings.data_dir))
     equal(saved.prompt_style, "DSH")
     local commands = {}
-    for _, tool in ipairs(tools.definitions("standard", nil, { pwsh = true, powershell = true }, {}, saved)) do
+    for _, tool in ipairs(tools.definitions("standard", nil, { pwsh = true, powershell = true }, saved)) do
         assert(tool.name ~= "lua")
         if tool.name == "exec" or tool.name == "pwsh" or tool.name == "powershell" then commands[#commands + 1] = tool.name end
     end
@@ -526,73 +501,6 @@ test("legacy interpreter fallback and style", function()
     assert(not permissions.prompt(saved):find("custom-only", 1, true))
     saved.permission = "user"
     assert(permissions.prompt(saved):find("custom-only", 1, true))
-end)
-
--- Keep RDP profiles and local notes out of the model-facing SSH tool.
---@param none No arguments.
---@return nil No return value.
---@effect Serializes two SSH entries and a desktop target into an isolated INI.
---@error Rejects stale secrets, ambiguous aliases, leaked descriptions or an invalid RDP authority.
-test("independent remote targets", function()
-    local remote = require("yaca.remote")
-    local ssh = require("yaca.agent.ssh")
-    local rows = {}
-    for i, kind in ipairs({ "ssh", "rdp", "ssh" }) do
-        local target = remote.blank(kind)
-        target.alias, target.host, target.note = "test-" .. i, "localhost", "local note " .. i
-        target.prompt = "Instructions " .. i .. "\nKeep 50% free."
-        if kind == "ssh" then
-            target.user, target.fingerprint, target.secret = "demo", "SHA256:" .. string.rep("A", 43), "dummy-secret"
-        end
-        assert(not remote.issue(rows, 0, target))
-        rows[i] = target
-    end
-    equal(ssh.target(rows, "test-3"), rows[3])
-    local context = { ssh = rows }
-    equal(ssh.instructions(context, "test-2"), nil)
-    assert(ssh.instructions(context, "test-1"):find(rows[1].prompt, 1, true))
-    equal(ssh.instructions(context, "TEST-1"), nil)
-    assert(ssh.instructions(context, "test-3"):find(rows[3].prompt, 1, true))
-    assert(not ssh.target(rows, "test-2") and not remote.host("name /admin"))
-    for _, address in ipairs({ "127.0.0.1", "::1", "[::1]", "fe80::1", "::ffff:192.0.2.8", "old-server.local." }) do
-        assert(remote.host(address), address)
-    end
-    for _, bad in ipairs({ ":", "a:22", "127.0.0.1:3389", "10.300.2.3", "::1::2", "1:::[2]", "1:2:3:4:5:6:7:8:9",
-        "a..example", "test:wrong", "::ffff:192.0.2.999" }) do assert(not remote.host(bad), bad) end
-    local list = require("yaca.agent.tools").definitions("standard", {}, {}, rows)
-    local description, desktop
-    for _, spec in ipairs(list) do
-        if spec.name == "ssh" then description = spec.description end
-        if spec.name == "rdp" then desktop = spec.parameters.properties.target.enum end
-    end
-    if native.ui_rdp() then equal(table.concat(desktop, ","), "test-2") end
-    equal(remote.desktop(rows, "TEST-2"), rows[2])
-    equal(remote.desktop(rows, "test-1"), nil)
-    for _, spec in ipairs(require("yaca.agent.tools").definitions("readonly", {}, {}, rows)) do
-        assert(spec.name ~= "rdp" and spec.name ~= "ssh")
-    end
-    assert(description:find("test-1", 1, true) and description:find("test-3", 1, true))
-    assert(not description:find("test-2", 1, true) and not description:find("local note", 1, true))
-    local settings = assert(config.load(temp("remote")))
-    assert(config.change(settings, { remotes = rows }))
-    local loaded = assert(config.load(settings.data_dir))
-    equal(#loaded.remotes, 3)
-    equal(loaded.remotes[2].note, "local note 2")
-    equal(loaded.remotes[2].prompt, rows[2].prompt)
-    assert(not loaded.source:find("dummy-secret", 1, true))
-    assert(not loaded.remotes[2].auto_view)
-    local separate = remote.blank("rdp")
-    separate.alias, separate.host = "separate", "localhost"
-    rows[1].auto_view, rows[2].auto_view, rows[4] = true, true, separate
-    assert(config.change(settings, { remotes = rows }))
-    local grants = assert(config.load(settings.data_dir))
-    assert(grants.remotes[2].auto_view and not grants.remotes[1].auto_view and not grants.remotes[4].auto_view)
-    assert(config.change(grants, { remotes = { separate } }))
-    local removed = assert(config.load(settings.data_dir))
-    assert(not removed.remotes[1].auto_view and not removed.source:find("AutoView=1", 1, true))
-    rows[3].alias = "TEST-1"
-    assert(not ssh.target(rows, "test-1"))
-    equal(remote.issue(rows, 3, rows[3]), "alias_duplicate")
 end)
 
 -- Confirm that opening and saving text preserves a BOM and detects concurrent changes.
@@ -739,10 +647,10 @@ test("independent tray and close preferences", function()
     local data = temp("tray")
     local current = assert(config.load(data))
     assert(current.tray and current.close_to_tray and current.automatic and not current.confirm_exit)
-    assert(native.fs_write(current.path, "[Yaca]\r\nFormat=3\r\n[Interface]\r\nSystemTray=0\r\nCloseToTray=0\r\n", false))
+    assert(native.fs_write(current.path, "[Yaca]\r\nFormat=1\r\n[Interface]\r\nSystemTray=0\r\nCloseToTray=0\r\n", false))
     current = assert(config.load(data))
     assert(not current.tray and not current.close_to_tray)
-    assert(native.fs_write(current.path, "[Yaca]\r\nFormat=3\r\n[Interface]\r\nCloseToTray=1\r\n", false))
+    assert(native.fs_write(current.path, "[Yaca]\r\nFormat=1\r\n[Interface]\r\nCloseToTray=1\r\n", false))
     current = assert(config.load(data))
     assert(current.tray and current.close_to_tray)
     assert(config.change(current, { tray = false }))
@@ -830,7 +738,7 @@ test("navigation fold and preference round trip", function()
     assert(after.marked[hash] and after.tray and not after.confirm_yolo)
     equal(after.recent_limit, 23)
     equal(after.guide_auto_turn, false)
-    assert(not config.replace(after, after.source, "[Yaca]\nFormat=3\n[Interface]\nGuideAutoTurn=2\n"))
+    assert(not config.replace(after, after.source, "[Yaca]\nFormat=1\n[Interface]\nGuideAutoTurn=2\n"))
     equal(config.load(after.data_dir).guide_auto_turn, false)
     equal(after.prefix, "?")
     equal(after.collapsed, 5)
@@ -1099,7 +1007,7 @@ test("tool-aware Windows prompt", function()
     assert(not read:find("fs.write", 1, true) and not read:find("$Host", 1, true))
     local active = prompt.guidance({ definitions = { { name = "powershell" }, { name = "lua" } } }, legacy)
     assert(active:find(native.lua_release, 1, true) and active:find("$Host.Version", 1, true))
-    assert(active:find("fs.read", 1, true) and not active:find("SSH"))
+    assert(active:find("fs.read", 1, true))
 end)
 
 -- Check noon, midnight and a cross-midnight light interval independent of system locale.

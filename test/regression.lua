@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-16
+Date: 2026-12-21
 File: regression.lua
 Description: Run isolated Win32 checks serially against a matched package and display host. Publish per-case logs, replay commands and a machine-readable verdict even if another case fails.
 ]]
@@ -45,16 +45,15 @@ end
 add("gaze", "关于页与欢迎页的轨道和双眼跟随", "display", "gaze", "zh dark shots", "About and welcome motion PASS")
 add("checks-zh", "关闭动画时复选框无需悬停恢复", "display", "choice_paint", "zh light 192", "choice repaint PASS")
 add("checks-en", "恢复动效和复选框标题改名", "display", "choice_paint", "en dark 120", "choice repaint PASS")
-add("symbols", "多代理及工具图标的边界和闭合", "display", "symbols", "en dark shots", "symbol coverage PASS")
+add("symbols", "标签栏与工具图标的边界和对比度", "display", "symbols", "en dark shots", "symbol coverage PASS")
 add("tree", "工作树连线、目录标记和运行状态", "display", "tree_lines", "zh dark 144", "workspace tree branches and live path PASS")
 add("draft", "长草稿、换行、选区与随问滚动", "display", "drafts", "zh light 96 shots", "draft scrolling PASS")
 add("sliders", "滑块拖动、焦点、取消与复位", "display", "sliders", "zh dark 120", "interval PASS")
-add("navigation", "切换设置、多代理面板与关闭返回", "display", "strip", "en light", "strip navigation, settings return, subagents and close fallback PASS")
-add("agents", "多代理窄窗、折叠、职责与草稿", "display", "agent_layout", "zh light 96", "role selection PASS")
+add("navigation", "导航栏、设置切换与关闭返回", "display", "strip", "en light", "strip navigation, settings return and close fallback PASS")
 add("sounds", "试听按下、连续切换与 Lua 悬浮提示", "display", "sound_preview", "zh light", "preview and hints PASS")
 add("console", "命令高亮、滚动锚点与切换解释器", "display", "console", "zh light shots", "console navigation PASS")
 for _, lang in ipairs({ "zh light 790x620x96", "en dark 860x610x120" }) do
-    add("settings-" .. lang:sub(1, 2), "全部设置分类、远程页及模型表单", "display",
+    add("settings-" .. lang:sub(1, 2), "全部设置分类及模型表单", "display",
         "settings_layout", lang, "exceptions\t0")
 end
 add("tabs", "拖动排序、切换、源码与预览返回", "private", "tabs", "", "View code/text pages through a large file PASS")
@@ -64,8 +63,6 @@ add("guide", "中英文导引看图、返回与滚动换页", "private", "illust
 add("approval", "双语审批倒计时、缩放及切换", "desktop", "inline", "", "Inline decision geometry zh PASS", 100)
 add("connection", "连接配置中按钮可见且能点击", "desktop", "geometry", "", "Reachable model actions en PASS")
 add("temporary", "临时对话、停止和独立历史", "private", "trial", "openai", "Temporary connection chat PASS")
-add("handoff", "子代理追问、关闭、恢复和权限", "private", "agent_panel", "openai", "specialist editor PASS", 160)
-add("dispatch", "手动派遣、主对话回传和停止", "private", "subagents", "anthropic", "five children and individual stop PASS", 180)
 add("recovery", "损坏配置和对话恢复", "private", "recovery", "", "Unreadable XML repair chat PASS")
 add("terminal", "CMD 与可用的 PowerShell 会话", "private", "terminal", "", "Interactive local interpreter PASS")
 add("unit", "协议、权限、存储、提示音与报告判定", "unit", "run", "", "passed, 0 failed", 240)

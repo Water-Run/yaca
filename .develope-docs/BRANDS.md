@@ -36,7 +36,7 @@ GDI 按当前 DPI 绘制。PNG 仅用于手册中的完整实机截图。
 | 602 | [logo.svg](https://www.mingw-w64.org/logo.svg) | [CC BY-SA 4.0](https://github.com/mingw-w64/mingw-w64.github.io/blob/HEAD/LICENSE.md)，作者 Dave Gauer | `35a34070d258d7f89702a59968f84daa6dc1815a263223c6c74adad6c0bfa328` |
 
 其余项目以文字致谢：LuaInstaller、Mbed TLS、Expat、MD4C、libarchive 没有官方标志；
-Claude Code、OpenAI Codex、IBM Carbon 与 Windows 标志须事先授权；zlib、libssh2、
+Claude Code、OpenAI Codex、IBM Carbon 与 Windows 标志须事先授权；zlib、
 DeepSeek Harness 和 Mozilla 未给出适用于致谢列表的条款；Codewhale、OpenCode、Pi
 未明确授权致谢用途。条款变化后再评估。
 

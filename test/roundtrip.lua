@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-13
+Date: 2026-12-21
 File: roundtrip.lua
 Description: Repeated, seeded changes of window size, property page order, keyboard cancellation, pointer entry and theme in the compiled application. Exercises only synthetic UI data on an isolated desktop.
 ]]
@@ -16,7 +16,7 @@ assert(cycles and cycles >= 1 and cycles <= 250 and seed)
 math.randomseed(seed, 8731)
 local pages = {
     {1206, "General"}, {1205, "Appearance"}, {1209, "Model connections"},
-    {1011, "Permission modes"}, {1012, "Input and sending"}, {1210, "Remote connections"},
+    {1011, "Permission modes"}, {1012, "Input and sending"},
     {1019, "Backup and logs"}, {1211, "Command shells"}, {1212, "Lua"}
 }
 

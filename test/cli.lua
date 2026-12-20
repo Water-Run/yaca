@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-15
+Date: 2026-12-21
 File: cli.lua
 Description: Verify redirected CLI discovery, local reference filtering and access modes against a disposable copy of the packaged application.
 ]]
@@ -56,7 +56,7 @@ local function check(root, data)
     assert(missing ~= 0 and not native.fs_stat(alt), "query created a data directory")
     assert(native.fs_mkdir(alt))
     local path = alt .. "\\config.ini"
-    local raw = "[Yaca]\r\nFormat=3\r\n[Agent]\r\nApplicationAccess=readonly\r\n"
+    local raw = "[Yaca]\r\nFormat=1\r\n[Agent]\r\nApplicationAccess=readonly\r\n"
     assert(native.fs_write(path, raw, true))
     for _, args in ipairs({ flag .. " --status --json", "--status " .. flag .. " --json", "--status --json " .. flag }) do
         local text, code = command(root, args)

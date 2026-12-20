@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-16
+Date: 2026-12-21
 File: reference_book.lua
 Description: Bilingual text of the guide's reference topics: the preset model list, the model tools and their permission rules, config.ini and the command-line options. Also holds the short purpose of each model tool that the handbook places in the tool table.
 ]]
@@ -9,7 +9,6 @@ local M = {}
 
 -- Short purpose of each model tool, keyed by the tool name in tools.ORDER. Kept brief for a table cell.
 M.tools = {
-    delegate = { "将独立任务交给子代理，汇总答复", "Runs independent subtasks and collects their answers" },
     list = { "列出名称、大小和修改时间，最多 3 层", "Names, sizes and dates, up to 3 levels" },
     read = { "按行读取文本，默认每次 400 行", "Reads text by line, 400 lines by default" },
     search = { "按内容或文件名查找", "Finds text in files, or file names" },
@@ -21,8 +20,6 @@ M.tools = {
     powershell = { "运行 Windows PowerShell 命令", "Runs Windows PowerShell commands" },
     exec = { "通过 cmd.exe 运行命令", "Runs commands through cmd.exe" },
     lua = { "在内置 Lua 中运行脚本", "Runs a script in the built-in Lua" },
-    ssh = { "在已配置的主机上运行一条命令", "Runs one command on a configured host" },
-    rdp = { "打开远程桌面或请求一张经你确认的截图", "Open a saved desktop or ask to share one approved image" },
     yaca = { "查询或操作 yaca 本身", "Inspects or operates yaca itself" },
 }
 
@@ -113,8 +110,8 @@ model".
 链接，还要同时满足 **工作目录外** 规则，取两者中较严的一项。
 
 - 规则为 **禁止** 的工具不会提供给模型。PowerShell 工具只在本机找到相应程序时
-  提供，并按 **设置 > 命令解释器** 的顺序排列；`ssh` 和 `rdp` 只在配置了相应的
-  远程连接时提供；`lua` 可以在 **设置 > Lua** 中单独关闭。
+  提供，并按 **设置 > 命令解释器** 的顺序排列。可以在 **设置 > Lua** 中
+  单独关闭 Lua 工具。
 - 文件工具不能读写 yaca 自己的数据文件夹。模型需要了解设置时，应当使用 `yaca`
   工具。
 - 命令、PowerShell 和 Lua 不受工作目录限制，能够访问当前 Windows 账户能访问的
@@ -135,9 +132,8 @@ well, and the stricter of the two decides.
 
 - A tool whose rule is **Blocked** is not offered to the model. The
   PowerShell tools are offered only when the program is found on this
-  computer, in the order set under **Settings > Command shells**; `ssh` and
-  `rdp` only when a matching remote connection is configured; `lua` can be
-  turned off separately under **Settings > Lua**.
+  computer, in the order set under **Settings > Command shells**. You can
+  turn off the Lua tool under **Settings > Lua**.
 - The file tools cannot read or write the data folder of yaca. For settings,
   the model should use the `yaca` tool.
 - Commands, PowerShell and Lua are not confined to the workspace and can reach
@@ -159,11 +155,7 @@ commands".
   顺序、自主判断时限、步数上限和上次的工作目录。
 - `[Prompt]`：常设规则的开关。
 - `[Permission.User]`：User 模式的五项规则和附加提示词。
-- `[Subagents]` 保存子代理开关、并发上限、积极性和权限。默认关闭。
-  设置 `Enabled=1` 并重启后启用。积极性从 0 到 4，0 表示仅手动派遣，2 为默认值。
-- `[Connection.1]` 起依次保存各模型连接，每项包含自己的代理和超时。
-- `[Remote.1]` 起依次保存各远程连接。两组均从 1 连续编号。
-- `[SSHServer]`：临时 SSH 服务器的端口、用户名和模型控制开关。
+- 模型连接从 `[Connection.1]` 起连续编号，每项包含自己的代理和超时。
 - `[Lua]`：Lua 工具、扩展库和运行限制。
 - `[Backup]`、`[Log]`：对话备份和运行日志。
 - `[Sound]`：提示音。
@@ -175,7 +167,7 @@ commands".
 
 ## 编辑文件
 **设置 > 打开配置文件** 用记事本打开它。此后半小时内，程序每两秒检查一次文件；
-保存的内容通过检查（语法、`[Yaca]` 节的 `Format=3` 和主要数值的范围）即载入，
+保存的内容通过检查（语法、`[Yaca]` 节的 `Format=1` 和主要数值的范围）即载入，
 打开的设置页随之关闭。不合格时程序说明原因，原有设置保持不变。超过半小时再编辑，
 或改用其他编辑器时，请先退出 yaca，以免运行中的程序保存设置时覆盖你的修改。
 
@@ -203,15 +195,8 @@ file directly when preparing several USB copies or checking a value.
 - `[Prompt]`: the standing rules that are on or off.
 - `[Permission.User]`: the five User mode rules and the additional
   instructions.
-- `[Subagents]` holds the switch, limit, initiative and permissions.
-  Subagents are off by default. Set `Enabled=1` and restart to enable them.
-  Initiative ranges from 0 (manual dispatch only) to 4. The default is 2.
 - `[Connection.1]` starts the list of models, each with its own proxy
-  and timeout.
-- `[Remote.1]` starts the list of remote connections. Number both
-  lists consecutively from 1.
-- `[SSHServer]`: port, user name and model control of the temporary SSH
-  server.
+  and timeout. Number the connections consecutively from 1.
 - `[Lua]`: the Lua tool, extension libraries and run limits.
 - `[Backup]`, `[Log]`: conversation backups and the activity log.
 - `[Sound]`: notification sounds.
@@ -225,7 +210,7 @@ of model requests in one turn; the initial value is 80, and the range is 1 to
 ## Editing the file
 **Settings > Open configuration file** opens it in Notepad. For the next
 half hour yaca checks the file every two seconds; saved contents that pass the
-check (syntax, `Format=3` in the `[Yaca]` section and the ranges of the main
+check (syntax, `Format=1` in the `[Yaca]` section and the ranges of the main
 numbers) are taken over, and an open settings page closes. If the check fails,
 yaca says why and keeps the current settings. To edit later or in another
 editor, exit yaca first, so the running program does not write over the change

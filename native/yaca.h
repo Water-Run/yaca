@@ -1,6 +1,6 @@
 /*
 Author: WaterRun
-Date: 2026-12-16
+Date: 2026-12-21
 File: yaca.h
 Description: Shared declarations for the yaca native layer: UTF-8/UTF-16 helpers, the cross-thread event queue and per-subsystem Lua registration.
 */
@@ -477,15 +477,6 @@ void yaca_release_mark(void);
  */
 int yaca_clipboard_png(lua_State *L, HWND window);
 
-/* Print one verified Remote Desktop output window on explicit user request.
- * @param L lua_State* Private process identity from the local launch.
- * @return int result One bounded PNG, or nil and an optional local diagnostic.
- * @effect Requests a native client print without reading the desktop or clipboard.
- * @ownership Releases all temporary process, GDI and pixel resources.
- * @error Rejects malformed identity data and Lua allocation failures.
- */
-int yaca_rdp_snapshot(lua_State *L);
-
 /* Add one bitmap to the current RichEdit selection.
  * @param window HWND Native read-only document.
  * @param image HBITMAP Decoded picture to insert.
@@ -609,12 +600,6 @@ void yaca_open_scriptlib(lua_State *L);
  * @return void result Adds functions to the table in place.
  */
 void yaca_open_net(lua_State *L);
-
-/* Registers the temporary SSH server functions into the module table on top of the stack.
- * @param L lua_State* Lua state whose top value is the module table.
- * @return void result Adds functions to the table in place.
- */
-void yaca_open_sshd(lua_State *L);
 
 /* Opens the yaca.native module with every subsystem registered.
  * @param L lua_State* Lua state requiring the module.

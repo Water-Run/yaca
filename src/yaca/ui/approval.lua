@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-15
+Date: 2026-12-21
 File: approval.lua
 Description: Conversation-local approval strip, a deadline indicator supplied by the independent reviewer and an optional read-only inspection of the complete proposed action.
 ]]
@@ -111,12 +111,9 @@ function M.show(view, request, answer, takeover)
     if view.approval or native.ui_available() < 16 then return nil end
     local root = kit.create("page", view.page, { text = t("approval_title"), approval = true })
     local panel = { id = root, view = view, request = request }
-    local role = ({ yaca = "approval_app", rdp = "approval_rdp", delete = "approval_delete" })[request.tool]
-    if request.desktop_view then role = "approval_rdp_view" end
+    local role = ({ yaca = "approval_app", delete = "approval_delete" })[request.tool]
     panel.caption = t(role or "approval_kind_" .. request.kind) .. "  ·  " .. request.tool
-    if request.worker then panel.caption = request.worker .. "  ·  " .. panel.caption end
     panel.reason = t(role and request.reason ~= "repeated" and role .. "_note" or "reason_" .. request.reason)
-    if request.desktop_auto and request.reason ~= "repeated" then panel.reason = t("rdp_auto_note") end
     local description = util.lf(request.description)
     local preview = util.truncate(description:match("^%s*([^\n]+)") or description, 550):gsub("%c", " ")
     if description:find("\n%s*%S") then preview = preview .. "  …" end

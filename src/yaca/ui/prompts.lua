@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-15
+Date: 2026-12-21
 File: prompts.lua
 Description: Settings page for the system prompt: the working approach, standing rules that can be switched on or off, the context compaction threshold, and a read-only view of what yaca tells the model about this computer. Prompt changes apply after a restart, so the prompt stays identical during a run; the threshold applies at once.
 ]]
@@ -35,7 +35,7 @@ function M.show(owner, app, saved)
     local style_help = kit.create("label", form, { small = true, muted = true })
     for i, id in ipairs(style) do
         local key = config.styles[i]
-        native.ui_tip(id, t("style_" .. key) .. "\r\n" .. t("team_" .. key))
+        native.ui_tip(id, t("style_" .. key))
     end
     local rules = {}
     for i, rule in ipairs(prompt.RULES) do

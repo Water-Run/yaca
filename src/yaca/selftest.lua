@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-14
+Date: 2026-12-21
 File: selftest.lua
 Description: Built-in checks used to verify a build on a target machine without a person at the screen: renders the windows into BMP files, performs an HTTPS request, and exercises the tools against a scratch folder. Each writes a plain-text report.
 ]]
@@ -240,12 +240,9 @@ function M.ui(app_module, directory)
         page(menu.appearance, "appearance.bmp")
         page(menu.updates, "updates.bmp")
         page(menu.permissions, "permissions.bmp")
-        page(menu.ssh, "ssh.bmp")
-        page(menu.sshd, "sshd.bmp")
         page(menu.prompts, "prompts.bmp")
         page(menu.editor, "viewer.bmp")
         page(menu.sounds, "sounds.bmp")
-        page(menu.subagents, "subagents.bmp")
         page(menu.lua, "lua.bmp")
         page(menu.credits, "credits.bmp")
         page(menu.notices, "notices.bmp")
@@ -254,7 +251,7 @@ function M.ui(app_module, directory)
             native.ui_move(app.root, 0, 0, size[1], size[2], true)
             pause(250)
             for _, key in ipairs({ "options", "connections", "modes", "prompts", "appearance", "sounds", "priorities",
-                "ssh", "sshd", "shells", "lua", "storage", "subagents", "editor", "help", "workspace", "about" }) do
+                "shells", "lua", "storage", "editor", "help", "workspace", "about" }) do
                 app.menu(menu[key])
                 pause(260)
                 audit(key .. "@" .. size[1] .. "x" .. size[2])

@@ -1,8 +1,8 @@
 --[[
 Author: WaterRun
-Date: 2026-12-16
+Date: 2026-12-21
 File: settings_book.lua
-Description: Bilingual text of the guide topics about settings: the settings pages, key storage, the Prompts page, the data location, the workspace picker, the yaca tool and the temporary SSH server. Also holds the descriptions of the standing rules and the grouping of application actions that the handbook turns into lists.
+Description: Bilingual text of the guide topics about settings: the settings pages, key storage, the Prompts page, the data location, the workspace picker, and the yaca tool. Also holds the descriptions of the standing rules and the grouping of application actions that the handbook turns into lists.
 ]]
 
 local M = {}
@@ -49,7 +49,6 @@ M.action_groups = {
     { "对话与模型", "Chats and models", { "new_chat", "open_chat", "open_marked", "open_id", "workspace",
         "select_model", "reasoning", "test_model", "mark", "rename" } },
     { "权限模式", "Permission mode", { "mode" } },
-    { "临时 SSH 服务器", "Temporary SSH server", { "ssh_server" } },
 }
 
 -- Each record holds a topic id and, per language, the title and the Markdown body.
@@ -61,8 +60,7 @@ M.topics = {
 分类排在页面上方，窗口较窄时改为下拉列表。设置写入 `config.ini`。标有星号的
 项目在重新启动后生效。
 
-设置页暂时收起导航栏。点击设置图标左侧的 **多代理面板**，会回到最近查看且仍打开
-的对话并展开面板。没有打开的对话时，这个按钮停用。
+设置页暂时收起导航栏。
 
 - **常规**：界面语言，日期和时间格式，托盘与关闭方式，启动时检查更新，导航栏和
   最近对话条数，数据位置，Yaca 内置工具。
@@ -70,12 +68,10 @@ M.topics = {
 - **权限模式**：新对话默认模式，模式排序，切换到 Yolo 时确认，User 模式的规则和
   附加提示词，自主判断时限。
 - **提示词**：提示词风格，常设规则，上下文压缩阈值，本机环境提示。
-- **子代理** 默认关闭。更改总开关后需要重启。可设置同时运行数、使用积极性和权限。子任务受主对话权限限制。
 - **外观**：深浅色和浅色时段，高对比度，正文字号和字体，消息时间与思考过程的
   显示，界面动画。
 - **提示音**：总开关，音量，各事件的开关与试听。
 - **发送方式**：引导、插入、排队的顺序，反转 Enter 和 Shift+Enter，命令符。
-- **远程连接**：SSH 与远程桌面连接，临时 SSH 服务器。
 - **命令解释器**：pwsh、Windows PowerShell 和 CMD 的使用顺序，交互式终端。
 - **Lua**：是否向模型提供 Lua 工具，扩展库，运行限制，手动运行脚本。
 - **备份与日志**：对话备份的目录和状态，运行日志的分文件方式。
@@ -91,9 +87,7 @@ Click it again to return to the last other tab still open. The category list
 becomes a drop-down list in narrow windows. Changes are saved in `config.ini`.
 Starred items take effect after a restart.
 
-Settings temporarily hides navigation. Click **Multi-agent panel** beside the settings
-icon to open the pane in the last chat you viewed that is still open. The
-button is disabled when no chat is open.
+Settings temporarily hides navigation.
 
 - **General**: interface language, date and time formats, notification area
   and close behavior, update check at startup, navigation pane and number of
@@ -103,15 +97,11 @@ button is disabled when no chat is open.
 - **Permission modes**: default for new chats, mode order, confirmation before
   Yolo, User mode rules and additional instructions, review timeout.
 - **Prompts**: prompt style, standing rules, compaction threshold and notes about this computer.
-- **Subagents** are off by default. Restart after changing the switch.
-  Other settings control concurrency, initiative and the permission ceiling.
 - **Appearance**: light and dark hours, high contrast, text size and fonts,
   display of message times and reasoning, interface animation.
 - **Sounds**: master switch, volume, individual events and preview.
 - **Input and sending**: order of guide, insert and queue, swapping Enter and
   Shift+Enter, command prefix.
-- **Remote connections**: SSH and Remote Desktop profiles, temporary SSH
-  server.
 - **Command shells**: order of pwsh, Windows PowerShell and CMD, interactive
   terminal.
 - **Lua**: whether the model may use the Lua tool, extension libraries, run
@@ -241,10 +231,6 @@ new computer before discarding the old copy.
 现场排障时，**DSH** 和 **Pi** 的步骤较为克制；开发和修复代码时，**CodeX** 和
 **OpenCode** 更重视测试与复查。
 
-风格也用于主模型派工、子代理执行和结果汇报。新建子代理时可选择通用、
-调查、实施或复核。调查和复核只能读取。主代理可以按编号追问同一对话中
-已结束且未关闭的子代理。职责与权限上限保留。详见入门第 5.6 节。
-
 ## 常设规则
 常设规则写进每一次请求，对所有对话和模式都有效。它们约束模型的做法，但不是
 权限：规则不能放开被禁止的操作，程序也不会依据规则拦截操作。
@@ -311,12 +297,6 @@ changes no permission. The initial style is **Codewhale**.
 For on-site troubleshooting, **DSH** and **Pi** take measured steps; for
 development and code fixes, **CodeX** and **OpenCode** put more weight on
 tests and review.
-
-The style also guides the parent when assigning work, the child during
-execution and the final report. Choose General, Explore, Implement or Review
-before sending. Explore and Review are read-only. The parent can follow up
-with an open, finished subagent in the same chat by number. The role and
-access limit remain in effect. See section 5.6 in Getting started.
 
 ## Standing rules
 Standing rules are included in every request and apply to all chats and modes.
@@ -565,19 +545,18 @@ yaca 内置工具 `yaca` 让模型查询和操作 yaca 本身，例如报告当�
 ## 动作一览
 <<actions>>
 
-## 两项单独的许可
-- **允许模型切换权限模式（S、R、Y、U）** 与访问级别在同一栏，初始不选，只在
-  **控制** 级别下可用。选中后，模型可以按你的要求切换发起对话的权限模式，从下一
-  次请求起生效；切换到 Yolo 时，仍按 **切换到 Yolo 时确认** 的设置请你确认。
-- **允许模型配置和启动 SSH 服务器** 位于 **临时 SSH 服务器** 页的 **模型** 一栏，
-  初始选中。启动服务器还要求 **命令和 Lua** 规则未被禁止。
+## 切换权限模式
+**允许模型切换权限模式（S、R、Y、U）** 与访问级别在同一栏，初始不选，
+只在 **控制** 级别下可用。选中后，模型可以按你的要求切换当前对话的权限模式。
+新模式从下一次请求起生效。切换到 Yolo 时，仍按 **切换到 Yolo 时确认** 的
+设置请你确认。
 
 ## 不能做的事
 这个工具不能批准待确认的操作，不能读取密钥、配置文件或其他对话，也不能修改权限
 规则和访问级别。`set` 只接受常规、外观和输入类的选项，例如正文字号、深浅色和
 提示词风格。模型完成操作后，应调用 `view` 或相应的列表核对结果。
 
-**另请参阅**  入门 5.4“让模型操作 yaca”；临时 SSH 服务器。
+**另请参阅**  入门 5.4“让模型操作 yaca”。
 ]] },
       en = { "Letting the model operate yaca", [[
 The built-in `yaca` tool lets the model inspect and operate yaca itself, for
@@ -597,17 +576,12 @@ first go to model review.
 ## Actions
 <<actions>>
 
-## Two separate permissions
-- **Allow the model to switch permission modes (S, R, Y, U)** sits with the
-  access levels, is clear initially and is available only at the **Control**
-  level. When selected, the model can switch the permission mode of the
-  requesting chat at your request, effective from the next request; switching
-  to Yolo still asks for confirmation according to **Confirm before switching
-  to Yolo**.
-- **Allow model control of the SSH server** is in the
-  **Model** group of the **Temporary SSH server** page and is selected
-  initially. Starting the server also requires that the **Shell and Lua**
-  rule is not blocked.
+## Switching permission modes
+**Allow the model to switch permission modes (S, R, Y, U)** is beside the
+access levels. It is clear by default and available only with **Control**.
+When selected, the model can switch the mode of the current chat at your
+request. The change takes effect on the next request. The **Confirm before
+switching to Yolo** setting still applies.
 
 ## What the tool cannot do
 The tool cannot approve pending operations, read keys, the configuration file
@@ -616,140 +590,7 @@ only general, appearance and input options, such as text size, light or dark
 appearance and prompt style. After an action, the model should call `view` or
 the relevant list to verify the result.
 
-**See also**  Basics, section 5.4, "Letting the model operate yaca";
-Temporary SSH server.
-]] } },
-
-    { id = "sshd",
-      zh = { "临时 SSH 服务器", [[
-临时 SSH 服务器让另一台电脑通过网络登录这台电脑，在命令提示符中工作。它适合在
-局域网内远程协助：你在自己的电脑上，连接现场那台运行 yaca 的机器。服务器只在
-你点击 **启动** 后运行，退出 yaca 时随之停止。
-
-## 启动服务器
-1. 选择 **工具 > 临时 SSH 服务器**，或者打开 **设置 > 远程连接**，切换到 **临时
-   SSH 服务器** 标签。
-2. 核对 **端口**（初始为 2222）和 **用户名**（初始为当前 Windows 账户名）。
-3. 点击 **生成** 得到 12 位随机密码，或自行填写。密码留空时，启动时自动生成。
-4. 点击 **启动**。指示灯显示“正在监听端口 2222”，有人登录后显示会话数。
-5. 把 **本机地址** 中的一个地址，连同端口、用户名、密码和 **主机指纹**，告知要
-   连接的人。
-
-端口和用户名在启动时保存；密码不保存，只保留到程序退出。服务器运行期间这几项
-不能修改，需要更改时先 **停止**。
-
-## 从另一台电脑连接
-可以使用 OpenSSH 或 PuTTY。较新的 Windows 10 和 Windows 11 自带 `ssh` 命令：
-
-~~~bat
-ssh -p 2222 Administrator@192.168.1.20
-~~~
-
-首次连接时，核对客户端显示的指纹与 **主机指纹** 一致。主机密钥在第一次启动时
-生成，保存为数据文件夹中的 `sshd_host_key`，此后指纹保持不变。
-
-登录后得到一个 `cmd.exe` 命令提示符，也可以在 `ssh` 命令末尾直接附上一条命令。
-同时最多两个会话。服务器只接受密码登录，每次连接可试三次，空闲 10 分钟后断开，
-不提供文件传输和端口转发。**当前连接** 列出来源地址、端口和登录状态。
-选中一行后点击 **断开选中**，或点击 **全部断开**。确认后停止所列客户端的
-连接和命令，服务器继续监听。
-
-**设置 > 提示音 > 程序** 可分别设置 SSH 客户端提示音。两声短音后，上扬表示接入，
-两声低音表示拒绝，下滑表示断开。接入只表示收到了客户端标识。
-启停使用提示信息音，故障使用警告音。
-
-## 检查能否连通
-- **检查可用性** 从本机连接服务器，确认它在应答。本机能连通而其他电脑连不上时，
-  问题通常在防火墙或网络。
-- **Windows 防火墙** 一行显示名为“yaca SSH”的入站规则是否已为当前端口放行。
-  **放行** 和 **移除规则** 需要管理员权限，Windows 会请求确认。
-
-## 让模型管理服务器
-**模型** 一栏的 **允许模型配置和启动 SSH 服务器** 初始选中。选中时，模型可以通过
-yaca 内置工具查看状态、检查可用性、修改端口和用户名、启动或停止服务器；启动还
-要求发起对话的 **命令和 Lua** 规则未被禁止。模型启动服务器时生成的密码会出现
-在对话中，并随对话文件保存。
-
-> **警告**  知道密码的人可以通过网络，以运行 yaca 的 Windows 账户身份执行任何
-> 命令；yaca 以管理员身份运行时，SSH 会话同样具有管理员权限。只在需要时启动，
-> 用完立即停止，不要在不受信任的网络上开放端口。
-
-**另请参阅**  让模型操作 yaca；入门 6.4“远程连接”。
-]] },
-      en = { "Temporary SSH server", [[
-The temporary SSH server lets another computer sign in to this one over the
-network and work at a command prompt. It suits remote assistance on a local
-network: you stay at your own computer and connect to the machine on site
-that runs yaca. The server runs only after you click **Start** and stops when
-yaca exits.
-
-## Starting the server
-1. Choose **Tools > Temporary SSH server**, or open **Settings > Remote
-   connections** and switch to the **Temporary SSH server** tab.
-2. Check the **Port** (initially 2222) and the **User name** (initially the
-   current Windows account name).
-3. Click **Generate** for a random 12-character password, or enter your own.
-   If the password is left empty, one is generated at start.
-4. Click **Start**. The indicator shows "Listening on port 2222" and, once
-   someone signs in, the number of sessions.
-5. Give the person connecting one of the **Addresses**, together with the
-   port, user name, password and **Host fingerprint**.
-
-Port and user name are saved when the server starts; the password is not
-saved and is kept only until yaca exits. These fields cannot be changed while
-the server runs; **Stop** it first.
-
-## Connecting from another computer
-Use OpenSSH or PuTTY. Recent releases of Windows 10 and Windows 11 include the
-`ssh` command:
-
-~~~bat
-ssh -p 2222 Administrator@192.168.1.20
-~~~
-
-On the first connection, check that the fingerprint shown by the client
-matches the **Host fingerprint**. The host key is created on the first start
-and stored as `sshd_host_key` in the data folder, so the fingerprint stays the
-same afterwards.
-
-A signed-in user gets a `cmd.exe` command prompt, or can append a single
-command to the `ssh` command line. At most two sessions run at a time. The
-server accepts password sign-in only, allows three attempts per connection,
-disconnects after 10 idle minutes and offers no file transfer or port
-forwarding. **Current connections** lists addresses, ports and sign-in states.
-Select a row and click **Disconnect** or click **Disconnect all**. Confirming
-ends the listed connections and their commands. The server keeps listening.
-
-**Settings > Sounds > Application** has separate SSH cues. After two short
-pulses, a rising tone signals a connection, two low notes a refusal and a
-falling tone a disconnection. A connection means the client identified itself.
-Start and stop use the information tone. Faults use the warning tone.
-
-## Checking that it can be reached
-- **Check availability** connects to the server from this computer to confirm
-  that it answers. If this computer can connect but others cannot, the cause
-  is usually the firewall or the network.
-- The **Windows Firewall** line shows whether the inbound rule named "yaca
-  SSH" allows the current port. **Allow** and **Remove rule** need
-  administrator rights, and Windows asks for confirmation.
-
-## Letting the model manage the server
-**Allow model control of the SSH server**, in the **Model**
-group, is selected initially. While it is selected, the model can use the
-yaca tool to read the state, check availability, change the port and user
-name, and start or stop the server; starting also requires that the
-**Shell and Lua** rule of the requesting chat is not blocked. A password
-generated when the model starts the server appears in the conversation and is
-saved with the conversation file.
-
-> **Warning**  Anyone who knows the password can run any command over the
-> network as the Windows account running yaca; when yaca runs as
-> administrator, SSH sessions have administrator rights too. Start the server
-> only when needed, stop it as soon as you are done, and never open the port
-> on an untrusted network.
-
-**See also**  Letting the model operate yaca; Basics, section 6.4, "Remote
-connections".
+**See also**  Basics, section 5.4, "Letting the model operate yaca".
 ]] } },
 }
 

@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-15
+Date: 2026-12-21
 File: diagnostics_book.lua
 Description: Bilingual troubleshooting topics of the guide. Each entry names an interface message by its string key; the handbook uses the exact message text as the heading, so a message pasted into the guide's search box finds its remedy.
 ]]
@@ -27,8 +27,8 @@ the search box on the left to go straight to its entry.
             "这份对话的 XML 无法解析，文件没有被改动。先在资源管理器中查看文件大小：零字节的文件没有可以恢复的内容，请从备份目录取回副本。其他情况下先复制一份，再用 **新建修复对话** 请模型检查副本；修复提示词只包含路径，不附带文件内容。",
             "The XML of this conversation cannot be parsed, and the file was left unchanged. Check its size in Explorer first: a zero-byte file holds nothing to recover, so take a copy from the backup folder. Otherwise copy the file and use **Start repair chat** to have the model examine the copy; the repair prompt contains only the path, not the contents." },
           { "invalid_ini",
-            "保存的配置文件未通过检查。请核对 `[Yaca]` 节中的 `Format=3`、从 1 连续编号的连接、数值范围和重复项。文件上限为 1 MiB。",
-            "The saved settings were rejected. Check `Format=3` in `[Yaca]`, consecutive profile numbers starting at 1, numeric ranges and duplicate keys. The file limit is 1 MiB." },
+            "保存的配置文件未通过检查。请核对 `[Yaca]` 节中的 `Format=1`、从 1 连续编号的连接、数值范围和重复项。文件上限为 1 MiB。",
+            "The saved settings were rejected. Check `Format=1` in `[Yaca]`, consecutive profile numbers starting at 1, numeric ranges and duplicate keys. The file limit is 1 MiB." },
           { "pending_ini",
             "打开或保存配置文件之前，先让各对话的任务结束、关闭随问，并保存或放弃设置页中未完成的修改。",
             "Before the configuration file can be opened or saved, let running tasks finish, close side questions, and save or discard unfinished changes on the settings pages." },
@@ -106,8 +106,8 @@ message.
             "服务限制了请求频率或用量（HTTP 429）。对话中的请求会先自动重试，仍然失败时显示此提示。暂停其他标签中的任务和连接测试，稍后再试，并在服务商的控制台核对额度。",
             "The service limited the request rate or usage (HTTP 429). Requests in a chat are retried automatically before this message appears. Pause tasks and connection tests in other tabs, try again later and check the quota in the provider's console." },
           { "check_stream",
-            "答复中途中断，或返回的内容不完整。检查网络和代理，确认协议与接口相符。若最后一步是写文件或远程命令，先核对实际结果，再继续任务。",
-            "The reply broke off or arrived incomplete. Check the network and proxy, and confirm that the protocol matches the endpoint. If the last step wrote a file or ran a remote command, check its actual result before resuming." },
+            "答复中途中断，或返回的内容不完整。检查网络和代理，确认协议与接口相符。若最后一步是写文件或命令，先核对实际结果，再继续任务。",
+            "The reply broke off or arrived incomplete. Check the network and proxy, and confirm that the protocol matches the endpoint. If the last step wrote a file or ran a command, check its actual result before resuming." },
           { "check_tokens",
             "模型在给出可见的答复之前已用完输出上限，常见于较高的思考等级。编辑连接，调高 **最大输出**（0 表示使用默认值），然后选择 **继续任务**。",
             "The model used up its output limit before producing a visible reply, which is common at high reasoning levels. Edit the connection, raise **Max output** (0 means the default) and choose **Resume task**." },
@@ -118,8 +118,8 @@ message.
             "本轮已向模型请求 80 次，或 `[Agent] MaxSteps` 设定的次数。先查看最后几项操作的结果，确认工作确有进展，再选择 **继续任务**；模型在原地重复时，补充线索或改换做法。",
             "This turn has made 80 model requests, or the number set by `[Agent] MaxSteps`. Look at the results of the last few operations to confirm progress before choosing **Resume task**; if the model is going in circles, add information or change the approach." },
           { "previous_error",
-            "上一轮任务因请求失败而中断。先测试连接；最后一项操作若涉及写入、删除或远程命令，先核对实际结果，再选择 **继续任务**。",
-            "The previous turn stopped because a request failed. Test the connection first; if the last operation wrote, deleted or ran a remote command, check its actual result before choosing **Resume task**." },
+            "上一轮任务因请求失败而中断。先测试连接；最后一项操作若涉及写入、删除或命令，先核对实际结果，再选择 **继续任务**。",
+            "The previous turn stopped because a request failed. Test the connection first; if the last operation wrote, deleted or ran a command, check its actual result before choosing **Resume task**." },
           { "new_key",
             "服务地址或地区已经修改。加密的密钥与原地址绑定，请为新地址重新输入密钥。只想换型号时，回到原连接修改型号即可。",
             "The address or region of the service has changed. An encrypted key is bound to the original address, so enter the key again for the new one. To change only the model, go back to the original connection and change the model there." },
@@ -219,29 +219,14 @@ preview, the archive tool, the interactive terminal and the Lua page.
       } },
 
     { id = "trouble_other",
-      zh = { "排错：远程连接与其他提示", [[
-下列提示出现在远程连接、图片与文件路径、复制、随问和检查更新的时候。
+      zh = { "排错：图片与其他提示", [[
+下列提示出现在图片与文件路径、复制、随问和检查更新的时候。
 ]] },
-      en = { "Troubleshooting: remote connections and other messages", [[
-These messages concern remote connections, pictures and file paths, copying,
+      en = { "Troubleshooting: pictures and other messages", [[
+These messages concern pictures and file paths, copying,
 side questions and update checks.
 ]] },
       entries = {
-          { "ssh_invalid",
-            "保存 SSH 连接时有字段不符合要求。主机只填主机名或 IP 地址，端口和用户名分开填写；指纹以 `SHA256:` 开头；私钥路径须为绝对路径，使用密码时留空。",
-            "A field of the SSH connection is not acceptable. Enter only the host name or IP address as the host, with port and user name in their own fields; the fingerprint begins with `SHA256:`; the private key path must be absolute, or empty when a password is used." },
-          { "ssh_pin_bad",
-            "向服务器管理员索取完整的主机指纹，格式为 `SHA256:` 加 43 个字符。在 Linux 服务器上，可以用 `ssh-keygen -lf` 加主机公钥文件查看。",
-            "Ask the server administrator for the full host fingerprint: `SHA256:` followed by 43 characters. On a Linux server, `ssh-keygen -lf` with the host public key file shows it." },
-          { "remote_password",
-            "这个 SSH 别名需要密码或私钥口令才能使用。密码只保留到程序退出，每次启动后在 **设置 > 远程连接** 中选中这条连接重新填写。",
-            "This SSH alias needs a password or key passphrase before use. Passwords are kept only until yaca exits, so select the connection under **Settings > Remote connections** and enter it again after each start." },
-          { "rdp_missing",
-            "无法启动 Windows 远程桌面客户端。确认系统中有 `mstsc.exe`，精简或定制的系统可能缺少它。",
-            "The Windows Remote Desktop client could not be started. Make sure `mstsc.exe` is present; stripped-down or customized systems may lack it." },
-          { "remote_prompt_long",
-            "连接附加提示词按 UTF-8 计算不能超过 4096 字节，汉字每个约占 3 字节。只保留主机用途、允许的目录、禁止事项和汇报格式，具体任务写在提问里。",
-            "Additional connection instructions may not exceed 4096 bytes of UTF-8; a Chinese character takes about 3 bytes. Keep the purpose of the host, the permitted folders, restrictions and the reporting format, and put the actual task in your request." },
           { "image_invalid",
             "图片无法解码。选择有效的 PNG 或 JPEG 文件；从网页复制时，剪贴板中可能只有链接，可以先另存为图片文件再添加。",
             "The picture cannot be decoded. Choose a valid PNG or JPEG file; when copying from a web page the clipboard may hold only a link, so save the picture to a file first." },

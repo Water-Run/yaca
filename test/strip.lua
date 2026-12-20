@@ -1,8 +1,8 @@
 --[[
 Author: WaterRun
-Date: 2026-12-16
+Date: 2026-12-21
 File: strip.lua
-Description: Exercise the three permanent tab strip commands, compact approvals and package time refresh in a private host without network access.
+Description: Exercise navigation, settings return, tab closure and package time refresh in a private host without network access.
 ]]
 
 package.path = "src/?.lua;" .. package.path
@@ -21,7 +21,7 @@ driver.observe_self()
 local lang = arg[1] == "en" and "en" or "zh"
 local theme = arg[2] == "dark" and "dark" or "light"
 local settings = assert(config.load(data))
-local preferences = { language = lang, theme = theme, animate = false, automatic = false, subagents = true }
+local preferences = { language = lang, theme = theme, animate = false, automatic = false }
 assert(config.change(settings, preferences))
 local app = assert(require("yaca.app").start({ "--selftest", output }))
 local main = assert(driver.find(0, "YacaWindow"))
@@ -168,7 +168,6 @@ local function visit()
         wait(120)
         assert(not deck.active.chat and deck.active.key ~= "options", key)
         navigation(true, true)
-        assert(deck.actions[deck.children].tip == t("workers_return", second.title))
     end
     clock()
     navigation(true, true)
@@ -183,46 +182,29 @@ local function visit()
     assert(deck.active == updates, "return from settings")
     press("options")
     assert(deck.active == settings and settings.current == section, "lost settings section")
-    press("multi_panel")
-    assert(deck.active == second and second.chat.children_open and not first.chat.children_open)
-    assert(deck.actions[deck.children].active)
-    press("multi_panel")
-    assert(not second.chat.children_open)
     tabs.select(first)
     app.menu(menu.help)
     wait(190)
     navigation(true, true)
-    press("multi_panel")
-    assert(deck.active == first and first.chat.children_open, "utility did not follow visit order")
+    tabs.select(first)
     op(main, "scale_test", 96, 900, 620)
     wait(300)
-    navigation(false, false)
-    press("multi_panel")
     navigation(true, true)
     op(main, "scale_test", 96, 705, 560)
     wait(250)
     navigation(false, false)
-    press("multi_panel")
-    assert(deck.workers.full)
     app.menu(menu.focus)
-    assert(not deck.workers.full and native.ui_focus_id() == first.chat.window.input)
-    first.chat.pending_approval = {}
-    app.reflow()
-    assert(not deck.actions[deck.children].enabled)
-    first.chat.pending_approval = nil
+    assert(native.ui_focus_id() == first.chat.window.input)
     op(main, "scale_test", 96, 1090, 720)
     wait(270)
     navigation(true, true)
     app.menu(menu.about)
     deck.close(first)
-    assert(app.last == second.chat and deck.actions[deck.children].enabled)
-    press("multi_panel")
-    assert(deck.active == second and second.chat.children_open)
-    app.menu(menu.subagents)
+    assert(app.last == second.chat)
+    app.menu(menu.options)
     deck.close(second)
     wait(180)
-    assert(not app.last and not deck.actions[deck.children].enabled)
-    assert(op(assert(driver.find(main, "Button", t("workers_open"))), "enabled") == 0)
+    assert(not app.last)
     for i = #deck.items, 1, -1 do
         if deck.items[i] ~= settings then deck.close(deck.items[i]) end
     end
@@ -230,8 +212,8 @@ local function visit()
     app.menu(menu.settings_toggle)
     assert(deck.active == settings)
     app.menu(menu.new)
-    assert(deck.active.chat and deck.actions[deck.children].enabled and deck.actions[deck.settings].enabled)
-    print("strip navigation, settings return, subagents and close fallback PASS", lang)
+    assert(deck.active.chat and deck.actions[deck.settings].enabled)
+    print("strip navigation, settings return and close fallback PASS", lang)
     native.ui_quit(0)
 end
 

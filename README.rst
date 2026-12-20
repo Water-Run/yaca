@@ -25,28 +25,29 @@ English | `简体中文 <README-zh.rst>`__
 --------
 
 yaca, short for Yet Another Coding Agent, is a general-purpose AI agent
-with a traditional Windows interface. A single self-contained
-``yaca.exe`` under 10 MB can read and edit files, run commands, delegate
-tasks, request approval and save conversations. It includes Lua 5.5.1
-and an illustrated guide. You choose the model service, which can run
-on your local network.
+with a traditional Windows interface. The same 32-bit ``yaca.exe`` runs
+on Windows XP SP3 through Windows 11. It takes less than 10 MB and
+runs from a USB drive without installation or a separate runtime.
+Windows 2000 is also a compatibility target. Section 2.1 describes the
+systems tested.
 
-The same 32-bit program targets Windows XP SP3 through Windows 11.
-Copy it to a USB drive and run it without installation or a separate
-runtime. Windows 2000 is also a compatibility target. Section 2.1
-describes the systems tested.
+yaca can handle long development tasks. Its primary use is routine
+maintenance and on-site troubleshooting on older computers. To keep
+the program simple to run and maintain, yaca uses one agent per chat
+and has no subagents. Instructions, actions and results stay together
+in the same conversation.
 
-yaca can handle long development tasks and is especially useful for
-on-site troubleshooting. If a backup stops halfway, one subagent can
-inspect the log while another checks the configuration. The main agent
-compares the evidence, proposes a repair, makes the permitted changes
-and checks the result. The built-in tools also work on older computers
-without an installed scripting environment.
+If a backup stops halfway, for example, ask yaca to read the log in
+read-only mode. Once you know when the error occurred and which file
+was involved, check the scheduled task account and file permissions.
+The built-in Lua 5.5.1 interpreter can scan logs line by line even on
+a computer with no scripting tools installed. You choose the model
+service, which can run on your local network.
 
-Permissions apply at each step. You can inspect targets, approve or
-reject operations, add instructions during a run or stop it. Long chats
-can use a shorter model context while retaining the original record
-locally. Reopen a conversation to continue from saved progress.
+Permissions apply at each step. You can inspect the target, approve
+or decline an operation, add instructions or stop the task. The local
+record remains intact when yaca compacts the model context. Reopen
+the chat to continue from the saved progress.
 
 .. image:: docs/motion/en/task.png
    :alt: One task: the step that reads the log, then the streamed reply
@@ -201,7 +202,7 @@ reopens the current saved chat.
 
 Press ``F1`` for **Getting started**. Its contents are divided into
 **Basics** and **Advanced**. The search covers both. Basics includes
-the chapters of this guide and 20 illustrations. Advanced has twenty
+the chapters of this guide and 20 illustrations. Advanced has nineteen
 topics covering on-site troubleshooting, older Windows, task progress,
 long chats, settings, keys, prompts, data storage, tools, permissions,
 ``config.ini``, command-line options and common messages. Click a figure
@@ -225,47 +226,37 @@ View      Show the navigation pane, focus the editor or switch tabs.
 Chat      Ask a side question, mark a chat, stop or resume a task, inspect
           permissions or copy a reply.
 Tools     Read Markdown, view code or text, or open the command shells,
-          Lua, the archive tool, the Git repository viewer or the
-          temporary SSH server.
+          Lua, the archive tool or the Git repository viewer.
 Settings  Open each settings category or the configuration file, or
           restart as administrator.
 Help      Read Getting started, review commands and shortcuts or check for
           updates.
 ========  =================================================================
 
-The buttons at the ends of the tab strip depend on the current page.
-Point to a button to see its destination.
+The button on the left of the tab strip controls navigation. The one
+on the right opens Settings or takes you back. Point to either button
+to see what it will do.
 
-===============  ==============  =======================  ===============
-Current page     Navigation      Multi-agent panel        Settings
-===============  ==============  =======================  ===============
-Chats            Toggle pane     Toggle this chat's pane  Open Settings
-Tools and help   Toggle pane     Open in last chat        Open Settings
-Settings         Disabled        Open in last chat        Return to tab
-===============  ==============  =======================  ===============
+=====================  ==============  ==================================
+Current page           Navigation      Settings
+=====================  ==============  ==================================
+Chats, tools and help  Toggle pane     Open Settings
+Settings               Disabled        Return to the last other open tab
+=====================  ==============  ==================================
 
-Tools and help include workspaces, chat lists, file viewers, Git,
-Getting started, About and update checks. Command shells, Lua and the
-temporary SSH server are in Settings. Separate windows such as side
-questions and temporary chats have no tab strip.
+Settings opens at **General** on the first visit and at the last
+category you viewed on later visits. Returning to another tab keeps
+Settings and unfinished edits in place. With only Settings open, the
+return button is disabled. Separate windows such as side questions
+and temporary chats have no tab strip.
 
-The multi-agent button appears beside Settings after you enable
-subagents and restart (section 5.6). The last chat is the most
-recently viewed chat still open. With no
-chat open, the multi-agent button is disabled. The settings icon opens
-**General** on first use and returns to the current category on later
-visits. Click it again to return to the last other tab still open,
-keeping Settings and unfinished edits in place. With only Settings
-open, the return button is disabled.
-
-Choose **Settings > General** to go directly to General. The twelve
-categories are General, Model connections,
-Permission modes, Prompts, Subagents, Appearance, Sounds, Input and
-sending, Remote connections, Command shells, Lua, and Backup and logs.
-Select a category at the top of the page. As the window narrows, the
-names shorten and then give way to a drop-down list. Options appear in
-columns where space permits. Starred changes take effect after a
-restart. Other values apply when complete and valid.
+You can also open a category directly from the **Settings** menu.
+The categories across the top are General, Model connections,
+Permission modes, Prompts, Appearance, Sounds, Input and sending,
+Command shells, Lua, and Backup and logs. As the window narrows,
+the names shorten and then give way to a drop-down list. Starred
+changes take effect after a restart. Other values apply when complete
+and valid.
 
 Click the track to choose a value or drag the handle to preview it.
 Release to save, or press ``Esc`` while dragging to cancel. Use the arrow
@@ -728,9 +719,8 @@ errors.
 **Allow the model to switch permission modes (S, R, Y, U)**, in the
 same group, is clear initially and available only with **Control**.
 When selected, the model can switch the permission mode of the current
-chat at your request, effective from the next request; switching to
-Yolo still asks according to **Confirm before switching to Yolo**. The
-temporary SSH server has a switch of its own, described in section 6.4.
+chat at your request. The change takes effect on the next request.
+The **Confirm before switching to Yolo** setting still applies.
 
 On the command line, ``yaca.exe --help`` lists the pages. With read or
 control access, ``yaca.exe --status`` summarizes the saved settings,
@@ -756,7 +746,7 @@ results, and changes no permission. The default is **Codewhale**. Each
 style is named after the coding agent whose approach it follows. yaca
 writes the prompts and has no affiliation with these projects.
 
-.. image:: docs/screens/en/prompts.png
+.. image:: docs/images/en/prompts.png
    :alt: Prompt styles, standing rules, compression and local environment
    :align: center
 
@@ -799,128 +789,6 @@ notes."
 
 **Context compaction** on the same page is described in section 7.4.
 
-
-5.6 Subagents
-~~~~~~~~~~~~~
-
-**Subagents** are off by default. To delegate independent tasks, select
-**Enable subagents** in **Settings > Subagents** and restart. Turning
-them off also requires a restart. The default limit is
-three at a time, adjustable from one to five. Each task uses the parent
-connection and adds to model usage. If the service is busy, subagents
-in the same chat stagger their pending retries. You can still stop a
-task while it waits.
-
-Type ``/sub Check the backup log for failures`` to dispatch one subagent
-directly. ``/subagent`` works the same way. The command takes text only.
-If the chat is busy, the task waits in the queue. The subagent's reply
-appears under its step in the main chat. The main model receives
-the assignment and its result, then reports back with tools disabled
-for that reply.
-
-You can specify a role. For example, ``/sub --role=review Check the diff``
-assigns a read-only reviewer. The default role is ``general``.
-
-=============  =============================================================
-Role           Scope
-=============  =============================================================
-``general``    Complete the assignment and identify remaining uncertainty.
-``explore``    Inspect files, dependencies and sources of evidence. Read only.
-``implement``  Make permitted changes and report affected files and checks.
-``review``     Look for counterexamples, regressions and gaps. Read only.
-=============  =============================================================
-
-The style in **Settings > Prompts** affects planning, child tasks and
-reports. Codewhale checks milestones, DSH compares sources of evidence,
-OpenCode divides work by module, Pi focuses on a single question and
-CodeX emphasizes reproduction, repair and regression checks. Changing
-styles requires a restart. Permissions and initiative stay in effect.
-
-Drag the **Initiative** slider or use the arrow keys to change one
-level at a time. The current level appears above the slider. Double-click
-to return to **Default** in the middle.
-
-.. image:: docs/screens/en/subagents.png
-   :alt: Concurrency, initiative and permissions with subagents enabled
-   :align: center
-
-**Manual dispatch only** accepts these commands and assignments from
-the panel. With **Only on explicit request**, you can also ask the
-main model to use subagents.
-For example, “Use two subagents to check the logs. Do not edit any files.”
-The other choices are **Default**, **More often** and **Very often**.
-To keep the work in the main chat, say “Do not use subagents.”
-
-When the main model delegates, it normally chooses permissions. You
-can instead inherit the parent mode or fix the mode at ``Std``,
-``Readonly``, ``Yolo`` or ``User``. The parent chat limits all modes.
-Changing permissions invalidates affected approvals. The next action
-uses the new rules. Changes already made remain in place.
-
-Click **Multi-agent panel** beside the settings icon. The list on the
-right shows the primary agent and the subagents in this chat. Select an
-agent to display its conversation and editor in the center. Each agent
-keeps a separate draft. In narrow windows the panel closes on selection.
-
-Choose **New subagent**, select a role in the center and type a task.
-Check **Access** before clicking **Assign**. For example, select
-**Review** and ask whether ``backup.log`` identifies the account that
-failed to write. A reviewer has read-only access.
-
-.. image:: docs/screens/en/roles.png
-   :alt: Checking the Review role and read-only access before assignment
-   :align: center
-
-While the task runs, use **Guide** to send instructions before the
-next model request. Once it finishes, **Follow up** continues the
-same conversation. If the log has no account name, for example, ask
-which details to check next. Results return to the main chat.
-
-.. image:: docs/screens/en/team.png
-   :alt: A reviewer's reply and a follow-up in the selected agent's chat
-   :align: center
-
-Point to a message and click **Info** to check the agent number and
-task title. Choose **Primary agent** to return to the main chat.
-Hiding the panel or switching tabs leaves tasks running.
-
-**Access limit** can further restrict the selected agent. Click **Access**
-to check its five effective rules. Both the parent and global policy
-remain in force. Approvals appear in the main chat. Model requests may
-run concurrently. Local actions and approvals run one at a time.
-**Stop** in a subagent stops only that task. Stopping the primary task
-also stops its children. Within a batch, once one subagent attempts
-a change with a file tool, another cannot change that path, its parent
-directories or its contents. This check does not cover commands or
-scripts. Give each task a separate area of work.
-
-Type ``/sub --resume=1 Reread the log and compare the results`` to
-guide or follow up with agent 1 in this chat, even in manual-only mode.
-An invalid number or a closed agent leaves the draft in place without
-contacting a model.
-
-When automatic delegation is allowed, the main model can follow up by
-number with a finished subagent still open in the same chat. The role
-and access limit stay in effect. Follow-ups use that agent's own
-conversation. New agents do not receive a full copy of the main chat.
-Point to the status below the subagent title to see its role, active
-prompt style and cumulative usage.
-
-Parallel results are reported in assignment order. While other agents
-are still working, completed results are saved with the main chat.
-After an unexpected exit, reopen the chat to inspect these results.
-Unfinished tasks are marked as interrupted. Check any changes already
-made before assigning more work.
-
-Click **×** beside a subagent to close it. If it is running, confirm
-before stopping it. Select a closed agent in **History** to reopen it
-without replaying actions. After disabling subagents and restarting,
-open the original chat and use **Settings > Subagents > Multi-agent
-panel** to read past conversations.
-
-After changing the master switch or prompt style, click **Restart
-application**. The program checks for unfinished work and asks for
-confirmation before restarting.
 
 6. Files and commands
 ---------------------
@@ -1042,124 +910,7 @@ script.
    need no model approval. Review the code and run only scripts you
    trust.
 
-6.4 Remote connections
-~~~~~~~~~~~~~~~~~~~~~~
-
-Choose **Settings > Remote connections**, click **Add** and select SSH
-or RDP. Each entry can carry a note. For SSH, enter the host, port and
-user name, and a short alias such as ``backup-01`` made of letters,
-digits, periods, hyphens or underscores.
-
-Confirm the host key fingerprint with the server's administrator and
-enter the full value beginning with ``SHA256:``. If the key differs,
-yaca disconnects before sending any credentials.
-
-For password sign-in, leave the key path blank. For RSA, give the
-absolute path of the PEM private key. Passwords and passphrases last
-until yaca exits, and must be entered again after the host or user
-changes. Removing an entry does not touch the remote computer.
-
-Use **Additional connection instructions** below the profile list to
-describe a host. On first use of an SSH alias, yaca sends these
-instructions to the model before it asks for the command again. The
-model also receives them before starting Remote Desktop. Notes stay
-local. Keep passwords and keys out of both.
-
-.. image:: docs/images/en/ssh.png
-   :alt: A new SSH profile: alias, host, fingerprint, key path, password
-   :align: center
-
-The ``ssh`` tool then runs noninteractive commands. If the host has
-``hostname``, this request checks which machine answers.
-
-   Run hostname on backup-01 and report the host name it returns.
-
-The tool accepts only configured aliases, and needs no ``ssh.exe``.
-SSH, PowerShell and Lua share the **Shell and Lua** rule, and none is
-available in **Readonly**.
-
-   **Caution**  Remote output goes to the model and is saved in the
-   conversation. A remote command may keep running after a disconnect.
-
-For RDP, enter the alias, host and port and click **Save**. Then click
-**Remote Desktop**, or ask the model to call ``rdp`` with the alias.
-The Shell rule applies. Windows opens ``mstsc.exe`` for you to sign in
-and operate the desktop. Opening the client neither shares an image
-nor confirms that sign-in succeeded.
-
-After signing in, display the page you want to discuss and hide any
-sensitive content. Select the saved connection and click **Preview**
-and **Get view**. Check the picture and click **Add to draft**. You
-can remove it from the last active chat before sending. Keep the
-client opened by yaca visible. If it cannot provide a view, click
-**Choose image** and select a local PNG or JPEG file.
-
-The main model can request one frame with the ``view`` action of ``rdp``.
-By default, review the picture and click **Send image** or cancel.
-For direct access, select the saved RDP connection, check **Allow
-on-demand images for this RDP profile** and save. The model can then
-request a current frame of that remote window, one at a time. Clear the
-box and save to revoke access. Changing the alias, host or port clears
-the grant. With a grant, ``Std`` allows the primary model to request a
-frame directly in the active chat. ``Readonly`` blocks the request and
-``User`` still applies the Shell rule.
-
-    **Caution**  Images go to the current model and are saved in the
-    chat. Hide sensitive content and check that the model supports
-    images before enabling access. The grant does not include keyboard
-    input, mouse control or continuous sharing.
-
-The second tab of the same page is the **Temporary SSH server**, also
-opened by **Tools > Temporary SSH server**. It lets another computer
-sign in to this one over SSH for a while and work at a command prompt,
-which suits remote assistance on a local network. You can also use yaca
-on the other computer as the SSH client. Add a connection there and
-check the host fingerprint before running a command.
-
-1. Check the **Port** (2222 by default) and the **User name** (the
-   current Windows account by default). Click **Generate** for a random
-   12-character password, or enter your own; if the field is empty, a
-   password is generated at start.
-2. Click **Start**. The status light shows the port in use and, once
-   someone signs in, the number of sessions.
-3. Give the other person one of the **Addresses** with the port, user
-   name, password and **Host fingerprint**, and have them check the
-   fingerprint on the first connection.
-
-Port and user name are saved when the server starts; the password is
-kept in memory only. These fields cannot be changed while the server
-runs, and the server stops when yaca exits. A signed-in user gets a
-``cmd.exe`` command prompt, or can append one command to the ``ssh``
-command line. At most two sessions run at a time. The server accepts
-password sign-in only, offers no file transfer or port forwarding, and
-full-screen programs do not work.
-
-**Current connections** lists client addresses, ports and sign-in states.
-Select a row and click **Disconnect**, or click **Disconnect all**.
-Confirmation ends the listed connections and their running commands.
-The server keeps listening and clients can reconnect.
-
-**Check availability** connects to the server from this computer to
-confirm that it answers. If this computer can connect but others
-cannot, see the **Windows Firewall** line. It checks the local port
-listed in the rule. If the query times out after 30 seconds, click
-**Check availability** again. **Allow** and **Remove rule** need
-administrator rights, and Windows asks for confirmation.
-
-**Allow model control of the SSH server** is selected
-by default. While it is selected, the model can use the ``yaca`` tool
-to read the state, change the port and user name, and start or stop
-the server; starting also requires that the **Shell and Lua** rule of
-the current chat is not blocked. A password generated when the model starts
-the server appears in the chat and is saved with the conversation file.
-
-   **Warning**  Anyone who knows the password can run any command over
-   the network as the account running yaca; when yaca runs as
-   administrator, SSH sessions have administrator rights too. Start the
-   server only when needed, stop it as soon as you are done, and never
-   open the port on an untrusted network.
-
-6.5 View code/text
+6.4 View code/text
 ~~~~~~~~~~~~~~~~~~
 
 Choose **Tools > View code/text...** and select a source file, log or
@@ -1179,7 +930,7 @@ shows the formatted document as described in section 7.5.
 A file dropped on ``yaca.exe`` or named on the command line also opens
 here.
 
-6.6 Git repository
+6.5 Git repository
 ~~~~~~~~~~~~~~~~~~
 
 **Tools > Git repository viewer** shows the branch, commit IDs and up
@@ -1187,7 +938,7 @@ to 100 first-parent commits of a local SHA-1 repository without Git
 installed. Check the path and click **Refresh**. The view is read-only.
 It does not commit, push or synchronize.
 
-6.7 Extracting an archive
+6.6 Extracting an archive
 ~~~~~~~~~~~~~~~~~~~~~~~~~
 
 Choose **Tools > Archive tool** and click **Open archive**. Single-
@@ -1401,7 +1152,7 @@ Double-click the time bar or the text size slider to restore it.
 from 80% to 150%. yaca prefers sans-serif text and monospace code and
 falls back to the fonts available. A star marks a font or size change
 until yaca restarts or the choice is restored. **Auto-highlight code and
-text** is selected by default. See section 6.5.
+text** is selected by default. See section 6.4.
 
 Under **Conversation**, **Message time** places the time beside the
 sender's name or at the right end of that line. **Reasoning** folds the
@@ -1441,14 +1192,14 @@ The words stay visible in every case.
 8.2 Notification sounds
 ~~~~~~~~~~~~~~~~~~~~~~~
 
-**Settings > Sounds** assigns a short tone to each of 24 events in four
+**Settings > Sounds** assigns a short tone to each of 21 events in four
 groups. **Play notification sounds** takes effect after a restart.
 Volume and individual event settings apply at once. Five events are
 off by default. They are message sent, reply started, side answer,
 context compacted and copied.
 
 .. image:: docs/screens/en/sounds.png
-   :alt: Volume, preview buttons and SSH alerts in the Program group
+   :alt: Four groups of sounds, volume control and preview buttons
    :align: center
 
 ==============  ==========================================================
@@ -1462,8 +1213,7 @@ Conversation    Message sent, reply started, side answer, context
                 compacted
 Application     Information, confirmation, warning or error, update
                 available, connection test passed or failed, copied,
-                backup finished, SSH connected, SSH refused,
-                SSH disconnected
+                backup finished
 ==============  ==========================================================
 
 The first three application events sound when an information,
@@ -1480,17 +1230,7 @@ button press until the audio engine starts reading the sound. Remote
 Desktop transport and playback hardware can add further delay.
 
 Tasks use ringing chimes, actions use short knocks, conversations use
-light pitch slides and the application uses steady tones. Two short
-electronic pulses introduce each SSH cue. A rising tone signals a
-connection, two low notes a refusal and a falling tone a disconnection.
-
-The temporary SSH server uses the information tone for starting and
-stopping and the warning tone for faults. The connection cue plays
-when the client identifies itself, before login. A failed login or a
-full server triggers the refusal cue. The disconnect cue plays only
-when a signed-in client leaves.
-Checking availability does not trigger a connection tone. Closing
-Settings leaves cues active.
+light pitch slides and the application uses steady tones.
 
 8.3 Keyboard shortcuts
 ~~~~~~~~~~~~~~~~~~~~~~
@@ -1544,7 +1284,6 @@ command as plain text, start it with two slashes, as in ``//model 2``.
 
 ==========================  ==============================================
 ``/ask``                    Add a space and a question. ``/btw`` also works.
-``/subagent``, ``/sub``      Dispatch a subagent. Add a space and a task.
 ``/std``, ``/readonly``     Switch to standard or read-only mode
 ``/yolo``, ``/user``        Switch to Yolo or User mode
 ``/new``, ``/recent``       Start a chat or open the chat list
@@ -1617,8 +1356,6 @@ The table uses the default ``__yaca__`` as an example.
 ``__yaca__\Archive``          Older files archived with your confirmation
 ``__yaca__\LOG``              Activity logs, split by time or size
 ``__yaca__\AGENTS.md``        Optional instructions for all workspaces
-``__yaca__\sshd_host_key``    Host key of the temporary SSH server, created
-                              on its first start
 ============================  ==============================================
 
 For a workspace at ``C:\Logs``, the XML files are in
@@ -1642,10 +1379,9 @@ these files before working on an unfamiliar project.
 9.2 Archiving and moving data
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-In ``config.ini``, the ``[Yaca]`` section uses ``Format=3``. Model
+In ``config.ini``, the ``[Yaca]`` section uses ``Format=1``. Model
 connections occupy consecutive sections from ``[Connection.1]``, each
-with its own proxy and timeout. Number remote connections from
-``[Remote.1]``. Do not change the format number by hand.
+with its own proxy and timeout.
 
 If yaca reports an incompatible format at startup, review the listed
 items before you choose. After archiving the settings, set up the
@@ -1764,11 +1500,6 @@ PowerShell not found          Try both names in section 6. Otherwise use
                               Windows commands or the built-in Lua.
 Model did not change          Use the list beside **Send**. A running task
                               keeps the model it started with.
-SSH tool unavailable          Check the mode, alias and fingerprint. A
-                              password is needed again after each start.
-SSH server unreachable        Confirm with **Check availability** that this
-                              computer can connect, then allow the port on
-                              the **Windows Firewall** line.
 Settings or chats not saved   Check write access, free space and XML size.
                               If another window changed the file, keep a
                               copy of your draft before reopening it.
@@ -1817,7 +1548,7 @@ use, ``yaca.exe`` runs on its own without exporting these files.
    :align: left
 
 The program and its build use Lua, LuaInstaller, MinGW-w64, Mbed TLS,
-Mozilla CA, libssh2, Expat, MD4C, libarchive, zlib, SQLite, LPeg, PCRE2
+Mozilla CA, Expat, MD4C, libarchive, zlib, SQLite, LPeg, PCRE2
 and libyaml. The Lua logo is copyright © 1998 Lua.org, graphic design
 by Alexandre Nakonechnyj. The MinGW-w64 logo by Dave Gauer is licensed
 under CC BY-SA 4.0. Other projects either have no logo or ask for

@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-13
+Date: 2026-12-21
 File: operations.lua
 Description: Execute typed Yaca actions on live documents and settings without simulating user input, bypassing approvals or exporting credentials.
 ]]
@@ -19,60 +19,7 @@ local appearance = require("yaca.ui.appearance")
 local navigation = require("yaca.ui.navigation")
 local preferences = require("yaca.ui.preferences")
 local t = require("yaca.i18n").t
-local sshd = require("yaca.sshd")
 local M = {}
-
--- Run one temporary SSH server action for the yaca tool.
---@param host table Application with the shared settings.
---@param value string status, check, start, stop, port=N or user=NAME.
---@return string Compact result, including the generated password after a start.
---@return boolean True when the action failed or was refused.
---@effect May save Port or User, or start or stop the listener.
-local function ssh_server(host, value)
-    local settings = host.settings
-    if settings.sshd_model == false then return "The user has not allowed the model to control the SSH server.", true end
-    -- Summarize the server without its password.
-    --@param first string Leading line.
-    --@return string Several key=value lines.
-    local function describe(first)
-        local state = sshd.status()
-        local rows = { first, "running=" .. tostring(state.running),
-            "port=" .. (state.running and state.port or settings.sshd_port or sshd.DEFAULT_PORT),
-            "user=" .. ((settings.sshd_user or "") ~= "" and settings.sshd_user or sshd.default_user()) }
-        if state.running then rows[#rows + 1] = "sessions=" .. state.sessions end
-        rows[#rows + 1] = "addresses=" .. table.concat(sshd.addresses(), ",")
-        rows[#rows + 1] = "fingerprint=" .. (sshd.fingerprint(settings) or "created on the first start")
-        if state.last_error ~= "" then rows[#rows + 1] = "last_error=" .. state.last_error end
-        return table.concat(rows, "\n")
-    end
-    local state = sshd.status()
-    if value == "status" then return describe("SSH server"), false end
-    if value == "check" then
-        if not state.running then return "The server is not running.", true end
-        local banner, reason = sshd.check(state.port)
-        if not banner then return "No answer on this computer: " .. tostring(reason), true end
-        return "Answers on 127.0.0.1:" .. state.port .. " with " .. banner ..
-            ". Other computers also need the Windows Firewall rule, which the user can add on the Remote connections page.", false
-    end
-    if value == "stop" then
-        if state.running then sshd.stop() end
-        return describe("Stopped."), false
-    end
-    if value == "start" then
-        if state.running then return describe("Already running."), false end
-        local port = settings.sshd_port or sshd.DEFAULT_PORT
-        local user = (settings.sshd_user or "") ~= "" and settings.sshd_user or sshd.default_user()
-        local password = sshd.password ~= "" and sshd.password or sshd.generate()
-        local ok, err = sshd.start(settings, port, user, password)
-        if not ok then return "Cannot start: " .. tostring(err), true end
-        return describe("Started. password=" .. password .. " (valid until yaca exits; give it only to the user)"), false
-    end
-    if state.running then return "Stop the server before changing its port or user.", true end
-    local port, user = tonumber(value:match("^port=(%d+)$")), value:match("^user=(.+)$")
-    local ok, err = config.change(settings, port and { sshd_port = port } or { sshd_user = user })
-    if not ok then return tostring(err), true end
-    return describe("Saved."), false
-end
 
 -- Resolve positions to live objects without reading credentials, editable text or conversation bodies.
 --@param host table Application holding the current tab order and public lists.
@@ -305,7 +252,6 @@ function M.perform(chat, action, value)
     local deck, menu = host.tabs, window.MENU
     local contents = listing(chat, action, value)
     if contents then return contents, false end
-    if action == "ssh_server" then return ssh_server(host, value or "status") end
     if host.minimized or kit.modal() then return "A modal dialog or minimized window is waiting for the user.", true end
     if not chat.tab.selected and chat.controlled ~= deck.active then return "Select the originating chat first.", true end
     local pos, active = tonumber(value), deck.active
