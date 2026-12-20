@@ -266,7 +266,7 @@ build\host\lua.exe -e "require('yaca.test').isolate('.',true)" ^
 |---|---|
 | `yaca.exe --selftest-core <目录> <报告>` | 在临时目录里检查本地基础工具：中文路径、编辑、搜索、`cmd` 输出、超时终止、Lua |
 | `yaca.exe --selftest-net <URL> <报告> [代理]` | 内置 HTTPS 客户端完成一次 GET |
-| `yaca.exe --selftest-ui <目录>` | 默认在输出目录下新建随机命名的临时配置。捕获主窗口、各设置页、文本查看器等窗口及标签页 BMP 并逐张做布局审计，核对导引“入门 12 章 + 进阶 19 个主题”、解码 40 幅配图，报告写出 `guide chapters`、`layout issues` 和 `result=` 行 |
+| `yaca.exe --selftest-ui <目录>` | 默认在输出目录下新建随机命名的临时配置。捕获主窗口、各设置页、文本查看器等窗口及标签页 BMP 并逐张做布局审计，核对导引“入门 13 章 + 进阶 19 个主题”、解码 40 幅配图，报告写出 `guide chapters`、`layout issues` 和 `result=` 行 |
 | `yaca.exe --lua-stdio <指令上限> [extended]` | Lua 工具的子进程入口：从标准输入读取脚本，`extended` 时开放扩展库。可直接用于在目标机上验证 sqlite、re、csv、date 等模块 |
 | `yaca.exe --selftest-agent <接口> <openai\|anthropic> <目录> <报告>` | 对一个模型接口跑完整一轮：流式、工具调用、确认、回传结果 |
 
@@ -387,16 +387,23 @@ PNG 到各自的测试目录。检查不含私人路径和凭据、示例脚本�
 运行界面自检核对导引插图。将最后一项换为 `actions` 可检查自定义
 数据目录的切换、输入留存及压缩滑块连续变化后的保存，不会搬移数据。
 
-完整图集在已登录的测试会话内生成。下面两条命令依次运行，输出目录须为空缺。
+完整图集在已登录的测试会话内生成。下面三条命令依次运行，输出目录须为空缺。
 
 ```text
 build\host\lua.exe -e "require('yaca.test').isolate('.')" test/manual_screens.lua build/out/yaca.exe stills
 build\host\lua.exe -e "require('yaca.test').isolate('.')" test/manual_motion.lua build/out/yaca.exe movies
+build\host\lua.exe -e "require('yaca.test').isolate('.')" test/manual_details.lua build/out/yaca.exe details
 ```
 
-每种语言有 21 张静态图。`sounds.png` 放在 `docs/screens/<语言>/`，
-供仓库和离线 HTML 阅读。
+每种语言的 `stills` 中，`sounds.png` 放在 `docs/screens/<语言>/`，
 其余 20 张放在 `docs/images/<语言>/`，随 README 编进上手导引。
+`details` 中的 20 张补图也放到 `docs/screens/<语言>/`，供仓库和离线 HTML 阅读。
+补图脚本的第三个参数是全新的示例目录，第四个参数可以单独选择
+`files`、`pages`、`chat`、`actions` 或 `guide`。管理员标记截图只在测试账户
+已经提升权限时生成。手册页须在最终程序上重拍，核对中英文目录与查找结果。
+若输入法辅助进程占用临时目录，核对原窗口已退出后，按第四个参数分组
+重拍，分别使用新输出目录。抓图使用隔离桌面，不给 `isolate` 传第二个参数。
+资料页和正文插图的语言、文件和顺序由 `test/desktop.lua` 核对。
 导引以 `main` 代替 `task` 录像。高 DPI 抓图按整数倍缩至 96 DPI，
 收敛到 256 色后保存，控制程序体积。
 
@@ -437,7 +444,7 @@ gcc -Os -std=gnu11 -march=i686 -static -static-libgcc -mwindows `
 `welcome.png` 和 `task.png` 两段 APNG，复制到 `docs/motion/<语言>/`。录像只用于
 GitHub 和离线 HTML，导引解析器只收 `docs/images/` 下的图。`tools/png.lua` 的
 录制器只保留上一帧，后续帧只存变化的矩形，未变的像素透明并以 OVER 叠加。
-两个脚本都临时占用 `C:\YacaSample`，结束时删除，须在可抓图的桌面上依次运行。
+三个脚本都临时占用 `C:\YacaSample`，结束时删除，须在可抓图的桌面上依次运行。
 
 ## 检查用户文档
 

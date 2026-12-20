@@ -670,6 +670,57 @@ local function lines_starting(body, pattern)
     return count
 end
 
+-- Check both published manuals, including the extra screenshots that stay out of the executable.
+--@param none Uses the repository copies of the bilingual RST and their local illustrations.
+--@return nil No return value.
+--@effect Reads both handbooks and checks the referenced local files.
+--@error Rejects missing chapters, mismatched section numbers, misplaced figures or absent PNGs.
+test("bilingual README chapters and screenshots", function()
+    local guide = require("yaca.ui.help")
+    local reference
+    for _, lang in ipairs({ "zh", "en" }) do
+        local file <close> = assert(io.open(lang == "zh" and "README-zh.rst" or "README.rst", "rb"))
+        local source = util.lf(file:read("a"))
+        local chapters, sequence, pictures = guide.chapters(source), {}, 0
+        equal(#chapters, 13)
+        equal(chapters[11].title, lang == "zh" and "11. 内置手册" or "11. The built-in manual")
+        assert(chapters[11].body:find("Sysnative", 1, true))
+        for index, chapter in ipairs(chapters) do
+            assert(chapter.title:find("^" .. index .. "%. "))
+            pictures = pictures + #chapter.figures
+        end
+        equal(pictures, 20)
+        local section, access, manual = nil, false, false
+        local lines = util.lines(source)
+        for i, line in ipairs(lines) do
+            -- A wrapped size such as 6.8 MB can also start a line. Only RST headings have a rule.
+            local rule = lines[i + 1] or ""
+            local number = rule:match("^~+$") and line:match("^(%d+%.%d+) ")
+                or rule:match("^%-+$") and line:match("^(%d+)%. ")
+            if number then
+                section = number
+                sequence[#sequence + 1] = number
+            end
+            local path = line:match("^%.%. image:: (.+)$")
+            if path then
+                local group, language, name = path:match("^docs/(%a+)/(%a+)/([%w_]+%.png)$")
+                if group then
+                    equal(language, lang)
+                    sequence[#sequence + 1] = group .. "/" .. name
+                    if section == "5.4" and name == "access.png" then access = true end
+                    if section == "11" and name == "guide.png" then manual = true end
+                end
+                local stat = assert(native.fs_stat(path), path)
+                assert(not stat.dir and stat.size > 0, path)
+            end
+        end
+        assert(access and manual)
+        local actual = table.concat(sequence, " ")
+        if reference then equal(actual, reference) end
+        reference = actual
+    end
+end)
+
 -- Ensure both guide books are complete, render as native text and correspond line for line in structure.
 --@param none No arguments.
 --@return nil No return value.

@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-15
+Date: 2026-12-21
 File: illustration.lua
 Description: Check guide pictures, retained selections, wheel boundaries and persisted manual or automatic navigation in both languages.
 ]]
@@ -16,7 +16,7 @@ for _, language in ipairs({ "zh", "en" }) do
     --@param root string Fresh executable directory.
     --@param data string Generated preferences.
     --@return nil No return value.
-    --@effect Uses the program's own bundled picture without reading the network or a user conversation.
+    --@effect Opens the embedded illustration and manual chapter without reading user data or the network.
     --@error Rejects missing navigation, stale content, a shifted viewport or a replaced selection.
     f.case("Illustration round trip " .. language, function(root, data)
         f.configure(data, nil, nil, language)
@@ -36,11 +36,14 @@ for _, language in ipairs({ "zh", "en" }) do
             "the introduction and the first heading must both be visible")
         for pass = 1, 2 do
             op(rich, "highlight", 3, 8)
-            op(rich, "scrollbar", 6)
-            f.wait(95)
+            -- The English introduction wraps past the first screen. The figure is the last
+            -- illustration above the caption and two short paragraphs in both languages.
+            op(rich, "scrollbar", 7)
+            f.wait(180)
             local line = op(rich, "first_line")
+            assert(line > 0, "the guide did not scroll to the illustration")
             local l, top, right, bottom = op(rich, "bounds")
-            assert(op(rich, "point", 1, (right - l) // 2, (bottom - top) * 4 // 5) == 1)
+            assert(op(rich, "point", 1, (right - l) // 2, (bottom - top) // 2) == 1)
             f.wait(410)
             local button = assert(f.find(page, "Button", zoom), "actual image point did not open a preview")
             assert(op(automatic, "visible") == 0 and op(shortcuts, "visible") == 0)
@@ -65,7 +68,10 @@ for _, language in ipairs({ "zh", "en" }) do
         for i = 2, total + 2 do
             if op(topics, "option", i) == t("guide_advanced") then boundary = i break end
         end
-        assert(boundary and not f.find(page, "Button", t("guide_advanced")))
+        assert(boundary == 15 and not f.find(page, "Button", t("guide_advanced")))
+        op(topics, "row", 12)
+        f.control(page, "Static", "11 / " .. total)
+        f.expect(page, "Sysnative")
         op(topics, "row", boundary - 1)
         f.control(page, "Static", (boundary - 2) .. " / " .. total)
         op(rich, "scrollbar", 7)

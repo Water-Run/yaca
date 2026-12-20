@@ -20,6 +20,9 @@
 # 兼容性底线
 
 - 产物是一个 32 位 `yaca.exe`，从 Windows XP SP3 到 Windows 11 都要能运行。
+- 最终的 `yaca.exe` 必须小于 10 MB（10,000,000 字节）。构建和发行打包
+  均按文件实际字节数检查，达到上限即失败。README 只注明当前版本的
+  实际体积，不写体积上限、构建检查或其他项目内部约束。
 - 只用 XP 已有的 API；更新的 API 必须运行时探测。构建脚本的 PE 审计必须通过。
 - Windows XP SP3 和 Windows 7 SP1 只做逻辑验证。旧系统实机验证使用 Windows
   Server 2008，通过 `ssh jump` 后执行 `ssh win2008` 登录。
@@ -67,8 +70,10 @@
 - 两种语言的 README 章节编号与内容一一对应。
 - 上手导引的“入门”由 README 构建：须恰有 20 幅插图（`docs/images` 下 19 幅，
   加上以 `main` 代替的 `task` 录像），`:alt:` 只占一行。进阶主题按编号和标题引用
-  第 3、5、6、9 章及 3.1、4.1、5.1、5.2、5.4、6.4、7.1 至 7.5 节，改动时同步
+  第 3、5、6、9 章及 3.1、3.2、4.1、5.1、5.2、5.4、6.4、7.1 至 7.5 节，改动时同步
   `src/yaca/ui/` 下的 `advanced.lua` 和 `*_book.lua`。
+- README 第 11 章介绍内置手册。额外的界面示例放在 `docs/screens/<语言>/`，
+  中英文按相同的顺序配图，不另占内置插图名额。
 - 发布状态：未发布时 README.rst 与 THIRD_PARTY_NOTICES.rst 的“Status”字段须含
   “Target qualification pending”，README-zh.rst 的“状态”字段须含
   “目标资格验证待完成”。目前靠人工检查。
@@ -81,5 +86,5 @@
 和清单的程序版本补齐为 `x.y.0.0`，显示字符串仍为 `x.y`。
 修改版本时同步 `src/yaca/app.lua`、`native/yaca.rc`、
 `native/yaca.manifest`、`src/yaca/http.lua` 的 User-Agent、三份用户文档的标题，
-以及两份 README 第 11 章的发行路径。
+以及两份 README 第 12 章的发行路径。
 `src/yaca/context.lua` 的 `VERSION` 是对话目录的格式版本，不随程序版本改动。

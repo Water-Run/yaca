@@ -153,7 +153,7 @@ Settings temporarily hides navigation.
 在原电脑上把存储方式改为 **密码加密**；到新电脑上解锁并测试连接之后，再处理
 原来的副本。
 
-**另请参阅**  数据位置与恢复出厂设置；入门 3.1“填写连接设置”。
+**另请参阅**  数据位置与恢复出厂设置；入门 3.1“填写连接设置”和 3.2“API Key 的三种保存方式”。
 ]] },
       en = { "Storing and unlocking keys", [[
 The API key of each model connection can be stored in one of three ways,
@@ -202,8 +202,8 @@ original computer. Before taking yaca elsewhere, switch the connection to
 **Password encryption** on the original computer. Unlock and test it on the
 new computer before discarding the old copy.
 
-**See also**  Data location and factory reset; Basics, section 3.1,
-"Connection details".
+**See also**  Data location and factory reset; Basics, sections 3.1,
+"Connection details", and 3.2, "Three ways to store an API key".
 ]] } },
 
     { id = "prompts",

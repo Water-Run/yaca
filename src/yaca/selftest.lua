@@ -179,7 +179,7 @@ function M.ui(app_module, directory)
         --@param filename string Output bitmap.
         --@return nil No return value.
         --@effect Opens and captures an embedded page, then closes it.
-        --@error Raises if navigation fails to activate a non-chat page.
+        --@error Raises on missing pages, guide chapters, unreadable article text or missing image resources.
         local function page(command, filename)
             app.menu(command)
             pause(320)
@@ -194,7 +194,7 @@ function M.ui(app_module, directory)
                     local chapters = books[1]
                     local count = 0
                     for _, chapter in ipairs(chapters) do count = count + #chapter.figures end
-                    assert(#chapters >= 12 and #books[2] == #require("yaca.ui.handbook").ORDER and count == 20,
+                    assert(#chapters == 13 and #books[2] == #require("yaca.ui.handbook").ORDER and count == 20,
                         "incomplete embedded manual")
                     for _, group in ipairs(books) do
                         for _, item in ipairs(group) do
