@@ -81,6 +81,7 @@ gdi32.dll SetStretchBltMode
 gdi32.dll SetTextColor
 gdi32.dll SetViewportOrgEx
 gdi32.dll StretchBlt
+gdi32.dll StretchDIBits
 gdi32.dll TextOutW
 kernel32.dll AreFileApisANSI
 kernel32.dll AssignProcessToJobObject

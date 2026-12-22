@@ -1,6 +1,6 @@
 /*
 Author: WaterRun
-Date: 2026-12-15
+Date: 2026-12-22
 File: mark.c
 Description: Rasterizes the logo's circular layers at the actual control resolution. The orbital position, eyelids and gaze share one clock.
 */
@@ -127,16 +127,20 @@ void yaca_release_mark(void)
 
 /* Draw one frame from the same circles used to create the static icon.
  * @param dc HDC Owner-draw destination.
- * @param size int Edge length in pixels.
+ * @param bounds RECT Full control rectangle in destination pixels.
  * @param pose const_yaca_pose* Orbital position and expression.
  * @param background COLORREF Control background.
  * @param pointer const_POINT* Mouse position in control pixels, or NULL to follow the other face.
- * @return void result No return value. An invalid size or failed allocation leaves the background intact.
- * @effect Paints the complete frame in one transfer to avoid partially drawn faces.
+ * @return void result No return value. Empty rectangles and allocation failures leave the previous frame untouched.
+ * @effect Publishes background and artwork together, clipping a rounding pixel or scaling oversized frames.
  * @ownership Reuses the cached layers and the frame plane until the mark is destroyed.
  */
-void yaca_draw_mark(HDC dc, int size, const yaca_pose *pose, COLORREF background, const POINT *pointer)
+void yaca_draw_mark(HDC dc, RECT bounds, const yaca_pose *pose, COLORREF background, const POINT *pointer)
 {
+  int width = bounds.right - bounds.left, height = bounds.bottom - bounds.top;
+  if (width <= 0 || height <= 0) return;
+  /* Scaling the two edges of a logical square can leave its physical sides one pixel apart. */
+  int edge = max(width, height), size = min(edge, 512);
   BITMAPINFO info;
   DWORD *pixels;
   DWORD base = RGB(GetBValue(background), GetGValue(background), GetRValue(background));
@@ -144,7 +148,6 @@ void yaca_draw_mark(HDC dc, int size, const yaca_pose *pose, COLORREF background
   double x = artwork[5].x - artwork[0].x, y = artwork[5].y - artwork[0].y;
   int dark = GetRValue(background) < 128;
   size_t i;
-  if (size < 1 || size > 512) return;
   size_t count = (size_t)size * size;
   if (frame_count < count) {
     DWORD *larger = realloc(frame, count * sizeof(DWORD));
@@ -222,8 +225,8 @@ void yaca_draw_mark(HDC dc, int size, const yaca_pose *pose, COLORREF background
       if (pointer) {
         /* Aim each pupil from its own moving eye. Approach the middle continuously
            when the pointer passes through the eye, and never cross the iris. */
-        double x_to = pointer->x * 304.0 / size - 24 - (layer.x - px);
-        double y_to = pointer->y * 304.0 / size - 24 - (layer.y - py);
+        double x_to = pointer->x * 304.0 / (edge == size ? size : width) - 24 - (layer.x - px);
+        double y_to = pointer->y * 304.0 / (edge == size ? size : height) - 24 - (layer.y - py);
         double distance = sqrt(x_to * x_to + y_to * y_to);
         double radius = sqrt(px * px + py * py);
         double weight = radius / max(distance, radius * 1.3);
@@ -242,5 +245,8 @@ void yaca_draw_mark(HDC dc, int size, const yaca_pose *pose, COLORREF background
   info.bmiHeader.biPlanes = 1;
   info.bmiHeader.biBitCount = 32;
   info.bmiHeader.biCompression = BI_RGB;
-  SetDIBitsToDevice(dc, 0, 0, size, size, 0, 0, 0, size, pixels, &info, DIB_RGB_COLORS);
+  if (edge == size)
+    SetDIBitsToDevice(dc, bounds.left, bounds.top, width, height, 0, 0, 0, size, pixels, &info, DIB_RGB_COLORS);
+  else
+    StretchDIBits(dc, bounds.left, bounds.top, width, height, 0, 0, size, size, pixels, &info, DIB_RGB_COLORS, SRCCOPY);
 }

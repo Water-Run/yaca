@@ -442,14 +442,14 @@ typedef struct yaca_pose {
 
 /* Render one orbital frame in an owner-drawn logo control.
  * @param dc HDC Destination device context.
- * @param size int Edge length in physical pixels.
+ * @param bounds RECT Destination rectangle after scaling the control edges.
  * @param pose const_yaca_pose* Position, eyelid and gaze values.
  * @param background COLORREF Solid background color.
  * @param pointer const_POINT* Mouse position relative to this mark, or NULL for the scripted gaze.
  * @return void result No return value.
- * @effect Paints directly into the supplied context.
+ * @effect Copies the completed background and artwork to the supplied context in one operation.
  */
-void yaca_draw_mark(HDC dc, int size, const yaca_pose *pose, COLORREF background, const POINT *pointer);
+void yaca_draw_mark(HDC dc, RECT bounds, const yaca_pose *pose, COLORREF background, const POINT *pointer);
 
 /* Resolve application motion without treating an RDP window optimization as a user opt-out.
  * @param enabled int Application animation preference.

@@ -49,7 +49,7 @@ Description: Win32 UI binding, including DPI-scaled drawing for native buttons a
  * @field UI_SLIDER int Horizontal trackbar with a per-control range, tick spacing and default.
  * @field UI_STEPPER int Native up-down buddy for a range-checked integer edit.
  * @field UI_GUTTER int Read-only line numbers adjacent to a native source editor.
- * @field UI_LOGO int Static application icon drawn at the view's requested size.
+ * @field UI_LOGO int Owner-drawn orbital mark with its own complete frame buffer.
  */
 typedef enum ui_kind {
   UI_WINDOW,
@@ -2070,13 +2070,13 @@ static LRESULT paint_item(const DRAWITEMSTRUCT *item)
   } else if (handle->kind == UI_GUTTER) {
     paint_numbers(handle, item);
   } else if (handle->kind == UI_LOGO) {
-    int size = item->rcItem.bottom - item->rcItem.top;
-    COLORREF bg = palette(CANVAS, COLOR_WINDOW);
-    fill_area(item->hDC, &item->rcItem, bg);
+    /* The cached frame includes its background. Clearing the live DC here exposes
+       a blank control while the eyes and satellite are still being rasterized. */
     POINT local_pointer = gaze_screen;
     int follow = g_motion && !handle->flag && gaze_root && !g_resizing_frame &&
         gaze_root == GetAncestor(handle->window, GA_ROOT) && ScreenToClient(handle->window, &local_pointer);
-    yaca_draw_mark(item->hDC, size, &handle->pose, bg, follow ? &local_pointer : NULL);
+    yaca_draw_mark(item->hDC, item->rcItem, &handle->pose, palette(CANVAS, COLOR_WINDOW),
+                   follow ? &local_pointer : NULL);
   } else if (handle->kind == UI_COMBO || handle->reorder || handle->density) {
     paint_row(handle, item);
   } else if (handle->kind == UI_LIST) {

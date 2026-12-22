@@ -1,8 +1,8 @@
 --[[
 Author: WaterRun
-Date: 2026-12-15
+Date: 2026-12-22
 File: gaze.lua
-Description: Check orbital motion and two-axis gaze on the private About and welcome pages, including policy changes.
+Description: Check uninterrupted logo painting, orbital motion and two-axis gaze on the private Appearance, About and welcome pages.
 ]]
 
 package.path = "src/?.lua;" .. package.path
@@ -54,7 +54,7 @@ local function logo(parent)
         local kind = op(child, "class")
         if kind == "Static" then
             local left, top, right, bottom = op(child, "bounds")
-            if right - left == bottom - top and right - left >= 60 then return child end
+            if math.abs((right - left) - (bottom - top)) <= 1 and right - left >= 60 then return child end
         elseif kind == "YacaWindow" then
             local mark = logo(child)
             if mark then return mark end
@@ -94,6 +94,28 @@ local function sample(mark, x, y, tag)
     assert(count >= 3, "missing pupil " .. tag)
     print(tag, w, sx / count, sy / count)
     return sx / count, sy / count
+end
+
+-- Inspect the GDI writes of successive pointer-driven paints, including the interval before
+-- the new bitmap reaches the destination. A finished screenshot would miss an earlier erase.
+--@param mark integer Visible logo on the private desktop.
+--@param page string Name of the page under test.
+--@return nil No result.
+--@effect Moves only the fixture pointer and records each synchronous client paint in memory.
+--@error Rejects a missing, partial or multiple frame, or any separate background write.
+local function sweep(mark, page)
+    local edge = op(mark, "width")
+    local total, extra = 0, 0
+    for step = 0, 23 do
+        local x = step * (edge - 1) // 23
+        op(mark, "pointer", x, step % 2 == 0 and 1 or edge - 2)
+        wait(20)
+        local frames, writes = driver.mark_paint(mark)
+        assert(frames == 1, page .. ": " .. frames .. " full frames, " .. writes .. " other writes")
+        total, extra = total + frames, extra + writes
+    end
+    print("mark paints", page, edge, total, "extra writes", extra)
+    assert(extra == 0, page .. ": " .. extra .. " intermediate GDI writes across " .. total .. " frames")
 end
 
 -- Record a full cycle from the real logo control, moving only the fixture's client coordinates.
@@ -139,6 +161,19 @@ local function visit()
         wait(150)
     end
     local first = deck.active
+    app.menu(menu.appearance)
+    wait(320)
+    local preview = assert(logo(main), "missing Appearance preview")
+    sweep(preview, "Appearance")
+    local model = assert(deck.active.mark)
+    motion.stop(model)
+    native.ui_orbit(model.hero, 0, 0, 0, 0, 1, 1)
+    local left, up = sample(preview, -1, -1, "preview-left")
+    local right, down = sample(preview, 1, 1, "preview-right")
+    assert(left < -1 and up < -1 and right > 1 and down > 1, "Appearance tracking stalled")
+    print("Appearance paint and gaze PASS")
+    tabs.select(first)
+    wait(140)
     app.menu(menu.about)
     wait(240)
     local tab = deck.active
@@ -148,6 +183,7 @@ local function visit()
     wait(310)
     assert(view.pose[1] ~= turn and view.stop_motion, "About orbit stalled")
     local mark = assert(logo(main), "missing about logo")
+    sweep(mark, "About")
     if arg[3] == "record" then record(mark) end
     motion.stop(view)
     native.ui_orbit(view.hero, 0, 0, 0, 0, 1, 1)
@@ -175,6 +211,7 @@ local function visit()
     wait(160)
     assert(not view.stop_motion and not view.shown)
     local welcome = assert(logo(main), "missing welcome mark")
+    sweep(welcome, "Welcome")
     local wx = sample(welcome, -1, -1, "welcome")
     assert(wx < -1)
     tabs.select(tab)
@@ -188,6 +225,13 @@ local function visit()
     appearance.apply(app)
     wait(120)
     assert(view.stop_motion)
+    -- Exercise fractional-DPI edge rounding and the bounded raster on very large displays.
+    motion.stop(view)
+    for _, pair in ipairs({ { 97, 96 }, { 96, 97 }, { 540, 540 } }) do
+        assert(op(mark, "resize", pair[1], pair[2]) == 1)
+        local frames, writes = driver.mark_paint(mark)
+        assert(frames == 1 and writes == 0, "incomplete scaled logo " .. pair[1] .. "x" .. pair[2])
+    end
     print("About and welcome motion PASS")
     native.ui_quit(0)
 end

@@ -807,6 +807,63 @@ static int deflate_data(lua_State *L)
   return 1;
 }
 
+/* Record a real logo paint in memory. A final screenshot cannot expose a background fill
+ * that Windows displayed before copying the finished mark.
+ * @param L lua_State* Visible owner-drawn static on the private display thread.
+ * @return int result Two counts: complete bitmap transfers and other writes to the destination.
+ * @effect Requests a client paint including background erasure, without moving the pointer.
+ * @ownership Releases the recording DC, its metafile and the copied records before returning.
+ * @error Rejects a foreign window or an incomplete GDI recording.
+ */
+static int mark_paint(lua_State *L)
+{
+  HWND window = (HWND)(INT_PTR)luaL_checkinteger(L, 1);
+  RECT bounds;
+  luaL_argcheck(L, private_desktop && owned(window) && GetWindowThreadProcessId(window, NULL) == GetCurrentThreadId()
+      && IsWindowVisible(window) && GetClientRect(window, &bounds), 1, "expected a private visible logo");
+  HDC dc = CreateEnhMetaFileW(NULL, NULL, NULL, NULL);
+  if (!dc) return luaL_error(L, "cannot record logo paint");
+  SendMessageW(window, WM_PRINT, (WPARAM)dc, PRF_CLIENT | PRF_ERASEBKGND);
+  HENHMETAFILE recording = CloseEnhMetaFile(dc);
+  if (!recording) return luaL_error(L, "cannot finish logo recording");
+  UINT size = GetEnhMetaFileBits(recording, 0, NULL);
+  BYTE *data = size ? malloc(size) : NULL;
+  int ok = data && GetEnhMetaFileBits(recording, size, data) == size;
+  DeleteEnhMetaFile(recording);
+  int frames = 0, writes = 0;
+  for (UINT pos = 0; ok && pos < size;) {
+    if (size - pos < sizeof(EMR)) { ok = 0; break; }
+    const EMR *record = (const EMR *)(data + pos);
+    if (record->nSize < sizeof(EMR) || record->nSize > size - pos) { ok = 0; break; }
+    switch (record->iType) {
+    case EMR_SETDIBITSTODEVICE: {
+      const EMRSETDIBITSTODEVICE *copy = (const EMRSETDIBITSTODEVICE *)record;
+      if (record->nSize >= sizeof(*copy) && copy->cxSrc == bounds.right && copy->cySrc == bounds.bottom
+          && copy->xDest == 0 && copy->yDest == 0) ++frames;
+      else ++writes;
+      break;
+    }
+    case EMR_STRETCHDIBITS: {
+      const EMRSTRETCHDIBITS *copy = (const EMRSTRETCHDIBITS *)record;
+      if (record->nSize >= sizeof(*copy) && copy->cxDest == bounds.right && copy->cyDest == bounds.bottom
+          && copy->xDest == 0 && copy->yDest == 0) ++frames;
+      else ++writes;
+      break;
+    }
+    case EMR_BITBLT: case EMR_STRETCHBLT: case EMR_RECTANGLE:
+    case EMR_FILLRGN: case EMR_POLYGON: case EMR_POLYGON16: case EMR_EXTTEXTOUTW:
+      ++writes;
+      break;
+    }
+    pos += record->nSize;
+  }
+  free(data);
+  if (!ok) return luaL_error(L, "invalid logo recording");
+  lua_pushinteger(L, frames);
+  lua_pushinteger(L, writes);
+  return 2;
+}
+
 /* Capture one owned window with PrintWindow in top-down RGB scanlines.
  * @param L lua_State* Test window handle and optional request to verify in-process document output.
  * @return int result Pixel width, height and PNG-ready RGB rows with filter byte zero.
@@ -975,6 +1032,7 @@ int luaopen_yaca_test(lua_State *L)
   static const luaL_Reg methods[] = {
     {"isolate", isolate},
     {"legacy_uptime", legacy_uptime}, {"picture_size", picture_size},
+    {"mark_paint", mark_paint},
     {"paste_sample", paste_sample},
     {"private_paste", private_paste},
     {"observe_self", observe_self},

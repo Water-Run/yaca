@@ -44,7 +44,8 @@ for _, item in ipairs({ "zh light 96 930", "en dark 120 930", "zh dark 144 795",
     add("motion-" .. item:match("%d+"), "指针移动、反向选择与后台切换", "display",
         "transitions", item, "transition endpoints PASS")
 end
-add("gaze", "关于页与欢迎页的轨道和双眼跟随", "display", "gaze", "zh dark shots", "About and welcome motion PASS")
+add("gaze", "外观预览、关于页与欢迎页的完整重绘和跟随", "display", "gaze", "zh dark shots", "About and welcome motion PASS")
+add("gaze-light", "浅色外观预览与双眼跟随", "display", "gaze", "zh light shots", "About and welcome motion PASS")
 add("checks-zh", "关闭动画时复选框无需悬停恢复", "display", "choice_paint", "zh light 192", "choice repaint PASS")
 add("checks-en", "恢复动效和复选框标题改名", "display", "choice_paint", "en dark 120", "choice repaint PASS")
 add("symbols", "标签栏与工具图标的边界和对比度", "display", "symbols", "en dark shots", "symbol coverage PASS")
