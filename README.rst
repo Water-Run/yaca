@@ -78,12 +78,12 @@ supplied the replies.
 2. Requirements and installation
 --------------------------------
 
-2.1 What you need
-~~~~~~~~~~~~~~~~~
+2.1 System requirements
+~~~~~~~~~~~~~~~~~~~~~~~
 
 =============  =============================================================
-Windows        Windows 2000 through Windows 11 (x86 or x64). That's the
-               Windows NT family. Windows Me and Windows CE don't qualify.
+Windows        Windows 2000 through Windows 11, x86 or x64. Windows Me
+               and Windows CE are not supported.
 Storage        A writable folder with room for settings and conversations.
                By default it sits beside the program (section 9.1).
 Model          An OpenAI-compatible or Anthropic Messages service with
@@ -91,62 +91,61 @@ Model          An OpenAI-compatible or Anthropic Messages service with
 Connection     Access to the service, directly or through an HTTP proxy.
 =============  =============================================================
 
-As you might have guessed, the 6.8 MB doesn't include a model or an API
-key. You'll have to supply your own connection. Take your pick of
-providers. For those with a preset, select a model, fill in your API key
-and that's about it.
+yaca doesn't include a model or an API key. You need a model connection
+of your own. Common providers have presets, so it's enough to select a
+model and enter your API key.
 
-Where possible, yaca lets Windows look after the key. If you carry yaca
-on a USB drive and would rather avoid typing in an API key on every PC
-you visit, use password encryption. There's also plain text, if you're
-feeling generous enough to pay for somebody else's API calls. Section 3.2
-covers all three.
+There are three ways to store the key. For use on one computer, choose
+Windows protection. For a USB drive used on several computers, choose
+password encryption. Plain text is only suitable for short tests.
+Section 3.2 describes the differences.
 
-Do check the clock on an old PC. You can have all the right root
-certificates and still fail a certificate check if the date is wrong.
+The clock on an old machine is often wrong. If it's too far off,
+certificate checks will fail, so set it before you connect.
 
 2.2 Starting yaca
 ~~~~~~~~~~~~~~~~~
 
-Put ``yaca.exe`` in a writable folder, say ``D:\yaca``, and double-click it.
+Put ``yaca.exe`` in a writable folder, such as ``D:\yaca``, and
+double-click it. There's nothing to install.
 
-On the first run, yaca normally creates a folder called ``__yaca__``
-beside the executable. That's where you'll find ``config.ini``. If the
-program folder is read-only, yaca uses your local application data
-folder. You can also pick a folder of your own (section 9.1). See
-section 9.2 if yaca reports an incompatible format.
+On the first run, yaca creates a ``__yaca__`` folder beside the program
+for its settings and conversations. If the program folder isn't
+writable, it uses the local application data folder of the current
+Windows user. You can also choose a location yourself (section 9.1). If
+yaca reports data it doesn't recognize at startup, see section 9.2.
 
 2.3 First run
 ~~~~~~~~~~~~~
 
-Click **Connect model**, set up the connection and choose a workspace.
-From here on it's much like using any other coding agent.
+Click **Connect model** and set up a model as described in chapter 3.
+Then choose a workspace and enter a task.
 
 .. image:: docs/images/en/start.png
    :alt: New chat tab with the workspace, examples and task editor
    :align: center
 
-If you usually find the project in Explorer first, just drop the folder
-on ``yaca.exe``. You can do the same from a command prompt.
+You can also drop a folder on ``yaca.exe`` in Explorer to open it as the
+workspace. The equivalent command is as follows.
 
 .. code:: bat
 
    yaca.exe "C:\Logs"
 
-The agent now works in ``C:\Logs``. Your settings and conversations are
-still in ``__yaca__``. To use a different set of those for one run,
-specify a data folder with ``--data`` (section 9.1).
+The workspace is where the agent works on files. It's separate from
+yaca's own data folder. In this example the agent works in ``C:\Logs``,
+while settings and conversations stay in ``__yaca__``.
 
 2.4 Quitting and restarting
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-By default the **×** in the top right sends yaca to the notification
-area. The agent carries on working. Run ``yaca.exe`` again with the same
-data folder and you'll get the same window back.
+By default, the **×** at the top right minimizes yaca to the
+notification area. Running tasks continue. If you run ``yaca.exe`` again
+with the same data folder, the existing window comes back.
 
 To quit, choose **File > Exit**. **File > Restart application** reopens
-the current saved chat. You can change what happens when you close the
-window, and whether you get a tray icon, in **Settings > General**.
+the current saved chat after the restart. The tray icon and the close
+button are configured in **Settings > General**.
 
 
 3. Connecting a model
@@ -155,32 +154,31 @@ window, and whether you get a tray icon, in **Settings > General**.
 3.1 Connection details
 ~~~~~~~~~~~~~~~~~~~~~~
 
-Click **Connect model** in a **New chat**, or choose **Settings > Model
-connections** (``Ctrl+,``). Click **Add** and select the service that
-issued your API key.
+Click **Connect model** in a **New chat**, or choose
+**Settings > Model connections** (``Ctrl+,``). Click **Add** and select
+the service that issued your API key.
 
 .. image:: docs/images/en/providers.png
    :alt: Choose a provider by its icon or select Custom
    :align: center
 
-Take **DeepSeek**, for instance. The preset fills in the protocol and
-endpoint. Choose a model, enter the API key and click **Test connection**.
-The light turns green when the model replies. If the model isn't listed,
-choose **Other model** and enter its name.
+Take **DeepSeek** as an example. The preset supplies the protocol and
+endpoint, so you only select a model and enter the API key. If the model
+isn't listed, choose **Other model** and enter its name.
 
 .. image:: docs/images/en/connection.png
    :alt: Choose a DeepSeek model with Windows protection selected
    :align: center
 
-Remember to click **Save** or press ``Ctrl+S``. All the connection test
-sends is ``ping``. To find out whether it can use tools, have it read
-the log in chapter 4.
+Click **Test connection**. The time taken is shown when a reply arrives.
+Then click **Save** or press ``Ctrl+S``. The test only sends ``ping``
+and doesn't check tool calls. To find out whether the model can use
+tools, try the example in chapter 4.
 
 3.2 Three ways to store an API key
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-Each connection has its own **Key storage** setting. The key you use
-at your desk and the one you take on site can be kept quite differently.
+**Key storage** is set separately for each connection.
 
 ================================  ==========================================
 Method                            When to use it
@@ -192,42 +190,41 @@ Method                            When to use it
                                   key directly in ``config.ini``.
 ================================  ==========================================
 
-**Windows protection** uses the Windows Data Protection API (DPAPI).
-It's the default for new connections if your account supports it.
-There's no extra password to remember. The catch is that even if you
-copy the whole ``__yaca__`` folder to another PC, you won't be able to
-unlock the key there. The same goes for another account on this PC.
+**Windows protection** uses the Windows Data Protection API (DPAPI) and
+needs no extra password. It's the default for new connections if the
+current account supports it. The key is tied to your Windows account on
+this computer. It can't be unlocked under another account, or on another
+computer after copying ``__yaca__``.
 
 .. image:: docs/screens/en/keys.png
    :alt: Password encryption with the key and both password fields masked
    :align: center
 
-With **Password encryption**, set a password before you leave and enter
-it the first time you use that connection on site. You can also click
-**Unlock key** in advance and **Lock key** when you're done. You'll need
-the password again the next time you run yaca. This is the default if
-Windows protection is unavailable. Passwords take 3 to 36 characters,
-API keys up to 8,192 bytes.
+**Password encryption** doesn't have this restriction. You enter the
+password the first time a connection is used in each run of yaca. You
+can also click **Unlock key** in advance and **Lock key** when you're
+done. This is the default if Windows protection is unavailable.
+Passwords take 3 to 36 characters, API keys up to 8,192 bytes.
 
-   **Caution**  yaca saves the hint in plain text. Keep the password
-   and API key out of it. yaca doesn't save the password. If you forget
-   it, choose **Replace key**.
+   **Caution**  yaca doesn't save the password. If you forget it, the
+   only option is **Replace key**. The password hint is saved in plain
+   text. Don't put the password or API key in it.
 
-The advantage of **Plain text (not recommended)** is that you can open
-``config.ini`` in Notepad and edit your key. The disadvantage is that
-anyone else can open it in Notepad and read your key. Switching to
-encryption won't do anything about older copies of ``config.ini``.
+**Plain text (not recommended)** writes the API key directly to
+``config.ini``. You can edit it in Notepad, but anyone who can read the
+file can also read the key. After a switch to encryption, older copies
+of ``config.ini`` still contain the plain text.
 
-   **Caution**  Encryption covers the API key. Conversations, pictures,
-   tool output and their backups remain readable. Take care where you
-   unlock a key, too. Use a computer you trust.
+   **Caution**  Only the API key is encrypted. Conversations, pictures,
+   tool output and their backups are not. Don't unlock a key on a
+   computer you don't trust.
 
 3.3 Custom endpoints
 ~~~~~~~~~~~~~~~~~~~~
 
-You can, of course, fill in the details yourself. Choose **Custom**,
-enter the endpoint and model name, and check the port and path. If the
-service doesn't require a key, leave **API key** blank.
+For a service without a preset, choose **Custom**, enter the endpoint
+and model name, and check the port and path. If the service doesn't
+require a key, leave **API key** blank.
 
 =========================  =================================================
 Protocol                   Example endpoint
@@ -236,19 +233,20 @@ OpenAI Chat Completions    ``https://api.openai.com/v1/chat/completions``
 Anthropic Messages         ``https://api.anthropic.com/v1/messages``
 =========================  =================================================
 
-With **Complete endpoint URL** on, the host name or a URL ending in
-``/v1`` is usually enough. The full request URL appears underneath. If
-your gateway has its own ideas about paths, turn this off and enter
-the full URL. If you change hosts, enter your key again.
+**Complete endpoint URL** is on by default. The host name or a URL
+ending in ``/v1`` is usually enough, and the full request URL appears
+underneath. If your gateway uses an unusual path, turn this off and
+enter the full URL. After changing the host, you need to enter the key
+again.
 
 .. image:: docs/screens/en/custom.png
    :alt: The complete request URL below a custom endpoint ending in /v1
    :align: center
 
-The **Connection alias** is for your benefit. The service gets the
-model name. **Reasoning levels** accepts a comma-separated list in the
-order the service expects, e.g. ``low,medium,high,max``. **Default** leaves
-the setting out of the request.
+The **Connection alias** only identifies the connection within yaca. The
+service receives the model name. You can also define the
+**Reasoning levels**. List the values the service accepts in order, e.g.
+``low,medium,high,max``. With **Default**, the parameter isn't sent.
 
    **Caution**  The model service receives the conversation, system
    information, project instructions and tool results. Check the
@@ -258,21 +256,22 @@ the setting out of the request.
 3.4 Switching between connections
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-Same model, direct connection at home, HTTP proxy at work? Set up two
-connections. Each keeps its own model name, endpoint, key, proxy and
-the options in section 3.5.
+You can set up several connections for the same model, for instance one
+direct and one through a proxy. Each keeps its own model name, endpoint,
+key, HTTP proxy and the options in section 3.5.
 
 .. image:: docs/images/en/connections.png
    :alt: The second row is selected while local-chat remains first
    :align: center
 
-Here ``lab-chat`` is selected, but a new chat will use ``local-chat``.
-It's first in the list. Drag another connection to the top to change
-the default. For this chat alone, use the list beside **Send**.
+New chats use the first connection in the list, whichever row is
+selected. Here the default is ``local-chat``. Drag the rows to change
+the order. To change the model for the current chat only, use the list
+beside **Send**.
 
-   **Caution**  A running task keeps its original connection. If it
-   fails, yaca won't try another provider on its own. If you change
-   providers and continue the chat, the new one will receive the
+   **Caution**  A running task keeps the connection it started with. If a
+   connection fails, yaca doesn't switch to another one. If you change
+   providers and continue the chat, the new provider receives the
    history needed for the next request.
 
 3.5 Connection options
@@ -294,23 +293,24 @@ HTTP proxy       For example ``127.0.0.1:7890``. Leave blank to connect
    :alt: Context length, maximum output, timeout and HTTP proxy settings
    :align: center
 
-**Default reasoning** applies to new chats. A level you choose for a
-particular chat stays with it. If you switch models, yaca picks a
+**Default reasoning** applies to new chats. A level selected in a chat
+is saved with that chat. If you change the model, yaca picks a
 comparable level.
 
 3.6 Temporary chats
 ~~~~~~~~~~~~~~~~~~~
 
-To put the same question to several models without collecting a chat
-for each one, select a connection and click **Temporary chat**.
+Temporary chats are useful for putting the same question to several
+models. Select a connection in the list and click **Temporary chat**. It
+isn't added to your conversations.
 
 .. image:: docs/screens/en/trial.png
    :alt: A temporary chat about Windows error 5
    :align: center
 
-A temporary chat uses no tools, reads no workspace files and remembers
-up to eight complete exchanges. Click **Clear** or close the window
-to discard them. The history is temporary. The tokens still count.
+A temporary chat uses no tools, doesn't read the workspace and sends up
+to eight previous exchanges. **Clear** or closing the window discards
+the content. The tokens still count toward your usage.
 
 
 4. Checking a backup log
@@ -319,8 +319,9 @@ to discard them. The history is temporary. The tokens still count.
 4.1 Choose a workspace
 ~~~~~~~~~~~~~~~~~~~~~~
 
-Here's the whole of ``backup.log`` from the opening example. Save these
-three lines in an empty folder.
+This chapter uses the example from chapter 1 to show the basics of yaca.
+Create an empty folder and save these three lines in it as
+``backup.log``.
 
 .. code:: text
 
@@ -328,8 +329,8 @@ three lines in an empty folder.
    08:30:04  ERROR  Access denied: D:\Archive\orders.zip
    08:30:05  INFO   Backup stopped
 
-I used ``C:\YacaSample``. Drop the folder on ``yaca.exe``, press
-``Ctrl+Shift+O`` in yaca to choose it, or start yaca like this.
+The folder used here is ``C:\YacaSample``. Drop it on ``yaca.exe``,
+press ``Ctrl+Shift+O`` in yaca to choose it, or run this command.
 
 .. code:: bat
 
@@ -339,14 +340,14 @@ I used ``C:\YacaSample``. Drop the folder on ``yaca.exe``, press
    :alt: The registered YacaSample workspace, with no chats yet
    :align: center
 
-Left to itself, yaca uses the last workspace, or your profile folder
-if that workspace is gone. Changing folders after the first message
-starts a new chat.
+If you don't specify a workspace, yaca uses the last one. If that folder
+no longer exists, it uses your profile folder. Changing the workspace
+after a chat has begun starts a new chat.
 
 4.2 Read the log
 ~~~~~~~~~~~~~~~~
 
-Click **R** for **Readonly** and ask the agent a question.
+Click **R** to switch to **Readonly**, then send this message.
 
    Read ``backup.log``. Why did the backup fail?
 
@@ -354,16 +355,21 @@ Click **R** for **Readonly** and ask the agent a question.
    :alt: The read step, the three log entries and the reply in Readonly mode
    :align: center
 
-You could, of course, read three lines yourself. The point of this
-exercise is to see whether the agent actually reads the file. The
-original lines appear just below the read step. Line 2 says access to
-``D:\Archive\orders.zip`` was denied. One second later the backup stopped.
+The original log lines appear below the read step, so you can compare
+them with the reply. Line 2 says that access to
+``D:\Archive\orders.zip`` was denied. The backup stopped one second
+later.
+
+If there's no read step in the chat, the model didn't call the tool and
+the reply has no basis. Check whether the selected model supports tool
+calls.
 
 4.3 Ask a side question
 ~~~~~~~~~~~~~~~~~~~~~~~
 
-For a question in passing, without interrupting the agent, use ``/btw``.
-``/ask`` and ``Ctrl+J`` work too.
+A side question lets you ask something in passing during a task, without
+interrupting the agent. Enter ``/btw`` followed by the question.
+``/ask`` and ``Ctrl+J`` do the same.
 
 .. code:: text
 
@@ -373,21 +379,21 @@ For a question in passing, without interrupting the agent, use ``/btw``.
    :alt: A side question about account and file permissions
    :align: center
 
-The side question includes recent text and some tool results from the
-main chat, so “that folder” makes sense. The log doesn't say which
-account runs the backup. Being able to create a file under your own
-account tells you very little about the scheduled task's ability to
-replace an existing ``orders.zip``.
+Recent text and some tool results from the main chat go with the
+question, so you can simply say “that folder”. A side question uses no
+tools and can only draw on what's already there. The log doesn't say
+which account runs the backup, so the reply above can only suggest
+checking the account and the file permissions.
 
-Each side question stands on its own and uses no tools. The window keeps
-the last eight answers until you close it. They stay out of the chat
-file. The model still receives the question and the quoted material.
+Each side question is answered on its own. The window keeps the last
+eight answers until you close it. They aren't written to the chat file.
+The question and the quoted content are still sent to the model.
 
 4.4 Review a file change
 ~~~~~~~~~~~~~~~~~~~~~~~~
 
-Writing a report in read-only mode would rather defeat the purpose.
-Click **S** to return to **Std** and ask for a short report.
+**Readonly** can't write files. Click **S** to switch to **Std**, then
+send this message.
 
    Save the diagnosis as ``summary.txt`` in this folder.
 
@@ -395,10 +401,11 @@ Click **S** to return to **Std** and ask for a short report.
    :alt: Proposed write to summary.txt with a countdown in the chat
    :align: center
 
-The model is reviewing the proposed write. You can allow or deny it
-during the countdown. If the model approves, the write goes ahead.
-If it can't decide, yaca asks you. To have the last word on
-every write, see section 5.2.
+In **Std**, the model reviews a write first. The picture shows the
+countdown for the review. The model can allow or deny the write. If it
+can't decide, the decision is yours. You can also click **Allow** or
+**Deny** during the countdown. To approve every write yourself, see
+section 5.2.
 
 
 5. Permissions and approval
@@ -407,8 +414,8 @@ every write, see section 5.2.
 5.1 Choose a mode
 ~~~~~~~~~~~~~~~~~
 
-The **S**, **R**, **Y** and **U** below the editor are the four modes
-mentioned earlier. The one in use spells out its name.
+The **S**, **R**, **Y** and **U** buttons below the editor select one of
+four permission modes. The current mode shows its full name.
 
 ========  ============  =============  =====================================
 Button    Mode          Command        Tool access
@@ -425,14 +432,13 @@ Button    Mode          Command        Tool access
                                        instructions from section 5.2.
 ========  ============  =============  =====================================
 
-You can change modes in the middle of a task. The new rules apply to
-actions that haven't started yet. Switching back to **Readonly** won't
-undo a command that's already run.
+You can switch modes during a task. The new rules apply to actions that
+haven't started. Actions already carried out are not undone.
 
-Under **Settings > Permission modes** you can set the default, rearrange
-the buttons and decide whether yaca should ask before switching to
-**Yolo**. New and reopened chats start in the default mode. To see the
-rules in force for this chat, choose **Chat > Permissions**.
+Under **Settings > Permission modes** you can change the default mode,
+the order of the buttons and whether switching to **Yolo** needs
+confirmation. New and reopened chats start in the default mode. To see
+the rules in effect for the current chat, choose **Chat > Permissions**.
 
 .. image:: docs/screens/en/permissions.png
    :alt: The workspace and the five rules in effect for this chat in Std mode
@@ -441,84 +447,88 @@ rules in force for this chat, choose **Chat > Permissions**.
 5.2 Configure User mode
 ~~~~~~~~~~~~~~~~~~~~~~~
 
-Suppose **Std** suits you fine, except that you'd like a say every time
-the agent writes a file. Go to **Settings > Permission modes**, set
-**Write** under **User mode** to **Ask each time**, then click **U**.
-The rules for **User** start out exactly the same as those for **Std**.
+You define the rules for **User**. Initially they're the same as for
+**Std**. To approve every write yourself, for example, set **Write** for
+**User** to **Ask each time** in **Settings > Permission modes**, then
+click **U**.
 
 .. image:: docs/images/en/settings.png
    :alt: Default mode, mode order and User rules on the Permission modes page
    :align: center
 
-There are separate rules for reading, writing, deleting, running commands
-and Lua, and working outside the workspace. For each, choose **Allowed**,
-**Model review**, **Ask each time** or **Blocked**. Where several rules
-apply, the strictest wins. A rename, for instance, takes both write and
-delete permission. With the settings shown, yaca will ask you. Going
-through a link in the workspace also calls for an outside access check.
+There are five rules, for reading, writing, deleting, running commands
+and Lua, and working outside the workspace. Each can be set to
+**Allowed**, **Model review**, **Ask each time** or **Blocked**. If an
+action involves several rules, the strictest one applies. A rename, for
+example, involves both writing and deleting. Access through a link in
+the workspace is also checked against the rule for working outside it.
 
-For **Model review**, yaca sends the task, workspace, tool and arguments
-to the current model in a separate request and asks whether the action
-should go ahead. Allow for the extra model usage. The default time limit
-is 36 seconds, adjustable from 3 to 120. If time runs out or the answer
-is inconclusive, it's your decision.
+**Model review** sends the task, workspace, tool and arguments to the
+current model in a separate request and asks whether to allow the
+action. This costs one more model request. The time limit is 36 seconds
+by default and can be set from 3 to 120. If time runs out or the answer
+is unclear, the decision is yours.
 
 **Details** shows the full arguments and stops the review. **Allow**
-applies just this once. On the third attempt at the same action, or
-the third time round the same pair of actions, yaca will ask you too.
+applies to this one action. yaca also asks for confirmation when the
+same action comes up three times in a row, or when two actions alternate
+for three rounds.
 
-**Additional instructions for User mode** apply only in **User**.
-“Explain each change before making it” would go here. Changes take
-effect after a restart.
+**Additional instructions for User mode** are sent to the model only in
+**User**, for example “Explain each change before making it.” Changes
+take effect after a restart.
 
 5.3 Windows account permissions
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-Even **Yolo** answers to Windows. If your account can't write to a
-folder, neither can the agent in **Yolo**. If you do need administrator
-rights, choose **Settings > Restart as administrator**. A shield at the
-right of the tab strip means yaca already has them.
+A permission mode can't go beyond the permissions of your Windows
+account. If the account can't write to a folder, neither can **Yolo**.
+When you need administrator rights, choose
+**Settings > Restart as administrator**. A shield at the right of the
+tab strip shows that yaca is running as administrator.
 
 .. image:: docs/screens/en/admin.png
    :alt: The notice shown when yaca is running as administrator
    :align: center
 
-Save your work first. A restart restores the workspace and the current
-saved chat without replaying commands. Drafts, side questions and
-unfinished settings won't survive it.
+The restart restores the current workspace and saved chat without
+running commands again. Drafts, side questions and unsaved settings are
+lost, so deal with them first.
 
-   **Warning**  The workspace is where relative paths start. Commands
-   and Lua scripts can go anywhere your Windows account can go, and
-   Lua can run system commands. When running as administrator, check
-   each operation before allowing it.
+   **Warning**  The workspace only determines where relative paths start.
+   Commands and Lua scripts can reach any location available to the
+   current account, and Lua can run system commands. When working as
+   administrator, check each operation before allowing it.
 
 5.4 Letting the model operate yaca
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-“Move the third tab to the far left” is a perfectly reasonable thing
-to ask the agent. It has a tool called ``yaca`` for the purpose. In
-**Settings > General**, **Yaca tool access** has three settings.
+The agent can operate the program itself through the built-in ``yaca``
+tool, for example to move the third tab to the far left.
+**Yaca tool access** in **Settings > General** determines what it can
+do.
 
-- **Off** leaves the tool out altogether.
-- **Read only** lets the model look up the version, models, settings,
+- **Off** doesn't offer the tool.
+- **Read only** allows queries about the version, models, settings,
   tabs, workspaces, commands and so on.
-- **Control** (the default) also lets it switch and move tabs, select
-  models, change the appearance, consult the guide, mark and rename
-  the current chat, and so on.
+- **Control** (the default) also allows switching and moving tabs,
+  selecting models, changing the appearance, consulting the guide,
+  marking and renaming the current chat, and so on.
 
 .. image:: docs/screens/en/access.png
    :alt: Yaca tool access set to Control, with mode switching turned off
    :align: center
 
-Moving a tab counts as a write. Even with **Control** selected, the
-agent can't move it in **Readonly**. This tool can't read keys, approve
-requests or grant permissions.
+The tool is subject to the permission mode as well. Moving a tab counts
+as a write and isn't possible in **Readonly**. The tool can't read keys,
+approve actions or grant permissions.
 
 **Allow the model to switch permission modes (S, R, Y, U)** is a
-separate switch. It's off by default and available only with **Control**.
-Your choice of whether to confirm a switch to **Yolo** still applies.
+separate option. It's off by default and available only with
+**Control**. Whether a switch to **Yolo** needs confirmation still
+depends on your setting.
 
-A few things are handy from the command line as well.
+Queries and pages are also available from the command line.
 
 .. code:: bat
 
@@ -527,18 +537,19 @@ A few things are handy from the command line as well.
    yaca.exe --commands rename
    yaca.exe --page models
 
-These display help, print a settings summary as JSON, look up the rename
-command and open the model list, respectively. Queries need **Read only**
-or **Control**. Opening a page needs **Control**. You can redirect query
-output. Queries neither create a data folder nor fill in missing settings.
+These commands show help, print a settings summary as JSON, look up the
+rename command and open the model connection list, in that order.
+Queries need **Read only** or **Control**, opening a page needs
+**Control**. Query output can be redirected. Queries don't create a data
+folder or change the settings.
 
 5.5 Prompts
 ~~~~~~~~~~~
 
-Give two coding agents the same model and they'll still go about a job
-rather differently. Under **Settings > Prompts**, pick the approach you
-prefer. The default is **Codewhale**. The five styles take their names
-from the projects that inspired them. The prompts are yaca's own.
+The same model works somewhat differently with different prompts. yaca
+offers five styles in **Settings > Prompts**. The default is
+**Codewhale**. Each is named after the project it's modeled on. The
+prompts themselves were written for yaca.
 
 .. image:: docs/images/en/prompts.png
    :alt: Prompt styles, standing rules, compression and local environment
@@ -559,19 +570,20 @@ Style           Approach
                 test the fix, address the cause and review the changes.
 ==============  ============================================================
 
-**Standing rules** apply to all chats. Point to a rule to see the text
-that goes to the model. Select **Back up before editing configuration**
-and the model will get that instruction every time. It's still worth
-checking that it actually made the backup. Whether it can write one
-depends on the permission mode.
+**Standing rules** apply to all chats, for example
+**Back up before editing configuration**. Point to a rule to see the
+text sent to the model. A standing rule is only an instruction to the
+model, so check whether it was followed. Whether an action can run is
+decided by the permission mode.
 
-You needn't keep explaining that the machine runs Windows XP, has no
-PowerShell, has all of 1 GB of RAM and uses GBK. yaca adds the relevant
-details itself. You can read them under **About this computer**.
+yaca tells the model about the Windows version, the available command
+shells, the memory and the code page, so you don't need to explain them
+each time. The text is shown under **About this computer**.
 
-Changes to the style and standing rules take effect after a restart.
-That way the service can reuse its prompt cache. **Context compaction**
-on the same page takes effect immediately (section 7.4).
+Changes to the style and standing rules take effect after a restart,
+which lets the model service reuse its prompt cache.
+**Context compaction** on the same page takes effect immediately
+(section 7.4).
 
 
 6. Files and commands
@@ -580,101 +592,99 @@ on the same page takes effect immediately (section 7.4).
 6.1 File tools
 ~~~~~~~~~~~~~~
 
-Usually you can just say what you want done. The agent will pick the
-tool.
+Just say what you want done. The agent chooses the tools.
 
 ===========================  ===============================================
 Tool                         Purpose
 ===========================  ===============================================
 ``list``                     List names, sizes and modification times.
-``read``                     Read numbered lines. Page size depends on
-                             the remaining context. The next line number
-                             indicates where to continue.
+``read``                     Read text by line. Large files can be read
+                             from a given line.
 ``search``                   Find files by name or content. Content
                              searches skip files over 2 MiB.
 ``write``, ``edit``          Create or overwrite files, or replace text.
 ``rename``, ``delete``       Rename, move or delete files and empty folders.
 ===========================  ===============================================
 
-Two things are particularly handy on older machines.
+Two points matter on older machines.
 
-First, character encodings. If an old log has no byte order mark and
-comes out as gibberish, try “Read it as GBK.” The same goes for Big5
-and other encodings. Edits keep the original encoding and leave line
-endings elsewhere in the file alone. If a change can't be represented
-in that encoding, yaca refuses the write. The limit for editing or
-overwriting an existing file is 32 MiB.
+The first is encoding. An old log without a byte order mark may come out
+garbled. If so, name the encoding in your request, for example “Read it
+as GBK.” Edits keep the original encoding, and replacing part of a file
+leaves the line endings elsewhere unchanged. If the new text can't be
+represented in the original encoding, yaca refuses to write it. Existing
+files can be edited or overwritten up to 32 MiB.
 
-Second, file sizes. A content search with ``search`` skips files over
-2 MiB. If the one you want happens to be a 50 MB log, give the agent
-its name and have it read the file in sections, or write a Lua script
-to look through it. For hundreds of identical errors in a row, yaca can
-send the model one copy with the line range and count. The chat still
-keeps the individual lines.
+The second is file size. Content searches with ``search`` skip files
+over 2 MiB. For a larger log, give the file name and have the agent read
+it in sections, or have it write a Lua script. Consecutive identical
+lines are combined before they go to the model, with the line numbers
+and count. The chat still keeps every line.
 
 6.2 Command Prompt and PowerShell
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-The default order is ``pwsh``, Windows PowerShell, then CMD. You can
-change it under **Settings > Command shells**. If all you have is CMD,
-there isn't much to rearrange.
+yaca uses the command shells already on the computer. The default order
+is ``pwsh``, Windows PowerShell, then CMD. You can change it in
+**Settings > Command shells**.
 
 .. image:: docs/images/en/shells.png
    :alt: Displaying backup.log with the type command in CMD
    :align: center
 
-There's a command prompt here for your own use, too. Switch back and
-forth between shells and each keeps its working directory, variables,
-command history and even the half-typed command you left there.
+You can also run commands yourself on this page. When you switch between
+shells, each keeps its own working directory, variables, command history
+and unfinished input.
 
-The agent uses the shells on the machine. ``powershell.exe`` and
-``pwsh.exe`` are separate programs. Older versions may have no idea
-what to do with a newer parameter. If in doubt, have each PowerShell
-run ``(Get-Host).Version``.
+``powershell.exe`` and ``pwsh.exe`` are separate programs, and older
+versions of PowerShell may not support newer parameters. If you're not
+sure of the version, have the agent run ``(Get-Host).Version``.
 
-The agent's commands run in the background. A program that stops halfway
-through to ask for a password is a poor fit. To block commands, use
-**Readonly** or set **Shell and Lua** to **Blocked** in **User** mode.
+The agent's commands run in the background and take no input, so they
+don't suit programs that ask for a password along the way. To stop the
+agent from running commands, switch to **Readonly**, or set
+**Shell and Lua** to **Blocked** in **User**.
 
 6.3 Built-in Lua
 ~~~~~~~~~~~~~~~~
 
-One nice thing about carrying a Lua interpreter around with you is that
-wherever you go, it's Lua 5.5.1 and the libraries are the same. Say you
-want a daily count of failed backups for the month. Have the agent write
-a short script to go through the logs. There's little point in sending
-a month's worth of logs to a model to do the counting.
+yaca includes Lua 5.5.1 and doesn't depend on the scripting tools on the
+computer. For counting, parsing and batch processing, the agent can
+write a script and run it locally. To count the failed backups for each
+day of a month, for example, only the result needs to go to the model,
+not all the logs.
 
 .. image:: docs/images/en/lua.png
    :alt: Checking a Lua script that reads the backup log
    :align: center
 
-The example reads the first 64 KiB of ``backup.log`` and prints the
-lines containing ``ERROR``. You can run your own scripts under
-**Settings > Lua**. **Check syntax** won't run it.
+The script in the picture reads the first 64 KiB of ``backup.log`` and
+prints the lines containing ``ERROR``. You can also run your own scripts
+in **Settings > Lua**. **Check syntax** checks a script without running
+it.
 
-SQLite, PCRE2 and LPeg come with yaca, along with libraries for CSV,
-JSON, XML and INI files, among others. There are also libraries for
-querying the registry, services, processes and event logs, looking up
-DNS records and checking TCP ports. Point to **Enable extension
-libraries** for the full list. Load them with ``require`` as usual.
+The extension libraries include SQLite, PCRE2 and LPeg, along with
+libraries for CSV, JSON, XML and INI. Others query the registry,
+services, processes and event logs, or check DNS and TCP ports. Load
+them with ``require``. Point to **Enable extension libraries** for the
+full list.
 
-Lua shares the shell permission with commands. You can also turn it off
-for the model alone. The extension library switch applies to both of
-you. SQLite opens databases read-only by default.
+Lua shares one permission with commands. It can also be turned off for
+the model alone. The extension library switch applies both to scripts
+you run and to the agent. SQLite is read-only by default.
 
-   **Caution**  Scripts you run yourself have your Windows account's
-   permissions and go through no model review. Read the code first
+   **Caution**  Scripts you run yourself have the permissions of the
+   current account and aren't reviewed by the model. Read the code first
    and run only scripts you trust.
 
 6.4 View code/text
 ~~~~~~~~~~~~~~~~~~
 
-The agent says there's a problem on line 37. To see for yourself, drop
-the file on ``yaca.exe`` or choose **Tools > View code/text...**. You get
-line numbers, syntax highlighting and the encoding in the status bar.
-Large files are read a page at a time, up to 128 KiB per page. The
-viewer is read-only. To make changes, click **Open in Notepad**.
+To check a file yourself, drop it on ``yaca.exe`` or choose
+**Tools > View code/text...**. The viewer provides line numbers and
+syntax highlighting, and the status bar shows the encoding. Large files
+are read in pages of up to 128 KiB. The viewer is read-only. To make
+changes, click **Open in Notepad**.
 
 .. image:: docs/screens/en/viewer.png
    :alt: The log viewer showing line numbers, encoding and file size
@@ -683,10 +693,10 @@ viewer is read-only. To make changes, click **Open in Notepad**.
 6.5 Git repository
 ~~~~~~~~~~~~~~~~~~
 
-Even if the machine has no Git installation, **Tools > Git repository
-viewer** can show the branch and commit history of a local SHA-1
-repository. It follows the first parent for up to 100 commits. The
-view is read-only.
+**Tools > Git repository viewer** shows the branch and commit history of
+a local repository. Git doesn't need to be installed. The history
+follows the first parent for up to 100 commits. SHA-1 repositories are
+supported, for viewing only.
 
 .. image:: docs/screens/en/git.png
    :alt: The main branch, its recent commits and the selected commit message
@@ -695,19 +705,18 @@ view is read-only.
 6.6 Extracting an archive
 ~~~~~~~~~~~~~~~~~~~~~~~~~
 
-There's an archive extractor as well. Drop a single-volume ZIP, RAR,
-RAR5, TAR, TGZ or CAB file on ``yaca.exe``. If the Chinese names in an old
-ZIP look garbled, try **GBK** or **Big5**. Pick a new local folder for
-the extracted files.
+Drop a single-volume ZIP, RAR, RAR5, TAR, TGZ or CAB file on
+``yaca.exe``, or choose **Tools > Archive tool**, then specify a new
+local folder for the files. If Chinese file names in an old ZIP come out
+garbled, change the encoding to **GBK** or **Big5**.
 
 .. image:: docs/screens/en/archive.png
    :alt: The three files in backup.zip and the proposed destination folder
    :align: center
 
-The archive can contain up to 4,096 entries and occupy up to 64 MiB.
-Once extracted, the limits are 32 MiB per file and 256 MiB in all.
-Encrypted or split archives, ZIP64, links and some compression methods
-are unsupported.
+An archive can be up to 64 MiB with up to 4,096 entries. The extracted
+files can be up to 32 MiB each and 256 MiB in total. Encrypted and split
+archives, ZIP64, links and some compression methods are not supported.
 
 
 7. Conversations and tasks
@@ -716,9 +725,8 @@ are unsupported.
 7.1 Sending messages during a task
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-Sometimes you remember the one thing you left out just as you press
-``Enter``. Depending on how much it matters, you have three ways of
-getting the agent's attention.
+You can keep sending messages while a task is running. There are three
+ways to do so.
 
 ===============  ========  =================================================
 Default key      Action    Effect
@@ -730,61 +738,63 @@ Default key      Action    Effect
 ``Alt+Enter``    Queue     Send after the current task, in arrival order.
 ===============  ========  =================================================
 
-“Only check today's logs” can wait for **Guide**. “I gave you the wrong
-folder” probably calls for **Insert**. As for “Write up the results when
-you're done,” put it in the **Queue**.
+Use **Guide** to add a requirement, such as “Only check today's logs.”
+Use **Insert** for an immediate correction, such as “That was the wrong
+folder.” Use **Queue** for follow-up work, such as “Write a report when
+you're done.”
 
 .. image:: docs/images/en/priorities.png
    :alt: Send action order and Enter behavior
    :align: center
 
-Drag the one you use most to the top under **Settings > Input and
-sending**. That's the one **Send** uses. If you like ``Enter`` to start
-a new line, select **Swap Enter and Shift+Enter**.
+Drag the actions into a different order in
+**Settings > Input and sending**. The **Send** button uses the first
+one. If you prefer ``Enter`` to start a new line, select
+**Swap Enter and Shift+Enter**.
 
 Tasks in different tabs can run at the same time. ``Esc`` or **Stop**
-stops the current one. Unsent messages go back into the editor. Changes
-already made remain in place. On older systems a child process may
-still be running.
+stops only the current task. Unsent messages return to the editor, and
+changes already made remain. On older systems, a child process may still
+be running.
 
 7.2 Find and resume a conversation
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-Press ``Ctrl+O`` to search by title, workspace or full conversation ID.
-If all I remember is that I was looking into a backup, I search for
-``backup``.
+Press ``Ctrl+O`` to find an earlier conversation by title, workspace or
+full conversation ID.
 
 .. image:: docs/images/en/history.png
    :alt: Finding the earlier log investigation by searching for backup
    :align: center
 
-If you lost the connection or the agent used up its steps for the
-turn, choose **Chat > Resume task**. This works when the last item on
-record is your message or a tool result. If a reply was **Cut short**,
-the same command asks the model to carry on writing.
+If a task was interrupted by a lost connection or reached the step limit
+for one turn, choose **Chat > Resume task**. It's available when the
+last item on record is your message or a tool result. If the status is
+**Cut short**, the same command has the model continue its reply.
 
-yaca gives the model the saved conversation. It won't run all the
-commands again. One thing to bear in mind if the power went out during
-a write is that a missing result in the chat tells you very little
-about what made it to disk. Check before you resume.
+When a task resumes, yaca gives the saved conversation to the model.
+Earlier commands are not run again. If the power failed while a file was
+being written, the file may have changed even though the chat has no
+result for it. Check before you resume.
 
 7.3 Mark and manage conversations
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-Coming back to a chat in a few days? Press ``Ctrl+D`` to put it at the
-top of **Recent and marked**. Press it again to unmark it. The list
-shows 12 recent chats by default. Change this in **Settings > General**.
-Older chats are still there under ``Ctrl+O``.
+Press ``Ctrl+D`` to mark the current chat and again to unmark it. Marked
+chats come first under **Recent and marked**. The list shows 12 recent
+chats by default, which you can change in **Settings > General**. Use
+``Ctrl+O`` to find older ones.
 
-The title doubles as the XML file name. Rename the conversation with
-``F2`` in yaca and it keeps its ID and mark. A rename during a task waits
-for the end of the turn. Right-click to copy the ID, XML path or workspace
-path, or to open the XML. Leave the file alone while the chat is open.
+The title is also the name of the XML file. Rename a chat in yaca with
+``F2``. Its ID and mark stay the same. A rename during a task takes
+effect at the end of the turn. The context menu can copy the
+conversation ID, XML path or workspace, or open the XML. Don't edit the
+XML while the chat is open.
 
-To see how many tokens a reply took, point to the message and click
-**Info**. The bottom of the window also shows time to first token (TTFT)
-and output speed. A figure marked ≈ is an estimate until the service
-reports its usage.
+Point to a message and click **Info** to see how many tokens the reply
+used. The bottom of the window shows the time to first token (TTFT) and
+the output speed. A figure marked ≈ is an estimate and is updated when
+the service reports its usage.
 
 .. image:: docs/screens/en/info.png
    :alt: Conversation details showing the model, timings, usage and workspace
@@ -793,44 +803,45 @@ reports its usage.
 7.4 Copy, compact or delete
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-**Chat > Copy last reply** or ``Ctrl+Shift+C`` copies the Markdown source.
-If all you want is a piece of code, point to the block and click
-**Copy code**.
+**Chat > Copy last reply** or ``Ctrl+Shift+C`` copies the Markdown
+source of the reply. For a single piece of code, point to the block and
+click **Copy code**.
 
 .. image:: docs/screens/en/copy.png
    :alt: Copy code appears when the pointer is over a command
    :align: center
 
-As the chat grows, yaca has the model summarize the earlier part. By
-default this happens when the next request looks likely to fill 75% of
-the context window. Set the threshold anywhere from 50% to 95% under
-**Settings > Prompts**, or choose **Chat > Compact context** yourself.
+In a long conversation, yaca summarizes the earlier part to stay within
+the model's context length. By default this happens when the next
+request is expected to take up 75% of the context window. You can set
+this to between 50% and 95% in **Settings > Prompts**, or choose
+**Chat > Compact context** to compact it yourself.
 
-Compaction costs a model request too. Every word of the conversation
-is still in the XML file, so it won't free up any space on the USB drive.
+Compaction costs one more model request and only changes what is sent to
+the model. The XML still holds the whole conversation, so the file
+doesn't get smaller.
 
-Delete a conversation in **All chats**. Deleting the chat won't put
-the files the agent edited back the way they were.
+Delete conversations in **All chats**. This doesn't restore files the
+agent has changed.
 
 7.5 Reading Markdown
 ~~~~~~~~~~~~~~~~~~~~
 
-Since yaca can already typeset the agent's replies, it might as well
-read an ordinary Markdown file. Press ``Ctrl+M`` or drop the ``.md`` file
-on ``yaca.exe``.
+yaca can also open local Markdown files. Press ``Ctrl+M`` to choose one,
+or drop the ``.md`` file on ``yaca.exe``.
 
 .. image:: docs/images/en/markdown.png
    :alt: The Markdown viewer with a heading, table, tasks, quote and log block
    :align: center
 
-**Chat > View last reply** uses the same viewer. **Show source** shows
-the markup and **Copy source** copies the lot. **View code/text...**
-opens the source first. Click **Markdown preview** to see the formatted
-document and press ``Esc`` to go back.
+**Show source** switches to the source and **Copy source** copies all of
+it. **Chat > View last reply** uses the same viewer. If you open the
+file with **View code/text...**, the source comes first. Click
+**Markdown preview** to switch and press ``Esc`` to go back.
 
-The viewer accepts UTF-8 and local ANSI text up to 2 MiB. Documents
-stay on the computer. For images it shows the description and address
-without downloading anything.
+The viewer accepts UTF-8 and local ANSI text up to 2 MiB. For images in
+the document, it shows only the description and address and doesn't
+download anything.
 
 
 8. The interface and keyboard shortcuts
@@ -839,78 +850,78 @@ without downloading anything.
 8.1 Tabs, files and pictures
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-Tabs work much as they do in a browser. ``Ctrl+T`` opens one,
-``Ctrl+W`` closes it and you can drag tabs into whatever order you
-like. Each chat keeps its own workspace, model, reasoning level,
-permission mode and draft. Closing an empty chat leaves no history.
+Tabs work much as they do in a browser. ``Ctrl+T`` opens one, ``Ctrl+W``
+closes it, and you can drag them into a different order. Each chat has
+its own workspace, model, reasoning level, permission mode and draft. A
+chat with no messages leaves no history when closed.
 
-If all you remember about a job is the folder you were working in,
-look in the tree on the left. A dot on a folder means it has chats
-of its own. While the agent is working, the path lights up all the
-way to the drive. Amber means it's waiting for approval, red means
-something failed. On a small screen, ``Ctrl+B`` puts the tree away.
+The tree on the left lists chats by folder. A folder with a dot has
+chats of its own. While a task is running, the path from the folder up
+to the drive is highlighted. Amber means it's waiting for approval, red
+means it failed. On a small screen, press ``Ctrl+B`` to hide the
+navigation pane.
 
-Use the **+** below the editor or press ``Ctrl+V`` to add files and
-pictures. Copy a file in Explorer and what you paste is its path.
-The agent needs permission to read it. Take a screenshot and paste
-that, and what you send is the picture itself.
+Add files and pictures with the **+** below the editor or paste them
+with ``Ctrl+V``. A file copied in Explorer is pasted as a path, and the
+agent reads it under the current permissions. A pasted screenshot is
+sent as a picture.
 
 .. image:: docs/screens/en/attachment.png
    :alt: A screenshot attached to a draft question
    :align: center
 
-Use PNG or JPEG, up to 4 MiB each and four pictures per message.
-The total, including pictures waiting to be sent, is limited to 8 MiB.
-You'll need a model that accepts pictures.
+The model has to support pictures. Use PNG or JPEG, up to 4 MiB each and
+four per message. The total, including pictures waiting to be sent,
+can't exceed 8 MiB.
 
-   **Caution**  Pictures go to the selected service, stay in the chat
-   XML and go into its backups. Later requests may include them again.
-   Check both the picture and any metadata before sending it.
+   **Caution**  Pictures are sent to the selected service and saved in
+   the chat XML and its backups. Later requests may include them again.
+   Check the picture and any information attached to the file before
+   sending it.
 
 8.2 Menus and general settings
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-Click the settings button at the top right to open Settings. Click
-again to go back to the tab you were on. The **Settings** menu takes
-you straight to a particular page. An asterisk means a restart is
-needed. Most other changes take effect as you make them.
+The settings button at the top right opens Settings. Click it again to
+return to the previous tab. The **Settings** menu opens a particular
+page directly. Options marked with an asterisk take effect after a
+restart, most others immediately.
 
 .. image:: docs/images/en/general.png
    :alt: General settings: language, dates, window, navigation, data location
    :align: center
 
-If you prefer editing INI files, choose **Settings > Open configuration
-file**. For the next half hour, yaca rereads ``config.ini`` whenever
-you save it in Notepad. If there's an error, the old settings remain
-in effect. For a leisurely look through the file, exit yaca first.
+You can also choose **Settings > Open configuration file** and edit
+``config.ini`` in Notepad. For the next half hour, saved changes are
+loaded automatically. If the file contains an error, the previous
+settings remain in effect. If you need longer, exit yaca before editing.
 
 8.3 Colors and animation
 ~~~~~~~~~~~~~~~~~~~~~~~~
 
-By default yaca turns light at ``07:15`` and dark again at ``18:45``,
-by the computer's clock. It makes no difference whether your version
-of Windows has ever heard of dark mode.
+By default yaca switches to light colors at ``07:15`` and to dark colors
+at ``18:45``, local time. This doesn't depend on whether Windows
+supports dark mode.
 
 .. image:: docs/images/en/appearance.png
    :alt: Colors, time interval, display, conversation and viewer options
    :align: center
 
-Under **Settings > Appearance** you can set the light hours or stick
-to one theme, turn on high contrast, choose a text size from 80% to
-150%, adjust fonts and decide how to show timestamps and reasoning.
-Double-click a slider to reset it.
+The light hours, a fixed theme, high contrast, text size (80% to 150%),
+fonts, message times and the display of reasoning are all set in
+**Settings > Appearance**. Double-click a slider to restore its default.
 
 .. image:: docs/motion/en/welcome.png
    :alt: A new chat opens and the satellite circles the planet once
    :align: center
 
-While you wait for the model, the satellite orbits the planet. When
-the reply comes in, the planet does the talking in the main chat and
-the satellite answers side questions. When it's your turn to approve
-something, the satellite stops.
+The animated logo shows the current state. While yaca waits for the
+model, the satellite orbits the planet. Once the reply begins, the
+planet speaks in the main chat and the satellite in side questions.
+While an action is waiting for approval, the satellite stops.
 
-Clear **Enable animations** to turn these effects off. Animation runs
-at a lower frame rate over Remote Desktop and stops in high contrast.
+Clear **Enable animations** to turn these effects off. The frame rate is
+lower over Remote Desktop, and animation is disabled in high contrast.
 
 .. image:: docs/images/en/dark.png
    :alt: Task, log severity labels and tool outcome in the dark theme
@@ -919,23 +930,24 @@ at a lower frame rate over Remote Desktop and stops in high contrast.
 8.4 Notification sounds
 ~~~~~~~~~~~~~~~~~~~~~~~
 
-Presumably you have better things to do than watch the agent work.
-You can tell by ear whether it's finished or waiting for your approval.
+Sounds can tell you when a task is done, an action is waiting for
+approval and so on.
 
 .. image:: docs/screens/en/sounds.png
    :alt: Four groups of sounds, volume control and preview buttons
    :align: center
 
-yaca synthesizes all 21 sounds, in four groups. Under **Settings >
-Sounds**, listen to each one and keep the ones you want. The master
-switch takes effect after a restart. The volume and individual switches
-take effect immediately. **Approval needed** sounds only when the
-decision is yours.
+There are 21 sounds in four groups, all synthesized by yaca. You can
+preview each one and turn it on or off in **Settings > Sounds**. The
+master switch takes effect after a restart, the volume and individual
+switches immediately. **Approval needed** plays only when the decision
+is yours.
 
 8.5 Keyboard shortcuts
 ~~~~~~~~~~~~~~~~~~~~~~
 
-Here are the usual ones. You can also look them up with ``Ctrl+F1``.
+The common shortcuts are listed below. Press ``Ctrl+F1`` to see them in
+the program.
 
 .. image:: docs/screens/en/shortcuts.png
    :alt: The keyboard reference grouped by task
@@ -974,13 +986,14 @@ Here are the usual ones. You can also look them up with ``Ctrl+F1``.
 8.6 Entering commands
 ~~~~~~~~~~~~~~~~~~~~~
 
-Type ``/`` to see the commands and use ``Tab`` to complete one. Try
-``/model`` followed by a space to choose a model. ``/commands`` lists
-everything. Add a word to narrow the list. To send the command itself
-to the agent, type another slash in front, as in ``//model 2``.
+Type ``/`` in the editor to list the commands and press ``Tab`` to
+complete one. Some commands take an argument. Type ``/model`` and a
+space, for example, to choose a model. ``/commands`` lists all commands
+and accepts a word to filter by. To send the command itself to the
+agent, add another slash, as in ``//model 2``.
 
-You can change the prefix in **Settings > Input and sending**.
-The examples below use the default slash.
+You can change the command prefix in **Settings > Input and sending**.
+The default slash is used below.
 
 .. image:: docs/screens/en/commands.png
    :alt: The local command reference for chats, models and permissions
@@ -1012,17 +1025,18 @@ The examples below use the default slash.
 8.7 Checking for updates
 ~~~~~~~~~~~~~~~~~~~~~~~~
 
-By default yaca checks GitHub for stable releases at startup. Turn
-this off if getting to GitHub is awkward on site. It has no bearing
-on your model connection.
+By default yaca checks GitHub for stable releases at startup. The check
+is unrelated to the model connection and can be turned off where
+internet access is limited.
 
 .. image:: docs/images/en/updates.png
    :alt: Available updates with automatic checks disabled
    :align: center
 
-yaca only checks for updates. To install one, click **Open GitHub
-Releases**, download the new ``yaca.exe`` and check its SHA-256 digest.
-Exit yaca, back up the data folder and replace the old executable.
+yaca only checks for updates and doesn't install them. To update, click
+**Open GitHub Releases**, download the new ``yaca.exe`` and check its
+SHA-256 digest. Then exit yaca, back up the data folder and replace the
+old ``yaca.exe``.
 
 
 9. Portable data and project instructions
@@ -1031,10 +1045,9 @@ Exit yaca, back up the data folder and replace the old executable.
 9.1 The data folder
 ~~~~~~~~~~~~~~~~~~~
 
-A copy of ``yaca.exe`` is enough to run the program. To take your settings
-and conversations along too, normally you just copy the ``__yaca__``
-folder beside it. Whether the key will work on the other PC depends on
-the choice you made in section 3.2.
+By default, copying ``yaca.exe`` together with the ``__yaca__`` folder
+beside it takes all settings and conversations along. Whether the keys
+work on another computer depends on the storage method in section 3.2.
 
 ============================  ==============================================
 ``__yaca__\config.ini``       Connections, permission level, language,
@@ -1048,116 +1061,114 @@ the choice you made in section 3.2.
 There are three choices under **Settings > General > Data location**.
 
 - **Beside the program** uses the ``__yaca__`` folder above.
-- **For this Windows user** uses ``%LOCALAPPDATA%\yaca``. If you run
-  yaca from read-only media, for instance, the data can stay on the PC.
+- **For this Windows user** uses ``%LOCALAPPDATA%\yaca``, which suits a
+  program kept on read-only media.
 - **Chosen folder** records the path in ``yaca-data.txt`` beside the
-  executable.
+  program.
 
 .. image:: docs/screens/en/data.png
    :alt: The three data locations and the Switch and restart button
    :align: center
 
-At startup yaca looks first in the folder given with ``--data``, then
-in ``__yaca__``, the folder named in ``yaca-data.txt`` and finally the
-local user folder. When in doubt, choose **File > Open data folder**.
+At startup yaca looks in turn for the folder given with ``--data``,
+``__yaca__``, the folder named in ``yaca-data.txt`` and the local user
+folder. Choose **File > Open data folder** to see which one is in use.
 
-For a one-off change of data folder, start yaca like this.
+``--data`` applies to a single run.
 
 .. code:: bat
 
    yaca.exe --data "D:\YacaTest"
 
-Conversations are filed by workspace. If you were looking through
-``C:\Logs``, you'll find the chats in ``__yaca__\CONTEXT\C\Logs``.
-Each gets one XML file, up to 32 MiB. After each operation yaca saves
-the result before going on to the next.
+Conversations are stored by workspace, one XML file each, up to 32 MiB.
+Those for ``C:\Logs``, for example, are in ``__yaca__\CONTEXT\C\Logs``.
+The result of each operation is saved before the next one begins.
 
-Put anything you find yourself telling the agent on a regular basis
-in ``__yaca__\AGENTS.md``. Instructions for just one project belong
-in the project folder. In the current workspace yaca looks for
-``AGENTS.md``, ``CLAUDE.md`` and ``YACA.md``, in that order, and reads the
-first one it finds. When taking over somebody else's project, it's
-worth finding out what they've put in there.
+Put standing instructions for the agent in ``__yaca__\AGENTS.md``. They
+apply to all workspaces. Instructions for a single project belong in the
+project folder. In the current workspace, yaca looks for ``AGENTS.md``,
+``CLAUDE.md`` and ``YACA.md`` in that order and reads only the first one
+it finds. Before working on somebody else's project, check what the file
+says.
 
 9.2 Archiving and moving data
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-In ``config.ini`` the ``[Yaca]`` section uses ``Format=1``. Each model
-connection gets a section of its own, numbered consecutively from
-``[Connection.1]``, with its own proxy and timeout.
+If the data folder and workspace are on the same removable drive, yaca
+records the workspace by its position on that drive. The conversations
+can still be found when the drive letter changes.
 
-Your USB drive is ``E:`` at home and ``F:`` on site. No harm done. When
-the data folder and workspace are on the same removable drive, yaca
-records the workspace relative to that drive. The chats follow it.
-
-If the project itself has moved, right-click the original workspace
-in the tree and choose **Relocate**. yaca moves the associated chats
-and marker. Moving the project files is up to you.
+If a project has moved, right-click the original folder in the tree and
+choose **Relocate**. yaca moves only the conversations and marker. Move
+the project files yourself.
 
    **Caution**  Check the path and chat count before confirming
    **Remove workspace**. This deletes the XML files for that folder's
-   chats. Project files, chats in separately registered subfolders
-   and external backups stay where they are.
+   chats. Project files, chats in separately registered subfolders and
+   external backups remain.
 
-To move the data folder, make your choice under **Data location** and
-click **Switch and restart**. If the destination already holds a set
-of yaca data, yaca uses it. Otherwise it copies the current data there.
-It renames the original program-side or local user folder as a backup.
-A custom folder is left alone.
+To change the data folder, make your choice under **Data location** and
+click **Switch and restart**. If the destination already holds yaca
+data, that data is used. Otherwise the current data is copied there. The
+previous folder beside the program or for the local user is renamed and
+kept as a backup. A custom folder is left as it is.
 
-**Restore defaults…** renames ``config.ini`` and starts over with the
-defaults. You'll have to set up your connections again. Conversations,
-logs and archives are still there.
+**Restore defaults…** renames ``config.ini`` and creates a new one with
+the default settings. Model connections have to be set up again.
+Conversations, logs and archives are not affected.
 
-If yaca finds data it doesn't recognize at startup, it asks you first.
-**Yes** moves the listed items into ``Archive`` and creates the files it
-needs. **No** exits without changing anything. For a damaged configuration
-file or unreadable chat XML, yaca also offers a repair prompt. Read it,
-including the paths, before sending it to a model.
+If yaca finds data it doesn't recognize at startup, it asks first.
+**Yes** moves the listed items to ``Archive`` and creates the files it
+needs. **No** exits without making changes. For a damaged configuration
+file or unreadable chat XML, yaca also offers a repair prompt. Check the
+paths and content in it before sending it to a model.
 
-To uninstall yaca, exit and delete ``yaca.exe``. Keep or discard the data
-folder, ``yaca-data.txt`` and any separate backups as you see fit.
+To uninstall yaca, exit it and delete ``yaca.exe``. Keep or delete the
+data folder, ``yaca-data.txt`` and any separate backups as needed.
 
-   **Warning**  Both ``config.ini`` and archived settings may contain
-   plain-text keys. Chats can contain command output and file contents.
-   Move these off the USB drive before handing it to somebody else.
+   **Warning**  ``config.ini`` and archived settings may contain
+   plain-text keys. Conversations may contain command output and file
+   contents. Remove this data from a USB drive before giving it to
+   anyone else.
 
 9.3 Backing up conversations
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-If your chats travel with you on a USB drive, you might as well leave a
-backup on the PC. Under **Settings > Backup and logs**, choose a folder
-(the default is ``C:\YACABAK``) and select **Back up conversation XML
-when a task ends**. This is off by default. You can also pick individual
-chats to back up by hand.
+To back up automatically, choose a backup folder in
+**Settings > Backup and logs** (the default is ``C:\YACABAK``) and
+select **Back up conversation XML when a task ends**. This is off by
+default. You can also select individual chats and back them up by hand.
+If yaca runs from a USB drive, it's best to keep the backup on the
+computer.
 
 .. image:: docs/images/en/storage.png
    :alt: Backup and logs with automatic backups still off
    :align: center
 
-**Check status** compares the two copies. **Synced** means they matched
-byte for byte the last time you checked. Each PC keeps a separate copy
-for each program folder. Click **Open backup folder** to
-see where it went.
+**Check status** compares the originals with the backups. **Synced**
+means the two were identical byte for byte at the last check. Each
+combination of computer and data folder has its own set of backups.
+Click **Open backup folder** to see where it is.
 
-Only the latest backup of each chat is kept. Deleting the chat leaves
-its backup intact. To restore one, exit all instances of yaca using that
-data folder. Move any file with the same name out of the way and copy
-the XML back to the same place under ``CONTEXT``.
+Only the latest backup of each conversation is kept, and it remains
+after the original is deleted. To restore one, exit any yaca using this
+data folder, move away the file with the same name, and copy the XML
+from the backup to the same place under ``CONTEXT``.
 
-   **Caution**  Backups omit model settings, activity logs and workspace
-   files. The chats themselves may contain code, logs and tool results.
-   Restrict access to the backup folder accordingly.
+   **Caution**  Backups don't include model settings, activity logs or
+   workspace files, but conversations may contain code, logs and tool
+   results. Restrict access to the backup folder accordingly.
 
 9.4 Activity logs
 ~~~~~~~~~~~~~~~~~
 
-Right-click a chat, copy its ID and look for that ID in ``LOG`` to find
-out when the task started and stopped. yaca leaves message text, keys
-and command contents out of the activity log.
+Activity logs are kept in the ``LOG`` folder. They record events such as
+the start and end of a task, but not message text, keys or command
+contents. Right-click a conversation to copy its ID, then search the
+logs for that ID to find its entries.
 
-The default is one text file a day. You can also start a new file every
-hour or at a given size. Old logs stay on disk.
+The default is one text file a day. You can also split the logs by hour
+or by size. Old logs aren't deleted automatically.
 
 .. image:: docs/screens/en/logging.png
    :alt: Activity log settings and file rotation options
@@ -1192,9 +1203,9 @@ Settings or chats not saved   Check write access, free space and XML size.
                               copy of your draft before reopening it.
 ============================  ==============================================
 
-The manual also lists common messages word for word. If yaca says
-“The chat could not be opened”, paste that into the search box to find
-out which files you still have and what you can do next.
+Other messages can be looked up in the built-in manual. Paste the text
+of a message into its search box, for example “The chat could not be
+opened”, to find an explanation and what to do.
 
 .. image:: docs/screens/en/troubleshooting.png
    :alt: Looking up the message about a chat that could not be opened
@@ -1204,36 +1215,28 @@ out which files you still have and what you can do next.
 11. The built-in manual
 -----------------------
 
-If you're about to put a copy of this README on your USB drive, you can
-save yourself the trouble. Press ``F1`` or choose **Help > Getting
-started**. The manual is part of ``yaca.exe``. You can read it offline,
-even before you've set up a model.
+An offline manual is built into ``yaca.exe``. Press ``F1`` or choose
+**Help > Getting started** to open it. It needs neither an internet
+connection nor a model.
 
-**Basics** contains all 13 chapters of this README and 20 illustrations.
-A still takes the place of the task recording. Click a picture to
-enlarge it and press ``Esc`` to go back.
-
-**Advanced** has another 19 topics. For instance, on the very same
-64-bit PC, the ``System32`` folder you see in Explorer and the one a
-32-bit program like yaca sees may be two different folders. For an
-explanation and a way to get the agent to the right file, see
-**Advanced > Working on older Windows**.
+The manual has two parts. **Basics** has the same content as this
+document, with a still picture in place of the opening recording.
+**Advanced** has 19 topics, including a routine for on-site work,
+working on older Windows, long conversations, tool and permission rules,
+the ``config.ini`` reference, command-line options and troubleshooting.
 
 .. image:: docs/screens/en/guide.png
    :alt: Working on older Windows in the Advanced part of the built-in guide
    :align: center
 
-There's also a routine for on-site troubleshooting, an account of what
-happens during a task, a discussion of long chats, the list of preset
-models, instructions for storing and unlocking keys, prompts, tools and
-permissions, a ``config.ini`` reference and the command-line options.
-The last four topics deal with error messages.
+The search box covers the titles and text of both parts. On 64-bit
+Windows, for example, most files that yaca, a 32-bit program, requests
+from ``System32`` are redirected to another folder. Search for
+``Sysnative`` to find an explanation and a solution.
 
-The search box on the left looks through titles and text in both
-parts. Try ``Sysnative`` for the example above, or paste in a message
-you've just seen. **Previous** and **Next** follow the filtered list.
-By default you can keep scrolling at either end of a page to turn it.
-Clear **Scroll across pages** if you prefer to stay on the same page.
+Click a picture to enlarge it and press ``Esc`` to go back. By default,
+scrolling past the end opens the next topic. Clear
+**Scroll across pages** to turn this off.
 
 
 12. Building from source
@@ -1272,21 +1275,18 @@ yaca uses Lua, LuaInstaller, MinGW-w64, Mbed TLS, Mozilla CA, Expat,
 MD4C, libarchive, zlib, SQLite, LPeg, PCRE2 and libyaml.
 
 The Lua logo is copyright © 1998 Lua.org, graphic design by Alexandre
-Nakonechnyj. The MinGW-w64 logo by Dave Gauer is licensed under
-CC BY-SA 4.0. Other projects either have no logo or ask for permission
-to use it, so they're credited by name.
+Nakonechnyj. The MinGW-w64 logo by Dave Gauer is licensed under CC BY-SA
+4.0. Other projects are credited by name.
 
 The prompts and agent loop draw on Codewhale, DeepSeek Harness,
-OpenCode, Pi, Claude Code and OpenAI Codex. The interface owes much to
+OpenCode, Pi, Claude Code and OpenAI Codex. The interface draws on
 Windows Common Controls and IBM Carbon. The service marks and GitHub
 logo belong to their respective owners. **Help > Credits** has the
 notices offline.
 
 yaca is free software under the GNU General Public License version 3.
 See `LICENSE <LICENSE>`__ for the full text and
-`THIRD_PARTY_NOTICES <THIRD_PARTY_NOTICES.rst>`__ for third-party notices.
+`THIRD_PARTY_NOTICES <THIRD_PARTY_NOTICES.rst>`__ for third-party
+notices.
 
 `Project home <https://github.com/Water-Run/yaca>`__
-
-One last thing. If you find you can't reach GitHub once you're on site,
-the manual is still a press of ``F1`` away.
