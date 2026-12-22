@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-15
+Date: 2026-12-22
 File: protocol_cases.lua
 Description: Exercise provider completion boundaries and error handling with deterministic response bytes. No secrets, files or external services are used.
 ]]
@@ -131,6 +131,19 @@ test("usage counter validation", function()
     local bytes = 'data: {"usage":{"prompt_tokens":-9,"completion_tokens":9223372036854775807},"choices":[{"delta":{"content":"OK"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n'
     local result = assert(complete("openai", bytes))
     assert((result.usage.input or 0) == 0 and (result.usage.output or 0) == 0)
+    for _, raw in ipairs({"-1", "2147483648", "0.5", "null", "0", "7"}) do
+        local valid = raw == "0" or raw == "7"
+        local open = 'data: {"usage":{"prompt_tokens":12,"prompt_tokens_details":{"cached_tokens":' .. raw
+            .. '}},"choices":[{"delta":{"content":"OK"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n'
+        local messages = '{"type":"message","role":"assistant","content":[{"type":"text","text":"OK"}],'
+            .. '"stop_reason":"end_turn","usage":{"input_tokens":12,"cache_creation_input_tokens":-1,'
+            .. '"cache_read_input_tokens":' .. raw .. '}}'
+        local a = assert(complete("openai", open)).usage
+        local b = assert(complete("anthropic", messages)).usage
+        equal(a.cached, valid and tonumber(raw) or nil)
+        equal(b.cached, a.cached)
+        equal(b.input, 12 + (a.cached or 0))
+    end
 end)
 
 http.request = transport

@@ -1,11 +1,12 @@
 --[[
 Author: WaterRun
-Date: 2026-12-15
+Date: 2026-12-22
 File: openai.lua
 Description: OpenAI Chat Completions protocol adapter: maps yaca messages and tools to the wire format and folds streamed chunks into text, reasoning and tool calls. Works with most OpenAI-compatible services and local servers.
 ]]
 
 local json = require("yaca.json")
+local tokens = require("yaca.util").token_count
 local history = require("yaca.agent.history")
 local catalog = require("yaca.providers.catalog")
 
@@ -102,11 +103,11 @@ function M.feed(state, event_name, data, emit)
     if not json.is_object(chunk) then return err or "Invalid Chat Completions event." end
     if type(chunk.error) == "table" then return tostring(chunk.error.message or data) end
     if type(chunk.usage) == "table" then
-        state.usage.input = math.tointeger(chunk.usage.prompt_tokens) or state.usage.input
-        state.usage.output = math.tointeger(chunk.usage.completion_tokens) or state.usage.output
+        state.usage.input = tokens(chunk.usage.prompt_tokens) or state.usage.input
+        state.usage.output = tokens(chunk.usage.completion_tokens) or state.usage.output
         -- Prompt tokens served from the provider's cache: DeepSeek and OpenAI report them differently.
         local details = type(chunk.usage.prompt_tokens_details) == "table" and chunk.usage.prompt_tokens_details or {}
-        state.usage.cached = math.tointeger(chunk.usage.prompt_cache_hit_tokens) or math.tointeger(details.cached_tokens)
+        state.usage.cached = tokens(chunk.usage.prompt_cache_hit_tokens) or tokens(details.cached_tokens)
             or state.usage.cached
     end
     local choice = type(chunk.choices) == "table" and chunk.choices[1] or nil

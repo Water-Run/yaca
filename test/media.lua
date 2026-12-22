@@ -30,6 +30,31 @@ local function setup(label, letter)
     return store, data, item
 end
 
+-- Preserve real messages when a legacy provider supplied an invalid optional cache count.
+--@param none Uses one fixture with a normal duration and an invalid cached statistic.
+--@return nil No returned values.
+--@effect Saves two generations and injects a negative counter into the first XML.
+--@error Fails if an invalid statistic blocks loading, survives saving or masks broken structural fields.
+test("optional cache count never invalidates a conversation", function()
+    local store, data, item = setup("old-usage")
+    item.messages[2] = { role="assistant", content="answer", metrics={duration=17, cached=-1} }
+    assert(store.save(data, item))
+    local path = assert(store.path(data, item.id))
+    local bytes = assert(n.fs_read(path))
+    assert(not bytes:find('cached="', 1, true))
+    local old = bytes:gsub('duration="17"', 'duration="17" cached="-1"')
+    assert(old ~= bytes and n.fs_write(path, old))
+    local restored = assert(store.load(data, item.id))
+    equal(restored.messages[2].content, "answer")
+    equal(restored.metrics.duration, 17)
+    equal(restored.metrics.cached, nil)
+    assert(store.save(data, restored))
+    local clean = assert(n.fs_read(path))
+    assert(not clean:find('cached="', 1, true))
+    assert(n.fs_write(path, (clean:gsub('generation="%d+"', 'generation="-1"'))))
+    assert(not store.load(data, item.id))
+end)
+
 -- Keep the last second of the signed 32-bit epoch and the following years round-trippable.
 --@param none Uses fixed UTC values without changing the system time.
 --@return nil No return value.

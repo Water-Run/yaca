@@ -6,6 +6,7 @@ Description: Versioned YacaContext XML. Original messages form the durable facts
 ]]
 
 local xml = require("yaca.xml")
+local tokens = require("yaca.util").token_count
 local native = require("yaca.native")
 local history = require("yaca.agent.history")
 local parameters = require("yaca.agent.parameters")
@@ -96,6 +97,7 @@ local function message_xml(message, seq)
     if message.role == "assistant" and message.metrics then
         for _, key in ipairs({ "ttft", "duration", "generation", "estimate", "input", "output", "cached" }) do
             local value = message.metrics[key]
+            if key == "cached" or key == "input" or key == "output" then value = tokens(value) end
             if value then delivery = delivery .. string.format(' %s="%d"', key, value) end
         end
     end
@@ -213,7 +215,10 @@ local function message_from(item, index)
     if role == "assistant" and item.attrs.duration then
         message.metrics = {}
         for _, key in ipairs({ "ttft", "duration", "generation", "estimate", "input", "output", "cached" }) do
-            if item.attrs[key] then message.metrics[key] = count(item.attrs[key]) end
+            if key == "cached" or key == "input" or key == "output" then
+                -- Older builds could persist a service's negative cache count.
+                message.metrics[key] = tokens(item.attrs[key])
+            elseif item.attrs[key] then message.metrics[key] = count(item.attrs[key]) end
         end
     end
     if role == "assistant" and item.attrs.truncated == "true" then message.truncated = true end

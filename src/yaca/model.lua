@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-13
+Date: 2026-12-22
 File: model.lua
 Description: Runs one streamed model call for either protocol: builds the request, feeds the SSE stream to the protocol adapter, forwards live deltas and returns the final reply or a readable error.
 ]]
@@ -48,14 +48,6 @@ local function diagnostic(model, text)
         :gsub("%f[%a]sk%-[%w_%-]+", "[redacted]")
     message = util.valid_utf8(message:sub(1, 1024)):gsub("%c", " ")
     return (util.truncate(util.trim(message), 600))
-end
-
--- Validate optional usage independently from reply parsing so a bad count cannot corrupt saved XML.
---@param value any Provider token count, possibly absent or malformed.
---@return integer|nil Portable count or nil if unusable.
-local function tokens(value)
-    local n = math.tointeger(value)
-    if n and n >= 0 and n <= 2147483647 then return n end
 end
 
 -- Perform one streamed completion from inside a scheduled coroutine.
@@ -148,7 +140,9 @@ function M.complete(model, system, messages, tools, hooks)
         return nil, reply.stop_reason == "max_tokens" and "The output limit was reached before any answer."
             or "The model returned an empty reply."
     end
-    reply.usage.input, reply.usage.output = tokens(reply.usage.input), tokens(reply.usage.output)
+    for _, key in ipairs({"input", "output", "cached"}) do
+        reply.usage[key] = util.token_count(reply.usage[key])
+    end
     return reply
 end
 

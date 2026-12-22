@@ -7,6 +7,15 @@ Description: Pure string and Windows path helpers shared by the agent, tools and
 
 local M = {}
 
+-- Normalize a single optional token counter before arithmetic or persistence.
+--@param value any Provider counter or decimal XML attribute.
+--@return integer|nil Nonnegative portable count, nil when omitted or invalid.
+function M.token_count(value)
+    local n = math.tointeger(value)
+    if n and n >= 0 and n <= 2147483647 then return n end
+    return nil
+end
+
 -- Measure an interval shorter than one full 32-bit system tick cycle.
 --@param start integer First reading of the Windows millisecond counter.
 --@param now integer Current reading, possibly after a wrap.

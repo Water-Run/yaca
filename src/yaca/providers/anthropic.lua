@@ -1,11 +1,12 @@
 --[[
 Author: WaterRun
-Date: 2026-12-15
+Date: 2026-12-22
 File: anthropic.lua
 Description: Anthropic Messages protocol adapter: maps yaca messages and tools to content blocks (merging consecutive same-role turns as the API requires) and folds streamed events into text, thinking and tool calls.
 ]]
 
 local json = require("yaca.json")
+local tokens = require("yaca.util").token_count
 local history = require("yaca.agent.history")
 
 local M = {}
@@ -100,13 +101,13 @@ end
 --@effect Replaces available totals without discarding counters omitted in a later delta.
 local function usage_totals(state, usage)
     if type(usage) ~= "table" then return end
-    local input = math.tointeger(usage.input_tokens)
+    local input = tokens(usage.input_tokens)
     if input then
-        state.usage.input = input + (math.tointeger(usage.cache_read_input_tokens) or 0)
-            + (math.tointeger(usage.cache_creation_input_tokens) or 0)
-        state.usage.cached = math.tointeger(usage.cache_read_input_tokens)
+        local cached = tokens(usage.cache_read_input_tokens)
+        state.usage.input = tokens(input + (cached or 0) + (tokens(usage.cache_creation_input_tokens) or 0))
+        state.usage.cached = cached
     end
-    state.usage.output = math.tointeger(usage.output_tokens) or state.usage.output
+    state.usage.output = tokens(usage.output_tokens) or state.usage.output
 end
 
 -- Fold one Server-Sent Event into the stream state.
