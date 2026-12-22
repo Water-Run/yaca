@@ -642,12 +642,27 @@ function M.replace(settings, original, bytes)
     return true
 end
 
+-- Identify the actual incompatible entry, including the bytes of an ordinary file.
+--@param path string Direct child of the profile or the newly created archive.
+--@return string|nil Kind and revision, nil for a link, missing or unreadable object.
+--@effect Reads file contents in bounded blocks, or directory metadata only.
+local function archive_revision(path)
+    local entry = native.fs_stat(path)
+    if not entry or entry.reparse then return nil end
+    if entry.dir then
+        local identity = native.fs_identity(path)
+        return identity and "D" .. identity .. entry.stamp
+    end
+    local digest, selection = native.fs_snapshot(path)
+    return digest and "F" .. selection .. digest
+end
+
 -- Examine a portable directory before creating any configuration or Context files.
 --@param data_dir string Absolute application data directory.
 --@param probe boolean|nil Read an existing configuration without initializing or saving any files.
 --@return table|nil Initialized settings on success.
 --@return string|nil Failure description or list of conflicting entries.
---@return table|nil Exact names eligible for a user-confirmed archive, never valid sibling data.
+--@return table|nil Ordered conflicts with the root identity and each entry's confirmed revision.
 --@effect Unless probing, creates missing directories and fills absent INI keys in recognized profiles.
 function M.load(data_dir, probe)
     local root = native.fs_stat(data_dir)
@@ -714,6 +729,12 @@ function M.load(data_dir, probe)
     if not known then conflicts = extra end
     if #conflicts > 0 then
         table.sort(conflicts)
+        conflicts.root, conflicts.revisions = identity, {}
+        for _, name in ipairs(conflicts) do
+            local revision = archive_revision(util.join(data_dir, name))
+            if not revision then return nil, "Cannot verify " .. name end
+            conflicts.revisions[name] = revision
+        end
         return nil, table.concat(conflicts, "\n") .. (why and (" (" .. why .. ")") or ""), conflicts
     end
     if probe and not doc then return nil, "No configuration" end
@@ -738,11 +759,20 @@ end
 
 -- Move only the incompatible entries explicitly approved in the recovery prompt.
 --@param data_dir string Portable folder checked by load.
---@param conflicts table Child names shown in the prompt.
+--@param conflicts table Child names, revisions and root identity from the startup prompt.
 --@return string|nil Full path of the new archive or nil on failure.
 --@return string|nil Diagnostic including the recovery path after a partial move.
 --@effect Creates a unique archive and moves entries without replacement. Never deletes any contents.
 function M.archive(data_dir, conflicts)
+    if not conflicts.root or native.fs_identity(data_dir) ~= conflicts.root then return nil, media.error() end
+    -- A valid restored profile must not be moved on the authority of the old prompt.
+    local _, _, current = M.load(data_dir, true)
+    if not current or current.root ~= conflicts.root or #current ~= #conflicts then return nil, "archive_changed" end
+    for i, name in ipairs(current) do
+        if conflicts[i] ~= name or conflicts.revisions[name] ~= current.revisions[name] then
+            return nil, "archive_changed"
+        end
+    end
     local root = util.join(data_dir, "Archive")
     local ok, reason = native.fs_mkdir(root)
     if not ok then return nil, reason end
@@ -750,15 +780,35 @@ function M.archive(data_dir, conflicts)
     if not info or info.reparse or not info.dir then return nil, "Invalid Archive directory" end
     local path = util.join(root, os.date("%Y%m%d-%H%M%S-") .. util.hex(native.random_bytes(4)))
     if native.fs_stat(path) then return nil, "Archive already exists" end
-    ok, reason = native.fs_mkdir(path)
+    ok, reason = native.fs_mkdir(path, true)
     if not ok then return nil, reason end
+    local moved = {}
+    -- Restore only entries that have not changed since the archive operation moved them.
+    --@param failure string Diagnostic for the first failed move or verification.
+    --@return nil Always indicates failure.
+    --@return string Diagnostic and location of any retained archive.
+    --@effect Reverses moves without overwriting newly created profile contents.
+    local function undo(failure)
+        for i = #moved, 1, -1 do
+            local name = moved[i]
+            local saved = util.join(path, name)
+            if native.fs_identity(data_dir) ~= conflicts.root or archive_revision(saved) ~= conflicts.revisions[name]
+                or not native.fs_rename(saved, util.join(data_dir, name)) then
+                return nil, failure .. "\n" .. path
+            end
+        end
+        return nil, failure
+    end
     for _, name in ipairs(conflicts) do
         local from = util.join(data_dir, name)
-        info = native.fs_stat(from)
         if name:find("[\\/:]") or name == "." or name == ".." or name:lower() == "archive"
-            or not info or info.reparse then return nil, "Cannot archive " .. name .. "\n" .. path end
-        ok, reason = native.fs_rename(from, util.join(path, name))
-        if not ok then return nil, reason .. "\n" .. path end
+            or native.fs_identity(data_dir) ~= conflicts.root then return undo("Cannot archive " .. name) end
+        if archive_revision(from) ~= conflicts.revisions[name] then return undo("archive_changed") end
+        local saved = util.join(path, name)
+        ok, reason = native.fs_rename(from, saved)
+        if not ok then return undo(reason) end
+        moved[#moved + 1] = name
+        if archive_revision(saved) ~= conflicts.revisions[name] then return undo("archive_changed") end
     end
     return path
 end

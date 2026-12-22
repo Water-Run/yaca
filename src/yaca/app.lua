@@ -1902,7 +1902,7 @@ function M.start(argv)
     if argv[1] == "--page" and (not settings or settings.control_mode ~= "control" or not control.pages[argv[2]]) then
         return nil
     end
-    if conflicts then
+    while conflicts do
         local config_name
         for _, name in ipairs(conflicts) do if name:lower() == "config.ini" then config_name = name end end
         local prompt = t(config_name and "recover_defaults" or "recover_body", data_dir, reason)
@@ -1910,8 +1910,12 @@ function M.start(argv)
         local archive, failure = config.archive(data_dir, conflicts)
         if archive then
             if config_name then archived_ini = util.join(archive, config_name) end
-            settings, reason = config.load(data_dir)
-        else reason = failure end
+        elseif failure ~= "archive_changed" then
+            reason = failure
+            break
+        end
+        if native.fs_identity(data_dir) ~= conflicts.root then reason = media.error() break end
+        settings, reason, conflicts = config.load(data_dir)
     end
     if not settings then
         if argv[1] ~= "--selftest" then native.ui_message(0, t("recover_title"), t("recover_error", tostring(reason)), "error") end

@@ -259,6 +259,38 @@ test("migration detects additions during staging", function()
     assert(not native.fs_stat(p.device))
 end)
 
+-- Archive confirmation must cover the current root and the entire current conflict set.
+--@param none Uses only disposable malformed profiles and files.
+--@return nil No returned values.
+--@effect Repairs the INI, changes a second conflict or substitutes the root before archive submission.
+--@error Rejects moving even one child when the original confirmation is stale.
+test("startup archive rechecks the complete conflict set", function()
+    for _, mode in ipairs({"fixed", "last", "root", "extra"}) do
+        local _, p = setup("archive-" .. mode)
+        local path = join(p.portable, "config.ini")
+        local valid = assert(native.fs_read(path))
+        assert(native.fs_write(path, "[broken"))
+        local other = join(p.portable, "sessions")
+        assert(native.fs_write(other, "foreign"))
+        local _, _, conflicts = config.load(p.portable)
+        assert(conflicts and #conflicts == 2)
+        if mode == "fixed" then assert(native.fs_write(path, valid))
+        elseif mode == "last" then
+            assert(native.fs_rename(other, other .. ".old"))
+            assert(native.fs_copy_new(other .. ".old", other))
+        elseif mode == "root" then
+            assert(native.fs_rename(p.portable, p.portable .. ".prior"))
+            assert(native.fs_mkdir(p.portable))
+            assert(native.fs_write(path, "[broken") and native.fs_write(other, "foreign"))
+        else
+            assert(native.fs_remove(join(p.portable, "CONTEXT")))
+            assert(native.fs_write(join(p.portable, "CONTEXT"), "obstruction"))
+        end
+        assert(not config.archive(p.portable, conflicts), mode)
+        assert(native.fs_stat(path) and native.fs_stat(other) and not native.fs_stat(join(p.portable, "Archive")))
+    end
+end)
+
 -- Switch to an existing profile without merging or replacing either catalog.
 --@param none Uses two valid private profiles.
 --@return nil No return value.

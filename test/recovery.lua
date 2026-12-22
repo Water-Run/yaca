@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-15
+Date: 2026-12-22
 File: recovery.lua
 Description: Verify archival consent, untouched XML, local repair draft creation and an explicitly requested loopback conversation from a recovery window.
 ]]
@@ -66,6 +66,29 @@ f.case("Recovery after a damaged INI", function(root, data)
     op(input, "text", "")
     f.wait(260)
     op(main, "menu", 1005)
+    f.exit(0)
+end)
+
+-- Restore a real conversation while the original startup prompt still refers to an ordinary file.
+--@param root string Temporary installation and workspace.
+--@param data string Private profile with a synthetic conflict.
+--@return nil No returned values.
+--@effect Repairs the directory before answering the original prompt and inspects the resulting profile.
+--@error Rejects archiving a new directory or losing the repaired chat on startup.
+f.case("Archive consent expires on repair", function(root, data)
+    f.configure(data)
+    local path = data .. "\\CONTEXT"
+    assert(native.fs_write(path, "not a folder", true))
+    f.start(root, root)
+    local box = f.control(nil, "#32770")
+    assert(native.fs_rename(path, path .. ".old"))
+    local restored = f.session(data, root, "Restored")
+    assert(config.load(data, true))
+    op(box, "menu", 6)
+    local main = f.control(nil, nil, "New chat  -  yaca")
+    assert(assert(sessions.load(data, restored.id)).hash == restored.hash)
+    assert(not native.fs_stat(data .. "\\Archive"))
+    op(main, "close")
     f.exit(0)
 end)
 

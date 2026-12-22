@@ -69,6 +69,9 @@ build\host\lua.exe test/regression.lua build/out/yaca.exe checks-zh
 
 ## 已知漏测原因
 
+- 只在启动前准备损坏项，无法发现确认期间恢复有效目录的情况。`recovery` 在提示框出现后
+  把错误的普通文件换回有效的 `CONTEXT`，确认后必须能在原位置读回对话。
+
 - 只测排队后的替换会漏掉刷新列表时选中额外文件的问题。先恢复改名前的 XML，
   让新旧两代在同一目录中同时可见，核对未选中的文件没有写出。
 
