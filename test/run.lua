@@ -2005,6 +2005,7 @@ assert(loadfile("test/agent_loop.lua"))(test, equal, scratch)
 assert(loadfile("test/audit.lua"))(test, equal, scratch)
 assert(loadfile("test/migration.lua"))(test, equal, scratch)
 assert(loadfile("test/legacy.lua"))(test, equal, scratch)
+assert(loadfile("test/publication.lua"))(test, equal, scratch)
 assert(loadfile("test/media.lua"))(test, equal, scratch)
 
 print(string.format("tests: %d passed, %d failed", passed, failed))

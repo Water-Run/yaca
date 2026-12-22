@@ -40,7 +40,7 @@ f.case("Recovery after a damaged INI", function(root, data)
     local prompt = op(f.control(dialog, "Edit"), "text")
     assert(prompt:find("config.ini", 1, true) and prompt:find("Archive", 1, true))
     assert(not prompt:find("PRIVATE_RECOVERY_MARKER", 1, true))
-    local private = f.wire.private_paste()
+    local private = assert(f.wire.private_paste(), "unverified private clipboard")
     if private then
         assert(op(f.control(dialog, "Button", t("repair_copy")), "point", 1) == 1)
         f.control(dialog, "Static", t("prompt_copied"))

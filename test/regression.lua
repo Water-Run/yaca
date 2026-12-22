@@ -76,6 +76,14 @@ add("legacy-package", "旧系统导入、核心工具及完整图文界面", "de
 add("staging", "候选程序版本资源与暂存目录一致", "desktop", "staging", "", "Candidate version guard PASS")
 add("legacy-child", "无便携目录时传递 64 KiB 至 2 MiB 脚本", "private", "legacy_child", "", "Legacy Lua pipe PASS", 80)
 add("transport", "旧系统 HTTP 和模型流式调用", "private", "transport", "", "anthropic cut PASS", 120)
+add("queued-model", "排队任务使用已确认的连接", "desktop", "exequeue", "", "queued route PASS")
+add("argument-budget", "两种协议的大参数保存后可重开", "desktop", "exebroad", "", "Both protocols reopened PASS", 150)
+for _, case in ipairs({"watch", "marks", "inserts"}) do
+    add("state-" .. case, "外部配置、标记和等待保存的附图", "desktop", "conversation_state", case,
+        "Controller " .. case .. " PASS")
+end
+add("winpe-text", "缺少 RichEdit 时的纯文本会话", "desktop", "conversation_state", "plain", "Controller plain PASS")
+add("clipboard", "隔离剪贴板的位图粘贴与模型投递", "private", "clipboard", "", "private bitmap paste and delivery PASS")
 add("unit", "协议、权限、存储、提示音与报告判定", "unit", "run", "", "passed, 0 failed", 240)
 
 local results = json.array({})
