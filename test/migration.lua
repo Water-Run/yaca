@@ -184,6 +184,54 @@ test("migration rollback on I/O failures", function()
     end
 end)
 
+-- Exercise the journal after publication but before the data pointer can be changed.
+--@param none Uses fresh portable profiles, copied files and empty directories in scratch.
+--@return nil No returned values.
+--@effect Substitutes a timestamp-preserving copy or an empty directory, or simulates a stale content digest.
+--@error Rejects deletion of a replacement, acceptance of a wrong digest or failure to clean unchanged siblings.
+test("migration rollback checks published identity and content", function()
+    local migration = require("yaca.migration")
+    for _, mode in ipairs({"file", "digest", "directory"}) do
+        local _, p = setup("rollback-" .. mode)
+        local journal = {files={}, directories={}}
+        assert(native.fs_write(join(p.portable, "AGENTS.md"), "original", true))
+        assert(migration.copy(journal, p.portable, p.device))
+        local path = join(p.device, mode == "directory" and "CONTEXT" or "AGENTS.md")
+        if mode == "digest" then
+            for _, file in ipairs(journal.files) do
+                if util.basename(file.path) == "AGENTS.md" then file.revision = native.sha256("external") end
+            end
+        else
+            local held = join(p.exe, "held")
+            assert(native.fs_rename(path, held))
+            if mode == "directory" then assert(native.fs_mkdir(path, true))
+            else
+                assert(native.fs_copy_new(held, path))
+                equal(native.fs_stat(held).stamp, native.fs_stat(path).stamp)
+            end
+            assert(native.fs_identity(path) ~= native.fs_identity(held))
+        end
+        assert(migration.rollback(journal), mode)
+        assert(native.fs_stat(path) and not native.fs_stat(join(p.device, "config.ini")))
+        equal(native.fs_read(join(p.portable, "AGENTS.md")), "original")
+    end
+end)
+
+-- Large log cleanup must not inherit the XML reader's 32 MiB limit.
+--@param none Uses a single large file in a fresh scratch directory.
+--@return nil No returned values.
+--@effect Creates a large log, verifies the XML guard and removes it by its verified copy identity.
+--@error Fails on truncated hashing, an ineffective XML cap or a refused unchanged rollback.
+test("large profile snapshot stays separate from XML limits", function()
+    local path = join(scratch, "large-profile.log")
+    assert(native.fs_write(path, ("12345678"):rep(4194305), true))
+    local digest, selection = native.fs_snapshot(path)
+    assert(digest and #digest == 32 and #selection == 28)
+    assert(not native.fs_check_revision(path, digest, selection))
+    assert(native.fs_discard_copy(path, selection, digest))
+    assert(not native.fs_stat(path))
+end)
+
 -- Interrupt a transfer with a new file after the source catalog was enumerated.
 --@param none Uses a private fixture and one temporary native wrapper.
 --@return nil No return value.

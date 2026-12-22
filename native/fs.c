@@ -354,17 +354,18 @@ typedef BOOL (WINAPI *set_disposition_fn)(HANDLE handle, int kind, void *data, D
 /* Compare the open output with its original directory entry after a possibly slow write.
  * @param path const_WCHAR* Temporary name on the currently mapped drive.
  * @param original const_BY_HANDLE_FILE_INFORMATION* Identity captured before the write.
- * @return BOOL result True only if the same regular file still owns this name.
+ * @return BOOL result True only if the same file or directory still owns this name.
  * @ownership Opens and closes a metadata handle.
  */
 static BOOL same_output(const WCHAR *path, const BY_HANDLE_FILE_INFORMATION *original)
 {
   HANDLE file = CreateFileW(path, 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                            NULL, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+                            NULL, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS, NULL);
   if (file == INVALID_HANDLE_VALUE) return FALSE;
   BY_HANDLE_FILE_INFORMATION current;
   BOOL same = GetFileInformationByHandle(file, &current) &&
               !(current.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) &&
+              !((current.dwFileAttributes ^ original->dwFileAttributes) & FILE_ATTRIBUTE_DIRECTORY) &&
               current.dwVolumeSerialNumber == original->dwVolumeSerialNumber &&
               current.nFileIndexHigh == original->nFileIndexHigh && current.nFileIndexLow == original->nFileIndexLow &&
               !CompareFileTime(&current.ftCreationTime, &original->ftCreationTime);
@@ -468,6 +469,34 @@ typedef struct checkpoint_job {
   char bytes[];
 } checkpoint_job;
 
+/* Hash an open ordinary file, including profile logs larger than the XML limit.
+ * @param file HANDLE Borrowed read handle positioned at zero with writers excluded.
+ * @param digest unsigned_char* Receives exactly 32 bytes on success.
+ * @return DWORD result Zero after reaching EOF, otherwise an I/O or hash error.
+ * @effect Advances the handle without retaining the file contents.
+ * @ownership Releases the incremental hash context on every path.
+ */
+static DWORD file_digest(HANDLE file, unsigned char *digest)
+{
+  DWORD error = ERROR_INVALID_DATA;
+  unsigned char block[65536];
+  mbedtls_sha256_context hash;
+  mbedtls_sha256_init(&hash);
+  if (!mbedtls_sha256_starts(&hash, 0)) {
+    DWORD n;
+    for (;;) {
+      if (!ReadFile(file, block, sizeof(block), &n, NULL)) { error = GetLastError(); break; }
+      if (!n) {
+        if (!mbedtls_sha256_finish(&hash, digest)) error = 0;
+        break;
+      }
+      if (mbedtls_sha256_update(&hash, block, n)) break;
+    }
+  }
+  mbedtls_sha256_free(&hash);
+  return error;
+}
+
 /* Verify the exact file opened by a reader, including malformed Context documents.
  * @param file HANDLE Borrowed snapshot positioned at the beginning of the file.
  * @param expected const_unsigned_char* Optional 32-byte SHA-256 for content verification.
@@ -489,22 +518,103 @@ DWORD yaca_check_revision(HANDLE file, const unsigned char *expected, const char
         memcmp(selection + sizeof(key), &info->ftLastWriteTime, sizeof(FILETIME))) return ERROR_REVISION_MISMATCH;
   }
   if (!expected) return ERROR_SUCCESS;
-  DWORD error = ERROR_REVISION_MISMATCH;
-  unsigned char block[65536], digest[32];
-  mbedtls_sha256_context hash;
-  mbedtls_sha256_init(&hash);
-  if (!mbedtls_sha256_starts(&hash, 0)) {
-    DWORD n;
-    while (ReadFile(file, block, sizeof(block), &n, NULL)) {
-      if (!n) {
-        if (!mbedtls_sha256_finish(&hash, digest) && !memcmp(digest, expected, 32)) error = 0;
-        break;
-      }
-      if (mbedtls_sha256_update(&hash, block, n)) break;
-    }
-  }
-  mbedtls_sha256_free(&hash);
+  unsigned char digest[32];
+  DWORD error = file_digest(file, digest);
+  if (!error && memcmp(digest, expected, sizeof(digest))) error = ERROR_REVISION_MISMATCH;
   return error;
+}
+
+/* Remove the verified object using the open handle when the OS supports disposition.
+ * @param file HANDLE Owned handle opened with DELETE access.
+ * @param path const_WCHAR* Original name for the NT 5 fallback.
+ * @param info const_BY_HANDLE_FILE_INFORMATION* Metadata of the verified object.
+ * @return DWORD result Zero on removal, otherwise a conflict or Windows error.
+ * @effect Deletes a file or an empty directory, rechecking identity before name-based removal.
+ * @ownership Always closes the supplied handle, including on failure.
+ */
+static DWORD dispose_verified(HANDLE file, const WCHAR *path, const BY_HANDLE_FILE_INFORMATION *info)
+{
+  set_disposition_fn disposition = (set_disposition_fn)(void *)GetProcAddress(
+      GetModuleHandleW(L"kernel32.dll"), "SetFileInformationByHandle");
+  if (disposition) {
+    BOOLEAN remove = TRUE;
+    DWORD error = disposition(file, 4, &remove, sizeof(remove)) ? 0 : GetLastError();
+    CloseHandle(file);
+    return error;
+  }
+  CloseHandle(file);
+  if (!same_output(path, info)) return ERROR_REVISION_MISMATCH;
+  BOOL removed = (info->dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) ? RemoveDirectoryW(path) : DeleteFileW(path);
+  return removed ? ERROR_SUCCESS : GetLastError();
+}
+
+/* Capture or discard one profile copy. Directory timestamps change as children are removed.
+ * @param L lua_State* Path, and on rollback a binary identity plus optional file digest.
+ * @param erase int Nonzero for rollback, zero for read-only file fingerprinting.
+ * @return int result Digest and identity with stamp, true after removal, or nil and an error.
+ * @effect Reads the regular file from a single handle and deletes only a verified journal entry.
+ * @ownership Closes the handle and frees the converted path before returning to Lua.
+ * @error Raises on a malformed journal key or invalid path.
+ */
+static int profile_copy(lua_State *L, int erase)
+{
+  size_t length = 0, bytes = 0;
+  int directory = erase && lua_isnoneornil(L, 3);
+  const char *selection = erase ? luaL_checklstring(L, 2, &length) : NULL;
+  const char *expected = erase && !directory ? luaL_checklstring(L, 3, &bytes) : NULL;
+  char identity[5 * sizeof(DWORD) + sizeof(FILETIME)];
+  unsigned char digest[32];
+  if (erase) luaL_argcheck(L, length == (directory ? 5 * sizeof(DWORD) : sizeof(identity)), 2, "invalid copy identity");
+  if (expected) luaL_argcheck(L, bytes == sizeof(digest), 3, "invalid copy digest");
+  WCHAR *path = storage_path(yaca_check_wide(L, 1));
+  DWORD flags = FILE_FLAG_OPEN_REPARSE_POINT | (directory ? FILE_FLAG_BACKUP_SEMANTICS : FILE_FLAG_SEQUENTIAL_SCAN);
+  HANDLE file = CreateFileW(path, (directory ? FILE_READ_ATTRIBUTES : GENERIC_READ) | (erase ? DELETE : 0),
+                            FILE_SHARE_READ, NULL, OPEN_EXISTING, flags, NULL);
+  BY_HANDLE_FILE_INFORMATION info;
+  DWORD error = file == INVALID_HANDLE_VALUE || !GetFileInformationByHandle(file, &info) ? GetLastError() : 0;
+  if (!error) {
+    DWORD key[] = {info.dwVolumeSerialNumber, info.nFileIndexHigh, info.nFileIndexLow,
+                   info.ftCreationTime.dwHighDateTime, info.ftCreationTime.dwLowDateTime};
+    memcpy(identity, key, sizeof(key));
+    memcpy(identity + sizeof(key), &info.ftLastWriteTime, sizeof(FILETIME));
+    if ((info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) ||
+        !!(info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != directory ||
+        (selection && memcmp(selection, identity, length))) error = ERROR_REVISION_MISMATCH;
+  }
+  if (!error && !directory) {
+    error = file_digest(file, digest);
+    if (!error && expected && memcmp(expected, digest, sizeof(digest))) error = ERROR_REVISION_MISMATCH;
+  }
+  if (!error && erase) error = dispose_verified(file, path, &info);
+  else if (file != INVALID_HANDLE_VALUE) CloseHandle(file);
+  free(path);
+  if (error) return yaca_push_win_error(L, erase ? "rollback copy" : "snapshot file", error);
+  if (erase) { lua_pushboolean(L, 1); return 1; }
+  lua_pushlstring(L, (const char *)digest, sizeof(digest));
+  lua_pushlstring(L, identity, sizeof(identity));
+  return 2;
+}
+
+/* Capture a regular file's digest and metadata for a profile transaction.
+ * @param L lua_State* UTF-8 path to an ordinary file.
+ * @return int result Digest and selection, or nil and a diagnostic.
+ * @effect Streams the file while excluding writers.
+ * @error Raises on invalid path encoding.
+ */
+static int l_fs_snapshot(lua_State *L)
+{
+  return profile_copy(L, 0);
+}
+
+/* Remove an unchanged copy or an empty directory still owned by the transaction.
+ * @param L lua_State* Path, journal identity and, for a file, its raw SHA-256.
+ * @return int result True on success, otherwise nil and a diagnostic.
+ * @effect Deletes only a verified journal entry.
+ * @error Raises for invalid arguments.
+ */
+static int l_fs_discard_copy(lua_State *L)
+{
+  return profile_copy(L, 1);
 }
 
 /* Verify a locked XML revision and optionally delete that exact file.
@@ -523,19 +633,7 @@ static DWORD verify_revision(const WCHAR *path, const unsigned char *expected, c
   if (file == INVALID_HANDLE_VALUE) return GetLastError();
   BY_HANDLE_FILE_INFORMATION info;
   DWORD error = yaca_check_revision(file, expected, selection, &info);
-  if (!error && erase && selection) {
-    set_disposition_fn disposition = (set_disposition_fn)(void *)GetProcAddress(
-        GetModuleHandleW(L"kernel32.dll"), "SetFileInformationByHandle");
-    if (disposition) {
-      BOOLEAN remove = TRUE;
-      if (!disposition(file, 4, &remove, sizeof(remove))) error = GetLastError();
-    } else {
-      /* NT 5 has no handle disposition setter. Keep both application locks across the final name check. */
-      CloseHandle(file);
-      if (!same_output(path, &info)) return ERROR_REVISION_MISMATCH;
-      return DeleteFileW(path) ? ERROR_SUCCESS : GetLastError();
-    }
-  }
+  if (!error && erase && selection) return dispose_verified(file, path, &info);
   CloseHandle(file);
   return error;
 }
@@ -1240,6 +1338,8 @@ static const luaL_Reg fs_functions[] = {
   {"fs_mkdir", l_fs_mkdir},
   {"fs_remove", l_fs_remove},
   {"fs_remove_revision", l_fs_remove_revision},
+  {"fs_snapshot", l_fs_snapshot},
+  {"fs_discard_copy", l_fs_discard_copy},
   {"fs_check_revision", l_fs_check_revision},
   {"fs_rename", l_fs_rename},
   {"fs_copy_new", l_fs_copy_new},

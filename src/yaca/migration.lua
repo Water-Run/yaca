@@ -45,8 +45,8 @@ local function identical(file)
     repeat
         local a, size, _, stamp = native.fs_read_at(file.source, offset, 262144)
         if not a or size ~= file.size or stamp ~= file.stamp then return false end
-        local b, copied = native.fs_read_at(file.path, offset, 262144)
-        if a ~= b or copied ~= size or (#a == 0 and offset < size) then return false end
+        local b, copied, id, time = native.fs_read_at(file.path, offset, 262144)
+        if a ~= b or copied ~= size or id .. time ~= file.selection or (#a == 0 and offset < size) then return false end
         offset = offset + #a
     until offset >= file.size
     return true
@@ -61,15 +61,28 @@ function M.rollback(move)
     for i = #move.files, 1, -1 do
         local file = move.files[i]
         local entry = native.fs_stat(file.path)
-        if entry and (entry.reparse or entry.dir or entry.stamp ~= file.copied or entry.size ~= (file.written or file.size)
-            or not native.fs_remove(file.path)) then kept = kept or file.path end
+        if entry and (entry.reparse or entry.dir or not file.revision or entry.size ~= (file.written or file.size)
+            or not native.fs_discard_copy(file.path, file.selection, file.revision)) then kept = kept or file.path end
     end
     for i = #move.directories, 1, -1 do
-        local path = move.directories[i]
-        local entry = native.fs_stat(path)
-        if entry and (entry.reparse or not entry.dir or not native.fs_remove(path)) then kept = kept or path end
+        local folder = move.directories[i]
+        local entry = native.fs_stat(folder.path)
+        if entry and (entry.reparse or not entry.dir or not folder.identity
+            or not native.fs_discard_copy(folder.path, folder.identity)) then kept = kept or folder.path end
     end
     return kept
+end
+
+-- Record each newly created directory before placing files beneath it.
+--@param move table Rollback journal for this transfer.
+--@param path string Extended absolute directory name.
+--@return string|nil Created directory identity, nil if creation or identification failed.
+--@effect Creates an exclusive directory and records even an unidentifiable entry for diagnostics.
+local function create_folder(move, path)
+    if not native.fs_mkdir(path, true) then return nil end
+    local identity = native.fs_identity(path)
+    move.directories[#move.directories + 1] = {path=path, identity=identity}
+    return identity
 end
 
 -- Create a missing directory path exclusively and remember only directories this operation created.
@@ -91,8 +104,7 @@ local function ensure(move, path)
         missing[#missing + 1], path = path, parent
     end
     for i = #missing, 1, -1 do
-        if not native.fs_mkdir(missing[i], true) then return false end
-        move.directories[#move.directories + 1] = missing[i]
+        if not create_folder(move, missing[i]) then return false end
     end
     return true
 end
@@ -161,8 +173,8 @@ function M.copy(move, from, to, letter)
     local foreign = conflict(target, dirs)
     if foreign then return nil, "conflict", foreign end
     local stage = join(target, ".yaca-copy-" .. util.hex(native.random_bytes(8)))
-    if not native.fs_mkdir(stage, true) then return nil, "create", stage end
-    move.directories[#move.directories + 1] = stage
+    local staging_id = create_folder(move, stage)
+    if not staging_id then return nil, "create", stage end
     for i, file in ipairs(files) do
         file.path = join(stage, tostring(i))
         local converted
@@ -175,11 +187,12 @@ function M.copy(move, from, to, letter)
             if not native.fs_write(file.path, converted, true) then return nil, "copy", file.source end
         elseif not native.fs_copy_new(file.source, file.path) then return nil, "copy", file.source end
         move.files[#move.files + 1] = file
-        local entry = native.fs_stat(file.path)
-        file.copied = entry and entry.stamp
-        if not entry or entry.reparse or entry.dir then return nil, "copy", file.source end
+        file.revision, file.selection = native.fs_snapshot(file.path)
+        if not file.revision then return nil, "copy", file.path end
         if converted then
-            if native.fs_read(file.path, #converted + 1) ~= converted then return nil, "copy", file.path end
+            if file.revision ~= native.sha256(converted) or native.fs_read(file.path, #converted + 1) ~= converted then
+                return nil, "copy", file.path
+            end
         elseif not identical(file) then return nil, "copy", file.source end
     end
     for i, folder in ipairs(queue) do
@@ -198,7 +211,7 @@ function M.copy(move, from, to, letter)
         if not native.fs_rename(file.path, file.target) then return nil, "conflict", file.target end
         file.path = file.target
     end
-    if not native.fs_remove(stage) then return nil, "copy", stage end
+    if not native.fs_discard_copy(stage, staging_id) then return nil, "copy", stage end
     return true
 end
 
