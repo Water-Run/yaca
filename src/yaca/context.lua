@@ -6,6 +6,7 @@ Description: Versioned YacaContext XML. Original messages form the durable facts
 ]]
 
 local xml = require("yaca.xml")
+local images = require("yaca.images")
 local tokens = require("yaca.util").token_count
 local native = require("yaca.native")
 local history = require("yaca.agent.history")
@@ -103,6 +104,7 @@ local function message_xml(message, seq)
     end
     local out = { string.format('    <Message seq="%d" role="%s"%s>', seq, message.role, delivery),
         leaf("Content", message.content or "") }
+    if message.images then assert(images.check(message.images)) end
     for _, picture in ipairs(message.images or {}) do
         assert(message.role == "user", "only user messages may include images")
         out[#out + 1] = leaf("Image", picture.bytes)
@@ -194,6 +196,7 @@ function M.encode(session, name, generation, updated, progress)
     out[#out + 1] = "</YacaContext>\r\n"
     local bytes = table.concat(out, "\r\n")
     assert(#bytes <= xml.LIMIT, "Context exceeds 32 MiB")
+    assert(native.xml_fits(bytes), "Context exceeds the XML element limit")
     return bytes
 end
 
@@ -231,6 +234,7 @@ local function message_from(item, index)
         assert(failed == "true" or failed == "false", "invalid tool status")
         if failed == "true" then message.is_error = true end
     end
+    local group = message
     for _, node in ipairs(item.children) do
         if node.name == "Call" then
             assert(role == "assistant", "tool calls outside assistant reply")
@@ -242,7 +246,16 @@ local function message_from(item, index)
             message.tool_calls = calls
         elseif node.name == "Image" then
             assert(role == "user" and #node.children == 0, "invalid image attachment")
-            message.images = assert(require("yaca.images").add(message.images, node.value))
+            local list, reason = images.add(group.images, node.value)
+            if reason == "image_limit" then
+                -- Earlier drafts could combine several valid sets on Stop. Retain all
+                -- original image bytes and place excess pictures in adjacent guidance.
+                group = { role = "user", delivery = "guide", content = "", at = message.at }
+                message.extra_images = message.extra_images or {}
+                table.insert(message.extra_images, group)
+                list, reason = images.add(nil, node.value)
+            end
+            group.images = assert(list, reason)
         elseif node.name ~= "Content" then
             assert(role == "tool" and (node.name == "CallId" or node.name == "Tool" or node.name == "Failed"),
                 "unknown message field")
@@ -263,11 +276,16 @@ function M.decode(bytes)
     local facts, view = child(root, "Facts").children, child(root, "ModelView").children
     session.usage = { input = count(options.input), output = count(options.output) }
     if options.lastInput then session.last_input = count(options.lastInput) end
-    local messages = {}
+    local messages, starts = {}, {}
     for index, item in ipairs(facts) do
-        messages[index] = message_from(item, index)
-        if messages[index].metrics then session.metrics = messages[index].metrics end
+        local message = message_from(item, index)
+        starts[index] = #messages + 1
+        messages[#messages + 1] = message
+        if message.metrics then session.metrics = message.metrics end
+        for _, extra in ipairs(message.extra_images or {}) do messages[#messages + 1] = extra end
+        message.extra_images = nil
     end
+    starts[#facts + 1] = #messages + 1
     session.messages = assert(history.restore(messages))
     if #view > 0 then
         assert(#view >= 3 and view[1].name == "Summary" and view[2].name == "Reply", "invalid model view")
@@ -277,11 +295,11 @@ function M.decode(bytes)
         local last = 0
         for i = 3, #view do
             local index = count(view[i].attrs.seq)
-            assert(view[i].name == "Ref" and index > last and messages[index], "invalid model reference")
-            active[#active + 1] = messages[index]
+            assert(view[i].name == "Ref" and index > last and index <= #facts, "invalid model reference")
+            for seq = starts[index], starts[index + 1] - 1 do active[#active + 1] = messages[seq] end
             last = index
         end
-        assert(last == #messages and active[3].role == "user", "incomplete model view")
+        assert(last == #facts and active[3].role == "user", "incomplete model view")
         session.messages = assert(history.restore(active))
     end
     return session

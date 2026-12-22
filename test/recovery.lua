@@ -44,6 +44,7 @@ f.case("Recovery after a damaged INI", function(root, data)
     if private then
         assert(op(f.control(dialog, "Button", t("repair_copy")), "point", 1) == 1)
         f.control(dialog, "Static", t("prompt_copied"))
+        assert(f.wire.private_paste(), "clipboard station lost before closing the prompt")
     end
     assert(op(f.control(dialog, "Button", t("repair_draft")), "point", 1) == 1)
     f.wait(300)

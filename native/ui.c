@@ -336,6 +336,128 @@ static HFONT g_font_mono;
 static LOGFONTW g_logfont_ui;
 static WCHAR g_mono_face[LF_FACESIZE];
 static const WCHAR *g_rich_class = L"RichEdit20W";
+static int plain_documents;
+static HMODULE common_dialogs;
+
+/* Load an optional desktop component from the system directory on the UI thread.
+ * @param name const_WCHAR* Fixed DLL basename, never supplied by a document.
+ * @return HMODULE result Loaded module or NULL in a reduced Windows image.
+ * @ownership Retained until process exit because created controls depend on the module.
+ * @effect Loads the system implementation without searching a workspace.
+ */
+static HMODULE desktop_library(const WCHAR *name)
+{
+  WCHAR path[MAX_PATH];
+  UINT n = GetSystemDirectoryW(path, MAX_PATH);
+  if (!n || n >= MAX_PATH || n + 2 + wcslen(name) > MAX_PATH) return NULL;
+  path[n++] = L'\\';
+  wcscpy(path + n, name);
+  return LoadLibraryW(path);
+}
+
+/* Look up one optional file or find-dialog operation on demand.
+ * @param name const_char* Fixed export name for the Unicode dialog or diagnostic.
+ * @return FARPROC result Address or NULL if this system lacks the component.
+ * @effect Caches the system library after the first successful load.
+ * @ownership The returned pointer borrows the module for the process lifetime.
+ */
+static FARPROC dialog_api(const char *name)
+{
+  if (!common_dialogs) common_dialogs = desktop_library(L"comdlg32.dll");
+  return common_dialogs ? GetProcAddress(common_dialogs, name) : NULL;
+}
+
+/* Display a modeless Find dialog using the optional common dialog library.
+ * @param query LPFINDREPLACEW Shared find state valid for the life of the modeless window.
+ * @return HWND result Dialog window or NULL on failure.
+ */
+typedef HWND (WINAPI *find_dialog_fn)(LPFINDREPLACEW query);
+
+/* Invoke either Unicode file dialog.
+ * @param open LPOPENFILENAMEW In/out filename buffer and owner.
+ * @return BOOL result Nonzero after a user selection.
+ */
+typedef BOOL (WINAPI *file_dialog_fn)(LPOPENFILENAMEW open);
+
+/* Retrieve the error for a cancelled or failed file dialog.
+ * @param none Reads the calling thread's most recent dialog result.
+ * @return DWORD result Zero for cancellation, otherwise a dialog error.
+ */
+typedef DWORD (WINAPI *dialog_error_fn)(void);
+
+/* Adapt our internal document operations to a stock Unicode EDIT on stripped maintenance images.
+ * @param window HWND Document, terminal or source buffer in this process.
+ * @param message UINT RichEdit request from the UI binding.
+ * @param w WPARAM Request-specific scalar or trusted local pointer.
+ * @param l LPARAM Request-specific scalar or trusted local pointer.
+ * @return LRESULT result Native response in RichEdit conventions, with offsets in actual UTF-16 units.
+ * @effect Translates range, line and selection messages and normalizes inserted paragraph endings.
+ * @ownership Frees temporary text after the synchronous EDIT operation.
+ */
+static LRESULT document_message(HWND window, UINT message, WPARAM w, LPARAM l)
+{
+  if (!plain_documents) return SendMessageW(window, message, w, l);
+  switch (message) {
+    case EM_EXGETSEL: {
+      CHARRANGE *r = (CHARRANGE *)l;
+      return SendMessageW(window, EM_GETSEL, (WPARAM)&r->cpMin, (LPARAM)&r->cpMax);
+    }
+    case EM_EXSETSEL: {
+      CHARRANGE *r = (CHARRANGE *)l;
+      return SendMessageW(window, EM_SETSEL, r->cpMin, r->cpMax);
+    }
+    case EM_GETTEXTLENGTHEX: return GetWindowTextLengthW(window);
+    case EM_EXLINEFROMCHAR: return SendMessageW(window, EM_LINEFROMCHAR, l, 0);
+    case EM_EXLIMITTEXT: return SendMessageW(window, EM_SETLIMITTEXT, l, 0);
+    case EM_POSFROMCHAR: {
+      POINTL *p = (POINTL *)w;
+      LRESULT xy = SendMessageW(window, 0x00d6, l, 0);
+      if (xy == -1 && l > 0) xy = SendMessageW(window, 0x00d6, l - 1, 0);
+      p->x = (short)LOWORD(xy);
+      p->y = (short)HIWORD(xy);
+      return xy;
+    }
+    case EM_CHARFROMPOS: {
+      POINTL *p = (POINTL *)l;
+      LRESULT hit = SendMessageW(window, 0x00d7, 0, MAKELPARAM(p->x, p->y));
+      return hit == -1 ? -1 : (LRESULT)LOWORD(hit);
+    }
+    case EM_GETTEXTRANGE: {
+      TEXTRANGEW *tr = (TEXTRANGEW *)l;
+      int length = GetWindowTextLengthW(window);
+      LONG start = tr->chrg.cpMin;
+      if (start < 0 || start > length || length > 524288) return 0;
+      WCHAR *text = malloc(((size_t)length + 1) * sizeof(WCHAR));
+      if (!text) return 0;
+      int got = GetWindowTextW(window, text, length + 1);
+      LONG end = tr->chrg.cpMax < 0 ? got : min(got, tr->chrg.cpMax);
+      LONG count = max(0, end - start);
+      memcpy(tr->lpstrText, text + start, count * sizeof(WCHAR));
+      tr->lpstrText[count] = 0;
+      free(text);
+      return count;
+    }
+    case EM_FINDTEXTEXW: return -1;
+    case EM_REPLACESEL: {
+      const WCHAR *text = (const WCHAR *)l;
+      if (!wcschr(text, L'\r')) break;
+      size_t units = wcslen(text);
+      WCHAR *expanded = malloc((2 * units + 1) * sizeof(WCHAR));
+      if (!expanded) return 0;
+      WCHAR *out = expanded;
+      for (; *text; text++) {
+        *out++ = *text;
+        if (*text == L'\r' && text[1] != L'\n') *out++ = L'\n';
+      }
+      *out = 0;
+      LRESULT result = SendMessageW(window, EM_REPLACESEL, w, (LPARAM)expanded);
+      free(expanded);
+      return result;
+    }
+  }
+  return SendMessageW(window, message, w, l);
+}
+
 static WNDPROC g_edit_proc;
 static WNDPROC g_transcript_proc;
 static WNDPROC g_book_proc;
@@ -1983,7 +2105,7 @@ static void paint_numbers(const ui_handle *h, const DRAWITEMSTRUCT *item)
     LONG at = (LONG)SendMessageW(edit, EM_LINEINDEX, line, 0);
     if (at < 0) break;
     POINTL p = { 0, (line - first) * tm.tmHeight };
-    SendMessageW(edit, EM_POSFROMCHAR, (WPARAM)&p, at);
+    document_message(edit, EM_POSFROMCHAR, (WPARAM)&p, at);
     if (p.y >= area.bottom) break;
     RECT box = { area.left, p.y, area.right, p.y + tm.tmHeight + scale(2) };
     WCHAR number[16];
@@ -2934,7 +3056,7 @@ static void highlight_command(const ui_handle *handle, HDC dc)
   if (start != end && start < (DWORD)length) return;
   WCHAR token[26];
   if (GetWindowTextW(window, token, length + 1) != length) return;
-  LRESULT origin = SendMessageW(window, EM_POSFROMCHAR, 0, 0);
+  LRESULT origin = document_message(window, EM_POSFROMCHAR, 0, 0);
   int x = (short)LOWORD(origin), y = (short)HIWORD(origin);
   if (x < 0 || y < 0) return;
   int borrowed = dc != NULL;
@@ -2987,7 +3109,7 @@ static int insert_paths(HWND window, HDROP files, const WCHAR *path)
   }
   *p = 0;
   SetFocus(window);
-  SendMessageW(window, EM_REPLACESEL, TRUE, (LPARAM)text);
+  document_message(window, EM_REPLACESEL, TRUE, (LPARAM)text);
   SendMessageW(window, EM_SCROLLCARET, 0, 0);
   free(text);
   return 1;
@@ -3175,7 +3297,7 @@ static LRESULT CALLBACK input_proc(HWND window, UINT message, WPARAM wparam, LPA
     if (lparam & (1L << 30)) return 0;
     if (control && alt) return 0;
     if (!control && !alt && shift != g_handles[id].reverse)
-      SendMessageW(window, EM_REPLACESEL, TRUE, (LPARAM)L"\r\n");
+      document_message(window, EM_REPLACESEL, TRUE, (LPARAM)L"\r\n");
     else
       yaca_event_push("ui", id, "submit", control ? 2 : alt ? 3 : 1, NULL, 0);
     return 0;
@@ -3664,7 +3786,7 @@ static void find_next(HWND owner)
   if (!target || !needle[0]) return;
   CHARRANGE selected;
   FINDTEXTEXW search;
-  SendMessageW(target, EM_EXGETSEL, 0, (LPARAM)&selected);
+  document_message(target, EM_EXGETSEL, 0, (LPARAM)&selected);
   ZeroMemory(&search, sizeof(search));
   search.lpstrText = needle;
   DWORD flags = query.Flags & (FR_DOWN | FR_MATCHCASE | FR_WHOLEWORD);
@@ -3672,8 +3794,8 @@ static void find_next(HWND owner)
   for (int pass = 0; pass < 2; pass++) {
     search.chrg.cpMin = pass ? (down ? 0 : GetWindowTextLengthW(target)) : (down ? selected.cpMax : selected.cpMin);
     search.chrg.cpMax = down ? -1 : 0;
-    if (SendMessageW(target, EM_FINDTEXTEXW, flags, (LPARAM)&search) >= 0) {
-      SendMessageW(target, EM_EXSETSEL, 0, (LPARAM)&search.chrgText);
+    if (document_message(target, EM_FINDTEXTEXW, flags, (LPARAM)&search) >= 0) {
+      document_message(target, EM_EXSETSEL, 0, (LPARAM)&search.chrgText);
       SendMessageW(target, EM_SCROLLCARET, 0, 0);
       if (!finder) SetFocus(target);
       return;
@@ -3708,7 +3830,9 @@ static int edit_command(HWND owner, int command, int perform)
       query.lpstrFindWhat = needle;
       query.wFindWhatLen = 256;
       query.Flags = FR_DOWN;
-      if (find_event) finder = FindTextW(&query);
+      find_dialog_fn find = (find_dialog_fn)(void *)dialog_api("FindTextW");
+      if (find_event && find && !plain_documents) finder = find(&query);
+      else MessageBeep(MB_ICONINFORMATION);
     }
     return 1;
   }
@@ -3931,7 +4055,7 @@ static LRESULT CALLBACK top_proc(HWND window, UINT message, WPARAM wparam, LPARA
       MSGFILTER *mouse = (MSGFILTER *)lparam;
       if (mouse->msg == WM_LBUTTONDOWN) {
         POINTL hit = {(short)LOWORD(mouse->lParam), (short)HIWORD(mouse->lParam)};
-        LONG pos = (LONG)SendMessageW(note->hwndFrom, EM_CHARFROMPOS, 0, (LPARAM)&hit);
+        LONG pos = (LONG)document_message(note->hwndFrom, EM_CHARFROMPOS, 0, (LPARAM)&hit);
         const ui_handle *document = &g_handles[child];
         for (int i = 0; i < document->figure_count; ++i) {
           LONG offset = document->figures[i];
@@ -4319,7 +4443,7 @@ static void track_reader(int id, int direction)
   if (paused && SendMessageW(view->window, EM_GETFIRSTVISIBLELINE, 0, 0) == 0) {
     RECT client;
     POINTL end_point = {0, -1};
-    SendMessageW(view->window, EM_POSFROMCHAR, (WPARAM)&end_point, rich_length(view->window));
+    document_message(view->window, EM_POSFROMCHAR, (WPARAM)&end_point, rich_length(view->window));
     if (GetClientRect(view->window, &client) && end_point.y >= 0 &&
         end_point.y + scale(20) <= client.bottom) paused = 0;
   }
@@ -4346,7 +4470,7 @@ static void clamp_end(HWND window)
   LONG length = rich_length(window);
   if (length <= 0 || !GetClientRect(window, &area) || SendMessageW(window, EM_GETFIRSTVISIBLELINE, 0, 0) <= 0) return;
   POINTL end = {0, 0};
-  SendMessageW(window, EM_POSFROMCHAR, (WPARAM)&end, length);
+  document_message(window, EM_POSFROMCHAR, (WPARAM)&end, length);
   if (end.y < area.bottom - scale(40)) SendMessageW(window, WM_VSCROLL, SB_BOTTOM, 0);
 }
 
@@ -4397,7 +4521,7 @@ static void follow_bottom(ui_handle *view)
   int was_sizing = view->sizing;
   view->sizing = 1;
   CHARRANGE end = {0x7ffffffe, 0x7ffffffe};
-  SendMessageW(view->window, EM_EXSETSEL, 0, (LPARAM)&end);
+  document_message(view->window, EM_EXSETSEL, 0, (LPARAM)&end);
   SendMessageW(view->window, EM_SCROLLCARET, 0, 0);
   SendMessageW(view->window, WM_VSCROLL, SB_BOTTOM, 0);
   view->sizing = was_sizing;
@@ -4428,10 +4552,10 @@ static void hide_actions(ui_handle *view)
  */
 static LONG line_top(HWND window, LONG at)
 {
-  LONG line = (LONG)SendMessageW(window, EM_EXLINEFROMCHAR, 0, at);
+  LONG line = (LONG)document_message(window, EM_EXLINEFROMCHAR, 0, at);
   LONG first = (LONG)SendMessageW(window, EM_LINEINDEX, line, 0);
   POINTL p = {0, 0};
-  SendMessageW(window, EM_POSFROMCHAR, (WPARAM)&p, first < 0 ? at : first);
+  document_message(window, EM_POSFROMCHAR, (WPARAM)&p, first < 0 ? at : first);
   return p.y;
 }
 
@@ -4442,12 +4566,12 @@ static LONG line_top(HWND window, LONG at)
  */
 static LONG line_bottom(HWND window, LONG at)
 {
-  LONG line = (LONG)SendMessageW(window, EM_EXLINEFROMCHAR, 0, at);
+  LONG line = (LONG)document_message(window, EM_EXLINEFROMCHAR, 0, at);
   LONG next = (LONG)SendMessageW(window, EM_LINEINDEX, line + 1, 0);
   LONG top = line_top(window, at);
   if (next > at) {
     POINTL p = {0, 0};
-    SendMessageW(window, EM_POSFROMCHAR, (WPARAM)&p, next);
+    document_message(window, EM_POSFROMCHAR, (WPARAM)&p, next);
     if (p.y > top) return p.y;
   }
   return top + MulDiv(abs(g_logfont_ui.lfHeight), 3, 2);
@@ -4465,7 +4589,7 @@ static int block_at(ui_handle *view, POINTL point, LONG *head, LONG *end)
   HWND w = view->window;
   if (!view->head_count) return 0;
   LONG length = rich_length(w);
-  LONG at = (LONG)SendMessageW(w, EM_CHARFROMPOS, 0, (LPARAM)&point);
+  LONG at = (LONG)document_message(w, EM_CHARFROMPOS, 0, (LPARAM)&point);
   if (at < view->heads[0].first || point.y > line_bottom(w, max(0, length - 1))) return 0;
   size_t lo = 0, hi = view->head_count;
   while (hi - lo > 1) {
@@ -4486,8 +4610,8 @@ static int block_at(ui_handle *view, POINTL point, LONG *head, LONG *end)
 static int disclosure_at(ui_handle *view, POINTL point)
 {
   HWND w = view->window;
-  LONG at = (LONG)SendMessageW(w, EM_CHARFROMPOS, 0, (LPARAM)&point);
-  LONG line = (LONG)SendMessageW(w, EM_EXLINEFROMCHAR, 0, at);
+  LONG at = (LONG)document_message(w, EM_CHARFROMPOS, 0, (LPARAM)&point);
+  LONG line = (LONG)document_message(w, EM_EXLINEFROMCHAR, 0, at);
   LONG first = (LONG)SendMessageW(w, EM_LINEINDEX, line, 0);
   if (first < 0 || !view->used) return 0;
   size_t lo = 0, hi = view->used;
@@ -4498,7 +4622,7 @@ static int disclosure_at(ui_handle *view, POINTL point)
   }
   if (lo >= view->used || view->spans[lo].first != first || view->spans[lo].action >= 0) return 0;
   POINTL p = {0, 0};
-  SendMessageW(w, EM_POSFROMCHAR, (WPARAM)&p, first);
+  document_message(w, EM_POSFROMCHAR, (WPARAM)&p, first);
   if (point.y < p.y || point.y - p.y > scale(28)) return 0;
   return -view->spans[lo].action;
 }
@@ -4526,10 +4650,10 @@ static const ui_head *head_at(const ui_handle *view, LONG first)
  */
 static LONG header_end(HWND window, LONG head)
 {
-  LONG line = (LONG)SendMessageW(window, EM_EXLINEFROMCHAR, 0, head);
+  LONG line = (LONG)document_message(window, EM_EXLINEFROMCHAR, 0, head);
   LONG next = (LONG)SendMessageW(window, EM_LINEINDEX, line + 1, 0);
   POINTL tail = {0, 0};
-  SendMessageW(window, EM_POSFROMCHAR, (WPARAM)&tail, next > head ? next - 1 : head);
+  document_message(window, EM_POSFROMCHAR, (WPARAM)&tail, next > head ? next - 1 : head);
   return tail.x;
 }
 
@@ -4560,9 +4684,9 @@ static void paint_stamps(ui_handle *view, HDC dc, const RECT *box)
 {
   HWND w = view->window;
   POINTL corner = {0, 0}, edge = {box->right - 1, box->bottom - 1};
-  LONG from = (LONG)SendMessageW(w, EM_CHARFROMPOS, 0, (LPARAM)&corner);
-  LONG to = (LONG)SendMessageW(w, EM_CHARFROMPOS, 0, (LPARAM)&edge);
-  LONG start = (LONG)SendMessageW(w, EM_LINEINDEX, SendMessageW(w, EM_EXLINEFROMCHAR, 0, from), 0);
+  LONG from = (LONG)document_message(w, EM_CHARFROMPOS, 0, (LPARAM)&corner);
+  LONG to = (LONG)document_message(w, EM_CHARFROMPOS, 0, (LPARAM)&edge);
+  LONG start = (LONG)document_message(w, EM_LINEINDEX, SendMessageW(w, EM_EXLINEFROMCHAR, 0, from), 0);
   size_t lo = 0, hi = view->head_count;
   while (lo < hi) {
     size_t mid = lo + (hi - lo) / 2;
@@ -4668,7 +4792,7 @@ static void hide_code(ui_handle *view)
 static void code_hover(ui_handle *view, POINTL pt)
 {
   HWND w = view->window;
-  LONG at = (LONG)SendMessageW(w, EM_CHARFROMPOS, 0, (LPARAM)&pt);
+  LONG at = (LONG)document_message(w, EM_CHARFROMPOS, 0, (LPARAM)&pt);
   int found = 0;
   for (int i = 0; i < view->code_count && !found; ++i)
     if (at >= view->codes[2 * i] && at < view->codes[2 * i + 1]) found = i + 1;
@@ -4750,8 +4874,8 @@ static void paint_rails(ui_handle *view, HDC target)
   }
   if (ruled && view->rails && view->used) {
     POINTL corner = {0, 0}, edge = {box.right - 1, box.bottom - 1};
-    LONG from = (LONG)SendMessageW(w, EM_CHARFROMPOS, 0, (LPARAM)&corner);
-    LONG to = (LONG)SendMessageW(w, EM_CHARFROMPOS, 0, (LPARAM)&edge);
+    LONG from = (LONG)document_message(w, EM_CHARFROMPOS, 0, (LPARAM)&corner);
+    LONG to = (LONG)document_message(w, EM_CHARFROMPOS, 0, (LPARAM)&edge);
     size_t lo = 0, hi = view->used;
     while (lo < hi) {
       size_t mid = lo + (hi - lo) / 2;
@@ -4770,9 +4894,9 @@ static void paint_rails(ui_handle *view, HDC target)
         fill_area(dc, &bar, RGB(rail >> 16, rail >> 8, rail));
       }
       if (quote >= 0) {
-        LONG line = (LONG)SendMessageW(w, EM_EXLINEFROMCHAR, 0, span->first);
+        LONG line = (LONG)document_message(w, EM_EXLINEFROMCHAR, 0, span->first);
         POINTL start = {0, 0};
-        SendMessageW(w, EM_POSFROMCHAR, (WPARAM)&start, SendMessageW(w, EM_LINEINDEX, line, 0));
+        document_message(w, EM_POSFROMCHAR, (WPARAM)&start, SendMessageW(w, EM_LINEINDEX, line, 0));
         bar.left = start.x - scale(11);
         bar.right = bar.left + width;
         if (bar.left >= 0) fill_area(dc, &bar, RGB(quote >> 16, quote >> 8, quote));
@@ -4818,7 +4942,7 @@ static LRESULT CALLBACK transcript_proc(HWND window, UINT message, WPARAM wparam
     if (message == YACA_TERMINAL_TAIL) {
       term->resize_queued = 0;
       CHARRANGE selection;
-      SendMessageW(window, EM_EXGETSEL, 0, (LPARAM)&selection);
+      document_message(window, EM_EXGETSEL, 0, (LPARAM)&selection);
       if (!term->paused && selection.cpMin == selection.cpMax)
         SendMessageW(window, WM_VSCROLL, SB_BOTTOM, 0);
       return 0;
@@ -4835,7 +4959,7 @@ static LRESULT CALLBACK transcript_proc(HWND window, UINT message, WPARAM wparam
     if (message == WM_PASTE || message == WM_CHAR || message == WM_CUT || message == WM_CLEAR ||
         (message == WM_KEYDOWN && (wparam == VK_DELETE || wparam == VK_BACK))) {
       CHARRANGE range;
-      SendMessageW(window, EM_EXGETSEL, 0, (LPARAM)&range);
+      document_message(window, EM_EXGETSEL, 0, (LPARAM)&range);
       if ((message == WM_CHAR || message == WM_KEYDOWN) && wparam == VK_BACK &&
           range.cpMin == range.cpMax && range.cpMin <= term->command_at) return 0;
       if (range.cpMin < term->command_at) {
@@ -4910,14 +5034,14 @@ static LRESULT CALLBACK transcript_proc(HWND window, UINT message, WPARAM wparam
     ui_handle *view = g_handles + id;
     CHARRANGE selection;
     view->sizing = 1;
-    SendMessageW(window, EM_EXGETSEL, 0, (LPARAM)&selection);
+    document_message(window, EM_EXGETSEL, 0, (LPARAM)&selection);
     int keep = view->paused || selection.cpMin != selection.cpMax;
     LONG first = (LONG)SendMessageW(window, EM_GETFIRSTVISIBLELINE, 0, 0);
     LONG at = keep ? (LONG)SendMessageW(window, EM_LINEINDEX, first, 0) : -1;
     LRESULT resized = CallWindowProcW(g_transcript_proc, window, message, wparam, lparam);
     if (!keep && GetWindowTextLengthW(window) > 0) follow_bottom(view);
     else if (at >= 0) {
-      LONG line = (LONG)SendMessageW(window, EM_EXLINEFROMCHAR, 0, at);
+      LONG line = (LONG)document_message(window, EM_EXLINEFROMCHAR, 0, at);
       LONG now = (LONG)SendMessageW(window, EM_GETFIRSTVISIBLELINE, 0, 0);
       if (line >= 0 && now != line) { SendMessageW(window, EM_LINESCROLL, 0, line - now); if (line > now) clamp_end(window); }
     }
@@ -5069,10 +5193,10 @@ static LRESULT CALLBACK book_proc(HWND window, UINT message, WPARAM wparam, LPAR
 }
 
 /* Lua: ui_init() prepares fonts, window classes, common controls and RichEdit.
- * @param L lua_State* Lua state receiving the result.
+ * @param L lua_State* Optional "plain" flag for the isolated fallback regression.
  * @return int result 1 value: table with dpi, ui_font, mono_font, rich_class and line height in pixels.
  * @effect Loads msftedit.dll or riched20.dll and initializes OLE for shell dialogs.
- * @error Raises if common control initialization, window class registration or RichEdit loading fails.
+ * @error Raises if common controls or the application window class cannot be initialized.
  */
 static int l_ui_init(lua_State *L)
 {
@@ -5103,8 +5227,12 @@ static int l_ui_init(lua_State *L)
     if (window_class.hIcon == NULL) window_class.hIcon = LoadIconW(NULL, (LPCWSTR)IDI_APPLICATION);
     if (!RegisterClassExW(&window_class) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS)
       return luaL_error(L, "cannot register yaca window class (Windows error %d)", (int)GetLastError());
-    if (LoadLibraryW(L"msftedit.dll") != NULL) g_rich_class = L"RICHEDIT50W";
-    else if (LoadLibraryW(L"riched20.dll") == NULL) return luaL_error(L, "cannot load RichEdit");
+    plain_documents = lua_type(L, 1) == LUA_TSTRING && !strcmp(lua_tostring(L, 1), "plain");
+    if (!plain_documents && desktop_library(L"msftedit.dll")) g_rich_class = L"RICHEDIT50W";
+    else if (plain_documents || !desktop_library(L"riched20.dll")) {
+      g_rich_class = L"EDIT";
+      plain_documents = 1;
+    }
     OleInitialize(NULL);
     create_fonts();
     g_ui_ready = 1;
@@ -5620,7 +5748,7 @@ static void recolor(ui_handle *handle, int faces)
   POINT position = {0, 0};
   int visible = (GetWindowLongW(window, GWL_STYLE) & WS_VISIBLE) != 0;
   size_t i;
-  SendMessageW(window, EM_EXGETSEL, 0, (LPARAM)&selection);
+  document_message(window, EM_EXGETSEL, 0, (LPARAM)&selection);
   LONG first = remember_view(window, &position);
   if (visible) SendMessageW(window, WM_SETREDRAW, FALSE, 0);
   SendMessageW(window, EM_SETBKGNDCOLOR, 0, palette(CANVAS, COLOR_WINDOW));
@@ -5636,10 +5764,10 @@ static void recolor(ui_handle *handle, int faces)
       format.dwMask |= CFM_FACE;
       wcsncpy(format.szFaceName, handle->terminal || (span && span->mono) ? g_mono_face : g_logfont_ui.lfFaceName, LF_FACESIZE - 1);
     }
-    SendMessageW(window, EM_EXSETSEL, 0, (LPARAM)&range);
+    document_message(window, EM_EXSETSEL, 0, (LPARAM)&range);
     SendMessageW(window, EM_SETCHARFORMAT, SCF_SELECTION, (LPARAM)&format);
   }
-  if (!applied) SendMessageW(window, EM_EXSETSEL, 0, (LPARAM)&selection);
+  if (!applied) document_message(window, EM_EXSETSEL, 0, (LPARAM)&selection);
   if (visible) SendMessageW(window, WM_SETREDRAW, TRUE, 0);
   restore_view(window, &position, first);
 }
@@ -5656,13 +5784,13 @@ static void zoom_view(ui_handle *h, int base)
   LONG first = (LONG)SendMessageW(window, EM_GETFIRSTVISIBLELINE, 0, 0);
   LONG at = (LONG)SendMessageW(window, EM_LINEINDEX, first, 0);
   CHARRANGE range;
-  SendMessageW(window, EM_EXGETSEL, 0, (LPARAM)&range);
+  document_message(window, EM_EXGETSEL, 0, (LPARAM)&range);
   int zoom = h->magnification ? MulDiv(base, h->magnification, 100) : base;
   SendMessageW(window, EM_SETZOOM, zoom, 100);
   if (h->chat && !h->paused && range.cpMin == range.cpMax) {
     SendMessageW(window, WM_VSCROLL, SB_BOTTOM, 0);
   } else if (at >= 0) {
-    LONG line = (LONG)SendMessageW(window, EM_EXLINEFROMCHAR, 0, at);
+    LONG line = (LONG)document_message(window, EM_EXLINEFROMCHAR, 0, at);
     LONG now = (LONG)SendMessageW(window, EM_GETFIRSTVISIBLELINE, 0, 0);
     if (line >= 0 && line != now) { SendMessageW(window, EM_LINESCROLL, 0, line - now); if (line > now) clamp_end(window); }
   }
@@ -6086,7 +6214,7 @@ static int l_ui_create(lua_State *L)
       g_transcript_proc = (WNDPROC)GetWindowLongPtrW(window, GWLP_WNDPROC);
       SetWindowLongPtrW(window, GWLP_WNDPROC, (LONG_PTR)transcript_proc);
     }
-    SendMessageW(window, EM_EXLIMITTEXT, 0, g_handles[id].terminal ? 524288 : g_handles[id].code ? 2097152 : 0x7ffffffe);
+    document_message(window, EM_EXLIMITTEXT, 0, g_handles[id].terminal ? 524288 : g_handles[id].code ? 2097152 : 0x7ffffffe);
     SendMessageW(window, EM_SETBKGNDCOLOR, 0, (LPARAM)palette(CANVAS, COLOR_WINDOW));
     SendMessageW(window, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN,
                  MAKELONG(scale(g_handles[id].chat ? RAIL_GUTTER : 3), scale(3)));
@@ -7005,7 +7133,7 @@ static LONG rich_length(HWND window)
   GETTEXTLENGTHEX query;
   query.flags = GTL_NUMCHARS | GTL_PRECISE;
   query.codepage = 1200;
-  return (LONG)SendMessageW(window, EM_GETTEXTLENGTHEX, (WPARAM)&query, 0);
+  return (LONG)document_message(window, EM_GETTEXTLENGTHEX, (WPARAM)&query, 0);
 }
 
 /* Replace one terminal range, converting LF output to a single RichEdit paragraph separator.
@@ -7020,9 +7148,9 @@ static LONG terminal_replace(HWND window, LONG first, LONG last, WCHAR *text)
 {
   CHARRANGE range = {first, last};
   for (WCHAR *p = text; *p; ++p) if (*p == L'\n') *p = L'\r';
-  SendMessageW(window, EM_EXSETSEL, 0, (LPARAM)&range);
-  SendMessageW(window, EM_REPLACESEL, FALSE, (LPARAM)text);
-  SendMessageW(window, EM_EXGETSEL, 0, (LPARAM)&range);
+  document_message(window, EM_EXSETSEL, 0, (LPARAM)&range);
+  document_message(window, EM_REPLACESEL, FALSE, (LPARAM)text);
+  document_message(window, EM_EXGETSEL, 0, (LPARAM)&range);
   return range.cpMax;
 }
 
@@ -7043,7 +7171,7 @@ static void terminal_style(HWND window, LONG first, LONG last, int locked)
   format.dwEffects = locked ? CFE_PROTECTED : 0;
   format.crTextColor = palette(INK, COLOR_WINDOWTEXT);
   wcsncpy(format.szFaceName, g_mono_face, LF_FACESIZE - 1);
-  SendMessageW(window, EM_EXSETSEL, 0, (LPARAM)&range);
+  document_message(window, EM_EXSETSEL, 0, (LPARAM)&range);
   SendMessageW(window, EM_SETCHARFORMAT, SCF_SELECTION, (LPARAM)&format);
 }
 
@@ -7073,7 +7201,7 @@ static int l_ui_terminal(lua_State *L)
     return 1;
   }
   if (!strcmp(op, "restore")) {
-    LONG line = (LONG)SendMessageW(window, EM_EXLINEFROMCHAR, 0, (LPARAM)luaL_checkinteger(L, 3));
+    LONG line = (LONG)document_message(window, EM_EXLINEFROMCHAR, 0, (LPARAM)luaL_checkinteger(L, 3));
     LONG now = (LONG)SendMessageW(window, EM_GETFIRSTVISIBLELINE, 0, 0);
     if (line >= 0) {
       SendMessageW(window, EM_LINESCROLL, 0, line - now);
@@ -7085,7 +7213,7 @@ static int l_ui_terminal(lua_State *L)
     LONG n = max(0, rich_length(window) - h->command_at);
     WCHAR *buffer = lua_newuserdatauv(L, (size_t)(n + 1) * sizeof(WCHAR), 0);
     TEXTRANGEW tr = { { h->command_at, h->command_at + n }, buffer };
-    LONG used = n ? (LONG)SendMessageW(window, EM_GETTEXTRANGE, 0, (LPARAM)&tr) : 0;
+    LONG used = n ? (LONG)document_message(window, EM_GETTEXTRANGE, 0, (LPARAM)&tr) : 0;
     yaca_push_wide(L, buffer, max(0, used));
     return 1;
   }
@@ -7095,7 +7223,7 @@ static int l_ui_terminal(lua_State *L)
   WCHAR *value = reset ? yaca_check_wide_pair(L, 3, 4, &prompt) : yaca_check_wide(L, 3);
   CHARRANGE selection;
   POINT position = {0, 0};
-  SendMessageW(window, EM_EXGETSEL, 0, (LPARAM)&selection);
+  document_message(window, EM_EXGETSEL, 0, (LPARAM)&selection);
   LONG first = remember_view(window, &position);
   int reading = append && (selection.cpMin != selection.cpMax || h->paused);
   int held = redraw_hold(window);
@@ -7131,7 +7259,7 @@ static int l_ui_terminal(lua_State *L)
   }
   free(value);
   free(prompt);
-  SendMessageW(window, EM_EXSETSEL, 0, (LPARAM)&selection);
+  document_message(window, EM_EXSETSEL, 0, (LPARAM)&selection);
   h->terminal = 1;
   /* RichEdit only publishes its new range when WM_SETREDRAW is released. */
   redraw_release(window, held);
@@ -7245,7 +7373,7 @@ static int l_ui_rich_runs(lua_State *L)
   size_t count = lua_rawlen(L, 2);
   int code = lua_type(L, 3) == LUA_TSTRING && !strcmp(lua_tostring(L, 3), "code");
   int columns = code ? 1 : (int)luaL_optinteger(L, 3, 0), stops[64] = {0};
-  if (columns < 0 || columns > 63 || (columns && !wcscmp(g_rich_class, L"RichEdit20W"))) {
+  if (plain_documents || columns < 0 || columns > 63 || (columns && !wcscmp(g_rich_class, L"RichEdit20W"))) {
     lua_pushboolean(L, 0);
     return 1;
   }
@@ -7314,7 +7442,7 @@ static int l_ui_rich_runs(lua_State *L)
   }
   LONG start = rich_length(window);
   CHARRANGE selection = {start, start};
-  SendMessageW(window, EM_EXSETSEL, 0, (LPARAM)&selection);
+  document_message(window, EM_EXSETSEL, 0, (LPARAM)&selection);
   int ok = yaca_insert_runs(L, window, runs, (int)count, g_logfont_ui.lfFaceName, g_mono_face,
                             columns ? stops : NULL, palette(GRAY30, COLOR_WINDOWTEXT),
                             code ? palette(GRAY10, COLOR_WINDOW) : CLR_INVALID);
@@ -7328,8 +7456,8 @@ static int l_ui_rich_runs(lua_State *L)
   if (!ok || end - start != runs[count - 1].last) {
     if (end > start) {
       selection.cpMax = -1;
-      SendMessageW(window, EM_EXSETSEL, 0, (LPARAM)&selection);
-      SendMessageW(window, EM_REPLACESEL, FALSE, (LPARAM)L"");
+      document_message(window, EM_EXSETSEL, 0, (LPARAM)&selection);
+      document_message(window, EM_REPLACESEL, FALSE, (LPARAM)L"");
     }
     lua_pushboolean(L, 0);
     return 1;
@@ -7380,20 +7508,20 @@ static int l_ui_rich_append(lua_State *L)
       GetScrollInfo(handle->window, SB_VERT, &scroll);
       at_bottom = scroll.nMax <= (int)scroll.nPage || scroll.nPos + (int)scroll.nPage >= scroll.nMax - scale(4);
     }
-    SendMessageW(handle->window, EM_EXGETSEL, 0, (LPARAM)&selection);
+    document_message(handle->window, EM_EXGETSEL, 0, (LPARAM)&selection);
     if (!at_bottom || selection.cpMin != selection.cpMax)
       first = remember_view(handle->window, &position);
     if (handle->chat && handle->paused && !GetUpdateRect(handle->window, NULL, FALSE) &&
         GetClientRect(handle->window, &area)) {
       POINTL end_point = {0, 0};
-      SendMessageW(handle->window, EM_POSFROMCHAR, (WPARAM)&end_point, rich_length(handle->window));
+      document_message(handle->window, EM_POSFROMCHAR, (WPARAM)&end_point, rich_length(handle->window));
       offscreen = end_point.y > area.bottom + scale(64);
     }
     held = redraw_hold(handle->window);
   }
   start = rich_length(handle->window);
   range.cpMin = range.cpMax = start;
-  SendMessageW(handle->window, EM_EXSETSEL, 0, (LPARAM)&range);
+  document_message(handle->window, EM_EXSETSEL, 0, (LPARAM)&range);
   memset(&format, 0, sizeof(format));
   format.cbSize = sizeof(format);
   format.dwMask = CFM_BOLD | CFM_ITALIC | CFM_STRIKEOUT | CFM_UNDERLINE | CFM_COLOR | CFM_FACE | CFM_SIZE | CFM_BACKCOLOR | CFM_CHARSET;
@@ -7412,12 +7540,12 @@ static int l_ui_rich_append(lua_State *L)
   format.yHeight = MulDiv(base_twips, percent, 100);
   wcsncpy(format.szFaceName, option_flag(L, "mono") ? g_mono_face : g_logfont_ui.lfFaceName, LF_FACESIZE - 1);
   SendMessageW(handle->window, EM_SETCHARFORMAT, SCF_SELECTION, (LPARAM)&format);
-  SendMessageW(handle->window, EM_REPLACESEL, FALSE, (LPARAM)wide);
+  document_message(handle->window, EM_REPLACESEL, FALSE, (LPARAM)wide);
   /* Leading paragraph marks end the previous paragraph, which keeps its own indent. */
   for (cursor = wide; *cursor == L'\r'; cursor++) start++;
   free(wide);
   /* Replacement leaves the caret at the actual end, including RichEdit newline normalization. */
-  SendMessageW(handle->window, EM_EXGETSEL, 0, (LPARAM)&range);
+  document_message(handle->window, EM_EXGETSEL, 0, (LPARAM)&range);
   range.cpMin = min(start, range.cpMax);
   run.first = start;
   run.last = range.cpMax;
@@ -7429,7 +7557,7 @@ static int l_ui_rich_append(lua_State *L)
     if (lua_type(L, -1) == LUA_TSTRING) set_stamp(handle, run.first, lua_tostring(L, -1));
     lua_pop(L, 1);
   }
-  SendMessageW(handle->window, EM_EXSETSEL, 0, (LPARAM)&range);
+  document_message(handle->window, EM_EXSETSEL, 0, (LPARAM)&range);
   memset(&paragraph, 0, sizeof(paragraph));
   paragraph.cbSize = sizeof(paragraph);
   paragraph.dwMask = PFM_STARTINDENT | PFM_SPACEAFTER;
@@ -7443,10 +7571,10 @@ static int l_ui_rich_append(lua_State *L)
   }
   SendMessageW(handle->window, EM_SETPARAFORMAT, 0, (LPARAM)&paragraph);
   range.cpMin = range.cpMax;
-  SendMessageW(handle->window, EM_EXSETSEL, 0, (LPARAM)&range);
+  document_message(handle->window, EM_EXSETSEL, 0, (LPARAM)&range);
   if (handle->flag) return 0;
   if (selection.cpMin != selection.cpMax) {
-    SendMessageW(handle->window, EM_EXSETSEL, 0, (LPARAM)&selection);
+    document_message(handle->window, EM_EXSETSEL, 0, (LPARAM)&selection);
     at_bottom = 0;
   }
   if (!at_bottom) restore_view(handle->window, &position, first);
@@ -7481,14 +7609,14 @@ static int l_ui_chat(lua_State *L)
   if (!strcmp(op, "begin")) {
     /* Batches nest: only the outermost one saves the view and suspends painting. */
     if (handle->batch++) return 0;
-    SendMessageW(window, EM_EXGETSEL, 0, (LPARAM)&handle->saved_range);
+    document_message(window, EM_EXGETSEL, 0, (LPARAM)&handle->saved_range);
     handle->saved_line = remember_view(window, &handle->saved_scroll);
     handle->flag = 1;
     handle->batch_held = redraw_hold(window);
   } else if (!strcmp(op, "end")) {
     if (!handle->batch || --handle->batch) return 0;
     int selection = handle->saved_range.cpMin != handle->saved_range.cpMax;
-    if (selection) SendMessageW(window, EM_EXSETSEL, 0, (LPARAM)&handle->saved_range);
+    if (selection) document_message(window, EM_EXSETSEL, 0, (LPARAM)&handle->saved_range);
     if (selection || handle->paused) restore_view(window, &handle->saved_scroll, handle->saved_line);
     else follow_bottom(handle);
     handle->flag = 0;
@@ -7554,8 +7682,10 @@ static int l_ui_markdown_file(lua_State *L)
   if (!strcmp(kind, "zip")) open.lpstrFilter = L"ZIP, RAR, TAR, TGZ, CAB\0*.zip;*.rar;*.tar;*.tar.gz;*.tgz;*.cab\0*.*\0*.*\0";
   if (!strcmp(kind, "source") || save) open.lpstrFilter = L"*.*\0*.*\0Lua (*.lua)\0*.lua\0";
   if (save) open.Flags = (open.Flags & ~OFN_FILEMUSTEXIST) | OFN_OVERWRITEPROMPT | OFN_NOREADONLYRETURN;
-  BOOL ok = save ? GetSaveFileNameW(&open) : GetOpenFileNameW(&open);
-  DWORD error = ok ? 0 : CommDlgExtendedError();
+  file_dialog_fn show = (file_dialog_fn)(void *)dialog_api(save ? "GetSaveFileNameW" : "GetOpenFileNameW");
+  dialog_error_fn failure = (dialog_error_fn)(void *)dialog_api("CommDlgExtendedError");
+  BOOL ok = show && show(&open);
+  DWORD error = ok ? 0 : show && failure ? failure() : ERROR_CALL_NOT_IMPLEMENTED;
   free(title);
   if (ok) yaca_push_wide(L, path, -1);
   else {
@@ -7596,7 +7726,7 @@ static int l_ui_tokens(lua_State *L)
   CHARRANGE selection, range = {from, -1};
   POINT position = {0};
   DWORD mask = (DWORD)SendMessageW(window, EM_SETEVENTMASK, 0, 0);
-  SendMessageW(window, EM_EXGETSEL, 0, (LPARAM)&selection);
+  document_message(window, EM_EXGETSEL, 0, (LPARAM)&selection);
   LONG first_line = remember_view(window, &position);
   int held = redraw_hold(window);
   /* WM_SETREDRAW alone still makes RichEdit lay out the document for every color range. */
@@ -7609,7 +7739,7 @@ static int l_ui_tokens(lua_State *L)
   format.crTextColor = palette(INK, COLOR_WINDOWTEXT);
   format.dwEffects = CFE_AUTOBACKCOLOR;
   wcsncpy(format.szFaceName, g_mono_face, LF_FACESIZE - 1);
-  SendMessageW(window, EM_EXSETSEL, 0, (LPARAM)&range);
+  document_message(window, EM_EXSETSEL, 0, (LPARAM)&range);
   SendMessageW(window, EM_SETCHARFORMAT, SCF_SELECTION, (LPARAM)&format);
   format.dwMask = CFM_COLOR | CFM_BOLD | CFM_ITALIC;
   for (int i = 1; i <= count && !g_contrast; ++i) {
@@ -7626,10 +7756,10 @@ static int l_ui_tokens(lua_State *L)
     int color = values[g_dark ? 3 : 2];
     format.crTextColor = RGB(color >> 16, color >> 8, color);
     format.dwEffects = (values[4] ? CFE_BOLD : 0) | (values[5] ? CFE_ITALIC : 0);
-    SendMessageW(window, EM_EXSETSEL, 0, (LPARAM)&range);
+    document_message(window, EM_EXSETSEL, 0, (LPARAM)&range);
     SendMessageW(window, EM_SETCHARFORMAT, SCF_SELECTION, (LPARAM)&format);
   }
-  SendMessageW(window, EM_EXSETSEL, 0, (LPARAM)&selection);
+  document_message(window, EM_EXSETSEL, 0, (LPARAM)&selection);
   if (frozen) doc->lpVtbl->Unfreeze(doc, &depth);
   doc->lpVtbl->Undo(doc, tomResume, &undo);
   doc->lpVtbl->Release(doc);
@@ -7683,14 +7813,14 @@ static int l_ui_rich_truncate(lua_State *L)
   }
   if (!handle->head_count) handle->stamps = 0;
   if (!handle->used) handle->rails = 0;
-  SendMessageW(handle->window, EM_EXGETSEL, 0, (LPARAM)&selection);
+  document_message(handle->window, EM_EXGETSEL, 0, (LPARAM)&selection);
   LONG first = remember_view(handle->window, &position);
   int held = handle->flag ? 0 : redraw_hold(handle->window);
-  SendMessageW(handle->window, EM_EXSETSEL, 0, (LPARAM)&range);
-  SendMessageW(handle->window, EM_REPLACESEL, FALSE, (LPARAM)L"");
+  document_message(handle->window, EM_EXSETSEL, 0, (LPARAM)&range);
+  document_message(handle->window, EM_REPLACESEL, FALSE, (LPARAM)L"");
   if (handle->flag) return 0;
   if (selection.cpMin != selection.cpMax && selection.cpMax <= range.cpMin)
-    SendMessageW(handle->window, EM_EXSETSEL, 0, (LPARAM)&selection);
+    document_message(handle->window, EM_EXSETSEL, 0, (LPARAM)&selection);
   redraw_release(handle->window, held);
   restore_view(handle->window, &position, first);
   InvalidateRect(handle->window, NULL, TRUE);
@@ -8259,14 +8389,14 @@ static int l_ui_reading(lua_State *L)
     return 1;
   }
   if (lua_toboolean(L, 2)) {
-    SendMessageW(window, EM_EXGETSEL, 0, (LPARAM)&handle->saved_range);
+    document_message(window, EM_EXGETSEL, 0, (LPARAM)&handle->saved_range);
     handle->saved_line = remember_view(window, &handle->saved_scroll);
     handle->flag = 1;
     if (!handle->reading_held) handle->reading_held = redraw_hold(window) + 1;
   } else {
     int preserve = lua_isnoneornil(L, 3);
     LONG line = (LONG)luaL_optinteger(L, 3, handle->saved_line);
-    if (preserve) SendMessageW(window, EM_EXSETSEL, 0, (LPARAM)&handle->saved_range);
+    if (preserve) document_message(window, EM_EXSETSEL, 0, (LPARAM)&handle->saved_range);
     else SendMessageW(window, EM_SETSEL, 0, 0);
     POINT top = {0, 0};
     restore_view(window, preserve ? &handle->saved_scroll : &top, line);
@@ -8329,9 +8459,9 @@ static int l_ui_inline(lua_State *L)
   HWND window = handle->window;
   LONG start = rich_length(window);
   CHARRANGE tail = {start, start};
-  SendMessageW(window, EM_EXSETSEL, 0, (LPARAM)&tail);
+  document_message(window, EM_EXSETSEL, 0, (LPARAM)&tail);
   if (!handle->figures) handle->figures = (LONG *)calloc(128, sizeof(LONG));
-  if (handle->figures && handle->figure_count < 128 &&
+  if (!plain_documents && handle->figures && handle->figure_count < 128 &&
       yaca_inline_picture(window, document_bitmap(L), width, g_dpi) && rich_length(window) > start) {
     handle->figures[handle->figure_count++] = start;
     DWORD mask = (DWORD)SendMessageW(window, EM_GETEVENTMASK, 0, 0);
@@ -8911,7 +9041,7 @@ static int l_ui_run(lua_State *L)
           }
         if (g_handles[child].code && message.wParam == VK_TAB &&
             GetKeyState(VK_CONTROL) >= 0 && GetKeyState(VK_SHIFT) >= 0) {
-          SendMessageW(message.hwnd, EM_REPLACESEL, TRUE, (LPARAM)L"\t");
+          document_message(message.hwnd, EM_REPLACESEL, TRUE, (LPARAM)L"\t");
           continue;
         }
         if (message.wParam == VK_RETURN && (g_handles[child].kind == UI_EDIT || g_handles[child].kind == UI_LIST)) {

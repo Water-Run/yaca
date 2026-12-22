@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-12
+Date: 2026-12-22
 File: archive.lua
 Description: Bounded ZIP directory reader and extraction into a new sibling staging directory. Checks member names, local headers, attributes and checksums before publication.
 ]]
@@ -127,6 +127,7 @@ end
 --@param progress function|nil Callback with completed count, returning false to cancel between entries.
 --@return boolean|nil True only after the whole staging tree has been renamed.
 --@return string|nil Diagnostic key on failure.
+--@return string|nil Staging path retained when cleanup detects external changes.
 --@effect Creates one new tree. Failure cleanup touches only entries created in this invocation.
 function M.extract(archive, destination, progress)
     local parent = util.dirname(destination)
@@ -143,24 +144,42 @@ function M.extract(archive, destination, progress)
     end
     local root = util.join(parent, "yaca-unzip-" .. util.hex(native.random_bytes(8)))
     if not native.fs_mkdir(root, true) then return nil, "zip_folder" end
-    local created, dirs = { root }, { [root] = true }
-    -- Create a missing level once and reject links even when a directory appeared between steps.
-    --@param path string Path inside the new private extraction root.
-    --@return boolean True for an ordinary directory created by this transaction.
-    --@effect Registers each successful creation for reverse-order cleanup.
-    local function ensure(path)
-        if not dirs[path] then
-            if not native.fs_mkdir(path, true) then return false end
-            created[#created + 1], dirs[path] = path, true
-        end
-        local entry = native.fs_stat(path)
-        return entry and entry.dir and not entry.reparse
+    local created, dirs = {}, {}
+    -- Record the identity once, before allowing progress callbacks to run.
+    --@param path string Newly created directory in the staging tree.
+    --@return boolean Whether its identity could be recorded.
+    --@effect Records ownership even when metadata cannot be read, so cleanup fails closed.
+    local function remember(path)
+        local identity = native.fs_identity(path)
+        created[#created + 1] = { path = path, selection = identity }
+        dirs[path] = identity
+        return identity ~= nil
     end
-    -- Verify bytes before writing and publish only when every entry was accounted for.
-    --@param none Captures the accepted archive and private root.
-    --@return boolean|nil True after the final move.
-    --@return string|nil Error key if publication failed.
-    --@effect Inflates one member at a time and never follows a stored link.
+    if not remember(root) then return nil, "zip_folder", root end
+
+    -- Require the directory created by this extraction, including its volume and creation time.
+    --@param path string Staging directory already in the journal.
+    --@return boolean True only for the same ordinary directory.
+    local function intact(path)
+        local entry = dirs[path] and native.fs_stat(path)
+        return not not (entry and entry.dir and not entry.reparse and native.fs_identity(path) == dirs[path])
+    end
+
+    -- Create each new component exactly once and refuse substituted parents.
+    --@param path string Staging directory to verify or create.
+    --@return boolean True after establishing ownership.
+    --@effect Creates a missing component and records its identity.
+    local function ensure(path)
+        if dirs[path] then return intact(path) end
+        return not not (native.fs_mkdir(path, true) and remember(path))
+    end
+
+    -- Extract and verify each member before publishing the completed tree.
+    --@param none Captures the input archive, journal and progress callback.
+    --@return boolean|nil True on publication.
+    --@return string|nil Diagnostic key for failure or cancellation.
+    --@effect Writes members exclusively and renames the complete directory on success.
+    --@error Propagates reader errors to the outer rollback.
     local function unpack_all()
         local stream <close> = archive.streamed and native.archive_open(archive.bytes) or nil
         if archive.streamed and not stream then return nil, "zip_bad" end
@@ -187,29 +206,39 @@ function M.extract(archive, destination, progress)
                 -- Conventional tar root, already created exclusively by this transaction.
             elseif item.directory then
                 if not ensure(path) then return nil, "zip_path" end
-            elseif native.fs_write(path, raw, true) then created[#created + 1] = path
-            else return nil, "zip_folder" end
+            else
+                local written, identity = native.fs_write(path, raw, true, true)
+                if not written then return nil, "zip_folder" end
+                local entry = native.fs_stat(path)
+                local record = { path = path, digest = native.sha256(raw) }
+                created[#created + 1] = record
+                if not entry or not identity or entry.reparse or entry.dir then return nil, "zip_folder" end
+                record.selection = identity .. entry.stamp
+            end
         end
         if stream then
             local more, why = native.archive_next(stream)
             if more or why then return nil, "zip_bad" end
+        end
+        for _, record in ipairs(created) do
+            if record.digest then
+                if not native.fs_check_revision(record.path, record.digest, record.selection) then return nil, "zip_folder" end
+            elseif not intact(record.path) then return nil, "zip_folder" end
         end
         if not native.fs_rename(root, destination) then return nil, "zip_folder" end
         return true
     end
     local safe, ok, issue = pcall(unpack_all)
     if safe and ok then return true end
+    local kept
     for i = #created, 1, -1 do
-        local path, intact = created[i], true
-        local directory = util.dirname(path)
-        while directory ~= parent do
-            local entry = dirs[directory] and native.fs_stat(directory)
-            if not entry or entry.reparse or not entry.dir then intact = false break end
-            directory = util.dirname(directory)
-        end
-        if intact then native.fs_remove(path) end
+        local record = created[i]
+        local directory = util.dirname(record.path)
+        while directory ~= parent and intact(directory) do directory = util.dirname(directory) end
+        if directory ~= parent or not record.selection or
+            not native.fs_discard_copy(record.path, record.selection, record.digest) then kept = root end
     end
-    return nil, issue or "zip_folder"
+    return nil, issue or "zip_folder", kept
 end
 
 return M

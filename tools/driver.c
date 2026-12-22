@@ -18,9 +18,70 @@ static DWORD pid;
 static SOCKET listener = INVALID_SOCKET;
 static SOCKET peers[8];
 static int sockets_ready;
-static WCHAR desktop_name[64];
+static WCHAR desktop_name[320];
 static HDESK private_desktop;
 static HWINSTA image_station;
+static HANDLE station_guard;
+static DWORD fixture_sequence;
+
+/* Use a noninteractive window station, even for a standard user who cannot name a station.
+ * @param L lua_State* Test host reporting setup failures.
+ * @return void result The desktop path includes the verified station's actual name.
+ * @effect Selects a nonvisible station before creating any windows. Refuses an occupied fallback clipboard.
+ * @ownership The process retains the station and the single-fixture mutex until exit.
+ * @error Raises before clipboard use if isolation, exclusivity or desktop naming cannot be established.
+ */
+static void select_station(lua_State *L)
+{
+  DWORD access = WINSTA_ACCESSCLIPBOARD | WINSTA_ACCESSGLOBALATOMS | WINSTA_CREATEDESKTOP |
+                 WINSTA_READATTRIBUTES | WINSTA_ENUMDESKTOPS;
+  HWINSTA original = GetProcessWindowStation();
+  WCHAR name[240], suffix[64];
+  USEROBJECTFLAGS flags = {0};
+  DWORD needed;
+  lstrcpyW(suffix, desktop_name);
+  SetLastError(0);
+  image_station = CreateWindowStationW(desktop_name, 0, access, NULL);
+  DWORD code = GetLastError();
+  int fallback = !image_station && code == ERROR_ACCESS_DENIED;
+  if (fallback) {
+    station_guard = CreateMutexW(NULL, TRUE, L"Local\\Yaca.Noninteractive.Clipboard.Test");
+    if (!station_guard || GetLastError() == ERROR_ALREADY_EXISTS)
+      luaL_error(L, "another private clipboard fixture is active");
+    image_station = CreateWindowStationW(NULL, 0, access, NULL);
+    code = GetLastError();
+  }
+  if (!image_station || (!fallback && code == ERROR_ALREADY_EXISTS) || image_station == original)
+    luaL_error(L, "private station creation failed (%d)", (int)code);
+  if (!GetUserObjectInformationW(image_station, UOI_FLAGS, &flags, sizeof(flags), &needed) ||
+      (flags.dwFlags & WSF_VISIBLE) ||
+      !GetUserObjectInformationW(image_station, UOI_NAME, name, sizeof(name), &needed) ||
+      !name[0] || !lstrcmpiW(name, L"WinSta0") || wcschr(name, L'\\'))
+    luaL_error(L, "noninteractive station required");
+  if (!SetProcessWindowStation(image_station) || GetProcessWindowStation() != image_station)
+    luaL_error(L, "private station binding failed (%d)", (int)GetLastError());
+  if (fallback && (CountClipboardFormats() || GetClipboardOwner() || GetOpenClipboardWindow()))
+    luaL_error(L, "noninteractive clipboard in use");
+  lstrcpyW(desktop_name, name);
+  lstrcatW(desktop_name, L"\\");
+  lstrcatW(desktop_name, suffix);
+  printf("Noninteractive clipboard station: %s\n", fallback ? "system assigned" : "dedicated");
+}
+
+/* Release only generated data still bearing the clipboard sequence captured from our child.
+ * @param none Uses the current fixture's station and recorded sequence.
+ * @return void result Preserves any subsequent writer's contents.
+ * @effect Clears test data from the noninteractive station on release.
+ * @ownership Closes the clipboard after a successful open.
+ */
+static void clear_fixture_clipboard(void)
+{
+  if (fixture_sequence && image_station && GetProcessWindowStation() == image_station && OpenClipboard(NULL)) {
+    if (GetClipboardSequenceNumber() == fixture_sequence) EmptyClipboard();
+    CloseClipboard();
+  }
+  fixture_sequence = 0;
+}
 
 /* Set the checkout directory for a scheduler-launched test and isolate its GUI from the user's desktop.
  * @param L lua_State* Absolute test checkout path and optional private clipboard request.
@@ -36,19 +97,9 @@ static int isolate(lua_State *L)
   free(path);
   if (!ok || private_desktop || child) return luaL_error(L, "invalid test desktop initialization");
   wsprintfW(desktop_name, L"YacaFixture%08lx%08lx", GetCurrentProcessId(), GetTickCount());
-  if (lua_toboolean(L, 2)) {
-    HWINSTA original = GetProcessWindowStation();
-    SetLastError(0);
-    image_station = CreateWindowStationW(desktop_name, 0,
-        WINSTA_ACCESSCLIPBOARD | WINSTA_ACCESSGLOBALATOMS | WINSTA_CREATEDESKTOP |
-        WINSTA_READATTRIBUTES | WINSTA_ENUMDESKTOPS, NULL);
-    if (!image_station || GetLastError() == ERROR_ALREADY_EXISTS || image_station == original)
-      return luaL_error(L, "private station creation failed (%d)", (int)GetLastError());
-    if (!SetProcessWindowStation(image_station))
-      return luaL_error(L, "private station binding failed (%d)", (int)GetLastError());
-    lstrcatW(desktop_name, L"\\ImageTest");
-  }
-  private_desktop = CreateDesktopW(image_station ? L"ImageTest" : desktop_name, NULL, NULL, 0, GENERIC_ALL, NULL);
+  if (lua_toboolean(L, 2)) select_station(L);
+  const WCHAR *desktop = image_station ? wcsrchr(desktop_name, L'\\') + 1 : desktop_name;
+  private_desktop = CreateDesktopW(desktop, NULL, NULL, 0, GENERIC_ALL, NULL);
   if (!private_desktop || !SetThreadDesktop(private_desktop)) return luaL_error(L, "test desktop unavailable");
   return 0;
 }
@@ -65,6 +116,7 @@ static void release_child(void)
       TerminateProcess(child, 64);
       WaitForSingleObject(child, 5000);
     }
+    clear_fixture_clipboard();
     CloseHandle(child);
     child = NULL;
     pid = 0;
@@ -243,10 +295,22 @@ static int private_clipboard(void)
 static int private_paste(lua_State *L)
 {
   int available = private_clipboard();
+  if (available && !lua_gettop(L)) {
+    DWORD source = 0;
+    HWND owner = GetClipboardOwner();
+    if (owner) GetWindowThreadProcessId(owner, &source);
+    if (source == pid) fixture_sequence = GetClipboardSequenceNumber();
+  }
   if (lua_gettop(L)) {
     HWND input = (HWND)(INT_PTR)luaL_checkinteger(L, 1);
-    if (!available || !owned(input) || send_control(input, WM_PASTE, 0, 0) < 0)
+    if (!available || !owned(input)) return luaL_error(L, "private test paste failed");
+    HWND owner = GetClipboardOwner();
+    DWORD source = 0;
+    if (owner) GetWindowThreadProcessId(owner, &source);
+    if ((source != pid && (owner || !fixture_sequence || GetClipboardSequenceNumber() != fixture_sequence)) ||
+        send_control(input, WM_PASTE, 0, 0) < 0)
       return luaL_error(L, "private test paste failed");
+    clear_fixture_clipboard();
   }
   lua_pushboolean(L, available);
   return 1;
@@ -277,10 +341,11 @@ static int paste_sample(lua_State *L)
     for (int x = 0; x < width; ++x) rows[y * stride + x * 3 + (y < 28 ? 1 : 2)] = 210;
   GlobalUnlock(dib);
   if (OpenClipboard(input)) {
-    if (EmptyClipboard() && SetClipboardData(CF_DIB, dib)) dib = NULL;
+    if (!CountClipboardFormats() && EmptyClipboard() && SetClipboardData(CF_DIB, dib)) dib = NULL;
     CloseClipboard();
   }
   if (dib) { GlobalFree(dib); return luaL_error(L, "test clipboard unavailable"); }
+  fixture_sequence = GetClipboardSequenceNumber();
   if (send_control(input, WM_PASTE, 0, 0) < 0) return luaL_error(L, "paste failed");
   return 0;
 }

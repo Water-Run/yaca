@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-13
+Date: 2026-12-22
 File: documents.lua
 Description: Lossless whole-document writes and exact replacements for agent tools. Decoded matches keep unrelated Windows line endings, signatures and untouched text intact.
 ]]
@@ -90,8 +90,11 @@ function M.publish(path, args, cancelled)
     if problem then return nil, problem end
     local entry = fsx.stat(path)
     if entry and (entry.dir or entry.reparse) then return nil, "Expected an ordinary text file." end
-    local before, text, format, signature
+    local before, text, format, signature, selection
     if entry then
+        local identity = native.fs_identity(path)
+        if not identity or not entry.stamp then return nil, "Cannot identify the original file." end
+        selection = identity .. entry.stamp
         local truncated
         before, truncated = native.fs_read(path, limit)
         if not before then return nil, tostring(truncated) end
@@ -114,6 +117,7 @@ function M.publish(path, args, cancelled)
     if not encoded then return nil, "Text cannot be represented in " .. format .. ". The file was not changed." end
     if before and not signature and (format == "UTF-16 LE" or format == "UTF-16 BE") then encoded = encoded:sub(3) end
     if before then
+        if #encoded > limit then return nil, "Encoded file exceeds the 32 MiB edit limit." end
         local current = fsx.stat(path)
         if not current or current.reparse or current.dir or current.size ~= #before or
             current.stamp ~= entry.stamp or native.fs_read(path, #before + 1) ~= before then
@@ -124,7 +128,7 @@ function M.publish(path, args, cancelled)
         local ok, err = fsx.mkdirs(util.dirname(path))
         if not ok then return nil, tostring(err) end
     end
-    local ok, err = native.fs_write(path, encoded, not entry)
+    local ok, err = native.fs_write(path, encoded, not entry, before and native.sha256(before), selection)
     if not ok then return nil, tostring(err) end
     return #encoded, count
 end

@@ -579,7 +579,7 @@ function M.save(data_dir, session, requested, background, expected)
         local ok, bytes = pcall(context.encode, document, candidate, generation, now)
         if not ok then return nil, tostring(bytes) end
         revision = native.sha256(bytes)
-        if generation == 1 or id == old then return native.fs_write(path, bytes, generation == 1) end
+        if generation == 1 or id == old then return native.fs_write(path, bytes, generation == 1, session.revision, expected and expected.selection) end
         local stage = prior .. ".rename-" .. util.hex(native.random_bytes(8))
         local staged, why = native.fs_rename(prior, stage)
         if not staged then return nil, why end

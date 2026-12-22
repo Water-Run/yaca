@@ -24,7 +24,8 @@ local function exercise(dir, data)
     local model = require("yaca.model")
     local sched = require("yaca.sched")
     local attachments = require("yaca.ui.attachments")
-    assert(n.fs_write(util.join(data,"config.ini"), "[Yaca]\r\nFormat=1\r\n[Interface]\r\nLanguage=en\r\nAnimate=0\r\nSystemTray=0\r\n[Updates]\r\nAutomatic=0\r\n[Sound]\r\nEnabled=0\r\n[Connection.1]\r\nProtocol=openai\r\nName=local-chat\r\nEndpoint=http://127.0.0.1:1/v1/chat/completions\r\n[Connection.2]\r\nProtocol=openai\r\nName=alternate\r\nEndpoint=http://127.0.0.1:2/v1/chat/completions\r\n"))
+    f.configure(data, 1, "openai", "en", "[Sound]\r\nEnabled=0\r\n[Connection.2]\r\nProtocol=openai\r\n"
+        .. "Name=alternate\r\nEndpoint=http://127.0.0.1:2/v1/chat/completions\r\n")
     require("yaca.datadir").locate({"--data", data})
     if scenario == "plain" then
         assert(n.ui_init("plain").rich_class == "EDIT", "plain text fallback unavailable")
@@ -33,6 +34,7 @@ local function exercise(dir, data)
     local chat = app.tabs.active.chat
     local session, agent, view = chat.session, chat.agent, chat.window
     local requests, audit = 0, {}
+
     -- Return a completed model reply locally without opening any network connection.
     --@param settings table Synthetic profile.
     --@param system string System prompt.
@@ -41,12 +43,13 @@ local function exercise(dir, data)
     --@param hooks table Agent callbacks.
     --@return table Finished answer.
     --@effect Counts locally simulated requests.
-    model.complete = function(settings,system,messages,definitions,hooks)
+    model.complete = function(settings, system, messages, definitions, hooks)
         requests = requests + 1
         audit[requests] = settings.name
-        print("request",requests,settings.name,settings.endpoint,#messages,messages[#messages].content)
-        return {text="OK",tool_calls={},stop_reason="end"}
+        print("request", requests, settings.name, settings.endpoint, #messages, messages[#messages].content)
+        return {text = "OK", tool_calls = {}, stop_reason = "end"}
     end
+
     -- Wait for the real background commit and all callbacks for the current turn.
     --@param none Uses the active chat.
     --@return nil Returns when the chat becomes idle.
@@ -55,18 +58,20 @@ local function exercise(dir, data)
     local function idle()
         local start = n.now_ms()
         while agent.running do
-            assert(util.elapsed_ms(start,n.now_ms())<15000,"timeout")
+            assert(util.elapsed_ms(start, n.now_ms())<15000, "timeout")
             sched.tick()
         end
     end
+
     -- Report a failed invariant and close the isolated host.
     --@param msg string Detailed Lua error.
     --@return nil No result.
     --@effect Requests process exit with a failing code.
     local function fail(msg)
-        io.stderr:write(msg,"\n")
+        io.stderr:write(msg, "\n")
         n.ui_quit(1)
     end
+
     -- Use the actual polling path, simulating a write by the external editor.
     --@param owner integer Owner of the edit command.
     --@param path string Temporary configuration file.
@@ -74,29 +79,30 @@ local function exercise(dir, data)
     --@return boolean True when the comment is persisted.
     --@effect Appends a comment to the isolated profile.
     --@error Rejects an unexpected operation or failure to read the profile.
-    n.ui_file = function(owner,path,action)
+    n.ui_file = function(owner, path, action)
         assert(path == app.settings.path and action == "edit")
-        return (n.fs_write(path,assert(n.fs_read(path)).."; local note\r\n"))
+        return (n.fs_write(path, assert(n.fs_read(path)) .. "; local note\r\n"))
     end
+
     -- Select the second model, exercise the INI watcher and continue the same conversation.
     --@param none Captures the two local profiles.
     --@return nil No result.
     --@effect Sends two simulated requests.
     --@error Fails on a model change or timer timeout.
     local function watch()
-        assert(app.submit(chat,"/model 2",1) and chat.choice_index==2)
-        assert(app.submit(chat,"private task",1))
+        assert(app.submit(chat, "/model 2", 1) and chat.choice_index == 2)
+        assert(app.submit(chat, "private task", 1))
         idle()
         app.menu(require("yaca.ui.window").MENU.config)
-        local tick=n.now_ms()
-        while not app.settings.source:find("; local note",1,true) do
-            assert(util.elapsed_ms(tick,n.now_ms())<7000)
+        local tick = n.now_ms()
+        while not app.settings.source:find("; local note", 1, true) do
+            assert(util.elapsed_ms(tick, n.now_ms())<7000)
             sched.tick()
         end
-        print("selection after comment",chat.choice_index)
-        assert(app.submit(chat,"continue",1))
+        print("selection after comment", chat.choice_index)
+        assert(app.submit(chat, "continue", 1))
         idle()
-        assert(audit[1] == "alternate" and audit[2] == "alternate","unrelated edit switched profile")
+        assert(audit[1] == "alternate" and audit[2] == "alternate", "unrelated edit switched profile")
     end
 
     -- Follow the UI attachment path through stop, draft restoration and the next submit.
@@ -107,24 +113,31 @@ local function exercise(dir, data)
     local function inserts()
         assert(loop.submit(agent, "initial"))
         idle()
-        assert(sessions.load(data,session.id))
-        assert(loop.submit(agent, "next") and agent.saving)
+        assert(sessions.load(data, session.id))
         local pic = assert(n.fs_read("docs/images/en/question.png"))
-        for i=1,4 do assert(attachments.add(view,pic)) end
-        assert(app.submit(chat,"urgent", 2))
-        print("saving",agent.saving,"inserts",#agent.inserts,"guides",#agent.guides,"queue",#agent.queue)
-        assert(#agent.inserts==1 and not view.images)
-        local extra,why = attachments.prepare(view,pic)
-        print("additional image",not not extra,why)
+        local images = require("yaca.images")
+        local max = assert(images.parse(pic .. ("x"):rep(images.bytes - #pic)))
+        assert(images.check({max, max}) and not images.check({max, max, max}))
+        assert(loop.submit(agent, {content = "next", images = {max, max}}) and agent.saving)
+        local over, reason = attachments.prepare(view, pic)
+        assert(not over and reason == "image_limit", "pending initial message lost its byte reservation")
+        idle()
+        assert(loop.submit(agent, "next") and agent.saving)
+        for i = 1, 4 do assert(attachments.add(view, pic)) end
+        assert(app.submit(chat, "urgent", 2))
+        print("saving", agent.saving, "inserts", #agent.inserts, "guides", #agent.guides, "queue", #agent.queue)
+        assert(#agent.inserts == 1 and not view.images)
+        local extra, why = attachments.prepare(view, pic)
+        print("additional image", not not extra, why)
         assert(not extra and why == "image_limit", "fifth image accepted during insertion")
         loop.cancel(agent)
         idle()
         assert(#view.images == 4 and n.ui_text(view.input) == "urgent")
-        assert(app.submit(chat,n.ui_text(view.input),1))
+        assert(app.submit(chat, n.ui_text(view.input), 1))
         idle()
-        local reopened,err = sessions.load(data,session.id)
-        print("requests",requests,"generation",session.generation,"pending error",session.unsaved,"loaded",not not reopened,err)
-        assert(reopened,err)
+        local reopened, err = sessions.load(data, session.id)
+        print("requests", requests, "generation", session.generation, "pending error", session.unsaved, "loaded", not not reopened, err)
+        assert(reopened, err)
         assert(#reopened.messages[#reopened.messages - 1].images == 4)
     end
 
@@ -135,47 +148,62 @@ local function exercise(dir, data)
     --@param kind string Dialog type.
     --@return string Affirmative response.
     --@error Rejects any dialog not naming the synthetic restored conversation.
-    n.ui_message=function(owner,title,prompt,kind)
-        assert(scenario=="marks" and kind=="yesno" and prompt:find("Earlier",1,true),prompt)
+    n.ui_message = function(owner, title, prompt, kind)
+        assert(scenario == "marks" and kind == "yesno" and prompt:find("Earlier", 1, true), prompt)
         return "yes"
     end
+
     -- Mark the newest generation before restoration, then check both navigation operations.
     --@param none Uses the private app.
     --@return nil No result.
     --@effect Restores and removes a test-owned XML, then inspects the surviving mark.
     --@error Rejects loss of the still-existing mark or inability to reorder an unrelated conversation.
     local function marks()
-        local nav=require("yaca.ui.navigation")
-        local a,b=sessions.new(dir),sessions.new(dir)
-        a.title,b.title="Earlier","Independent"
-        a.messages,b.messages={{role="user",content="one"}},{{role="user",content="another"}}
-        assert(sessions.save(data,a))
-        local path=assert(sessions.path(data,a.id))
-        local original=assert(n.fs_read(path))
-        assert(sessions.save(data,a,"Later"))
-        assert(sessions.save(data,b))
+        local nav = require("yaca.ui.navigation")
+        local a, b = sessions.new(dir), sessions.new(dir)
+        a.title, b.title = "Earlier", "Independent"
+        a.messages, b.messages = {{role = "user", content = "one"}}, {{role = "user", content = "another"}}
+        assert(sessions.save(data, a))
+        local path = assert(sessions.path(data, a.id))
+        local original = assert(n.fs_read(path))
+        assert(sessions.save(data, a, "Later"))
+        assert(sessions.save(data, b))
         nav.refresh(app)
-        for _,item in ipairs(app.catalog) do nav.mark(app,item) end
-        assert(#app.marked==2)
-        assert(n.fs_write(path,original,true))
+        for _, item in ipairs(app.catalog) do nav.mark(app, item) end
+        assert(#app.marked == 2)
+        assert(n.fs_write(path, original, true))
         nav.refresh(app)
-        local first,from
-        for i,item in ipairs(app.marked) do
-            if item.id==b.id then from=i end
-            if item.title=="Earlier" then first=item end
+        local first, from
+        for i, item in ipairs(app.marked) do
+            if item.id == b.id then from = i end
+            if item.title == "Earlier" then first = item end
         end
-        print("marked after restoration",#app.marked)
+        print("marked after restoration", #app.marked)
         assert(first and #app.marked == 3)
-        do
-            local moved=nav.move_mark(app,app.marked,from,from==1 and #app.marked or 1)
-            print("independent movable",moved)
-            assert(moved and app.marked[from].hash ~= b.hash)
-            app.remove(first)
-            print("remaining title",assert(sessions.load(data,a.id)).title,"still marked",not not app.settings.marked[a.hash])
-            assert(moved and app.settings.marked[a.hash],"restored generation broke bookmark ordering and retention")
-        end
+        local moved = nav.move_mark(app, app.marked, from, from == 1 and #app.marked or 1)
+        print("independent movable", moved)
+        assert(moved and app.marked[from].hash ~= b.hash, "shared bookmark blocked drag")
+        app.remove(first)
+        print("remaining title", assert(sessions.load(data, a.id)).title, "still marked", not not app.settings.marked[a.hash])
+        assert(moved and app.settings.marked[a.hash], "restored generation broke bookmark ordering and retention")
     end
 
+    -- Remove a selected service while a task is waiting and verify that no fallback receives its draft.
+    --@param none Uses two private connections and a real asynchronous save.
+    --@return nil No result.
+    --@effect Replaces the fixture profile list during a queued submission.
+    --@error Rejects silent rerouting, loss of draft text or an invalid stale choice.
+    local function removed()
+        assert(app.submit(chat, "/model 2", 1))
+        assert(app.submit(chat, "first", 1) and agent.running)
+        assert(app.submit(chat, "held message", 3))
+        app.profiles = {app.profiles[1]}
+        idle()
+        assert(requests == 1 and audit[1] == "alternate")
+        assert(n.ui_text(view.input) == "held message")
+        assert(chat.choice_index == 0 and chat.settings.endpoint == "")
+        assert(app.submit(chat, "/model 1", 1) and chat.settings.model == "local-chat")
+    end
 
     -- Exercise stock EDIT controls on a system where neither RichEdit library can be loaded.
     --@param none Uses the actual controller, private profile and synthetic model.
@@ -202,7 +230,7 @@ local function exercise(dir, data)
     --@effect Requests a clean host exit.
     --@error Rejects unknown scenarios or failed invariants.
     local function run()
-        assert(({ watch = watch, inserts = inserts, marks = marks, plain = plain })[scenario])()
+        assert(({ watch = watch, inserts = inserts, marks = marks, plain = plain, removed = removed })[scenario])()
         n.ui_quit(0)
     end
     sched.spawn(run, fail)

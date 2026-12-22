@@ -156,7 +156,7 @@ test("backup binds the clicked XML bytes", function()
     --@return nil No result.
     --@effect Ends the current nested test event loop.
     function app.backup_changed()
-        if not app.backups.id then native.ui_quit(0) end
+        if next(app.backups.records) and not app.backups.id then native.ui_quit(0) end
     end
     native.events_set_handler(sched.dispatch)
     for _, generation in ipairs({"2", "1"}) do
@@ -197,6 +197,58 @@ test("backup binds the clicked XML bytes", function()
         cancel()
         local state = backup.status(app, row)
         backup.stop(app)
-        assert(code == 0 and state == "failed" and native.fs_read(target) == before, "unselected XML published")
+        assert(code == 0 and state == "failed" and native.fs_read(target) == before, "unselected XML published: " .. tostring(state) .. " code " .. tostring(code))
     end
+end)
+
+-- Recover old oversized parameters without relaxing the budget on ordinary XML.
+--@param none Uses a generated conversation and a wide array in the old format.
+--@return nil No result.
+--@error Rejects changed call pairing, retained over-budget arguments or a missing whole-document guard.
+test("legacy wide argument recovery and cumulative node limit", function()
+    local context = require("yaca.context")
+    local sessions = require("yaca.sessions")
+    local chat = sessions.new(root)
+    chat.hash = "AB0123456789CDEF"
+    chat.messages = {{role="user",content="read"},
+        {role="assistant",content="",tool_calls={{name="read",id="a",arguments='{"path":"x"}'}}},
+        {role="tool",name="read",tool_call_id="a",content="refused",is_error=true}}
+    local xml = context.encode(chat, "sample", 1, chat.updated)
+    local wide = "<Arguments><Array>" .. ("<Number>0</Number>"):rep(300001) .. "</Array></Arguments>"
+    local old = xml:gsub("<Arguments>.-</Arguments>", wide)
+    local saved = context.decode(old)
+    equal(saved.messages[2].tool_calls[1].arguments, "")
+    equal(saved.messages[3].content, "refused")
+    local again = context.encode(saved, "sample", 2, chat.updated)
+    assert(again:find("<Invalid/>", 1, true) and context.decode(again))
+    assert(native.xml_fits(("<N/>"):rep(300000)))
+    assert(not native.xml_fits(("<N/>"):rep(300001)))
+end)
+
+-- Reject an oversized message on publication and recover one written by an earlier build.
+--@param none Uses one local example image and a compressed model view.
+--@return nil No result.
+--@effect Reads an existing manual image without sending data.
+--@error Rejects lost images, detached references or a successful over-limit save.
+test("legacy pictures preserve compressed references", function()
+    local context = require("yaca.context")
+    local images = require("yaca.images")
+    local pic = assert(images.parse(assert(native.fs_read("docs/images/en/question.png"))))
+    local chat = require("yaca.sessions").new(root)
+    chat.hash = "AB0123456789CDEF"
+    local user = { role = "user", content = "caption", images = {pic,pic,pic,pic,pic} }
+    local reply = { role = "assistant", content = "reply" }
+    chat.facts = {user, reply}
+    chat.messages = {{role="user",summary=true,content="summary"}, {role="assistant",content="ok"}, user, reply}
+    assert(not pcall(context.encode, chat, "photo", 1, chat.updated))
+    table.remove(user.images)
+    local xml = context.encode(chat, "photo", 1, chat.updated)
+    local legacy = xml:gsub("(<Image .-</Image>)", "%1%1", 1)
+    local saved = context.decode(legacy)
+    equal(#saved.facts, 3)
+    equal(#saved.facts[1].images, 4)
+    equal(saved.facts[2].images[1].bytes, pic.bytes)
+    equal(saved.messages[4], saved.facts[2])
+    equal(saved.messages[5].content, "reply")
+    assert(context.decode(context.encode(saved, "photo", 2, chat.updated)))
 end)

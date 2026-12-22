@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-13
+Date: 2026-12-22
 File: source.lua
 Description: Unicode source buffer with lossless text conversion, delayed syntax coloring, conflict checks and native open and save dialogs, used by the Lua page; the text viewer reuses its lexer.
 ]]
@@ -45,7 +45,7 @@ function M.write(state, path, text)
     if not bytes then return nil, "code_unrepresentable" end
     local record, problem = M.decode(bytes, same and state.encoding or nil)
     if not record then return nil, problem end
-    local ok, err = native.fs_write(path, bytes, not entry)
+    local ok, err = native.fs_write(path, bytes, not entry, same and native.sha256(state.raw) or nil)
     if not ok then return nil, err end
     record.path = path
     return record

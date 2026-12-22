@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-15
+Date: 2026-12-22
 File: attachments.lua
 Description: Per-conversation picture drafts, file and clipboard intake, previews and bounded static illustrations in saved chat history.
 ]]
@@ -114,10 +114,10 @@ function M.prepare(view, data)
         local count, bytes = #list, 0
         for _, item in ipairs(list) do bytes = bytes + #item.bytes end
         local agent = view.chat_tab.chat.agent
-        for _, pending in ipairs({ agent.guides, agent.queue }) do
+        for _, pending in ipairs({ agent.guides, agent.queue, agent.inserts or {}, {agent.initial} }) do
             for _, entry in ipairs(pending) do
                 if type(entry) == "table" then
-                    for _, item in ipairs(entry.images) do count, bytes = count + 1, bytes + #item.bytes end
+                    for _, item in ipairs(entry.images or {}) do count, bytes = count + 1, bytes + #item.bytes end
                 end
             end
         end

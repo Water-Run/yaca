@@ -17,7 +17,8 @@ local M = { current = nil }
 --@return table exe, portable, device (nil when Windows cannot name it) and pointer paths.
 function M.candidates()
     local exe = util.dirname(assert(native.fs_exe_path()))
-    local local_app = native.fs_known("local_appdata")
+    local local_app = native.fs_known("local_appdata") or native.env_get("LOCALAPPDATA")
+    if local_app and not util.is_absolute(local_app) then local_app = nil end
     return { exe = exe, portable = util.join(exe, "__yaca__"), device = local_app and util.join(local_app, "yaca") or nil,
         pointer = util.join(exe, "yaca-data.txt") }
 end
@@ -99,7 +100,7 @@ local function publish(pointer, bytes, previous)
     if previous then
         if not entry or entry.dir or entry.reparse or native.fs_read(pointer, 4097) ~= previous then return nil end
     elseif entry then return nil end
-    if bytes then return (native.fs_write(pointer, bytes, not previous)) end
+    if bytes then return (native.fs_write(pointer, bytes, not previous, previous and native.sha256(previous))) end
     return (native.fs_remove(pointer))
 end
 

@@ -26,7 +26,7 @@ local M = {}
 -- Create an agent bound to settings, a session and user interface callbacks.
 --@param settings table Loaded settings.
 --@param session table Conversation record.
---@param ui table Callbacks: optional on_submitted(text, delivery, pictures, item), on_first(ms, sample), on_text(delta), on_reasoning(delta), on_assistant_end(reply), on_tool(call, description, state, decision), on_tool_result(call, text, failed, decision, record), on_notice(text, ...), on_error(text), on_busy(busy), on_usage(session), ask(request).
+--@param ui table Callbacks: optional bind_queue(route), on_submitted(text, delivery, pictures, item), on_first(ms, sample), on_text(delta), on_reasoning(delta), on_assistant_end(reply), on_tool(call, description, state, decision), on_tool_result(call, text, failed, decision, record), on_notice(text, ...), on_error(text), on_busy(busy), on_usage(session), ask(request).
 --@return table Agent state.
 --@effect Captures the workspace identity before the first user or model request.
 function M.new(settings, session, ui)
@@ -35,7 +35,7 @@ function M.new(settings, session, ui)
         workspace_identity = native.fs_identity(session.workspace),
         session = session,
         ui = ui,
-        guides = {}, queue = {}, inserts = {},
+        guides = {}, queue = {}, inserts = {}, routes = {},
         running = false,
         cancelled = false,
         http_id = nil,
@@ -413,6 +413,10 @@ local function append_user(agent, text, delivery)
     local session = agent.session
     local pictures
     if type(text) == "table" then text, pictures = text.content, text.images end
+    if pictures then
+        local valid, reason = require("yaca.images").check(pictures)
+        if not valid then agent.ui.on_error(require("yaca.i18n").t(reason)) return false end
+    end
     local previous, previous_state = session.title, session.state
     local count, facts = #session.messages, session.facts and #session.facts
     session.state = nil
@@ -610,10 +614,10 @@ local function start(agent, operation, initial)
             agent.session.finished = os.time()
             save(agent)
         end
-        agent.running = false
+        agent.running, agent.initial = false, nil
         for i = #agent.inserts, 1, -1 do table.insert(agent.guides, 1, agent.inserts[i]) end
         if agent.ui.on_return then agent.ui.on_return(agent.guides, agent.queue) end
-        agent.guides, agent.queue, agent.inserts = {}, {}, {}
+        agent.guides, agent.queue, agent.inserts, agent.routes = {}, {}, {}, {}
         agent.turn_tick, agent.request = nil, nil
         agent.http_id, agent.canceller, agent.pending_question, agent.retry = nil, nil, nil, nil
         if message then agent.ui.on_error("Internal error: " .. message)
@@ -626,6 +630,7 @@ local function start(agent, operation, initial)
     --@effect Runs a turn or compaction and returns the UI to idle on success.
     --@error The scheduler reports exceptions through finish.
     local function run()
+        agent.initial = initial
         if initial and not append_user(agent, initial) then
             agent.session.state, agent.session.finished, agent.session.elapsed = prior_state, prior_finish, prior_elapsed
             -- An immediate failure still has the original draft in its editor. Only restore it
@@ -634,6 +639,7 @@ local function start(agent, operation, initial)
             finish()
             return
         end
+        agent.initial = nil
         repeat
             agent.steered = false
             while #agent.inserts > 0 and not agent.cancelled do
@@ -646,8 +652,20 @@ local function start(agent, operation, initial)
                 if #agent.guides > 0 then
                     agent.steered = guide(agent)
                 elseif #agent.queue > 0 then
+                    local route = agent.routes[1]
+                    if route and not agent.ui.bind_queue(route) then break end
                     agent.steered = append_user(agent, agent.queue[1], "queue")
-                    if agent.steered then table.remove(agent.queue, 1) end
+                    if agent.steered then
+                        table.remove(agent.queue, 1)
+                        table.remove(agent.routes, 1)
+                        -- Saving can yield. Recheck after the commit, before a new service
+                        -- sees the conversation. A committed task remains resumable on disk.
+                        if route and not agent.ui.bind_queue(route) then
+                            agent.failed, agent.steered = true, false
+                            break
+                        end
+                        agent.turn_tick, agent.session.finished = native.now_ms(), nil
+                    end
                 end
             end
             if #agent.inserts > 0 and not agent.cancelled then agent.steered = true end
@@ -670,13 +688,16 @@ end
 --@param agent table Agent running a normal turn.
 --@param text string|table New text or an image envelope.
 --@param mode string|nil guide (default), insert or queue.
+--@param route table|nil Connection and fingerprint for UI-queued tasks only.
 --@return boolean True if the message was accepted.
 --@effect Queues guidance or work. An insert interrupts the turn but waits for an in-flight checkpoint.
-function M.steer(agent, text, mode)
+function M.steer(agent, text, mode, route)
     if not M.can_steer(agent) then return false end
+    if type(text) == "table" and not require("yaca.images").check(text.images) then return false end
     if mode ~= "insert" then
         local pending = mode == "queue" and agent.queue or agent.guides
         pending[#pending + 1] = text
+        if mode == "queue" then agent.routes[#pending] = route or false end
         return true
     end
     if agent.saving then

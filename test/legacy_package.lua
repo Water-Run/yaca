@@ -13,6 +13,12 @@ local evidence = assert(native.fs_full_path(assert(arg[2])))
 assert(arg[2]:match("^build/regression/%x+/legacy$") and not native.fs_stat(evidence))
 assert(require("yaca.fsx").mkdirs(evidence))
 dofile("tools/check_nt5.lua")
+local pe = require("yaca.agent.scriptlib.pe").new(native.fs_full_path)
+for _, entry in ipairs(assert(pe.read(arg[1])).imports) do
+    local dll = entry.dll:lower()
+    assert(dll ~= "comdlg32.dll" and dll ~= "riched20.dll" and dll ~= "msftedit.dll"
+        and dll ~= "crypt32.dll", "optional maintenance component required at startup: " .. dll)
+end
 
 -- Reject a caption or a single line of text painted above an empty document. On Server 2008
 -- a separate window station can report successful PrintWindow calls with only that much ink.

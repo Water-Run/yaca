@@ -1,6 +1,6 @@
 /*
 Author: WaterRun
-Date: 2026-12-14
+Date: 2026-12-22
 File: xml.c
 Description: Bounded YacaContext text encoder and streaming Expat reader. Computes SHA-256 while reading and rejects DTDs, processing instructions and mixed content. A general mode for the lua tool accepts mixed content, processing instructions and Expat's built-in encodings.
 */
@@ -13,6 +13,9 @@ Description: Bounded YacaContext text encoder and streaming Expat reader. Comput
 #include <stdlib.h>
 #include <string.h>
 
+#define CONTEXT_NODES 300000u
+#define ARGUMENT_NODES 1024u
+
 /* @struct document_reader Parser state for one bounded XML document, guarded by a Lua close slot.
  * @field L lua_State* Active stack with one table per open element.
  * @field parser XML_Parser Owned Expat instance.
@@ -20,7 +23,10 @@ Description: Bounded YacaContext text encoder and streaming Expat reader. Comput
  * @field text char* Reusable leaf buffer.
  * @field used size_t Pending text bytes.
  * @field capacity size_t Allocated leaf buffer size.
- * @field nodes unsigned Number of XML elements seen.
+ * @field nodes unsigned Number of retained XML elements.
+ * @field argument unsigned Node count at the current Context Arguments opening tag, zero outside it.
+ * @field carriers size_t Encoded field count before this argument tree.
+ * @field discard int True when the oversized legacy argument is being skipped.
  * @field depth unsigned Number of open elements.
  * @field general int Nonzero for ordinary XML: mixed content becomes string children and limits are wider.
  * @field error const_char* First rejected construct, or NULL.
@@ -31,7 +37,9 @@ typedef struct document_reader {
   mbedtls_sha256_context hash;
   char *text;
   size_t used, capacity;
-  unsigned nodes, depth;
+  unsigned nodes, depth, argument;
+  size_t carriers;
+  int discard;
   int general;
   const char *error;
 } document_reader;
@@ -118,10 +126,40 @@ static void start_element(void *data, const char *name, const char **attributes)
   lua_State *L = r->L;
   int general = r->general;
   if (r->error) return;
-  if (++r->depth > (general ? 256u : 16u) || ++r->nodes > (general ? 4000000u : 300000u)
-      || strlen(name) > (general ? 256u : 64u) || (!general && !blank(r)) || !lua_checkstack(L, 8)) {
+  if (++r->depth > (general ? 256u : 16u) || strlen(name) > (general ? 256u : 64u) ||
+      (!general && !blank(r)) || !lua_checkstack(L, 8)) {
     reject(r, "XML structure or limit");
     return;
+  }
+  if (r->discard) return;
+  /* Old builds serialized broad invalid tool inputs without a per-call bound. Recover
+   * the pair as Invalid while retaining strict bounds on the rest of the document. */
+  if (r->argument && r->nodes - r->argument >= ARGUMENT_NODES) {
+    r->discard = 1;
+    r->nodes = r->argument;
+    r->used = 0;
+    lua_settop(L, 4 + 5); /* Four parser slots followed by the path through Arguments. */
+    lua_newtable(L);
+    lua_setfield(L, -2, "children");
+    lua_pushboolean(L, 1);
+    lua_setfield(L, -2, "oversized");
+    for (size_t i = lua_rawlen(L, 4); i > r->carriers; --i) {
+      lua_pushnil(L);
+      lua_rawseti(L, 4, (lua_Integer)i);
+    }
+    return;
+  }
+  if (++r->nodes > (general ? 4000000u : CONTEXT_NODES)) {
+    reject(r, "XML structure or limit");
+    return;
+  }
+  if (!general && r->depth == 5 && !strcmp(name, "Arguments")) {
+    lua_getfield(L, -1, "name");
+    if (!strcmp(lua_tostring(L, -1), "Call")) {
+      r->argument = r->nodes;
+      r->carriers = lua_rawlen(L, 4);
+    }
+    lua_pop(L, 1);
   }
   if (!blank(r)) append_text(r);
   r->used = 0;
@@ -160,6 +198,8 @@ static void end_element(void *data, const char *name)
   document_reader *r = data;
   lua_State *L = r->L;
   if (r->error) return;
+  if (r->discard && r->depth > 5) { --r->depth; return; }
+  if (r->depth == 5) { r->argument = 0; r->discard = 0; }
   lua_getfield(L, -1, "children");
   int nested = lua_rawlen(L, -1) > 0;
   lua_pop(L, 1);
@@ -188,7 +228,7 @@ static void end_element(void *data, const char *name)
 static void characters(void *data, const char *text, int length)
 {
   document_reader *r = data;
-  if (r->error || !r->depth || length <= 0) return;
+  if (r->error || r->discard || !r->depth || length <= 0) return;
   size_t needed = r->used + (size_t)length;
   if (needed > r->capacity) {
     size_t capacity = max(needed, r->capacity * 2 + 64);
@@ -357,13 +397,35 @@ static int l_xml_text(lua_State *L)
   return 1;
 }
 
+/* Bound the exact element count of a generated Context before any file replacement.
+ * @param L lua_State* Complete UTF-8 output of the trusted Context encoder, with escaped leaves.
+ * @return int result One boolean, true when the strict reader can retain this number of elements.
+ * @error Raises for a non-string argument.
+ */
+static int l_xml_fits(lua_State *L)
+{
+  size_t length;
+  const char *p = luaL_checklstring(L, 1, &length), *end = p + length;
+  unsigned count = 0;
+  while (p < end && (p = memchr(p, '<', (size_t)(end - p))) != NULL) {
+    ++p;
+    if (p < end && *p != '/' && *p != '?' && ++count > CONTEXT_NODES) break;
+  }
+  lua_pushboolean(L, count <= CONTEXT_NODES);
+  return 1;
+}
+
 /* Register the Expat reader and XML text encoder in the portable native library.
  * @param L lua_State* Stack ending in the module table.
  * @return void result No return value.
- * @effect Adds xml_parse and xml_text to the table.
+ * @effect Adds parsing, escaping and the matching Context budgets to the table.
  */
 void yaca_open_xml(lua_State *L)
 {
+  lua_pushinteger(L, ARGUMENT_NODES);
+  lua_setfield(L, -2, "xml_argument_nodes");
+  lua_pushcfunction(L, l_xml_fits);
+  lua_setfield(L, -2, "xml_fits");
   lua_pushcfunction(L, l_xml_parse);
   lua_setfield(L, -2, "xml_parse");
   lua_pushcfunction(L, l_xml_text);

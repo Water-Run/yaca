@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-12
+Date: 2026-12-22
 File: extract.lua
 Description: Local ZIP viewer and cancellable extraction to a new folder. Opening an archive never runs its contents or sends them to any service.
 ]]
@@ -146,10 +146,13 @@ function M.show(owner, initial)
         --@return nil No return value.
         --@effect Writes files only through the bounded ZIP extraction module.
         sched.spawn(function()
-            local ok, issue = zip.extract(snapshot, target, progress)
+            local ok, issue, kept = zip.extract(snapshot, target, progress)
             if closed then return end
             finished = ok and target or nil
-            native.ui_text(status, t(ok and "zip_done" or issue))
+            local message = t(ok and "zip_done" or issue)
+            if kept then message = message .. "  " .. t("zip_kept", kept) end
+            native.ui_text(status, message)
+            native.ui_tip(status, message)
             busy(false)
         end)
     end)

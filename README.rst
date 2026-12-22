@@ -92,6 +92,13 @@ Model          An OpenAI-compatible or Anthropic Messages service with
 Connection     Access to the service, directly or through an HTTP proxy.
 =============  =============================================================
 
+For recovery work in Windows PE, use an image that can run 32-bit x86
+desktop programs. A standard 64-bit Windows PE image cannot run yaca.
+If RichEdit is absent, yaca displays conversations as plain text. File
+pickers require the Windows common dialogs. Check the drive letters and
+the network connection. Keep the data folder on writable storage that
+survives a restart. Use password protection for a portable API key.
+
 yaca obviously can't come with a model, and it doesn't give away API
 keys either. You need a model connection of your own. Common providers
 have presets, so it's enough to select a model and enter your API key.

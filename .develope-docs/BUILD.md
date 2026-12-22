@@ -62,7 +62,7 @@ luai -b --file --file-mode no-extract --lua-prefix build/prefix --max-deps 200
      --windows-subsystem gui --windows-utf8-args --windows-version 5.0
      --gc-sections --compression zlib --windows-resource native/yaca.rc
      --link-library ws2_32 --link-library ole32 --link-library uuid
-     --link-library gdi32 --link-library comctl32 --link-library comdlg32
+     --link-library gdi32 --link-library comctl32
      --link-library z -o build/obj/package/yaca build/obj/package/src/main.lua
 ```
 
@@ -130,7 +130,10 @@ build\host\lua.exe test/regression.lua build/out/yaca.exe
 ```
 
 常规构建和 `candidate` 都会生成两个宿主和程序旁的 `regression.sha256`。
-测试副本使用同一次构建的三份二进制、摘要文件和对应的源码。输出目录是
+测试副本使用同一次构建的三份二进制、摘要文件和对应的源码。
+通过 Windows 上的 Cygwin 解压测试副本时，先检查三个程序的可执行权限。
+若压缩包未保留执行位，只为本次测试目录中的三个程序恢复当前用户的执行权限，并重新核对输入清单。
+先运行 `build/host/lua.exe -v` 确认宿主可执行。输出目录是
 `build/regression/<编号>/`，进程出错、证据缺失、超时或跳过均以非零码退出。
 下方命令供专项复查，完整入口已包含单元测试。注释检查和独立自检另行运行。
 
@@ -152,7 +155,7 @@ build/host/lua.exe test/stop_job.lua build/out/yaca.exe
 build/host/lua.exe -E -e "require('yaca.test').isolate('.',true)" test/agent_contract.lua build/out/yaca.exe
 build/host/lua.exe -E -e "require('yaca.test').isolate('.',true)" test/data_ui.lua build/out/yaca.exe
 build/host/lua.exe test/window.lua build/out/yaca.exe
-build/host/lua.exe test/recovery.lua build/out/yaca.exe
+build/host/lua.exe -E -e "require('yaca.test').isolate('.',true)" test/recovery.lua build/out/yaca.exe
 build/host/lua.exe test/timeline.lua build/out/yaca.exe
 build/host/lua.exe test/terminal.lua build/out/yaca.exe
 build/host/lua.exe test/tasks.lua build/out/yaca.exe
@@ -364,6 +367,15 @@ PE 检查不能替代系统实测。对要交付的同一份 `yaca.exe` 核对�
   进程停止后，嵌套的 PowerShell 没有再写入延迟标记。
   参考 [Microsoft 的作业对象说明](https://learn.microsoft.com/en-us/windows/win32/procthread/job-objects)。
 
+## Windows PE 维护环境
+
+程序仍为 32 位。参考 [Windows PE 的体系结构限制](https://learn.microsoft.com/windows-hardware/manufacture/desktop/winpe-intro)。
+仅考虑具备 x86 执行环境、基本 Windows 图形组件和可写数据位置的映像。
+`test/legacy_package.lua` 检查通用对话框、RichEdit 和 Windows 密钥保护组件不在静态导入表。
+`winpe-text` 用宿主强制选择系统 EDIT，测多轮对话、中文、截断和 XML 读回。
+这两项无法证明任何特定 PE 映像的驱动、网络或组件完整性。实机需单独确认启动、盘符、
+手册与对话、网络、数据持久化和缺少 PowerShell 时的操作。
+
 ## Windows Server 2008 实机验证
 
 先运行 `ssh jump`，再运行 `ssh win2008`。在独立测试目录放入发行候选程序，
@@ -398,8 +410,10 @@ schtasks /Delete /TN yacaui /F
 断开远程桌面后，SSH 服务账户的 RichEdit 可能仅有 10 像素的可用区域。
 `test/interactive.lua` 在登录会话的独立桌面内另外运行 `test/timeline.lua`，
 按显示位置展开和收起思考栏，再从消息栏打开详情。修复提示词的复制粘贴
-用创建独立窗口站的方式重跑 `test/recovery.lua`。普通桌面只检查按钮命中，
-不读取或替换个人剪贴板。
+和位图粘贴均要求非交互窗口站。具名窗口站创建被拒绝时，测试宿主向系统申请当前登录会话的
+非交互窗口站，再在其上创建唯一桌面。宿主核对站名、可见标志和绑定结果。
+此路径会串行化本套测试并拒绝已有内容、已有所有者或正在使用的剪贴板。
+同一登录会话的非交互窗口站可由多个桌面共享，不在其上进行个人操作。普通桌面禁止访问剪贴板。
 
 ## 真实模型回合
 
@@ -511,7 +525,7 @@ gcc -Os -std=gnu11 -march=i686 -static -static-libgcc -mwindows `
   '-Wl,--major-os-version,5,--minor-os-version,0,--major-subsystem-version,5,--minor-subsystem-version,0,--gc-sections' `
   "$src/no-extract.c" "$src/application.o" "$src/module-1.a" `
   build/prefix/lib/liblua.a -lws2_32 -lole32 -luuid -lgdi32 -lcomctl32 `
-  -lcomdlg32 -lz -s -o "$root/yaca.exe"
+  -lz -s -o "$root/yaca.exe"
 ```
 
 对重链接的程序再运行核心自检、导出和清单核对。此复核产物使用完整数组，

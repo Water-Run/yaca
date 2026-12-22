@@ -17,7 +17,7 @@ Description: Background comparison and atomic publication of a single portable c
  * @field selection char[] Expected volume, file index, creation and modification times.
  * @field size DWORD Expected XML length in bytes.
  * @field reference char[] Stable uppercase Context ID, empty for a damaged document.
- * @field digest unsigned_char[] Original SHA-256 when the catalog has no usable Context ID.
+ * @field digest unsigned_char[] Selected SHA-256 for each copy or any unidentifiable source.
  * @field source WCHAR* Existing absolute extended path of the conversation XML.
  * @field target WCHAR* Validated extended path in the instance backup mirror.
  */

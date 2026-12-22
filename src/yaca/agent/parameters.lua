@@ -8,14 +8,18 @@ Description: Translate protocol arguments to typed XML fields and reconstruct th
 local wire = require("yaca.json")
 local xml = require("yaca.xml")
 local M = {}
+local limit = require("yaca.native").xml_argument_nodes
 
 -- Write typed, deterministic argument values without embedding a protocol envelope.
 --@param value any Decoded tool input.
 --@param depth integer Nesting level in the tool's input.
---@return string|nil Complete fragment, or nil if any member exceeds the readable depth.
+--@param budget table Remaining element count shared by sibling values.
+--@return string|nil Complete fragment, or nil on an excessive depth or element count.
+--@effect Charges the shared budget for each typed value, field and key.
 --@error Propagates encoding and XML size failures.
-local function encode(value, depth)
-    if depth > 4 then return nil end
+local function encode(value, depth, budget)
+    if depth > 4 or budget.left < 1 then return nil end
+    budget.left = budget.left - 1
     if value == wire.null then return "<Null/>" end
     if type(value) == "string" then return xml.leaf("Text", value) end
     if type(value) == "number" then return xml.leaf("Number", wire.encode(value)) end
@@ -23,17 +27,22 @@ local function encode(value, depth)
     local fields = {}
     if wire.is_object(value) then
         local names = {}
-        for name in pairs(value) do names[#names + 1] = name end
+        for name in pairs(value) do
+            budget.left = budget.left - 2
+            if budget.left < 1 then return nil end
+            names[#names + 1] = name
+        end
         table.sort(names)
         for _, name in ipairs(names) do
-            local member = encode(value[name], depth + 1)
+            local member = encode(value[name], depth + 1, budget)
             if not member then return nil end
             fields[#fields + 1] = "<Field>" .. xml.leaf("Key", name) .. member .. "</Field>"
         end
         return "<Object>" .. table.concat(fields) .. "</Object>"
     end
+    if #value > budget.left then return nil end
     for index, item in ipairs(value) do
-        fields[index] = encode(item, depth + 1)
+        fields[index] = encode(item, depth + 1, budget)
         if not fields[index] then return nil end
     end
     return "<Array>" .. table.concat(fields) .. "</Array>"
@@ -47,7 +56,7 @@ function M.write(arguments)
     local value = wire.decode(arguments)
     -- Preserve the call/result pairing even when the input cannot be represented.
     -- Dispatch still checks the original arguments against the tool's scalar schema.
-    local fragment = value ~= nil and encode(value, 0)
+    local fragment = value ~= nil and encode(value, 0, {left = limit})
     return "<Arguments>" .. (fragment or "<Invalid/>") .. "</Arguments>"
 end
 
@@ -90,6 +99,7 @@ end
 --@return string Canonical protocol string or the empty invalid input marker.
 --@error Raises on malformed argument nodes.
 function M.read(node)
+    if node.oversized then return "" end
     assert(#node.children == 1, "missing tool input")
     local value = node.children[1]
     if value.name == "Invalid" then

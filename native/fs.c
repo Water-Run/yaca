@@ -378,12 +378,16 @@ static BOOL same_output(const WCHAR *path, const BY_HANDLE_FILE_INFORMATION *ori
  * @param data const_char* Immutable content for the duration of the call.
  * @param size size_t Number of bytes to write.
  * @param exclusive int Nonzero to require an unused destination name.
+ * @param expected const_unsigned_char* Optional digest of the destination being replaced.
+ * @param selection const_char* Optional file identity and write time for the expected version.
+ * @param created DWORD* Optional output of five identity words for an exclusive creation.
  * @param stage const_char** Receives the failed operation for diagnostics.
  * @return DWORD result Zero if committed, otherwise a Windows error code.
  * @effect Flushes a new sibling file before renaming it into place.
  * @ownership Releases the temporary path and closes the output handle on all paths.
  */
-static DWORD publish_bytes(const WCHAR *path, const char *data, size_t size, int exclusive, const char **stage)
+static DWORD publish_bytes(const WCHAR *path, const char *data, size_t size, int exclusive,
+                           const unsigned char *expected, const char *selection, DWORD *created, const char **stage)
 {
   size_t length = wcslen(path);
   WCHAR *temporary = (WCHAR *)malloc((length + 40) * sizeof(WCHAR));
@@ -422,33 +426,63 @@ static DWORD publish_bytes(const WCHAR *path, const char *data, size_t size, int
     free(temporary);
     return ERROR_FILE_INVALID;
   }
-  DWORD flags = MOVEFILE_WRITE_THROUGH;
-  if (!exclusive) flags |= MOVEFILE_REPLACE_EXISTING;
-  if (!MoveFileExW(temporary, path, flags)) {
-    DWORD code = GetLastError();
-    if (same_output(temporary, &identity)) DeleteFileW(temporary);
-    free(temporary);
-    return code;
+  /* Do all lengthy work before opening the old version. Deny writes and renames
+   * throughout verification. MoveFileEx requires releasing that handle first. */
+  DWORD code = ERROR_SUCCESS;
+  if (expected) {
+    *stage = "verify";
+    HANDLE previous = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING,
+                           FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_SEQUENTIAL_SCAN, NULL);
+    BY_HANDLE_FILE_INFORMATION prior;
+    code = previous == INVALID_HANDLE_VALUE ? GetLastError() : yaca_check_revision(previous, expected, selection, &prior);
+    if (!code && !same_output(path, &prior)) code = ERROR_REVISION_MISMATCH;
+    if (previous != INVALID_HANDLE_VALUE) CloseHandle(previous);
+  }
+  if (!code) {
+    *stage = "replace";
+    DWORD flags = MOVEFILE_WRITE_THROUGH | (exclusive ? 0 : MOVEFILE_REPLACE_EXISTING);
+    if (!MoveFileExW(temporary, path, flags)) code = GetLastError();
+  }
+  if (code && same_output(temporary, &identity)) DeleteFileW(temporary);
+  if (!code && created) {
+    created[0] = identity.dwVolumeSerialNumber;
+    created[1] = identity.nFileIndexHigh;
+    created[2] = identity.nFileIndexLow;
+    created[3] = identity.ftCreationTime.dwHighDateTime;
+    created[4] = identity.ftCreationTime.dwLowDateTime;
   }
   free(temporary);
-  return 0;
+  return code;
 }
 
-/* Lua: fs_write(path, bytes, exclusive) commits a file through a sibling temporary file.
- * @param L lua_State* Lua path and bytes, with an optional true flag to forbid replacement.
- * @return int result 1 on success (true), 2 on failure (nil, message).
- * @effect Creates, flushes and renames a temporary file, keeping the old file intact on failure.
- * @error Raises on invalid arguments or insufficient memory for path conversion.
+/* Commit a file through a sibling temporary file, optionally checking the destination revision.
+ * @param L lua_State* Path, bytes, exclusive flag, optional SHA-256 or true for creation identity, optional selection.
+ * @return int result True and optionally the new identity, or nil and a diagnostic.
+ * @effect Publishes only after flush and any requested revision check.
+ * @error Raises for invalid fingerprints or failure to convert the path.
  */
 static int l_fs_write(lua_State *L)
 {
   size_t size;
   const char *data = luaL_checklstring(L, 2, &size), *stage;
+  int exclusive = lua_isboolean(L, 3) && lua_toboolean(L, 3);
+  int track = exclusive && lua_isboolean(L, 4) && lua_toboolean(L, 4);
+  size_t length = 0, bytes = 0;
+  const unsigned char *expected = !exclusive && !lua_isnoneornil(L, 4) ?
+      (const unsigned char *)luaL_checklstring(L, 4, &length) : NULL;
+  const char *selection = expected ? luaL_optlstring(L, 5, NULL, &bytes) : NULL;
+  DWORD created[5];
+  luaL_argcheck(L, !expected || length == 32, 4, "expected SHA-256");
+  luaL_argcheck(L, !selection || bytes == sizeof(created) + sizeof(FILETIME), 5, "invalid file selection");
   WCHAR *path = storage_path(yaca_check_wide(L, 1));
-  DWORD code = publish_bytes(path, data, size, lua_isboolean(L, 3) && lua_toboolean(L, 3), &stage);
+  DWORD code = publish_bytes(path, data, size, exclusive, expected, selection, track ? created : NULL, &stage);
   free(path);
   if (code) return yaca_push_win_error(L, stage, code);
   lua_pushboolean(L, 1);
+  if (track) {
+    lua_pushlstring(L, (const char *)created, sizeof(created));
+    return 2;
+  }
   return 1;
 }
 
@@ -699,9 +733,9 @@ static DWORD WINAPI checkpoint_worker(LPVOID argument)
   checkpoint_job *job = argument;
   unsigned char digest[32];
   const char *stage = "verify";
-  DWORD code = verify_revision(job->path, job->expected, NULL, 0);
-  if (!code && mbedtls_sha256((const unsigned char *)job->bytes, job->size, digest, 0)) code = ERROR_INVALID_DATA;
-  if (!code) code = publish_bytes(job->path, job->bytes, job->size, 0, &stage);
+  DWORD code = ERROR_SUCCESS;
+  if (mbedtls_sha256((const unsigned char *)job->bytes, job->size, digest, 0)) code = ERROR_INVALID_DATA;
+  if (!code) code = publish_bytes(job->path, job->bytes, job->size, 0, job->expected, NULL, NULL, &stage);
   LONG id = job->id;
   CloseHandle(job->lock);
   free(job->path);

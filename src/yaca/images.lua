@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-13
+Date: 2026-12-22
 File: images.lua
 Description: Bound user-selected pictures, recover their media types from bytes and prepare inline request parts without sharing filenames or fetching remote images.
 ]]
@@ -48,6 +48,21 @@ function M.parse(data)
     if not w or w < 1 or h < 1 then return nil, "image_invalid" end
     if w > 8192 or h > 8192 or w * h > 16777216 then return nil, "image_large" end
     return { bytes = data, mime = mime, width = w, height = h }
+end
+
+-- Validate the per-message image budget at both submission and storage boundaries.
+--@param list table|nil Pictures in a single proposed message.
+--@return boolean|nil True only for a valid bounded set.
+--@return string|nil Localized reason for rejection.
+function M.check(list)
+    local bytes = 0
+    for i, item in ipairs(list or {}) do
+        local parsed, reason = M.parse(item.bytes)
+        if not parsed then return nil, reason end
+        bytes = bytes + #parsed.bytes
+        if i > M.limit or bytes > M.total then return nil, "image_limit" end
+    end
+    return true
 end
 
 -- Extend a message without mutating the attachment set held by an earlier delivery.

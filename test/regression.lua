@@ -78,7 +78,7 @@ add("legacy-child", "无便携目录时传递 64 KiB 至 2 MiB 脚本", "private
 add("transport", "旧系统 HTTP 和模型流式调用", "private", "transport", "", "anthropic cut PASS", 120)
 add("queued-model", "排队任务使用已确认的连接", "desktop", "exequeue", "", "queued route PASS")
 add("argument-budget", "两种协议的大参数保存后可重开", "desktop", "exebroad", "", "Both protocols reopened PASS", 150)
-for _, case in ipairs({"watch", "marks", "inserts"}) do
+for _, case in ipairs({"watch", "marks", "inserts", "removed"}) do
     add("state-" .. case, "外部配置、标记和等待保存的附图", "desktop", "conversation_state", case,
         "Controller " .. case .. " PASS")
 end

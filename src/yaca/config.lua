@@ -529,7 +529,7 @@ function M.save(settings, fill, preferences_only)
                 return nil, "config.ini changed. Reopen yaca before saving settings."
             end
         end
-        return native.fs_write(settings.path, bytes, not source)
+        return native.fs_write(settings.path, bytes, not source, source and native.sha256(source))
     end
     local ok, err = native.fs_locked(settings.path .. ".lock", publish)
     if ok then settings.document, settings.source = verified, bytes end
@@ -554,11 +554,36 @@ end
 
 -- Create one stable object per connection for tab and combo selection, even for identical model names.
 --@param settings table Loaded preferences.
---@return table Ordered private copies for the lifetime of the application window.
-function M.profiles(settings)
+--@param previous table|nil Existing live rows when adopting an external edit.
+--@return table Ordered connection objects, preserving uniquely matched delivery targets.
+--@effect Refreshes non-routing fields of retained objects only.
+function M.profiles(settings, previous)
     local rows = {}
     if M.is_configured(settings) then rows[1] = M.connection(settings) end
     for _, row in ipairs(settings.alternatives) do rows[#rows + 1] = M.connection(row) end
+    if not previous then return rows end
+
+    -- Reconcile both sides one-to-one. Credentials, proxy and the resolved endpoint
+    -- belong to a route. Labels distinguish two aliases of the same service.
+    --@param values table Connection list in display order.
+    --@return table Private lookup of route and alias to a unique row or false.
+    local function unique(values)
+        local result = {}
+        for _, row in ipairs(values) do
+            local key = catalog.key(row, true) .. (row.label or "")
+            if result[key] == nil then result[key] = row else result[key] = false end
+        end
+        return result
+    end
+    local prior, current = unique(previous), unique(rows)
+    for index, row in ipairs(rows) do
+        local key = catalog.key(row, true) .. row.label
+        local old = prior[key]
+        if old and current[key] == row then
+            for field in pairs(M.connection_fields) do old[field] = row[field] end
+            rows[index] = old
+        end
+    end
     return rows
 end
 
@@ -571,8 +596,12 @@ end
 --@return string|nil Write or revision error.
 --@effect Rewrites one ordered connection list and retires deleted entries after a successful save.
 function M.publish(settings, rows, edited, replacement)
-    local values = {}
-    for i, row in ipairs(rows) do values[i] = M.connection(row == edited and replacement or row) end
+    local values, found = {}, false
+    for i, row in ipairs(rows) do
+        if row == edited then found = true end
+        values[i] = M.connection(row == edited and replacement or row)
+    end
+    if edited and not found then return nil, "Connection changed. Reopen the editor." end
     local patch = values[1] or M.connection(connection_defaults)
     patch.alternatives = {}
     for i = 2, #values do patch.alternatives[i - 1] = values[i] end
@@ -634,7 +663,7 @@ function M.replace(settings, original, bytes)
         if not stat or stat.dir or stat.reparse or native.fs_read(settings.path, #original + 1) ~= original then
             return nil, "code_conflict"
         end
-        return native.fs_write(settings.path, bytes, false)
+        return native.fs_write(settings.path, bytes, false, native.sha256(original))
     end
     local ok, err = native.fs_locked(settings.path .. ".lock", write)
     if not ok then return nil, err end

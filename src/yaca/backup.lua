@@ -152,7 +152,7 @@ end
 --@param list table Trusted XML catalog entries.
 --@param copy boolean True to publish changed or missing files.
 --@return nil No return value.
---@effect Captures a digest for damaged documents, coalesces identical selections and schedules background work.
+--@effect Pins the bytes of every copy, coalesces identical selections and schedules background work.
 function M.request(app, list, copy)
     local queue = app.backups
     if not queue then return end
@@ -160,17 +160,21 @@ function M.request(app, list, copy)
         local item = list[i]
         local last = queue.records[item.id]
         local pending = last and last.state == "busy" and same_source(last, item) and (last.copy or not copy)
-        if not pending and sessions.location(item.id) then
-            local reference = item.stable and item.hash
+        if (copy or not pending) and sessions.location(item.id) then
+            -- Recently committed rows already own the exact revision. For a catalog header
+            -- take the same snapshot as deletion before any other queued worker may run.
+            local reference = item.revision or (not copy and item.stable and item.hash)
             if not reference then
                 local selected = sessions.prepare_delete(app.settings.data_dir, item)
                 reference = selected and selected.revision
             end
+            if pending and last.reference == reference then goto next_item end
             local job = { item = item, reference = reference, stamp = item.stamp, size = item.size, copy = copy, state = "busy" }
             local jobs = copy and queue.writes or queue.checks
             queue.records[item.id] = job
             jobs[#jobs + 1] = job
         end
+        ::next_item::
     end
     next_job(app, queue)
     repaint(app, queue)

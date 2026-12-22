@@ -357,6 +357,11 @@ end
 function M.mark(app, item, remove)
     if item.transient then return end
     local hash = item.hash or sessions.hash(item.id)
+    if remove then
+        for _, remaining in ipairs(sessions.list(app.settings.data_dir)) do
+            if remaining.hash == hash then return end
+        end
+    end
     local marks, first = {}, 1
     for key, rank in pairs(app.settings.marked) do
         marks[key] = tonumber(rank) or 1
@@ -382,12 +387,20 @@ function M.move_mark(app, visible, from, to)
     if from == to or not visible[from] or not visible[to] then return false end
     local marks, ordered, ranks = {}, {}, {}
     for key, rank in pairs(app.settings.marked) do marks[key] = rank end
-    for i, item in ipairs(visible) do
+    -- Restored generations with one conversation ID share one rank. Translate
+    -- both hit rows to group positions before moving any rank.
+    local positions = {}
+    for _, item in ipairs(visible) do
         local rank = marks[item.hash]
-        if not rank or i > 1 and rank <= ranks[i - 1] then return false end
-        ordered[i], ranks[i] = item.hash, rank
+        if not positions[item.hash] then
+            if not rank or #ranks > 0 and rank <= ranks[#ranks] then return false end
+            ordered[#ordered + 1], ranks[#ranks + 1] = item.hash, rank
+            positions[item.hash] = #ordered
+        end
     end
-    table.insert(ordered, to, table.remove(ordered, from))
+    local source, target = positions[visible[from].hash], positions[visible[to].hash]
+    if source == target then return false end
+    table.insert(ordered, target, table.remove(ordered, source))
     for i, hash in ipairs(ordered) do marks[hash] = ranks[i] end
     local ok, err = config.change(app.settings, { marked = marks })
     if not ok then native.ui_message(app.root, t("marked"), tostring(err), "error") return false end

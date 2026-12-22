@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-14
+Date: 2026-12-22
 File: archive.lua
 Description: The lua tool's archive module: lists and reads members of ZIP, RAR, RAR5, TAR (plain or gzip), CAB and ISO 9660 archives and single .gz files by streaming from disk, and writes ZIP files from workspace files with UTF-8 names.
 ]]
@@ -145,6 +145,20 @@ function M.new(resolve)
         if level < 0 or level > 9 then error("archive.zip: level must be 0..9", 2) end
         local target = resolve(output)
         local items = collect(sources, resolve(o.base or "."), target)
+        local names, parents = {}, {}
+        for _, item in ipairs(items) do
+            local member = key(item.name)
+            local collision = names[member] or parents[member]
+            for prefix in member:gmatch("()/") do
+                local directory = member:sub(1, prefix - 1)
+                collision = collision or names[directory]
+                parents[directory] = item.path
+            end
+            if collision then
+                return nil, "archive.zip: conflicting member " .. item.name .. " (" .. collision .. ", " .. item.path .. ")"
+            end
+            names[member] = item.path
+        end
         local parts, central, offset, total = {}, {}, 0, 0
         for _, item in ipairs(items) do
             local data, message = native.fs_read(item.path)

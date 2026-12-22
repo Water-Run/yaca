@@ -47,7 +47,7 @@ local CFLAGS = {
 }
 
 -- Only the console test host uses the preload hook. LuaInstaller registers the static GUI module.
-local SYSTEM_LIBRARIES = { "ws2_32", "ole32", "uuid", "gdi32", "comctl32", "comdlg32", "z" }
+local SYSTEM_LIBRARIES = { "ws2_32", "ole32", "uuid", "gdi32", "comctl32", "z" }
 local LINK_EXTRA = {
     "-DluaL_openselectedlibs=yaca_openlibs", OBJ .. "/native/preload.o", OBJ .. "/native/driver.o",
     PREFIX .. "/lib/libyaca.a", PREFIX .. "/lib/liblua.a",
@@ -73,7 +73,7 @@ local BANNED_IMPORTS = {
 local ALLOWED_DLLS = {
     ["kernel32.dll"] = true, ["user32.dll"] = true, ["advapi32.dll"] = true,
     ["shell32.dll"] = true, ["ole32.dll"] = true, ["ws2_32.dll"] = true,
-    ["msvcrt.dll"] = true, ["gdi32.dll"] = true, ["comctl32.dll"] = true, ["comdlg32.dll"] = true,
+    ["msvcrt.dll"] = true, ["gdi32.dll"] = true, ["comctl32.dll"] = true,
 }
 
 -- Print a progress line.
