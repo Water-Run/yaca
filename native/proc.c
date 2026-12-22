@@ -1,11 +1,12 @@
 /*
 Author: WaterRun
-Date: 2026-12-13
+Date: 2026-12-22
 File: proc.c
 Description: Starts child processes without a console window, streams their merged stdout/stderr to Lua as events and terminates whole process trees through job objects.
 */
 
 #include "yaca.h"
+#include <tlhelp32.h>
 
 #include <stdlib.h>
 #include <string.h>
@@ -17,15 +18,17 @@ Description: Starts child processes without a console window, streams their merg
  * @field used int Non-zero while the slot is owned by a running process.
  * @field id int Public handle id reported to Lua.
  * @field process HANDLE Child process handle.
+ * @field pid DWORD System identifier of the owned child, used only with the matching handle.
  * @field job HANDLE Job object containing the child tree, or NULL when assignment failed.
  * @field output HANDLE Read end of the merged output pipe.
  * @field input HANDLE Non-inheritable writer owned only by an interactive local terminal.
- * @field cancelled LONG Set to 1 once Lua requested termination.
+ * @field cancelled LONG 1 for job cancellation, 2 for best-effort cancellation without a job.
  */
 typedef struct proc_slot {
   int used;
   int id;
   HANDLE process;
+  DWORD pid;
   HANDLE job;
   HANDLE output;
   HANDLE input;
@@ -93,8 +96,8 @@ static DWORD WINAPI proc_reader(LPVOID parameter)
   WaitForSingleObject(slot->process, INFINITE);
   GetExitCodeProcess(slot->process, &exit_code);
   EnterCriticalSection(&g_proc_lock);
-  yaca_event_push("proc", id, "exit", (long long)(int)exit_code,
-                  slot->cancelled ? "cancelled" : NULL, slot->cancelled ? 9 : 0);
+  const char *notice = slot->cancelled == 2 ? "cancelled-tree" : slot->cancelled ? "cancelled" : NULL;
+  yaca_event_push("proc", id, "exit", (long long)(int)exit_code, notice, notice ? strlen(notice) : 0);
   CloseHandle(slot->output);
   if (slot->input) CloseHandle(slot->input);
   CloseHandle(slot->process);
@@ -272,7 +275,7 @@ static int l_proc_start(lua_State *L)
   job = CreateJobObjectW(NULL, NULL);
   if (job != NULL && !AssignProcessToJobObject(job, info.hProcess)) {
     CloseHandle(job);
-    job = NULL; /* already inside a non-nestable job: fall back to TerminateProcess */
+    job = NULL; /* Old Windows cannot nest jobs. Stop will check the live descendants. */
   }
   EnterCriticalSection(&g_proc_lock);
   for (index = 0; index < PROC_SLOTS; index++) {
@@ -281,6 +284,7 @@ static int l_proc_start(lua_State *L)
       slot->used = 1;
       slot->id = g_next_proc_id++;
       slot->process = info.hProcess;
+      slot->pid = info.dwProcessId;
       slot->job = job;
       slot->output = read_end;
       slot->input = interactive ? sender : NULL;
@@ -329,10 +333,64 @@ static int l_proc_start(lua_State *L)
   return 1;
 }
 
+/* Collect a bounded tree before stopping its root on systems without nested jobs.
+ * @param slot proc_slot* Live child owned by this process, protected by g_proc_lock.
+ * @return BOOL result TRUE if termination of the direct child succeeded.
+ * @effect Requests termination only for the owned process and observed live descendants.
+ * Inaccessible or newly spawned descendants can survive. The caller reports this limitation.
+ * @ownership Retains the original handle in the slot and closes all acquired handles.
+ */
+static BOOL stop_without_job(proc_slot *slot)
+{
+  HANDLE handles[256], snapshot;
+  DWORD ids[256], count = 1;
+  FILETIME created[256], ended, kernel, user, cutoff;
+  PROCESSENTRY32W entry;
+  if (WaitForSingleObject(slot->process, 0) != WAIT_TIMEOUT) return FALSE;
+  handles[0] = slot->process;
+  ids[0] = slot->pid;
+  if (!GetProcessTimes(handles[0], &created[0], &ended, &kernel, &user))
+    return TerminateProcess(handles[0], 1);
+  GetSystemTimeAsFileTime(&cutoff);
+  snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+  if (snapshot != INVALID_HANDLE_VALUE) {
+    entry.dwSize = sizeof(entry);
+    for (DWORD i = 0; i < count && count < 256; ++i) {
+      for (BOOL more = Process32FirstW(snapshot, &entry); more && count < 256; more = Process32NextW(snapshot, &entry)) {
+        if (entry.th32ParentProcessID != ids[i] || !entry.th32ProcessID) continue;
+        DWORD seen = 0;
+        while (seen < count && ids[seen] != entry.th32ProcessID) ++seen;
+        if (seen != count) continue;
+        HANDLE child = OpenProcess(PROCESS_TERMINATE | PROCESS_QUERY_INFORMATION | SYNCHRONIZE,
+                                   FALSE, entry.th32ProcessID);
+        if (!child) continue;
+        /* Reject stale parent identifiers and processes created after the snapshot began. */
+        if (!GetProcessTimes(child, &created[count], &ended, &kernel, &user) ||
+            CompareFileTime(&created[count], &created[i]) < 0 ||
+            CompareFileTime(&created[count], &cutoff) > 0 ||
+            WaitForSingleObject(handles[i], 0) != WAIT_TIMEOUT ||
+            WaitForSingleObject(child, 0) != WAIT_TIMEOUT) {
+          CloseHandle(child);
+          continue;
+        }
+        ids[count] = entry.th32ProcessID;
+        handles[count++] = child;
+      }
+    }
+    CloseHandle(snapshot);
+  }
+  BOOL done = TerminateProcess(handles[0], 1);
+  for (DWORD i = 1; i < count; ++i) {
+    TerminateProcess(handles[i], 1);
+    CloseHandle(handles[i]);
+  }
+  return done;
+}
+
 /* Lua: proc_kill(id) terminates a running child and all processes in its job.
  * @param L lua_State* Lua state holding the process id handle.
  * @return int result 1 value: true when a running process was signalled.
- * @effect Terminates the job tree, or just the direct child when no job was assigned.
+ * @effect Terminates the job tree, falling back to verified descendants when necessary.
  * The reader delivers the exit event asynchronously.
  */
 static int l_proc_kill(lua_State *L)
@@ -344,9 +402,13 @@ static int l_proc_kill(lua_State *L)
   for (index = 0; index < PROC_SLOTS; index++) {
     proc_slot *slot = &g_slots[index];
     if (slot->used && slot->id == id) {
-      done = slot->job != NULL ? TerminateJobObject(slot->job, 1) : TerminateProcess(slot->process, 1);
-      if (!done && slot->job) done = TerminateProcess(slot->process, 1);
-      if (done) slot->cancelled = 1;
+      if (slot->job && TerminateJobObject(slot->job, 1)) {
+        done = 1;
+        slot->cancelled = 1;
+      } else {
+        done = stop_without_job(slot);
+        if (done) slot->cancelled = 2;
+      }
       break;
     }
   }

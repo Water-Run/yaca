@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-21
+Date: 2026-12-22
 File: tools.lua
 Description: The agent's tools (list, read, search, write, edit, rename, delete, exec, lua): JSON schemas sent to the model, the paths each call touches for permission checks, a human description for approval prompts, and the implementations.
 ]]
@@ -21,6 +21,7 @@ local M = {}
 
 M.RESULT_LIMIT = 30000
 M.READ_LINES = 400
+M.CONCISE_WINDOW = 12288
 
 -- Build a JSON schema object for tool parameters.
 --@param properties table Property schemas by name.
@@ -143,6 +144,11 @@ local function run_process(context, command_line, directory, timeout_seconds, so
     local bytes = table.concat(chunks)
     local text = utf8.len(bytes) and bytes or native.text_decode(bytes, "oem")
     text = util.lf(util.valid_utf8(text))
+    if note == "cancelled-tree" then
+        note = "cancelled"
+        text = text .. "\n[No private job. Check for surviving processes and file changes before retrying.]"
+        if context.on_notice then context.on_notice("process_tree_check") end
+    end
     local reason = timed_out and "timeout" or (note == "cancelled" and "cancelled" or nil)
     return text, code, reason
 end
@@ -397,13 +403,20 @@ M.search = {
             return #results < 300
         end
         if not checkpoint() then return "Search cancelled.", true end
-        local ok, result, directories = pcall(fsx.walk, root, visit, checkpoint, context.data_dir)
+        local ok, result, directories, omitted = pcall(fsx.walk, root, visit, checkpoint, context.data_dir)
         if not ok then return tostring(result), true end
         if interrupted then return "Search cancelled.", true end
         local text = #results > 0 and table.concat(results, "\n") or "No matches."
         if skipped > 0 or directories > 0 then
             text = text .. string.format("\n[partial search: skipped %d large, binary or unreadable files and %d unreadable directories]",
                 skipped, directories)
+        end
+        if next(omitted) then
+            local reasons = {}
+            for name, count in pairs(omitted) do reasons[#reasons + 1] = name .. "=" .. count end
+            table.sort(reasons)
+            text = text .. "\n[partial search: excluded " .. table.concat(reasons, ", ") ..
+                ". Name an allowed subdirectory explicitly to search it.]"
         end
         if #results >= 300 then text = text .. "\n[stopped after 300 matches; narrow the search]" end
         return text, false
@@ -723,7 +736,7 @@ end
 M.lua = {
     name = "lua",
     kind = "lua",
-    description = "First choice for local computation, counts, log analysis, parsing and multi-file comparisons. Run one bounded Lua 5.5 script and print a compact result. fs.read, fs.write, fs.list and fs.stat accept UTF-8 paths relative to the workspace or absolute paths. For standard io and os calls, use the absolute workspace path in the workspace variable. When extension libraries are enabled, require(name) loads only bundled modules: sqlite (query or change SQLite databases; read-only unless opened with \"rw\"), regex (PCRE2), lpeg and re (PEG parsing), csv, json, xml, yaml, toml, ini, date (parse timestamps, differences), diff (unified diffs, apply patches), glob (recursive file search), archive (read zip, rar, tar, cab, iso, gz; write zip), pe (EXE and DLL imports, exports, versions), win (read-only registry, processes, services, event logs, drives), net (DNS lookup, TCP port check), fmt (text tables, sizes), dump (readable nested tables), text (encodings, line endings), hash (md5, sha1, sha256, file digests), zlib (gzip), url, version, uuid, path and base64.",
+    description = "Use for local computation, counts, log analysis, parsing and multi-file comparisons. Run one bounded Lua 5.5 script and print a compact result. fs.read, fs.write, fs.list and fs.stat accept UTF-8 paths relative to the workspace or absolute paths. For standard io and os calls, use the absolute workspace path in the workspace variable. When extension libraries are enabled, require(name) loads only bundled modules: sqlite (query or change SQLite databases; read-only unless opened with \"rw\"), regex (PCRE2), lpeg and re (PEG parsing), csv, json, xml, yaml, toml, ini, date (parse timestamps, differences), diff (unified diffs, apply patches), glob (recursive file search), archive (read zip, rar, tar, cab, iso, gz; write zip), pe (EXE and DLL imports, exports, versions), win (read-only registry, processes, services, event logs, drives), net (DNS lookup, TCP port check), fmt (text tables, sizes), dump (readable nested tables), text (encodings, line endings), hash (md5, sha1, sha256, file digests), zlib (gzip), url, version, uuid, path and base64.",
     parameters = schema({
         code = { type = "string", description = "Lua source code." },
     }, { "code" }),
@@ -863,6 +876,26 @@ function M.definitions(mode, user, shells, settings)
             end
         elseif available and permission.rule(matrix, tool.kind, name) ~= "deny" then
             result[#result + 1] = { name = tool.name, description = tool.description, parameters = tool.parameters }
+        end
+    end
+    -- The registry is shared. Keep every constraint, dropping only descriptive material on small connections.
+    if settings and settings.context_window and settings.context_window <= M.CONCISE_WINDOW then
+        for _, definition in ipairs(result) do
+            local parameters = definition.parameters
+            local fields = {}
+            for key, field in pairs(parameters.properties) do
+                local copy = {}
+                for name, value in pairs(field) do
+                    if name ~= "description" then copy[name] = value end
+                end
+                fields[key] = copy
+            end
+            definition.parameters = schema(fields, parameters.required)
+            if definition.name == "lua" then
+                definition.description = "Run one bounded Lua script in the workspace. Print the result."
+            elseif definition.name == "yaca" then
+                definition.description = M.yaca.description
+            end
         end
     end
     return result

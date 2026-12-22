@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-21
+Date: 2026-12-22
 File: loop.lua
 Description: The agent loop. One user message starts a turn in a coroutine: call the model, stream its reply, check permission for each tool call, run the tool, feed results back and repeat until the model answers without tools, the step limit is reached or the user stops it.
 ]]
@@ -18,6 +18,7 @@ local tools = require("yaca.agent.tools")
 local permission = require("yaca.agent.permission")
 local control = require("yaca.agent.control")
 local compact = require("yaca.agent.compact")
+local redact = require("yaca.agent.redact")
 
 local M = {}
 
@@ -48,6 +49,7 @@ local function tool_context(agent)
         workspace = util.canonical(agent.session.workspace),
         data_dir = agent.settings.data_dir and util.canonical(agent.settings.data_dir),
         isolated_lua = true,
+        on_notice = agent.ui.on_notice,
         control = agent.ui.control,
         -- Tell a long-running tool that the user pressed Stop.
         --@param none No arguments.
@@ -244,7 +246,9 @@ local function dispatch(agent, context, calls, results)
         local ok, text, failed = pcall(run_call, agent, call, context, result)
         result.elapsed = (native.now_ms() - tick) & 0xffffffff
         if not ok then text, failed = "Tool error: " .. tostring(text), true end
-        result.content = util.clip_middle(util.valid_utf8(text), tools.RESULT_LIMIT)
+        text = util.valid_utf8(text)
+        if context.prompt_rules and context.prompt_rules.mask_secrets then text = redact.mask(text) end
+        result.content = util.clip_middle(text, tools.RESULT_LIMIT)
         if reads > 0 then remaining = math.max(0, remaining - #result.content) end
         result.is_error = failed or nil
         if not save(agent) then return end
@@ -287,6 +291,7 @@ local function contract(agent, context)
     local style, standing = frozen.style or settings.prompt_style or "Codewhale", frozen.rules or settings.prompt_rules
     local extra = frozen.user or settings.user_prompt
     if context.mode == settings.permission and context.user_rules == settings.user_rules
+        and context.window == settings.context_window
         and context.control_mode == settings.control_mode and context.control_modes == settings.control_modes
         and context.shell_order == settings.shell_order
         and context.lua_enabled == settings.lua_enabled and context.lua_budget == settings.lua_budget
@@ -304,12 +309,20 @@ local function contract(agent, context)
     local rules = permission.matrix(context.mode, settings.user_rules)
     context.shells = tools.shells(rules.Shell ~= "deny")
     context.definitions = tools.definitions(context.mode, settings.user_rules, context.shells, settings)
-    context.system = prompt.build({ workspace = context.workspace, data_dir = settings.data_dir,
+    local schema_bytes = #json.encode(json.array(context.definitions))
+    local capacity = settings.context_window
+    context.window = capacity
+    local prompt_bytes = (capacity - math.min(4096, capacity // 3)) * 3 - schema_bytes
+    local system, notice = prompt.build({ workspace = context.workspace, data_dir = settings.data_dir,
+        prompt_bytes = prompt_bytes, short_role = capacity <= 6144, concise = capacity <= tools.CONCISE_WINDOW,
         permission = context.mode, user_rules = settings.user_rules, user_prompt = extra,
         prompt_style = style, prompt_rules = standing, lua_budget = settings.lua_budget, lua_timeout = settings.lua_timeout,
         lua_libraries = settings.lua_libraries,
         definitions = context.definitions })
-    context.overhead = math.floor((#context.system + #json.encode(json.array(context.definitions))) / 3)
+    context.system = system
+    context.overhead = (#system + schema_bytes + 2) // 3
+    if notice and notice ~= context.notice then agent.ui.on_notice("instructions_shortened", notice) end
+    context.notice = notice
 end
 
 -- Request the next reply, retrying only explicitly retryable HTTP responses, at most twice.
@@ -325,7 +338,9 @@ local function complete(agent, settings, context, hooks)
         if hooks.cancelled() then return nil, "cancelled" end
         contract(agent, context)
         local messages, free = compact.request_view(agent.session.messages, agent.settings.context_window - context.overhead)
-        if free < 1 then return nil, "The estimated request exceeds the context window. Compact the conversation or start a new one." end
+        if free < 1 then
+            return nil, require("yaca.i18n").t("context_overflow", agent.settings.context_window, context.overhead)
+        end
         local options = compact.fit(settings, free)
         local sample = { tick = native.now_ms() }
         agent.request = sample
@@ -347,7 +362,7 @@ local function complete(agent, settings, context, hooks)
         agent.http_id = nil
         if hooks.cancelled() then return nil, "cancelled" end
         if reply or not delay or attempt == 3 then return reply, err end
-        local seconds = math.max(delay, attempt * attempt)
+        local seconds = math.max(delay, attempt)
         agent.ui.on_notice("retrying", seconds, attempt)
         backoff(agent, seconds)
     end

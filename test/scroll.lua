@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-13
+Date: 2026-12-22
 File: scroll.lua
 Description: Reproduce reading a long answer during streaming, interrupted follow and later formatting. Exercises a private Windows process and synthetic loopback data only.
 ]]
@@ -8,6 +8,7 @@ Description: Reproduce reading a long answer during streaming, interrupted follo
 package.path = "src/?.lua;" .. package.path
 local f = require("test.fixture")
 local native = require("yaca.native")
+local sessions = require("yaca.sessions")
 local op = f.op
 
 -- Look up the view regardless of the actual system RichEdit class.
@@ -79,7 +80,16 @@ f.case("Read while receiving", function(root, data)
     f.wait(280)
     assert(op(text, "first_line") <= 1, "follow resumed on next batch")
     assert(f.wire.respond(peer, tail, false))
-    f.wait(600)
+    -- The driver's text preview only includes the first 8191 characters.
+    --@param none Captures the private chat and its current transcript.
+    --@return boolean True after the task leaves the busy state and the long view remains populated.
+    --@effect Polls the actual controls without scrolling the test window.
+    f.until_ready(function()
+        return not f.find(main, "Button", "Stop") and op(text, "length") > 26000
+    end, "long reply formatting and save")
+    local item = assert(sessions.list(data)[1])
+    local messages = assert(sessions.load(data, item.id)).messages
+    assert(messages[#messages].role == "assistant" and messages[#messages].content:match("Last line$"))
     assert(op(text, "first_line") <= 1, "formatting moved the reader")
     f.click(main, "Follow latest")
     f.wait(300)

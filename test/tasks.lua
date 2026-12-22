@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-14
+Date: 2026-12-22
 File: tasks.lua
 Description: Verify overlapping model requests, side questions, approval routing and independent editor state using a real private GUI, two protocols and synthetic loopback replies.
 ]]
@@ -49,7 +49,8 @@ end
 --@error Raises on lost drafts, premature execution, broken XML, or wrong tab routing.
 f.case("Concurrent tabs, deferred approval, XML, history, overflow", function(root, data)
     f.configure(data, wire.listen())
-    f.start(root, root)
+    -- Input services can inherit the process directory and outlive this fixture.
+    f.wire.start(root .. "\\yaca.exe", native.fs_full_path("build"), '"' .. root .. '"')
     local main = f.control()
     local first = f.control(main, "Edit")
     op(first, "text", "FIRST")
@@ -139,7 +140,7 @@ for _, protocol in ipairs({ "openai", "anthropic" }) do
     --@error Raises on side effects, missing main context, persisted side messages or an interrupted main stream.
     f.case(protocol .. " /ask cancellation and isolation", function(root, data)
         f.configure(data, wire.listen(), protocol)
-        f.start(root, root)
+        f.wire.start(root .. "\\yaca.exe", native.fs_full_path("build"), '"' .. root .. '"')
         local main = f.control()
         local editor = f.control(main, "Edit")
         op(editor, "text", "PRIMARY_USER")

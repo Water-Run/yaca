@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-21
+Date: 2026-12-22
 File: agent_loop.lua
 Description: Drives the actual agent scheduler, permission checks and on-disk sessions against deterministic model decisions, including interrupted and redirected turns.
 ]]
@@ -30,7 +30,7 @@ end
 --@return table Agent with recorded events on its ui field.
 local function fixture(session)
     local ui = {
-        approvals = {}, notices = {}, errors = {}, busy = {},
+        approvals = {}, notices = {}, delays = {}, errors = {}, busy = {},
         on_text = ignore, on_reasoning = ignore, on_usage = ignore,
         on_assistant_end = ignore, on_tool = ignore, on_tool_result = ignore,
     }
@@ -41,9 +41,13 @@ local function fixture(session)
     ui.ask = function(request) table.insert(ui.approvals, request) end
     -- Record a notice key or message.
     --@param text string Notice supplied by the agent.
+    --@param value any First formatting argument, the delay in seconds for a retry.
     --@return nil No return value.
     --@effect Extends the notice list.
-    ui.on_notice = function(text) table.insert(ui.notices, text) end
+    ui.on_notice = function(text, value)
+        table.insert(ui.notices, text)
+        if text == "retrying" then table.insert(ui.delays, value) end
+    end
     -- Record a fatal error.
     --@param text string Failure description.
     --@return nil No return value.
@@ -115,7 +119,7 @@ model.complete = function(settings, system, messages, definitions, hooks)
     requests[#requests + 1] = { count = #messages, content = last.content, role = last.role,
         system = system, tools = #definitions, limit = settings.max_tokens }
     local decision = assert(table.remove(decisions, 1), "unexpected model request")
-    if decision == "retry" then return nil, "HTTP 503", 10 end
+    if decision == "retry" then return nil, "HTTP 503", 0 end
     if decision.wait then sched.wait(decision.wait) end
     return decision
 end
@@ -430,8 +434,10 @@ test("agent retry budget", function()
     decisions, requests = { "retry", "retry", "retry", reply() }, {}
     assert(loop.submit(agent, "network"))
     assert(agent.retry)
+    equal(agent.ui.delays[1], 1)
     agent.retry()
     assert(agent.retry)
+    equal(agent.ui.delays[2], 2)
     agent.retry()
     equal(#requests, 3)
     equal(#agent.session.messages, 1)
@@ -611,6 +617,76 @@ test("portable data is outside direct agent file operations", function()
         local msg = agent.session.messages[i]
         assert(not msg.content:find("FIXTURE_NOT_FOR_MODEL", 1, true))
     end
+end)
+
+-- Fit real tool definitions, mandatory policy and a short task into a small connection.
+--@param none Uses local files and the real request builder with a scripted model.
+--@return nil No return value.
+--@effect Writes private histories and removes each generated instruction file.
+--@error Rejects a missing tool, silent clipping, stale Lua preference or lost policy.
+test("small standard windows and explicit instruction omissions", function()
+    for _, row in ipairs({ {4096,0}, {8192,8192}, {128000,34000} }) do
+        local agent = fixture()
+        agent.settings.context_window = row[1]
+        agent.settings.control_mode = "control"
+        agent.settings.prompt_rules = { prefer_lua = false }
+        local file = util.join(root, "AGENTS.md")
+        if row[2] > 0 then assert(native.fs_write(file, ("a"):rep(row[2]))) end
+        decisions, requests = { reply(call("read1", "list", "{}")), reply() }, {}
+        assert(loop.submit(agent, "Hi"))
+        if row[2] > 0 then assert(native.fs_remove(file)) end
+        equal(#requests, 2, agent.ui.errors[1])
+        local system = requests[1].system
+        assert(system:find("Std:") and system:find("Never delete", 1, true))
+        assert(system:find("OutsideWorkspace=review") and not system:find("Prefer built-in Lua", 1, true))
+        assert(requests[1].tools >= 10)
+        if row[2] > 0 then
+            assert(system:find("AGENTS.md",1,true) and system:find("truncated",1,true))
+            equal(agent.ui.notices[1], "instructions_shortened")
+        end
+    end
+end)
+
+-- Verify that the startup masking rule is enforced before the second request and the XML checkpoint.
+--@param none Uses a dummy credential, never the user's profile.
+--@return nil No return value.
+--@effect Writes and reads synthetic input and private history.
+--@error Raises if any marker survives on the wire or disk, or ordinary lines are lost.
+test("mask tool results before delivery and storage", function()
+    local agent = fixture()
+    agent.settings.startup = { prompt = { rules = { mask_secrets = true } } }
+    local sample = 'password=DEMO_ONLY_1\r\n"api_key": "DEMO_ONLY_2",\r\nAuthorization: Bearer DEMO_ONLY_3\r\n'
+        .. '-----BEGIN PRIVATE KEY-----\r\nDEMO_ONLY_4\r\n-----END PRIVATE KEY-----\r\nordinary=value'
+    assert(native.fs_write(util.join(root, "example.ini"), sample))
+    decisions, requests = { reply(call("safe", "read", '{"path":"example.ini"}')), reply() }, {}
+    assert(loop.submit(agent, "inspect"))
+    local xml = assert(native.fs_read(assert(sessions.path(data, agent.session.id))))
+    for _, value in ipairs({requests[2].content, xml}) do
+        assert(not value:find("DEMO_ONLY",1,true) and value:find("ordinary=value",1,true))
+        assert(value:find("[redacted]",1,true))
+    end
+    equal(native.fs_read(util.join(root, "example.ini")), sample)
+end)
+
+-- Check the last request independently of prior successes, even after reopening a saved generation.
+--@param none Uses a successful lookup, a plain answer and a blocked operation.
+--@return nil No return value.
+--@effect Commits each generation and checks its latest persisted outcome.
+--@error Rejects treating an unsupported answer as a verified operation or automatically repeating it.
+test("separate text answers from successful tool use", function()
+    local agent = fixture()
+    agent.settings.permission = "readonly"
+    decisions, requests = {reply(call("list1", "list", "{}")),reply(),reply(),
+        reply(call("failed1","read",'{"path":"not-here.xyz"}')),reply()}, {}
+    assert(loop.submit(agent, "List files"))
+    equal(agent.session.state, "done")
+    for _, task in ipairs({"Read fact.txt and report the exact value", "Check not-here.xyz"}) do
+        assert(loop.submit(agent, task))
+        equal(agent.session.state, "answered")
+        equal(assert(sessions.load(data,agent.session.id)).state, "answered")
+        assert(not loop.can_resume(agent))
+    end
+    equal(#requests, 5)
 end)
 
 model.complete = original

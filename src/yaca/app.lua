@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-21
+Date: 2026-12-22
 File: app.lua
 Description: Application frame, independent conversation agents and embedded utility pages. Shared preferences propagate between turns while live permissions stay local to each chat.
 ]]
@@ -324,7 +324,7 @@ local function refresh(app, state)
     if state then app.state = state end
     if app.agent.running then state = app.state or t("thinking")
     elseif session.state == "error" or session.state == "stopped" or session.state == "truncated"
-        or session.state == "paused" then state = t("status_" .. session.state)
+        or session.state == "paused" or session.state == "answered" then state = t("status_" .. session.state)
     elseif updates.newer(app.host.settings.latest, M.VERSION) then state = t("update_available", app.host.settings.latest)
     else state = t(configured and "ready" or "not_configured") end
     local usage = session.usage.input + session.usage.output > 0
@@ -606,7 +606,8 @@ local function agent_ui(app)
                 retire_approval(app)
                 if not app.tab.selected then
                     app.unread = app.failed and "tab_error" or app.agent.cancelled and "status_stopped"
-                        or app.agent.limited and "status_" .. app.session.state or "tab_done"
+                        or app.agent.limited and "status_" .. app.session.state
+                        or app.session.state == "answered" and "status_answered" or "tab_done"
                 end
                 sync(app)
             end

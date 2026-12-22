@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-21
+Date: 2026-12-22
 File: context.lua
 Description: Versioned YacaContext XML. Original messages form the durable facts. The model view stores a summary and references to the retained messages.
 ]]
@@ -46,9 +46,11 @@ local function metadata(root)
     local version = root.attrs.schemaVersion
     assert(root.name == "YacaContext" and version == M.VERSION, "unsupported Context schema")
     local hdr = child(root, "Header")
-    local state = child(hdr, "State").value
+    local outcome = child(hdr, "State")
+    local state = outcome.value
     assert(state == "done" or state == "error" or state == "paused" or state == "stopped" or state == "truncated",
         "invalid Context state")
+    if state == "done" and outcome.attrs.evidence == "none" then state = "answered" end
     local timing = child(hdr, "Timing", true)
     local reference = child(hdr, "Id").value
     assert(#reference == 16 and reference:match("^[0-9A-F]+$"), "invalid Context identifier")
@@ -116,11 +118,19 @@ end
 
 -- Classify the last durable message in the original history, independently of any model summary.
 --@param session table A complete in-memory generation with optional interruption information.
---@return string Shared status for the catalog, live application tool and XML header.
+--@return string Shared status. An answer without any successful tool result for this request is "answered".
 function M.status(session)
     local history = session.facts or session.messages
     local last = history[#history]
-    if last and last.role == "assistant" then return last.truncated and "truncated" or "done" end
+    if last and last.role == "assistant" then
+        if last.truncated then return "truncated" end
+        for i = #history - 1, 1, -1 do
+            local entry = history[i]
+            if entry.role == "user" and entry.delivery ~= "guide" then break end
+            if entry.role == "tool" and not entry.is_error then return "done" end
+        end
+        return "answered"
+    end
     if session.state == "error" or session.state == "stopped" then return session.state end
     return "paused"
 end
@@ -140,6 +150,8 @@ function M.encode(session, name, generation, updated, progress)
     assert(history.restore(facts))
     if session.facts then assert(history.restore(view)) end
     local status = M.status(session)
+    -- Keep the 1.0 terminal state readable by older clients while qualifying it for the catalog.
+    local outcome = status == "answered" and '<State evidence="none">done</State>' or leaf("State", status)
     local time_format = "!%Y-%m-%dT%H:%M:%SZ"
     local timing = session.elapsed and string.format(' <Timing elapsed="%d"%s/>', session.elapsed,
         session.finished and (' finished="' .. os.date(time_format, session.finished) .. '"') or "") or ""
@@ -147,7 +159,7 @@ function M.encode(session, name, generation, updated, progress)
         string.format('<YacaContext schemaVersion="%s" generation="%d">', M.VERSION, generation),
         "  <Header>" .. leaf("Name", name) .. leaf("Id", session.hash)
            .. leaf("CreatedAt", os.date(time_format, session.created))
-           .. leaf("UpdatedAt", os.date(time_format, updated)) .. leaf("State", status) .. timing .. "</Header>",
+           .. leaf("UpdatedAt", os.date(time_format, updated)) .. outcome .. timing .. "</Header>",
         string.format('  <Session input="%d" output="%d" effort="%s"%s/>', session.usage.input, session.usage.output,
             session.effort and session.effort:match("^[%w_%.%-]+$") or "default",
             session.last_input and (' lastInput="' .. session.last_input .. '"') or ""),

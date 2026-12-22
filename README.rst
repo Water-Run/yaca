@@ -360,9 +360,9 @@ them with the reply. Line 2 says that access to
 ``D:\Archive\orders.zip`` was denied. The backup stopped one second
 later.
 
-If there's no read step in the chat, the model didn't call the tool and
-the reply has no basis. Check whether the selected model supports tool
-calls.
+**Replied, no tool evidence** means that no tool succeeded in this turn.
+To check a file, compare the reply with the original lines in the read
+step. General questions may need no tools.
 
 4.3 Ask a side question
 ~~~~~~~~~~~~~~~~~~~~~~~
@@ -572,9 +572,13 @@ Style           Approach
 
 **Standing rules** apply to all chats, for example
 **Back up before editing configuration**. Point to a rule to see the
-text sent to the model. A standing rule is only an instruction to the
-model, so check whether it was followed. Whether an action can run is
-decided by the permission mode.
+text sent to the model. Check whether the model followed the rule.
+The permission mode determines whether an action can run.
+
+With **Mask keys and passwords** enabled, yaca masks recognized
+passwords, keys and tokens in new tool results before saving or sending
+them. This check can miss sensitive information. Earlier records, user
+input and operation arguments remain unchanged.
 
 yaca tells the model about the Windows version, the available command
 shells, the memory and the code page, so you don't need to explain them
@@ -755,7 +759,8 @@ one. If you prefer ``Enter`` to start a new line, select
 Tasks in different tabs can run at the same time. ``Esc`` or **Stop**
 stops only the current task. Unsent messages return to the editor, and
 changes already made remain. On older systems, a child process may still
-be running.
+be running. If yaca asks you to check child processes, inspect the
+processes and files before deciding whether to try again.
 
 7.2 Find and resume a conversation
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -1090,6 +1095,11 @@ project folder. In the current workspace, yaca looks for ``AGENTS.md``,
 ``CLAUDE.md`` and ``YACA.md`` in that order and reads only the first one
 it finds. Before working on somebody else's project, check what the file
 says.
+
+With a short context, yaca shortens the tool descriptions. If an
+instruction file could not be loaded in full, the chat lists its name.
+Check what was omitted. If necessary, shorten the file or choose a model
+with a longer context.
 
 9.2 Archiving and moving data
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

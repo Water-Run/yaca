@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-21
+Date: 2026-12-22
 File: desktop.lua
 Description: Offline desktop preference, command, provider, release catalog, append-only log and background XML mirror tests, using only disposable folders and the Lua host.
 ]]
@@ -487,7 +487,7 @@ test("legacy interpreter fallback and style", function()
     for _, tool in ipairs(definitions) do names[tool.name] = true end
     assert(names.exec and names.lua and not names.pwsh and not names.powershell)
     local text = prompt.guidance({ definitions = definitions }, { major = 5, minor = 1 })
-    assert(text:find("Prefer built-in Lua", 1, true) and text:find(native.lua_release, 1, true))
+    assert(not text:find("Prefer built-in Lua", 1, true) and text:find(native.lua_release, 1, true))
     assert(config.change(settings, { prompt_style = "DSH", lua_enabled = false, user_prompt = "custom-only",
         shell_order = { "cmd", "powershell", "pwsh" } }))
     local saved = assert(config.load(settings.data_dir))

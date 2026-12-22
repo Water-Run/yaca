@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-21
+Date: 2026-12-22
 File: scenarios.lua
 Description: Opt-in live tests on a private desktop. A test-only loopback relay supplies a short-lived bearer token. No user profiles, model text, tool arguments or response bodies are logged.
 ]]
@@ -156,7 +156,8 @@ local function turn(main, data, prompt, expected)
                     print("turn", chat.state, #(chat.facts or messages), #messages, #raw, chat.usage.input, chat.usage.output,
                         (native.now_ms() - tick) & 0xffffffff)
                     io.stdout:flush()
-                    assert(last.role == "assistant" and not last.tool_calls and chat.state == "done", "incomplete turn")
+                    local expected_state = next(calls) and "done" or "answered"
+                    assert(last.role == "assistant" and not last.tool_calls and chat.state == expected_state, "incomplete turn")
                     assert(not expected or approved, "expected edit was not requested")
                     return chat, last.content, calls
                 end
@@ -376,7 +377,7 @@ function cases.recover(root, data)
         if window then return window end
         local record = saved(data)
         assert(not record or record.state ~= "error", "request failed before approval")
-        assert(not record or record.state ~= "done", "task ended without approval")
+        assert(not record or record.state ~= "done" and record.state ~= "answered", "task ended without approval")
     end
     f.until_ready(approval, "approval before forced exit", 180000)
     local before = assert(saved(data))
@@ -397,7 +398,7 @@ function cases.recover(root, data)
         assert(not f.find(main, "YacaWindow", "Approval needed"), "repeated edit")
         local record = saved(data)
         assert(not record or record.state ~= "error", "model request failed after resume")
-        if record and record.state == "done" then return record end
+        if record and (record.state == "done" or record.state == "answered") then return record end
     end
     local after = f.until_ready(complete, "resume after forced exit", 180000)
     local edits, users, reads = 0, 0, 0

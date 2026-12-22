@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-15
+Date: 2026-12-22
 File: navigation.lua
 Description: Docked and full-page workspace browsing. Native workers enumerate one selected level, with generation checks before any delayed result touches the controls.
 ]]
@@ -75,6 +75,7 @@ function M.activity(app, item)
     if item.state == "unreadable" or item.state == "error" then return item.state, 3 end
     if item.state == "stopped" or item.state == "truncated" then return item.state, 2 end
     if item.state == "done" then return item.state, 1 end
+    if item.state == "answered" then return item.state, 0 end
     if item.state == "paused" then return item.state, 2 end
     return "saved", 0
 end

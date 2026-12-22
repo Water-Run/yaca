@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-12
+Date: 2026-12-22
 File: git.lua
 Description: Read local SHA-1 Git history and changed paths from refs, loose objects and v2 pack indexes. Never invoke Git, run repository hooks or open the referenced working tree files.
 ]]
@@ -176,6 +176,21 @@ function M.object(repo, hash, depth)
     error("Git object unavailable")
 end
 
+-- Validate a branch as UTF-8 path components before opening any local reference file.
+--@param ref string Full heads reference from HEAD.
+--@return boolean True for an ordinary Git branch with no traversal or Windows path syntax.
+local function branch_ref(ref)
+    if not utf8.len(ref) or ref:find('[%c :?*%[~^\\<>|"]') or ref:find("..", 1, true)
+        or ref:find("@{", 1, true) or ref:find("//", 1, true) or ref:sub(-1) == "/" then return false end
+    for part in ref:gmatch("[^/]+") do
+        local stem = part:upper():match("^[^.]+") or ""
+        if part:sub(1, 1) == "." or part:sub(-1) == "." or part:sub(-5) == ".lock"
+            or stem == "CON" or stem == "PRN" or stem == "AUX" or stem == "NUL"
+            or stem:match("^COM%d$") or stem:match("^LPT%d$") then return false end
+    end
+    return true
+end
+
 -- Find an ordinary local repository and resolve its checked-out branch or detached HEAD.
 --@param path string Workspace from the user interface.
 --@return table|nil Read-only snapshot or nil outside a supported repository.
@@ -196,8 +211,9 @@ function M.open(path)
     end
     if not git then return nil end
     local head = util.trim(read(util.join(git, "HEAD"), 0, 1024) or "")
-    local ref = head:match("^ref: (refs/heads/[%w%._%-%/]+)$")
-    if ref and not ref:find("..", 1, true) then
+    local ref = head:match("^ref: (refs/heads/.+)$")
+    if ref then
+        if not branch_ref(ref) then return nil end
         local target = git
         for name in ref:gmatch("[^/]+") do
             target = util.join(target, name)

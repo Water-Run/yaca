@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-16
+Date: 2026-12-22
 File: console.lua
 Description: Probe scrollback, editable prompt boundaries and on-screen output on an isolated local command shell.
 ]]
@@ -61,8 +61,13 @@ local function visit()
     assert(op(console, "text") == "cmd>> ", "editable prompt")
     op(console, "highlight", 6, 6)
     op(console, "replace", "echo console-ready")
+    local submitted = native.now_ms()
     op(console, "key", 13)
-    wait(620)
+    repeat
+        wait(40)
+    until op(console, "text"):find("console%-ready[\r\n]+console%-ready") or
+        ((native.now_ms() - submitted) & 0xffffffff) >= 10000
+    print("First echo check (ms)", (native.now_ms() - submitted) & 0xffffffff)
     print("echo", op(console,"text"))
     assert(op(console, "text"):find("console%-ready[\r\n]+console%-ready"))
     op(console, "replace", "echo OK ready & echo WARNING check & echo ERROR failed")

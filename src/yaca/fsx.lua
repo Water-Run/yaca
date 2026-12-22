@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-13
+Date: 2026-12-22
 File: fsx.lua
 Description: File system conveniences over yaca.native: recursive directory creation, text reads with encoding repair and cooperative recursive walks for search.
 ]]
@@ -210,9 +210,11 @@ end
 --@param excluded string|nil Application-owned data folder omitted from a workspace scan.
 --@return integer Number of files visited.
 --@return integer Count of directories that could not be enumerated.
+--@return table Counts of deliberately omitted directory names, links and private data.
 --@effect Reads directories; may yield the running coroutine through the supplied function.
 function M.walk(root, visit, yield, excluded)
     local stack, count, seen, skipped = { util.normalize(root) }, 0, 0, 0
+    local omitted = {}
     while #stack > 0 do
         local directory = table.remove(stack)
         local entries = native.fs_list(directory)
@@ -222,20 +224,21 @@ function M.walk(root, visit, yield, excluded)
             local entry = entries[index]
             local path = util.join(directory, entry.name)
             seen = seen + 1
-            if yield and seen % 256 == 0 and yield() == false then return count, skipped end
-            if not entry.reparse then
-                if entry.dir then
-                    if not M.SKIP_DIRECTORIES[entry.name:lower()] and not (excluded and util.is_within(path, excluded)) then
-                        stack[#stack + 1] = path
-                    end
-                else
-                    count = count + 1
-                    if visit(path, entry) == false then return count, skipped end
-                end
+            if yield and seen % 256 == 0 and yield() == false then return count, skipped, omitted end
+            local name = entry.name:lower()
+            local reason = entry.reparse and "links" or entry.dir and
+                ((excluded and util.is_within(path, excluded) and "private data") or (M.SKIP_DIRECTORIES[name] and name))
+            if reason then
+                omitted[reason] = (omitted[reason] or 0) + 1
+            elseif entry.dir then
+                stack[#stack + 1] = path
+            else
+                count = count + 1
+                if visit(path, entry) == false then return count, skipped, omitted end
             end
         end
     end
-    return count, skipped
+    return count, skipped, omitted
 end
 
 return M

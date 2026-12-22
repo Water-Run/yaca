@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-21
+Date: 2026-12-22
 File: settings_book.lua
 Description: Bilingual text of the guide topics about settings: the settings pages, key storage, the Prompts page, the data location, the workspace picker, and the yaca tool. Also holds the descriptions of the standing rules and the grouping of application actions that the handbook turns into lists.
 ]]
@@ -26,8 +26,8 @@ M.rules = {
         "不从网络下载并运行程序、安装包或脚本，需要时请你自行取得。",
         "Never download and run programs, installers or scripts from the internet; ask you to obtain them instead." },
     mask_secrets = {
-        "文件或输出中出现的密码、API Key、令牌和私钥，一律遮盖后再显示。",
-        "Show passwords, API keys, tokens and private keys found in files or output only in masked form." },
+        "在保存和发送新的工具结果前，遮盖可识别的密码、密钥和令牌。遮盖可能遗漏，旧记录、输入和操作参数保持原样。",
+        "Mask recognized passwords, keys and tokens in new tool results before saving or sending them. Detection can miss values. Earlier records, user input and operation arguments stay unchanged." },
     prefer_lua = {
         "计数、解析、比较文件、统计日志、处理结构化数据和批量改文本时，写一段有界的 Lua 脚本，而不是连串调用命令；只有 Lua 做不到的程序和系统命令才交给命令解释器。",
         "For counting, parsing, comparing files, log statistics, structured data and batch text edits, write one bounded Lua script instead of a series of shell commands; use the shell only for programs and system commands Lua cannot reach." },

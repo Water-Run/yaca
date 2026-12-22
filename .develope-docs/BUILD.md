@@ -142,6 +142,8 @@ build/host/lua.exe test/illustration.lua build/out/yaca.exe
 build/host/lua.exe test/control_targets.lua build/out/yaca.exe
 build/host/lua.exe test/cli.lua build/out/yaca.exe
 build/host/lua.exe test/stop.lua build/out/yaca.exe
+build/host/lua.exe test/stop_job.lua build/out/yaca.exe
+build/host/lua.exe -E -e "require('yaca.test').isolate('.',true)" test/agent_contract.lua build/out/yaca.exe
 build/host/lua.exe test/window.lua build/out/yaca.exe
 build/host/lua.exe test/recovery.lua build/out/yaca.exe
 build/host/lua.exe test/timeline.lua build/out/yaca.exe
@@ -311,7 +313,8 @@ PE 检查不能替代系统实测。对要交付的同一份 `yaca.exe` 核对�
   参考 [Microsoft 的结构说明](https://learn.microsoft.com/en-us/windows/win32/api/winuser/ns-winuser-nonclientmetricsw)
   和 [RichEdit 版本表](https://learn.microsoft.com/en-us/windows/win32/controls/about-rich-edit-controls)。
 - 检查 TLS 的 CryptoAPI 熵源、内置 CA 及作业对象的异常分支。XP 和 Windows 7
-  每个进程只允许加入一个作业。子进程已属于不可嵌套作业时，取消回退为终止直接子进程。
+  每个进程只允许加入一个作业。用 `test/stop_job.lua` 验证已在作业内的
+  进程停止后，嵌套的 PowerShell 没有再写入延迟标记。
   参考 [Microsoft 的作业对象说明](https://learn.microsoft.com/en-us/windows/win32/procthread/job-objects)。
 
 ## Windows Server 2008 实机验证

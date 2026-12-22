@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-15
+Date: 2026-12-22
 File: terminal.lua
 Description: Manual, local line terminal with one persistent process per selected Windows interpreter. No commands or output are added to a model session or saved to disk.
 ]]
@@ -267,6 +267,7 @@ function M.create(owner, form, app, names, installed)
                 sched.off("proc", id)
                 row.id, row.writing = nil, nil
                 flush(row)
+                if event.data == "cancelled-tree" then append(row, t("process_tree_check") .. "\n", ink.red) end
                 append(row, "\n" .. t("terminal_end", event.number) .. "\n", event.number == 0 and ink.green or ink.red)
             end
             refresh()

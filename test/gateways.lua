@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-14
+Date: 2026-12-22
 File: gateways.lua
 Description: Verify that interrupted provider output cannot dispatch incomplete work, that pending input returns to its draft and that retry after reopening keeps one complete tool exchange.
 ]]
@@ -117,7 +117,7 @@ for _, protocol in ipairs({ "openai", "anthropic" }) do
         op(main, "close")
         f.exit(0)
         local saved = assert(sessions.load(data, item.id))
-        assert(saved.state == "done" and #saved.messages == 4)
+        assert(saved.state == "answered" and #saved.messages == 4)
         assert(saved.messages[2].truncated and saved.messages[3].role == "user")
         assert(not native.fs_stat(root .. "\\truncated.txt"))
     end)

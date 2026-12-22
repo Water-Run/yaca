@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-21
+Date: 2026-12-22
 File: config.lua
 Description: Locates the portable data folder next to yaca.exe and loads or saves __yaca__/config.ini as a typed settings table.
 ]]
@@ -629,7 +629,8 @@ function M.load(data_dir, probe)
                     if not folders then return nil, failure end
                     local recognized = #folders == 0
                     for _, volume in ipairs(folders) do
-                        if volume.dir and (volume.name:match("^[A-Z]$") or volume.name == "UNC") then
+                        -- Same-drive history is stored under "~" even before a new letter is known.
+                        if volume.dir and (volume.name:match("^[A-Z]$") or volume.name == "UNC" or volume.name == "~") then
                             if volume.reparse then return nil, "Unexpected link: CONTEXT\\" .. volume.name end
                             recognized = true
                         end

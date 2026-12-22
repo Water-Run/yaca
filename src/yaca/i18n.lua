@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-21
+Date: 2026-12-22
 File: i18n.lua
 Description: User interface strings in Simplified Chinese and English. The language follows the Windows UI language unless config.ini sets one.
 ]]
@@ -476,7 +476,11 @@ local STRINGS = {
         status_review = "判断中",
         status_stopped = "已停止",
         status_error = "出错",
-        status_done = "已完成",
+        status_done = "已答复",
+        status_answered = "已答复，未经工具核实",
+        instructions_shortened = "以下说明未完整载入，请核对后再操作。%s",
+        process_tree_check = "未能使用独立作业。已尝试停止子进程，重试前请核对进程和文件。",
+        context_overflow = "本次请求超出上下文长度（%d），其中提示和工具约占 %d。请缩短说明或消息，或使用容量更大的模型。",
         status_saved = "已保存",
         status_paused = "可继续",
         status_truncated = "答复截断",
@@ -635,7 +639,7 @@ local STRINGS = {
         tab_review = "判断中",
         tab_running = "进行中",
         tab_error = "出错",
-        tab_done = "已完成",
+        tab_done = "已答复",
         in_use = "此对话有任务、随问或草稿。请先处理并关闭相应标签。",
         tab_limit = "打开的标签较多。请先关闭不再使用的标签。",
         about_data = "数据文件夹",
@@ -1382,7 +1386,11 @@ local STRINGS = {
         status_review = "Reviewing",
         status_stopped = "Stopped",
         status_error = "Error",
-        status_done = "Done",
+        status_done = "Replied",
+        status_answered = "Replied, no tool evidence",
+        instructions_shortened = "Instructions were not loaded in full. Review before acting. %s",
+        process_tree_check = "No private job was available. Stop was attempted for child processes. Check running processes and files before retrying.",
+        context_overflow = "The request exceeds the context window (%d). Prompt and tools take about %d tokens. Shorten instructions or messages, or select a larger model.",
         status_saved = "Saved",
         status_paused = "Paused",
         status_truncated = "Cut short",
@@ -1541,7 +1549,7 @@ local STRINGS = {
         tab_review = "Reviewing",
         tab_running = "Running",
         tab_error = "Error",
-        tab_done = "Done",
+        tab_done = "Replied",
         in_use = "This chat has active work, a draft or a side question. Close its tab before deleting it.",
         tab_limit = "Many tabs are open. Close an unused tab first.",
         about_data = "Data folder",
