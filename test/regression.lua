@@ -73,6 +73,7 @@ add("rename", "历史改名时保留同名替换件", "desktop", "rename", "", "
 add("backup", "手动备份和排队中的同名替换", "desktop", "manual_backup", "", "Queued backup keeps selected identity PASS")
 add("terminal", "CMD 与可用的 PowerShell 会话", "private", "terminal", "", "Interactive local interpreter PASS")
 add("legacy-package", "旧系统导入、核心工具及完整图文界面", "desktop", "legacy_package", folder .. "/legacy", "Legacy package PASS", 350)
+add("staging", "候选程序版本资源与暂存目录一致", "desktop", "staging", "", "Candidate version guard PASS")
 add("legacy-child", "无便携目录时传递 64 KiB 至 2 MiB 脚本", "private", "legacy_child", "", "Legacy Lua pipe PASS", 80)
 add("transport", "旧系统 HTTP 和模型流式调用", "private", "transport", "", "anthropic cut PASS", 120)
 add("unit", "协议、权限、存储、提示音与报告判定", "unit", "run", "", "passed, 0 failed", 240)

@@ -101,6 +101,8 @@ lua55 tools/build.lua dist
 
 命令先构建并审计，再用同一 32 位 Lua 宿主运行 `tools/package_release.lua`，
 核对版本、架构、GUI 子系统、输出目录及逐字节一致性。
+正式暂存和候选暂存都从 PE 资源读取文件版本、产品版本的数字和显示字符串，
+与两份 README、第三方说明、应用常量和资源源文件核对。版本不符时先重新构建。
 `build/release/v1.0/yaca.exe` 是唯一上传附件。目录外的
 `build/release/v1.0.md` 是包含字节数和 SHA-256 的发布说明草稿。
 程序版本与正式标签分别使用 `x.y` 和 `vx.y`。Windows 数字资源和清单

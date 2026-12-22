@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-21
+Date: 2026-12-22
 File: package_release.lua
 Description: Validate all public version markers and stage one audited Win32 GUI image with a separate GitHub release description, using only the existing Lua build host.
 ]]
@@ -50,7 +50,7 @@ end
 --@param none Reads the current build output, or a separate audited image with --candidate.
 --@return nil No return value.
 --@effect Atomically writes each generated file without removing extra files or changing the running program.
---@error Rejects an unexpected architecture, an occupied release directory or failed publication.
+--@error Rejects unexpected architecture, stale version resources, an occupied directory or failed publication.
 local function stage()
     local path = arg[1] == "--candidate" and "build/candidate/yaca.exe" or "build/out/yaca.exe"
     local version, exe = check_version(), read(path)
@@ -59,6 +59,13 @@ local function stage()
     assert(exe:sub(1, 2) == "MZ" and exe:sub(offset, offset + 5) == "PE\0\0\x4c\x01"
         and string.unpack("<I2", exe, offset + 24) == 0x10b and string.unpack("<I2", exe, offset + 92) == 2,
         "Expected a 32-bit Intel Windows GUI executable")
+    local pe = require("yaca.agent.scriptlib.pe").new(native.fs_full_path)
+    local resource = assert(pe.read(path)).version
+    local fixed = version .. ".0.0"
+    assert(resource and resource.file == fixed and resource.product == fixed
+        and resource.FileVersion == version and resource.ProductVersion == version,
+        "Executable version mismatch: rebuild yaca.exe for " .. version)
+    assert(read(path) == exe, "Executable changed during version verification")
     local digest = util.hex(native.sha256(exe)):lower()
     local folder = arg[1] == "--candidate" and ("build\\packages\\v" .. version .. "-" .. digest:sub(1, 12))
         or ("build\\release\\v" .. version)
