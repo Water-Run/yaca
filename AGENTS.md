@@ -32,6 +32,21 @@
   `--data` 只对单次运行有效。除这一指针文件、用户选定的备份目录和工作文件外，
   不在数据文件夹之外写入。
 
+# 打包
+
+yaca 是 LuaInstaller 的模范项目，程序只用 LuaInstaller 打包。
+
+- 常规构建、`candidate`、`preview` 和 `dist` 都由 `tools/build.lua` 调用 LuaInstaller
+  的 `luai -b --file`，生成 `yaca.exe`。不另写启动器，不手工链接最终程序，也不换用
+  其他打包工具。GCC 只用来编译静态库和测试宿主。
+- 只用公开选项，不修改 LuaInstaller 的源码，也不打补丁。缺少的功能先在
+  LuaInstaller 中实现并发布，再更新这里锁定的版本。
+- 版本、标签和提交锁定在 `tools/deps.lua`。升级时同步 `THIRD_PARTY_NOTICES.rst`、
+  `src/yaca/credits.lua` 和两份 README 第 12 章。
+- 打包后的 strip、PE 审计和体积检查只处理或核对 LuaInstaller 的产物，
+  不替代其中的打包步骤。
+- 两份 README 第 12 章先说明用 LuaInstaller 打包，再写构建命令。
+
 # 文档风格
 
 行文风格是第一要求。用户文档是 `README.rst`、`README-zh.rst` 和
@@ -39,7 +54,9 @@
 不用 Markdown，也不用 AsciiDoc（luainstaller 已在用）。语气按传统软件随附文档
 的写法：严肃、简洁、概要，行文流畅自然。
 
-- UTF-8。源文本每行不超过 78 列（中文约 38 字），在记事本里也要读得通。
+- UTF-8。英文源文本每行不超过 78 列。中文正文每段、每个列表项各占一行，段内不换行：
+  GitHub 把换行显示成空格，汉字之间会多出空隙。表格仍不超过 78 列，单元格里
+  优先在原有的空格处换行，其次在全角标点之后，不在词中间断开。
   GitHub 不处理 `include` 和 `raw`，不要用。
 - 名称是 Yet Another Coding Agent 的缩写，在标题下的说明行和“简介”首句写出；
   GitHub 仓库简介以 “Yaca -- Yet Another Coding Agent” 开头。
@@ -55,6 +72,9 @@
 - 反斜杠是转义符，Windows 路径一律放进行内代码。`__yaca__` 也必须放进行内
   代码，否则会被当作链接。
 - 中文里行内标记前后要有空格或标点（全角标点可以），紧挨汉字不会被识别。
+  结束标记后也不能直接跟“（”，遇到时改写句子，不要为此留空格。
+- 中文用全角标点，英文用半角标点和直引号。汉字与字母、数字之间留一个空格，
+  全角标点两侧不留空格。
 - 外部链接较长时用命名引用，目标集中写在段落之后。
 - 发行包内三份文档改名为 `.txt`、换成 CRLF，互链随之改写，由
   `tools/package_release.lua` 完成。仓库里只维护 `.rst`。

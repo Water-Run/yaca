@@ -41,12 +41,40 @@ lua55 tools/build.lua clean    # 清理构建产物，保留下载缓存和便�
    LPeg、PCRE2（8 位解释器，不编译 JIT、DFA 等单元）、libyaml 和 CA 证书单独归档为
    `build/prefix/lib/libyaca.a`。LPeg 的 `re.lua` 在构建时从校验过的归档嵌入。
 4. 用这两个静态库和 `tools/preload.c` 链接 32 位控制台解释器 `build/host/lua.exe`。
-5. 通过 LuaInstaller 的静态模块、GUI、UTF-8 参数、资源和系统库接口打包 `src/main.lua`（`--file-mode no-extract`）。
+5. 用 LuaInstaller 打包 `src/main.lua`，这是生成 `yaca.exe` 的唯一方式，命令见下节。
 6. 在 `build/obj/package/` 内 strip 并审计 PE。单个 exe 须小于 10,000,000 字节。
    两项通过后安装到 `build/out/`，
    写入 `imports.txt`。打包或审计失败时可以继续使用之前的 exe。
 
-## luainstaller 1.9 联调
+## 用 LuaInstaller 打包
+
+yaca 是 LuaInstaller 的模范项目，只使用它的公开选项，不修改打包器和启动器。
+构建脚本用第 4 步的 32 位解释器运行 LuaInstaller，`LUAI_CC` 指向 i686 GCC，
+并清空 `LUA_PATH` 和 `LUA_CPATH`。实际命令如下，路径从略：
+
+```text
+luai -b --file --file-mode no-extract --lua-prefix build/prefix --max-deps 200
+     --static-module yaca.native=build/prefix/lib/libyaca.a
+     --windows-subsystem gui --windows-utf8-args --windows-version 5.0
+     --gc-sections --compression zlib --windows-resource native/yaca.rc
+     --link-library ws2_32 --link-library ole32 --link-library uuid
+     --link-library gdi32 --link-library comctl32 --link-library comdlg32
+     --link-library z -o build/obj/package/yaca build/obj/package/src/main.lua
+```
+
+| 选项 | 在 yaca 中的作用 |
+|---|---|
+| `--file --file-mode no-extract` | 生成单个 exe，运行时不解包 |
+| `--static-module` | 把 `libyaca.a` 注册为 `yaca.native`，不附带 DLL |
+| `--windows-subsystem gui`、`--windows-utf8-args` | 窗口程序，命令行参数以 UTF-8 传入 |
+| `--windows-version 5.0` | PE 的系统与子系统版本，对应 Windows 2000 |
+| `--windows-resource` | 图标、清单、版本信息、说明书和插图 |
+| `--gc-sections`、`--compression zlib` | 去掉未引用的代码，压缩引导程序和重链接材料 |
+
+`src/` 先复制到 `build/obj/package/src/`，并在入口写入打包时刻。
+打包后执行 strip，再做 PE 审计和体积检查。
+
+## LuaInstaller 1.9 联调
 
 常规构建和 `dist` 以已核对的正式版 1.9.1 为基线。每次构建核对 GitHub 最新正式标签，发现新版本先验证来源，再同步依赖锁和第三方声明。离线沿用已验证的缓存。要验证本地检出，单独运行下列命令。
 
@@ -54,8 +82,7 @@ lua55 tools/build.lua clean    # 清理构建产物，保留下载缓存和便�
 lua55 tools/build.lua preview D:/Coding/luainstaller
 ```
 
-`preview` 使用显式指定的源码目录，直接调用 GCC，通过公开选项注册静态模块，
-编译 `native/yaca.rc`，选择 GUI、UTF-8 参数和有序链接库。产物写入
+`preview` 改用显式指定的 LuaInstaller 源码目录，打包选项与常规构建相同。产物写入
 `build/preview/yaca.exe` 和 `build/preview/imports.txt`，不生成发行包，
 也不改动 `build/out/`。它与常规构建共用中间目录，须先后运行。
 `clean` 同时移除这两个联调产物。更换打包工具时应记录实际提交及 exe 摘要。

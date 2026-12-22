@@ -27,7 +27,7 @@ English | `简体中文 <README-zh.rst>`__
 yaca is short for Yet Another Coding Agent. It's a portable coding agent
 with a graphical interface for older versions of Windows. There's no
 shortage of coding agents. Quite a few, though, have that little line
-in the system requirements about “Windows 10, version 1809 or later.”
+in the system requirements about "Windows 10, version 1809 or later."
 Once you've got used to telling an agent what to do in plain English,
 it's a nuisance to go back to doing things by hand every time an old
 Windows machine needs attention.
@@ -91,9 +91,9 @@ Model          An OpenAI-compatible or Anthropic Messages service with
 Connection     Access to the service, directly or through an HTTP proxy.
 =============  =============================================================
 
-yaca doesn't include a model or an API key. You need a model connection
-of your own. Common providers have presets, so it's enough to select a
-model and enter your API key.
+yaca obviously can't come with a model, and it doesn't give away API
+keys either. You need a model connection of your own. Common providers
+have presets, so it's enough to select a model and enter your API key.
 
 There are three ways to store the key. For use on one computer, choose
 Windows protection. For a USB drive used on several computers, choose
@@ -380,7 +380,7 @@ interrupting the agent. Enter ``/btw`` followed by the question.
    :align: center
 
 Recent text and some tool results from the main chat go with the
-question, so you can simply say “that folder”. A side question uses no
+question, so you can simply say "that folder". A side question uses no
 tools and can only draw on what's already there. The log doesn't say
 which account runs the backup, so the reply above can only suggest
 checking the account and the file permissions.
@@ -475,7 +475,7 @@ same action comes up three times in a row, or when two actions alternate
 for three rounds.
 
 **Additional instructions for User mode** are sent to the model only in
-**User**, for example “Explain each change before making it.” Changes
+**User**, for example "Explain each change before making it." Changes
 take effect after a restart.
 
 5.3 Windows account permissions
@@ -609,8 +609,8 @@ Tool                         Purpose
 Two points matter on older machines.
 
 The first is encoding. An old log without a byte order mark may come out
-garbled. If so, name the encoding in your request, for example “Read it
-as GBK.” Edits keep the original encoding, and replacing part of a file
+garbled. If so, name the encoding in your request, for example "Read it
+as GBK." Edits keep the original encoding, and replacing part of a file
 leaves the line endings elsewhere unchanged. If the new text can't be
 represented in the original encoding, yaca refuses to write it. Existing
 files can be edited or overwritten up to 32 MiB.
@@ -738,10 +738,10 @@ Default key      Action    Effect
 ``Alt+Enter``    Queue     Send after the current task, in arrival order.
 ===============  ========  =================================================
 
-Use **Guide** to add a requirement, such as “Only check today's logs.”
-Use **Insert** for an immediate correction, such as “That was the wrong
-folder.” Use **Queue** for follow-up work, such as “Write a report when
-you're done.”
+Use **Guide** to add a requirement, such as "Only check today's logs."
+Use **Insert** for an immediate correction, such as "That was the wrong
+folder." Use **Queue** for follow-up work, such as "Write a report when
+you're done."
 
 .. image:: docs/images/en/priorities.png
    :alt: Send action order and Enter behavior
@@ -1204,8 +1204,8 @@ Settings or chats not saved   Check write access, free space and XML size.
 ============================  ==============================================
 
 Other messages can be looked up in the built-in manual. Paste the text
-of a message into its search box, for example “The chat could not be
-opened”, to find an explanation and what to do.
+of a message into its search box, for example "The chat could not be
+opened", to find an explanation and what to do.
 
 .. image:: docs/screens/en/troubleshooting.png
    :alt: Looking up the message about a chat that could not be opened
@@ -1242,9 +1242,16 @@ scrolling past the end opens the next topic. Clear
 12. Building from source
 ------------------------
 
+yaca is packaged with `LuaInstaller`_. The C code is compiled into a
+static library, and LuaInstaller packages it with the Lua code in
+``src`` and the Lua interpreter as a single ``yaca.exe``. Nothing is
+unpacked at run time.
+
 On Windows you'll need Git for Windows, Lua 5.5 and the MSYS2 i686
 toolchain. The packages are ``mingw-w64-i686-gcc``,
-``mingw-w64-i686-binutils`` and ``mingw-w64-i686-zlib``.
+``mingw-w64-i686-binutils`` and ``mingw-w64-i686-zlib``. The build
+script downloads and verifies LuaInstaller 1.9.1, so there's no need to
+install it.
 
 Run these two commands in the repository root.
 
@@ -1253,9 +1260,9 @@ Run these two commands in the repository root.
    lua55 tools\build.lua
    build\host\lua.exe test\run.lua
 
-The first builds ``build\out\yaca.exe`` and the second runs the unit
-tests. For a release build, ``lua55 tools\build.lua dist`` produces
-``build\release\v1.0\yaca.exe``.
+The first compiles and packages ``build\out\yaca.exe``, and the second
+runs the unit tests. For a release, ``lua55 tools\build.lua dist``
+packages in the same way and produces ``build\release\v1.0\yaca.exe``.
 
 
 13. License and credits

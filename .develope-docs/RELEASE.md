@@ -16,7 +16,7 @@
 
 1. 同步两份 README、第三方说明、应用常量、HTTP User-Agent、RC 和 manifest。
    核对第三方组件、修改补丁及源码对应关系。未完成目标验证时保留未发布状态。
-2. 运行 `lua55 tools/build.lua dist`。脚本检查各处版本和 PE 头，暂存
+2. 运行 `lua55 tools/build.lua dist`。脚本用锁定版本的 LuaInstaller 打包，检查各处版本和 PE 头，暂存
    `build/release/v1.0/yaca.exe` 和目录外的 `build/release/v1.0.md`。
    发行说明可补充已核实的改动与已知限制。不得包含测试账号、机器名或连接凭据。
 3. 按 [BUILD.md](BUILD.md) 对这份文件检查导入表、资源、自检、注释、手册和实机。

@@ -371,10 +371,11 @@ GitHub 后自行下载。程序不下载或覆盖自身，不写入安装目录�
   `libyaca.a`。两者静态链接到单个 exe，不需要随附 DLL。GDI 和公共控件直接链接。
 - `build/host/lua.exe` 是运行打包工具和单元测试的 32 位解释器。
   `tools/preload.c` 调用原版库初始化函数后，向 `package.preload` 注册 `yaca.native`。
-- 常规构建和联调都使用 LuaInstaller 1.9 的公开接口，包括 `--static-module`、
-  `--windows-subsystem`、`--windows-resource`、`--windows-utf8-args` 和
-  `--link-library`。常规构建核对最新正式标签和锁定提交，在专用副本中将 x86
-  子系统与 OS 版本设为 5.0。显式导出功能按需查找 SID 和 ACL 接口，缺失时终止
+- `yaca.exe` 只用 LuaInstaller 打包。常规构建和联调都使用 1.9 的公开接口，包括
+  `--static-module`、`--windows-subsystem`、`--windows-version`、`--windows-resource`、
+  `--windows-utf8-args` 和 `--link-library`，选项见 [BUILD.md](BUILD.md)。
+  常规构建核对最新正式标签和锁定提交，用 `--windows-version 5.0` 设定
+  子系统与 OS 版本。显式导出功能按需查找 SID 和 ACL 接口，缺失时终止
   该操作。两种构建均使用 `--file-mode no-extract` 并执行相同的 PE 审计。
 - 只在开发宿主中注册 `yaca.test`。窗口驱动、PNG 编码器和
   Tree-sitter 语法库不进入桌面程序。
