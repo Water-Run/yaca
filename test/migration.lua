@@ -109,6 +109,28 @@ test("retry after conflicting XML", function()
     equal(assert(sessions.load(target, item.id)).hash, item.hash)
 end)
 
+-- Creating the portable parent must never divert the next launch away from the selected profile.
+--@param none Uses synthetic local-appdata and installation directories.
+--@return nil No return value.
+--@effect Migrates a chat to the local profile and tries nested targets before switching back.
+--@error Rejects a shadowed pointer, a retired source or loss of the original chat.
+test("custom switch cannot create its own higher-priority parent", function()
+    local dir, p = setup("nested-target")
+    local item = chat(p.portable, p.exe)
+    assert(dir.relocate("device"))
+    for _, leaf in ipairs({"profile", "CONTEXT", "other\\child"}) do
+        equal(dir.locate({}).dir, p.device)
+        local target, reason = dir.relocate("custom", join(p.portable, leaf))
+        assert(not target and reason == "nested_portable", tostring(reason))
+        assert(not native.fs_stat(p.portable) and not native.fs_stat(p.pointer))
+        equal(dir.locate({}).dir, p.device)
+        equal(assert(sessions.load(p.device, item.id)).hash, item.hash)
+    end
+    assert(dir.relocate("custom", p.portable))
+    equal(dir.locate({}).dir, p.portable)
+    equal(assert(sessions.load(p.portable, item.id)).hash, item.hash)
+end)
+
 -- Preserve the higher-priority portable profile during a one-run override.
 --@param none Uses a private --data argument.
 --@return nil No return value.

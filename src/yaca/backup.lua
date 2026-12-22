@@ -44,6 +44,15 @@ local function extended(path)
     return "\\\\?\\" .. path
 end
 
+-- Compare the catalog generation and physical source before reusing a result or a queued job.
+--@param record table Prior worker selection.
+--@param item table Current catalog entry at the same relative address.
+--@return boolean True when both entries describe the same physical generation.
+local function same_source(record, item)
+    return record.item.hash == item.hash and record.item.identity == item.identity
+        and record.item.generation == item.generation and record.stamp == item.stamp and record.size == item.size
+end
+
 -- Return the display state, checking that the local XML still has the compared revision.
 --@param app table Application and queue.
 --@param item table Catalog entry including last-write FILETIME and byte count.
@@ -54,7 +63,7 @@ function M.status(app, item)
     if not queue then return "off" end
     local record = queue.records[item.id]
     if not record then return queue.manual and "off" or "missing" end
-    if record.state == "synced" and (record.stamp ~= item.stamp or record.size ~= item.size) then return "stale" end
+    if not same_source(record, item) then return "stale" end
     return record.state, record.code
 end
 
@@ -104,10 +113,11 @@ local function next_job(app, queue)
     local relative = "CONTEXT\\" .. item.id .. ".xml"
     local root = extended(queue.root)
     local id
-    if media.attached(app.settings.data_dir, app.settings.data_identity)
+    if job.reference and item.identity and item.stamp and item.size <= 32 * 1024 * 1024
+        and media.attached(app.settings.data_dir, app.settings.data_identity)
         and (queue.remote or queue.anchor and native.fs_identity(queue.anchor) == queue.identity) then
         id = native.fs_backup(extended(util.join(app.settings.data_dir, relative)),
-            util.join(root, relative), job.copy, #root)
+            util.join(root, relative), job.copy, #root, item.identity .. item.stamp, item.size, job.reference)
     end
     queue.id, queue.active_copy = id, job.copy
     -- Publish one terminal result, leaving regular conversation storage independent of the backup.
@@ -142,16 +152,21 @@ end
 --@param list table Trusted XML catalog entries.
 --@param copy boolean True to publish changed or missing files.
 --@return nil No return value.
---@effect Coalesces duplicate requests for the same revision and schedules background work.
+--@effect Captures a digest for damaged documents, coalesces identical selections and schedules background work.
 function M.request(app, list, copy)
     local queue = app.backups
     if not queue then return end
     for i = #list, 1, -1 do
         local item = list[i]
         local last = queue.records[item.id]
-        local pending = last and last.state == "busy" and last.stamp == item.stamp and (last.copy or not copy)
+        local pending = last and last.state == "busy" and same_source(last, item) and (last.copy or not copy)
         if not pending and sessions.location(item.id) then
-            local job = { item = item, stamp = item.stamp, size = item.size, copy = copy, state = "busy" }
+            local reference = item.stable and item.hash
+            if not reference then
+                local selected = sessions.prepare_delete(app.settings.data_dir, item)
+                reference = selected and selected.revision
+            end
+            local job = { item = item, reference = reference, stamp = item.stamp, size = item.size, copy = copy, state = "busy" }
             local jobs = copy and queue.writes or queue.checks
             queue.records[item.id] = job
             jobs[#jobs + 1] = job

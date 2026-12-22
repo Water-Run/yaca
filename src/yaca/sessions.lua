@@ -222,7 +222,7 @@ end
 function M.in_folder(list, workspace)
     local result = {}
     for _, item in ipairs(list) do
-        if item.workspace:lower() == workspace:lower() then result[#result + 1] = item end
+        if not item.transient and item.workspace:lower() == workspace:lower() then result[#result + 1] = item end
     end
     return result
 end
@@ -272,10 +272,29 @@ local function retire_stages(directory, parent, files, selected, revision)
     return true
 end
 
+-- Capture independent revisions for just the saved direct children shown in a workspace prompt.
+--@param directory string Active profile root.
+--@param workspace string Selected registered path or detached group label.
+--@param list table Current catalog or navigation rows including possible empty tabs.
+--@param relocating boolean True only when explicitly reassigning a workspace.
+--@return table|nil Complete selection or nil if any file cannot be bound.
+--@return string|nil Conflict key for the workspace dialog.
+--@effect Reads all selected revisions before showing the prompt and invalidates obsolete entries.
+function M.prepare_workspace(directory, workspace, list, relocating)
+    local rows = M.in_folder(list, workspace)
+    for i, item in ipairs(rows) do
+        local selection = M.prepare_delete(directory, item, relocating and item.detached)
+        if not selection then return nil, "workspace_changed" end
+        selection.hash = item.hash
+        rows[i] = selection
+    end
+    return rows
+end
+
 -- Move or remove just the XMLs that matched the confirmation. Nested workspaces remain independent.
 --@param directory string Portable installation data directory.
 --@param workspace string Exact workspace to retire, never passed as a filesystem deletion target.
---@param expected table Confirmed catalog entries including their file stamps and byte counts.
+--@param expected table Saved selections from the prompt or immediate noninteractive catalog entries.
 --@param destination string|nil A different verified project directory for reassociation, nil for deletion.
 --@return boolean|nil True on completion.
 --@return string|nil Failure key or Windows diagnostic.
@@ -295,8 +314,10 @@ local function retire_workspace(directory, workspace, expected, destination)
     local confirmed, moved = {}, {}
     for _, item in ipairs(expected) do
         local source = detached and M.detached(item.id) or M.location(item.id)
-        if not source or source:lower() ~= workspace:lower() then return nil, "workspace_changed" end
-        confirmed[item.id] = item
+        if not source or source:lower() ~= workspace:lower() or confirmed[item.id] then return nil, "workspace_changed" end
+        local snapshot = item.selection and item or M.prepare_delete(directory, item, detached)
+        if not snapshot then return nil, "workspace_changed" end
+        confirmed[item.id] = snapshot
     end
     -- Restore already staged files if the catalog changes before publication.
     --@param failure string Reason to report to the caller.
@@ -319,21 +340,29 @@ local function retire_workspace(directory, workspace, expected, destination)
     local function remove()
         local files, err = native.fs_list(parent)
         if not files then return nil, err end
-        local paths, selected = {}, {}
+        local paths, selected, checks = {}, {}, {}
         for _, entry in ipairs(files) do
             if not entry.dir and entry.name:lower():match("%.xml$") then
                 local item = confirmed[mirror .. "\\" .. entry.name:sub(1, -5)]
-                if not item or entry.reparse or item.stamp ~= entry.stamp or item.size ~= entry.size then
+                local path = util.join(parent, entry.name)
+                if not item or entry.reparse or item.stamp ~= entry.stamp or item.size ~= entry.size
+                    or not native.fs_check_revision(path, item.revision, item.selection) then
+                    catalog[path] = nil
                     return nil, "workspace_changed"
                 end
-                paths[#paths + 1] = util.join(parent, entry.name)
-                if item.stable then selected[item.hash] = paths[#paths] end
+                paths[#paths + 1], checks[path] = path, item
+                if item.stable then selected[item.hash] = path end
             end
         end
         if #paths ~= #expected then return nil, "workspace_changed" end
         local marker = util.join(parent, registration)
         local entry = native.fs_stat(marker)
-        if entry and registered(marker, entry) then paths[#paths + 1] = marker end
+        if entry and registered(marker, entry) then
+            local identity = native.fs_identity(marker)
+            if not identity then return nil, "workspace_changed" end
+            checks[marker] = { revision = native.sha256(signature), selection = identity .. entry.stamp }
+            paths[#paths + 1] = marker
+        end
         local folder
         if target then
             local checked, failure = resolve(directory, target .. "\\workspace-check", true)
@@ -347,22 +376,36 @@ local function retire_workspace(directory, workspace, expected, destination)
         local cleared, issue = retire_stages(directory, parent, files, selected)
         if not cleared then return nil, issue end
         for _, path in ipairs(paths) do
+            local check = checks[path]
             local staging = folder and util.join(folder, util.basename(path))
                 or path .. ".remove-" .. util.hex(native.random_bytes(8))
             -- Move a single file only under its normal writer lock.
             --@param none Uses the validated mirror filename.
             --@return boolean|nil True on a successful move.
             --@return string|nil System error.
-            --@effect Refuses to replace any existing destination.
-            local function stage() return native.fs_rename(path, staging) end
+            --@effect Verifies the selected bytes under the file lock, journals the move and checks the new name.
+            local function stage()
+                catalog[path] = nil
+                if not media.attached(directory) or not native.fs_check_revision(path, check.revision, check.selection) then
+                    return nil, "workspace_changed"
+                end
+                local renamed, failure = native.fs_rename(path, staging)
+                if not renamed then return nil, failure end
+                moved[#moved + 1] = { path = path, staging = staging, check = check }
+                if not native.fs_check_revision(staging, check.revision, check.selection) then
+                    return nil, "workspace_changed"
+                end
+                return true
+            end
             local ok, why = native.fs_locked(path .. ".yaca-lock", stage)
             if not ok then return rollback(why) end
-            moved[#moved + 1] = { path = path, staging = staging }
         end
         if not folder then
-            for _, item in ipairs(moved) do
-                local ok, why = native.fs_remove(item.staging)
-                if not ok then return nil, tostring(why) .. "\n" .. item.staging end
+            while #moved > 0 do
+                local item = moved[#moved]
+                local ok, why = native.fs_remove_revision(item.staging, item.check.revision, item.check.selection)
+                if not ok then return rollback(why) end
+                moved[#moved] = nil
             end
         elseif #paths == 0 then
             local ok, why = native.fs_write(util.join(folder, registration), signature, true)
@@ -718,14 +761,15 @@ function M.newer(left, right)
     return left.updated > right.updated
 end
 
--- Bind the displayed row to one revision before showing a deletion prompt.
+-- Bind a displayed row to one revision before confirming a change or queueing an unreadable backup.
 --@param data_dir string Active profile directory.
 --@param item table Catalog row with the original identity, stamp, size and optional stable identifier.
+--@param detached boolean|nil Allow a validated detached mirror only for explicit relocation.
 --@return table|nil Independent selection with a digest even for malformed XML.
 --@return string|nil Failure reason if the selected file cannot be verified.
 --@effect Reads a bounded header and streams the revision without holding locks across the prompt.
-function M.prepare_delete(data_dir, item)
-    local path, reason = resolve(data_dir, item.id, false)
+function M.prepare_delete(data_dir, item, detached)
+    local path, reason = resolve(data_dir, item.id, false, detached)
     if not path then return nil, reason end
     local head, size, identity, stamp = native.fs_read_at(path, 0, 8192)
     if not head or not identity or identity ~= item.identity or stamp ~= item.stamp or size ~= item.size then
@@ -738,8 +782,12 @@ function M.prepare_delete(data_dir, item)
         return nil, "delete_changed"
     end
     local read, _, revision = pcall(xml.read, path, true)
-    if not read or item.revision and item.revision ~= revision then return nil, "delete_changed" end
-    return { id = item.id, hash = ok and header.hash or nil, revision = revision, selection = identity .. stamp }
+    if not read or item.revision and item.revision ~= revision then
+        catalog[path] = nil
+        return nil, "delete_changed"
+    end
+    return { id = item.id, hash = ok and header.hash or nil, revision = revision, selection = identity .. stamp,
+        stable = ok, generation = item.generation, stamp = stamp, size = size }
 end
 
 -- Delete just the confirmed revision, following the publisher's lock order.

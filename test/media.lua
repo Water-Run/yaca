@@ -201,6 +201,62 @@ test("stale rename stages cannot undo removal or relocation", function()
     end
 end)
 
+-- Reject a different file with the same bytes and write time, including a damaged XML at the end of a batch.
+--@param none Uses two ordinary conversations in each disposable directory.
+--@return nil No return value.
+--@effect Replaces the last selected file with a Windows copy and tries both directory operations.
+--@error Rejects a changed or missing sibling, a consumed registration or acceptance of the replacement.
+test("workspace changes require every confirmed file identity", function()
+    for _, action in ipairs({"move","remove"}) do
+        local store, data, first = setup("group-" .. action)
+        assert(store.register(data, first.workspace))
+        local extra = store.new(first.workspace)
+        extra.messages = {{role="user",content="Other"}}
+        assert(store.save(data, extra))
+        local path = assert(store.path(data, extra.id))
+        if action == "remove" then assert(n.fs_write(path, "damaged")) end
+        local rows = store.list(data)
+        local original = assert(n.fs_stat(path))
+        assert(n.fs_rename(path, path .. ".held") and n.fs_copy_new(path .. ".held",path))
+        equal(n.fs_stat(path).stamp, original.stamp)
+        local ok, why
+        if action == "move" then ok, why = store.relocate(data, first.workspace, rows, "Y:\\other")
+        else ok, why = store.remove_workspace(data, first.workspace, rows) end
+        assert(not ok and why == "workspace_changed")
+        assert(n.fs_stat(join(util.dirname(path),".yaca-workspace")))
+        equal(n.fs_read(path), n.fs_read(path .. ".held"))
+        equal(assert(store.load(data, first.id)).hash, first.hash)
+        equal(#store.list(data),2)
+    end
+end)
+
+-- Keep the digest captured before confirmation authoritative even if all file metadata still matches.
+--@param none Uses isolated documents whose synthetic old contents are the same length.
+--@return nil No return value.
+--@effect Supplies a stale digest for one member of an otherwise valid relocation, then repeats with fresh approval.
+--@error Rejects movement of a sibling or creation of a destination before validating the complete selection.
+test("workspace approval requires all original digests", function()
+    local store, data, first = setup("group-digest")
+    local extra = store.new(first.workspace)
+    extra.messages = {{role="user",content="Other"}}
+    assert(store.save(data,extra))
+    local rows = store.list(data)
+    rows[#rows+1] = { workspace=first.workspace, transient=true }
+    local preview = assert(store.prepare_workspace(data, first.workspace, rows, true))
+    equal(#preview, 2)
+    local path = assert(store.path(data, preview[2].id))
+    local bytes = n.fs_read(path)
+    preview[2].revision = n.sha256(bytes:sub(1,-2) .. "!")
+    local ok, err = store.relocate(data, first.workspace, preview, "Y:\\new-place")
+    assert(not ok and err == "workspace_changed")
+    equal(n.fs_read(path), bytes)
+    assert(not n.fs_stat(join(data,"CONTEXT\\Y\\new-place")))
+    equal(#store.list(data),2)
+    local fresh = assert(store.prepare_workspace(data, first.workspace, rows, true))
+    assert(store.relocate(data, first.workspace, fresh, "Y:\\new-place"))
+    for _, item in ipairs(store.list(data)) do equal(item.workspace, "Y:\\new-place") end
+end)
+
 -- A failed cleanup must not undo a committed rename or allow the new XML to disappear prematurely.
 --@param none Uses a private mirror and a one-shot failure for clearing the previous generation.
 --@return nil No return value.

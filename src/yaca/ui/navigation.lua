@@ -453,7 +453,7 @@ function M.folder_context(app, path, event, registered)
     if not util.is_absolute(path) then app.relocate(path) return end
     -- A new chat in this folder is the most frequent action, so it comes first.
     local labels = { t("new"), "", t("visit_folder"), t("show_folder"), t("copy_folder") }
-    if registered then
+    if registered and app.mirrors[path:lower()] then
         labels[6], labels[7], labels[8], labels[9] = "", t("workspace_new"), t("relocate"), t("workspace_delete")
     end
     local choice = native.ui_popup(event.id, labels, event.data ~= "key")
@@ -1120,8 +1120,9 @@ function M.workspaces(tab, app, initial)
         native.ui_show(empty, #items == 0)
         native.ui_show(chats, #items > 0)
         native.ui_enable(open, #items > 0)
-        native.ui_enable(remove, path ~= nil and util.is_absolute(path))
-        native.ui_enable(relocate, path ~= nil)
+        local persisted = path ~= nil and app.mirrors[path:lower()] ~= nil
+        native.ui_enable(remove, persisted and util.is_absolute(path))
+        native.ui_enable(relocate, persisted)
         native.ui_enable(use, path ~= nil and util.is_absolute(path))
     end
     local browser = context_tree(form, app, select)

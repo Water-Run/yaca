@@ -2152,7 +2152,7 @@ function M.start(argv)
     --@effect Protects active tasks, remaps marks and closes affected idle views.
     app.remove_workspace = function(path, destination)
         local group = app.registered[path:lower()]
-        if not group then return false end
+        if not group or not app.mirrors[path:lower()] then return false end
         local title = t(destination and "relocate" or "workspace_delete")
         if destination and app.registered[destination:lower()] then
             native.ui_message(app.root, title, t("workspace_collision"), "error")
@@ -2169,12 +2169,18 @@ function M.start(argv)
                 closing[#closing + 1] = chat
             end
         end
-        local question = destination and t("relocate_confirm", path, destination, #group.items)
-            or t("workspace_confirm", path, #group.items)
+        local selected, reason = sessions.prepare_workspace(settings.data_dir, group.path, group.items, destination ~= nil)
+        if not selected then
+            native.ui_message(app.root, title, t(reason), "error")
+            navigation.refresh(app)
+            return false
+        end
+        local question = destination and t("relocate_confirm", path, destination, #selected)
+            or t("workspace_confirm", path, #selected)
         if native.ui_message(app.root, title, question, "yesno") ~= "yes" then return false end
         if app.check_folder then app.check_folder() app.check_folder = nil end
         local operation = destination and sessions.relocate or sessions.remove_workspace
-        local ok, err = operation(settings.data_dir, group.path, group.items, destination)
+        local ok, err = operation(settings.data_dir, group.path, selected, destination)
         if not ok then
             native.ui_message(app.root, title, t(tostring(err)), "error")
             navigation.refresh(app)
@@ -2182,7 +2188,7 @@ function M.start(argv)
         end
         local marks, folders = {}, {}
         for hash, rank in pairs(settings.marked) do marks[hash] = rank end
-        for _, item in ipairs(group.items) do
+        for _, item in ipairs(selected) do
             if destination and not item.stable and marks[item.hash] then
                 marks[sessions.hash(sessions.mirror(destination) .. "\\" .. util.basename(item.id))] = marks[item.hash]
             end

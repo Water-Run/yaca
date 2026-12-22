@@ -468,27 +468,32 @@ typedef struct checkpoint_job {
   char bytes[];
 } checkpoint_job;
 
-/* Verify a locked XML revision for a checkpoint or a confirmed removal.
- * @param path const_WCHAR* Checked mirror path protected by the caller's writer lock.
- * @param expected const_unsigned_char* Exact 32-byte SHA-256 of the selected revision.
- * @param selection const_char* For deletion only, fs_read_at identity followed by the write stamp. NULL checks only.
- * @return DWORD result Zero on success, ERROR_REVISION_MISMATCH on a changed file or another Windows error.
- * @effect Reads up to 32 MiB without following a reparse point. Deletes only a matching selection.
- * @ownership Releases the input handle and incremental hash context.
+/* Verify the exact file opened by a reader, including malformed Context documents.
+ * @param file HANDLE Borrowed snapshot positioned at the beginning of the file.
+ * @param expected const_unsigned_char* Optional 32-byte SHA-256 for content verification.
+ * @param selection const_char* Optional five-DWORD identity followed by the last-write FILETIME.
+ * @param info BY_HANDLE_FILE_INFORMATION* Output metadata of the same snapshot.
+ * @return DWORD result Zero on success, a Windows error for changed, unreadable or oversized data.
+ * @effect Reads at most 32 MiB when verifying content, leaving the handle at EOF on success.
+ * @ownership Releases the incremental hash context without closing the caller's handle.
  */
-static DWORD verify_revision(const WCHAR *path, const unsigned char *expected, const char *selection)
+DWORD yaca_check_revision(HANDLE file, const unsigned char *expected, const char *selection, BY_HANDLE_FILE_INFORMATION *info)
 {
-  HANDLE file = CreateFileW(path, GENERIC_READ | (selection ? DELETE : 0), FILE_SHARE_READ, NULL, OPEN_EXISTING,
-                            FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_SEQUENTIAL_SCAN, NULL);
-  if (file == INVALID_HANDLE_VALUE) return GetLastError();
-  BY_HANDLE_FILE_INFORMATION info;
+  if (!GetFileInformationByHandle(file, info)) return GetLastError();
+  if (info->nFileSizeHigh || info->nFileSizeLow > 32u * 1024 * 1024 ||
+      (info->dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT))) return ERROR_INVALID_DATA;
+  if (selection) {
+    const DWORD key[] = {info->dwVolumeSerialNumber, info->nFileIndexHigh, info->nFileIndexLow,
+                         info->ftCreationTime.dwHighDateTime, info->ftCreationTime.dwLowDateTime};
+    if (memcmp(selection, key, sizeof(key)) ||
+        memcmp(selection + sizeof(key), &info->ftLastWriteTime, sizeof(FILETIME))) return ERROR_REVISION_MISMATCH;
+  }
+  if (!expected) return ERROR_SUCCESS;
   DWORD error = ERROR_REVISION_MISMATCH;
   unsigned char block[65536], digest[32];
   mbedtls_sha256_context hash;
   mbedtls_sha256_init(&hash);
-  if (GetFileInformationByHandle(file, &info) && !info.nFileSizeHigh && info.nFileSizeLow <= 32u * 1024 * 1024 &&
-      !(info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) &&
-      !mbedtls_sha256_starts(&hash, 0)) {
+  if (!mbedtls_sha256_starts(&hash, 0)) {
     DWORD n;
     while (ReadFile(file, block, sizeof(block), &n, NULL)) {
       if (!n) {
@@ -499,15 +504,29 @@ static DWORD verify_revision(const WCHAR *path, const unsigned char *expected, c
     }
   }
   mbedtls_sha256_free(&hash);
-  if (!error && selection) {
-    const DWORD key[] = {info.dwVolumeSerialNumber, info.nFileIndexHigh, info.nFileIndexLow,
-                         info.ftCreationTime.dwHighDateTime, info.ftCreationTime.dwLowDateTime};
+  return error;
+}
+
+/* Verify a locked XML revision and optionally delete that exact file.
+ * @param path const_WCHAR* Validated mirror path protected by the caller's locks.
+ * @param expected const_unsigned_char* Exact 32-byte SHA-256.
+ * @param selection const_char* Object identity and write stamp, NULL for checkpoint comparisons.
+ * @param erase int Nonzero only for a confirmed removal with a selection.
+ * @return DWORD result Zero on success, otherwise a Windows error.
+ * @effect Reads a regular file and optionally marks it for deletion after verification.
+ * @ownership Closes the input handle before returning.
+ */
+static DWORD verify_revision(const WCHAR *path, const unsigned char *expected, const char *selection, int erase)
+{
+  HANDLE file = CreateFileW(path, GENERIC_READ | (erase ? DELETE : 0), FILE_SHARE_READ, NULL, OPEN_EXISTING,
+                            FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_SEQUENTIAL_SCAN, NULL);
+  if (file == INVALID_HANDLE_VALUE) return GetLastError();
+  BY_HANDLE_FILE_INFORMATION info;
+  DWORD error = yaca_check_revision(file, expected, selection, &info);
+  if (!error && erase && selection) {
     set_disposition_fn disposition = (set_disposition_fn)(void *)GetProcAddress(
         GetModuleHandleW(L"kernel32.dll"), "SetFileInformationByHandle");
-    if (memcmp(selection, key, sizeof(key)) ||
-        memcmp(selection + sizeof(key), &info.ftLastWriteTime, sizeof(FILETIME))) {
-      error = ERROR_REVISION_MISMATCH;
-    } else if (disposition) {
+    if (disposition) {
       BOOLEAN remove = TRUE;
       if (!disposition(file, 4, &remove, sizeof(remove))) error = GetLastError();
     } else {
@@ -521,14 +540,15 @@ static DWORD verify_revision(const WCHAR *path, const unsigned char *expected, c
   return error;
 }
 
-/* Lua: fs_remove_revision(path, digest, selection) deletes only the exact confirmed Context file.
+/* Compare a Lua selection with the locked file and optionally remove it.
  * @param L lua_State* UTF-8 mirror path, raw SHA-256 and concatenated object identity and write time.
- * @return int result True on removal, or nil and a reason on conflict or I/O failure.
- * @effect Opens for read and deletion under both Lua storage locks, then verifies the original bytes.
+ * @param erase int Nonzero to remove a verified selection.
+ * @return int result True on success, or nil and a reason on conflict or I/O failure.
+ * @effect Verifies original bytes and, for removal, requests deletion under both storage locks.
  * @ownership Releases the converted path before returning to Lua.
  * @error Raises on an invalid argument or path conversion failure.
  */
-static int l_fs_remove_revision(lua_State *L)
+static int selected_revision(lua_State *L, int erase)
 {
   size_t length, bytes;
   const char *digest = luaL_checklstring(L, 2, &length);
@@ -536,16 +556,38 @@ static int l_fs_remove_revision(lua_State *L)
   luaL_argcheck(L, length == 32, 2, "expected SHA-256");
   luaL_argcheck(L, bytes == 5 * sizeof(DWORD) + sizeof(FILETIME), 3, "expected file identity and timestamp");
   WCHAR *path = storage_path(yaca_check_wide(L, 1));
-  DWORD code = verify_revision(path, (const unsigned char *)digest, selection);
+  DWORD code = verify_revision(path, (const unsigned char *)digest, selection, erase);
   free(path);
   if (code == ERROR_REVISION_MISMATCH) {
     lua_pushnil(L);
     lua_pushliteral(L, "delete_changed");
     return 2;
   }
-  if (code) return yaca_push_win_error(L, "remove Context", code);
+  if (code) return yaca_push_win_error(L, erase ? "remove Context" : "verify Context", code);
   lua_pushboolean(L, 1);
   return 1;
+}
+
+/* Check the identity, timestamp and contents of a file without modifying it.
+ * @param L lua_State* Path, raw digest and file selection returned by the storage layer.
+ * @return int result True on a match, otherwise nil and an error.
+ * @effect Reads the selected file and releases the handle.
+ * @error Raises on invalid paths or malformed fingerprints.
+ */
+static int l_fs_check_revision(lua_State *L)
+{
+  return selected_revision(L, 0);
+}
+
+/* Delete only the exact confirmed Context revision.
+ * @param L lua_State* Path, raw digest and file selection returned by the storage layer.
+ * @return int result True after removal, otherwise nil and an error.
+ * @effect Deletes only a matching file under its caller's locks.
+ * @error Raises on invalid paths or malformed fingerprints.
+ */
+static int l_fs_remove_revision(lua_State *L)
+{
+  return selected_revision(L, 1);
 }
 
 /* Commit an immutable snapshot and notify the waiting turn only after releasing its lock.
@@ -559,7 +601,7 @@ static DWORD WINAPI checkpoint_worker(LPVOID argument)
   checkpoint_job *job = argument;
   unsigned char digest[32];
   const char *stage = "verify";
-  DWORD code = verify_revision(job->path, job->expected, NULL);
+  DWORD code = verify_revision(job->path, job->expected, NULL, 0);
   if (!code && mbedtls_sha256((const unsigned char *)job->bytes, job->size, digest, 0)) code = ERROR_INVALID_DATA;
   if (!code) code = publish_bytes(job->path, job->bytes, job->size, 0, &stage);
   LONG id = job->id;
@@ -1198,6 +1240,7 @@ static const luaL_Reg fs_functions[] = {
   {"fs_mkdir", l_fs_mkdir},
   {"fs_remove", l_fs_remove},
   {"fs_remove_revision", l_fs_remove_revision},
+  {"fs_check_revision", l_fs_check_revision},
   {"fs_rename", l_fs_rename},
   {"fs_copy_new", l_fs_copy_new},
   {"fs_full_path", l_fs_full_path},

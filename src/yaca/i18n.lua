@@ -209,6 +209,7 @@ local STRINGS = {
         move_unavailable = "请选择可用的绝对路径。",
         move_same = "已经在使用这个目录。",
         move_inside = "新旧数据目录不能互相包含。",
+        move_nested_portable = "启动时会优先使用程序旁的 __yaca__。请选择该目录本身或其外部的文件夹。",
         move_shadowed = "另一处数据位置会优先使用。请按正常方式启动后再切换。",
         move_invalid = "无法确认已有数据完整。请核对配置和对话目录，或选择空目录。",
         move_link = "数据路径包含链接或非目录项，请选择普通文件夹。",
@@ -1149,6 +1150,7 @@ local STRINGS = {
         move_unavailable = "Choose an available absolute path.",
         move_same = "This folder is already in use.",
         move_inside = "Neither data folder may contain the other.",
+        move_nested_portable = "At startup, __yaca__ beside the program takes priority. Choose that folder itself or a folder outside it.",
         move_shadowed = "A different location would take priority. Start normally before switching.",
         move_invalid = "Check the configuration and conversation folders, or choose an empty folder.",
         move_link = "The data path includes a link or a non-directory entry. Choose an ordinary folder.",
@@ -1934,7 +1936,10 @@ function M.t(key, ...)
         elseif key == "zip_count" then
             text = (first == 1 and "%d item, " or "%d items, ") ..
                 (second == 1 and "%d byte uncompressed." or "%d bytes uncompressed.")
-        elseif key == "relocate_confirm" and third == 1 then text = text:gsub("chats", "chat") end
+        elseif key == "relocate_confirm" and third == 1 then text = text:gsub("chats", "chat")
+        elseif key == "workspace_confirm" and second == 1 then
+            text = "Remove %s and its one conversation?\n\nIts XML file will be removed. Project files, other workspaces and external backups will be kept."
+        end
     end
     if select("#", ...) > 0 then return string.format(text, ...) end
     return text

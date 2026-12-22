@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-13
+Date: 2026-12-22
 File: manual_backup.lua
 Description: Verify the effect of each backup action in a private fixture when automatic copying is off. The generated destination is a sibling of the temporary data directory.
 ]]
@@ -73,6 +73,59 @@ f.case("Manual backup with automatic copying off", function(root, data)
     for _, item in ipairs(current) do
         if item.hash ~= one.hash and item.hash ~= two.hash then assert(not native.fs_stat(folder .. item.id .. ".xml")) end
     end
+    op(main, "close")
+    f.exit(0)
+end)
+
+-- Keep an existing backup when the source of a later queued selection changes owner.
+--@param root string Private installation with a synthetic backup folder.
+--@param data string Local profile used only by this case.
+--@return nil No return value.
+--@effect Delays the first worker with a private lock, swaps the second XML and checks both logs and outputs.
+--@error Rejects an unselected backup, a false successful event or a lost previous copy.
+f.case("Queued backup keeps selected identity", function(root, data)
+    f.configure(data)
+    local settings = assert(config.load(data))
+    assert(config.change(settings, {backup=false, backup_dir=root .. "\\copies"}))
+    local second = f.session(data, root, "later")
+    local first = f.session(data, root, "first")
+    first.updated = first.updated + 60
+    assert(sessions.save(data, first))
+    assert(sessions.list(data)[1].hash == first.hash)
+    local base = backup.root(settings, native.sys_info().computer) .. "\\CONTEXT\\"
+    local a, b = base .. first.id .. ".xml", base .. second.id .. ".xml"
+    assert(require("yaca.fsx").mkdirs(require("yaca.util").dirname(a)))
+    local previous = assert(native.fs_read(sessions.path(data, second.id)))
+    local lock = a .. ".yaca-lock"
+    assert(native.fs_write(b, previous, true) and native.fs_write(lock, "", true))
+    f.start(root, root)
+    local main = f.control()
+    local page = f.menu(main, 1019, "Backup and logs")
+    f.click(page, "Select all")
+    f.click(page, "Back up selected")
+    assert(not native.fs_stat(a))
+    assert(sessions.save(data, second, "moved"))
+    local other = f.session(data, root, "later")
+    assert(other.hash ~= second.hash and b == base .. other.id .. ".xml")
+    assert(native.fs_remove(lock))
+    -- Wait for both terminal events. The old program publishes the wrong file before reporting success.
+    --@param none Uses the synthetic profile log and the two selected IDs.
+    --@return boolean True after the correct success and conflict events.
+    --@effect Reads only this fixture's private log and output.
+    --@error Rejects publication of a different chat or a success event for the reused name.
+    f.until_ready(function()
+        local log = ""
+        for _, entry in ipairs(native.fs_list(data .. "\\LOG") or {}) do
+            log = log .. assert(native.fs_read(data .. "\\LOG\\" .. entry.name))
+        end
+        assert(native.fs_read(b) == previous, "unselected conversation exported")
+        assert(not log:find("\tsynced\t" .. second.hash, 1, true), "wrong chat reported synced")
+        return log:find("\tsynced\t" .. first.hash, 1, true) ~= nil
+            and log:find("\tbackup_failed\t" .. second.hash, 1, true) ~= nil
+    end, "queued conflict")
+    assert(native.fs_read(a) == native.fs_read(sessions.path(data, first.id)))
+    assert(not native.fs_stat(base .. second.id .. ".xml"))
+    f.close(main, page)
     op(main, "close")
     f.exit(0)
 end)

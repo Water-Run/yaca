@@ -121,10 +121,13 @@ function M.relocate(mode, custom)
     if not target or not util.is_absolute(target) or target:find('[%c"<>|*?]') then return nil, "unavailable" end
     target = util.canonical(target)
     if target:lower() == now.dir:lower() then return nil, "same" end
+    local portable = target:lower() == places.portable:lower()
+    if not portable and util.is_within(target, places.portable) then
+        return nil, "nested_portable", places.portable
+    end
     if util.is_within(target, now.dir) or util.is_within(now.dir, target) then return nil, "inside" end
     local migration = require("yaca.migration")
     if not migration.ordinary(target) or not migration.ordinary(now.dir) then return nil, "link", target end
-    local portable = target:lower() == places.portable:lower()
     if not portable and folder(places.portable) and now.mode ~= "portable" then
         return nil, "shadowed", places.portable
     end
@@ -142,9 +145,6 @@ function M.relocate(mode, custom)
     if now.reason == "argument" and old and not portable and mode == "device"
         and util.trim(old):lower() ~= now.dir:lower() then return nil, "shadowed", pointer end
     local reuse = native.fs_stat(util.join(target, "config.ini")) ~= nil
-    if reuse and (not folder(util.join(target, "CONTEXT")) or not config.load(target, true)) then
-        return nil, "invalid", target
-    end
     local move = { files = {}, directories = {} }
     -- Retain unknown or changed files, identifying the first entry that could not be unwound.
     --@param step string Original failure category.
@@ -168,9 +168,17 @@ function M.relocate(mode, custom)
         local safe, ok, step, where = pcall(migration.copy, move, now.dir, target, letter)
         if not safe then return cancel("copy", tostring(ok)) end
         if not ok then return cancel(step, where) end
-        if not config.load(target, true) then return cancel("invalid", target) end
     end
+    local profile = folder(util.join(target, "CONTEXT")) and config.load(target, true)
+    if not profile then return cancel("invalid", target) end
     if not media.attached(now.dir) or not media.same_program() then return cancel("media_changed", now.dir) end
+    -- Check the ordinary startup order again after creating parent directories. The old portable
+    -- directory alone will be retired by this switch. Do not let another location hide the copy.
+    local next_dir = now.mode ~= "portable" and folder(places.portable) and places.portable
+        or wanted and util.trim(wanted) or places.device
+    if not next_dir or native.fs_identity(next_dir) ~= profile.data_identity then
+        return cancel("shadowed", next_dir)
+    end
     if not publish(pointer, wanted, old) then return cancel("pointer", pointer) end
     if now.mode ~= "custom" then
         local retired = now.dir .. ".moved-" .. os.date("%Y%m%d-%H%M%S")

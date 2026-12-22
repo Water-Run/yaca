@@ -96,6 +96,16 @@ int yaca_push_win_error(lua_State *L, const char *what, DWORD code);
  */
 int yaca_write_all(HANDLE file, const void *bytes, size_t size);
 
+/* Match a regular Context file on a single open handle before copying, moving or deleting.
+ * @param file HANDLE Borrowed read handle at offset zero, opened without following a reparse point.
+ * @param expected const_unsigned_char* Optional raw 32-byte digest.
+ * @param selection const_char* Optional five-DWORD identity and last-write FILETIME.
+ * @param info BY_HANDLE_FILE_INFORMATION* Receives the metadata of the checked handle.
+ * @return DWORD result Zero on a match, a Windows error on mismatch or I/O failure.
+ * @effect Consumes the file from offset zero when a digest is supplied.
+ */
+DWORD yaca_check_revision(HANDLE file, const unsigned char *expected, const char *selection, BY_HANDLE_FILE_INFORMATION *info);
+
 /* Initializes the event queue and its hidden notify window on the UI thread.
  * @param none No arguments.
  * @return int result 1 on success, 0 when the window class or window cannot be created.

@@ -14,6 +14,10 @@ Description: Background comparison and atomic publication of a single portable c
  * @field cancelled LONG Cancellation request from the UI.
  * @field copy int Nonzero to create or refresh the backup.
  * @field root_units int UTF-16 length of the instance root before the CONTEXT suffix.
+ * @field selection char[] Expected volume, file index, creation and modification times.
+ * @field size DWORD Expected XML length in bytes.
+ * @field reference char[] Stable uppercase Context ID, empty for a damaged document.
+ * @field digest unsigned_char[] Original SHA-256 when the catalog has no usable Context ID.
  * @field source WCHAR* Existing absolute extended path of the conversation XML.
  * @field target WCHAR* Validated extended path in the instance backup mirror.
  */
@@ -21,6 +25,10 @@ typedef struct backup_job {
   volatile LONG id, cancelled;
   int copy;
   int root_units;
+  char selection[5 * sizeof(DWORD) + sizeof(FILETIME)];
+  DWORD size;
+  char reference[17];
+  unsigned char digest[32];
   WCHAR *source, *target;
 } backup_job;
 
@@ -129,6 +137,27 @@ static DWORD read_identity(HANDLE file, char *id)
   return ERROR_SUCCESS;
 }
 
+/* Bind a freshly opened source to the actual conversation selected before queueing.
+ * @param job const_backup_job* Immutable selection copied out of Lua.
+ * @param input HANDLE Newly opened source at offset zero.
+ * @return DWORD result Zero with the file rewound, otherwise a conflict or read error.
+ * @effect Reads the canonical header or verifies the complete bytes of an unreadable XML.
+ * @ownership Borrows input and never closes it.
+ */
+static DWORD check_source(const backup_job *job, HANDLE input)
+{
+  BY_HANDLE_FILE_INFORMATION info;
+  DWORD err = yaca_check_revision(input, job->reference[0] ? NULL : job->digest, job->selection, &info);
+  if (err) return err;
+  if (info.nFileSizeLow != job->size) return ERROR_REVISION_MISMATCH;
+  if (!job->reference[0])
+    return SetFilePointer(input, 0, NULL, FILE_BEGIN) == INVALID_SET_FILE_POINTER ? GetLastError() : ERROR_SUCCESS;
+  char id[17];
+  err = read_identity(input, id);
+  if (err) return err;
+  return strcmp(id, job->reference) ? ERROR_REVISION_MISMATCH : ERROR_SUCCESS;
+}
+
 /* Save an older conversation under Retained\<id>\CONTEXT before its title is reused.
  * @param job backup_job* Active writer holding the normal destination lock.
  * @param input HANDLE Freshly verified source XML.
@@ -213,6 +242,8 @@ static DWORD synchronize(backup_job *job, const char **state)
   }
   input = snapshot(job->source);
   if (input == INVALID_HANDLE_VALUE) { err = GetLastError(); goto done; }
+  err = check_source(job, input);
+  if (err) goto done;
   other = snapshot(job->target);
   if (other != INVALID_HANDLE_VALUE) {
     err = transfer(job, input, other, 0);
@@ -239,6 +270,8 @@ static DWORD synchronize(backup_job *job, const char **state)
   CloseHandle(input);
   input = snapshot(job->source);
   if (input == INVALID_HANDLE_VALUE) { err = GetLastError(); goto done; }
+  err = check_source(job, input);
+  if (err) goto done;
   other = snapshot(side);
   if (other == INVALID_HANDLE_VALUE) { err = GetLastError(); goto done; }
   err = transfer(job, input, other, 0);
@@ -289,12 +322,12 @@ static DWORD WINAPI backup_worker(LPVOID argument)
   return 0;
 }
 
-/* Lua: fs_backup(source, target, copy, root_bytes) starts one bounded snapshot operation.
- * @param L lua_State* Extended XML source, destination, publication flag and UTF-8 length of the instance root.
+/* Start a bounded backup with a private copy of the original selection.
+ * @param L lua_State* Source, destination, copy flag, UTF-8 root length, selection, size and 16-byte ID or 32-byte digest.
  * @return int result Worker id or nil and the Windows error diagnostic.
  * @effect Starts a worker without probing network paths on the window thread.
  * @ownership Transfers both allocated paths to the worker. Closes the thread handle.
- * @error Raises on invalid paths or a root boundary outside the CONTEXT mirror.
+ * @error Raises on invalid paths, root boundary, selection or revision arguments.
  */
 static int l_backup(lua_State *L)
 {
@@ -305,6 +338,13 @@ static int l_backup(lua_State *L)
       !strncmp(path + root, "\\CONTEXT\\", 9), 4, "invalid mirror root");
   int units = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, (int)root, NULL, 0);
   luaL_argcheck(L, units > 0, 4, "invalid mirror path");
+  size_t bytes, count;
+  const char *selection = luaL_checklstring(L, 5, &bytes);
+  lua_Integer size = luaL_checkinteger(L, 6);
+  const char *ref = luaL_checklstring(L, 7, &count);
+  luaL_argcheck(L, bytes == sizeof(workers[0].selection), 5, "expected file identity and timestamp");
+  luaL_argcheck(L, size >= 0 && size <= 32 * 1024 * 1024, 6, "invalid XML size");
+  luaL_argcheck(L, count == 32 || (count == 16 && strspn(ref, "0123456789ABCDEF") == 16), 7, "invalid XML selection");
   WCHAR *target;
   WCHAR *source = yaca_check_wide_pair(L, 1, 2, &target);
   DWORD error = ERROR_BUSY;
@@ -317,6 +357,11 @@ static int l_backup(lua_State *L)
     job->cancelled = 0;
     job->copy = lua_toboolean(L, 3);
     job->root_units = units;
+    job->size = (DWORD)size;
+    memcpy(job->selection, selection, bytes);
+    job->reference[0] = 0;
+    if (count == 16) memcpy(job->reference, ref, 17);
+    else memcpy(job->digest, ref, 32);
     HANDLE thread = CreateThread(NULL, 0, backup_worker, job, 0, NULL);
     if (thread) { CloseHandle(thread); lua_pushinteger(L, id); return 1; }
     error = GetLastError();

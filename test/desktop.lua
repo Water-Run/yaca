@@ -949,6 +949,28 @@ test("XML synchronization and isolation", function()
     expect("synced")
     equal(native.fs_read(previous), latest)
     equal(native.fs_read(path), native.fs_read(assert(sessions.path(settings.data_dir, replacement.id))))
+    local current = app.catalog[1]
+    local saved = native.fs_read(path)
+    local mismatched = {}
+    for key, value in pairs(current) do mismatched[key] = value end
+    mismatched.hash = session.hash
+    app.catalog = { mismatched }
+    equal(backup.status(app, mismatched), "stale")
+    backup.request(app, app.catalog, true)
+    expect("failed")
+    equal(native.fs_read(path), saved, "matching file identity does not authorize a different conversation ID")
+    local broken = sessions.new(session.workspace)
+    broken.messages = {{role="user", content="unreadable"}}
+    assert(sessions.save(settings.data_dir, broken))
+    local damaged = assert(sessions.path(settings.data_dir, broken.id))
+    assert(native.fs_write(damaged, "broken XML"))
+    for _, row in ipairs(sessions.list(settings.data_dir)) do
+        if row.id == broken.id then app.catalog = {row} end
+    end
+    assert(not app.catalog[1].stable)
+    backup.request(app, app.catalog, true)
+    expect("synced")
+    equal(native.fs_read(util.join(app.backups.root, "CONTEXT\\" .. broken.id .. ".xml")), "broken XML")
     backup.stop(app)
     equal(backup.status(app, app.catalog[1]), "off")
 end)
