@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-15
+Date: 2026-12-22
 File: parameters.lua
 Description: Translate protocol arguments to typed XML fields and reconstruct their wire representation only at the model boundary.
 ]]
@@ -12,10 +12,10 @@ local M = {}
 -- Write typed, deterministic argument values without embedding a protocol envelope.
 --@param value any Decoded tool input.
 --@param depth integer Nesting level in the tool's input.
---@return string XML fragment for a named field or array entry.
---@error Rejects excessive nesting before creating an unreadable conversation.
+--@return string|nil Complete fragment, or nil if any member exceeds the readable depth.
+--@error Propagates encoding and XML size failures.
 local function encode(value, depth)
-    assert(depth <= 4, "tool arguments too deeply nested")
+    if depth > 4 then return nil end
     if value == wire.null then return "<Null/>" end
     if type(value) == "string" then return xml.leaf("Text", value) end
     if type(value) == "number" then return xml.leaf("Number", wire.encode(value)) end
@@ -26,22 +26,29 @@ local function encode(value, depth)
         for name in pairs(value) do names[#names + 1] = name end
         table.sort(names)
         for _, name in ipairs(names) do
-            fields[#fields + 1] = "<Field>" .. xml.leaf("Key", name) .. encode(value[name], depth + 1) .. "</Field>"
+            local member = encode(value[name], depth + 1)
+            if not member then return nil end
+            fields[#fields + 1] = "<Field>" .. xml.leaf("Key", name) .. member .. "</Field>"
         end
         return "<Object>" .. table.concat(fields) .. "</Object>"
     end
-    for index, item in ipairs(value) do fields[index] = encode(item, depth + 1) end
+    for index, item in ipairs(value) do
+        fields[index] = encode(item, depth + 1)
+        if not fields[index] then return nil end
+    end
     return "<Array>" .. table.concat(fields) .. "</Array>"
 end
 
 -- Convert a model call at the persistence boundary. Invalid calls remain non-executable.
 --@param arguments string Tool arguments from the provider.
 --@return string Arguments element with a single value or an invalid marker.
---@error Raises when an input exceeds the supported depth or the XML carrier cannot encode it.
+--@error Propagates encoding and XML size failures.
 function M.write(arguments)
     local value = wire.decode(arguments)
-    if value == nil then return "<Arguments><Invalid/></Arguments>" end
-    return "<Arguments>" .. encode(value, 0) .. "</Arguments>"
+    -- Preserve the call/result pairing even when the input cannot be represented.
+    -- Dispatch still checks the original arguments against the tool's scalar schema.
+    local fragment = value ~= nil and encode(value, 0)
+    return "<Arguments>" .. (fragment or "<Invalid/>") .. "</Arguments>"
 end
 
 -- Restore a scalar or ordered collection within the same depth as the XML writer.

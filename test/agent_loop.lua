@@ -185,6 +185,29 @@ test("agent refuses invalid tools", function()
     equal(native.fs_read(path), "keep")
 end)
 
+-- Keep excessively nested provider arguments from blocking the pre-execution checkpoint.
+--@param none Uses the real scheduler, a scripted invalid read and a subsequent valid answer.
+--@return nil No returned values.
+--@effect Saves, reloads and resaves a failed call and its paired diagnostic in the private profile.
+--@error Rejects execution, a lost tool result, an unencodable call or a stuck session.
+test("oversized argument depth remains a paired tool error", function()
+    for _, args in ipairs({'{"path":{"a":{"b":{"c":{"d":"bad"}}}}}', '{"path":[[[["bad"]]]]}'}) do
+        local agent = fixture()
+        decisions, requests = { reply(call("nested", "read", args)), reply() }, {}
+        assert(loop.submit(agent, "read"))
+        assert(not agent.session.unsaved and not agent.running and #agent.ui.errors == 0)
+        equal(#agent.ui.approvals, 0)
+        equal(#requests, 2)
+        assert(requests[2].content:find("Invalid arguments", 1, true))
+        local saved = assert(sessions.load(data, agent.session.id))
+        equal(#saved.messages, 4)
+        assert(saved.messages[3].is_error and saved.messages[3].tool_call_id == "nested")
+        equal(saved.messages[2].tool_calls[1].arguments, "")
+        assert(sessions.save(data, saved))
+        equal(assert(sessions.load(data, saved.id)).messages[4].content, "done")
+    end
+end)
+
 -- Reject an ambiguous batch before any of its operations can run.
 --@param none No arguments.
 --@return nil No return value.
