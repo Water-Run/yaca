@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-15
+Date: 2026-12-22
 File: storage.lua
 Description: Backup status, verified XML copy commands and append-only log rotation. Outside writes require an explicit manual command or the automatic backup preference.
 ]]
@@ -156,16 +156,20 @@ function M.show(tab, app, pick)
     -- Repaint only the catalog rows when asynchronous verification finishes.
     --@param event table|nil Document activation event.
     --@return nil No return value.
-    --@effect Preserves the selected conversation across reorders.
+    --@effect Restores only the same selected files and generations across reorders.
     local function redraw(event)
         local labels, colors, positions, wanted = {}, {}, {}, {}
-        for _, item in ipairs(selected) do wanted[item.hash] = true end
+        for _, item in ipairs(selected) do wanted[item.id] = item end
         rows = require("yaca.sessions").filter(app.catalog, native.ui_text(filter))
         tab.match_count = #rows
         native.ui_enable(reset_filter, native.ui_text(filter) ~= "")
         for i, item in ipairs(rows) do
             labels[i], colors[i] = navigation.row(app, item, false)
-            if wanted[item.hash] then positions[#positions + 1] = i end
+            local old = wanted[item.id]
+            if old and old.identity == item.identity and old.hash == item.hash and old.generation == item.generation
+                and old.stamp == item.stamp and old.size == item.size then
+                positions[#positions + 1] = i
+            end
         end
         kit.items(list, labels, 0, colors)
         native.ui_selections(list, positions)
@@ -259,13 +263,15 @@ function M.show(tab, app, pick)
     --@return nil No return value.
     --@effect Re-reads XML headers and schedules the requested background operation.
     local function run(event)
+        -- Refresh may repaint the list and replace selected. Queue only the original rows.
+        local chosen = event.id == one and selected or nil
         kit.flush(tab)
         if folder_issue then return end
         backup.configure(app, true)
         if not app.backups then return end
         navigation.refresh(app)
-        if event.id == one and #selected == 0 then return end
-        backup.request(app, event.id == one and selected or app.catalog, event.id ~= check)
+        if chosen and #chosen == 0 then return end
+        backup.request(app, chosen or app.catalog, event.id ~= check)
     end
     for _, button in ipairs({ one, all, check }) do kit.on(button, "click", run) end
     -- Open the chosen storage folder in Explorer.
