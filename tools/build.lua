@@ -366,6 +366,12 @@ local function compile(sources, out_directory, includes, extra)
         objects[#objects + 1] = object
         if not exists(object) then
             local arguments = { GCC }
+            if source:match("/loslib%.c$") then
+                arguments[#arguments + 1] = "-D_TIME_BITS=64"
+                arguments[#arguments + 1] = "-DYACA_LUA_CLOCK"
+                arguments[#arguments + 1] = "-include"
+                arguments[#arguments + 1] = ROOT .. "/native/clock64.h"
+            end
             for _, flag in ipairs(CFLAGS) do arguments[#arguments + 1] = flag end
             for _, flag in ipairs(extra or {}) do arguments[#arguments + 1] = flag end
             for _, include in ipairs(includes) do arguments[#arguments + 1] = "-I" .. include end
@@ -532,7 +538,8 @@ local function build_library(lua_dir, tls_dir, pem, markdown, expat, sqlite, lpe
     local zlib = extract(deps.zlib, fetch(deps.zlib))
     local stb = fetch(deps.stb)
     local identity = table.concat({ deps.lua.sha256, deps.mbedtls.sha256, deps.mbedtls.patch_sha256,
-        deps.mingw_crt.sha256, deps.zlib.sha256,
+        deps.mingw_crt.sha256, deps.zlib.sha256, read_file(ROOT .. "/native/clock64.h"),
+        read_file(ROOT .. "/native/clock64.c"),
         GCC, capture(quote(GCC) .. " -dumpfullversion -dumpversion"), table.concat(CFLAGS, " ") }, "\n")
     if not exists(stamp) or read_file(stamp) ~= identity then
         rmtree(OBJ .. "/lua")
@@ -575,6 +582,8 @@ local function build_library(lua_dir, tls_dir, pem, markdown, expat, sqlite, lpe
     for _, header in ipairs({ "lua.h", "luaconf.h", "lualib.h", "lauxlib.h", "lua.hpp" }) do
         write_file(PREFIX .. "/include/" .. header, read_file(lua_dir .. "/src/" .. header))
     end
+    -- Keep the OS module self-contained for the audit host and standalone relinking.
+    lua_sources[#lua_sources + 1] = ROOT .. "/native/clock64.c"
     archive("liblua.a", compile(lua_sources, OBJ .. "/lua", { lua_dir .. "/src" }, {}))
     -- Cache a byte-exact dependency snapshot. Include generated geometry and all local headers.
     local fingerprint = { identity, deps.expat.sha256, deps.md4c.sha256, deps.stb.sha256,
@@ -597,7 +606,8 @@ local function build_library(lua_dir, tls_dir, pem, markdown, expat, sqlite, lpe
         regex_include, yaml .. "/include" }
     local flags = { "-Wall", "-Wextra", "-Wno-unused-parameter", "-DXML_STATIC" }
     local objects = compile(native_sources, OBJ .. "/native", includes, flags)
-    for _, object in ipairs(compile(tls_sources, OBJ .. "/mbedtls", { tls_dir .. "/include", tls_dir .. "/library" }, {})) do
+    local tls_clock = { "-include", ROOT .. "/native/clock64.h" }
+    for _, object in ipairs(compile(tls_sources, OBJ .. "/mbedtls", { tls_dir .. "/include", tls_dir .. "/library" }, tls_clock)) do
         objects[#objects + 1] = object
     end
     local readers = {}

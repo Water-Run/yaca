@@ -91,6 +91,29 @@ static WCHAR *storage_path(WCHAR *path)
   return result;
 }
 
+/* Lua: fs_identity(path) identifies the resolved file or directory across drive-letter reuse.
+ * @param L lua_State* UTF-8 file or directory name, including an absolute volume root.
+ * @return int result Binary volume, index and creation time, or nil and the Windows error.
+ * @effect Opens only for metadata and follows mount points to the actual storage object.
+ * @ownership Closes the handle before pushing Lua values.
+ * @error Raises on invalid path encoding.
+ */
+static int l_fs_identity(lua_State *L)
+{
+  WCHAR *path = storage_path(yaca_check_wide(L, 1));
+  HANDLE file = CreateFileW(path, 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                            NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+  BY_HANDLE_FILE_INFORMATION info;
+  DWORD code = file == INVALID_HANDLE_VALUE || !GetFileInformationByHandle(file, &info) ? GetLastError() : 0;
+  if (file != INVALID_HANDLE_VALUE) CloseHandle(file);
+  free(path);
+  if (code) return yaca_push_win_error(L, "identify", code);
+  const DWORD key[] = {info.dwVolumeSerialNumber, info.nFileIndexHigh, info.nFileIndexLow,
+                       info.ftCreationTime.dwHighDateTime, info.ftCreationTime.dwLowDateTime};
+  lua_pushlstring(L, (const char *)key, sizeof(key));
+  return 1;
+}
+
 /* Lua: fs_read_at(path, offset, count) reads one part of a file, for viewing large files in pages.
  * @param L lua_State* Path, zero-based byte offset and the number of bytes wanted (at most 16 MiB).
  * @return int result Bytes, size, binary identity and write stamp from one handle, or nil and an error.
@@ -307,13 +330,46 @@ static HANDLE create_sibling_temp(const WCHAR *path, WCHAR *temporary)
     wsprintfW(temporary + prefix, L"~yaca-%08lx-%08lx.tmp",
               GetCurrentProcessId(), (DWORD)InterlockedIncrement(&sequence));
     if (lstrcmpiW(path + prefix, temporary + prefix) == 0) continue;
-    file = CreateFileW(temporary, GENERIC_WRITE, 0, NULL, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
+    file = CreateFileW(temporary, GENERIC_WRITE | DELETE, 0, NULL, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (file == INVALID_HANDLE_VALUE && GetLastError() == ERROR_ACCESS_DENIED)
+      file = CreateFileW(temporary, GENERIC_WRITE, 0, NULL, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
     if (file != INVALID_HANDLE_VALUE) return file;
     code = GetLastError();
     if (code != ERROR_FILE_EXISTS && code != ERROR_ALREADY_EXISTS) break;
   }
   SetLastError(code);
   return INVALID_HANDLE_VALUE;
+}
+
+/* Optional Vista file disposition setter, looked up at runtime on every supported system.
+ * @param handle HANDLE Exclusive temporary output handle.
+ * @param kind int FileDispositionInfo (4).
+ * @param data void* FILE_DISPOSITION_INFO containing one BOOLEAN.
+ * @param size DWORD Size in bytes of the disposition record.
+ * @return BOOL result True when the disposition was applied.
+ * @effect Changes whether closing the last handle deletes this temporary file.
+ */
+typedef BOOL (WINAPI *set_disposition_fn)(HANDLE handle, int kind, void *data, DWORD size);
+
+/* Compare the open output with its original directory entry after a possibly slow write.
+ * @param path const_WCHAR* Temporary name on the currently mapped drive.
+ * @param original const_BY_HANDLE_FILE_INFORMATION* Identity captured before the write.
+ * @return BOOL result True only if the same regular file still owns this name.
+ * @ownership Opens and closes a metadata handle.
+ */
+static BOOL same_output(const WCHAR *path, const BY_HANDLE_FILE_INFORMATION *original)
+{
+  HANDLE file = CreateFileW(path, 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                            NULL, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+  if (file == INVALID_HANDLE_VALUE) return FALSE;
+  BY_HANDLE_FILE_INFORMATION current;
+  BOOL same = GetFileInformationByHandle(file, &current) &&
+              !(current.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) &&
+              current.dwVolumeSerialNumber == original->dwVolumeSerialNumber &&
+              current.nFileIndexHigh == original->nFileIndexHigh && current.nFileIndexLow == original->nFileIndexLow &&
+              !CompareFileTime(&current.ftCreationTime, &original->ftCreationTime);
+  CloseHandle(file);
+  return same;
 }
 
 /* Publish a full file on either the Lua thread or a checkpoint worker.
@@ -339,20 +395,37 @@ static DWORD publish_bytes(const WCHAR *path, const char *data, size_t size, int
     return code;
   }
   *stage = "write";
-  if (!yaca_write_all(file, data, size) || !FlushFileBuffers(file)) {
+  BY_HANDLE_FILE_INFORMATION identity;
+  set_disposition_fn disposition = (set_disposition_fn)(void *)GetProcAddress(
+      GetModuleHandleW(L"kernel32.dll"), "SetFileInformationByHandle");
+  BOOLEAN remove = TRUE;
+  BOOL armed = disposition && disposition(file, 4, &remove, sizeof(remove));
+  if (!GetFileInformationByHandle(file, &identity)) {
     DWORD code = GetLastError();
     CloseHandle(file);
-    DeleteFileW(temporary);
+    free(temporary);
+    return code;
+  }
+  remove = FALSE;
+  if (!yaca_write_all(file, data, size) || !FlushFileBuffers(file) ||
+      (armed && !disposition(file, 4, &remove, sizeof(remove)))) {
+    DWORD code = GetLastError();
+    CloseHandle(file);
+    if (!armed && same_output(temporary, &identity)) DeleteFileW(temporary);
     free(temporary);
     return code ? code : ERROR_WRITE_FAULT;
   }
   CloseHandle(file);
   *stage = "replace";
+  if (!same_output(temporary, &identity)) {
+    free(temporary);
+    return ERROR_FILE_INVALID;
+  }
   DWORD flags = MOVEFILE_WRITE_THROUGH;
   if (!exclusive) flags |= MOVEFILE_REPLACE_EXISTING;
   if (!MoveFileExW(temporary, path, flags)) {
     DWORD code = GetLastError();
-    DeleteFileW(temporary);
+    if (same_output(temporary, &identity)) DeleteFileW(temporary);
     free(temporary);
     return code;
   }
@@ -381,7 +454,7 @@ static int l_fs_write(lua_State *L)
 /* @struct checkpoint_job One existing conversation being replaced under its exclusive XML lock.
  * @field id LONG Scheduler key independent of window handles.
  * @field path WCHAR* Owned absolute XML path validated by the mirror resolver.
- * @field lock HANDLE Delete-on-close writer lock acquired under the workspace lock.
+ * @field lock HANDLE Exclusive writer lock acquired under the workspace lock.
  * @field expected unsigned_char[32] Last published SHA-256 from the caller.
  * @field size size_t Bounded serialized XML length.
  * @field bytes char[] Private snapshot with no references into the Lua heap.
@@ -432,7 +505,7 @@ static DWORD verify_checkpoint(const checkpoint_job *job)
  * @param argument LPVOID Owned checkpoint_job, never a Lua object.
  * @return DWORD result Thread exit status zero. The event carries the actual result.
  * @effect Checks both digests and atomically replaces the XML only on a revision match.
- * @ownership Disposes of the snapshot, path and delete-on-close handle on every exit.
+ * @ownership Disposes of the snapshot, path and writer handle on every exit.
  */
 static DWORD WINAPI checkpoint_worker(LPVOID argument)
 {
@@ -448,6 +521,29 @@ static DWORD WINAPI checkpoint_worker(LPVOID argument)
   free(job);
   yaca_event_push("commit", id, code ? stage : "saved", code, code ? NULL : (const char *)digest, code ? 0 : 32);
   return 0;
+}
+
+/* Acquire a fresh lock or exclusively reuse an empty orphan left by a lost volume.
+ * @param path const_WCHAR* Reserved lock filename in a checked storage directory.
+ * @return HANDLE result Exclusive handle or INVALID_HANDLE_VALUE on contention or unsafe content.
+ * @effect New locks disappear on close. A preexisting empty lock is never truncated or deleted.
+ * @ownership Caller closes the successful handle to release the lock.
+ */
+static HANDLE writer_lock(const WCHAR *path)
+{
+  HANDLE lock = CreateFileW(path, GENERIC_WRITE | DELETE, 0, NULL, CREATE_NEW,
+                            FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE, NULL);
+  if (lock != INVALID_HANDLE_VALUE || GetLastError() != ERROR_FILE_EXISTS) return lock;
+  lock = CreateFileW(path, GENERIC_WRITE, 0, NULL, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+  if (lock == INVALID_HANDLE_VALUE) return lock;
+  BY_HANDLE_FILE_INFORMATION info;
+  if (!GetFileInformationByHandle(lock, &info) || info.nFileSizeHigh || info.nFileSizeLow ||
+      info.nNumberOfLinks != 1 || (info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT))) {
+    CloseHandle(lock);
+    SetLastError(ERROR_FILE_EXISTS);
+    return INVALID_HANDLE_VALUE;
+  }
+  return lock;
 }
 
 /* Lua: fs_checkpoint(path, bytes, revision) transfers an existing-file write to a worker.
@@ -472,8 +568,7 @@ static int l_fs_checkpoint(lua_State *L)
   if (side && job) {
     wcscpy(side, path);
     wcscat(side, L".yaca-lock");
-    job->lock = CreateFileW(side, GENERIC_WRITE | DELETE, 0, NULL, CREATE_NEW,
-                            FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE, NULL);
+    job->lock = writer_lock(side);
     code = GetLastError();
     if (job->lock != INVALID_HANDLE_VALUE) {
       LONG id = InterlockedIncrement(&sequence);
@@ -502,7 +597,7 @@ static int l_fs_checkpoint(lua_State *L)
 /* Run a non-yielding storage transaction while holding an exclusive temporary file.
  * @param L lua_State* UTF-8 lock path and callback taking no arguments.
  * @return int result All callback results, or nil and a Windows diagnostic on lock conflict.
- * @effect Creates a delete-on-close lock file; no existing file is opened or removed.
+ * @effect Creates a delete-on-close lock or exclusively reuses an empty regular orphan.
  * @ownership Closes the native handle before returning or rethrowing a Lua exception.
  * @error Raises for invalid arguments and propagates callback errors after unlocking.
  */
@@ -514,8 +609,7 @@ static int l_fs_locked(lua_State *L)
   luaL_checktype(L, 2, LUA_TFUNCTION);
   lua_settop(L, 2);
   path = storage_path(yaca_check_wide(L, 1));
-  lock = CreateFileW(path, GENERIC_WRITE | DELETE, 0, NULL, CREATE_NEW,
-                     FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE, NULL);
+  lock = writer_lock(path);
   DWORD error = GetLastError();
   free(path);
   if (lock == INVALID_HANDLE_VALUE) return yaca_push_win_error(L, "context lock", error);
@@ -1042,6 +1136,7 @@ static int l_sys_info(lua_State *L)
 }
 
 static const luaL_Reg fs_functions[] = {
+  {"fs_identity", l_fs_identity},
   {"fs_read", l_fs_read},
   {"fs_read_at", l_fs_read_at},
   {"fs_open_read", l_fs_open_read},

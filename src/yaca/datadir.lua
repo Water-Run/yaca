@@ -9,6 +9,7 @@ local native = require("yaca.native")
 local util = require("yaca.util")
 local fsx = require("yaca.fsx")
 local config = require("yaca.config")
+local media = require("yaca.media")
 local M = { current = nil }
 
 -- The fixed places yaca considers, computed from the running program.
@@ -113,6 +114,7 @@ end
 --@error Raises if location discovery was never performed.
 function M.relocate(mode, custom)
     local now = assert(M.current, "data folder not located")
+    if not media.attached(now.dir) or not media.same_program() then return nil, "media_changed", now.dir end
     local places = now.candidates
     local target = mode == "portable" and places.portable or mode == "device" and places.device
         or mode == "custom" and custom
@@ -168,6 +170,7 @@ function M.relocate(mode, custom)
         if not ok then return cancel(step, where) end
         if not config.load(target, true) then return cancel("invalid", target) end
     end
+    if not media.attached(now.dir) or not media.same_program() then return cancel("media_changed", now.dir) end
     if not publish(pointer, wanted, old) then return cancel("pointer", pointer) end
     if now.mode ~= "custom" then
         local retired = now.dir .. ".moved-" .. os.date("%Y%m%d-%H%M%S")
@@ -183,17 +186,15 @@ end
 -- Record workspaces on the removable volume that holds the data relative to that volume.
 --@param sessions table Session store whose mirror rule is configured.
 --@return string|nil Drive letter of the volume, or nil when the data is not on a removable drive.
---@effect Sets sessions.portable_drive and, the first time, renames CONTEXT\<letter> to CONTEXT\~.
+--@effect Sets only the current volume rule. A letter alone never proves ownership of an older mirror.
 function M.adopt_volume(sessions)
+    sessions.portable_drive = nil
     local current = M.current
     local letter = current and current.dir:match("^(%a):\\")
     if not letter then return nil end
     letter = letter:upper()
     if native.fs_drive_info(letter .. ":\\").kind ~= "removable" then return nil end
     sessions.portable_drive = letter
-    local context = util.join(current.dir, "CONTEXT")
-    local old, new = util.join(context, letter), util.join(context, "~")
-    if folder(old) and not native.fs_stat(new) then native.fs_rename(old, new) end
     return letter
 end
 
@@ -203,6 +204,7 @@ end
 --@return string|nil Error.
 --@effect Renames config.ini with a time stamp and freezes the in-memory settings.
 function M.reset(settings)
+    if not media.attached(settings.data_dir, settings.data_identity) or not media.same_program() then return nil, media.error() end
     local path = util.join(settings.data_dir, "config.ini")
     if native.fs_stat(path) then
         local ok, err = native.fs_rename(path, path .. ".reset-" .. os.date("%Y%m%d-%H%M%S"))

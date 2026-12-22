@@ -382,6 +382,8 @@ yaca 的设置、对话、日志和归档都保存在一个数据文件夹中。
 
 ## 随 U 盘使用
 - 选择 **原地（随程序）**，退出 yaca 之后再拔出 U 盘。
+- 若中途掉线，接回原盘，选 **重试保存**。这只写入对话，不会再次请求模型或执行命令。
+  若盘符已变，保存后请退出，再从新位置打开程序。
 - 数据位于 U 盘等可移动磁盘时，同一磁盘上的工作目录按盘内的相对位置记录。换到
   另一台电脑后，即使盘符改变，对话仍归在原来的工作目录下。
 - 模型密钥选择 **密码加密**。**Windows 保护** 的密钥只能由原电脑的原账户解开。
@@ -439,6 +441,9 @@ If you cannot switch after starting with `--data`, start normally first.
 
 ## Working from a USB drive
 - Select **Beside the program**, and exit yaca before removing the drive.
+- If the drive disconnects, reconnect it and choose **Retry save**. This
+  saves the conversation without a new model request or command. If the
+  letter changed, exit after saving and reopen yaca from the new location.
 - When the data is on a removable drive, workspaces on the same drive are
   recorded relative to it. On another computer the chats stay with their
   workspaces even if the drive letter changes.

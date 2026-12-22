@@ -6,6 +6,7 @@ Description: Docked and full-page workspace browsing. Native workers enumerate o
 ]]
 
 local native = require("yaca.native")
+local media = require("yaca.media")
 local sched = require("yaca.sched")
 local kit = require("yaca.ui.kit")
 local sessions = require("yaca.sessions")
@@ -22,6 +23,7 @@ local M = {}
 --@param path string Canonical registered workspace path.
 --@return table Ordered names and full paths, without inventing a registration for any ancestor.
 function M.ancestry(path)
+    if path:match("^<[A-Z~]>:\\") then return { { path = path, label = path } } end
     local root = path:match("^%a:\\") or path:match("^\\\\[^\\]+\\[^\\]+")
     if not root then return {} end
     local result = { { path = root, label = root:match("^%a:") or root } }
@@ -302,6 +304,7 @@ end
 --@return nil No return value.
 --@effect Retires older disk scans before writing to the shared navigation state.
 function M.refresh(app, cached)
+    if app.catalog and not media.attached(app.settings.data_dir) then return M.paint(app) end
     if cached then return publish(app, app.catalog, app.mirrors, false) end
     app.indexing = nil
     local mirrors = {}
@@ -413,6 +416,7 @@ end
 --@effect Routes explicit actions and uses the same guarded deletion path as the catalog.
 function M.context(app, item, event)
     if not item then return end
+    if item.detached then app.relocate(item.workspace, item.id) return end
     if item.transient then app.open(item.id) return end
     local labels = { t("open"), t(app.settings.marked[item.hash] and "unmark" or "mark"), "",
         t("show_xml"), t("locate_xml"), t("visit_folder"), "", t("copy_title"), t("copy"),
@@ -445,6 +449,7 @@ end
 --@effect Offers a dedicated browser, Windows Explorer and a clipboard operation.
 function M.folder_context(app, path, event, registered)
     if not path then return end
+    if not util.is_absolute(path) then app.relocate(path) return end
     -- A new chat in this folder is the most frequent action, so it comes first.
     local labels = { t("new"), "", t("visit_folder"), t("show_folder"), t("copy_folder") }
     if registered then
@@ -575,7 +580,7 @@ local function tree(parent, app, report)
         for _, group in ipairs({ path and { path } or {}, app.places or {}, native.fs_drives() }) do
             for _, folder in ipairs(group) do
                 local key = folder:lower()
-                if not seen[key] then seen[key] = add(0, folder, folder) end
+                if util.is_absolute(folder) and not seen[key] then seen[key] = add(0, folder, folder) end
             end
         end
         if path then native.ui_tree(id, "select", seen[path:lower()].handle) end
@@ -1114,9 +1119,9 @@ function M.workspaces(tab, app, initial)
         native.ui_show(empty, #items == 0)
         native.ui_show(chats, #items > 0)
         native.ui_enable(open, #items > 0)
-        native.ui_enable(remove, path ~= nil)
+        native.ui_enable(remove, path ~= nil and util.is_absolute(path))
         native.ui_enable(relocate, path ~= nil)
-        native.ui_enable(use, path ~= nil)
+        native.ui_enable(use, path ~= nil and util.is_absolute(path))
     end
     local browser = context_tree(form, app, select)
     tab.browser = browser

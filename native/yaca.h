@@ -26,6 +26,7 @@ Description: Shared declarations for the yaca native layer: UTF-8/UTF-16 helpers
 #include <ws2tcpip.h>
 #include <windows.h>
 #include <stddef.h>
+#include "clock64.h"
 
 #include "lua.h"
 #include "lauxlib.h"

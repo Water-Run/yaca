@@ -6,6 +6,7 @@ Description: Locates the portable data folder next to yaca.exe and loads or save
 ]]
 
 local native = require("yaca.native")
+local media = require("yaca.media")
 local catalog = require("yaca.providers.catalog")
 local secret = require("yaca.secret")
 local ini = require("yaca.ini")
@@ -162,13 +163,49 @@ function M.prefix(value)
     return "/"
 end
 
--- Read the portable directory MRU without touching the paths on disk.
+-- Expand an explicitly relative same-volume path. Absolute paths never acquire a new owner.
+--@param value string Stored preference, possibly relative to the removable data volume.
+--@param letter string|nil Current removable volume letter.
+--@param previous string|nil Last known letter for a profile copied to fixed storage.
+--@param data string|nil Profile used to check legacy same-drive mirrors.
+--@return string Absolute workspace, or an empty selection for ambiguous locations.
+--@effect Looks up an older mirror only for legacy absolute paths on removable profiles.
+local function read_workspace(value, letter, previous, data)
+    if value:sub(1, 2) == "~\\" then
+        local drive = letter or previous
+        if not drive or not drive:match("^[A-Z]$") then return "" end
+        return util.canonical(drive .. ":" .. value:sub(2))
+    end
+    if letter and value:sub(1, 2):upper() == letter .. ":" then return "" end
+    if letter and not previous and data and value:match("^%a:\\") then
+        -- A legacy last-folder entry has no volume ownership. Never follow a recycled letter
+        -- automatically if a matching drive-relative history is also present.
+        local relative = require("yaca.sessions").mirror(letter .. value:sub(2))
+        if relative and native.fs_stat(util.join(data, "CONTEXT\\" .. relative)) then return "" end
+    end
+    return value
+end
+
+-- Store only a directory on the removable data volume relative to that volume.
+--@param path string Live path or empty selection.
+--@param drive string|nil Removable drive letter.
+--@return string Portable INI spelling or the original absolute path.
+local function write_workspace(path, drive)
+    if drive and path:sub(1, 3):upper() == drive .. ":\\" then return "~" .. path:sub(3) end
+    return path
+end
+
+-- Read recent workspaces without probing the previous computer's drive letters.
 --@param document table Parsed INI.
+--@param letter string|nil Current removable data drive.
+--@param data string|nil Current profile for resolving legacy entries.
 --@return table Previously chosen absolute workspaces in usage order.
-function M.folders(document)
+--@effect Checks ambiguous legacy entries against this profile's mirror only.
+function M.folders(document, letter, data)
     local list = {}
     for i = 1, 12 do
         local value = ini.get(document, "Workspaces", tostring(i))
+        if value then value = read_workspace(value, letter, ini.get(document, "Workspaces", "Drive"), data) end
         if value and util.is_absolute(value) then list[#list + 1] = value end
     end
     return list
@@ -195,6 +232,8 @@ end
 --@return table Effective settings, keeping unknown keys and the previous on-disk revision.
 local function read_settings(data_dir, document, source)
     local path = util.join(data_dir, "config.ini")
+    local drive = require("yaca.sessions").portable_drive
+    if drive and data_dir:sub(1, 2):upper() ~= drive .. ":" then drive = nil end
     local permission = profiles.mode(ini.get(document, "Agent", "DefaultMode"))
     local rules = {}
     local defaults = profiles.matrix("standard")
@@ -242,7 +281,8 @@ local function read_settings(data_dir, document, source)
         recent_limit = integer(document, "Interface", "RecentCount", 12, 1, 100),
         collapsed = integer(document, "Interface", "Collapsed", 0, 0, 7),
         marked = M.marks(ini.get(document, "Interface", "Marked")),
-        folders = M.folders(document),
+        folders = M.folders(document, drive, data_dir),
+        portable_drive = drive,
         reverse = ini.get(document, "Input", "ReverseEnter") == "1",
         order = M.order(ini.get(document, "Input", "Priority")),
         latest = "",
@@ -268,7 +308,8 @@ local function read_settings(data_dir, document, source)
         max_steps = integer(document, "Agent", "MaxSteps", 80, 1, 1000),
         review_seconds = integer(document, "Agent", "ReviewSeconds", M.REVIEW_SECONDS, table.unpack(M.LIMITS.review_seconds)),
         compact_percent = integer(document, "Agent", "CompactPercent", M.COMPACT_PERCENT, table.unpack(M.LIMITS.compact_percent)),
-        workspace = util.trim(ini.get(document, "Agent", "Workspace") or ""),
+        workspace = read_workspace(util.trim(ini.get(document, "Agent", "Workspace") or ""),
+            drive, ini.get(document, "Workspaces", "Drive"), data_dir),
         language = language,
         theme = theme,
         light_start = light_start or appearance.default_start,
@@ -360,6 +401,7 @@ end
 function M.save(settings, fill, preferences_only)
     -- After a factory reset or a move of the data folder nothing may be written until the restart.
     if settings.frozen then return true end
+    if not media.attached(settings.data_dir, settings.data_identity) then return nil, media.error() end
     if #(settings.alternatives or {}) >= M.MAX_CONNECTIONS then
         return nil, "Too many profiles."
     end
@@ -417,9 +459,10 @@ function M.save(settings, fill, preferences_only)
         end)
         ini.set(document, "Interface", "Marked", table.concat(marks, ","))
         local folders = settings.folders or {}
+        if settings.portable_drive and not fill then ini.set(document, "Workspaces", "Drive", settings.portable_drive) end
         for i = 1, 12 do
             if folders[i] or ini.get(document, "Workspaces", tostring(i)) then
-                ini.set(document, "Workspaces", tostring(i), folders[i] or "")
+                ini.set(document, "Workspaces", tostring(i), write_workspace(folders[i] or "", settings.portable_drive))
             end
         end
         ini.set(document, "Input", "ReverseEnter", settings.reverse and "1" or "0")
@@ -431,7 +474,7 @@ function M.save(settings, fill, preferences_only)
         if (settings.compact_percent or M.COMPACT_PERCENT) ~= M.COMPACT_PERCENT or ini.get(document, "Agent", "CompactPercent") then
             ini.set(document, "Agent", "CompactPercent", settings.compact_percent or M.COMPACT_PERCENT)
         end
-        ini.set(document, "Agent", "Workspace", settings.workspace)
+        ini.set(document, "Agent", "Workspace", write_workspace(settings.workspace, settings.portable_drive))
         ini.set(document, "Interface", "Language", settings.language)
         ini.set(document, "Interface", "Theme", settings.theme or "time")
         ini.set(document, "Interface", "LightStart", settings.light_start or appearance.default_start)
@@ -460,6 +503,7 @@ function M.save(settings, fill, preferences_only)
     --@return string|nil Diagnostic on failure.
     --@effect Atomically writes the INI only when the previous revision is unchanged.
     local function publish()
+        if not media.attached(settings.data_dir, settings.data_identity) then return nil, media.error() end
         if source then
             local stat = native.fs_stat(settings.path)
             if not stat or stat.dir or stat.reparse or native.fs_read(settings.path, #source + 1) ~= source then
@@ -530,7 +574,9 @@ end
 local function candidate(settings, bytes)
     local doc = validate(bytes)
     if not doc then return nil, "invalid_ini" end
-    return read_settings(settings.data_dir, doc, bytes)
+    local fresh = read_settings(settings.data_dir, doc, bytes)
+    fresh.data_identity = settings.data_identity
+    return fresh
 end
 
 -- Take over config.ini after it was changed outside yaca, for example in Notepad.
@@ -538,6 +584,7 @@ end
 --@return boolean|nil True when new settings were applied, false when the file is unchanged.
 --@return string|nil "invalid_ini" or a read error when the file cannot be used; the old settings stay.
 function M.adopt(settings)
+    if not media.attached(settings.data_dir, settings.data_identity) then return nil, media.error() end
     local bytes, err = native.fs_read(settings.path, 1048577)
     if not bytes then return nil, err end
     if bytes == settings.source then return false end
@@ -554,6 +601,7 @@ end
 --@return boolean|nil True after the file was written and loaded.
 --@return string|nil User-facing error key or native diagnostic.
 function M.replace(settings, original, bytes)
+    if not media.attached(settings.data_dir, settings.data_identity) then return nil, media.error() end
     if settings.source ~= original then return nil, "code_conflict" end
     local fresh, problem = candidate(settings, bytes)
     if not fresh then return nil, problem end
@@ -590,6 +638,9 @@ function M.load(data_dir, probe)
         local made, reason = fsx.mkdirs(data_dir)
         if not made then return nil, reason end
     end
+    local identity, failure = native.fs_identity(data_dir)
+    if not identity then return nil, failure end
+    if not media.attached(data_dir, identity) then return nil, media.error() end
     local entries, err = native.fs_list(data_dir)
     if not entries then return nil, err end
     local conflicts, extra, known, source, doc, why = {}, {}, false
@@ -648,11 +699,21 @@ function M.load(data_dir, probe)
     end
     if probe and not doc then return nil, "No configuration" end
     local settings = read_settings(data_dir, doc or ini.new(), source)
+    settings.data_identity = identity
+    if not media.attached(data_dir, identity) then return nil, media.error() end
     if probe then return settings end
     local ok, failure = native.fs_mkdir(util.join(data_dir, "CONTEXT"))
     if not ok then return nil, failure end
     ok, failure = M.save(settings, true)
     if not ok then return nil, failure end
+    -- Keep the fallback for a later copy to fixed storage current after a drive-letter change.
+    local drive = ini.get(settings.document, "Workspaces", "Drive")
+    if drive and settings.portable_drive and drive ~= settings.portable_drive then
+        local changed = ini.parse(settings.source)
+        ini.set(changed, "Workspaces", "Drive", settings.portable_drive)
+        ok, failure = M.replace(settings, settings.source, ini.merge(settings.source, changed, false))
+        if not ok then return nil, failure end
+    end
     return settings
 end
 

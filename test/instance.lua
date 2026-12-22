@@ -10,6 +10,9 @@ local native = require("yaca.native")
 local util = require("yaca.util")
 local f = require("test.fixture")
 local op = f.op
+-- Some input method helpers inherit the working directory and outlive the test window.
+-- Keep all three launches in a stable directory. Only the explicit workspace is disposable.
+local working = assert(native.fs_full_path("build"))
 
 -- Send the empty request used by a second interactive process with this profile.
 --@param data string Absolute synthetic data directory.
@@ -57,7 +60,7 @@ end
 --@error Rejects lost drafts, a stacked prompt, a stale count or a bypassed confirmation.
 f.case("Running instance", function(root, data)
     f.configure(data, f.wire.listen())
-    f.start(root, root)
+    f.wire.start(root .. "\\yaca.exe", working, '"' .. root .. '"')
     local main = f.control()
     local title = "yaca is already running"
     local idle = "No conversations in progress."
@@ -76,7 +79,7 @@ f.case("Running instance", function(root, data)
     op(main, "minimize")
     f.wait(250)
     assert(op(main, "minimized") == 1)
-    f.wire.start(root .. "\\yaca.exe", root, '--data "' .. data .. '"', true)
+    f.wire.start(root .. "\\yaca.exe", working, '--data "' .. data .. '"', true)
     dialog = f.control(nil, nil, title)
     f.click(dialog, "OK")
     assert(op(main, "minimized") == 1, "acknowledging restored the owner")
@@ -123,7 +126,7 @@ f.case("Tray instance", function(root, data)
     local settings = assert(config.load(data))
     settings.tray, settings.close_to_tray = true, true
     assert(config.save(settings))
-    f.start(root, root)
+    f.wire.start(root .. "\\yaca.exe", working, '"' .. root .. '"')
     local main = f.control()
     local title = "yaca 已在运行"
     op(main, "close")

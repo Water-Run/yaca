@@ -45,6 +45,11 @@ lua55 tools/build.lua clean    # 清理构建产物，保留下载缓存和便�
    两项通过后安装到 `build/out/`，
    写入 `imports.txt`。打包或审计失败时可以继续使用之前的 exe。
 
+Lua 的 `loslib.c` 单独使用 `_TIME_BITS=64`，通过编译参数包含 `native/clock64.h`。
+`native/clock64.c` 以 FILETIME 实现 UTC 秒数和日期转换，并由 Mbed TLS 的平台时间接口复用。
+系统时区转换接口在运行时查找。静态 Lua 库也带有这份代码，使注释宿主和重链接检查
+都能使用同一个时钟。没有改动 LuaInstaller。更新时钟后须重建两个静态库再验证。
+
 ## 用 LuaInstaller 打包
 
 yaca 是 LuaInstaller 的模范项目，只使用它的公开选项，不修改打包器和启动器。
@@ -247,6 +252,29 @@ build/host/lua.exe test/shells.lua
 | `test/checkpoints.lua` | 大会话分段编码和后台提交时的计时器响应，验证过期版本、插入和停止时序 |
 | `test/shells.lua` | 运行本机可用的 Windows PowerShell 和 pwsh |
 | `test/codecopy.lua` | 对话中代码块的“复制代码”按钮：初始隐藏，指针停在代码块上时出现，移开后隐藏，不触碰剪贴板 |
+
+### 盘符断开与重插
+
+在专用桌面串行执行。以下命令临时映射空闲的 X、Y 盘符，检查结束后核对 `subst` 输出。
+脚本先检查现有盘符，再用本次随机标记确认归属，只撤销本轮创建且标记仍匹配的映射。
+使用合成数据和回环接口，不传入个人数据目录。
+
+```text
+build\host\lua.exe -E -e "require('yaca.test').isolate('.')" test/unplug.lua build/out/yaca.exe swap openai
+```
+
+最后两项为场景和协议，协议可换成 `anthropic`。所有场景用相同成品和对应宿主。
+
+| 场景 | 检查 |
+| --- | --- |
+| `before`、`firstswap` | 首次发送前掉线或换盘，拒绝发送，保持草稿，接回后可主动发送 |
+| `swap`、`bare`、`workspace` | 审批期间替换介质，覆盖有无同名数据目录，以及仅工作盘被换 |
+| `same`、`cycle` | 接回相同目录后允许一次合法操作，连续 20 次重连后核对 40 条消息 |
+| `late`、`changed`、`manual` | 掉线期间收到答复，原盘原号或换号重插后退出，或手动重试保存 |
+| `cancel` | 取消关闭标签、退出及重启，随后仅重试写盘 |
+| `startup` | 在宿主模拟可移动标志，核对换号后的新对话、历史和最近目录 |
+
+这些场景补充完整桌面入口。映射盘符不能验证物理断电、闪存写缓存或 FAT32/exFAT。
 
 ### 隔离的真实模型验收
 

@@ -6,6 +6,7 @@ Description: Application frame, independent conversation agents and embedded uti
 ]]
 
 local native = require("yaca.native")
+local media = require("yaca.media")
 local util = require("yaca.util")
 local kit = require("yaca.ui.kit")
 local i18n = require("yaca.i18n")
@@ -122,7 +123,7 @@ local function menu_state(app)
     native.ui_menu_enable(app.root, menu.copy, not not copyable)
     native.ui_menu_enable(app.root, menu.preview, not not copyable)
     native.ui_menu_enable(app.root, menu.stop, not not (chat and chat.agent.running))
-    native.ui_menu_enable(app.root, menu.resume, idle and loop.can_resume(chat.agent))
+    native.ui_menu_enable(app.root, menu.resume, idle and not chat.session.unsaved and loop.can_resume(chat.agent))
     native.ui_menu_enable(app.root, menu.compact, idle and compact.can_compact(chat.session.messages))
     native.ui_menu_enable(app.root, menu.permissions, current(app) ~= nil)
 end
@@ -331,7 +332,13 @@ local function refresh(app, state)
         and t("tokens", tokens(session.usage.input), tokens(session.usage.output)) or t("input_hint",
             app.settings.reverse and "Shift+Enter" or "Enter", t("input_" .. app.settings.order[1]),
             app.settings.reverse and "Enter" or "Shift+Enter")
-    window.set_context(app.window, session, loop.can_resume(app.agent), last_reply(session.facts or session.messages) ~= nil)
+    local pending = not app.agent.running and session.unsaved ~= nil
+    if pending then state = t("not_saved") end
+    if app.window.retry_save ~= pending then
+        app.window.retry_save = pending
+        native.ui_text(app.window.resume, t(pending and "retry_save" or "resume"))
+    end
+    window.set_context(app.window, session, pending or loop.can_resume(app.agent), last_reply(session.facts or session.messages) ~= nil)
     if app.reviewing then state = t("status_review")
     elseif app.deferred or app.pending_approval then state = t("waiting_approval")
     elseif #app.agent.guides + #app.agent.queue > 0 then state = t("waiting_input", #app.agent.guides, #app.agent.queue) end
@@ -627,14 +634,14 @@ local function agent_ui(app)
                     app.pending_title = nil
                     app.host.rename(app.session, title)
                 end
-                if app.agent.save_failed then navigation.refresh(app.host)
+                if app.agent.save_failed then navigation.paint(app.host)
                 else navigation.committed(app.host, app.session) end
                 local elapsed = app.stop_tick and ((native.now_ms() - app.stop_tick) & 0xffffffff)
                 log.write(app.host.settings, app.failed and "failed" or app.agent.cancelled and "stopped"
                     or app.agent.limited and app.session.state or "completed",
                     app.session, elapsed)
                 app.stop_tick = nil
-                if app.host.settings.backup and app.host.backups then
+                if not app.session.unsaved and app.host.settings.backup and app.host.backups then
                     for _, item in ipairs(app.host.catalog) do
                         if item.id == app.session.id then backup.request(app.host, { item }, true) break end
                     end
@@ -852,6 +859,13 @@ end
 local function open_session(app, id, issuer)
     local existing = opened(app, id)
     if existing then tabs.select(existing.tab) return end
+    local detached = sessions.detached(id)
+    if detached then
+        if not issuer and native.ui_message(app.root, t("relocate"), t("detached_workspace", detached), "yesno") == "yes" then
+            app.relocate(detached, id)
+        end
+        return
+    end
     local session, err = sessions.load(app.settings.data_dir, id)
     if not session then
         if issuer then return end
@@ -888,9 +902,13 @@ end
 -- Remember the workspace in settings.
 --@param app table Application state.
 --@param workspace string Canonical workspace folder.
---@return nil No return value.
---@effect Saves config.ini.
+--@return boolean True only when the location is verified and any required write succeeded.
+--@effect Saves config.ini or explains why submission must stop, preserving the draft.
 local function remember_workspace(app, workspace)
+    if not media.attached(app.settings.data_dir, app.settings.data_identity) then
+        native.ui_message(app.root, t("app_title"), media.error(), "error")
+        return false
+    end
     if app.settings.workspace ~= workspace then
         local previous = app.settings.workspace
         local folders = app.settings.folders
@@ -900,9 +918,57 @@ local function remember_workspace(app, workspace)
         if not ok then
             app.settings.workspace, app.settings.folders = previous, folders
             native.ui_message(app.root, t("app_title"), tostring(err), "error")
+            return false
         end
         navigation.refresh(app)
     end
+    return true
+end
+
+-- Commit the retained in-memory generation without resuming a turn or invoking a tool.
+--@param chat table Idle conversation whose last checkpoint may have failed.
+--@return boolean True if there are no remaining unsaved messages.
+--@effect Rechecks the original profile and revision, writes one XML, updates the owning view and
+-- schedules the configured backup only when the original location is still active.
+local function retry_save(chat)
+    local session = chat.session
+    if not session.unsaved then return true end
+    if chat.agent.running or chat.agent.saving then return false end
+    local directory = session.revision and media.retry_directory(chat.settings.data_dir)
+    if not directory then session.unsaved = media.error() return false end
+    local called, saved, reason = pcall(sessions.save, directory, session)
+    if not called or not saved then
+        session.unsaved = tostring(called and reason or saved)
+        return false
+    end
+    chat.agent.save_failed = false
+    if not chat.agent.failed and (session.state == "answered" or session.state == "done" or session.state == "truncated") then
+        chat.agent.cancelled, chat.failed, chat.unread = false, false, nil
+    end
+    local host = chat.host
+    if directory == chat.settings.data_dir then
+        navigation.committed(host, session)
+        window.notice(chat.window, t("save_recovered"), false)
+        if host.settings.backup and host.backups then
+            for _, item in ipairs(host.catalog) do
+                if item.id == session.id then backup.request(host, {item}, true) break end
+            end
+        end
+    else
+        window.notice(chat.window, t("saved_reconnected", directory), false)
+    end
+    refresh(chat)
+    return true
+end
+
+-- Protect retained replies separately from unsent drafts and open editors.
+--@param chat table Conversation about to be closed.
+--@return boolean True if the messages are safe or the user explicitly agreed to discard them.
+--@effect Attempts a disk-only retry and prompts on a persistent error.
+local function can_discard(chat)
+    if not chat.session.unsaved or retry_save(chat) then return true end
+    return native.ui_message(chat.host.root, t("not_saved"),
+        t("discard_reply", chat.session.title, chat.session.unsaved), "yesno") == "yes"
 end
 
 -- Inspect all tabs before a restart. Running work takes priority over unsaved drafts.
@@ -917,6 +983,9 @@ function M.preflight(app)
         local changed = kit.changed(tab)
         local busy = tab.running or chat and (chat.agent.running or chat.testing or chat.question and chat.question.request)
         for _, section in pairs(tab.sections or {}) do busy = busy or section.running or section.probing end
+        if not busy and chat and chat.session.unsaved and not retry_save(chat) then
+            return t("save_pending", tab.title, chat.session.unsaved)
+        end
         if busy then active[#active + 1] = tab.title
         elseif changed or chat and (chat.question or chat.window.images or native.ui_text(chat.window.input) ~= "") then
             pending[#pending + 1] = tab.title
@@ -948,6 +1017,10 @@ function M.restart(app, chat, elevate, confirmed)
     if not confirmed and native.ui_message(app.root, caption, confirm, "restart") ~= "yes" then return false end
     blocked = M.preflight(app)
     if blocked then native.ui_message(app.root, caption, blocked, "info") return false end
+    if not media.same_program() or not app.settings.frozen and not media.attached(app.settings.data_dir) then
+        native.ui_message(app.root, caption, media.error(), "error")
+        return false
+    end
     local session, name = chat and chat.session or sessions.new(app.workspace), ""
     if #session.messages > 0 then
         local workspace, stem = sessions.location(session.id)
@@ -1009,6 +1082,7 @@ local function close_tab(tab)
             elseif native.ui_message(tab.root, tab.title, t("offer_busy"), "okcancel") == "ok" then tabs.select(tab) end
             return
         end
+        if not can_discard(chat) then return end
         if chat.window.images or native.ui_text(chat.window.input) ~= "" or chat.question then
             if native.ui_message(tab.root, tab.title, t("close_draft"), "yesno") ~= "yes" then return end
         end
@@ -1192,6 +1266,7 @@ local function on_menu(app, id)
         local at = tabs.position(selected)
         tabs.move(deck, at, at + (id == menu.move_left and -1 or 1))
     elseif id == menu.config then
+        if not media.attached(app.settings.data_dir) then native.ui_message(owner, t("app_title"), media.error(), "error") return end
         -- config.ini opens in the Windows editor. Saved changes are taken over while yaca runs, so a
         -- later settings change does not write the old text back over them.
         local ok, err = native.ui_file(owner, app.settings.path, "edit")
@@ -1257,6 +1332,7 @@ local function on_menu(app, id)
         tabs.select(chat.tab)
         native.ui_focus(chat.window.input)
     elseif id == menu.data then
+        if not media.attached(app.settings.data_dir) then native.ui_message(owner, t("app_title"), media.error(), "error") return end
         local ok, err = native.ui_file(owner, app.settings.data_dir, "folder")
         if not ok then native.ui_message(owner, t("about_data"), tostring(err), "error") end
     elseif id == menu.zip then
@@ -1520,6 +1596,13 @@ local function on_menu(app, id)
         end
     elseif id == menu.check then test_model(chat)
     elseif id == menu.btw or id == menu.resume or id == menu.compact then
+        if chat.session.unsaved then
+            if not retry_save(chat) then
+                native.ui_message(owner, t("not_saved"), chat.session.unsaved, "error")
+            end
+            return
+        end
+        if not loop.available(chat.agent) then native.ui_message(owner, t("app_title"), media.error(), "error") return end
         if not ready(chat) then return end
         if id ~= menu.btw and chat.agent.running then native.ui_message(owner, t("app_title"), t("busy"), "info") return end
         -- Keep authenticated actions bound to the selected conversation.
@@ -1530,7 +1613,7 @@ local function on_menu(app, id)
             if chat.closed or not chat.tab.selected then return end
             if id == menu.btw then question.open(chat, "")
             elseif id == menu.compact then loop.compact_now(chat.agent)
-            else remember_workspace(app, chat.session.workspace) loop.resume(chat.agent, t("continue_reply")) end
+            elseif remember_workspace(app, chat.session.workspace) then loop.resume(chat.agent, t("continue_reply")) end
         end
         if keys.ready(owner, chat.settings, run) then run() end
     elseif id == menu.copy or id == menu.preview then
@@ -1566,8 +1649,8 @@ end
 --@return nil No return value.
 --@effect Changes the launching draft or creates a new document, never rebinding a running task.
 function M.change_workspace(app, workspace, tab)
+    if not remember_workspace(app, workspace) then return end
     app.workspace = workspace
-    remember_workspace(app, workspace)
     local chat = tab.launcher
     if not chat or chat.closed or chat.agent.running or #chat.session.messages > 0 then
         use_session(app, sessions.new(workspace))
@@ -1686,6 +1769,10 @@ local function on_submit(app, chat, text, priority)
         end
     end
     if not keys.ready(app.root, chat.settings, resume) then return false end
+    if not loop.available(chat.agent) then
+        native.ui_message(app.root, t("app_title"), media.error(), "error")
+        return false
+    end
     if command == "ask" then return question.open(chat, body) end
     text = commands.literal(text, chat.settings.prefix)
     local payload = pictures and { content = text ~= "" and text or t("image_only"), images = pictures } or text
@@ -1695,7 +1782,11 @@ local function on_submit(app, chat, text, priority)
         accepted = loop.steer(chat.agent, payload, chat.settings.order[priority] or chat.settings.order[1])
         if accepted and chat.agent.running then refresh(chat, t("thinking")) end
     else
-        remember_workspace(app, chat.session.workspace)
+        if not retry_save(chat) then
+            native.ui_message(app.root, t("not_saved"), chat.session.unsaved, "error")
+            return false
+        end
+        if not remember_workspace(app, chat.session.workspace) then return false end
         accepted = loop.submit(chat.agent, payload)
     end
     if accepted and pictures and chat.window.images == pictures then attachments.set(chat.window, nil) end
@@ -1719,6 +1810,7 @@ function M.quit(app, confirmed)
     local pending = false
     for _, tab in ipairs(app.tabs.items) do
         local chat = tab.chat
+        if chat and not can_discard(chat) then return end
         if kit.changed(tab) or (chat and (chat.agent.running or chat.question or chat.window.images or native.ui_text(chat.window.input) ~= "")) then
             pending = true
         end
@@ -1825,6 +1917,7 @@ function M.start(argv)
         if argv[1] ~= "--selftest" then native.ui_message(0, t("recover_title"), t("recover_error", tostring(reason)), "error") end
         return nil
     end
+    media.activate(settings)
     i18n.choose(settings.language, language)
     settings.startup = { language = settings.language, text_scale = settings.text_scale, prefer_sans = settings.prefer_sans,
         prefer_mono = settings.prefer_mono, sound_enabled = settings.sound_enabled,
@@ -1984,6 +2077,7 @@ function M.start(argv)
     --@return nil No return value.
     --@effect Starts a scan without changing the active workspace.
     app.visit = function(path)
+        if path and not util.is_absolute(path) then app.relocate(path) return end
         app.requested_folder = path
         on_menu(app, window.MENU.workspace)
     end
@@ -2034,6 +2128,7 @@ function M.start(argv)
     --@return nil No return value.
     --@effect Changes only the originating draft or starts an independent conversation.
     app.use_workspace = function(path, tab)
+        if not util.is_absolute(path) then app.relocate(path) return end
         if app.check_folder then app.check_folder() end
         -- Apply only the result owned by the foreground catalog.
         --@param rows table|nil Children of the workspace.
@@ -2066,7 +2161,7 @@ function M.start(argv)
         for _, tab in ipairs(app.tabs.items) do
             local chat = tab.chat
             if chat and chat.session.workspace:lower() == path:lower() then
-                if chat.agent.running or chat.question or chat.window.images or native.ui_text(chat.window.input) ~= "" then
+                if chat.agent.running or chat.session.unsaved or chat.question or chat.window.images or native.ui_text(chat.window.input) ~= "" then
                     native.ui_message(app.root, title, t("workspace_guard"), "info")
                     return false
                 end
@@ -2129,13 +2224,14 @@ function M.start(argv)
             end
             return true
         end
-        navigation.open(tab, app, util.dirname(path), pick, t("relocate"))
+        navigation.open(tab, app, util.is_absolute(path) and util.dirname(path) or app.workspace, pick, t("relocate"))
     end
     -- Create a new chat only after the chosen workspace has been read successfully.
     --@param path string Directory selected by its tree context menu.
     --@return nil No return value.
     --@effect Starts a nonblocking check without retargeting any current task.
     app.new_folder = function(path)
+        if not util.is_absolute(path) then app.relocate(path) return end
         if app.check_folder then app.check_folder() end
         local origin = app.tabs.active
         -- Ignore a stale result if the user moved to a different document.
@@ -2146,7 +2242,8 @@ function M.start(argv)
         app.check_folder = navigation.scan(path, function(rows, reason)
             app.check_folder = nil
             if app.tabs.active ~= origin or app.quitting then return end
-            if rows then use_session(app, sessions.new(path), true) remember_workspace(app, path)
+            if rows then
+                if remember_workspace(app, path) then use_session(app, sessions.new(path), true) end
             else native.ui_message(app.root, t("folders"), reason, "error") end
         end)
     end
@@ -2169,7 +2266,7 @@ function M.start(argv)
     --@effect Verifies pending work, requests confirmation and removes the selected file and mark only.
     app.remove = function(item)
         local chat = opened(app, item.id)
-        if chat and (chat.agent.running or chat.question or chat.window.images or native.ui_text(chat.window.input) ~= "") then
+        if chat and (chat.agent.running or chat.session.unsaved or chat.question or chat.window.images or native.ui_text(chat.window.input) ~= "") then
             native.ui_message(app.root, t("delete"), t("in_use"), "info")
             return
         end

@@ -6,6 +6,7 @@ Description: The agent loop. One user message starts a turn in a coroutine: call
 ]]
 
 local native = require("yaca.native")
+local media = require("yaca.media")
 local json = require("yaca.json")
 local util = require("yaca.util")
 local sched = require("yaca.sched")
@@ -27,9 +28,11 @@ local M = {}
 --@param session table Conversation record.
 --@param ui table Callbacks: optional on_submitted(text, delivery, pictures, item), on_first(ms, sample), on_text(delta), on_reasoning(delta), on_assistant_end(reply), on_tool(call, description, state, decision), on_tool_result(call, text, failed, decision, record), on_notice(text, ...), on_error(text), on_busy(busy), on_usage(session), ask(request).
 --@return table Agent state.
+--@effect Captures the workspace identity before the first user or model request.
 function M.new(settings, session, ui)
     return {
         settings = settings,
+        workspace_identity = native.fs_identity(session.workspace),
         session = session,
         ui = ui,
         guides = {}, queue = {}, inserts = {},
@@ -39,6 +42,26 @@ function M.new(settings, session, ui)
         canceller = nil,
         question = 0,
     }
+end
+
+-- Check both independent roots before relying on any absolute path.
+--@param agent table Agent bound to its original work folder and profile.
+--@return boolean True only if both storage objects are still available.
+--@effect Queries directory identities without retaining open handles.
+function M.available(agent)
+    return agent.workspace_identity ~= nil and native.fs_identity(agent.session.workspace) == agent.workspace_identity
+        and media.attached(agent.settings.data_dir, agent.settings.data_identity)
+end
+
+-- Stop the current turn before a request or tool can touch a replacement drive.
+--@param agent table Running conversation.
+--@return boolean True when the current bindings are usable.
+--@effect Marks a lost binding as a failed turn and reports it.
+local function connected(agent)
+    if M.available(agent) then return true end
+    agent.cancelled, agent.failed = true, true
+    agent.ui.on_error(media.error())
+    return false
 end
 
 -- Build the tool context handed to tool implementations.
@@ -88,14 +111,21 @@ end
 --@effect Reads file attributes without opening the document or exposing its contents.
 local function watch_targets(paths)
     local observed = {}
-    for i, path in ipairs(paths) do observed[i] = native.fs_stat(path) or false end
+    for i, path in ipairs(paths) do
+        local parent, key = media.parent(path)
+        local entry = native.fs_stat(path)
+        observed[i] = { parent = parent, key = key, entry = entry, file = entry and native.fs_identity(path) }
+    end
     -- Compare the current metadata with the proposal, including the full Windows write timestamp.
     --@param none Uses the original path order, including both names of a move.
     --@return boolean True if every metadata record still matches.
     --@effect Reads only the target attributes after the decision.
     return function()
         for i, path in ipairs(paths) do
-            local before, now = observed[i], native.fs_stat(path)
+            local target = observed[i]
+            if not target.parent or native.fs_identity(target.parent) ~= target.key then return false end
+            local before, now = target.entry, native.fs_stat(path)
+            if before and (not target.file or native.fs_identity(path) ~= target.file) then return false end
             if not before ~= not now then return false end
             if before and (before.size ~= now.size or before.dir ~= now.dir or before.reparse ~= now.reparse
                 or before.stamp ~= now.stamp) then return false end
@@ -113,6 +143,7 @@ end
 --@return boolean True when the call failed or was refused.
 --@effect Records a completed review for display only and runs permitted tools, which may change files or start processes.
 local function run_call(agent, call, context, result)
+    if not connected(agent) then return media.error(), true end
     local tool = tools.get(call.name)
     if not tool then return "Unknown tool: " .. tostring(call.name), true end
     if (call.name == "pwsh" or call.name == "powershell") and not context.shells[call.name] then
@@ -136,7 +167,6 @@ local function run_call(agent, call, context, result)
             end
         end
     end
-    local unchanged = kind == "write" and #paths > 0 and watch_targets(paths)
     local description = tool.describe(context, args)
     local decision, reason = permission.decide(agent.settings.permission, kind, paths, context.workspace, agent.settings.user_rules, call.name)
     -- Count equivalent calls across steps. Repeated actions require review even in an unattended mode.
@@ -156,12 +186,14 @@ local function run_call(agent, call, context, result)
         return "Not allowed: " .. permission.REASONS[reason] .. ".", true
     end
     if decision == "ask" or decision == "review" then
+        local unchanged = kind == "write" and #paths > 0 and watch_targets(paths)
         local mode, rules = agent.settings.permission, agent.settings.user_rules
         local request = { tool = tool.name, kind = kind, description = description,
             reason = reason, workspace = context.workspace, automatic = decision == "review",
             arguments = call.arguments, paths = paths, application = tool.name == "yaca" and args or nil }
         local answer = ask(agent, request)
         if agent.cancelled or agent.steered then return "Stopped by the user before the action ran.", true end
+        if not connected(agent) then return media.error(), true end
         if answer ~= "allow" and answer ~= "review_allow" then
             result.decision = answer == "review_deny" and answer or "deny"
             agent.ui.on_tool(call, description, "denied", result.decision)
@@ -189,9 +221,10 @@ end
 
 -- Publish a complete generation before the next action.
 --@param agent table Agent state.
+--@param reversible boolean|nil True for a newly appended user message rolled back on failure.
 --@return boolean True when it is safe to proceed.
 --@effect Waits for scheduled UI checkpoints. Reports failures before allowing another tool.
-local function save(agent)
+local function save(agent, reversible)
     if agent.turn_tick then
         agent.session.elapsed = (native.now_ms() - agent.turn_tick) & 0xffffffff
     end
@@ -204,6 +237,7 @@ local function save(agent)
     if not called then ok, err = nil, ok end
     if not ok then
         agent.save_failed = true
+        if not reversible then agent.session.unsaved = tostring(err) end
         if agent.running then agent.cancelled = true end
         agent.ui.on_error("Could not save the conversation: " .. tostring(err))
     end
@@ -336,6 +370,7 @@ end
 local function complete(agent, settings, context, hooks)
     for attempt = 1, 3 do
         if hooks.cancelled() then return nil, "cancelled" end
+        if not connected(agent) then return nil, media.error() end
         contract(agent, context)
         local messages, free = compact.request_view(agent.session.messages, agent.settings.context_window - context.overhead)
         if free < 1 then
@@ -389,7 +424,7 @@ local function append_user(agent, text, delivery)
         local cut = utf8.offset(name, 65)
         session.title = cut and name:sub(1, cut - 1) or name
     end
-    if save(agent) then
+    if save(agent, true) then
         if agent.ui.on_submitted then agent.ui.on_submitted(text, delivery, pictures, item) end
         return true
     end
@@ -423,7 +458,7 @@ local function turn(agent, hooks)
     local model_settings = config.model(settings)
     local compact_failed = false
     for step = 1, settings.max_steps do
-        if hooks.cancelled() or not guide(agent) or hooks.cancelled() then return end
+        if hooks.cancelled() or not connected(agent) or not guide(agent) or hooks.cancelled() then return end
         contract(agent, context)
         local trigger = compact.trigger(settings)
         if not compact_failed and compact.needed(session, settings.context_window, context.overhead, trigger) then
@@ -675,7 +710,7 @@ end
 --@return boolean True if a new request was started.
 --@effect Starts a normal turn. Only a truncated answer requires a new user instruction on the wire.
 function M.resume(agent, continuation)
-    if not M.can_resume(agent) then return false end
+    if not M.can_resume(agent) or agent.session.unsaved or not M.available(agent) then return false end
     if agent.session.messages[#agent.session.messages].truncated then
         if not continuation or not continuation:find("%S") then return false end
         return M.submit(agent, continuation)
@@ -691,6 +726,7 @@ end
 --@effect Saves the user's message before contacting the model and starts the turn coroutine.
 function M.submit(agent, text)
     if agent.running then return false end
+    if not M.available(agent) then agent.ui.on_error(media.error()) return false end
     if not agent.session.effort then agent.session.effort = agent.settings.effort or "default" end
     if agent.ui.yield_batch and agent.session.revision then
         return start(agent, turn, text)
@@ -705,7 +741,8 @@ end
 --@return boolean True if summarization started, false if busy or no older history exists.
 --@effect Schedules a cancellable summary and saves the revised history on success.
 function M.compact_now(agent)
-    if agent.running or not compact.can_compact(agent.session.messages) then return false end
+    if agent.running or agent.session.unsaved or not M.available(agent)
+        or not compact.can_compact(agent.session.messages) then return false end
     start(agent, compact_now)
     return true
 end

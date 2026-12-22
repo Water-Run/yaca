@@ -1126,6 +1126,16 @@ fine. If the data folder and workspace are on the same removable drive,
 yaca records the workspace by its position on that drive, and the
 conversations can still be found.
 
+Exit yaca before removing the drive. If it disconnects, reconnect the
+original drive. When a conversation is marked **Conversation not saved**,
+choose **Retry save**. This saves the conversation without contacting the
+model or running commands again. If the drive letter changed, exit after
+saving and reopen yaca from its new location.
+
+If yaca cannot match an old drive letter to a workspace, it asks you to
+choose the folder when you open the conversation. Check its contents
+first. A folder with the same name may be on another drive.
+
 If a project has moved, right-click the original folder in the tree and
 choose **Relocate**. yaca moves only the conversations and marker. Move
 the project files yourself.

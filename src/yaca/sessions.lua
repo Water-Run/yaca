@@ -1,11 +1,12 @@
 --[[
 Author: WaterRun
-Date: 2026-12-15
+Date: 2026-12-22
 File: sessions.lua
 Description: Private XML contexts in a mirror of the workspace under __yaca__\CONTEXT. A logical path is the address, not a persistent session id. No separate index or credentials are stored.
 ]]
 
 local native = require("yaca.native")
+local media = require("yaca.media")
 local util = require("yaca.util")
 local context = require("yaca.context")
 local xml = require("yaca.xml")
@@ -70,6 +71,17 @@ function M.location(id)
     return util.canonical(path), stem
 end
 
+-- Describe an orphan mirror with a label that cannot be mistaken for a Windows path.
+--@param id string Relative XML address with the file stem.
+--@return string|nil Display group for relocation only, or nil for normal or invalid addresses.
+function M.detached(id)
+    local letter, rest = id:match("^([A-Z~])\\(.+)$")
+    if not letter or (letter ~= M.portable_drive and not (letter == "~" and not M.portable_drive)) then return nil end
+    if rest:sub(1, 1) == "\\" or rest:sub(-1) == "\\" or rest:find("\\\\", 1, true) then return nil end
+    for part in rest:gmatch("[^\\]+") do if not valid(part) then return nil end end
+    return "<" .. letter .. ">:\\" .. (rest:match("^(.*)\\") or "")
+end
+
 -- Derive a transient lookup key for drafts and unreadable files without a valid saved identifier.
 --@param id string Relative Context path without extension.
 --@return string Short SHA-256 lookup value, recalculated after a move or rename.
@@ -124,16 +136,20 @@ end
 --@param directory string Portable data folder.
 --@param id string Context mirror address.
 --@param create boolean Whether to create missing mirror directories.
+--@param detached boolean|nil Permit a validated orphan source for an explicit relocation only.
 --@return string|nil Full XML file path on success.
 --@return string|nil Failure reason.
 --@effect May create directories one at a time, verifying each component.
-local function resolve(directory, id, create)
+local function resolve(directory, id, create, detached)
+    if not media.attached(directory) then return nil, media.error() end
     local workspace, name = M.location(id)
-    if not workspace then return nil, "invalid Context address" end
+    local mirror = workspace and M.mirror(workspace)
+    if detached and not create and M.detached(id) then mirror, name = id:match("^(.+)\\([^\\]+)$") end
+    if not mirror then return nil, "invalid Context address" end
     local parent = physical(directory)
     local root = native.fs_stat(parent)
     if not root or not root.dir or root.reparse then return nil, "invalid data directory" end
-    for part in ("CONTEXT\\" .. M.mirror(workspace)):gmatch("[^\\]+") do
+    for part in ("CONTEXT\\" .. mirror):gmatch("[^\\]+") do
         parent = util.join(parent, part)
         local info = native.fs_stat(parent)
         if not info and create then
@@ -221,8 +237,10 @@ end
 --@effect Moves only verified entries inside Context, with no-overwrite and reverse rollback under the mirror lock.
 local function retire_workspace(directory, workspace, expected, destination)
     local mirror = M.mirror(workspace)
+    local detached = not mirror and destination and expected[1] and M.detached(expected[1].id) == workspace
+    if detached then mirror = expected[1].id:match("^(.+)\\[^\\]+$") end
     if not mirror then return nil, "workspace_invalid" end
-    local probe, reason = resolve(directory, mirror .. "\\workspace-check", false)
+    local probe, reason = resolve(directory, mirror .. "\\workspace-check", false, detached)
     if not probe then return nil, reason end
     local parent = util.dirname(probe)
     local root = util.join(physical(directory), "CONTEXT")
@@ -231,7 +249,7 @@ local function retire_workspace(directory, workspace, expected, destination)
     if destination and (not target or target:lower() == mirror:lower()) then return nil, "workspace_invalid" end
     local confirmed, moved = {}, {}
     for _, item in ipairs(expected) do
-        local source = M.location(item.id)
+        local source = detached and M.detached(item.id) or M.location(item.id)
         if not source or source:lower() ~= workspace:lower() then return nil, "workspace_changed" end
         confirmed[item.id] = item
     end
@@ -381,6 +399,7 @@ local function checkpoint(directory, session, name, generation, now, ref)
         if not path then return nil, problem end
         return native.fs_checkpoint(path, bytes, document.revision)
     end
+    if not media.attached(directory) then return nil, media.error() end
     local job, err = native.fs_locked(util.join(physical(directory), "CONTEXT\\.workspace-lock"), launch)
     if not job then return nil, err end
     bytes = nil
@@ -389,6 +408,7 @@ local function checkpoint(directory, session, name, generation, now, ref)
     if event.type ~= "saved" then return nil, ("Context %s failed (Windows %d)"):format(event.type, event.number) end
     session.updated, session.title, session.name, session.hash = now, name, name, ref
     session.generation, session.revision = generation, event.data
+    session.unsaved = nil
     session.state = context.status(document)
     catalog[path] = nil
     return true
@@ -404,6 +424,7 @@ end
 --@effect Serializes under a writer lock, optionally awaiting a worker. Updates the generation only after commit.
 function M.save(data_dir, session, requested, background)
     if #session.messages == 0 then return true end
+    if not media.attached(data_dir) then return nil, media.error() end
     local id, old = session.id, session.id
     local parent, previous = M.location(id)
     local fork = not parent or M.mirror(parent) ~= M.mirror(session.workspace)
@@ -481,6 +502,7 @@ function M.save(data_dir, session, requested, background)
     session.id, session.updated = id, now
     session.title, session.name, session.hash = util.basename(id), util.basename(id), ref
     session.generation, session.revision = generation, revision
+    session.unsaved = nil
     session.state = context.status(session)
     catalog[prior], catalog[path] = nil, nil
     return true
@@ -505,31 +527,98 @@ function M.load(data_dir, id)
     return record
 end
 
+-- Recognize only the fixed eight-byte random suffix emitted by a rename transaction.
+--@param name string Leaf filename.
+--@return string|nil Original XML stem or nil for unrelated files.
+local function staged(name)
+    local stem, token = name:match("^(.+)%.xml%.rename%-(%x+)$")
+    if token and #token == 16 and valid(stem) then return stem end
+end
+
+-- Recover a missing original only if the entire sibling set rules out another published generation.
+--@param directory string Active profile, checked again under the mirror lock.
+--@param parent string Physical folder holding the staged XML.
+--@return table|nil New directory listing, nil on contention or ambiguity.
+--@effect Restores valid, unambiguous XMLs without replacing files or deleting unrelated stages.
+local function recover_renames(directory, parent)
+    -- Recheck disk state after serializing with writers, renames and workspace removal.
+    --@param none Uses the enclosing physical mirror and profile.
+    --@return table|nil Current directory listing, nil if a sibling cannot be identified safely.
+    --@effect Validates complete staged documents and moves only uniquely identifiable originals.
+    local function restore()
+        if not media.attached(directory) then return nil end
+        local current = native.fs_list(parent)
+        if not current then return nil end
+        local used, names, candidates = {}, {}, {}
+        for _, entry in ipairs(current) do
+            local stem = staged(entry.name)
+            local path = util.join(parent, entry.name)
+            if stem and not entry.dir and not entry.reparse then
+                local read, root = pcall(xml.read, path)
+                if read then
+                    local ok, item = pcall(context.decode, root)
+                    if ok and item.hash and item.name == stem then
+                        if candidates[item.hash] then used[item.hash] = true end
+                        names[stem] = (names[stem] or 0) + 1
+                        candidates[item.hash] = { from = path, stem = stem }
+                    end
+                end
+            elseif entry.name:lower():sub(-4) == ".xml" then
+                if entry.reparse or entry.dir then return nil end
+                local ok, item = pcall(context.header, native.fs_read(path, 8192) or "")
+                if not ok then return nil end
+                if item.hash then used[item.hash] = true end
+            end
+        end
+        for hash, entry in pairs(candidates) do
+            local to = util.join(parent, entry.stem .. ".xml")
+            if not used[hash] and names[entry.stem] == 1 and not native.fs_stat(to) and media.attached(directory) then
+                native.fs_rename(entry.from, to)
+            end
+        end
+        return (native.fs_list(parent))
+    end
+    local lock = util.join(physical(directory), "CONTEXT\\.workspace-lock")
+    return (native.fs_locked(lock, restore))
+end
+
 -- Build the disposable catalog from the mirror. Ignore locks, archive directories and links.
 --@param data_dir string Portable data folder.
 --@param limit integer|nil Maximum displayed rows.
 --@param folders table|nil Optional index of explicit registrations and directories with XML.
 --@param cooperate function|nil Optional yield point for the startup reader. Never called while holding a file lock.
 --@return table Ordered summaries with the exact relative address of each XML.
---@effect Reads up to 8192 bytes of each candidate. Malformed headers remain visible by filename.
+--@effect Reads up to 8192 bytes per ordinary XML. Checks interrupted rename stages before restoring them.
 function M.list(data_dir, limit, folders, cooperate)
+    if not media.attached(data_dir) then return {} end
     local root = util.join(physical(data_dir), "CONTEXT")
     local info = native.fs_stat(root)
     if not info or info.reparse or not info.dir then return {} end
     local result, stack, fresh = {}, { "" }, {}
     while #stack > 0 do
         if cooperate then cooperate(#result) end
+        if cooperate and not media.attached(data_dir) then return {} end
         local relative = table.remove(stack)
         local parent = util.join(root, relative)
         local entries = native.fs_list(parent)
         local workspace = M.location(relative .. "workspace-check")
+        local detached = not workspace and M.detached(relative .. "workspace-check")
+        workspace = workspace or detached
+        if workspace and entries then
+            for _, entry in ipairs(entries) do
+                if not entry.dir and not entry.reparse and staged(entry.name) then
+                    entries = recover_renames(data_dir, parent) or entries
+                    break
+                end
+            end
+        end
         local key = workspace and workspace:lower()
         for i, entry in ipairs(entries or {}) do
             if cooperate and i % 8 == 0 then cooperate(#result) end
             if not entry.reparse then
                 if entry.dir and valid(entry.name) then
                     stack[#stack + 1] = relative .. entry.name .. "\\"
-                elseif key and folders and entry.name == registration and registered(util.join(parent, entry.name), entry) then
+                elseif key and not detached and folders and entry.name == registration and registered(util.join(parent, entry.name), entry) then
                     folders[key] = workspace
                 elseif key and not entry.dir and entry.name:sub(-4):lower() == ".xml" then
                     local name = entry.name:sub(1, -5)
@@ -538,10 +627,11 @@ function M.list(data_dir, limit, folders, cooperate)
                         if folders then folders[key] = workspace end
                         local path = util.join(parent, entry.name)
                         local cached = catalog[path]
-                        if not cached or cached.stamp ~= entry.stamp or cached.size ~= entry.size then
+                        if not cached or cached.workspace ~= workspace or cached.stamp ~= entry.stamp or cached.size ~= entry.size then
                             local head = native.fs_read(path, 8192)
                             local ok, meta = pcall(context.header, head or "")
-                            cached = { id = id, workspace = workspace, hash = ok and meta.hash or M.hash(id),
+                            cached = { id = id, workspace = workspace, detached = not not detached,
+                                hash = ok and meta.hash or M.hash(id),
                                 stable = ok and meta.hash ~= nil, size = entry.size, elapsed = ok and meta.elapsed or nil,
                                 created = ok and meta.created or nil, finished = ok and meta.finished or nil,
                                 stamp = entry.stamp, title = ok and meta.title or name, updated = ok and meta.updated or entry.mtime,

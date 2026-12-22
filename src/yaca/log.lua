@@ -1,11 +1,12 @@
 --[[
 Author: WaterRun
-Date: 2026-12-13
+Date: 2026-12-22
 File: log.lua
 Description: Append-only UTF-8 activity log. Entries are constructed from fixed event names, a conversation reference and optional numeric counts. No prompts, paths, command lines or credentials are accepted.
 ]]
 
 local native = require("yaca.native")
+local media = require("yaca.media")
 local util = require("yaca.util")
 local sessions = require("yaca.sessions")
 local M = { modes = { "daily", "hourly", "size" } }
@@ -23,6 +24,7 @@ local names = { start = true, exit = true, submitted = true, completed = true, s
 --@return string|nil Creation or validation error.
 --@effect Creates only the direct LOG subdirectory when requested.
 function M.folder(settings, create)
+    if not media.attached(settings.data_dir, settings.data_identity) then return nil, media.error() end
     local path = util.join(settings.data_dir, "LOG")
     local info = native.fs_stat(path)
     if not info and create then

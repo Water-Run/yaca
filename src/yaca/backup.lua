@@ -6,6 +6,7 @@ Description: Optional XML-only backup mirror. A single Lua queue prioritizes req
 ]]
 
 local native = require("yaca.native")
+local media = require("yaca.media")
 local sched = require("yaca.sched")
 local sessions = require("yaca.sessions")
 local util = require("yaca.util")
@@ -102,8 +103,12 @@ local function next_job(app, queue)
     local item = job.item
     local relative = "CONTEXT\\" .. item.id .. ".xml"
     local root = extended(queue.root)
-    local id = native.fs_backup(extended(util.join(app.settings.data_dir, relative)),
-        util.join(root, relative), job.copy, #root)
+    local id
+    if media.attached(app.settings.data_dir, app.settings.data_identity)
+        and (queue.remote or queue.anchor and native.fs_identity(queue.anchor) == queue.identity) then
+        id = native.fs_backup(extended(util.join(app.settings.data_dir, relative)),
+            util.join(root, relative), job.copy, #root)
+    end
     queue.id, queue.active_copy = id, job.copy
     -- Publish one terminal result, leaving regular conversation storage independent of the backup.
     --@param event table Worker status and optional Win32 error.
@@ -175,7 +180,12 @@ function M.configure(app, manual)
     end
     M.stop(app)
     if root then
+        -- Network probes belong to the existing timed worker, never the window thread.
+        local remote = root:sub(1, 2) == "\\\\" or native.fs_drive_info(root:sub(1, 3)).kind == "remote"
+        local anchor, identity
+        if not remote then anchor, identity = media.parent(root) end
         app.backups = { root = root, directory = settings.backup_dir, manual = not settings.backup,
+            remote = remote, anchor = anchor, identity = identity,
             records = {}, checks = {}, writes = {} }
         if settings.backup then M.request(app, app.catalog, false) end
     end
