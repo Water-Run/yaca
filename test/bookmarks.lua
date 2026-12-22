@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-13
+Date: 2026-12-22
 File: bookmarks.lua
 Description: Test pinned conversation order on a live private desktop, including filtered drag, cancellation, draft isolation, original workspace paths and a fresh restart.
 ]]
@@ -49,7 +49,8 @@ f.case("Bookmark layout and stable drag", function(root, data)
     local recent = f.session(data, root, "Ordinary recent chat")
     local prefs = assert(config.load(data))
     assert(config.change(prefs, { marked = marks, animate = true }))
-    f.start(root, root)
+    -- Keep the process directory stable for input services which can outlive this private desktop.
+    f.wire.start(root .. "\\yaca.exe", native.fs_full_path("build"), '"' .. root .. '"')
     local main = f.control(nil, nil, "New chat  -  yaca")
     local input = f.control(main, "Edit")
     op(input, "text", "Keep this draft")
@@ -59,11 +60,20 @@ f.case("Bookmark layout and stable drag", function(root, data)
     assert(op(pins, "option", 5):find(recent.title, 1, true))
     assert(f.find(dock, "Button", "Recent and marked"))
     f.click(dock, "Recent and marked")
-    f.wait(280)
-    assert(not f.find(dock, "ListBox") and f.find(dock, "SysTreeView32"))
+    -- Wait for the folded end state instead of sampling during the transition.
+    --@param none Captures the private navigation dock.
+    --@return boolean True when only the tree remains visible.
+    f.until_ready(function()
+        return not f.find(dock, "ListBox") and f.find(dock, "SysTreeView32") ~= nil
+    end, "recent list collapsed with tree visible", 5000)
     f.click(dock, "Recent and marked")
+    -- The drag target must be visible again and large enough to accept a pointer.
+    --@param none Captures the list with five synthetic rows.
+    --@return boolean True when its first row can receive input.
+    f.until_ready(function()
+        return f.find(dock, "ListBox") == pins and op(pins, "count") == 5 and op(pins, "point", 0, 25, 20) == 1
+    end, "recent list restored", 5000)
     f.wait(280)
-    assert(op(pins, "count") == 5)
     if arg[2] then
         f.wait(350)
         local w, h, rgb = f.wire.capture(main)
@@ -95,7 +105,7 @@ f.case("Bookmark layout and stable drag", function(root, data)
     op(main, "close")
     f.exit(0)
     f.wire.finish()
-    f.start(root, root)
+    f.wire.start(root .. "\\yaca.exe", native.fs_full_path("build"), '"' .. root .. '"')
     main = f.control(nil, nil, "New chat  -  yaca")
     pins = f.control(f.control(main, nil, "Navigation"), "ListBox")
     assert(op(pins, "point", 1, 28, 21) == 1)

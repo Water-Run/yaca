@@ -144,6 +144,7 @@ build/host/lua.exe test/cli.lua build/out/yaca.exe
 build/host/lua.exe test/stop.lua build/out/yaca.exe
 build/host/lua.exe test/stop_job.lua build/out/yaca.exe
 build/host/lua.exe -E -e "require('yaca.test').isolate('.',true)" test/agent_contract.lua build/out/yaca.exe
+build/host/lua.exe -E -e "require('yaca.test').isolate('.',true)" test/data_ui.lua build/out/yaca.exe
 build/host/lua.exe test/window.lua build/out/yaca.exe
 build/host/lua.exe test/recovery.lua build/out/yaca.exe
 build/host/lua.exe test/timeline.lua build/out/yaca.exe

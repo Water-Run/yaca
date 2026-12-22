@@ -923,6 +923,11 @@ function M.preflight(app)
         end
     end
     if app.backups and (app.backups.active_copy or #app.backups.writes > 0) then active[#active + 1] = t("restart_backup") end
+    for _, view in pairs(app.trials or {}) do
+        local title = t("trial") .. "  ·  " .. view.current_model
+        if view.active then active[#active + 1] = title
+        elseif native.ui_text(view.input) ~= "" then pending[#pending + 1] = title end
+    end
     if #active > 0 then return t("restart_busy", "\n\n" .. table.concat(active, "\n")) end
     if #pending > 0 then return nil, t("restart_pending", table.concat(pending, ", ")) end
 end
@@ -1716,6 +1721,9 @@ function M.quit(app, confirmed)
             pending = true
         end
     end
+    for _, view in pairs(app.trials or {}) do
+        if view.active or native.ui_text(view.input) ~= "" then pending = true break end
+    end
     if not confirmed and (pending or app.settings.confirm_exit) and
         native.ui_message(app.root, t("app_title"), t(pending and "exit_pending" or "exit_prompt"), "yesno") ~= "yes" then return end
     if app.backups and not confirmed and (app.backups.active_copy or #app.backups.writes > 0)
@@ -2072,10 +2080,10 @@ function M.start(argv)
             return false
         end
         local marks, folders = {}, {}
-        for hash in pairs(settings.marked) do marks[hash] = true end
+        for hash, rank in pairs(settings.marked) do marks[hash] = rank end
         for _, item in ipairs(group.items) do
             if destination and not item.stable and marks[item.hash] then
-                marks[sessions.hash(sessions.mirror(destination) .. "\\" .. util.basename(item.id))] = true
+                marks[sessions.hash(sessions.mirror(destination) .. "\\" .. util.basename(item.id))] = marks[item.hash]
             end
             if not destination or not item.stable then marks[item.hash] = nil end
             log.write(settings, destination and "relocated" or "deleted", item)
@@ -2165,7 +2173,7 @@ function M.start(argv)
         local ok, err = sessions.delete(settings.data_dir, item.id)
         if not ok then native.ui_message(app.root, t("delete"), tostring(err), "error") return end
         if chat then discard(chat) end
-        log.write(settings, "deleted", item.id)
+        log.write(settings, "deleted", item)
         navigation.mark(app, item, true)
         navigation.refresh(app)
     end

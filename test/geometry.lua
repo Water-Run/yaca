@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-13
+Date: 2026-12-22
 File: geometry.lua
 Description: Validate actual client coordinates and pointer reachability of connection actions after key protection, resizing and conditional field changes. Optional screenshots contain synthetic data only.
 ]]
@@ -64,7 +64,8 @@ for _, language in ipairs({ "zh", "en" }) do
     f.case("Reachable model actions " .. language, function(root, data)
         f.configure(data, nil, nil, language)
         assert(config.change(assert(config.load(data)), { theme = language == "zh" and "light" or "dark", animate = true }))
-        f.start(root, root)
+        -- A Windows input service can outlive the form. Keep its inherited directory stable.
+        f.wire.start(root .. "\\yaca.exe", native.fs_full_path("build"), '"' .. root .. '"')
         local main = f.control(nil, nil, t("new") .. "  -  yaca")
         local dpi, failed = op(main, "dpi"), 0
         local home = f.menu(main, 1209, t("connections"))

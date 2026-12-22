@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-15
+Date: 2026-12-22
 File: viewer.lua
 Description: Read-only code and text pages with on-demand file access and optional syntax highlighting.
 ]]
@@ -50,14 +50,16 @@ local function prefix(raw, encoding)
 end
 
 -- Read one bounded page. Retain only the visible text and offsets for pages reached so far.
---@param doc table File path, established encoding and previously visited page boundaries.
+--@param doc table File path, generation, established encoding and previously visited page boundaries.
 --@param number integer One-based destination page, initially one.
 --@return boolean|nil True on success. Failure leaves the displayed page intact.
---@return string|nil Localized message key for an unreadable file or binary data.
+--@return string|nil Message key for a changed or unreadable file, or binary data.
 --@effect Reads at most PAGE bytes and records the next byte offset and line number.
 function M.page(doc, number)
     local start = doc.pages[number]
-    local raw, size = native.fs_read_at(doc.path, start.offset, M.PAGE)
+    local raw, size, identity, stamp = native.fs_read_at(doc.path, start.offset, M.PAGE)
+    if raw and doc.size and (identity ~= doc.identity or size < doc.size
+        or size == doc.size and stamp ~= doc.stamp) then return nil, "viewer_changed" end
     if not raw or (#raw == 0 and number > 1) or (#raw < M.PAGE and start.offset + #raw < size) then
         return nil, "viewer_missing"
     end
@@ -77,6 +79,7 @@ function M.page(doc, number)
     local _, breaks = text:gsub("\n", "")
     local stop = start.offset + #raw
     doc.page, doc.size, doc.text, doc.encoding = number, size, text, name
+    doc.identity, doc.stamp = identity, stamp
     doc.shown = math.max(1, breaks + (text:sub(-1) == "\n" and 0 or 1))
     doc.progress = size == 0 and 100 or stop * 100 // size
     doc.pages[number + 1] = more and { offset = stop, line = start.line + breaks } or nil

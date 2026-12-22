@@ -61,13 +61,12 @@ function M.order(value, defaults)
     return { table.unpack(defaults) }
 end
 
--- Find the data folder beside the executable.
+-- Use the startup location when one was selected, otherwise default to the portable folder.
 --@param none No arguments.
---@return string Absolute path of the __yaca__ folder (not created here).
+--@return string Absolute data path, without creating any file.
 --@error Raises the native error when the executable's location cannot be determined.
 function M.data_dir()
-    local current = require("yaca.datadir").current
-    if current then return current.dir end
+    if M.location then return M.location.dir end
     local exe = assert(native.fs_exe_path())
     return util.join(util.dirname(exe), "__yaca__")
 end

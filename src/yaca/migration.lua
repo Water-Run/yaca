@@ -1,0 +1,193 @@
+--[[
+Author: WaterRun
+Date: 2026-12-22
+File: migration.lua
+Description: Transfer an entire profile using exclusive staging files, exact byte checks and a configuration published last. Rollback never traverses an existing user tree.
+]]
+
+local native = require("yaca.native")
+local util = require("yaca.util")
+local join = util.join
+local M = {}
+
+-- Use wide extended paths for histories whose directory mirrors exceed MAX_PATH.
+--@param path string Canonical absolute drive or UNC path.
+--@return string Native path for the transfer.
+local function extended(path)
+    if path:sub(1, 4) == "\\\\?\\" then return path end
+    if path:sub(1, 2) == "\\\\" then return "\\\\?\\UNC\\" .. path:sub(3) end
+    return "\\\\?\\" .. path
+end
+
+-- Reject redirected or non-directory ancestors before creating a destination.
+--@param path string Absolute canonical destination.
+--@return boolean True if every existing component is an ordinary directory.
+--@effect Queries directory attributes without creating any entry.
+function M.ordinary(path)
+    local current = path
+    while current do
+        local entry = native.fs_stat(current)
+        if entry and (entry.reparse or not entry.dir) then return false end
+        if current:match("^%a:\\$") or current:match("^\\\\[^\\]+\\[^\\]+\\?$") then return true end
+        local parent = util.dirname(current)
+        if parent == current then return false end
+        current = parent
+    end
+    return false
+end
+
+-- Compare a staged copy with the same source revision in bounded blocks.
+--@param file table Source, destination, original size and write timestamp.
+--@return boolean True only if both files match byte for byte and no page changed.
+--@effect Opens and closes one handle for each page.
+local function identical(file)
+    local offset = 0
+    repeat
+        local a, size, _, stamp = native.fs_read_at(file.source, offset, 262144)
+        if not a or size ~= file.size or stamp ~= file.stamp then return false end
+        local b, copied = native.fs_read_at(file.path, offset, 262144)
+        if a ~= b or copied ~= size or (#a == 0 and offset < size) then return false end
+        offset = offset + #a
+    until offset >= file.size
+    return true
+end
+
+-- Remove only files created by this attempt and only directories that remain empty.
+--@param move table Private transfer journal, also valid after a partially completed copy.
+--@return string|nil First entry kept because it changed or could not be removed.
+--@effect Removes unchanged private copies, in reverse order, without following links.
+function M.rollback(move)
+    local kept
+    for i = #move.files, 1, -1 do
+        local file = move.files[i]
+        local entry = native.fs_stat(file.path)
+        if entry and (entry.reparse or entry.dir or entry.stamp ~= file.copied or entry.size ~= file.size
+            or not native.fs_remove(file.path)) then kept = kept or file.path end
+    end
+    for i = #move.directories, 1, -1 do
+        local path = move.directories[i]
+        local entry = native.fs_stat(path)
+        if entry and (entry.reparse or not entry.dir or not native.fs_remove(path)) then kept = kept or path end
+    end
+    return kept
+end
+
+-- Create a missing directory path exclusively and remember only directories this operation created.
+--@param move table Current transfer journal.
+--@param path string Absolute target directory.
+--@return boolean True when the requested directory exists and is not a reparse point.
+--@effect May create empty parent directories.
+local function ensure(move, path)
+    local missing = {}
+    while true do
+        if path:match("^\\\\%?\\%a:$") then path = path .. "\\" end
+        local entry = native.fs_stat(path)
+        if entry then
+            if not entry.dir or entry.reparse then return false end
+            break
+        end
+        local parent = util.dirname(path)
+        if parent == path or path:match("^\\\\%?\\%a:\\$") or path:match("^\\\\%?\\UNC\\[^\\]+\\[^\\]+\\?$") then return false end
+        missing[#missing + 1], path = path, parent
+    end
+    for i = #missing, 1, -1 do
+        if not native.fs_mkdir(missing[i], true) then return false end
+        move.directories[#move.directories + 1] = missing[i]
+    end
+    return true
+end
+
+-- Check an unconfigured target without traversing arbitrary non-profile subtrees.
+--@param target string Destination root.
+--@param directories table Map of canonical destination directories in the source manifest.
+--@return string|nil First foreign entry or unreadable directory.
+--@effect Enumerates only existing directories required for this transfer.
+local function conflict(target, directories)
+    local stack = {target}
+    while #stack > 0 do
+        local current = table.remove(stack)
+        local entries = native.fs_list(current)
+        if not entries then return current end
+        for _, entry in ipairs(entries) do
+            local path = join(current, entry.name)
+            if entry.reparse or not entry.dir or not directories[path:lower()] then return path end
+            stack[#stack + 1] = path
+        end
+    end
+end
+
+-- Copy real directories, including workspaces whose names are normally excluded from search.
+--@param move table Journal for the caller to unwind on any failure.
+--@param from string Current canonical data folder.
+--@param to string Empty or new canonical destination.
+--@param letter string|nil Source removable drive letter for expanding the tilde mirror.
+--@return boolean|nil True after the complete configuration is published, otherwise nil.
+--@return string|nil Failure category.
+--@return string|nil Path involved in a failure.
+--@effect Publishes checked ordinary files without replacement and leaves a rollback journal.
+--@error Propagates unexpected native exceptions to the transaction owner.
+function M.copy(move, from, to, letter)
+    local source, target = extended(from), extended(to)
+    local queue = { { source = source, target = target } }
+    local dirs, files, config = {}, {}, nil
+    local index = 1
+    while index <= #queue do
+        local folder = queue[index]
+        index = index + 1
+        local entries = native.fs_list(folder.source)
+        if not entries then return nil, "copy", folder.source end
+        folder.count = #entries
+        for _, entry in ipairs(entries) do
+            local path = join(folder.source, entry.name)
+            if entry.reparse then return nil, "link", path end
+            local name = entry.name
+            if folder.context and name == "~" and letter then name = letter end
+            local dest = join(folder.target, name)
+            if entry.dir then
+                if dirs[dest:lower()] then return nil, "conflict", dest end
+                dirs[dest:lower()] = true
+                queue[#queue + 1] = { source = path, target = dest,
+                    context = folder.source == source and name:lower() == "context" }
+            else
+                local file = { source = path, target = dest, size = entry.size, stamp = entry.stamp }
+                if folder.source == source and name:lower() == "config.ini" then config = file
+                else files[#files + 1] = file end
+            end
+        end
+    end
+    if not config then return nil, "invalid", from end
+    files[#files + 1] = config
+    if not ensure(move, target) then return nil, "create", to end
+    local foreign = conflict(target, dirs)
+    if foreign then return nil, "conflict", foreign end
+    local stage = join(target, ".yaca-copy-" .. util.hex(native.random_bytes(8)))
+    if not native.fs_mkdir(stage, true) then return nil, "create", stage end
+    move.directories[#move.directories + 1] = stage
+    for i, file in ipairs(files) do
+        file.path = join(stage, tostring(i))
+        if not native.fs_copy_new(file.source, file.path) then return nil, "copy", file.source end
+        move.files[#move.files + 1] = file
+        local entry = native.fs_stat(file.path)
+        file.copied = entry and entry.stamp
+        if not entry or entry.reparse or not identical(file) then return nil, "copy", file.source end
+    end
+    for i, folder in ipairs(queue) do
+        -- Check for additions and removals before publishing the files from the initial scan.
+        local info = native.fs_stat(folder.source)
+        local entries = info and info.dir and not info.reparse and native.fs_list(folder.source)
+        if not entries or #entries ~= folder.count then return nil, "copy", folder.source end
+        if i > 1 and not ensure(move, folder.target) then return nil, "create", folder.target end
+    end
+    for _, file in ipairs(files) do
+        local current = native.fs_stat(file.source)
+        if not current or current.reparse or current.size ~= file.size or current.stamp ~= file.stamp then
+            return nil, "copy", file.source
+        end
+        if not native.fs_rename(file.path, file.target) then return nil, "conflict", file.target end
+        file.path = file.target
+    end
+    if not native.fs_remove(stage) then return nil, "copy", stage end
+    return true
+end
+
+return M

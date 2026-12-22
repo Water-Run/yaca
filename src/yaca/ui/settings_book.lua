@@ -375,10 +375,10 @@ yaca 的设置、对话、日志和归档都保存在一个数据文件夹中。
 1. 在 **数据位置** 中选择新的位置；选择 **自定义文件夹** 时填写完整路径。
 2. 点击 **切换并重启**，核对提示中的目标路径后确认。
 
-程序把全部数据复制到新位置（目标已有 yaca 数据时直接使用它），把原来的
-`__yaca__` 或本机目录改名为“原名.moved-日期-时间”保留作备份，然后重新启动。
-从自定义文件夹切出时，原文件夹保持不动，只删除 `yaca-data.txt`。核对新位置
-无误后，可以自行删除备份。
+已有可用的 yaca 数据时直接使用，不合并两个目录。要复制当前数据，请选择
+新的或空的文件夹。程序核对副本后将原来的 `__yaca__` 或本机目录改名为
+“原名.moved-日期-时间”，然后重新启动。自定义文件夹保持不动。
+如果用 `--data` 启动后无法切换，请按正常方式启动再设置。
 
 ## 随 U 盘使用
 - 选择 **原地（随程序）**，退出 yaca 之后再拔出 U 盘。
@@ -431,11 +431,11 @@ data, the settings page lists its path; yaca never merges or deletes it.
 2. Click **Switch and restart**, check the target path in the message and
    confirm.
 
-yaca copies all data to the new location (or uses the yaca data already
-there), renames the old `__yaca__` or user folder to "name.moved-date-time" as
-a backup and restarts. When leaving a chosen folder, that folder stays as it
-is and only `yaca-data.txt` is removed. Once the new location is verified, you
-may delete the backup yourself.
+An existing yaca profile is used directly. The folders are not merged.
+To copy the current profile, choose a new or empty folder. After verifying
+the copy, yaca renames the old `__yaca__` or user folder to
+"name.moved-date-time" and restarts. A custom folder stays in place.
+If you cannot switch after starting with `--data`, start normally first.
 
 ## Working from a USB drive
 - Select **Beside the program**, and exit yaca before removing the drive.

@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-15
+Date: 2026-12-22
 File: tabs.lua
 Description: Verify tab dragging, order, drafts, guide navigation, closing, code and text paging and Markdown preview in a disposable, private yaca copy.
 ]]
@@ -97,7 +97,11 @@ f.case("View code/text preserves the source through preview and cancel", functio
     local main = f.control(nil, nil, "New chat  -  yaca")
     f.menu(main, 1036)
     f.browse("View code/text", nil)
-    f.wait(200)
+    -- The picker can disappear before Windows re-enables its owner on the test desktop.
+    --@param none Captures the original application frame.
+    --@return boolean True once the frame accepts another menu command.
+    f.until_ready(function() return op(main, "enabled") == 1 end, "file picker returned control to the frame")
+    op(main, "sync")
     assert(f.control(nil, nil, "New chat  -  yaca") == main)
     f.menu(main, 1036)
     f.browse("View code/text", file)

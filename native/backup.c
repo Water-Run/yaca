@@ -1,6 +1,6 @@
 /*
 Author: WaterRun
-Date: 2026-12-12
+Date: 2026-12-22
 File: backup.c
 Description: Background comparison and atomic publication of a single portable conversation XML. Never copies configuration, credentials or working files.
 */
@@ -13,12 +13,14 @@ Description: Background comparison and atomic publication of a single portable c
  * @field id LONG Event identity, zero for an available worker slot.
  * @field cancelled LONG Cancellation request from the UI.
  * @field copy int Nonzero to create or refresh the backup.
+ * @field root_units int UTF-16 length of the instance root before the CONTEXT suffix.
  * @field source WCHAR* Existing absolute extended path of the conversation XML.
  * @field target WCHAR* Validated extended path in the instance backup mirror.
  */
 typedef struct backup_job {
   volatile LONG id, cancelled;
   int copy;
+  int root_units;
   WCHAR *source, *target;
 } backup_job;
 
@@ -102,6 +104,81 @@ static DWORD transfer(backup_job *job, HANDLE input, HANDLE other, int write)
   return ERROR_CANCELLED;
 }
 
+/* Read the stable identifier in the canonical header emitted by context.lua.
+ * @param file HANDLE Open bounded XML snapshot.
+ * @param id char* Output storage for exactly 16 uppercase hexadecimal characters and a terminator.
+ * @return DWORD result Zero for a recognized identifier, otherwise a file or format error.
+ * @effect Repositions the file for reading and leaves it at the start on success.
+ */
+static DWORD read_identity(HANDLE file, char *id)
+{
+  char head[8193];
+  DWORD got;
+  if (SetFilePointer(file, 0, NULL, FILE_BEGIN) == INVALID_SET_FILE_POINTER ||
+      !ReadFile(file, head, sizeof(head) - 1, &got, NULL)) return GetLastError();
+  head[got] = 0;
+  const char *name = strstr(head, "<Header><Name>");
+  const char *value = name ? strchr(name + strlen("<Header><Name>"), '<') : NULL;
+  if (!value || strncmp(value, "</Name><Id>", strlen("</Name><Id>"))) return ERROR_INVALID_DATA;
+  value += strlen("</Name><Id>");
+  if (strspn(value, "0123456789ABCDEF") != 16 || strncmp(value + 16, "</Id><CreatedAt>", strlen("</Id><CreatedAt>")))
+    return ERROR_INVALID_DATA;
+  memcpy(id, value, 16);
+  id[16] = 0;
+  if (SetFilePointer(file, 0, NULL, FILE_BEGIN) == INVALID_SET_FILE_POINTER) return GetLastError();
+  return ERROR_SUCCESS;
+}
+
+/* Save an older conversation under Retained\<id>\CONTEXT before its title is reused.
+ * @param job backup_job* Active writer holding the normal destination lock.
+ * @param input HANDLE Freshly verified source XML.
+ * @param previous HANDLE Existing destination snapshot.
+ * @return DWORD result Zero for the same identity or an independently verified retained copy.
+ * @effect Never replaces a retained file. Unknown identities or any copy failure block publication.
+ * @ownership Releases the temporary path and its own handles. The caller owns both snapshots.
+ */
+static DWORD retain_previous(backup_job *job, HANDLE input, HANDLE previous)
+{
+  char incoming[17], prior[17];
+  DWORD err = read_identity(input, incoming);
+  if (!err) err = read_identity(previous, prior);
+  if (err || !strcmp(incoming, prior)) return err;
+  size_t root = (size_t)job->root_units;
+  WCHAR *path = malloc((wcslen(job->target) + 32) * sizeof(WCHAR));
+  if (!path) return ERROR_NOT_ENOUGH_MEMORY;
+  memcpy(path, job->target, root * sizeof(WCHAR));
+  wcscpy(path + root, L"\\Retained\\");
+  WCHAR *name = path + wcslen(path);
+  for (int i = 0; i < 16; ++i) name[i] = (WCHAR)prior[i];
+  wcscpy(name + 16, job->target + root);
+  err = parents(path, 1);
+  int created = 0;
+  if (!err) {
+    HANDLE copy = CreateFileW(path, GENERIC_WRITE, 0, NULL, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (copy != INVALID_HANDLE_VALUE) {
+      created = 1;
+      err = transfer(job, previous, copy, 1);
+      if (!err && !FlushFileBuffers(copy)) err = GetLastError();
+      CloseHandle(copy);
+      if (!err && SetFilePointer(previous, 0, NULL, FILE_BEGIN) == INVALID_SET_FILE_POINTER) err = GetLastError();
+    } else {
+      err = GetLastError();
+      if (err == ERROR_FILE_EXISTS) err = 0;
+    }
+  }
+  if (!err) {
+    HANDLE check = snapshot(path);
+    if (check == INVALID_HANDLE_VALUE) err = GetLastError();
+    else {
+      err = transfer(job, previous, check, 0);
+      CloseHandle(check);
+    }
+  }
+  if (err && created) DeleteFileW(path);
+  free(path);
+  return err;
+}
+
 /* Serialize backup writers for one destination and swap in the private temporary only after verification.
  * @param job backup_job* Current slot.
  * @param state const_char** Output status for the UI event.
@@ -169,7 +246,21 @@ static DWORD synchronize(backup_job *job, const char **state)
   other = INVALID_HANDLE_VALUE;
   if (err == ERROR_CRC) { err = 0; *state = "stale"; goto done; }
   if (err || job->cancelled) { if (!err) err = ERROR_CANCELLED; goto done; }
-  if (!MoveFileExW(side, job->target, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) err = GetLastError();
+  other = snapshot(job->target);
+  DWORD flags = MOVEFILE_WRITE_THROUGH;
+  if (other != INVALID_HANDLE_VALUE) {
+    err = retain_previous(job, input, other);
+    /* The destination must be closed before MoveFileExW on older file systems. */
+    CloseHandle(other);
+    other = INVALID_HANDLE_VALUE;
+    if (err) goto done;
+    flags |= MOVEFILE_REPLACE_EXISTING;
+  } else if (GetLastError() != ERROR_FILE_NOT_FOUND) {
+    err = GetLastError();
+    goto done;
+  }
+  if (job->cancelled) { err = ERROR_CANCELLED; goto done; }
+  if (!MoveFileExW(side, job->target, flags)) err = GetLastError();
   else { *state = "synced"; temporary = 0; }
 done:
   if (other != INVALID_HANDLE_VALUE) CloseHandle(other);
@@ -198,15 +289,22 @@ static DWORD WINAPI backup_worker(LPVOID argument)
   return 0;
 }
 
-/* Lua: fs_backup(source, target, copy) starts one bounded snapshot operation.
- * @param L lua_State* Extended XML source, destination and true for publication.
+/* Lua: fs_backup(source, target, copy, root_bytes) starts one bounded snapshot operation.
+ * @param L lua_State* Extended XML source, destination, publication flag and UTF-8 length of the instance root.
  * @return int result Worker id or nil and the Windows error diagnostic.
  * @effect Starts a worker without probing network paths on the window thread.
  * @ownership Transfers both allocated paths to the worker. Closes the thread handle.
- * @error Raises on non-string path arguments.
+ * @error Raises on invalid paths or a root boundary outside the CONTEXT mirror.
  */
 static int l_backup(lua_State *L)
 {
+  size_t length;
+  const char *path = luaL_checklstring(L, 2, &length);
+  lua_Integer root = luaL_checkinteger(L, 4);
+  luaL_argcheck(L, root > 0 && root < 131072 && (size_t)root < length &&
+      !strncmp(path + root, "\\CONTEXT\\", 9), 4, "invalid mirror root");
+  int units = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, (int)root, NULL, 0);
+  luaL_argcheck(L, units > 0, 4, "invalid mirror path");
   WCHAR *target;
   WCHAR *source = yaca_check_wide_pair(L, 1, 2, &target);
   DWORD error = ERROR_BUSY;
@@ -218,6 +316,7 @@ static int l_backup(lua_State *L)
     job->target = target;
     job->cancelled = 0;
     job->copy = lua_toboolean(L, 3);
+    job->root_units = units;
     HANDLE thread = CreateThread(NULL, 0, backup_worker, job, 0, NULL);
     if (thread) { CloseHandle(thread); lua_pushinteger(L, id); return 1; }
     error = GetLastError();

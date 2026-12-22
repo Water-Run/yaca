@@ -1130,10 +1130,15 @@ the project files yourself.
    external backups remain.
 
 To change the data folder, make your choice under **Data location** and
-click **Switch and restart**. If the destination already holds yaca
-data, that data is used. Otherwise the current data is copied there. The
-previous folder beside the program or for the local user is renamed and
-kept as a backup. A custom folder is left as it is.
+click **Switch and restart**. An existing yaca profile is used directly.
+The two folders are never merged. To copy the current profile, choose a
+new or empty folder. The previous folder beside the program or for the
+local user is renamed and kept as a backup. A custom folder stays in place.
+
+If you cannot switch after starting with ``--data``, exit and start normally
+before choosing the data folder. When copying from a USB drive to local
+storage, workspaces on that drive keep its current letter. Use **Relocate**
+if the letter changes.
 
 **Restore defaults…** renames ``config.ini`` and creates a new one with
 the default settings. Model connections have to be set up again.
@@ -1174,10 +1179,14 @@ means the two were identical byte for byte at the last check. Each
 combination of computer and data folder has its own set of backups.
 Click **Open backup folder** to see where it is.
 
-Only the latest backup of each conversation is kept, and it remains
-after the original is deleted. To restore one, exit any yaca using this
-data folder, move away the file with the same name, and copy the XML
-from the backup to the same place under ``CONTEXT``.
+Backing up a conversation again updates its copy. Deleting the original
+leaves the backup in place. If a new chat in the same workspace uses the
+old title, the earlier copy is kept under ``Retained`` in a folder named
+after the original chat ID.
+
+To restore a chat, exit any yaca using this data folder, move aside any
+file with the same name and copy the XML from the selected backup's
+``CONTEXT`` folder, keeping the same directory structure.
 
    **Caution**  Backups don't include model settings, activity logs or
    workspace files, but conversations may contain code, logs and tool

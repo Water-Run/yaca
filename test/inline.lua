@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-14
+Date: 2026-12-22
 File: inline.lua
 Description: Test a conversation-owned permission request under resize, tab switching, keyboard entry and inspection. Sample the actual painted countdown pixels in a private application instance.
 ]]
@@ -68,7 +68,8 @@ for _, language in ipairs({ "en", "zh" }) do
     f.case("Inline decision geometry " .. language, function(root, data)
         f.configure(data, f.wire.listen(), nil, language)
         assert(config.change(assert(config.load(data)), { animate = true, theme = language == "zh" and "dark" or "light" }))
-        f.start(root, root)
+        -- Keep the workspace private without giving its directory to a long-lived input service.
+        f.wire.start(root .. "\\yaca.exe", native.fs_full_path("build"), '"' .. root .. '"')
         local main = f.control(nil, nil, t("new") .. "  -  yaca")
         local dpi = op(main, "dpi")
         local page = f.menu(main, 1011, t("permission_modes"))

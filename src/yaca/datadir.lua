@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-15
+Date: 2026-12-22
 File: datadir.lua
 Description: Where yaca keeps its data. Startup looks, in order, at a --data argument, the __yaca__ folder beside the program, a yaca-data.txt pointer beside the program and the user's local application data folder; a first run settles beside the program when it can write there. Switching copies the data, keeps the old folder renamed as a backup and restarts; a factory reset sets config.ini aside.
 ]]
@@ -8,6 +8,7 @@ Description: Where yaca keeps its data. Startup looks, in order, at a --data arg
 local native = require("yaca.native")
 local util = require("yaca.util")
 local fsx = require("yaca.fsx")
+local config = require("yaca.config")
 local M = { current = nil }
 
 -- The fixed places yaca considers, computed from the running program.
@@ -33,7 +34,7 @@ end
 --@param probe boolean|nil True for a command-line query: create nothing and return nil when no data folder exists.
 --@return table|nil {mode, dir, reason, others, candidates}, or nil when a query has no valid target.
 --@error Rejects a missing, repeated or unusable explicit data path on interactive startup.
---@effect May create the portable folder on a first run, and records the result in M.current.
+--@effect May create the portable folder on a first run. Shares the selected location with config.
 function M.locate(argv, probe)
     local places, result = M.candidates(), nil
     for i = 1, #argv do
@@ -81,63 +82,102 @@ function M.locate(argv, probe)
     end
     result.candidates = places
     M.current = result
+    config.location = result
     return result
 end
 
--- Copy every file of a data folder into a new one, creating directories as needed.
---@param from string Current data folder.
---@param to string Empty or new target folder.
---@return boolean True when all files were written.
---@return string|nil First file that could not be copied.
---@effect Writes files below the target.
-local function copy_tree(from, to)
-    local failed
-    -- Copy one file below the source to the same relative place in the target.
-    --@param path string Absolute source path.
-    --@param entry table Directory entry.
-    --@return boolean False to stop after a failure.
-    fsx.walk(from, function(path, entry)
-        if entry.dir then return true end
-        local target = util.join(to, path:sub(#from + 2))
-        local bytes = fsx.mkdirs(util.dirname(target)) and native.fs_read(path)
-        if not bytes or not native.fs_write(target, bytes) then failed = target return false end
-        return true
-    end)
-    return failed == nil, failed
+-- Commit the startup pointer only after the selected data root is ready.
+--@param pointer string Fixed yaca-data.txt location.
+--@param bytes string|nil Pointer bytes to install, or nil to remove it.
+--@param previous string|nil Exact prior bytes, nil for an absent pointer.
+--@return boolean|nil True when unchanged or committed, otherwise nil.
+--@effect Replaces or removes only the known regular pointer file.
+local function publish(pointer, bytes, previous)
+    if bytes == previous then return true end
+    local entry = native.fs_stat(pointer)
+    if previous then
+        if not entry or entry.dir or entry.reparse or native.fs_read(pointer, 4097) ~= previous then return nil end
+    elseif entry then return nil end
+    if bytes then return (native.fs_write(pointer, bytes, not previous)) end
+    return (native.fs_remove(pointer))
 end
 
--- Move the data to another place for the next start: copy it unless the target already holds yaca
--- data, rename the old standard folder so startup no longer finds it, and maintain the pointer file.
+-- Switch the startup location after a checked copy or reuse of a valid existing profile.
 --@param mode string portable, device or custom.
---@param custom string|nil Target folder for the custom mode.
---@return string|nil New data folder, or nil on failure.
---@return string Outcome: copied or reused, or the failing step on failure.
---@return string|nil Detail such as the file that could not be copied.
---@effect Writes the target, renames the old folder and writes or removes yaca-data.txt.
+--@param custom string|nil Absolute path for a custom location.
+--@return string|nil Destination on success.
+--@return string Copy or reuse result, or the step that failed.
+--@return string|nil Affected path or rollback diagnostic.
+--@effect Validates startup precedence, publishes a checked profile, then changes the pointer
+-- and retires the old standard directory. Failures unwind only this attempt's files.
+--@error Raises if location discovery was never performed.
 function M.relocate(mode, custom)
     local now = assert(M.current, "data folder not located")
     local places = now.candidates
-    local target = mode == "portable" and places.portable or mode == "device" and places.device or custom
-    if not target or not util.is_absolute(target) then return nil, "unavailable" end
+    local target = mode == "portable" and places.portable or mode == "device" and places.device
+        or mode == "custom" and custom
+    if not target or not util.is_absolute(target) or target:find('[%c"<>|*?]') then return nil, "unavailable" end
     target = util.canonical(target)
     if target:lower() == now.dir:lower() then return nil, "same" end
-    if (target:lower() .. "\\"):sub(1, #now.dir + 1) == now.dir:lower() .. "\\" then return nil, "inside" end
-    local reused = native.fs_stat(util.join(target, "config.ini")) ~= nil
-    if not reused then
-        if not fsx.mkdirs(target) then return nil, "create", target end
-        local ok, where = copy_tree(now.dir, target)
-        if not ok then return nil, "copy", where end
+    if util.is_within(target, now.dir) or util.is_within(now.dir, target) then return nil, "inside" end
+    local migration = require("yaca.migration")
+    if not migration.ordinary(target) or not migration.ordinary(now.dir) then return nil, "link", target end
+    local portable = target:lower() == places.portable:lower()
+    if not portable and folder(places.portable) and now.mode ~= "portable" then
+        return nil, "shadowed", places.portable
     end
+    local pointer = places.pointer
+    local old
+    local present = native.fs_stat(pointer)
+    if present then
+        if present.dir or present.reparse then return nil, "pointer", pointer end
+        local truncated
+        old, truncated = native.fs_read(pointer, 4096)
+        if not old or truncated then return nil, "pointer", pointer end
+    end
+    local wanted = mode == "custom" and not portable and target .. "\r\n" or nil
+    if wanted and #wanted > 4096 then return nil, "pointer", target end
+    if now.reason == "argument" and old and not portable and mode == "device"
+        and util.trim(old):lower() ~= now.dir:lower() then return nil, "shadowed", pointer end
+    local reuse = native.fs_stat(util.join(target, "config.ini")) ~= nil
+    if reuse and (not folder(util.join(target, "CONTEXT")) or not config.load(target, true)) then
+        return nil, "invalid", target
+    end
+    local move = { files = {}, directories = {} }
+    -- Retain unknown or changed files, identifying the first entry that could not be unwound.
+    --@param step string Original failure category.
+    --@param detail string|nil Path or diagnostic from the attempted operation.
+    --@return nil Always indicates failure.
+    --@return string Original category or rollback.
+    --@return string|nil Detail or first retained path.
+    --@effect Removes only unchanged copies and empty directories created by this attempt.
+    local function cancel(step, detail)
+        local kept = migration.rollback(move)
+        if kept then return nil, "rollback", kept end
+        return nil, step, detail
+    end
+    if not reuse then
+        local letter = require("yaca.sessions").portable_drive
+        if letter and target:sub(1, 2):upper() == letter .. ":"
+            and native.fs_drive_info(letter .. ":\\").kind == "removable" then
+            -- Another location on the same USB drive still needs relative workspace addresses.
+            letter = nil
+        end
+        local safe, ok, step, where = pcall(migration.copy, move, now.dir, target, letter)
+        if not safe then return cancel("copy", tostring(ok)) end
+        if not ok then return cancel(step, where) end
+        if not config.load(target, true) then return cancel("invalid", target) end
+    end
+    if not publish(pointer, wanted, old) then return cancel("pointer", pointer) end
     if now.mode ~= "custom" then
-        local ok, err = native.fs_rename(now.dir, now.dir .. ".moved-" .. os.date("%Y%m%d-%H%M%S"))
-        if not ok then return nil, "retire", tostring(err) end
+        local retired = now.dir .. ".moved-" .. os.date("%Y%m%d-%H%M%S")
+        local ok, err = native.fs_rename(now.dir, retired)
+        if not ok then
+            if not publish(pointer, old, wanted) then return nil, "rollback", pointer end
+            return cancel("retire", tostring(err))
+        end
     end
-    if mode == "custom" then
-        if not native.fs_write(places.pointer, target .. "\r\n") then return nil, "pointer", places.pointer end
-    elseif native.fs_stat(places.pointer) then
-        native.fs_remove(places.pointer)
-    end
-    return target, reused and "reused" or "copied"
+    return target, reuse and "reused" or "copied"
 end
 
 -- Record workspaces on the removable volume that holds the data relative to that volume.

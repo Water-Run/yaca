@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-21
+Date: 2026-12-22
 File: regression.lua
 Description: Run isolated Win32 checks serially against a matched package and display host. Publish per-case logs, replay commands and a machine-readable verdict even if another case fails.
 ]]
@@ -64,6 +64,7 @@ add("approval", "双语审批倒计时、缩放及切换", "desktop", "inline", 
 add("connection", "连接配置中按钮可见且能点击", "desktop", "geometry", "", "Reachable model actions en PASS")
 add("temporary", "临时对话、停止和独立历史", "private", "trial", "openai", "Temporary connection chat PASS")
 add("recovery", "损坏配置和对话恢复", "private", "recovery", "", "Unreadable XML repair chat PASS")
+add("data-ui", "重启草稿、日志编号、标记顺序和模型别名", "private", "data_ui", "", "same-model aliases PASS", 120)
 add("terminal", "CMD 与可用的 PowerShell 会话", "private", "terminal", "", "Interactive local interpreter PASS")
 add("unit", "协议、权限、存储、提示音与报告判定", "unit", "run", "", "passed, 0 failed", 240)
 

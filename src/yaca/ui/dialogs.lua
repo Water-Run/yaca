@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-15
+Date: 2026-12-22
 File: dialogs.lua
 Description: Application property pages, model and connection settings with a live connection test, the searchable conversation picker and standalone settings dialogs.
 ]]
@@ -1529,13 +1529,15 @@ function M.options(owner, settings, saved, navigate, restart_check)
         local path = mode == "custom" and util.trim(native.ui_text(spot_path)) or nil
         local shown = mode == "custom" and path or mode == "device" and where.candidates and where.candidates.device
             or where.candidates and where.candidates.portable or ""
-        local blocked, pending = restart_check and restart_check()
+        local blocked, pending
+        if restart_check then blocked, pending = restart_check() end
         if blocked then native.ui_message(form, t("data_files"), blocked, "info") return end
         local text = t("data_switch_confirm", shown) .. (pending and "\n\n" .. pending or "")
         if native.ui_message(form, t("data_files"), text, "yesno") ~= "yes" then return end
         local target, outcome, detail = datadir.relocate(mode, path)
         if not target then
-            native.ui_message(form, t("data_files"), t("data_switch_failed", outcome .. (detail and (": " .. detail) or "")), "error")
+            local reason = t("move_" .. outcome) .. (detail and ("\n\n" .. detail) or "")
+            native.ui_message(form, t("data_files"), t("data_switch_failed", reason), "error")
             return
         end
         settings.data_dir, settings.frozen = target, true
@@ -1546,7 +1548,8 @@ function M.options(owner, settings, saved, navigate, restart_check)
     --@return nil No return value.
     --@effect Renames config.ini and restarts after confirmation.
     kit.on(reset, "click", function(event)
-        local blocked, pending = restart_check and restart_check()
+        local blocked, pending
+        if restart_check then blocked, pending = restart_check() end
         if blocked then native.ui_message(form, t("factory_reset"), blocked, "info") return end
         local text = t("factory_reset_confirm") .. (pending and "\n\n" .. pending or "")
         if native.ui_message(form, t("factory_reset"), text, "yesno") ~= "yes" then return end

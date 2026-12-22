@@ -1,6 +1,6 @@
 /*
 Author: WaterRun
-Date: 2026-12-15
+Date: 2026-12-22
 File: fs.c
 Description: UTF-8 file system and system information functions built on wide-character Win32 APIs, so non-ASCII paths work on every supported Windows version.
 */
@@ -42,7 +42,8 @@ static lua_Integer unix_seconds(const FILETIME *time)
 
 /* Lua: fs_read_at(path, offset, count) reads one part of a file, for viewing large files in pages.
  * @param L lua_State* Path, zero-based byte offset and the number of bytes wanted (at most 16 MiB).
- * @return int result 2 values: the bytes read (fewer at the end of the file) and the file size, or nil and an error.
+ * @return int result Bytes, size, binary identity and write stamp from one handle, or nil and an error.
+ * @effect Reads one page and rejects a size or write-time change during that read.
  * @error Raises for an invalid path, offset or count, or insufficient memory for the buffer.
  */
 static int l_fs_read_at(lua_State *L)
@@ -57,13 +58,14 @@ static int l_fs_read_at(lua_State *L)
   free(path);
   if (file == INVALID_HANDLE_VALUE) return yaca_push_win_error(L, "open", GetLastError());
   LARGE_INTEGER size, at;
-  SetLastError(ERROR_SUCCESS);
-  size.LowPart = GetFileSize(file, (DWORD *)&size.HighPart);
-  if (size.LowPart == INVALID_FILE_SIZE && GetLastError() != ERROR_SUCCESS) {
+  BY_HANDLE_FILE_INFORMATION before, after;
+  if (!GetFileInformationByHandle(file, &before)) {
     DWORD code = GetLastError();
     CloseHandle(file);
     return yaca_push_win_error(L, "stat", code);
   }
+  size.LowPart = before.nFileSizeLow;
+  size.HighPart = (LONG)before.nFileSizeHigh;
   at.QuadPart = offset;
   if (offset > size.QuadPart) at.QuadPart = size.QuadPart;
   if (!SetFilePointerEx(file, at, NULL, FILE_BEGIN)) {
@@ -88,11 +90,21 @@ static int l_fs_read_at(lua_State *L)
     if (chunk == 0) break;
     got += chunk;
   }
+  if (!GetFileInformationByHandle(file, &after) || before.nFileSizeHigh != after.nFileSizeHigh ||
+      before.nFileSizeLow != after.nFileSizeLow || CompareFileTime(&before.ftLastWriteTime, &after.ftLastWriteTime)) {
+    free(buffer);
+    CloseHandle(file);
+    return yaca_push_win_error(L, "file changed during read", ERROR_RETRY);
+  }
   CloseHandle(file);
   lua_pushlstring(L, buffer, got);
   free(buffer);
   lua_pushinteger(L, (lua_Integer)size.QuadPart);
-  return 2;
+  const DWORD identity[] = { before.dwVolumeSerialNumber, before.nFileIndexHigh, before.nFileIndexLow,
+      before.ftCreationTime.dwHighDateTime, before.ftCreationTime.dwLowDateTime };
+  lua_pushlstring(L, (const char *)identity, sizeof(identity));
+  lua_pushlstring(L, (const char *)&before.ftLastWriteTime, sizeof(FILETIME));
+  return 4;
 }
 
 /* Lua: fs_read(path, max_bytes?) reads a whole file or its first max_bytes bytes.
@@ -690,6 +702,28 @@ static int l_fs_rename(lua_State *L)
   return 1;
 }
 
+/* Copy one ordinary file exclusively, with a bounded memory footprint even for large logs.
+ * @param L lua_State* UTF-8 source and new private staging path.
+ * @return int result True on success, otherwise nil and a diagnostic.
+ * @effect Writes only to an unused path. The caller verifies the bytes before publication.
+ * @ownership Releases both converted paths before returning.
+ * @error Raises for invalid paths or an allocation failure.
+ */
+static int l_fs_copy_new(lua_State *L)
+{
+  WCHAR *to;
+  WCHAR *from = yaca_check_wide_pair(L, 1, 2, &to);
+  DWORD attributes = GetFileAttributesW(from);
+  DWORD code = attributes == INVALID_FILE_ATTRIBUTES ? GetLastError() : ERROR_ACCESS_DENIED;
+  if (attributes != INVALID_FILE_ATTRIBUTES && !(attributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)))
+    code = CopyFileW(from, to, TRUE) ? ERROR_SUCCESS : GetLastError();
+  free(from);
+  free(to);
+  if (code) return yaca_push_win_error(L, "copy", code);
+  lua_pushboolean(L, 1);
+  return 1;
+}
+
 /* Lua: fs_full_path(path) resolves a path against the current directory.
  * @param L lua_State* Lua state holding the path.
  * @return int result 1 on success (absolute path), 2 on failure (nil, message).
@@ -969,6 +1003,7 @@ static const luaL_Reg fs_functions[] = {
   {"fs_mkdir", l_fs_mkdir},
   {"fs_remove", l_fs_remove},
   {"fs_rename", l_fs_rename},
+  {"fs_copy_new", l_fs_copy_new},
   {"fs_full_path", l_fs_full_path},
   {"fs_exe_path", l_fs_exe_path},
   {"fs_cwd", l_fs_cwd},

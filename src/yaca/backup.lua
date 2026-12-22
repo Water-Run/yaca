@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-13
+Date: 2026-12-22
 File: backup.lua
 Description: Optional XML-only backup mirror. A single Lua queue prioritizes requested writes over background comparisons. Stale callbacks cannot update another destination.
 ]]
@@ -101,8 +101,9 @@ local function next_job(app, queue)
     if not job then return end
     local item = job.item
     local relative = "CONTEXT\\" .. item.id .. ".xml"
+    local root = extended(queue.root)
     local id = native.fs_backup(extended(util.join(app.settings.data_dir, relative)),
-        extended(util.join(queue.root, relative)), job.copy)
+        util.join(root, relative), job.copy, #root)
     queue.id, queue.active_copy = id, job.copy
     -- Publish one terminal result, leaving regular conversation storage independent of the backup.
     --@param event table Worker status and optional Win32 error.

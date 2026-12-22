@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-21
+Date: 2026-12-22
 File: commands.lua
 Description: Single typed registry for local chat commands, completion, argument hints and the offline reference. Only complete tokens can become commands.
 ]]
@@ -127,6 +127,10 @@ function M.suggest(text, prefix, chat)
     if text:sub(1, 1) ~= prefix then return rows end
     local command, query = text:match("^.([%a]+)[ \t]+([^%s]*)$")
     if not command then
+        local name, phrase = text:match("^.([%a]+)[ \t]+([^\r\n]*)$")
+        if name and name:lower() == "model" then command, query = name, phrase end
+    end
+    if not command then
         for _, name in ipairs(M.match(text, prefix)) do
             rows[#rows + 1] = { value = prefix .. name, label = M.label(name) }
         end
@@ -153,7 +157,10 @@ function M.suggest(text, prefix, chat)
         elseif command == "recent" then
             for i, item in ipairs(chat.host.recent or {}) do offer(i, item.title) end
         elseif command == "model" then
-            for i, connection in ipairs(chat.connections or {}) do offer(i, connection.model) end
+            for i, connection in ipairs(chat.connections or {}) do
+                local label = connection.label or ""
+                offer(i, label ~= "" and label .. "  ·  " .. connection.model or connection.model)
+            end
         elseif command == "effort" and not chat.agent.running and chat.connections[chat.choice_index] then
             for _, level in ipairs(chat.window.levels) do offer(level, require("yaca.providers.catalog").effort_label(level)) end
         end

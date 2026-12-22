@@ -1,0 +1,276 @@
+--[[
+Author: WaterRun
+Date: 2026-12-22
+File: migration.lua
+Description: Exercise profile transfers, fallback selection, file rotation and connection aliases in disposable directories without changing the running profile.
+]]
+
+local test, equal, scratch = ...
+local native = require("yaca.native")
+local config = require("yaca.config")
+local util = require("yaca.util")
+local fs = require("yaca.fsx")
+local sessions = require("yaca.sessions")
+local join = util.join
+
+-- Simulate only the installation locations, keeping the production lookup and I/O functions.
+--@param name string Unique child name in this unit run.
+--@return table Independent data location module.
+--@return table Paths to the test program directory, two standard profiles and the pointer.
+--@effect Creates a fresh portable configuration below scratch.
+--@error Rejects a failed initial configuration or unexpected location.
+local function setup(name)
+    local dir = assert(loadfile("src/yaca/datadir.lua"))()
+    local root = join(scratch, name)
+    local p = { exe = root, portable = join(root, "__yaca__"), device = join(root, "device"),
+        pointer = join(root, "yaca-data.txt") }
+    -- Resolve every lookup to the same isolated candidates.
+    --@param none Uses the private profile paths.
+    --@return table Fixture locations.
+    dir.candidates = function() return p end
+    assert(config.load(p.portable))
+    equal(dir.locate({}).dir, p.portable)
+    return dir, p
+end
+
+-- Save a synthetic conversation in the chosen mirror.
+--@param data string Fixture profile.
+--@param workspace string Synthetic working directory.
+--@return table Saved conversation with its stable identifier.
+--@effect Writes one XML within the fixture.
+--@error Raises if the fixture cannot be committed.
+local function chat(data, workspace)
+    local item = sessions.new(workspace)
+    item.messages = { { role = "user", content = "fixture" } }
+    assert(sessions.save(data, item))
+    return item
+end
+
+-- Preserve all directory names, including ones that searches deliberately skip.
+--@param none Uses four disposable conversations and a file in an archive.
+--@return nil No return value.
+--@effect Copies the profile and verifies the selected catalog and retained backup.
+--@error Rejects missing files or a different active location.
+test("migration copies the entire profile", function()
+    local dir, p = setup("complete")
+    for _, name in ipairs({"ordinary", "node_modules", ".venv", ".git"}) do
+        chat(p.portable, join(p.exe, name))
+    end
+    local extra = "Archive\\old\\__yaca__\\sample"
+    assert(fs.mkdirs(util.dirname(join(p.portable, extra))))
+    assert(native.fs_write(join(p.portable, extra), "archive"))
+    local target, result = dir.relocate("device")
+    equal(target, p.device, result)
+    equal(dir.locate({}).dir, p.device)
+    equal(#sessions.list(p.device), 4)
+    equal(native.fs_read(join(p.device, extra)), "archive")
+    assert(not native.fs_stat(p.portable))
+end)
+
+-- Refuse a foreign file, a malformed existing profile and an invalid pointer.
+--@param none Uses three private targets.
+--@return nil No return value.
+--@effect Attempts three transfers without editing the source.
+--@error Rejects an overwrite, a changed startup selection or a retired source.
+test("migration never replaces existing data or loses the pointer", function()
+    local dir, p = setup("collision")
+    local target = join(p.exe, "elsewhere")
+    assert(fs.mkdirs(target))
+    assert(native.fs_write(join(p.portable, "AGENTS.md"), "source"))
+    assert(native.fs_write(join(target, "AGENTS.md"), "foreign"))
+    assert(not dir.relocate("custom", target))
+    equal(native.fs_read(join(target, "AGENTS.md")), "foreign")
+    assert(native.fs_write(join(target, "config.ini"), "[bad"))
+    assert(not dir.relocate("custom", target))
+    assert(fs.mkdirs(p.pointer))
+    assert(not dir.relocate("custom", join(p.exe, "another")))
+    equal(native.fs_read(join(p.portable, "AGENTS.md")), "source")
+    equal(dir.locate({}).dir, p.portable)
+end)
+
+-- Prevent a partial target from being adopted on a second attempt.
+--@param none Uses a synthetic directory in place of a destination XML.
+--@return nil No return value.
+--@effect Removes only the empty obstacle, retries and verifies the new session.
+--@error Rejects an incomplete configuration or lost conversation.
+test("retry after conflicting XML", function()
+    local dir, p = setup("retry-copy")
+    local item = chat(p.portable, p.exe)
+    local target = join(p.exe, "destination")
+    local block = join(target, "CONTEXT\\" .. item.id .. ".xml")
+    assert(fs.mkdirs(block))
+    assert(not dir.relocate("custom", target))
+    assert(not native.fs_stat(join(target, "config.ini")))
+    assert(native.fs_remove(block))
+    local moved, result = dir.relocate("custom", target)
+    equal(moved, target, result)
+    equal(result, "copied")
+    equal(dir.locate({}).dir, target)
+    equal(assert(sessions.load(target, item.id)).hash, item.hash)
+end)
+
+-- Preserve the higher-priority portable profile during a one-run override.
+--@param none Uses a private --data argument.
+--@return nil No return value.
+--@effect Attempts a switch with an independent portable folder present.
+--@error Rejects a false success or changed files.
+test("one-run override cannot shadow a permanent switch", function()
+    local dir, p = setup("override")
+    local other = join(p.exe, "temporary")
+    assert(config.load(other))
+    equal(dir.locate({"--data",other}).dir, other)
+    assert(not dir.relocate("device"))
+    assert(not native.fs_stat(p.device))
+    equal(dir.locate({}).dir, p.portable)
+end)
+
+-- Abort at different publication steps and verify that retries see the original profile.
+--@param none Uses failure injection confined to a private host and private fixture folders.
+--@return nil No return value.
+--@effect Simulates a failed copy, failed pointer write and failed retirement, restoring native calls each time.
+--@error Rejects a leaked partial destination, changed startup selection or missing original record.
+test("migration rollback on I/O failures", function()
+    for _, step in ipairs({"fs_copy_new", "fs_write", "fs_rename"}) do
+        local dir, p = setup("inject-" .. step)
+        local item = chat(p.portable, p.exe)
+        local target = join(p.exe, "custom")
+        local previous = join(p.exe, "prior") .. "\r\n"
+        assert(native.fs_write(p.pointer, previous, true))
+        local original, count = native[step], 0
+        -- Fail only the second copy, the pointer publication or the retirement of this profile.
+        --@param path string Source of a rename or copy, or path to write.
+        --@param ... any Remaining arguments of the intercepted native function.
+        --@return boolean|nil Original result unless deliberately interrupted.
+        --@return string|nil Native or simulated diagnostic.
+        --@effect Performs the ordinary operation outside the precise test failure.
+        native[step] = function(path, ...)
+            count = count + 1
+            if step == "fs_copy_new" and count == 2 or step == "fs_write" and path == p.pointer
+                or step == "fs_rename" and path == p.portable then return nil, "expected interruption" end
+            return original(path, ...)
+        end
+        local ran, result, reason = pcall(dir.relocate, "custom", target)
+        native[step] = original
+        assert(ran and not result and reason ~= "rollback", tostring(reason))
+        equal(dir.locate({}).dir, p.portable)
+        equal(native.fs_read(p.pointer), previous)
+        equal(assert(sessions.load(p.portable, item.id)).hash, item.hash)
+        assert(not native.fs_stat(target), step)
+        assert(dir.relocate("custom", target))
+        equal(dir.locate({}).dir, target)
+        equal(assert(sessions.load(target, item.id)).hash, item.hash)
+    end
+end)
+
+-- Interrupt a transfer with a new file after the source catalog was enumerated.
+--@param none Uses a private fixture and one temporary native wrapper.
+--@return nil No return value.
+--@effect Adds one synthetic file during staging and restores the original copying function.
+--@error Rejects retiring the source while a new record would be missing at the destination.
+test("migration detects additions during staging", function()
+    local dir, p = setup("source-changed")
+    local copy = native.fs_copy_new
+    local added = join(p.portable, "added.txt")
+    -- Simulate an independent editor publishing a new file after the initial scan.
+    --@param from string Existing input path.
+    --@param to string Exclusive private staging file.
+    --@return boolean|nil Whether copying succeeded.
+    --@return string|nil Failure description.
+    --@effect Adds one fixture file and invokes the original copier.
+    --@error Fails on a fixture write error.
+    native.fs_copy_new = function(from, to)
+        if not native.fs_stat(added) then assert(native.fs_write(added, "new", true)) end
+        return copy(from, to)
+    end
+    local ran, target, why = pcall(dir.relocate, "device")
+    native.fs_copy_new = copy
+    assert(ran and not target and why == "copy")
+    equal(native.fs_read(added), "new")
+    assert(not native.fs_stat(p.device))
+end)
+
+-- Switch to an existing profile without merging or replacing either catalog.
+--@param none Uses two valid private profiles.
+--@return nil No return value.
+--@effect Selects an existing destination and reads its retained XML.
+--@error Fails if the selected location does not survive ordinary startup.
+test("reuse a valid data root", function()
+    local dir, p = setup("reuse")
+    assert(config.load(p.device))
+    chat(p.portable, p.exe)
+    local keep = chat(p.device, join(p.exe, "keep"))
+    local target, result = dir.relocate("device")
+    equal(result, "reused")
+    equal(dir.locate({}).dir, target)
+    local entries = sessions.list(target)
+    equal(#entries, 1)
+    equal(entries[1].hash, keep.hash)
+end)
+
+-- Materialize the source letter when leaving the same-volume portable mirror.
+--@param none Uses a simulated drive recorded in the source session store.
+--@return nil No return value.
+--@effect Saves a tilde address and opens its transferred counterpart with a fresh store.
+--@error Rejects an inaccessible XML or silently redirected workspace.
+test("removable mirror copied to fixed storage", function()
+    local dir, p = setup("fixed")
+    local previous = sessions.portable_drive
+    -- Restore the host's drive rule even when the test fails.
+    --@param none Captures the private profile and volume override.
+    --@return nil No return value.
+    --@effect Writes one profile and a transferred copy.
+    --@error Propagates failed mapping or migration.
+    local ok, failure = pcall(function()
+        sessions.portable_drive = p.exe:sub(1, 1):upper()
+        local item = chat(p.portable, p.exe)
+        assert(item.id:sub(1, 2) == "~\\")
+        assert(dir.relocate("device"))
+        local fixed = assert(loadfile("src/yaca/sessions.lua"))()
+        local entry = assert(fixed.list(p.device)[1])
+        equal(entry.hash, item.hash)
+        equal(entry.workspace, p.exe)
+    end)
+    sessions.portable_drive = previous
+    assert(ok, failure)
+end)
+
+-- Distinguish an appended log from a replacement, a truncation and a cleared file.
+--@param none Uses a private 160000-byte log.
+--@return nil No return value.
+--@effect Appends, replaces and truncates only this file.
+--@error Rejects stale offsets, or a change to the visible page on failure.
+test("viewer refuses stale line offsets", function()
+    local viewer = require("yaca.ui.viewer")
+    local path = join(scratch, "rotating.log")
+    assert(native.fs_write(path, ("AAA\n"):rep(40000)))
+    local doc = { path = path, pages = { { offset=0, line=0 } } }
+    assert(viewer.page(doc, 1))
+    assert(native.fs_append(path, "new\n"))
+    assert(viewer.page(doc, 2))
+    assert(doc.text:find("new\n", 1, true))
+    for _, replacement in ipairs({("BBB-bbb\n"):rep(20000) .. "end\n", "small", ""}) do
+        local current = { path = path, pages = { { offset=0, line=0 } } }
+        assert(viewer.page(current, 1))
+        assert(native.fs_write(path, replacement))
+        local ok, problem = viewer.page(current, 2)
+        assert(not ok and problem == "viewer_changed")
+        equal(current.page, 1)
+        assert(current.text:sub(1, 3) == "AAA")
+        assert(native.fs_write(path, ("AAA\n"):rep(40000) .. "new\n"))
+    end
+end)
+
+-- Match aliases independently of the shared model ID without disclosing endpoints.
+--@param none Uses only two synthetic connection names.
+--@return nil No return value.
+--@error Rejects missing aliases, changed row numbers or extra connection details.
+test("model suggestions include display aliases", function()
+    local commands = require("yaca.commands")
+    local chat = { connections = { { label="East", model="shared" }, { label="West Office", model="shared" } } }
+    local rows = commands.suggest("/model west", "/", chat)
+    equal(#rows, 1)
+    equal(rows[1].value, "/model 2")
+    assert(rows[1].label:find("West",1,true) and rows[1].label:find("shared",1,true))
+    equal(#commands.suggest("/model shared","/",chat),2)
+    equal(commands.suggest("/model west off", "/", chat)[1].value, "/model 2")
+end)
