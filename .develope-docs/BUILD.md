@@ -273,6 +273,7 @@ build\host\lua.exe -E -e "require('yaca.test').isolate('.')" test/unplug.lua bui
 | `late`、`changed`、`manual` | 掉线期间收到答复，原盘原号或换号重插后退出，或手动重试保存 |
 | `cancel` | 取消关闭标签、退出及重启，随后仅重试写盘 |
 | `startup` | 在宿主模拟可移动标志，核对换号后的新对话、历史和最近目录 |
+| `transfer` | 模拟两块可移动盘上都有同名工作目录，仅迁移数据。核对迁移后新对话、最近目录、原对话及再次读入配置的工作目录仍属于源盘 |
 
 这些场景补充完整桌面入口。映射盘符不能验证物理断电、闪存写缓存或 FAT32/exFAT。
 

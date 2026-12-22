@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-16
+Date: 2026-12-22
 File: transitions.lua
 Description: Stress the shared effect clock under pointer movement. Run on an isolated desktop in the interactive station so Windows reports visible controls.
 ]]
@@ -171,6 +171,9 @@ local function visit()
         print("CHECK active caption, underline and three initials", policy.labels[index])
         assert(op(button(policy.labels[index]), "point", 1) == 1, "unreachable mode " .. policy.labels[index])
         sweep(300)
+        settled_mode(policy.order[index])
+        native.ui_focus(deck.active.chat.window.input)
+        wait(60)
         settled_mode(policy.order[index])
     end
     for _, mode in ipairs({ "readonly", "user", "standard", "yolo", "readonly" }) do

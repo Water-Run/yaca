@@ -331,6 +331,7 @@ function M.committed(app, session)
     local info = path and native.fs_stat(path)
     if not info or info.reparse or info.dir then return M.refresh(app) end
     local row = { id = session.id, hash = session.hash, stable = true, workspace = session.workspace,
+        identity = native.fs_identity(path), generation = session.generation, revision = session.revision,
         size = info.size, stamp = info.stamp, title = session.title, state = session.state,
         created = session.created, updated = session.updated, elapsed = session.elapsed, finished = session.finished }
     local next_list, inserted = {}, false

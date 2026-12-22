@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-12
+Date: 2026-12-22
 File: large_context.lua
 Description: Measure cold and warm catalog reads and a streamed XML load with a private multi-megabyte Context on the 32-bit host.
 ]]
@@ -41,4 +41,4 @@ assert(cold[1].size > 10 * 1024 * 1024 and cold[1].size == warm[1].size)
 assert(result.revision == record.revision and warm[1].title == record.title)
 print(string.format("Expat: %s, %d bytes, save %d ms, catalog %d ms, cached %d ms, read %d ms",
     util.format_size(cold[1].size), cold[1].size, save, first, repeat_ms, read))
-assert(sessions.delete(data, record.id))
+assert(sessions.delete(data, assert(sessions.prepare_delete(data, warm[1]))))

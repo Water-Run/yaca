@@ -113,11 +113,15 @@ end
 --@param root string Private installation.
 --@param data string Disposable configuration and catalog.
 --@return nil No return value.
---@effect Creates a single generated chat, removes it through its own history page and reads only synthetic logs.
+--@effect Leaves a pre-rename XML beside one chat, deletes the new title and reads only synthetic logs.
 --@error Rejects a wrong action target, missing deletion or missing event.
 f.case("deletion keeps event identity", function(root, data)
     f.configure(data)
     local item = f.session(data, root, "AUDIT_CHAT_47")
+    local path = assert(sessions.path(data, item.id))
+    local original = assert(native.fs_read(path))
+    assert(sessions.save(data, item, "RENAMED_47"))
+    assert(native.fs_write(path .. ".rename-1234567890abcdef", original, true))
     f.wire.start(root .. "\\yaca.exe", native.fs_full_path("build"), '"' .. root .. '"')
     local main = f.control()
     local page = f.menu(main, 1002, "All chats")
@@ -136,6 +140,51 @@ f.case("deletion keeps event identity", function(root, data)
     end
     assert(actual)
     assert(actual == item.hash, "deleted event lost its stable conversation identifier")
+end)
+
+-- Change the owner of an XML filename while a real confirmation is displayed.
+--@param root string Disposable installation.
+--@param data string Synthetic profile containing the selected chat.
+--@return nil No return value.
+--@effect Renames the original and creates a second chat using the original title before confirming.
+--@error Rejects a missing conflict prompt, an incorrect log entry or either chat disappearing.
+f.case("delete refuses reused name", function(root, data)
+    f.configure(data)
+    local original = f.session(data, root, "REUSE_47")
+    f.wire.start(root .. "\\yaca.exe", native.fs_full_path("build"), '"' .. root .. '"')
+    local main = f.control()
+    local page = f.menu(main, 1002, "All chats")
+    local list = f.control(page, "ListBox")
+    assert(op(list, "count") == 1 and op(list, "option", 1):find(original.title, 1, true))
+    f.click(page, "Delete")
+    f.control(nil, "#32770", "Delete")
+    local title = original.title
+    assert(sessions.save(data, original, "MOVED_47"))
+    local second = f.session(data, root, title)
+    confirm("Delete", title)
+    -- Wait for the conflict dialog or detect the original erroneous deletion immediately.
+    --@param none Observes only the private child and its second XML.
+    --@return integer|nil Conflict window when presented.
+    --@error Raises on an unintended removal.
+    local box = f.until_ready(function()
+        assert(sessions.path(data, second.id), "replacement deleted")
+        return f.find(0, "#32770", "Delete")
+    end, "changed chat warning")
+    f.control(box, "Static", require("yaca.i18n").t("delete_changed"))
+    assert(op(f.control(box, "Button"), "point", 1) == 1)
+    -- Observe the warning's dismissal and refreshed list before closing the private instance.
+    --@param none Captures the warning, main frame and filtered history list.
+    --@return boolean True when the frame is enabled again and both titles appear.
+    f.until_ready(function()
+        return not op(box, "exists") and op(main, "enabled") == 1 and op(list, "count") == 2
+    end, "both chat titles")
+    op(main, "close")
+    f.exit(0)
+    assert(assert(sessions.load(data, original.id)).hash == original.hash)
+    assert(assert(sessions.load(data, second.id)).hash == second.hash)
+    for _, entry in ipairs(assert(native.fs_list(join(data, "LOG")))) do
+        assert(not assert(native.fs_read(join(join(data, "LOG"), entry.name))):find("\tdeleted\t", 1, true))
+    end
 end)
 
 -- Confirm that removing an unrelated synthetic workspace leaves the manual order of retained marks intact.

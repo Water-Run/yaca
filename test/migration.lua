@@ -222,6 +222,11 @@ test("removable mirror copied to fixed storage", function()
     --@error Propagates failed mapping or migration.
     local ok, failure = pcall(function()
         sessions.portable_drive = p.exe:sub(1, 1):upper()
+        local prefs = assert(config.load(p.portable))
+        local other = "\\\\server\\shared"
+        assert(config.change(prefs, {workspace=p.exe, folders={p.exe, other}}))
+        local original = assert(native.fs_read(prefs.path))
+        assert(original:find("~\\", 1, true))
         local item = chat(p.portable, p.exe)
         assert(item.id:sub(1, 2) == "~\\")
         assert(dir.relocate("device"))
@@ -229,9 +234,34 @@ test("removable mirror copied to fixed storage", function()
         local entry = assert(fixed.list(p.device)[1])
         equal(entry.hash, item.hash)
         equal(entry.workspace, p.exe)
+        local ini = require("yaca.ini")
+        local transferred = ini.parse(assert(native.fs_read(join(p.device, "config.ini"))))
+        equal(ini.get(transferred, "Agent", "Workspace"), p.exe)
+        equal(ini.get(transferred, "Workspaces", "1"), p.exe)
+        equal(ini.get(transferred, "Workspaces", "2"), other)
+        equal(ini.get(transferred, "Workspaces", "Drive"), nil)
     end)
     sessions.portable_drive = previous
     assert(ok, failure)
+end)
+
+-- Verify that conversion touches only same-volume fields and preserves unknown settings and comments.
+--@param none Uses synthetic configuration bytes including non-workspace tilde strings.
+--@return nil No return value.
+--@error Rejects damaged keys, foreign drive changes, missing tail entries or a retained drive alias.
+test("moving data expands only portable workspace preferences", function()
+    local ini = require("yaca.ini")
+    local bytes = "[Yaca]\r\nFormat=1\r\n; retained\r\n[Agent]\r\nWorkspace=~\\work\r\n"
+        .. "[Workspaces]\r\nDrive=F\r\n1=~\\work\r\n2=C:\\elsewhere\r\n12=~\\last\r\nOther=~\\keep\r\n"
+    local changed = assert(config.expand_workspaces(bytes, "X"))
+    local doc = ini.parse(changed)
+    assert(changed:find("; retained", 1, true))
+    equal(ini.get(doc, "Agent", "Workspace"), "X:\\work")
+    equal(ini.get(doc, "Workspaces", "1"), "X:\\work")
+    equal(ini.get(doc, "Workspaces", "2"), "C:\\elsewhere")
+    equal(ini.get(doc, "Workspaces", "12"), "X:\\last")
+    equal(ini.get(doc, "Workspaces", "Other"), "~\\keep")
+    equal(ini.get(doc, "Workspaces", "Drive"), nil)
 end)
 
 -- Distinguish an appended log from a replacement, a truncation and a cleared file.

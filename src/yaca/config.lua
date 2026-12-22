@@ -391,6 +391,25 @@ local function validate(bytes)
     return document
 end
 
+-- Expand the same-volume preferences when the data moves but the project stays on its original drive.
+--@param bytes string Original profile, including any comments and unrelated settings.
+--@param letter string Original removable drive letter used to expand the Context mirror.
+--@return string|nil Valid transferred configuration or nil if either version is invalid.
+function M.expand_workspaces(bytes, letter)
+    local doc = validate(bytes)
+    if not doc then return nil end
+    for i = 0, 12 do
+        local group, key = i == 0 and "Agent" or "Workspaces", i == 0 and "Workspace" or tostring(i)
+        local path = ini.get(doc, group, key)
+        if path and path:sub(1, 2) == "~\\" then
+            ini.set(doc, group, key, read_workspace(path, letter))
+        end
+    end
+    if ini.get(doc, "Workspaces", "Drive") then ini.set(doc, "Workspaces", "Drive", nil) end
+    local result = ini.merge(bytes, doc, false)
+    if validate(result) then return result end
+end
+
 -- Save settings in the existing key order, including unknown keys.
 --@param settings table Settings table from load.
 --@param fill boolean|nil Only supplement missing defaults during startup.

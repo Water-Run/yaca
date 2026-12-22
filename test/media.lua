@@ -122,6 +122,124 @@ test("recover interrupted rename by stable identifier", function()
     equal(assert(store.load(data, item.id)).generation, 2)
 end)
 
+-- Keep the revision shown in a deletion prompt distinct from later writers, even for damaged XML.
+--@param none Uses a disposable catalog and two different writers at one path.
+--@return nil No return value.
+--@effect Replaces, modifies and finally removes only synthetic documents.
+--@error Rejects deletion of another ID or generation, lost damaged data or missing lock coordination.
+test("delete only the selected file revision", function()
+    local store, data, first = setup("delete-selection")
+    local row = assert(store.list(data)[1])
+    local approved = assert(store.prepare_delete(data, row))
+    assert(store.save(data, first, "Moved"))
+    local other = store.new(first.workspace)
+    other.messages = {{role="user", content="Sample"}}
+    assert(store.save(data, other))
+    assert(other.hash ~= first.hash and other.id == row.id)
+    assert(not store.delete(data, approved) and not store.prepare_delete(data, row))
+    equal(assert(store.load(data, other.id)).hash, other.hash)
+    -- Obtain a new confirmation snapshot for the second chat, independent of list order.
+    --@param none Uses the latest catalog for the private mirror.
+    --@return table Deletion snapshot for the current owner of the reused filename.
+    --@effect Reads the selected XML.
+    --@error Raises on an unexpected disappearance or an unreadable snapshot.
+    local function select_other()
+        for _, entry in ipairs(store.list(data)) do
+            if entry.id == other.id then return (assert(store.prepare_delete(data, entry))) end
+        end
+        error("missing replacement")
+    end
+    approved = select_other()
+    other.messages[1].content = "newer!"
+    assert(store.save(data, other))
+    assert(not store.delete(data, approved))
+    equal(assert(store.load(data, other.id)).generation, 2)
+    local damaged = assert(store.path(data, other.id))
+    assert(n.fs_write(damaged, "broken"))
+    local selection = select_other()
+    assert(selection and n.fs_write(damaged, "edited"))
+    assert(not store.delete(data, selection))
+    equal(n.fs_read(damaged), "edited")
+    selection = select_other()
+    -- Acquire a competing workspace lock while attempting the approved removal.
+    --@param none Uses the latest damaged fixture.
+    --@return boolean True when the competing operation was blocked.
+    --@effect Attempts to remove a synthetic file while its directory is locked.
+    local function compete() return not store.delete(data, selection) end
+    assert(n.fs_locked(join(data, "CONTEXT\\.workspace-lock"), compete))
+    assert(store.delete(data, selection))
+    equal(#store.list(data), 1)
+    equal(assert(store.load(data, first.id)).generation, 2)
+end)
+
+-- A published rename must stay committed after the current generation leaves its directory.
+--@param none Uses three isolated mirrors with real copies of their previous generations.
+--@return nil No return value.
+--@effect Recreates stale stages, removes or moves the active XML and rescans twice.
+--@error Rejects a resurrected chat, lost current revision or duplicate stable identifier.
+test("stale rename stages cannot undo removal or relocation", function()
+    for _, action in ipairs({"delete", "remove", "move"}) do
+        local store, data, item = setup("stale-" .. action)
+        local saved = assert(store.path(data, item.id))
+        local bytes = assert(n.fs_read(saved))
+        local stage = saved .. ".rename-1234567890abcdef"
+        assert(store.save(data, item, "Published"))
+        assert(n.fs_write(stage, bytes, true))
+        local rows = store.list(data)
+        equal(#rows, 1)
+        equal(rows[1].hash, item.hash)
+        if action == "delete" then
+            assert(store.delete(data, assert(store.prepare_delete(data, rows[1]))))
+        elseif action == "remove" then
+            assert(store.remove_workspace(data, item.workspace, rows))
+        else
+            assert(store.relocate(data, item.workspace, rows, "Y:\\moved"))
+            equal(assert(store.load(data, "Y\\moved\\Published")).hash, item.hash)
+        end
+        for _ = 1, 2 do equal(#store.list(data), action == "move" and 1 or 0, action) end
+        assert(not n.fs_stat(saved))
+    end
+end)
+
+-- A failed cleanup must not undo a committed rename or allow the new XML to disappear prematurely.
+--@param none Uses a private mirror and a one-shot failure for clearing the previous generation.
+--@return nil No return value.
+--@effect Injects storage errors, restores the original functions and retries the confirmed deletion.
+--@error Rejects a missing warning, a deletion while cleanup fails or leftover recoverable history.
+test("interrupted rename cleanup remains retryable", function()
+    local store, data, item = setup("cleanup-failure")
+    local remove, checked, stage = n.fs_remove, n.fs_remove_revision
+    -- Fail removal of the real staging file produced by the rename.
+    --@param path string File passed by the publisher.
+    --@return boolean|nil True if an unrelated removal succeeded.
+    --@return string|nil Injected or native diagnostic.
+    --@effect Records the private stage name and otherwise delegates to Windows.
+    n.fs_remove = function(path)
+        if path:match("%.xml%.rename%-%x+$") then stage = path return nil, "busy" end
+        return remove(path)
+    end
+    local ran, saved, warning = pcall(store.save, data, item, "Current")
+    n.fs_remove = remove
+    assert(ran and saved and warning == "rename_cleanup" and stage and n.fs_stat(stage))
+    local plan = assert(store.prepare_delete(data, store.list(data)[1]))
+    -- Keep the previous generation locked through the first attempt to retire it.
+    --@param path string Checked XML path.
+    --@param ... any Digest and identity arguments.
+    --@return boolean|nil True after the native operation, nil for a blocked removal.
+    --@return string|nil Injected failure or Windows diagnostic.
+    --@effect Executes the underlying verified removal only for other test paths.
+    n.fs_remove_revision = function(path, ...)
+        if path == stage then return nil, "busy" end
+        return checked(path, ...)
+    end
+    local called, deleted, reason = pcall(store.delete, data, plan)
+    n.fs_remove_revision = checked
+    assert(called and not deleted and reason == "busy" and n.fs_stat(stage))
+    equal(assert(store.load(data, item.id)).generation, 2)
+    assert(store.delete(data, plan))
+    assert(not n.fs_stat(stage) and #store.list(data) == 0)
+end)
+
 -- Recover an empty orphan lock while preserving unrelated or actively locked entries.
 --@param none Uses only the disposable mirror.
 --@return nil No return value.

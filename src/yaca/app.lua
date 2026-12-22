@@ -2065,6 +2065,7 @@ function M.start(argv)
         log.write(settings, "renamed", session)
         if chat then refresh(chat, t("rename_done")) end
         navigation.refresh(app)
+        if err == "rename_cleanup" then native.ui_message(app.root, t("rename_chat"), t(err), "info") end
         if settings.backup and app.backups then
             for _, saved in ipairs(app.catalog) do
                 if saved.id == session.id then backup.request(app, { saved }, true) break end
@@ -2270,10 +2271,18 @@ function M.start(argv)
             native.ui_message(app.root, t("delete"), t("in_use"), "info")
             return
         end
-        local title = item.title ~= "" and item.title or t("untitled")
-        if native.ui_message(app.root, t("delete"), t("delete_confirm", title), "yesno") ~= "yes" then return end
-        local ok, err = sessions.delete(settings.data_dir, item.id)
-        if not ok then native.ui_message(app.root, t("delete"), tostring(err), "error") return end
+        local selected, err = sessions.prepare_delete(settings.data_dir, item)
+        local ok
+        if selected and (not chat or chat.session.revision == selected.revision) then
+            local title = item.title ~= "" and item.title or t("untitled")
+            if native.ui_message(app.root, t("delete"), t("delete_confirm", title), "yesno") ~= "yes" then return end
+            ok, err = sessions.delete(settings.data_dir, selected)
+        end
+        if not ok then
+            native.ui_message(app.root, t("delete"), t(err or "delete_changed"), "error")
+            navigation.refresh(app)
+            return
+        end
         if chat then discard(chat) end
         log.write(settings, "deleted", item)
         navigation.mark(app, item, true)

@@ -227,6 +227,51 @@ function M.in_folder(list, workspace)
     return result
 end
 
+-- Recognize only the fixed eight-byte random suffix emitted by a rename transaction.
+--@param name string Leaf filename.
+--@return string|nil Original XML stem or nil for unrelated files.
+local function staged(name)
+    local stem, token = name:match("^(.+)%.xml%.rename%-(%x+)$")
+    if token and #token == 16 and valid(stem) then return stem end
+end
+
+-- Retire superseded stages before their published successors leave this directory.
+--@param directory string Active profile, rechecked before each removal.
+--@param parent string Physical folder protected by the workspace lock.
+--@param files table Current directory entries.
+--@param selected table Map of confirmed stable identifiers to their current XML paths.
+--@param revision string|nil For single deletion, the exact revision selected before confirmation.
+--@return boolean|nil True when no earlier generation can be restored after this operation.
+--@return string|nil Conflict or cleanup diagnostic, leaving the published file intact.
+--@effect Removes only fully decoded, strictly older generations of selected conversations.
+local function retire_stages(directory, parent, files, selected, revision)
+    for _, entry in ipairs(files) do
+        local stem = staged(entry.name)
+        if stem and not entry.dir and not entry.reparse then
+            local path = util.join(parent, entry.name)
+            local head, _, identity, stamp = native.fs_read_at(path, 0, 8192)
+            if not head then return nil, "workspace_changed" end
+            local valid_header, header = pcall(context.header, head)
+            local live = valid_header and selected[header.hash]
+            if live then
+                local read, root, digest = pcall(xml.read, path)
+                local loaded, current, current_digest = pcall(xml.read, live)
+                if not read or not loaded or revision and current_digest ~= revision then return nil, "workspace_changed" end
+                local ok, old = pcall(context.decode, root)
+                local verified, published = pcall(context.decode, current)
+                if not ok or not verified or old.name ~= stem or old.hash ~= header.hash
+                    or old.hash ~= published.hash or old.created ~= published.created
+                    or published.name .. ".xml" ~= util.basename(live)
+                    or old.generation >= published.generation then return nil, "workspace_changed" end
+                if not media.attached(directory) then return nil, media.error() end
+                local removed, reason = native.fs_remove_revision(path, digest, identity .. stamp)
+                if not removed then return nil, reason end
+            end
+        end
+    end
+    return true
+end
+
 -- Move or remove just the XMLs that matched the confirmation. Nested workspaces remain independent.
 --@param directory string Portable installation data directory.
 --@param workspace string Exact workspace to retire, never passed as a filesystem deletion target.
@@ -274,7 +319,7 @@ local function retire_workspace(directory, workspace, expected, destination)
     local function remove()
         local files, err = native.fs_list(parent)
         if not files then return nil, err end
-        local paths = {}
+        local paths, selected = {}, {}
         for _, entry in ipairs(files) do
             if not entry.dir and entry.name:lower():match("%.xml$") then
                 local item = confirmed[mirror .. "\\" .. entry.name:sub(1, -5)]
@@ -282,6 +327,7 @@ local function retire_workspace(directory, workspace, expected, destination)
                     return nil, "workspace_changed"
                 end
                 paths[#paths + 1] = util.join(parent, entry.name)
+                if item.stable then selected[item.hash] = paths[#paths] end
             end
         end
         if #paths ~= #expected then return nil, "workspace_changed" end
@@ -298,6 +344,8 @@ local function retire_workspace(directory, workspace, expected, destination)
                 if native.fs_stat(util.join(folder, util.basename(source))) then return nil, "workspace_collision" end
             end
         end
+        local cleared, issue = retire_stages(directory, parent, files, selected)
+        if not cleared then return nil, issue end
         for _, path in ipairs(paths) do
             local staging = folder and util.join(folder, util.basename(path))
                 or path .. ".remove-" .. util.hex(native.random_bytes(8))
@@ -420,7 +468,7 @@ end
 --@param requested string|nil Explicit rename. Other saves keep the current address.
 --@param background boolean|nil Permit yielding for existing unchanged addresses in a scheduled UI turn.
 --@return boolean|nil True on successful publication.
---@return string|nil Diagnostic on failure, leaving the prior file intact.
+--@return string|nil Failure diagnostic, or rename_cleanup when publication succeeded but an earlier stage remains.
 --@effect Serializes under a writer lock, optionally awaiting a worker. Updates the generation only after commit.
 function M.save(data_dir, session, requested, background)
     if #session.messages == 0 then return true end
@@ -451,7 +499,7 @@ function M.save(data_dir, session, requested, background)
     -- Refuse to overwrite another window's newer generation or an unrelated file.
     --@param none Uses the validated target and expected revision.
     --@return boolean|nil True on atomic commit, nil on a conflict or I/O failure.
-    --@return string|nil Diagnostic on failure.
+    --@return string|nil Failure diagnostic or a warning about the previous file after a successful rename.
     --@effect Checks the previous generation under the lock and publishes the complete replacement.
     local function publish()
         if generation > 1 then
@@ -488,13 +536,13 @@ function M.save(data_dir, session, requested, background)
             if not restored then return nil, tostring(failure) .. "\n" .. stage end
             return nil, problem
         end
-        native.fs_remove(stage)
+        if not native.fs_remove(stage) then return true, "rename_cleanup" end
         return true
     end
     -- Serialize with a confirmed directory removal so no session can appear during its commit.
     --@param none Uses the current Context root and selected XML.
     --@return boolean|nil True when the XML was published.
-    --@return string|nil File lock or revision conflict.
+    --@return string|nil Lock or publication error, or a warning about a retained rename stage.
     --@effect Keeps the per-file lock while the global mirror lock is held.
     local function guarded() return native.fs_locked(prior .. ".yaca-lock", publish) end
     local saved, reason = native.fs_locked(util.join(physical(data_dir), "CONTEXT\\.workspace-lock"), guarded)
@@ -505,7 +553,7 @@ function M.save(data_dir, session, requested, background)
     session.unsaved = nil
     session.state = context.status(session)
     catalog[prior], catalog[path] = nil, nil
-    return true
+    return true, reason
 end
 
 -- Open XML by its mirror address. Unknown formats never enter the agent loop.
@@ -527,14 +575,6 @@ function M.load(data_dir, id)
     return record
 end
 
--- Recognize only the fixed eight-byte random suffix emitted by a rename transaction.
---@param name string Leaf filename.
---@return string|nil Original XML stem or nil for unrelated files.
-local function staged(name)
-    local stem, token = name:match("^(.+)%.xml%.rename%-(%x+)$")
-    if token and #token == 16 and valid(stem) then return stem end
-end
-
 -- Recover a missing original only if the entire sibling set rules out another published generation.
 --@param directory string Active profile, checked again under the mirror lock.
 --@param parent string Physical folder holding the staged XML.
@@ -554,10 +594,12 @@ local function recover_renames(directory, parent)
             local stem = staged(entry.name)
             local path = util.join(parent, entry.name)
             if stem and not entry.dir and not entry.reparse then
-                local read, root = pcall(xml.read, path)
-                if read then
+                local valid_header, header = pcall(context.header, native.fs_read(path, 8192) or "")
+                if valid_header and header.name == stem then
+                    local read, root = pcall(xml.read, path)
+                    if not read then return nil end
                     local ok, item = pcall(context.decode, root)
-                    if ok and item.hash and item.name == stem then
+                    if ok and item.hash == header.hash and item.name == stem then
                         if candidates[item.hash] then used[item.hash] = true end
                         names[stem] = (names[stem] or 0) + 1
                         candidates[item.hash] = { from = path, stem = stem }
@@ -628,10 +670,11 @@ function M.list(data_dir, limit, folders, cooperate)
                         local path = util.join(parent, entry.name)
                         local cached = catalog[path]
                         if not cached or cached.workspace ~= workspace or cached.stamp ~= entry.stamp or cached.size ~= entry.size then
-                            local head = native.fs_read(path, 8192)
+                            local head, _, identity = native.fs_read_at(path, 0, 8192)
                             local ok, meta = pcall(context.header, head or "")
                             cached = { id = id, workspace = workspace, detached = not not detached,
-                                hash = ok and meta.hash or M.hash(id),
+                                hash = ok and meta.hash or M.hash(id), identity = identity,
+                                generation = ok and meta.generation or nil,
                                 stable = ok and meta.hash ~= nil, size = entry.size, elapsed = ok and meta.elapsed or nil,
                                 created = ok and meta.created or nil, finished = ok and meta.finished or nil,
                                 stamp = entry.stamp, title = ok and meta.title or name, updated = ok and meta.updated or entry.mtime,
@@ -675,26 +718,67 @@ function M.newer(left, right)
     return left.updated > right.updated
 end
 
--- Delete a saved session.
---@param data_dir string Absolute data folder.
---@param id string Session id.
---@return boolean|nil True on success, nil on failure.
---@return string|nil Error message on failure.
---@effect Removes the session file.
-function M.delete(data_dir, id)
-    local path, err = resolve(data_dir, id, false)
-    if not path then return nil, err end
-    -- Check the file type again while holding the same lock as the publisher.
-    --@param none Uses the selected XML path.
-    --@return boolean|nil True after deletion or nil on failure.
-    --@return string|nil Diagnostic on failure.
-    --@effect Removes an ordinary XML file only.
-    local function remove()
-        local info = native.fs_stat(path)
-        if not info or info.dir or info.reparse then return nil, "unavailable Context file" end
-        return native.fs_remove(path)
+-- Bind the displayed row to one revision before showing a deletion prompt.
+--@param data_dir string Active profile directory.
+--@param item table Catalog row with the original identity, stamp, size and optional stable identifier.
+--@return table|nil Independent selection with a digest even for malformed XML.
+--@return string|nil Failure reason if the selected file cannot be verified.
+--@effect Reads a bounded header and streams the revision without holding locks across the prompt.
+function M.prepare_delete(data_dir, item)
+    local path, reason = resolve(data_dir, item.id, false)
+    if not path then return nil, reason end
+    local head, size, identity, stamp = native.fs_read_at(path, 0, 8192)
+    if not head or not identity or identity ~= item.identity or stamp ~= item.stamp or size ~= item.size then
+        catalog[path] = nil
+        return nil, "delete_changed"
     end
-    return native.fs_locked(path .. ".yaca-lock", remove)
+    local ok, header = pcall(context.header, head)
+    if ok ~= item.stable or ok and (header.hash ~= item.hash or header.generation ~= item.generation) then
+        catalog[path] = nil
+        return nil, "delete_changed"
+    end
+    local read, _, revision = pcall(xml.read, path, true)
+    if not read or item.revision and item.revision ~= revision then return nil, "delete_changed" end
+    return { id = item.id, hash = ok and header.hash or nil, revision = revision, selection = identity .. stamp }
+end
+
+-- Delete just the confirmed revision, following the publisher's lock order.
+--@param data_dir string Active profile directory.
+--@param expected table File selection returned by prepare_delete.
+--@return boolean|nil True after the selected XML was removed.
+--@return string|nil Conflict or file error.
+--@effect Retires earlier stages, removes the verified file and invalidates its cached row.
+function M.delete(data_dir, expected)
+    local original, reason = resolve(data_dir, expected.id, false)
+    if not original then return nil, reason end
+    -- Serialize the directory scan with rename, relocation and removal of the whole workspace.
+    --@param none Uses the original profile and selection.
+    --@return boolean|nil True when the per-file removal succeeded.
+    --@return string|nil Lock, path or version failure.
+    --@effect Resolves the original name under lock and acquires its writer lock.
+    local function guarded()
+        local path, err = resolve(data_dir, expected.id, false)
+        if not path then return nil, err end
+        -- Check earlier versions before unlinking the only live address.
+        --@param none Captures the confirmed XML and both held locks.
+        --@return boolean|nil True after removal of the selected revision.
+        --@return string|nil Conflict or I/O diagnostic.
+        --@effect Removes verified files only and discards the potentially stale catalog entry.
+        local function remove()
+            catalog[path] = nil
+            if expected.hash then
+                local parent = util.dirname(path)
+                local files, failure = native.fs_list(parent)
+                if not files then return nil, failure end
+                local ok, why = retire_stages(data_dir, parent, files, { [expected.hash] = path }, expected.revision)
+                if not ok then return nil, why end
+            end
+            if not media.attached(data_dir) then return nil, media.error() end
+            return native.fs_remove_revision(path, expected.revision, expected.selection)
+        end
+        return native.fs_locked(path .. ".yaca-lock", remove)
+    end
+    return native.fs_locked(util.join(physical(data_dir), "CONTEXT\\.workspace-lock"), guarded)
 end
 
 return M

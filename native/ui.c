@@ -2087,6 +2087,8 @@ static LRESULT paint_item(const DRAWITEMSTRUCT *item)
   g_painting = NULL;
   if ((item->itemState & ODS_FOCUS) && !(item->itemState & ODS_NOFOCUSRECT)) {
     RECT focus = item->rcItem;
+    /* Keep the mode's bottom selection rule visible underneath the keyboard focus frame. */
+    if (handle->segment == 1 && handle->primary) focus.bottom -= scale(2);
     if (g_contrast) DrawFocusRect(item->hDC, &focus);
     else {
       outline(item->hDC, focus, BLUE, scale(2));

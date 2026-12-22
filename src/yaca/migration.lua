@@ -61,7 +61,7 @@ function M.rollback(move)
     for i = #move.files, 1, -1 do
         local file = move.files[i]
         local entry = native.fs_stat(file.path)
-        if entry and (entry.reparse or entry.dir or entry.stamp ~= file.copied or entry.size ~= file.size
+        if entry and (entry.reparse or entry.dir or entry.stamp ~= file.copied or entry.size ~= (file.written or file.size)
             or not native.fs_remove(file.path)) then kept = kept or file.path end
     end
     for i = #move.directories, 1, -1 do
@@ -165,11 +165,22 @@ function M.copy(move, from, to, letter)
     move.directories[#move.directories + 1] = stage
     for i, file in ipairs(files) do
         file.path = join(stage, tostring(i))
-        if not native.fs_copy_new(file.source, file.path) then return nil, "copy", file.source end
+        local converted
+        if file == config and letter then
+            local bytes, truncated = native.fs_read(file.source, 1048576)
+            if not bytes or truncated then return nil, "copy", file.source end
+            converted = require("yaca.config").expand_workspaces(bytes, letter)
+            if not converted then return nil, "invalid", file.source end
+            file.written, file.original = #converted, bytes
+            if not native.fs_write(file.path, converted, true) then return nil, "copy", file.source end
+        elseif not native.fs_copy_new(file.source, file.path) then return nil, "copy", file.source end
         move.files[#move.files + 1] = file
         local entry = native.fs_stat(file.path)
         file.copied = entry and entry.stamp
-        if not entry or entry.reparse or not identical(file) then return nil, "copy", file.source end
+        if not entry or entry.reparse or entry.dir then return nil, "copy", file.source end
+        if converted then
+            if native.fs_read(file.path, #converted + 1) ~= converted then return nil, "copy", file.path end
+        elseif not identical(file) then return nil, "copy", file.source end
     end
     for i, folder in ipairs(queue) do
         -- Check for additions and removals before publishing the files from the initial scan.
@@ -180,7 +191,8 @@ function M.copy(move, from, to, letter)
     end
     for _, file in ipairs(files) do
         local current = native.fs_stat(file.source)
-        if not current or current.reparse or current.size ~= file.size or current.stamp ~= file.stamp then
+        if not current or current.reparse or current.size ~= file.size or current.stamp ~= file.stamp
+            or file.original and native.fs_read(file.source, file.size + 1) ~= file.original then
             return nil, "copy", file.source
         end
         if not native.fs_rename(file.path, file.target) then return nil, "conflict", file.target end

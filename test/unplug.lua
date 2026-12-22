@@ -14,7 +14,7 @@ local util = require("yaca.util")
 local op, wire = f.op, f.wire
 local mode, protocol = assert(arg[2]), arg[3] or "openai"
 local modes = { before=true, firstswap=true, same=true, swap=true, bare=true, late=true, changed=true,
-    manual=true, cancel=true, cycle=true, workspace=true, startup=true }
+    manual=true, cancel=true, cycle=true, workspace=true, startup=true, transfer=true }
 assert(modes[mode] and (protocol == "openai" or protocol == "anthropic"))
 local mount, marker = {}, util.hex(n.random_bytes(12))
 local system = assert(n.env_get("SystemRoot"))
@@ -111,6 +111,47 @@ local function startup(a, b)
     assert(assert(config.load(current.dir, true)).workspace == new)
 end
 
+-- Move the profile to a second removable volume, leaving the original workspace where it was.
+--@param root string Disposable installation containing the test pointer.
+--@param a string Backing directory of the source drive X.
+--@param b string Backing directory of the destination drive Y.
+--@return nil No return value.
+--@effect Migrates an isolated profile, starts a controller and checks both workspace identities.
+--@error Rejects a changed default, recent directory, historical workspace or chat identifier.
+local function transfer(root, a, b)
+    local config, dir = require("yaca.config"), require("yaca.datadir")
+    local source, target, old = "X:" .. profile, "Y:\\newdata", "X:\\work"
+    attach("Y:", b)
+    local drive_info = n.fs_drive_info
+    -- Mark only the two disposable drive letters as removable.
+    --@param path string Requested drive root.
+    --@return table Actual drive metadata with the simulated type.
+    --@effect Probes the original drive without changing Windows settings.
+    n.fs_drive_info = function(path)
+        local info = drive_info(path)
+        if path == "X:\\" or path == "Y:\\" then info.kind = "removable" end
+        return info
+    end
+    local pointer = root .. "\\yaca-data.txt"
+    dir.current = {dir=source, mode="portable", candidates={portable=source, pointer=pointer}}
+    assert(dir.adopt_volume(sessions) == "X")
+    assert(config.change(assert(config.load(source)), {workspace=old, folders={old}, automatic=false}))
+    local item = f.session(source, old, "Travel")
+    assert(item.id == "~\\work\\Travel")
+    assert(dir.relocate("custom", target) == target and util.trim(n.fs_read(pointer)) == target)
+    dir.locate({"--data", target})
+    wire.observe_self()
+    local app = assert(require("yaca.app").start({"--selftest"}))
+    local current = app.tabs.active.chat.session.workspace
+    local rows = sessions.list(target)
+    assert(#rows == 1 and rows[1].hash == item.hash and rows[1].workspace == old)
+    assert(current == old and app.settings.folders[1] == old, "default or recent workspace followed the data")
+    assert(n.fs_identity(current) == n.fs_identity(a .. "\\work") and n.fs_identity(current) ~= n.fs_identity(b .. "\\work"))
+    local cold = assert(config.load(target))
+    assert(cold.workspace == old and cold.folders[1] == old)
+    n.fs_drive_info = drive_info
+end
+
 -- Exercise one controlled disconnection while the client is waiting for an explicit test event.
 --@param root string Temporary test installation containing a copy of the paired binary.
 --@param unused string Empty fixture profile used only when the work disk is tested independently.
@@ -129,6 +170,7 @@ local function run(root, unused)
     f.configure(data, wire.listen(), protocol, "en", "[Sound]\r\nEnabled=0\r\n")
     attach("X:", a)
     if mode == "startup" then startup(a, b) return end
+    if mode == "transfer" then transfer(root, a, b) return end
     local exe = mode == "workspace" and root .. "\\yaca.exe" or "X:\\便携 1\\yaca.exe"
     wire.start(exe, n.fs_full_path("build"), '"X:\\work"')
     local main = f.control(nil, nil, "New chat  -  yaca")
@@ -214,7 +256,15 @@ local function run(root, unused)
                 end
                 if mode ~= "changed" then attach("X:", a) end
                 if mode == "manual" or mode == "cancel" then
+                    local started = n.now_ms()
                     f.click(main, "Retry save")
+                    -- The click delay can expire before Windows finishes flushing the replacement XML.
+                    f.expect(main, "Conversation saved.")
+                    -- Wait for both the transcript acknowledgement and the button state to settle.
+                    --@param none Uses the retained chat and the private main window.
+                    --@return boolean True after Retry save has retired.
+                    f.until_ready(function() return not f.find(main, "Button", "Retry save") end, "retire retry button")
+                    print("confirmed retry (ms)", (n.now_ms() - started) & 0xffffffff)
                     assert(saved(data, 2).messages[2].content == response)
                     local recent = f.control(f.control(main, nil, "Navigation"), "ListBox")
                     local row = op(recent, "option", 1)

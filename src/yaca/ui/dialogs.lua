@@ -393,12 +393,16 @@ function M.settings(owner, settings, on_saved, navigate)
         end
         kit.place(privacy, x, y, body, lines)
         local top = y + lines + 4
-        local inline = w >= 737
+        local labels_w = zh and { 83, 151, 81 } or { 101, 153, 84 }
+        for i, f in ipairs(fields) do
+            labels_w[i] = math.max(labels_w[i], native.ui_caption_width(labels[f[1]]) + 6)
+        end
+        local available = w - 48 - labels_w[1] - labels_w[2] - labels_w[3] - 24
+        local inline = w >= 737 and available >= 3 * 105
         local block = inline and 94 or 116
         native.ui_extent(form, top + block + 2)
         x, y, body = kit.group(form, 1, t("network_options"), 12, top, w - 24, block)
-        local labels_w = zh and { 83, 151, 81 } or { 101, 153, 84 }
-        local field_width = (body - labels_w[1] - labels_w[2] - labels_w[3] - 24) // 3
+        local field_width = available // 3
         local col, left = (body + 12) // 3, x
         for i, f in ipairs(fields) do
             local offset = inline and labels_w[i] or 0
@@ -1628,7 +1632,8 @@ function M.options(owner, settings, saved, navigate, restart_check)
         kit.place(sidebar, x, y, second and span or span - 268, 25)
         kit.place(count_label, rx, ry + 5, 126, 23)
         kit.place(count, rx + 130, ry, 128, 30)
-        kit.place(note, x, ry + 35, span, second and 30 or 33)
+        -- Reserve two full lines below the number editor before the next group.
+        kit.place(note, x, ry + 33, span, 38)
 
         local custom = kit.radio_index(spot) == 3
         local data_top = nav_top + nav_h + 10
