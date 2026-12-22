@@ -97,11 +97,14 @@ have presets, so it's enough to select a model and enter your API key.
 
 There are three ways to store the key. For use on one computer, choose
 Windows protection. For a USB drive used on several computers, choose
-password encryption. Plain text is only suitable for short tests.
-Section 3.2 describes the differences.
+password encryption. As for plain text, unless you're wealthy enough not
+to mind other people using your API key too, better not. Section 3.2
+describes the differences.
 
-The clock on an old machine is often wrong. If it's too far off,
-certificate checks will fail, so set it before you connect.
+The clock on an old machine is often wrong. With a dead motherboard
+battery, it may well be the year 2000 again after every boot. As far as
+that machine can tell, today's certificates aren't valid yet, and the
+checks will fail. Set the clock before you connect.
 
 2.2 Starting yaca
 ~~~~~~~~~~~~~~~~~
@@ -171,9 +174,9 @@ isn't listed, choose **Other model** and enter its name.
    :align: center
 
 Click **Test connection**. The time taken is shown when a reply arrives.
-Then click **Save** or press ``Ctrl+S``. The test only sends ``ping``
-and doesn't check tool calls. To find out whether the model can use
-tools, try the example in chapter 4.
+Then click **Save** or press ``Ctrl+S``. The test only sends ``ping``.
+That proves somebody is there, not that they can do the work. To find
+out whether the model can use tools, try the example in chapter 4.
 
 3.2 Three ways to store an API key
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -194,7 +197,7 @@ Method                            When to use it
 needs no extra password. It's the default for new connections if the
 current account supports it. The key is tied to your Windows account on
 this computer. It can't be unlocked under another account, or on another
-computer after copying ``__yaca__``.
+computer after copying ``__yaca__``. Not even by you.
 
 .. image:: docs/screens/en/keys.png
    :alt: Password encryption with the key and both password fields masked
@@ -211,9 +214,10 @@ Passwords take 3 to 36 characters, API keys up to 8,192 bytes.
    text. Don't put the password or API key in it.
 
 **Plain text (not recommended)** writes the API key directly to
-``config.ini``. You can edit it in Notepad, but anyone who can read the
-file can also read the key. After a switch to encryption, older copies
-of ``config.ini`` still contain the plain text.
+``config.ini``. The good news is that you can edit it in Notepad. The
+bad news is that anyone else can read it in Notepad. After a switch to
+encryption, older copies of ``config.ini`` still contain the plain text.
+Encryption isn't retroactive.
 
    **Caution**  Only the API key is encrypted. Conversations, pictures,
    tool output and their backups are not. Don't unlock a key on a
@@ -310,7 +314,7 @@ isn't added to your conversations.
 
 A temporary chat uses no tools, doesn't read the workspace and sends up
 to eight previous exchanges. **Clear** or closing the window discards
-the content. The tokens still count toward your usage.
+the content. The chat is temporary. The token bill is not.
 
 
 4. Checking a backup log
@@ -355,10 +359,11 @@ Click **R** to switch to **Readonly**, then send this message.
    :alt: The read step, the three log entries and the reply in Readonly mode
    :align: center
 
-The original log lines appear below the read step, so you can compare
-them with the reply. Line 2 says that access to
-``D:\Archive\orders.zip`` was denied. The backup stopped one second
-later.
+You could have read a three-line log yourself. The point here is to see
+whether the agent actually did. The original log lines appear below the
+read step, so you can compare them with the reply. Line 2 says that
+access to ``D:\Archive\orders.zip`` was denied. The backup stopped one
+second later.
 
 **Replied, no tool evidence** means that no tool succeeded in this turn.
 To check a file, compare the reply with the original lines in the read
@@ -434,6 +439,7 @@ Button    Mode          Command        Tool access
 
 You can switch modes during a task. The new rules apply to actions that
 haven't started. Actions already carried out are not undone.
+**Readonly** is not an undo button.
 
 Under **Settings > Permission modes** you can change the default mode,
 the order of the buttons and whether switching to **Yolo** needs
@@ -483,9 +489,10 @@ take effect after a restart.
 
 A permission mode can't go beyond the permissions of your Windows
 account. If the account can't write to a folder, neither can **Yolo**.
-When you need administrator rights, choose
-**Settings > Restart as administrator**. A shield at the right of the
-tab strip shows that yaca is running as administrator.
+Windows doesn't care which button you clicked. When you need
+administrator rights, choose **Settings > Restart as administrator**. A
+shield at the right of the tab strip shows that yaca is running as
+administrator.
 
 .. image:: docs/screens/en/admin.png
    :alt: The notice shown when yaca is running as administrator
@@ -581,8 +588,9 @@ them. This check can miss sensitive information. Earlier records, user
 input and operation arguments remain unchanged.
 
 yaca tells the model about the Windows version, the available command
-shells, the memory and the code page, so you don't need to explain them
-each time. The text is shown under **About this computer**.
+shells, the memory and the code page. You don't need to keep saying
+"This is XP, there's no PowerShell, stop trying." The text is shown
+under **About this computer**.
 
 Changes to the style and standing rules take effect after a restart,
 which lets the model service reuse its prompt cache.
@@ -612,12 +620,13 @@ Tool                         Purpose
 
 Two points matter on older machines.
 
-The first is encoding. An old log without a byte order mark may come out
-garbled. If so, name the encoding in your request, for example "Read it
-as GBK." Edits keep the original encoding, and replacing part of a file
-leaves the line endings elsewhere unchanged. If the new text can't be
-represented in the original encoding, yaca refuses to write it. Existing
-files can be edited or overwritten up to 32 MiB.
+The first is encoding. These machines went into service long before
+UTF-8 took over the world. An old log without a byte order mark may come
+out garbled. If so, name the encoding in your request, for example "Read
+it as GBK." Edits keep the original encoding, and replacing part of a
+file leaves the line endings elsewhere unchanged. If the new text can't
+be represented in the original encoding, yaca refuses to write it.
+Existing files can be edited or overwritten up to 32 MiB.
 
 The second is file size. Content searches with ``search`` skip files
 over 2 MiB. For a larger log, give the file name and have the agent read
@@ -630,7 +639,8 @@ and count. The chat still keeps every line.
 
 yaca uses the command shells already on the computer. The default order
 is ``pwsh``, Windows PowerShell, then CMD. You can change it in
-**Settings > Command shells**.
+**Settings > Command shells**. If CMD is all the computer has, of
+course, there isn't much to sort.
 
 .. image:: docs/images/en/shells.png
    :alt: Displaying backup.log with the type command in CMD
@@ -655,8 +665,8 @@ agent from running commands, switch to **Readonly**, or set
 yaca includes Lua 5.5.1 and doesn't depend on the scripting tools on the
 computer. For counting, parsing and batch processing, the agent can
 write a script and run it locally. To count the failed backups for each
-day of a month, for example, only the result needs to go to the model,
-not all the logs.
+day of a month, for example, only the result needs to go to the model.
+There's no need to pay it by the token to count.
 
 .. image:: docs/images/en/lua.png
    :alt: Checking a Lua script that reads the backup log
@@ -824,10 +834,10 @@ this to between 50% and 95% in **Settings > Prompts**, or choose
 
 Compaction costs one more model request and only changes what is sent to
 the model. The XML still holds the whole conversation, so the file
-doesn't get smaller.
+doesn't get smaller. This won't free up any space on your USB drive.
 
-Delete conversations in **All chats**. This doesn't restore files the
-agent has changed.
+Delete conversations in **All chats**. Deleting the record doesn't mean
+it never happened. Files the agent has changed stay changed.
 
 7.5 Reading Markdown
 ~~~~~~~~~~~~~~~~~~~~
@@ -906,7 +916,7 @@ settings remain in effect. If you need longer, exit yaca before editing.
 
 By default yaca switches to light colors at ``07:15`` and to dark colors
 at ``18:45``, local time. This doesn't depend on whether Windows
-supports dark mode.
+supports dark mode. Windows 2000 has never heard of it.
 
 .. image:: docs/images/en/appearance.png
    :alt: Colors, time interval, display, conversation and viewer options
@@ -935,8 +945,8 @@ lower over Remote Desktop, and animation is disabled in high contrast.
 8.4 Notification sounds
 ~~~~~~~~~~~~~~~~~~~~~~~
 
-Sounds can tell you when a task is done, an action is waiting for
-approval and so on.
+You probably won't sit and watch the agent work. Sounds can tell you
+when a task is done, an action is waiting for approval and so on.
 
 .. image:: docs/screens/en/sounds.png
    :alt: Four groups of sounds, volume control and preview buttons
@@ -1038,7 +1048,8 @@ internet access is limited.
    :alt: Available updates with automatic checks disabled
    :align: center
 
-yaca only checks for updates and doesn't install them. To update, click
+yaca only checks for updates. It doesn't install them, and it certainly
+won't pick your busiest moment to restart. To update, click
 **Open GitHub Releases**, download the new ``yaca.exe`` and check its
 SHA-256 digest. Then exit yaca, back up the data folder and replace the
 old ``yaca.exe``.
@@ -1104,9 +1115,10 @@ with a longer context.
 9.2 Archiving and moving data
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-If the data folder and workspace are on the same removable drive, yaca
-records the workspace by its position on that drive. The conversations
-can still be found when the drive letter changes.
+The USB drive that was ``E:`` at home may be ``F:`` on site, and that's
+fine. If the data folder and workspace are on the same removable drive,
+yaca records the workspace by its position on that drive, and the
+conversations can still be found.
 
 If a project has moved, right-click the original folder in the tree and
 choose **Relocate**. yaca moves only the conversations and marker. Move
@@ -1133,8 +1145,9 @@ needs. **No** exits without making changes. For a damaged configuration
 file or unreadable chat XML, yaca also offers a repair prompt. Check the
 paths and content in it before sending it to a model.
 
-To uninstall yaca, exit it and delete ``yaca.exe``. Keep or delete the
-data folder, ``yaca-data.txt`` and any separate backups as needed.
+To uninstall yaca, exit it and delete ``yaca.exe``. There's no wizard,
+and nobody will ask why you're leaving. Keep or delete the data folder,
+``yaca-data.txt`` and any separate backups as needed.
 
    **Warning**  ``config.ini`` and archived settings may contain
    plain-text keys. Conversations may contain command output and file
@@ -1149,7 +1162,8 @@ To back up automatically, choose a backup folder in
 select **Back up conversation XML when a task ends**. This is off by
 default. You can also select individual chats and back them up by hand.
 If yaca runs from a USB drive, it's best to keep the backup on the
-computer.
+computer. An original and a backup on the same USB drive also get lost
+together.
 
 .. image:: docs/images/en/storage.png
    :alt: Backup and logs with automatic backups still off
@@ -1225,9 +1239,10 @@ opened", to find an explanation and what to do.
 11. The built-in manual
 -----------------------
 
-An offline manual is built into ``yaca.exe``. Press ``F1`` or choose
-**Help > Getting started** to open it. It needs neither an internet
-connection nor a model.
+If you were about to copy this README to the USB drive as well, you can
+save yourself the trouble. An offline manual is built into ``yaca.exe``.
+Press ``F1`` or choose **Help > Getting started** to open it. It needs
+neither an internet connection nor a model.
 
 The manual has two parts. **Basics** has the same content as this
 document, with a still picture in place of the opening recording.
