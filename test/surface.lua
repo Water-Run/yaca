@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-21
+Date: 2026-12-22
 File: surface.lua
 Description: Check a posted second launch, draft navigation, the live clock, the last sound option and reader mode reversal.
 ]]
@@ -38,7 +38,8 @@ f.case("Navigation and repeated launch", function(root, data)
     assert(native.fs_write(path, "# Marker\n\nBody", true))
     f.start(root, root)
     local main = f.control(nil, nil, "New chat  -  yaca")
-    op(main, "resize", 1080, 760)
+    local dpi = op(main, "dpi")
+    op(main, "resize", 1080 * dpi // 96, 760 * dpi // 96)
     op(main, "menu", 1001)
     f.control(nil, nil, "New chat 2  -  yaca")
     local list = f.control(f.control(main, nil, "Navigation"), "ListBox")
@@ -55,6 +56,7 @@ f.case("Navigation and repeated launch", function(root, data)
     local first, reason = native.ui_instance(key, path, false)
     assert(first == false, reason or "second launch acquired a duplicate profile")
     local page = f.control(main, nil, "Markdown viewer")
+    assert(not f.find(0, "YacaWindow", "yaca is already running"), "explicit file launch interrupted")
     f.expect(page, "Marker")
     f.click(page, "Show source")
     f.expect(page, "# Marker")

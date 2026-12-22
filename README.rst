@@ -144,8 +144,13 @@ while settings and conversations stay in ``__yaca__``.
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 By default, the **×** at the top right minimizes yaca to the
-notification area. Running tasks continue. If you run ``yaca.exe`` again
-with the same data folder, the existing window comes back.
+notification area. Running tasks continue.
+
+If you double-click ``yaca.exe`` while a copy is using the same data
+folder, a dialog shows its version, start time, program path and the
+number of conversations in progress. **OK** dismisses the dialog.
+**Bring to front** restores the existing window. **Close running yaca**
+has the same effect as **File > Exit**.
 
 To quit, choose **File > Exit**. **File > Restart application** reopens
 the current saved chat after the restart. The tray icon and the close

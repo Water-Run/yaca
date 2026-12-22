@@ -1,6 +1,6 @@
 /*
 Author: WaterRun
-Date: 2026-12-21
+Date: 2026-12-22
 File: ui.c
 Description: Win32 UI binding, including DPI-scaled drawing for native buttons and history rows, keyboard navigation, Unicode clipboard access and RichEdit rendering.
 */
@@ -3372,7 +3372,8 @@ static int l_ui_instance(lua_State *L)
       DWORD acquired = WaitForSingleObject(lock, 50);
       if (acquired == WAIT_OBJECT_0 || acquired == WAIT_ABANDONED) { existing = 0; break; }
       if (acquired != WAIT_TIMEOUT) break;
-      if (lua_toboolean(L, 3) && i < 140) continue;
+      /* An internal restart must acquire the profile after its predecessor exits. */
+      if (lua_toboolean(L, 3)) continue;
       HWND window = (HWND)(INT_PTR)InterlockedCompareExchange(instance_handle, 0, 0);
       WCHAR type[64];
       if (window && GetClassNameW(window, type, 64) && !lstrcmpW(type, L"YacaWindow")) {
@@ -3837,9 +3838,17 @@ static LRESULT CALLBACK top_proc(HWND window, UINT message, WPARAM wparam, LPARA
     const COPYDATASTRUCT *packet = (const COPYDATASTRUCT *)lparam;
     if (packet->dwData != 0x59414341 || packet->cbData > 131072 ||
         (packet->cbData && (!packet->lpData || memchr(packet->lpData, 0, packet->cbData)))) return FALSE;
-    restore_tray(window);
-    if (packet->cbData)
+    if (packet->cbData) {
+      restore_tray(window);
       yaca_event_push("ui", id, "activate_path", 0, (const char *)packet->lpData, packet->cbData);
+    } else {
+      /* Never accept a remote exit instruction. Only a local button can request it. */
+      if (!IsWindowEnabled(window)) {
+        HWND popup = GetWindow(window, GW_ENABLEDPOPUP);
+        if (popup && popup != window && IsWindowVisible(popup)) SetForegroundWindow(popup);
+      }
+      yaca_event_push("ui", id, "relaunch", 0, NULL, 0);
+    }
     return TRUE;
   }
   if (window == tray_owner && taskbar_created && message == taskbar_created && tray_enabled) {
@@ -5794,7 +5803,7 @@ static int l_ui_create(lua_State *L)
     if (!SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0)) {
       SetRect(&work, 0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN));
     }
-    if (kind == UI_WINDOW) {
+    if (kind == UI_WINDOW || !parent) {
       width = min(width, work.right - work.left);
       height = min(height, work.bottom - work.top);
       x = work.left + (work.right - work.left - width) / 2;
@@ -6504,8 +6513,8 @@ static int l_ui_enable(lua_State *L)
   return 0;
 }
 
-/* Lua: ui_show(id, visible, ready) shows or hides a window and activates top-level windows.
- * @param L lua_State* Handle id, visibility and optional flag to publish a fully laid out settings page.
+/* Lua: ui_show(id, visible, reveal) shows or hides a window and activates top-level windows.
+ * @param L lua_State* Handle id, visibility and optional flag to restore a minimized frame or publish a laid-out page.
  * @return int result 0 values.
  * @effect Changes visibility and may change the foreground window.
  */
@@ -6534,6 +6543,10 @@ static int l_ui_show(lua_State *L)
     if (g_arranging->count == 128) commit_layout(g_arranging);
     yaca_placement change = { handle->window, 0, 0, 0, 0, 0, visible ? 1 : -1, 1 };
     g_arranging->moves[g_arranging->count++] = change;
+    return 0;
+  }
+  if (visible && handle->kind == UI_WINDOW && lua_toboolean(L, 3)) {
+    restore_tray(handle->window);
     return 0;
   }
   ShowWindow(handle->window, visible ? SW_SHOW : SW_HIDE);

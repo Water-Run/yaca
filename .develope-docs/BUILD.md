@@ -239,6 +239,7 @@ build/host/lua.exe test/shells.lua
 | `test/cli.lua` | 重定向三种访问级别下的状态、JSON 和过滤后命令，检查敏感字段缺席 |
 | `test/transport.lua` | HTTP 分块、断流、空正文、代理、连接失败，以及两种模型协议的 503 重试、401 和不完整响应 |
 | `test/surface.lua` | 重复启动、文件转交、时钟、声音末项、空白草稿与 Markdown 返回 |
+| `test/instance.lua` | 在同一独立桌面实际启动第二个进程，验证原进程的版本、时间、程序路径和实时任务数。核对收起、前置与标准退出，确认拒绝退出能保留草稿 |
 | `test/trial.lua` | 临时对话、连接别名、URL 补全、自定义思考等级、消息与代码排版、清空、流式停止和历史隔离。第二参数为协议 |
 | `test/large_context.lua` | 记录 XML 大小、目录扫描、读取及保存耗时，不含排版 |
 | `test/checkpoints.lua` | 大会话分段编码和后台提交时的计时器响应，验证过期版本、插入和停止时序 |

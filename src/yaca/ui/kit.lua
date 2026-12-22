@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-15
+Date: 2026-12-22
 File: kit.lua
 Description: Small layer over the native window functions: event handler registration per window handle, modal dialog bookkeeping and DPI-scaled layout helpers.
 ]]
@@ -282,10 +282,14 @@ end
 -- Deliver a user interface event to its handler.
 --@param event table Native event with source "ui".
 --@return boolean True when a handler ran, false for missing or inactive handlers.
---@effect Dispatches to the topmost dialog while modal, still allowing its owner to resize.
+--@effect Dispatches to the topmost dialog while modal. Launch requests may raise a pending
+-- dialog or wait for it. Only the frame's guarded handlers receive those requests.
 function M.dispatch(event)
     local modal = modal_stack[#modal_stack]
-    if modal and owners[event.id] ~= modal.dialog and event.type ~= "resize" and event.type ~= "format_blocks" then return false end
+    if modal and owners[event.id] ~= modal.dialog and event.type ~= "resize" and event.type ~= "format_blocks" then
+        if event.type == "relaunch" then native.ui_show(modal.dialog, true)
+        elseif event.type ~= "activate_path" then return false end
+    end
     local number = numbers[event.id]
     if number and event.type == "change" then
         local valid = number.parse(number.key, native.ui_text(event.id))
@@ -348,9 +352,10 @@ end
 
 -- Close a modal dialog and re-enable its owner.
 --@param dialog integer Dialog handle.
+--@param quiet boolean|nil Leave the owner's visibility and minimized state unchanged on dismissal.
 --@return nil No return value.
---@effect Re-enables the owner, activates it and destroys the dialog.
-function M.close_modal(dialog)
+--@effect Re-enables the owner, optionally activates it and destroys the dialog.
+function M.close_modal(dialog, quiet)
     local tab = pages[owners[dialog]]
     if tab and tab.body == dialog then tab.done() return end
     for index = #modal_stack, 1, -1 do
@@ -362,7 +367,7 @@ function M.close_modal(dialog)
                 if parent == entry.owner then native.ui_enable(id, true) end
             end
             M.destroy(dialog)
-            native.ui_show(entry.owner, true)
+            if not quiet then native.ui_show(entry.owner, true) end
             return
         end
     end

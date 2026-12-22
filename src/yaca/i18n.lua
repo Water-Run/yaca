@@ -524,6 +524,13 @@ local STRINGS = {
         no_folders = "暂无工作目录",
         new_page = "打开页面",
         restore = "还原窗口",
+        instance_title = "yaca 已在运行",
+        instance_started = "启动时间  %s",
+        instance_path = "程序位置",
+        instance_idle = "当前没有正在进行的对话。",
+        instance_running = "当前有 %d 个对话正在进行。",
+        instance_raise = "置顶窗口",
+        instance_exit = "关闭运行中的 yaca",
         exit_short = "退出",
         tray = "最小化到系统托盘",
         system_tray = "在系统托盘显示 yaca 图标",
@@ -1447,6 +1454,13 @@ local STRINGS = {
         no_folders = "No recent workspaces",
         new_page = "Open a page",
         restore = "Restore",
+        instance_title = "yaca is already running",
+        instance_started = "Started at %s",
+        instance_path = "Program",
+        instance_idle = "No conversations in progress.",
+        instance_running = "%d conversations in progress.",
+        instance_raise = "Bring to front",
+        instance_exit = "Close running yaca",
         exit_short = "Exit",
         tray = "Minimize to tray",
         system_tray = "Show yaca in the notification area",
@@ -1873,6 +1887,7 @@ function M.choose(setting, ui_language)
 end
 
 local singular = { code_lines = "%d line", workspace_count = "%d chat", folder_count = "%d item",
+    instance_running = "%d conversation in progress.",
     more_lines = "… %d more line" }
 
 -- Retrieve a fixed diagnostic for the offline index without changing the language of open windows.

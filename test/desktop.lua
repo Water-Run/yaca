@@ -20,6 +20,27 @@ local sched = require("yaca.sched")
 local json = require("yaca.json")
 local openai = require("yaca.providers.openai")
 
+-- Count working conversations independently of tab focus, queued text and idle drafts.
+--@param none Uses only in-memory tab and temporary conversation state.
+--@return nil No result.
+--@error Rejects double counting a side question, an idle document or a stale active count.
+test("repeated launch conversation count", function()
+    local count = require("yaca.ui.instance").count
+    local a = { agent = { running = false }, question = { active = false } }
+    local b = { agent = { running = false }, draft = "Unsent" }
+    local app = { tabs = { items = { { chat = a }, { chat = b }, { key = "settings" } } } }
+    equal(count(app), 0)
+    a.agent.running, a.question.active = true, true
+    equal(count(app), 1)
+    b.agent.running = true
+    app.trials = { { active = false }, { active = true } }
+    equal(count(app), 3)
+    a.agent.running, b.agent.running, app.trials[2].active = false, false, false
+    equal(count(app), 1)
+    a.question.active = false
+    equal(count(app), 0)
+end)
+
 -- Allocate a distinct directory per fixture without depending on a real installation.
 --@param name string Test prefix.
 --@return string Absolute path in the test staging directory.

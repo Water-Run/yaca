@@ -71,16 +71,17 @@ static void release_child(void)
   }
 }
 
-/* Launch the test copy with a quoted executable and application arguments.
- * @param L lua_State* Full path to yaca.exe, working directory and argument string.
- * @return int result One child process id.
- * @ownership Retains only the process handle until cleanup or the next test.
- * @effect Starts one application without a shell.
- * @error Raises on invalid parameters, concurrent use or startup failure.
+/* Launch a test copy on the fixture desktop, optionally checking a repeat launch there.
+ * @param L lua_State* Full path to yaca.exe, working directory, argument string and optional repeat flag.
+ * @return int result One child process id. A repeat process has already exited successfully.
+ * @ownership Retains the original process handle for the driver. Closes both secondary handles locally.
+ * @effect Starts the application without a shell. A stalled secondary test process is retired after 15 seconds.
+ * @error Raises on invalid parameters, unexpected concurrent use, failed handoff or startup failure.
  */
 static int start(lua_State *L)
 {
-  luaL_argcheck(L, !child, 1, "a test instance is already running");
+  int repeat = lua_toboolean(L, 4);
+  luaL_argcheck(L, repeat ? child && private_desktop : !child, 1, "unexpected test instance or desktop");
   const char *file = luaL_checkstring(L, 1);
   const char *args = luaL_checkstring(L, 3);
   luaL_argcheck(L, strlen(file) >= 8 && !lstrcmpiA(file + strlen(file) - 8, "yaca.exe"), 1, "expected staged yaca.exe");
@@ -97,9 +98,22 @@ static int start(lua_State *L)
   free(command);
   free(cwd);
   if (!ok) return luaL_error(L, "test launch failed %d", (int)error);
+  CloseHandle(process.hThread);
+  if (repeat) {
+    DWORD code = 1;
+    DWORD state = WaitForSingleObject(process.hProcess, 15000);
+    if (state == WAIT_OBJECT_0) GetExitCodeProcess(process.hProcess, &code);
+    else {
+      TerminateProcess(process.hProcess, 1);
+      WaitForSingleObject(process.hProcess, 5000);
+    }
+    CloseHandle(process.hProcess);
+    if (state != WAIT_OBJECT_0 || code != 0) return luaL_error(L, "repeat launch did not hand off successfully");
+    lua_pushinteger(L, process.dwProcessId);
+    return 1;
+  }
   child = process.hProcess;
   pid = process.dwProcessId;
-  CloseHandle(process.hThread);
   lua_pushinteger(L, pid);
   return 1;
 }

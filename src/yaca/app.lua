@@ -1798,6 +1798,7 @@ end
 --@return table|nil Application state or nil after a cancelled or failed startup.
 --@effect Loads settings, creates windows and registers the event handler.
 function M.start(argv)
+    local started = os.time()
     local location = require("yaca.datadir").current or require("yaca.datadir").locate(argv)
     local data_dir = location.dir
     require("yaca.datadir").adopt_volume(sessions)
@@ -1883,11 +1884,13 @@ function M.start(argv)
             if tab and tab.body then kit.dispatch({ id = tab.body, type = "time_change" }) end
         end
     end)
+    require("yaca.ui.instance").bind(app, M.VERSION, started, window.MENU.exit)
     -- Reuse this profile's foreground window for a second launch, without starting a model request.
     --@param event table Absolute file or folder path, or a named settings page.
     --@return nil No return value.
     --@effect Selects a page or opens the requested document under the current control policy.
     kit.on(app.root, "activate_path", function(event)
+        if app.dismiss_instance then app.dismiss_instance() end
         if app.quitting or kit.modal() then return end
         local value = event.data
         if value:sub(1, 1) == ":" then
