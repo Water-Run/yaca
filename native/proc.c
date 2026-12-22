@@ -132,43 +132,6 @@ static DWORD WINAPI send_script(LPVOID parameter)
   return 0;
 }
 
-/* Prepare a private, seekable input on older systems or for larger scripts. Never publish a usable pathname.
- * @param inherit SECURITY_ATTRIBUTES* Inheritable anonymous child handle attributes.
- * @param input const_char* UTF-8 source snapshot.
- * @param size DWORD Source byte count, already limited to 2 MiB.
- * @return HANDLE result Temporary file handle positioned at byte zero, or INVALID_HANDLE_VALUE on failure.
- * @ownership The inherited file disappears after the last handle closes, including on process termination.
- * @effect Refuses reparse points in the data root and never replaces an existing file.
- */
-static HANDLE script_file(SECURITY_ATTRIBUTES *inherit, const char *input, DWORD size)
-{
-  WCHAR path[32768], *tail;
-  DWORD n = GetModuleFileNameW(NULL, path, 32768);
-  if (!n || n >= 32650 || !(tail = wcsrchr(path, L'\\'))) {
-    SetLastError(ERROR_FILENAME_EXCED_RANGE);
-    return INVALID_HANDLE_VALUE;
-  }
-  wcscpy(tail, L"\\__yaca__");
-  DWORD attrs = GetFileAttributesW(path);
-  if (attrs == INVALID_FILE_ATTRIBUTES || !(attrs & FILE_ATTRIBUTE_DIRECTORY) || (attrs & FILE_ATTRIBUTE_REPARSE_POINT)) {
-    SetLastError(ERROR_PATH_NOT_FOUND);
-    return INVALID_HANDLE_VALUE;
-  }
-  tail = path + wcslen(path);
-  static LONG sequence;
-  wsprintfW(tail, L"\\lua-%08lx-%08lx-%08lx.tmp", GetCurrentProcessId(), GetTickCount(), InterlockedIncrement(&sequence));
-  HANDLE file = CreateFileW(path, GENERIC_READ | GENERIC_WRITE | DELETE, 0, inherit, CREATE_NEW,
-                            FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE, NULL);
-  if (file == INVALID_HANDLE_VALUE) return file;
-  if (!yaca_write_all(file, input, size) || SetFilePointer(file, 0, NULL, FILE_BEGIN) != 0) {
-    DWORD code = GetLastError();
-    CloseHandle(file);
-    SetLastError(code);
-    return INVALID_HANDLE_VALUE;
-  }
-  return file;
-}
-
 /* Lua: proc_start(command_line, cwd, source?, interactive?) starts a hidden child with merged output.
  * @param L lua_State* Command, working directory, optional script or a persistent local terminal flag.
  * @return int result 1 on success (yaca process id), 2 on failure (nil, message).
@@ -208,13 +171,9 @@ static int l_proc_start(lua_State *L)
   if (SetHandleInformation(read_end, HANDLE_FLAG_INHERIT, 0)) {
     if (input || interactive) {
       HANDLE reader = NULL;
-      if (input_bytes <= 65536 && CreatePipe(&reader, &sender, &inherit, 0)) {
+      if (CreatePipe(&reader, &sender, &inherit, 0)) {
         if (SetHandleInformation(sender, HANDLE_FLAG_INHERIT, 0)) null_input = reader;
         else { CloseHandle(reader); CloseHandle(sender); sender = NULL; }
-      }
-      if (null_input == INVALID_HANDLE_VALUE && !interactive) {
-        sender = NULL;
-        null_input = script_file(&inherit, input, (DWORD)input_bytes);
       }
     } else null_input = CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, &inherit,
                                      OPEN_EXISTING, 0, NULL);

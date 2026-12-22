@@ -40,6 +40,57 @@ static lua_Integer unix_seconds(const FILETIME *time)
   return (lua_Integer)((value.QuadPart / 10000000ULL) - 11644473600ULL);
 }
 
+/* Extend canonical absolute paths before a 28-unit sibling suffix can reach MAX_PATH.
+ * @param path WCHAR* Owned path returned by the UTF-8 conversion helpers.
+ * @return WCHAR* result Extended drive or UNC path, or the ordinary name for short paths,
+ * explicit namespaces, DOS devices and inputs needing normalization by Windows.
+ * @ownership Transfers the original buffer or its replacement to the caller.
+ */
+static WCHAR *storage_path(WCHAR *path)
+{
+  size_t length = wcslen(path);
+  if (length < MAX_PATH - 28 || length > 32760) return path;
+  int unc = path[0] == L'\\' && path[1] == L'\\';
+  if (unc) {
+    if (path[2] == L'?' || path[2] == L'.') return path;
+  } else if (!((path[0] >= L'A' && path[0] <= L'Z') || (path[0] >= L'a' && path[0] <= L'z')) ||
+             path[1] != L':' || path[2] != L'\\') return path;
+  const WCHAR *part = path + (unc ? 2 : 3);
+  int count = 0;
+  while (*part) {
+    size_t n = 0;
+    while (part[n] && part[n] != L'\\') {
+      if (part[n] < 32 || wcschr(L"/:*?\"<>|", part[n])) return path;
+      n++;
+    }
+    if (!n || part[n - 1] == L'.' || part[n - 1] == L' ') return path;
+    size_t stem = 0;
+    while (stem < n && part[stem] != L'.' && part[stem] != L' ') stem++;
+    if (stem >= 3 && stem <= 7) {
+      WCHAR name[8];
+      memcpy(name, part, stem * sizeof(WCHAR));
+      name[stem] = 0;
+      if (!lstrcmpiW(name, L"CON") || !lstrcmpiW(name, L"AUX") || !lstrcmpiW(name, L"NUL") ||
+          !lstrcmpiW(name, L"PRN") || !lstrcmpiW(name, L"CONIN$") || !lstrcmpiW(name, L"CONOUT$") ||
+          !lstrcmpiW(name, L"CLOCK$")) return path;
+      if (stem == 4 && wcschr(L"0123456789\xB9\xB2\xB3", name[3])) {
+        name[3] = 0;
+        if (!lstrcmpiW(name, L"COM") || !lstrcmpiW(name, L"LPT")) return path;
+      }
+    }
+    count++;
+    part += n;
+    if (*part) part++;
+  }
+  if (unc && count < 2) return path;
+  WCHAR *result = malloc((length + 7) * sizeof(WCHAR));
+  if (!result) return path;
+  wcscpy(result, unc ? L"\\\\?\\UNC\\" : L"\\\\?\\");
+  wcscat(result, path + (unc ? 2 : 0));
+  free(path);
+  return result;
+}
+
 /* Lua: fs_read_at(path, offset, count) reads one part of a file, for viewing large files in pages.
  * @param L lua_State* Path, zero-based byte offset and the number of bytes wanted (at most 16 MiB).
  * @return int result Bytes, size, binary identity and write stamp from one handle, or nil and an error.
@@ -52,7 +103,7 @@ static int l_fs_read_at(lua_State *L)
   lua_Integer count = luaL_checkinteger(L, 3);
   luaL_argcheck(L, offset >= 0, 2, "offset");
   luaL_argcheck(L, count >= 0 && count <= 16 * 1024 * 1024, 3, "count");
-  WCHAR *path = yaca_check_wide(L, 1);
+  WCHAR *path = storage_path(yaca_check_wide(L, 1));
   HANDLE file = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                             NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SEQUENTIAL_SCAN, NULL);
   free(path);
@@ -115,7 +166,7 @@ static int l_fs_read_at(lua_State *L)
 static int l_fs_read(lua_State *L)
 {
   lua_Integer limit = luaL_optinteger(L, 2, -1);
-  WCHAR *path = yaca_check_wide(L, 1);
+  WCHAR *path = storage_path(yaca_check_wide(L, 1));
   HANDLE file;
   LARGE_INTEGER size;
   DWORD want, got = 0;
@@ -199,7 +250,7 @@ static int l_fs_open_read(lua_State *L)
    * @field __tostring function Reports the file's identity or closed state.
    */
   luaL_setmetatable(L, LUA_FILEHANDLE);
-  path = yaca_check_wide(L, 1);
+  path = storage_path(yaca_check_wide(L, 1));
   reader->f = _wfopen(path, L"rb");
   code = errno;
   free(path);
@@ -319,7 +370,7 @@ static int l_fs_write(lua_State *L)
 {
   size_t size;
   const char *data = luaL_checklstring(L, 2, &size), *stage;
-  WCHAR *path = yaca_check_wide(L, 1);
+  WCHAR *path = storage_path(yaca_check_wide(L, 1));
   DWORD code = publish_bytes(path, data, size, lua_isboolean(L, 3) && lua_toboolean(L, 3), &stage);
   free(path);
   if (code) return yaca_push_win_error(L, stage, code);
@@ -414,7 +465,7 @@ static int l_fs_checkpoint(lua_State *L)
   const char *revision = luaL_checklstring(L, 3, &length);
   luaL_argcheck(L, size && size <= 32u * 1024 * 1024, 2, "invalid checkpoint length");
   luaL_argcheck(L, length == 32, 3, "invalid checkpoint revision");
-  WCHAR *path = yaca_check_wide(L, 1);
+  WCHAR *path = storage_path(yaca_check_wide(L, 1));
   WCHAR *side = malloc((wcslen(path) + 12) * sizeof(WCHAR));
   checkpoint_job *job = malloc(sizeof(*job) + size);
   DWORD code = ERROR_NOT_ENOUGH_MEMORY;
@@ -462,7 +513,7 @@ static int l_fs_locked(lua_State *L)
   int status;
   luaL_checktype(L, 2, LUA_TFUNCTION);
   lua_settop(L, 2);
-  path = yaca_check_wide(L, 1);
+  path = storage_path(yaca_check_wide(L, 1));
   lock = CreateFileW(path, GENERIC_WRITE | DELETE, 0, NULL, CREATE_NEW,
                      FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE, NULL);
   DWORD error = GetLastError();
@@ -520,7 +571,7 @@ static int l_fs_append(lua_State *L)
 {
   size_t size = 0;
   const char *data = luaL_checklstring(L, 2, &size);
-  WCHAR *path = yaca_check_wide(L, 1);
+  WCHAR *path = storage_path(yaca_check_wide(L, 1));
   HANDLE file = CreateFileW(path, FILE_APPEND_DATA, FILE_SHARE_READ, NULL, OPEN_ALWAYS,
                             FILE_ATTRIBUTE_NORMAL, NULL);
   free(path);
@@ -567,7 +618,7 @@ static void push_entry(lua_State *L, const WIN32_FIND_DATAW *data)
  */
 static int l_fs_list(lua_State *L)
 {
-  WCHAR *path = yaca_check_wide(L, 1);
+  WCHAR *path = storage_path(yaca_check_wide(L, 1));
   size_t length = wcslen(path);
   WCHAR *pattern = (WCHAR *)malloc((length + 3) * sizeof(WCHAR));
   WIN32_FIND_DATAW data;
@@ -612,7 +663,7 @@ static int l_fs_list(lua_State *L)
  */
 static int l_fs_stat(lua_State *L)
 {
-  WCHAR *path = yaca_check_wide(L, 1);
+  WCHAR *path = storage_path(yaca_check_wide(L, 1));
   WIN32_FILE_ATTRIBUTE_DATA data;
   ULARGE_INTEGER size;
   BOOL ok = GetFileAttributesExW(path, GetFileExInfoStandard, &data);
@@ -641,7 +692,7 @@ static int l_fs_stat(lua_State *L)
  */
 static int l_fs_mkdir(lua_State *L)
 {
-  WCHAR *path = yaca_check_wide(L, 1);
+  WCHAR *path = storage_path(yaca_check_wide(L, 1));
   BOOL ok = CreateDirectoryW(path, NULL);
   DWORD code = GetLastError();
   if (!ok && code == ERROR_ALREADY_EXISTS && !lua_toboolean(L, 2)) {
@@ -662,7 +713,7 @@ static int l_fs_mkdir(lua_State *L)
  */
 static int l_fs_remove(lua_State *L)
 {
-  WCHAR *path = yaca_check_wide(L, 1);
+  WCHAR *path = storage_path(yaca_check_wide(L, 1));
   DWORD attributes = GetFileAttributesW(path);
   BOOL cleared = FALSE;
   BOOL ok;
@@ -692,7 +743,8 @@ static int l_fs_remove(lua_State *L)
 static int l_fs_rename(lua_State *L)
 {
   WCHAR *to;
-  WCHAR *from = yaca_check_wide_pair(L, 1, 2, &to);
+  WCHAR *from = storage_path(yaca_check_wide_pair(L, 1, 2, &to));
+  to = storage_path(to);
   BOOL ok = MoveFileExW(from, to, MOVEFILE_COPY_ALLOWED | MOVEFILE_WRITE_THROUGH);
   DWORD code = GetLastError();
   free(from);
@@ -712,7 +764,8 @@ static int l_fs_rename(lua_State *L)
 static int l_fs_copy_new(lua_State *L)
 {
   WCHAR *to;
-  WCHAR *from = yaca_check_wide_pair(L, 1, 2, &to);
+  WCHAR *from = storage_path(yaca_check_wide_pair(L, 1, 2, &to));
+  to = storage_path(to);
   DWORD attributes = GetFileAttributesW(from);
   DWORD code = attributes == INVALID_FILE_ATTRIBUTES ? GetLastError() : ERROR_ACCESS_DENIED;
   if (attributes != INVALID_FILE_ATTRIBUTES && !(attributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)))

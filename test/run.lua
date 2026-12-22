@@ -2004,6 +2004,7 @@ assert(loadfile("test/protocol_cases.lua"))(test, equal)
 assert(loadfile("test/agent_loop.lua"))(test, equal, scratch)
 assert(loadfile("test/audit.lua"))(test, equal, scratch)
 assert(loadfile("test/migration.lua"))(test, equal, scratch)
+assert(loadfile("test/legacy.lua"))(test, equal, scratch)
 
 print(string.format("tests: %d passed, %d failed", passed, failed))
 for _, line in ipairs(failures) do print("  FAIL " .. line) end

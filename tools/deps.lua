@@ -1,11 +1,35 @@
 --[[
 Author: WaterRun
-Date: 2026-12-21
+Date: 2026-12-22
 File: deps.lua
 Description: Pinned third-party inputs of the yaca build. Every archive is verified by SHA-256 before use; luainstaller is pinned by tag and commit.
 ]]
 
 return {
+    mingw_crt = {
+        version = "14.0.0.r777.g38da246f8",
+        commit = "38da246f8b5ba7bf4a8c7f01fca63febd2de53a1",
+        url = "https://codeload.github.com/mingw-w64/mingw-w64/tar.gz/38da246f8",
+        file = "mingw-crt-38da246f8.tar.gz",
+        directory = "mingw-w64-38da246f8",
+        sha256 = "2aceda4f2c664b6e5629db7ff220ce86d8b8c1fdeb3f2d1290c4e7236ba6fa46",
+        license = "ZPL-2.1 AND LicenseRef-gdtoa",
+    },
+    zlib = {
+        version = "1.4",
+        url = "https://github.com/madler/zlib/releases/download/v1.4/zlib-1.4.tar.gz",
+        file = "zlib-1.4.tar.gz",
+        directory = "zlib-1.4",
+        sha256 = "02dd159783677a749c04adbdd02b55b8a2bcc7e054f51b76b549199a916ad584",
+        license = "Zlib",
+    },
+    stb = {
+        version = "2.34",
+        url = "https://raw.githubusercontent.com/nothings/stb/1da9ade1e66195252114f5da497f244704a6c58d/stb_image.h",
+        file = "stb_image-2.34.h",
+        sha256 = "dfc2aadda6295f67f677587773f25e5bf8c8ad427ed0db7c518525c91e72e020",
+        license = "MIT OR Unlicense",
+    },
     libarchive = {
         version = "3.8.11",
         url = "https://github.com/libarchive/libarchive/releases/download/v3.8.11/libarchive-3.8.11.tar.gz",

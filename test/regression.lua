@@ -66,6 +66,9 @@ add("temporary", "临时对话、停止和独立历史", "private", "trial", "op
 add("recovery", "损坏配置和对话恢复", "private", "recovery", "", "Unreadable XML repair chat PASS")
 add("data-ui", "重启草稿、日志编号、标记顺序和模型别名", "private", "data_ui", "", "same-model aliases PASS", 120)
 add("terminal", "CMD 与可用的 PowerShell 会话", "private", "terminal", "", "Interactive local interpreter PASS")
+add("legacy-package", "旧系统导入、核心工具及完整图文界面", "desktop", "legacy_package", folder .. "/legacy", "Legacy package PASS", 350)
+add("legacy-child", "无便携目录时传递 64 KiB 至 2 MiB 脚本", "private", "legacy_child", "", "Legacy Lua pipe PASS", 80)
+add("transport", "旧系统 HTTP 和模型流式调用", "private", "transport", "", "anthropic cut PASS", 120)
 add("unit", "协议、权限、存储、提示音与报告判定", "unit", "run", "", "passed, 0 failed", 240)
 
 local results = json.array({})
@@ -168,6 +171,7 @@ local function check(row, image, result)
     local code, expired, log = execute(line, row.seconds)
     if row.kind == "display" then native.fs_remove(exe) end
     if row.id == "package" and native.fs_stat(row.args) then result.evidence = row.args end
+    if row.id == "legacy-package" and native.fs_stat(row.args) then result.evidence = row.args end
     result.code = code
     result.state, result.reason = verdict.classify(code, expired, log, row.checkpoint)
     return log

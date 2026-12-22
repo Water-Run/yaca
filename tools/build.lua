@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-21
+Date: 2026-12-22
 File: build.lua
 Description: Builds the single-file yaca.exe: verifies pinned sources, builds stock Lua 5.5 and a static yaca.native module including Mbed TLS, SQLite, LPeg, PCRE2 and libyaml, packages src/ with luainstaller (no-extract single file) and audits the result for Windows XP compatibility.
 ]]
@@ -13,7 +13,7 @@ Description: Builds the single-file yaca.exe: verifies pinned sources, builds st
 --   lua55 tools/build.lua preview <checkout>  test LuaInstaller 1.9 under build/preview
 --   lua55 tools/build.lua clean      remove build outputs, keep the download cache
 -- Environment:
---   YACA_MINGW32  directory holding an i686 msvcrt gcc (default C:/SoftWare/msys2/mingw32/bin)
+--   YACA_MINGW32  development i686 msvcrt GCC bin directory, independent of the pinned target CRT
 
 local deps = dofile("tools/deps.lua")
 
@@ -51,7 +51,7 @@ local SYSTEM_LIBRARIES = { "ws2_32", "ole32", "uuid", "gdi32", "comctl32", "comd
 local LINK_EXTRA = {
     "-DluaL_openselectedlibs=yaca_openlibs", OBJ .. "/native/preload.o", OBJ .. "/native/driver.o",
     PREFIX .. "/lib/libyaca.a", PREFIX .. "/lib/liblua.a",
-    "-static", "-static-libgcc", "-Wl,--gc-sections", "-lz",
+    "-static", "-static-libgcc", "-Wl,--gc-sections", "-L" .. PREFIX .. "/lib",
 }
 for _, name in ipairs(SYSTEM_LIBRARIES) do LINK_EXTRA[#LINK_EXTRA + 1] = "-l" .. name end
 
@@ -225,7 +225,7 @@ local function fetch(entry)
     if not exists(path) then
         say("download", entry.url)
         input = path .. ".part"
-        run({ "curl", "-fsSL", "-o", input, entry.url }, "download " .. entry.file)
+        run({ "curl", "-fsSL", "--retry", "3", "--retry-all-errors", "-o", input, entry.url }, "download " .. entry.file)
     end
     local digest = sha256(input)
     if digest ~= entry.sha256 then
@@ -529,11 +529,15 @@ end
 local function build_library(lua_dir, tls_dir, pem, markdown, expat, sqlite, lpeg, pcre2, yaml)
     mkdir(OBJ)
     local stamp = OBJ .. "/dependency-inputs.txt"
+    local zlib = extract(deps.zlib, fetch(deps.zlib))
+    local stb = fetch(deps.stb)
     local identity = table.concat({ deps.lua.sha256, deps.mbedtls.sha256, deps.mbedtls.patch_sha256,
+        deps.mingw_crt.sha256, deps.zlib.sha256,
         GCC, capture(quote(GCC) .. " -dumpfullversion -dumpversion"), table.concat(CFLAGS, " ") }, "\n")
     if not exists(stamp) or read_file(stamp) ~= identity then
         rmtree(OBJ .. "/lua")
         rmtree(OBJ .. "/mbedtls")
+        rmtree(OBJ .. "/zlib")
         write_file(stamp, identity)
     end
     local lua_sources = {}
@@ -560,12 +564,20 @@ local function build_library(lua_dir, tls_dir, pem, markdown, expat, sqlite, lpe
     generate_mark()
     mkdir(PREFIX .. "/include")
     mkdir(PREFIX .. "/lib")
+    local compression = {}
+    for _, unit in ipairs({ "adler32", "compress", "crc32", "deflate", "inffast", "inflate", "inftrees",
+        "trees", "uncompr", "zutil" }) do compression[#compression + 1] = zlib .. "/" .. unit .. ".c" end
+    archive("libz.a", compile(compression, OBJ .. "/zlib", { zlib }, {}))
+    for _, header in ipairs({ "zlib.h", "zconf.h" }) do
+        write_file(PREFIX .. "/include/" .. header, read_file(zlib .. "/" .. header))
+    end
+    write_file(GEN .. "/stb_image.h", read_file(stb))
     for _, header in ipairs({ "lua.h", "luaconf.h", "lualib.h", "lauxlib.h", "lua.hpp" }) do
         write_file(PREFIX .. "/include/" .. header, read_file(lua_dir .. "/src/" .. header))
     end
     archive("liblua.a", compile(lua_sources, OBJ .. "/lua", { lua_dir .. "/src" }, {}))
     -- Cache a byte-exact dependency snapshot. Include generated geometry and all local headers.
-    local fingerprint = { identity, deps.expat.sha256, deps.md4c.sha256,
+    local fingerprint = { identity, deps.expat.sha256, deps.md4c.sha256, deps.stb.sha256,
         deps.sqlite.sha256, deps.lpeg.sha256, deps.pcre2.sha256, deps.libyaml.sha256 }
     local regex_include, regex_private = generate_pcre2(pcre2)
     local yaml_config = generate_yaml()
@@ -581,7 +593,7 @@ local function build_library(lua_dir, tls_dir, pem, markdown, expat, sqlite, lpe
         write_file(native_stamp, snapshot)
     end
     local codec = extract(deps.libarchive, fetch(deps.libarchive)) .. "/libarchive"
-    local includes = { lua_dir .. "/src", tls_dir .. "/include", markdown .. "/src", expat .. "/lib", ROOT .. "/native", GEN, codec, sqlite,
+    local includes = { PREFIX .. "/include", tls_dir .. "/include", markdown .. "/src", expat .. "/lib", ROOT .. "/native", GEN, codec, sqlite,
         regex_include, yaml .. "/include" }
     local flags = { "-Wall", "-Wextra", "-Wno-unused-parameter", "-DXML_STATIC" }
     local objects = compile(native_sources, OBJ .. "/native", includes, flags)
@@ -606,7 +618,7 @@ local function build_library(lua_dir, tls_dir, pem, markdown, expat, sqlite, lpe
         rmtree(OBJ .. "/archive")
         write_file(marker, stamp)
     end
-    for _, object in ipairs(compile(readers, OBJ .. "/archive", { platform, codec },
+    for _, object in ipairs(compile(readers, OBJ .. "/archive", { platform, codec, zlib },
         { "-DHAVE_CONFIG_H=1", "-DLIBARCHIVE_STATIC", "-DNTDDI_VERSION=0x05010000", "-Os" })) do
         objects[#objects + 1] = object
     end
@@ -686,6 +698,57 @@ local function build_host_lua(lua_dir, display)
     return exe
 end
 
+-- Prepare a private GCC target profile. The MSYS2 compiler defaults to Pentium 4 even
+-- for its own static CRT. Recompile the linked numeric and time helpers from upstream
+-- for plain i686. Neither the toolchain installation nor LuaInstaller is modified.
+--@param none Uses the verified MinGW sources and the configured development GCC.
+--@return string Child-only environment for LuaInstaller and its compiler subprocesses.
+--@effect Builds private static runtime archives and a GCC options file under build/obj.
+--@error Stops if the target, installed libraries or source compilation cannot be verified.
+local function target_environment()
+    local source = extract(deps.mingw_crt, fetch(deps.mingw_crt)) .. "/mingw-w64-crt"
+    local version = capture(quote(GCC) .. " -dumpfullversion -dumpversion"):match("^%d+%.%d+%.%d+")
+    if not version then die("cannot locate the target GCC version") end
+    local target = OBJ .. "/nt5"
+    local profile = target .. "/i686-w64-mingw32/" .. version
+    local support = MINGW .. "/../lib/gcc/i686-w64-mingw32/" .. version
+    if not exists(support .. "/cc1.exe") then die("missing i686 GCC support files: " .. support) end
+    mkdir(profile)
+    write_file(profile .. "/specs", "*cc1_options:\n+ -march=i686 -mtune=generic\n\n")
+    local libraries = {
+        { "mingwex", "mingwex", "stdio/mingw_pformat", "gdtoa/strtodg", "gdtoa/misc", "gdtoa/strtopx",
+          "gdtoa/smisc", "gdtoa/g__fmt", "misc/__mingw_raise_matherr_ret", "misc/__mingw_has_sse" },
+        { "msvcrt", "msvcrt_extra", "misc/_mkgmtime32", "secapi/_localtime32_s", "secapi/_gmtime32_s",
+          "misc/msvcr80pre_sse_mxcsr_reset" },
+    }
+    for _, library in ipairs(libraries) do
+        local name = "lib" .. library[1] .. ".a"
+        local original = MINGW .. "/../lib/" .. name
+        local staging = profile .. "/" .. name
+        local members = capture(quote(AR) .. " t " .. quote(original))
+        write_file(staging, read_file(original))
+        for i = 3, #library do
+            local member = "lib32_lib" .. library[2] .. "_a-" .. library[i]:match("[^/]+$") .. ".o"
+            if not members:find(member, 1, true) then die("unexpected MinGW runtime layout: " .. member) end
+            local object = target .. "/" .. member
+            local args = { GCC, "-std=gnu99", "-Os", "-march=i686", "-mtune=generic", "-fno-builtin",
+                "-D_CRTBLD", "-D_WIN32_WINNT=0x0501", "-D__MSVCRT_VERSION__=0x600",
+                "-D__USE_MINGW_ANSI_STDIO=0", "-I" .. source .. "/include" }
+            if library[1] == "msvcrt" then
+                args[#args + 1] = "-D__LIBMSVCRT__"
+                args[#args + 1] = "-D__LIBMSVCRT_OS__"
+            end
+            for _, flag in ipairs({ "-c", source .. "/" .. library[i] .. ".c", "-o", object }) do
+                args[#args + 1] = flag
+            end
+            run(args, "compile i686 " .. library[i])
+            run({ AR, "rcs", staging, object }, "archive i686 " .. member)
+        end
+    end
+    return 'set "GCC_EXEC_PREFIX=' .. target .. '/" && set "COMPILER_PATH=' .. support ..
+        '" && set "LIBRARY_PATH=' .. PREFIX .. '/lib;' .. support .. ';' .. MINGW .. '/../lib" && '
+end
+
 -- Package src/ into the single-file executable with luainstaller.
 --@param luainstaller string luainstaller checkout path.
 --@param lua string 32-bit interpreter built from the same Lua sources.
@@ -706,7 +769,7 @@ local function package(luainstaller, lua)
     local _, at = original:find(binding, 1, true)
     if not at then die("missing native binding in staged entry point") end
     write_file(entry, original:sub(1, at) .. "\nnative.packed_at = " .. os.time() .. original:sub(at + 1))
-    local compiler = GCC
+    local environment = target_environment()
     local options = {
         "--static-module " .. quote("yaca.native=" .. PREFIX .. "/lib/libyaca.a"),
         "--windows-subsystem gui --windows-utf8-args --windows-version 5.0 --gc-sections --compression zlib",
@@ -714,7 +777,7 @@ local function package(luainstaller, lua)
     }
     for _, name in ipairs(SYSTEM_LIBRARIES) do options[#options + 1] = "--link-library " .. name end
     local command = table.concat({
-        PATH_PREFIX .. 'set "LUAI_CC=' .. compiler:gsub("/", "\\") .. '"',
+        PATH_PREFIX .. environment .. 'set "LUAI_CC=' .. GCC:gsub("/", "\\") .. '"',
         '&& set "LUA_PATH=" && set "LUA_CPATH="',
         '&& ' .. quote(lua) .. " " .. quote(luainstaller .. "/bin/luai.lua"),
         "-b --file --file-mode no-extract",
@@ -786,10 +849,10 @@ local function main()
         say("clean done (cache and portable user data kept)")
         return
     end
+    mkdir(CACHE)
     if not exists(GCC) then die("i686 gcc not found at " .. GCC .. " (set YACA_MINGW32)") end
     local machine = capture(quote(GCC) .. " -dumpmachine"):gsub("%s+", "")
     if machine ~= "i686-w64-mingw32" then die("compiler targets " .. machine .. ", need i686-w64-mingw32") end
-    mkdir(CACHE)
     local lua_dir = extract(deps.lua, fetch(deps.lua))
     if arg[1] == "audit" then build_auditor(lua_dir) return end
     local tls_dir = extract(deps.mbedtls, fetch(deps.mbedtls))
@@ -813,8 +876,11 @@ local function main()
         luainstaller = fetch_luainstaller()
     end
     local exe = package(luainstaller, host_lua)
+    local listing = capture(quote(OBJDUMP) .. " -d -j .text -Mintel --no-show-raw-insn " .. quote(exe))
+    say("i686", tostring(require("tools.nt5").instructions(listing)), "baseline instructions checked")
     run({ STRIP, "--strip-all", exe }, "strip")
     local imports = audit(exe)
+    run({ host_lua, "tools/check_nt5.lua", exe }, "check Windows 2000 and XP imports")
     local budget = 10000000
     local bytes = #read_file(exe)
     if bytes >= budget then die(("yaca.exe is %d bytes, must be below %d"):format(bytes, budget)) end

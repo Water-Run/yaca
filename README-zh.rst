@@ -54,6 +54,7 @@ yaca 就是为此设计的。和这个颇有年代感的命名方式一样，yac
 ==========  ================================================================
 系统        Windows 2000 至 Windows 11，x86 或 x64。不支持 Windows Me 和
             Windows CE。
+处理器      i686（Pentium Pro 或更高版本）或 x64。
 存储        数据目录可写，有足够的空间保存设置和对话。默认放在程序旁边，
             见第 9.1 节。
 模型        支持流式答复和工具调用的 OpenAI 兼容服务或 Anthropic Messages
@@ -872,7 +873,7 @@ U 盘在家里是 ``E:``，到了现场成了 ``F:``，这倒不要紧。数据�
 
 yaca 用 `LuaInstaller`_ 打包。C 代码先编译成静态库，再由 LuaInstaller 把它与 ``src`` 目录中的 Lua 代码、Lua 解释器打包成单个 ``yaca.exe``，运行时不解包。
 
-在 Windows 上准备好 Git for Windows、Lua 5.5 和 MSYS2 的 i686 工具链。需要的包有 ``mingw-w64-i686-gcc``、``mingw-w64-i686-binutils`` 和 ``mingw-w64-i686-zlib``。LuaInstaller 1.9.1 由构建脚本自动下载并核对，不需要另外安装。
+在 Windows 上准备好 Git for Windows、Lua 5.5 和 MSYS2 的 ``mingw-w64-i686-gcc`` 与 ``mingw-w64-i686-binutils``。构建脚本自动下载并核对 LuaInstaller 1.9.1 和各库的源码，包括用于兼容旧处理器的 MinGW-w64 运行库源码。
 
 在仓库根目录运行以下两条命令。
 
@@ -897,7 +898,7 @@ yaca 用 `LuaInstaller`_ 打包。C 代码先编译成静态库，再由 LuaInst
    :height: 56
    :align: left
 
-yaca 用到了 Lua、LuaInstaller、MinGW-w64、Mbed TLS、Mozilla CA、Expat、MD4C、libarchive、zlib、SQLite、LPeg、PCRE2 和 libyaml。
+yaca 用到了 Lua、LuaInstaller、MinGW-w64、Mbed TLS、Mozilla CA、Expat、MD4C、libarchive、zlib、stb_image、SQLite、LPeg、PCRE2 和 libyaml。
 
 Lua 标志 © 1998 Lua.org，图形设计 Alexandre Nakonechnyj。MinGW-w64 标志由 Dave Gauer 设计，依 CC BY-SA 4.0 授权。其余项目以名称致谢。
 

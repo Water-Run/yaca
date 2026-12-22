@@ -1,11 +1,19 @@
 --[[
 Author: WaterRun
-Date: 2026-12-13
+Date: 2026-12-22
 File: util.lua
 Description: Pure string and Windows path helpers shared by the agent, tools and user interface. No I/O.
 ]]
 
 local M = {}
+
+-- Measure an interval shorter than one full 32-bit system tick cycle.
+--@param start integer First reading of the Windows millisecond counter.
+--@param now integer Current reading, possibly after a wrap.
+--@return integer Unsigned elapsed milliseconds.
+function M.elapsed_ms(start, now)
+    return (now - start) & 0xffffffff
+end
 
 -- Remove leading and trailing whitespace.
 --@param text string Input text.

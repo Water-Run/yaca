@@ -9,11 +9,10 @@
 | MSYS2 的 `mingw-w64-i686-gcc`、`mingw-w64-i686-binutils` | 32 位 msvcrt 编译器、windres、objdump、strip |
 | Git for Windows | `git`、`patch`、`curl`，以及 Git Bash |
 | 任意 Lua 5.5 解释器（如 `lua55`） | 启动构建脚本 |
-| MSYS2 的 `mingw-w64-i686-zlib` | 开发宿主的 PNG 编码器和程序内的重链接材料压缩 |
 | docutils 命令行工具 | 仅用于校验 RST、生成可选的离线阅读副本 |
 
 ```sh
-pacman -S --needed mingw-w64-i686-gcc mingw-w64-i686-binutils mingw-w64-i686-zlib
+pacman -S --needed mingw-w64-i686-gcc mingw-w64-i686-binutils
 ```
 
 编译器默认位置是 `C:/SoftWare/msys2/mingw32/bin`，其他位置用环境变量
@@ -32,7 +31,7 @@ lua55 tools/build.lua clean    # 清理构建产物，保留下载缓存和便�
 构建脚本依次：
 
 1. 下载并按 `tools/deps.lua` 的 SHA-256 校验 Lua、Mbed TLS、CA 证书、Expat、MD4C、libarchive、
-   SQLite 3.53.4、LPeg 1.1.0、PCRE2 10.49 和 libyaml 0.2.5。按标签和提交克隆 luainstaller。
+   SQLite 3.53.4、LPeg 1.1.0、PCRE2 10.49、libyaml 0.2.5、zlib、stb_image 和 MinGW-w64 CRT 源码。按标签和提交克隆 luainstaller。
    缓存在 `build/cache/`。SQLite 停在 3.53：3.54 起导入 `GetTickCount64`，XP 没有。
 2. 解压并校验 `third_party/patches/` 中的 Mbed TLS 兼容补丁。
    归档或补丁摘要改变时重新解压。依赖对象缓存同时核对编译器路径、版本及编译选项。
@@ -72,7 +71,7 @@ luai -b --file --file-mode no-extract --lua-prefix build/prefix --max-deps 200
 | `--gc-sections`、`--compression zlib` | 去掉未引用的代码，压缩引导程序和重链接材料 |
 
 `src/` 先复制到 `build/obj/package/src/`，并在入口写入打包时刻。
-打包后执行 strip，再做 PE 审计和体积检查。
+打包后在保留符号时检查指令，再执行 strip、PE 审计和体积检查。
 
 ## LuaInstaller 1.9 联调
 
@@ -306,6 +305,19 @@ build\host\lua.exe -e "require('yaca.test').isolate('.',true)" ^
 
 Windows 2000 是设计目标。GUI 和操作系统版本均设为 5.0，新增入口需运行时探测。
 PE 检查不能替代系统实测。对要交付的同一份 `yaca.exe` 核对以下项目，并把结果与包摘要记入 [STATUS.md](STATUS.md)。
+
+- MSYS2 i686 GCC 16.2.0 和 CRT 14.0.0.r777.g38da246f8 默认允许 SSE2。只给自有代码传
+  `-march=i686` 仍会在启动时进入向量化的格式转换。构建从上游源码重编所用的数字、时间函数，
+  在 `build/obj/nt5` 创建私有静态库和 GCC specs，仅对 LuaInstaller 子进程设置搜索路径。
+  zlib 1.4 同样从源码编译。工具链升级须核对 CRT 成员、编译选项和运行库源码版本。
+- `tools/nt5.lua` 用带符号的反汇编检查向量指令。例外限于运行时探测后调用的 Mbed TLS
+  AES-NI 函数，以及 MinGW 自身检测 SSE 和条件恢复 MXCSR 的两条指令。
+  去符号后通过 `tools/check_nt5.lua` 解析实际导入。
+  `tools/nt5-imports.txt` 只列出逐项对照过的 DLL 与导出名。增加名称须先核对
+  [XP SP3 导出表](https://xpdll.nirsoft.net/)和签名有效的 Windows 2000 SP4 x86
+  系统文件，包括转发目标。不可从未验证的新程序直接覆盖清单。
+- 执行 `build/host/lua.exe test/run.lua` 和完整桌面入口。后者自动核对配套成品的导入、
+  核心自检、图文界面、非便携脚本和本地模型协议。公网 HTTPS 另测，记录目标地址和状态。
 
 - 审计最终 PE 的架构、GUI 子系统版本、导入 DLL 及符号；复核本次新增的静态和动态 API。
   构建使用 i686、msvcrt、`WINVER=0x0501` 和 `_WIN32_WINNT=0x0501`。

@@ -1,6 +1,6 @@
 /*
 Author: WaterRun
-Date: 2026-12-21
+Date: 2026-12-22
 File: driver.c
 Description: Test-host-only Win32 bridge for disposable yaca builds. Drives only the child started here and listens only on an ephemeral IPv4 loopback address. Not linked into the GUI.
 */
@@ -917,6 +917,38 @@ static int finish(lua_State *L)
  */
 typedef BOOL (WINAPI *test_dpi_fn)(void);
 
+/* Exercise the pre-Vista uptime provider even on a machine with GetTickCount64.
+ * @param L lua_State* No arguments required.
+ * @return int result Two values, elapsed seconds and whether full boot time was available.
+ */
+static int legacy_uptime(lua_State *L)
+{
+  int complete;
+  lua_pushinteger(L, (lua_Integer)yaca_legacy_uptime(&complete));
+  lua_pushboolean(L, complete);
+  return 2;
+}
+
+/* Decode an attachment without opening a desktop window.
+ * @param L lua_State* Encoded image bytes.
+ * @return int result Width and height, or no results for invalid input.
+ * @ownership Frees the decoded bitmap before returning to Lua.
+ */
+static int picture_size(lua_State *L)
+{
+  size_t length;
+  const char *encoded = luaL_checklstring(L, 1, &length);
+  HBITMAP image = yaca_picture_data(encoded, (DWORD)length);
+  if (!image) return 0;
+  BITMAP size;
+  int ok = GetObjectW(image, sizeof(size), &size);
+  DeleteObject(image);
+  if (!ok) return 0;
+  lua_pushinteger(L, size.bmWidth);
+  lua_pushinteger(L, size.bmHeight);
+  return 2;
+}
+
 /* Register the private GUI and loopback driver in the development host.
  * @param L lua_State* Lua module stack.
  * @return int result One test module table, absent from the distributable.
@@ -928,6 +960,7 @@ int luaopen_yaca_test(lua_State *L)
   if (aware) aware();
   static const luaL_Reg methods[] = {
     {"isolate", isolate},
+    {"legacy_uptime", legacy_uptime}, {"picture_size", picture_size},
     {"paste_sample", paste_sample},
     {"private_paste", private_paste},
     {"observe_self", observe_self},

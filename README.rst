@@ -84,6 +84,7 @@ supplied the replies.
 =============  =============================================================
 Windows        Windows 2000 through Windows 11, x86 or x64. Windows Me
                and Windows CE are not supported.
+Processor      An i686 processor (Pentium Pro or later) or x64.
 Storage        A writable folder with room for settings and conversations.
                By default it sits beside the program (section 9.1).
 Model          An OpenAI-compatible or Anthropic Messages service with
@@ -1281,11 +1282,10 @@ static library, and LuaInstaller packages it with the Lua code in
 ``src`` and the Lua interpreter as a single ``yaca.exe``. Nothing is
 unpacked at run time.
 
-On Windows you'll need Git for Windows, Lua 5.5 and the MSYS2 i686
-toolchain. The packages are ``mingw-w64-i686-gcc``,
-``mingw-w64-i686-binutils`` and ``mingw-w64-i686-zlib``. The build
-script downloads and verifies LuaInstaller 1.9.1, so there's no need to
-install it.
+On Windows you'll need Git for Windows, Lua 5.5 and the MSYS2 packages
+``mingw-w64-i686-gcc`` and ``mingw-w64-i686-binutils``. The build script
+downloads and verifies LuaInstaller 1.9.1 and the library sources,
+including the MinGW-w64 runtime sources used for older processors.
 
 Run these two commands in the repository root.
 
@@ -1313,7 +1313,7 @@ packages in the same way and produces ``build\release\v1.0\yaca.exe``.
    :align: left
 
 yaca uses Lua, LuaInstaller, MinGW-w64, Mbed TLS, Mozilla CA, Expat,
-MD4C, libarchive, zlib, SQLite, LPeg, PCRE2 and libyaml.
+MD4C, libarchive, zlib, stb_image, SQLite, LPeg, PCRE2 and libyaml.
 
 The Lua logo is copyright © 1998 Lua.org, graphic design by Alexandre
 Nakonechnyj. The MinGW-w64 logo by Dave Gauer is licensed under CC BY-SA

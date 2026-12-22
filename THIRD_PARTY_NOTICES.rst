@@ -42,11 +42,13 @@ Component                    Purpose                 License
 `SQLite`_ 3.53.4             SQL database engine     Public domain
                                                      (section 9)
 `zlib`_ 1.4                  Compression             zlib License
+`stb_image`_ 2.34            PNG and JPEG decoding   Public domain
 `Mozilla CA list`_           Trusted certificates    Mozilla Public License
                                                      2.0
 `luainstaller`_ 1.9.1        Application launcher    GNU Lesser General
                                                      Public License v3.0
-`MinGW-w64`_                 Windows startup code    ZPL 2.1
+`MinGW-w64`_                 Windows runtime         ZPL 2.1
+gdtoa                        Number conversion       Lucent (section 10)
 libgcc, GCC 16               Compiler runtime        GCC Runtime Library
                                                      Exception
 ===========================  ======================  ========================
@@ -85,6 +87,7 @@ copy here is a raster of the original SVG.
 
 .. _Lua: https://www.lua.org/
 .. _zlib: https://zlib.net/zlib_license.html
+.. _stb_image: https://github.com/nothings/stb/blob/master/stb_image.h
 .. _libarchive: https://github.com/libarchive/libarchive/tree/v3.8.11
 .. _LPeg: https://www.inf.puc-rio.br/~roberto/lpeg/
 .. _PCRE2: https://github.com/PCRE2Project/pcre2/tree/pcre2-10.49
@@ -400,3 +403,39 @@ in place of a license.
       May you do good and not evil.
       May you find forgiveness for yourself and forgive others.
       May you share freely, never taking more than you give.
+
+
+10. Number conversion notice
+----------------------------
+
+The MinGW-w64 runtime includes code from gdtoa.
+
+::
+
+   The author of this software is David M. Gay.
+
+   Copyright (C) 1997, 1999, 2001 Lucent Technologies
+   Copyright (C) 1998 by Lucent Technologies
+   Copyright (C) 1998, 2000 by Lucent Technologies
+   Copyright (C) 1998, 1999 by Lucent Technologies
+   Copyright (C) 1998-2001 by Lucent Technologies
+   All Rights Reserved
+
+   Permission to use, copy, modify, and distribute this software and
+   its documentation for any purpose and without fee is hereby
+   granted, provided that the above copyright notice appear in all
+   copies and that both that the copyright notice and this
+   permission notice and warranty disclaimer appear in supporting
+   documentation, and that the name of Lucent or any of its entities
+   not be used in advertising or publicity pertaining to
+   distribution of the software without specific, written prior
+   permission.
+
+   LUCENT DISCLAIMS ALL WARRANTIES WITH REGARD TO THIS SOFTWARE,
+   INCLUDING ALL IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS.
+   IN NO EVENT SHALL LUCENT OR ANY OF ITS ENTITIES BE LIABLE FOR ANY
+   SPECIAL, INDIRECT OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+   WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER
+   IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION,
+   ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF
+   THIS SOFTWARE.

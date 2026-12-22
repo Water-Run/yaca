@@ -1197,7 +1197,7 @@ local function on_menu(app, id)
         local ok, err = native.ui_file(owner, app.settings.path, "edit")
         if not ok then native.ui_message(owner, t("open_config"), tostring(err), "error") return end
         if app.watch_config then app.watch_config() end
-        local deadline = native.now_ms() + 30 * 60 * 1000
+        local started = native.now_ms()
         -- Look for a saved change every two seconds for half an hour.
         --@param none Captures the application.
         --@return nil No return value.
@@ -1219,7 +1219,9 @@ local function on_menu(app, id)
                 native.ui_message(owner, t("open_config"), t("config_rejected", t(tostring(problem))), "warning")
             end
             app.config_problem = problem
-            if native.now_ms() < deadline and not app.quitting then app.watch_config = sched.after(2000, poll) end
+            if not app.quitting and util.elapsed_ms(started, native.now_ms()) < 30 * 60 * 1000 then
+                app.watch_config = sched.after(2000, poll)
+            end
         end
         app.watch_config = sched.after(2000, poll)
     elseif id == menu.toggle then

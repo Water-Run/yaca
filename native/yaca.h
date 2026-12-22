@@ -1,6 +1,6 @@
 /*
 Author: WaterRun
-Date: 2026-12-21
+Date: 2026-12-22
 File: yaca.h
 Description: Shared declarations for the yaca native layer: UTF-8/UTF-16 helpers, the cross-thread event queue and per-subsystem Lua registration.
 */
@@ -487,6 +487,12 @@ int yaca_clipboard_png(lua_State *L, HWND window);
  * @ownership Consumes the bitmap even if insertion fails.
  */
 int yaca_inline_picture(HWND window, HBITMAP image, int width, int dpi);
+
+/* Recover uptime on systems without a 64-bit millisecond counter.
+ * @param complete int* Receives zero when only the wrapped counter is available.
+ * @return ULONGLONG result Elapsed seconds, modulo the tick cycle if incomplete.
+ */
+ULONGLONG yaca_legacy_uptime(int *complete);
 
 /* Decode one bounded image in memory.
  * @param bytes const_void* Validated source.

@@ -1,6 +1,6 @@
 /*
 Author: WaterRun
-Date: 2026-12-14
+Date: 2026-12-22
 File: scriptlib_sys.c
 Description: Read-only system inspection for the lua tool: registry values, processes, services, classic event logs, memory and drives, plus DNS lookup, a TCP reachability check and a streaming archive reader over the bundled libarchive. Only Windows 2000 era APIs are imported; newer ones are looked up at run time.
 */
@@ -719,16 +719,48 @@ static int l_events(lua_State *L)
 
 /* System ---------------------------------------------------------------------------------------------- */
 
+/* Optional query of the system boot and current UTC times.
+ * @param kind ULONG SystemTimeOfDayInformation (3).
+ * @param data PVOID Aligned output buffer starting with two 64-bit timestamps.
+ * @param size ULONG Buffer capacity in bytes.
+ * @param used PULONG Receives the returned byte count.
+ * @return LONG result NTSTATUS, zero for a successful query.
+ */
+typedef LONG (WINAPI *time_info_fn)(ULONG kind, PVOID data, ULONG size, PULONG used);
+
+/* Read the time-of-day prefix common to Windows 2000 and XP, falling back to the
+ * 32-bit counter with an explicit indication that complete uptime is unknown.
+ * @param complete int* Receives one for boot-based time and zero for the tick remainder.
+ * @return ULONGLONG result Seconds since boot or the low 32 tick bits converted to seconds.
+ */
+ULONGLONG yaca_legacy_uptime(int *complete)
+{
+  HMODULE module = GetModuleHandleW(L"ntdll.dll");
+  time_info_fn query = module ? (time_info_fn)(void *)GetProcAddress(module, "NtQuerySystemInformation") : NULL;
+  ULONGLONG times[6] = {0};
+  ULONG used = 0;
+  *complete = 0;
+  if (query && (query(3, times, sizeof(times), &used) == 0 || query(3, times, 32, &used) == 0) &&
+      used >= 16 && times[0] && times[1] >= times[0]) {
+    *complete = 1;
+    return (times[1] - times[0]) / 10000000ULL;
+  }
+  return GetTickCount() / 1000;
+}
+
 /* Lua: script_win_info() reports uptime, memory and the Windows, system and temporary folders.
  * @param L lua_State* No arguments.
- * @return int result 1: {uptime, memory = {total, available, load, commit_total, commit_available}, windows, system, temp}.
+ * @return int result 1: uptime in seconds, uptime_complete, memory statistics and three system paths.
  */
 static int l_win_info(lua_State *L)
 {
   tick64_fn tick64 = (tick64_fn)(void *)GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "GetTickCount64");
   lua_createtable(L, 0, 5);
-  lua_pushinteger(L, tick64 ? (lua_Integer)(tick64() / 1000) : (lua_Integer)(GetTickCount() / 1000));
+  int complete = 1;
+  lua_pushinteger(L, (lua_Integer)(tick64 ? tick64() / 1000 : yaca_legacy_uptime(&complete)));
   lua_setfield(L, -2, "uptime");
+  lua_pushboolean(L, complete);
+  lua_setfield(L, -2, "uptime_complete");
   MEMORYSTATUSEX memory;
   memset(&memory, 0, sizeof(memory));
   memory.dwLength = sizeof(memory);

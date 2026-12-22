@@ -92,7 +92,7 @@ CLI、自检和 Lua 子进程不争用交互窗口。
 | `archive.lua`、`native/archive.c`、`ui/extract.lua` | ZIP 走专用校验，RAR、RAR5、CAB、TAR、TGZ 走静态 libarchive。统一检查路径和容量，在临时目录完成后一次改名 |
 | `git.lua` | 只读本地 SHA-1 松散对象和 v2 包索引，限定历史长度与解压上限 |
 | `ui/navigation.lua`、`native/navigation.c` | 管理标记、最近对话、可折叠工作树和右键菜单。工作树按 Context 登记项分组，仅直接有对话的文件夹带固定圆点。盘符、纯父目录和对话没有点。运行中、待决定和失败三种状态按此顺序沿实际显示的祖先链合并。运行时图标与文字共用颜色相位，关闭动画时保持高亮。`native/ui.c` 在双行对话的状态行内逐层检查后续同级节点，接续对应的树线。新建工作目录时由后台枚举文件系统，丢弃迟到结果 |
-| `ui/help.lua`、`native/picture.c` | 入门由内嵌的 README 逐章转换（13 章，20 幅插图，`task` 录像以 `main` 静态图代替），按需从内存资源解码一幅截图。GDI+ 动态探测，不可用时保留文字 |
+| `ui/help.lua`、`native/picture.c` | 入门由内嵌的 README 逐章转换（13 章，20 幅插图，`task` 录像以 `main` 静态图代替）。截图和附件由内置的 stb_image 按需解码，只启用内存中的 PNG、JPEG，关闭 SIMD |
 | `ui/handbook.lua`、`ui/advanced.lua`、`ui/settings_book.lua`、`ui/reference_book.lua`、`ui/diagnostics_book.lua` | 进阶 19 个主题，顺序由 `handbook.ORDER` 固定。预设、接口地址、工具、常设规则、应用动作和界面提示从运行时注册表生成，命令示例随命令符改写。`handbook.gaps()` 报告未写入导引的工具、规则、动作和提示，单元测试据此失败 |
 | `backup.lua`、`native/backup.c` | 自选 XML 镜像。按电脑名和数据源目录区分实例，后台核对字节、加锁、校验、替换。配置、工作文件和日志不进入副本 |
 | `log.lua`、`ui/storage.lua` | 只追加固定事件名、时间、编号和数值。按天、小时或容量轮转，写锁竞争时采用独立文件 |
@@ -417,7 +417,7 @@ XP 不认识的清单元素会被忽略。
   （不要求 SSE2）。版本查询和 WOW64 检测通过 `GetProcAddress` 取得
   `RtlGetVersion` 和 `IsWow64Process`。获取版本失败时退回 `GetVersionExW`。
 - C 运行库是 msvcrt，不用 UCRT。构建最后审计 PE：32 位、GUI 子系统 5.0、
-  导入 DLL 白名单、禁用的 Vista+ 符号。
+  逐项核对 Windows 2000 SP4 与 XP SP3 导入清单。去符号前检查指令。
 - 系统 TLS 不可用（XP 只有 TLS 1.0），HTTPS 全部走 Mbed TLS；熵源补丁改用 CryptoAPI。
 - 路径使用宽字符 API。1.9 启动器提供标准 UTF-8 参数。命令输出不是 UTF-8 时按 OEM 代码页转换。
 - `read` 通过 `_wfopen` 打开 Unicode 路径，在 Lua 中用 64 KiB 块扫描至指定行。
