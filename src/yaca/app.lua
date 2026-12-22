@@ -2042,17 +2042,31 @@ function M.start(argv)
     -- Accept a visible rename request for either an open document or a catalog row.
     --@param item table Selected summary or live session.
     --@param requested string|nil A command argument, queued title or nil to ask interactively.
+    --@param expected table|nil Revision pinned for a closed history row before editing its title.
     --@return nil No return value.
     --@effect Queues a busy chat until its final save, otherwise updates filename and header under lock.
-    app.rename = function(item, requested)
+    app.rename = function(item, requested, expected)
         local chat = opened(app, item.id)
+        if not chat and not expected then
+            expected = sessions.prepare_delete(settings.data_dir, item)
+            if not expected then
+                native.ui_message(app.root, t("rename_chat"), t("rename_changed"), "error")
+                navigation.refresh(app)
+                return
+            end
+        end
         if not requested then
             -- Apply to the same record even if a background save resorted the recent list.
             --@param title string Sanitized replacement chosen in the dialog.
             --@return nil No return value.
             --@effect Rechecks the current task state and uses the shared rename operation.
-            local function apply(title) app.rename(item, title) end
+            local function apply(title) app.rename(item, title, expected) end
             dialogs.rename(app.root, chat and chat.pending_title or item.title, chat and chat.agent.running, apply)
+            return
+        end
+        if expected and chat then
+            native.ui_message(app.root, t("rename_chat"), t("rename_changed"), "error")
+            navigation.refresh(app)
             return
         end
         if chat and chat.agent.running then
@@ -2062,10 +2076,18 @@ function M.start(argv)
         end
         local session, why
         if chat then session = chat.session else session, why = sessions.load(settings.data_dir, item.id) end
-        if not session then native.ui_message(app.root, t("rename_chat"), tostring(why), "error") return end
+        if not session then
+            native.ui_message(app.root, t("rename_chat"), tostring(why), "error")
+            navigation.refresh(app)
+            return
+        end
         if session.name == requested then return end
-        local ok, err = sessions.save(settings.data_dir, session, requested)
-        if not ok then native.ui_message(app.root, t("rename_chat"), t(tostring(err)), "error") return end
+        local ok, err = sessions.save(settings.data_dir, session, requested, false, expected)
+        if not ok then
+            native.ui_message(app.root, t("rename_chat"), t(tostring(err)), "error")
+            if expected then navigation.refresh(app) end
+            return
+        end
         log.write(settings, "renamed", session)
         if chat then refresh(chat, t("rename_done")) end
         navigation.refresh(app)

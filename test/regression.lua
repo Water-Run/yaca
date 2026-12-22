@@ -69,6 +69,7 @@ add("temporary", "临时对话、停止和独立历史", "private", "trial", "op
 add("recovery", "损坏配置和对话恢复", "private", "recovery", "", "Unreadable XML repair chat PASS")
 add("data-ui", "重启草稿、日志编号、标记顺序和模型别名", "private", "data_ui", "", "same-model aliases PASS", 120)
 add("workspaces", "整组移除的文件身份和空白标签", "desktop", "workspace_actions", "", "Workspace actions PASS")
+add("rename", "历史改名时保留同名替换件", "desktop", "rename", "", "Rename from history PASS")
 add("backup", "手动备份和排队中的同名替换", "desktop", "manual_backup", "", "Queued backup keeps selected identity PASS")
 add("terminal", "CMD 与可用的 PowerShell 会话", "private", "terminal", "", "Interactive local interpreter PASS")
 add("legacy-package", "旧系统导入、核心工具及完整图文界面", "desktop", "legacy_package", folder .. "/legacy", "Legacy package PASS", 350)

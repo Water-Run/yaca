@@ -510,15 +510,20 @@ end
 --@param session table In-memory session with its last published revision fingerprint.
 --@param requested string|nil Explicit rename. Other saves keep the current address.
 --@param background boolean|nil Permit yielding for existing unchanged addresses in a scheduled UI turn.
+--@param expected table|nil Closed history row and revision selected before the rename dialog opened.
 --@return boolean|nil True on successful publication.
 --@return string|nil Failure diagnostic, or rename_cleanup when publication succeeded but an earlier stage remains.
 --@effect Serializes under a writer lock, optionally awaiting a worker. Updates the generation only after commit.
-function M.save(data_dir, session, requested, background)
+function M.save(data_dir, session, requested, background, expected)
     if #session.messages == 0 then return true end
     if not media.attached(data_dir) then return nil, media.error() end
     local id, old = session.id, session.id
     local parent, previous = M.location(id)
     local fork = not parent or M.mirror(parent) ~= M.mirror(session.workspace)
+    if expected and (not requested or fork or expected.id ~= id or expected.revision ~= session.revision
+        or expected.hash ~= session.hash or expected.generation ~= session.generation) then
+        return nil, "rename_changed"
+    end
     if fork then id = address(session.workspace) end
     local generation = fork and 1 or (session.generation or 0) + 1
     local now = math.max(os.time(), session.updated)
@@ -545,7 +550,12 @@ function M.save(data_dir, session, requested, background)
     --@return string|nil Failure diagnostic or a warning about the previous file after a successful rename.
     --@effect Checks the previous generation under the lock and publishes the complete replacement.
     local function publish()
-        if generation > 1 then
+        if expected then
+            if not native.fs_check_revision(prior, expected.revision, expected.selection) then
+                catalog[prior] = nil
+                return nil, "rename_changed"
+            end
+        elseif generation > 1 then
             local success, _, previous = pcall(xml.read, prior, true)
             if not success or previous ~= session.revision then
                 return nil, "Context changed or was removed. Reopen it before continuing."
