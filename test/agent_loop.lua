@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-22
+Date: 2026-12-23
 File: agent_loop.lua
 Description: Drives the actual agent scheduler, permission checks and on-disk sessions against deterministic model decisions, including interrupted and redirected turns.
 ]]
@@ -444,6 +444,24 @@ test("agent steering at tool boundary", function()
     equal(messages[5].delivery, "insert")
     equal(#agent.ui.approvals, 0)
     equal(#agent.ui.errors, 0)
+end)
+
+-- Accept a guide while a temporary failure is counting down, before the next POST.
+--@param none Uses the synthetic completion queue and a private session.
+--@return nil No return value.
+--@effect Advances the retry timer and persists a single guide.
+--@error Rejects an uncorrected retry or an additional follow-up request.
+test("retry consumes accepted guidance", function()
+    local agent = fixture()
+    decisions, requests = { "retry", reply(), reply() }, {}
+    assert(loop.submit(agent, "inspect") and agent.retry)
+    assert(loop.steer(agent, "today only", "guide"))
+    agent.retry()
+    equal(requests[2].content, "today only")
+    equal(#requests, 2)
+    local saved = assert(sessions.load(data, agent.session.id))
+    equal(saved.messages[2].delivery, "guide")
+    equal(#saved.messages, 3)
 end)
 
 -- Bound the number of HTTP retries independently of the tool-step limit.

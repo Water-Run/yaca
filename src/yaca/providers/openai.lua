@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-22
+Date: 2026-12-23
 File: openai.lua
 Description: OpenAI Chat Completions protocol adapter: maps yaca messages and tools to the wire format and folds streamed chunks into text, reasoning and tool calls. Works with most OpenAI-compatible services and local servers.
 ]]
@@ -191,7 +191,7 @@ end
 
 -- Produce the final reply from the stream state.
 --@param state table Stream state after the last event.
---@return table|nil Reply with text, completed tool calls, stop reason and usage, or nil on truncation.
+--@return table|nil Reply or nil on failure. Length truncation returns partial text, no calls and max_tokens.
 --@return string|nil Error for an interrupted or filtered reply or an incomplete tool batch.
 function M.finish(state)
     if not state.done and not state.stop_reason then

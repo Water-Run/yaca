@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-22
+Date: 2026-12-23
 File: datadir.lua
 Description: Where yaca keeps its data. Startup looks, in order, at a --data argument, the __yaca__ folder beside the program, a yaca-data.txt pointer beside the program and the user's local application data folder; a first run settles beside the program when it can write there. Switching copies the data, keeps the old folder renamed as a backup and restarts; a factory reset sets config.ini aside.
 ]]
@@ -38,6 +38,7 @@ end
 --@error Rejects a missing, repeated or unusable explicit data path on interactive startup.
 --@effect May create the portable folder on a first run. Shares the selected location with config.
 function M.locate(argv, probe)
+    M.unreachable = nil
     local places, result = M.candidates(), nil
     for i = 1, #argv do
         if argv[i] == "--data" then
@@ -56,13 +57,12 @@ function M.locate(argv, probe)
     end
     if not result and folder(places.portable) then result = { mode = "portable", dir = places.portable, reason = "found" } end
     if not result then
-        local text = native.fs_read(places.pointer, 4096)
+        local text, truncated = native.fs_read(places.pointer, 4096)
         local path = text and util.trim(text:match("^[^\r\n]*") or "")
-        if path and util.is_absolute(path) and (folder(path) or not probe and fsx.mkdirs(path)) then
+        if path and not truncated and util.is_absolute(path) and (folder(path) or not probe and fsx.mkdirs(path)) then
             result = { mode = "custom", dir = util.canonical(path), reason = "pointer" }
-        elseif path then
-            -- A pointer to a folder that cannot be reached is skipped and reported, never fatal.
-            M.unreachable = path
+        elseif path or native.fs_stat(places.pointer) then
+            M.unreachable = path or places.pointer
         end
     end
     if not result and folder(places.device) then result = { mode = "device", dir = places.device, reason = "found" } end
@@ -70,7 +70,11 @@ function M.locate(argv, probe)
     if not result and probe then return nil end
     if not result then
         -- First run: beside the program when its folder is writable, otherwise for this Windows user.
-        if fsx.mkdirs(places.portable) or not places.device then
+        if M.unreachable then
+            -- Never create a higher priority portable folder during a transient outage.
+            if not places.device then error("Data folder unavailable: " .. M.unreachable) end
+            result = { mode = "device", dir = places.device, reason = "fallback" }
+        elseif fsx.mkdirs(places.portable) or not places.device then
             result = { mode = "portable", dir = places.portable, reason = "first" }
         else
             result = { mode = "device", dir = places.device, reason = "first" }
@@ -95,11 +99,11 @@ end
 --@return boolean|nil True when unchanged or committed, otherwise nil.
 --@effect Replaces or removes only the known regular pointer file.
 local function publish(pointer, bytes, previous)
-    if bytes == previous then return true end
     local entry = native.fs_stat(pointer)
     if previous then
         if not entry or entry.dir or entry.reparse or native.fs_read(pointer, 4097) ~= previous then return nil end
     elseif entry then return nil end
+    if bytes == previous then return true end
     if bytes then return (native.fs_write(pointer, bytes, not previous, previous and native.sha256(previous))) end
     return (native.fs_remove(pointer))
 end
@@ -117,6 +121,8 @@ function M.relocate(mode, custom)
     local now = assert(M.current, "data folder not located")
     if not media.attached(now.dir) or not media.same_program() then return nil, "media_changed", now.dir end
     local places = now.candidates
+    local source_id = native.fs_identity(now.dir)
+    if not source_id then return nil, "media_changed", now.dir end
     local target = mode == "portable" and places.portable or mode == "device" and places.device
         or mode == "custom" and custom
     if not target or not util.is_absolute(target) or target:find('[%c"<>|*?]') then return nil, "unavailable" end
@@ -180,12 +186,39 @@ function M.relocate(mode, custom)
     if not next_dir or native.fs_identity(next_dir) ~= profile.data_identity then
         return cancel("shadowed", next_dir)
     end
+    -- Check for changes after publication and again after any wait before retiring the original.
+    --@param none Uses the original identities and transfer journal.
+    --@return boolean|nil Whether the same two roots and verified copies are still available.
+    --@return string|nil Path or diagnostic for a changed profile.
+    --@effect Reads the roots, configuration and copied documents without modifying them.
+    local function ready()
+        if not media.same_program() or native.fs_identity(now.dir) ~= source_id then return nil, now.dir end
+        if native.fs_identity(target) ~= profile.data_identity then return nil, target end
+        if reuse then
+            local file = util.join(target, "config.ini")
+            if native.fs_read(file, 1048577) ~= profile.source then return nil, file end
+            return true
+        end
+        local checked, ok, path = pcall(migration.verify, move)
+        if not checked then return nil, tostring(ok) end
+        return ok, path
+    end
+    local valid, issue = ready()
+    if not valid then return cancel("copy", issue) end
     if not publish(pointer, wanted, old) then return cancel("pointer", pointer) end
     if now.mode ~= "custom" then
         local retired = now.dir .. ".moved-" .. os.date("%Y%m%d-%H%M%S")
-        local ok, err = native.fs_rename(now.dir, retired)
+        local ok, err, code = native.fs_rename(now.dir, retired, true)
+        for _, delay in ipairs({25, 60, 100}) do
+            if ok or (code ~= 5 and code ~= 32 and code ~= 33) then break end
+            native.fs_retry_wait(delay)
+            valid, issue = ready()
+            if not valid or not publish(pointer, wanted, wanted) then break end
+            ok, err, code = native.fs_rename(now.dir, retired, true)
+        end
         if not ok then
             if not publish(pointer, old, wanted) then return nil, "rollback", pointer end
+            if not valid then return cancel("copy", issue) end
             return cancel("retire", tostring(err))
         end
     end

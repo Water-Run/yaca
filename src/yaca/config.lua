@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-22
+Date: 2026-12-23
 File: config.lua
 Description: Locates the portable data folder next to yaca.exe and loads or saves __yaca__/config.ini as a typed settings table.
 ]]
@@ -848,6 +848,7 @@ end
 function M.missing(settings)
     if not M.is_configured(settings) then return "missing_model" end
     if not http.parse_url(settings.endpoint) then return "bad_address" end
+    if http.parse_proxy(settings.proxy) == false then return "invalid_proxy" end
     if secret.mode(settings) == "invalid" then return "key_invalid" end
     if catalog.index(settings) ~= catalog.custom and (settings.api_key or "") == "" and
         (settings.protected_key or "") == "" then return "missing_key" end
@@ -863,8 +864,10 @@ end
 -- Derive the model call settings used by yaca.model.
 --@param settings table Settings table.
 --@return table Model settings with protocol, endpoint, name, api_key, max_tokens, proxy and timeout_ms.
---@error Rejects use of an unopened protected record, including unknown formats.
+--@error Rejects malformed proxies and unopened protected records, including unknown formats.
 function M.model(settings)
+    local proxy = http.parse_proxy(settings.proxy)
+    assert(proxy ~= false, "Invalid HTTP proxy.")
     return {
         protocol = settings.protocol,
         variant = settings.variant,
@@ -874,7 +877,7 @@ function M.model(settings)
         api_key = assert(secret.peek(settings), "API key is locked"),
         max_tokens = settings.max_tokens,
         effort = catalog.effort(settings),
-        proxy = http.parse_proxy(settings.proxy),
+        proxy = proxy,
         timeout_ms = settings.timeout * 1000,
     }
 end

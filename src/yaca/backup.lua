@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-22
+Date: 2026-12-23
 File: backup.lua
 Description: Optional XML-only backup mirror. A single Lua queue prioritizes requested writes over background comparisons. Stale callbacks cannot update another destination.
 ]]
@@ -97,29 +97,55 @@ local function repaint(app, queue)
     end)
 end
 
+-- Authorize replacement only for an XML revision that reopens as the chosen conversation.
+--@param app table Application owning this queue.
+--@param queue table Backup queue currently being serviced.
+--@param job table Pending write with the selected byte digest.
+--@return boolean True if the source is readable and matches the selected generation.
+--@effect Reads one document at a time. Only the digest and metadata survive the call.
+local function readable(app, queue, job)
+    local item = job.item
+    -- Stop verification if a different backup or destination has superseded this item.
+    --@param none Captures the active queue and original document.
+    --@return boolean True if this job has been invalidated.
+    local function cancelled()
+        return app.backups ~= queue or queue.records[item.id] ~= job
+    end
+    local load_record = item.size < 65536 and sessions.load or sessions.load_scheduled
+    local record = load_record(app.settings.data_dir, item.id, item.size >= 65536 and cancelled or nil)
+    return record ~= nil and record.revision == job.reference and record.hash == item.hash
+        and record.generation == item.generation
+end
+
 -- Run one comparison or synchronization. The worker holds no Lua state or GUI handles.
 --@param app table Application.
 --@param queue table Serialized worker queue.
+--@param job table Selected copy or comparison reserved for this coroutine.
+--@param next_job function Starts the next pending operation after this one finishes.
 --@return nil No return value.
---@effect Gives each worker a bounded UI deadline. Older jobs cannot publish newer row state.
-local function next_job(app, queue)
-    if app.backups ~= queue or queue.id then return end
-    local job
-    repeat
-        job = table.remove(queue.writes) or table.remove(queue.checks)
-    until not job or queue.records[job.item.id] == job
-    if not job then return end
+--@effect May suspend while verifying an XML, then starts a worker with a bounded deadline.
+local function launch(app, queue, job, next_job)
     local item = job.item
     local relative = "CONTEXT\\" .. item.id .. ".xml"
     local root = extended(queue.root)
-    local id
+    local id, failure
     if job.reference and item.identity and item.stamp and item.size <= 32 * 1024 * 1024
         and media.attached(app.settings.data_dir, app.settings.data_identity)
         and (queue.remote or queue.anchor and native.fs_identity(queue.anchor) == queue.identity) then
-        id = native.fs_backup(extended(util.join(app.settings.data_dir, relative)),
-            util.join(root, relative), job.copy, #root, item.identity .. item.stamp, item.size, job.reference)
+        local salvage = job.copy and not item.stable
+        if job.copy and not salvage and not readable(app, queue, job) then
+            failure = 13
+        elseif app.backups ~= queue or queue.records[item.id] ~= job
+            or not media.attached(app.settings.data_dir, app.settings.data_identity)
+            or not queue.remote and native.fs_identity(queue.anchor) ~= queue.identity then
+            failure = 1306
+        else
+            id = native.fs_backup(extended(util.join(app.settings.data_dir, relative)),
+                util.join(root, relative), job.copy, #root, item.identity .. item.stamp, item.size, job.reference, salvage)
+        end
     end
-    queue.id, queue.active_copy = id, job.copy
+    if app.backups ~= queue then return end
+    queue.reading, queue.id, queue.active_copy = nil, id, job.copy
     -- Publish one terminal result, leaving regular conversation storage independent of the backup.
     --@param event table Worker status and optional Win32 error.
     --@return nil No return value.
@@ -143,8 +169,29 @@ local function next_job(app, queue)
     queue.timer = sched.after(id and 30000 or 15, function()
         queue.timer = nil
         if id then native.fs_cancel_backup(id) end
-        finish({ type = "failed", number = id and 1460 or 170 })
+        finish({ type = "failed", number = id and 1460 or failure or 170 })
     end)
+end
+
+-- Start at most one verification or native transfer for the live destination.
+--@param app table Application holding the current backup queue.
+--@param queue table Serialized work queue.
+--@return nil No value.
+--@effect Removes obsolete requests, reserves the slot and schedules the next job.
+local function next_job(app, queue)
+    if app.backups ~= queue or queue.id or queue.timer or queue.reading then return end
+    local job
+    repeat
+        job = table.remove(queue.writes) or table.remove(queue.checks)
+    until not job or queue.records[job.item.id] == job
+    if not job then return end
+    queue.reading, queue.active_copy = true, job.copy
+    -- Parse the selected document cooperatively before matching its digest in the worker.
+    --@param none Captures the reserved queue slot.
+    --@return nil No value.
+    --@effect Starts a transfer or retires a failed verification.
+    local function run() launch(app, queue, job, next_job) end
+    sched.spawn(run)
 end
 
 -- Schedule a catalog subset or one explicit conversation; no arbitrary files are accepted.

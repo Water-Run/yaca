@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-22
+Date: 2026-12-23
 File: desktop.lua
 Description: Offline desktop preference, command, provider, release catalog, append-only log and background XML mirror tests, using only disposable folders and the Lua host.
 ]]
@@ -926,6 +926,18 @@ test("XML synchronization and isolation", function()
     expect("synced")
     equal(native.fs_read(path), native.fs_read(assert(sessions.path(settings.data_dir, session.id))))
     local latest = native.fs_read(path)
+    local original = assert(sessions.path(settings.data_dir, session.id))
+    for _, damaged in ipairs({latest:sub(1, assert(latest:find("<Facts>", 1, true)) + 8),
+        (latest:gsub('seq="1"', 'seq="9"')), (latest:gsub("</Message>", "<Image>broken</Image></Message>"))}) do
+        assert(native.fs_write(original, damaged) and not sessions.load(settings.data_dir, session.id))
+        app.catalog = sessions.list(settings.data_dir)
+        assert(app.catalog[1].stable)
+        backup.request(app, app.catalog, true)
+        expect("failed")
+        equal(native.fs_read(path), latest, "last readable backup")
+    end
+    assert(native.fs_write(original, latest))
+    app.catalog = sessions.list(settings.data_dir)
     assert(sessions.delete(settings.data_dir, assert(sessions.prepare_delete(settings.data_dir, app.catalog[1]))))
     backup.request(app, app.catalog, true)
     expect("failed")

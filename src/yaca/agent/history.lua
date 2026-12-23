@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-21
+Date: 2026-12-23
 File: history.lua
 Description: Keeps each assistant tool batch paired with its results, including on disk during execution and after reopening an interrupted conversation.
 ]]
@@ -115,7 +115,6 @@ end
 --@param messages table Decoded messages after field and role checks.
 --@return table|nil The input history in its original order or nil on any inconsistent pair.
 --@return string|nil Error for an orphan, duplicate or invalid call or result.
---@effect Carries the dispatch origin from each validated call to its result for the parent report.
 function M.restore(messages)
     local index = 1
     while index <= #messages do

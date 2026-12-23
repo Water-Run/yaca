@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-22
+Date: 2026-12-23
 File: manual_backup.lua
 Description: Verify the effect of each backup action in a private fixture when automatic copying is off. The generated destination is a sibling of the temporary data directory.
 ]]
@@ -167,12 +167,14 @@ f.case("Queued backup keeps selected identity", function(root, data)
     -- Wait for both terminal events. The old program publishes the wrong file before reporting success.
     --@param none Uses the synthetic profile log and the two selected IDs.
     --@return boolean True after the correct success and conflict events.
-    --@effect Reads only this fixture's private log and output.
+    --@effect Reads only completed log segments and this fixture's private output, excluding transient writer locks.
     --@error Rejects publication of a different chat or a success event for the reused name.
     f.until_ready(function()
         local log = ""
         for _, entry in ipairs(native.fs_list(data .. "\\LOG") or {}) do
-            log = log .. assert(native.fs_read(data .. "\\LOG\\" .. entry.name))
+            if not entry.dir and not entry.reparse and entry.name:match("%.txt$") then
+                log = log .. assert(native.fs_read(data .. "\\LOG\\" .. entry.name))
+            end
         end
         assert(native.fs_read(b) == previous, "unselected conversation exported")
         assert(not log:find("\tsynced\t" .. second.hash, 1, true), "wrong chat reported synced")

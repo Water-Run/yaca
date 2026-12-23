@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-22
+Date: 2026-12-23
 File: migration.lua
 Description: Transfer an entire profile using exclusive staging files, exact byte checks and a configuration published last. Rollback never traverses an existing user tree.
 ]]
@@ -128,6 +128,32 @@ local function conflict(target, directories)
     end
 end
 
+-- Recheck every published file and both directory inventories before enabling a copied profile.
+--@param move table Journal populated by copy, including the two spellings of a converted configuration.
+--@return boolean|nil True for the originally verified trees, nil on a changed or inaccessible entry.
+--@return string|nil First conflicting path.
+--@effect Streams the current files without holding a complete profile or a large log in memory.
+function M.verify(move)
+    for _, file in ipairs(move.files) do
+        local source, selected = native.fs_snapshot(file.source)
+        if source ~= (file.original_revision or file.revision) or selected ~= file.source_selection then
+            return nil, file.source
+        end
+        local target, written = native.fs_snapshot(file.path)
+        if target ~= file.revision or written ~= file.selection then return nil, file.path end
+    end
+    for _, folder in ipairs(move.tree) do
+        for _, side in ipairs({"source", "target"}) do
+            local path = folder[side]
+            local info = native.fs_stat(path)
+            local entries = info and info.dir and not info.reparse and native.fs_identity(path) == folder[side .. "_id"]
+                and native.fs_list(path)
+            if not entries or #entries ~= folder.count then return nil, path end
+        end
+    end
+    return true
+end
+
 -- Copy real directories, including workspaces whose names are normally excluded from search.
 --@param move table Journal for the caller to unwind on any failure.
 --@param from string Current canonical data folder.
@@ -141,12 +167,14 @@ end
 function M.copy(move, from, to, letter)
     local source, target = extended(from), extended(to)
     local queue = { { source = source, target = target } }
+    move.tree = queue
     local dirs, files, config = {}, {}, nil
     local index = 1
     while index <= #queue do
         local folder = queue[index]
         index = index + 1
-        local entries = native.fs_list(folder.source)
+        folder.source_id = native.fs_identity(folder.source)
+        local entries = folder.source_id and native.fs_list(folder.source)
         if not entries then return nil, "copy", folder.source end
         folder.count = #entries
         for _, entry in ipairs(entries) do
@@ -162,6 +190,9 @@ function M.copy(move, from, to, letter)
                     context = folder.source == source and name:lower() == "context" }
             else
                 local file = { source = path, target = dest, size = entry.size, stamp = entry.stamp }
+                local identity = native.fs_identity(path)
+                if not identity or not entry.stamp then return nil, "copy", path end
+                file.source_selection = identity .. entry.stamp
                 if folder.source == source and name:lower() == "config.ini" then config = file
                 else files[#files + 1] = file end
             end
@@ -184,6 +215,7 @@ function M.copy(move, from, to, letter)
             converted = require("yaca.config").expand_workspaces(bytes, letter)
             if not converted then return nil, "invalid", file.source end
             file.written, file.original = #converted, bytes
+            file.original_revision = native.sha256(bytes)
             if not native.fs_write(file.path, converted, true) then return nil, "copy", file.source end
         elseif not native.fs_copy_new(file.source, file.path) then return nil, "copy", file.source end
         move.files[#move.files + 1] = file
@@ -201,6 +233,8 @@ function M.copy(move, from, to, letter)
         local entries = info and info.dir and not info.reparse and native.fs_list(folder.source)
         if not entries or #entries ~= folder.count then return nil, "copy", folder.source end
         if i > 1 and not ensure(move, folder.target) then return nil, "create", folder.target end
+        folder.target_id = native.fs_identity(folder.target)
+        if not folder.target_id then return nil, "copy", folder.target end
     end
     for _, file in ipairs(files) do
         local current = native.fs_stat(file.source)

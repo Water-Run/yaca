@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-13
+Date: 2026-12-23
 File: xml.lua
 Description: Bounded reader for the element-only YacaContext profile, with text or Base64 leaves. DTDs, external entities, processing instructions and mixed content are not supported.
 ]]
@@ -34,10 +34,11 @@ end
 --@param root table Parsed Context or partial header.
 --@param digest string Raw SHA-256 of the input.
 --@param encoded table Nodes with a representation attribute.
+--@param progress function|nil Optional cooperative callback between binary fields.
 --@return table Document root.
 --@return string Revision hash of the exact bytes read.
 --@error Rejects corrupt, ambiguous or unknown encodings.
-local function unpack_document(root, digest, encoded)
+local function unpack_document(root, digest, encoded, progress)
     for _, node in ipairs(encoded) do
         local attrs = node.attrs
         assert(#node.children == 0, "encoded XML field must be a leaf")
@@ -46,6 +47,7 @@ local function unpack_document(root, digest, encoded)
             assert(#raw == tonumber(attrs.rawBytes) and attrs.digest == util.hex(native.sha256(raw))
                 and native.base64(raw, false) == node.value, "damaged XML byte field")
             node.value = raw
+            if progress then progress() end
         else
             assert(attrs.representation == "text", "unknown XML representation")
         end
@@ -64,15 +66,16 @@ end
 -- Stream a file directly through Expat and SHA-256 or verify only its revision under a writer lock.
 --@param path string Absolute XML filename.
 --@param hash_only boolean|nil Skip parsing when comparing with a loaded revision.
+--@param progress function|nil Scheduled callback between complete file blocks and binary leaves.
 --@return table|nil Root element, nil in hash-only mode.
 --@return string Revision hash of the bytes read through the same handle.
 --@effect Opens and closes one read-only file even if the parser fails.
 --@error Propagates read, parser and byte-carrier errors.
-function M.read(path, hash_only)
+function M.read(path, hash_only, progress)
     local file <close> = assert(native.fs_open_read(path))
-    local root, digest, encoded = native.xml_parse(file, hash_only)
+    local root, digest, encoded = native.xml_parse(file, hash_only, false, progress)
     if hash_only then return nil, digest end
-    return unpack_document(root, digest, encoded)
+    return unpack_document(root, digest, encoded, progress)
 end
 
 -- Locate a singleton child, rejecting repeated keys rather than selecting an ambiguous value.

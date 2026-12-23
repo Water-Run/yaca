@@ -1,6 +1,6 @@
 /*
 Author: WaterRun
-Date: 2026-12-22
+Date: 2026-12-23
 File: driver.c
 Description: Test-host-only Win32 bridge for disposable yaca builds. Drives only the child started here and listens only on an ephemeral IPv4 loopback address. Not linked into the GUI.
 */
@@ -504,6 +504,14 @@ static int operate(lua_State *L)
     WCHAR buffer[8192];
     result = send_control(window, WM_GETTEXT, 8192, (LPARAM)buffer);
     if (result < 0) return luaL_error(L, "text query failed");
+    if (result == 8191) {
+      /* A full chat page exceeds the small control scratch buffer. Bound temporary test storage. */
+      WCHAR *page = lua_newuserdatauv(L, 131072 * sizeof(WCHAR), 0);
+      result = send_control(window, WM_GETTEXT, 131072, (LPARAM)page);
+      if (result < 0) return luaL_error(L, "page text query failed");
+      yaca_push_wide(L, page, (int)result);
+      return 1;
+    }
     yaca_push_wide(L, buffer, (int)result);
     return 1;
   }

@@ -1,6 +1,6 @@
 /*
 Author: WaterRun
-Date: 2026-12-22
+Date: 2026-12-23
 File: fs.c
 Description: UTF-8 file system and system information functions built on wide-character Win32 APIs, so non-ASCII paths work on every supported Windows version.
 */
@@ -768,17 +768,28 @@ static HANDLE writer_lock(const WCHAR *path)
 }
 
 /* Lua: fs_checkpoint(path, bytes, revision) transfers an existing-file write to a worker.
- * @param L lua_State* Absolute path, complete XML and previous raw SHA-256, under the workspace lock.
+ * @param L lua_State* Absolute path, XML string or dense array of lines, and previous raw SHA-256 under the workspace lock.
  * @return int result One job id on success, or nil and an error message on failure.
  * @effect Acquires the per-file lock before returning control to the Lua scheduler.
- * @ownership Transfers the lock and copies of both strings to the worker only after thread creation.
+ * @ownership Joins immutable lines directly into the worker-owned buffer. No Lua value escapes the caller.
  * @error Raises for malformed arguments, excessive length or an invalid digest.
  */
 static int l_fs_checkpoint(lua_State *L)
 {
   static LONG sequence;
-  size_t size, length;
-  const char *bytes = luaL_checklstring(L, 2, &size);
+  size_t size = 0, length;
+  const char *bytes = NULL;
+  size_t lines = lua_istable(L, 2) ? lua_rawlen(L, 2) : 0;
+  if (!lines) bytes = luaL_checklstring(L, 2, &size);
+  for (size_t i = 1; i <= lines; ++i) {
+    lua_rawgeti(L, 2, (lua_Integer)i);
+    luaL_argcheck(L, lua_type(L, -1) == LUA_TSTRING, 2, "expected XML lines");
+    if (i > 1) size += 2;
+    size_t part = lua_rawlen(L, -1);
+    luaL_argcheck(L, size <= 32u * 1024 * 1024 && part <= 32u * 1024 * 1024 - size, 2, "invalid checkpoint length");
+    size += part;
+    lua_pop(L, 1);
+  }
   const char *revision = luaL_checklstring(L, 3, &length);
   luaL_argcheck(L, size && size <= 32u * 1024 * 1024, 2, "invalid checkpoint length");
   luaL_argcheck(L, length == 32, 3, "invalid checkpoint revision");
@@ -796,7 +807,18 @@ static int l_fs_checkpoint(lua_State *L)
       job->id = id;
       job->path = path;
       job->size = size;
-      memcpy(job->bytes, bytes, size);
+      if (bytes) memcpy(job->bytes, bytes, size);
+      else {
+        char *at = job->bytes;
+        for (size_t i = 1; i <= lines; ++i) {
+          lua_rawgeti(L, 2, (lua_Integer)i);
+          const char *line = lua_tolstring(L, -1, &length);
+          if (i > 1) { *at++ = '\r'; *at++ = '\n'; }
+          memcpy(at, line, length);
+          at += length;
+          lua_pop(L, 1);
+        }
+      }
       memcpy(job->expected, revision, 32);
       HANDLE thread = CreateThread(NULL, 0, checkpoint_worker, job, 0, NULL);
       if (thread) {
@@ -972,13 +994,25 @@ static int l_fs_list(lua_State *L)
   return 1;
 }
 
-/* Lua: fs_stat(path) describes a file or directory.
- * @param L lua_State* Lua state holding the path.
- * @return int result 1 on success (dir, reparse, size, mtime and full-resolution write stamp), 2 on failure (nil, message).
+/* Lua: fs_stat(path, spelling?) describes a file or directory.
+ * @param L lua_State* Path and optional request for the actual stored leaf name on a literal mirror component.
+ * @return int result One table with metadata and optional name, or nil and a diagnostic.
+ * @ownership Closes a successful find handle before creating the entry table.
+ * @error Raises on an invalid UTF-8 path.
  */
 static int l_fs_stat(lua_State *L)
 {
   WCHAR *path = storage_path(yaca_check_wide(L, 1));
+  if (lua_toboolean(L, 2)) {
+    WIN32_FIND_DATAW entry;
+    HANDLE search = FindFirstFileW(path, &entry);
+    DWORD error = GetLastError();
+    free(path);
+    if (search == INVALID_HANDLE_VALUE) return yaca_push_win_error(L, "find entry", error);
+    FindClose(search);
+    push_entry(L, &entry);
+    return 1;
+  }
   WIN32_FILE_ATTRIBUTE_DATA data;
   ULARGE_INTEGER size;
   BOOL ok = GetFileAttributesExW(path, GetFileExInfoStandard, &data);
@@ -1050,10 +1084,11 @@ static int l_fs_remove(lua_State *L)
   return 1;
 }
 
-/* Lua: fs_rename(from, to) moves a file or directory without replacing an existing target.
- * @param L lua_State* Lua state holding the source and destination paths.
- * @return int result 1 on success (true), 2 on failure (nil, message).
- * @effect Renames the file system object.
+/* Lua: fs_rename(from, to, report_code?) moves a file or directory without replacing an existing target.
+ * @param L lua_State* Source, destination and optional request for a numeric error on failure.
+ * @return int result True, or nil and a diagnostic followed by the optional Windows error code.
+ * @effect Renames the file system object without overwriting another entry.
+ * @error Raises on an invalid UTF-8 path.
  */
 static int l_fs_rename(lua_State *L)
 {
@@ -1064,9 +1099,28 @@ static int l_fs_rename(lua_State *L)
   DWORD code = GetLastError();
   free(from);
   free(to);
-  if (!ok) return yaca_push_win_error(L, "rename", code);
+  if (!ok) {
+    int report = lua_toboolean(L, 3);
+    int count = yaca_push_win_error(L, "rename", code);
+    if (report) lua_pushinteger(L, code);
+    return count + report;
+  }
   lua_pushboolean(L, 1);
   return 1;
+}
+
+/* Allow a short-lived directory user to release its handle before a profile retirement retry.
+ * @param L lua_State* Delay in milliseconds, limited to 150 per invocation.
+ * @return int result No results.
+ * @effect Suspends the current thread without re-entering application callbacks during the move.
+ * @error Rejects a delay outside the bounded range.
+ */
+static int l_fs_retry_wait(lua_State *L)
+{
+  lua_Integer ms = luaL_checkinteger(L, 1);
+  luaL_argcheck(L, ms >= 0 && ms <= 150, 1, "invalid retry delay");
+  Sleep((DWORD)ms);
+  return 0;
 }
 
 /* Copy one ordinary file exclusively, with a bounded memory footprint even for large logs.
@@ -1376,6 +1430,7 @@ static const luaL_Reg fs_functions[] = {
   {"fs_discard_copy", l_fs_discard_copy},
   {"fs_check_revision", l_fs_check_revision},
   {"fs_rename", l_fs_rename},
+  {"fs_retry_wait", l_fs_retry_wait},
   {"fs_copy_new", l_fs_copy_new},
   {"fs_full_path", l_fs_full_path},
   {"fs_exe_path", l_fs_exe_path},

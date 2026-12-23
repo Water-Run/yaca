@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-22
+Date: 2026-12-23
 File: anthropic.lua
 Description: Anthropic Messages protocol adapter: maps yaca messages and tools to content blocks (merging consecutive same-role turns as the API requires) and folds streamed events into text, thinking and tool calls.
 ]]
@@ -211,7 +211,7 @@ end
 
 -- Produce the final reply from the stream state.
 --@param state table Stream state after the last event.
---@return table|nil Reply with text, completed tool calls, stop reason and usage, or nil on truncation.
+--@return table|nil Reply or nil on failure. Output or context limits return partial text, no calls and max_tokens.
 --@return string|nil Error for an interrupted or refused reply or an incomplete tool batch.
 function M.finish(state)
     if not state.done and not state.stop_reason then

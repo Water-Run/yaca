@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-22
+Date: 2026-12-23
 File: conversation_state.lua
 Description: Verify model selection, shared bookmarks and pending images during real controller state changes.
 ]]
@@ -27,6 +27,7 @@ local function exercise(dir, data)
     f.configure(data, 1, "openai", "en", "[Sound]\r\nEnabled=0\r\n[Connection.2]\r\nProtocol=openai\r\n"
         .. "Name=alternate\r\nEndpoint=http://127.0.0.1:2/v1/chat/completions\r\n")
     require("yaca.datadir").locate({"--data", data})
+    if scenario == "spelling" then f.session(data, dir:upper(), "seed") end
     if scenario == "plain" then
         assert(n.ui_init("plain").rich_class == "EDIT", "plain text fallback unavailable")
     end
@@ -77,10 +78,13 @@ local function exercise(dir, data)
     --@param path string Temporary configuration file.
     --@param action string Requested edit verb.
     --@return boolean True when the comment is persisted.
-    --@effect Appends a comment to the isolated profile.
+    --@effect Appends a comment or replaces the temporary chat endpoint in the isolated profile.
     --@error Rejects an unexpected operation or failure to read the profile.
     n.ui_file = function(owner, path, action)
         assert(path == app.settings.path and action == "edit")
+        if scenario == "trial" then
+            return (n.fs_write(path, (n.fs_read(path):gsub(":2/v1/", ":3/v1/"))))
+        end
         return (n.fs_write(path, assert(n.fs_read(path)) .. "; local note\r\n"))
     end
 
@@ -141,14 +145,16 @@ local function exercise(dir, data)
         assert(#reopened.messages[#reopened.messages - 1].images == 4)
     end
 
-    -- Confirm the isolated removal of a restored XML, and reject any other question.
+    -- Recognize the draft guard and confirm only a deletion issued within the test fixture.
     --@param owner integer Test owner.
     --@param title string Dialog title.
     --@param prompt string Confirmation text.
     --@param kind string Dialog type.
-    --@return string Affirmative response.
+    --@return string Simulated response.
     --@error Rejects any dialog not naming the synthetic restored conversation.
     n.ui_message = function(owner, title, prompt, kind)
+        if scenario == "spelling" and kind == "info" then return "ok" end
+        if scenario == "spelling" and kind == "yesno" then return "yes" end
         assert(scenario == "marks" and kind == "yesno" and prompt:find("Earlier", 1, true), prompt)
         return "yes"
     end
@@ -224,13 +230,57 @@ local function exercise(dir, data)
         assert(#assert(sessions.load(data, session.id)).messages == 4)
     end
 
+    -- Verify that an active editor survives an address with different component capitalization.
+    --@param none Uses two records in the same physical mirror.
+    --@return nil No value.
+    --@effect Attempts deletion in the isolated catalog while a draft is visible.
+    --@error Rejects lost XML, a duplicate tab, an incorrect row count or lost text.
+    local function spelling()
+        assert(app.submit(chat, "foreground", 1))
+        idle()
+        n.ui_text(view.input, "unsent")
+        local nav = require("yaca.ui.navigation")
+        nav.refresh(app)
+        local row
+        for _, item in ipairs(app.catalog) do if item.hash == session.hash then row = item end end
+        assert(row and #app.catalog == 2)
+        app.remove(row)
+        assert(not chat.closed and n.ui_text(view.input) == "unsent" and sessions.load(data, row.id))
+        app.open(row.id)
+        assert(not app.check_folder and app.tabs.active.chat == chat)
+        nav.committed(app, session)
+        assert(#app.catalog == 2)
+    end
+
+    -- Keep the visible draft while invalidating an externally replaced temporary connection.
+    --@param none Uses the production INI watcher and the mock completion counter.
+    --@return nil No value.
+    --@effect Opens an isolated companion, submits once after the edit and closes the companion.
+    --@error Rejects late traffic, a lost draft or a missing reload.
+    local function trial()
+        local row = app.profiles[2]
+        require("yaca.ui.trial").open(app, row)
+        local companion = assert(app.trials[row])
+        n.ui_text(companion.input, "do not forward")
+        app.menu(require("yaca.ui.window").MENU.config)
+        local start = n.now_ms()
+        while not app.profiles[2].endpoint:find(":3/v1/", 1, true) do
+            assert(util.elapsed_ms(start, n.now_ms()) < 7000)
+            sched.tick()
+        end
+        require("yaca.ui.kit").dispatch({ id = companion.input, type = "submit" })
+        assert(requests == 0 and companion.shown and n.ui_text(companion.input) == "do not forward")
+        companion.close()
+    end
+
     -- Run one controller regression and leave the private message loop on success.
     --@param none Uses the current scenario.
     --@return nil No result.
     --@effect Requests a clean host exit.
     --@error Rejects unknown scenarios or failed invariants.
     local function run()
-        assert(({ watch = watch, inserts = inserts, marks = marks, plain = plain, removed = removed })[scenario])()
+        assert(({ watch = watch, inserts = inserts, marks = marks, plain = plain, removed = removed,
+            spelling = spelling, trial = trial })[scenario])()
         n.ui_quit(0)
     end
     sched.spawn(run, fail)

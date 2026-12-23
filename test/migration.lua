@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-22
+Date: 2026-12-23
 File: migration.lua
 Description: Exercise profile transfers, fallback selection, file rotation and connection aliases in disposable directories without changing the running profile.
 ]]
@@ -45,6 +45,124 @@ local function chat(data, workspace)
     assert(sessions.save(data, item))
     return item
 end
+
+-- Simulate a temporarily unavailable custom folder on a machine without a local profile.
+--@param none Uses three independent startup resolutions.
+--@return nil No return value.
+--@effect Moves private profile folders and installs a temporary path obstruction.
+--@error Fails if transient fallback masks the original pointer after recovery.
+test("pointer returns after a temporary outage", function()
+    local dir, p = setup("pointer-return")
+    local target = join(p.exe, "custom")
+    assert(native.fs_rename(p.portable, target))
+    assert(native.fs_write(p.pointer, target .. "\r\n", true))
+    equal(dir.locate({}).dir, target)
+    assert(native.fs_rename(target, target .. "-off"))
+    assert(native.fs_write(target, "offline", true))
+    local temporary = dir.locate({})
+    assert(config.load(temporary.dir))
+    assert(native.fs_rename(target, target .. "-blocked"))
+    assert(native.fs_rename(target .. "-off", target))
+    equal(dir.locate({}).dir, target)
+    assert(not native.fs_stat(p.portable) and not dir.unreachable)
+end)
+
+-- A final profile switch must account for earlier files, newly created children and changed copies.
+--@param none Uses separate source and target roots per mutation.
+--@return nil No return value.
+--@effect Intervenes at config publication and restores the real Windows rename immediately afterwards.
+--@error Rejects stale activation, loss of an outside edit or failure to restore startup priority.
+test("migration verifies both trees after the last publication", function()
+    for _, mode in ipairs({"source","extra","target","missing"}) do
+        local dir, p = setup("late-" .. mode)
+        local item = chat(p.portable, p.exe)
+        local source = assert(sessions.path(p.portable, item.id))
+        local after = assert(native.fs_read(source)):gsub("fixture","changed")
+        local rename, changed = native.fs_rename
+        -- Change a previously copied document or directory entry during the final publication.
+        --@param from string Staged source.
+        --@param to string Destination path.
+        --@return boolean|nil Native rename result.
+        --@return string|nil Failure diagnostic.
+        --@effect Writes or removes only the chosen test path.
+        --@error Raises if the late edit cannot be made.
+        native.fs_rename = function(from, to)
+            if util.basename(to) == "config.ini" then
+                changed = mode == "target" and assert(sessions.path(p.device, item.id))
+                    or mode == "extra" and join(p.portable, "after.txt") or source
+                if mode == "missing" then assert(native.fs_remove(changed))
+                else assert(native.fs_write(changed, after)) end
+            end
+            return rename(from, to)
+        end
+        local ran, target, why = pcall(dir.relocate, "device")
+        native.fs_rename = rename
+        assert(ran and changed and not target and (why == "copy" or why == "rollback"), mode)
+        equal(dir.locate({}).dir, p.portable)
+        if mode ~= "missing" then equal(native.fs_read(changed), after) end
+    end
+end)
+
+-- Distinguish a transient directory lock from a permanent error and a concurrent pointer edit.
+--@param none Uses the same valid target in each private scenario.
+--@return nil No result.
+--@effect Returns Windows access-denied for selected retirement attempts only.
+--@error Rejects an unbounded retry, a missing retry or a clobbered pointer.
+test("bounded retirement retry validates the pointer", function()
+    for _, mode in ipairs({"short", "long", "pointer"}) do
+        local dir, p = setup("lock-" .. mode)
+        assert(config.load(p.device))
+        local rename, attempts = native.fs_rename, 0
+        -- Inject a blocked move of the old directory while keeping other moves real.
+        --@param from string Source path.
+        --@param to string New path.
+        --@return boolean|nil Whether the move succeeded.
+        --@return string|nil Error message.
+        --@return integer|nil Windows error code.
+        --@effect May create a foreign pointer while a move is blocked.
+        --@error Rejects repeated attempts after pointer replacement or more than six attempts.
+        native.fs_rename = function(from, to)
+            if from == p.portable then
+                attempts = attempts + 1
+                assert(attempts <= 6)
+                if mode == "pointer" then assert(native.fs_write(p.pointer, "other", true)) end
+                if mode ~= "short" or attempts == 1 then return nil, "busy", 5 end
+            end
+            return rename(from, to)
+        end
+        local ran, target, why = pcall(dir.relocate, "device")
+        native.fs_rename = rename
+        assert(ran, target)
+        if mode == "short" then assert(target == p.device and attempts == 2)
+        elseif mode == "long" then assert(not target and why == "retire" and attempts > 1 and native.fs_stat(p.portable))
+        else assert(not target and attempts == 1 and native.fs_read(p.pointer) == "other" and native.fs_stat(p.portable)) end
+    end
+end)
+
+-- Keep unsupported proxy settings editable while blocking requests for the affected route.
+--@param none Uses a disposable INI and never opens a socket.
+--@return nil No result.
+--@effect Writes valid and invalid proxy variants for startup and live reload.
+--@error Rejects a silent direct connection, a lost proxy or a rejected valid connection.
+test("nonempty invalid proxy cannot become direct", function()
+    local _, p = setup("proxy-route")
+    local path = join(p.portable, "config.ini")
+    local base = "[Yaca]\nFormat=1\n[Connection.1]\nName=local\nEndpoint=http://127.0.0.1:1/v1\nProxyUrl="
+    assert(native.fs_write(path, base .. "127.0.0.1:7890"))
+    local settings = assert(config.load(p.portable))
+    equal(config.model(settings).proxy.port, 7890)
+    for _, bad in ipairs({"127.0.0.1:78900","https://127.0.0.1:90","socks5://example.invalid:80"}) do
+        assert(native.fs_write(path, base .. bad))
+        assert(config.adopt(settings))
+        for _, profile in ipairs({settings, (assert(config.load(p.portable, true)))}) do
+            equal(config.missing(profile), "invalid_proxy")
+            assert(not pcall(config.model, profile))
+        end
+    end
+    assert(native.fs_write(path, base))
+    assert(config.adopt(settings))
+    assert(not config.missing(settings) and config.model(settings).proxy == nil)
+end)
 
 -- Preserve all directory names, including ones that searches deliberately skip.
 --@param none Uses four disposable conversations and a file in an archive.

@@ -1,6 +1,6 @@
 /*
 Author: WaterRun
-Date: 2026-12-22
+Date: 2026-12-23
 File: backup.c
 Description: Background comparison and atomic publication of a single portable conversation XML. Never copies configuration, credentials or working files.
 */
@@ -13,6 +13,7 @@ Description: Background comparison and atomic publication of a single portable c
  * @field id LONG Event identity, zero for an available worker slot.
  * @field cancelled LONG Cancellation request from the UI.
  * @field copy int Nonzero to create or refresh the backup.
+ * @field salvage int Nonzero for a raw recovery copy that must never replace an existing backup.
  * @field root_units int UTF-16 length of the instance root before the CONTEXT suffix.
  * @field selection char[] Expected volume, file index, creation and modification times.
  * @field size DWORD Expected XML length in bytes.
@@ -23,7 +24,7 @@ Description: Background comparison and atomic publication of a single portable c
  */
 typedef struct backup_job {
   volatile LONG id, cancelled;
-  int copy;
+  int copy, salvage;
   int root_units;
   char selection[5 * sizeof(DWORD) + sizeof(FILETIME)];
   DWORD size;
@@ -252,6 +253,7 @@ static DWORD synchronize(backup_job *job, const char **state)
     if (!err) { *state = "synced"; goto done; }
     if (err != ERROR_CRC) goto done;
     if (!job->copy) { *state = "stale"; err = 0; goto done; }
+    if (job->salvage) { err = ERROR_INVALID_DATA; goto done; }
     if (SetFilePointer(input, 0, NULL, FILE_BEGIN) == INVALID_SET_FILE_POINTER) { err = GetLastError(); goto done; }
   } else {
     err = GetLastError();
@@ -282,6 +284,7 @@ static DWORD synchronize(backup_job *job, const char **state)
   other = snapshot(job->target);
   DWORD flags = MOVEFILE_WRITE_THROUGH;
   if (other != INVALID_HANDLE_VALUE) {
+    if (job->salvage) { err = ERROR_INVALID_DATA; goto done; }
     err = retain_previous(job, input, other);
     /* The destination must be closed before MoveFileExW on older file systems. */
     CloseHandle(other);
@@ -323,7 +326,7 @@ static DWORD WINAPI backup_worker(LPVOID argument)
 }
 
 /* Start a bounded backup with a private copy of the original selection.
- * @param L lua_State* Source, destination, copy flag, UTF-8 root length, selection, size and 16-byte ID or 32-byte digest.
+ * @param L lua_State* Source, destination, copy flag, UTF-8 root length, selection, size, ID or digest and salvage flag.
  * @return int result Worker id or nil and the Windows error diagnostic.
  * @effect Starts a worker without probing network paths on the window thread.
  * @ownership Transfers both allocated paths to the worker. Closes the thread handle.
@@ -356,6 +359,7 @@ static int l_backup(lua_State *L)
     job->target = target;
     job->cancelled = 0;
     job->copy = lua_toboolean(L, 3);
+    job->salvage = lua_toboolean(L, 8);
     job->root_units = units;
     job->size = (DWORD)size;
     memcpy(job->selection, selection, bytes);

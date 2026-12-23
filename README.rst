@@ -791,6 +791,11 @@ processes and files before deciding whether to try again.
 Press ``Ctrl+O`` to find an earlier conversation by title, workspace or
 full conversation ID.
 
+Long conversations open on the most recent page. When the task is idle,
+use **Earlier** and **Later** to turn pages. Choose **Latest** or send a
+message to return to the end. Turning pages leaves the draft, saved
+conversation and model context unchanged.
+
 .. image:: docs/images/en/history.png
    :alt: Finding the earlier log investigation by searching for backup
    :align: center

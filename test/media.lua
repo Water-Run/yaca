@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-22
+Date: 2026-12-23
 File: media.lua
 Description: Exercise detached mirrors, interrupted renames, retained edits and long-lived clocks in private test directories.
 ]]
@@ -282,6 +282,83 @@ test("workspace approval requires all original digests", function()
     for _, item in ipairs(store.list(data)) do equal(item.workspace, "Y:\\new-place") end
 end)
 
+-- Replace the original after encoding starts, then change a staged file before deletion.
+--@param none Uses an isolated Context store for each phase.
+--@return nil No return value.
+--@effect Substitutes encoding or rename briefly and restores both even if the save fails.
+--@error Rejects publication over a changed original or loss of an external save.
+test("rename guards the source and the staged generation", function()
+    local context = require("yaca.context")
+    for _, phase in ipairs({"encode", "stage", "cleanup"}) do
+        local store, data, item = setup("rename-" .. phase)
+        local path = assert(store.path(data, item.id))
+        local chosen = assert(store.prepare_delete(data, store.list(data)[1]))
+        local other = assert(store.load(data, item.id))
+        other.messages[1].content = "external"
+        local bytes = context.encode(other, other.title, 2, other.updated)
+        local encode, rename, write, staged = context.encode, n.fs_rename, n.fs_write
+        -- Complete a separate save between validation and publication.
+        --@param ... any Original encoding arguments.
+        --@return string Encoded conversation.
+        --@effect Replaces only the private original during the encoding case.
+        --@error Fails on a fixture write error.
+        context.encode = function(...)
+            if phase == "encode" then assert(write(path, bytes)) end
+            return encode(...)
+        end
+        -- Intervene after moving the file and before checking the staged contents.
+        --@param from string Source path.
+        --@param to string Destination path.
+        --@return boolean|nil Native move result.
+        --@return string|nil Failure diagnostic.
+        --@effect Updates only the fixture staging file in the second case.
+        --@error Raises if the external edit fails.
+        n.fs_rename = function(from, to)
+            local ok, why = rename(from, to)
+            if ok and util.basename(from) == util.basename(path) and to:match("%.xml%.rename%-%x+$") then
+                staged = to
+                if phase == "stage" then assert(write(staged, bytes)) end
+            end
+            return ok, why
+        end
+        -- Change the retired source after the new name is already published.
+        --@param target string New conversation path.
+        --@param ... any Remaining publication arguments.
+        --@return boolean|nil Publication result.
+        --@return string|nil Optional diagnostic or creation identity.
+        --@effect Replaces only the private stage in the last case.
+        --@error Fails if the external save cannot be simulated.
+        n.fs_write = function(target, ...)
+            local ok, why = write(target, ...)
+            if phase == "cleanup" and ok and staged then assert(write(staged, bytes)) end
+            return ok, why
+        end
+        local ran, saved, why = pcall(store.save, data, item, "Next", false, chosen)
+        context.encode, n.fs_rename, n.fs_write = encode, rename, write
+        assert(ran, saved)
+        if phase == "cleanup" then
+            assert(saved and why == "rename_cleanup" and n.fs_read(staged) == bytes)
+        else
+            assert((phase == "encode" or staged) and not saved and n.fs_read(path) == bytes
+                and not n.fs_stat(join(util.dirname(path), "Next.xml")), phase)
+        end
+    end
+end)
+
+-- A workspace directory may have a file-like name.
+--@param none Uses a private mirror and a nested workspace.
+--@return nil No return value.
+--@effect Simulates interruption between retiring the original and publishing its new name.
+--@error Rejects hidden history or an unconsumed unique stage.
+test("recover rename beside a directory ending in xml", function()
+    local store, data, item = setup("xml-folder")
+    local path = assert(store.path(data, item.id))
+    assert(n.fs_mkdir(join(util.dirname(path), "configs.xml"), true))
+    assert(n.fs_rename(path, path .. ".rename-1234567890abcdef"))
+    equal(#store.list(data), 1)
+    equal(assert(store.load(data, item.id)).hash, item.hash)
+end)
+
 -- A failed cleanup must not undo a committed rename or allow the new XML to disappear prematurely.
 --@param none Uses a private mirror and a one-shot failure for clearing the previous generation.
 --@return nil No return value.
@@ -289,18 +366,19 @@ end)
 --@error Rejects a missing warning, a deletion while cleanup fails or leftover recoverable history.
 test("interrupted rename cleanup remains retryable", function()
     local store, data, item = setup("cleanup-failure")
-    local remove, checked, stage = n.fs_remove, n.fs_remove_revision
+    local checked, stage = n.fs_remove_revision
     -- Fail removal of the real staging file produced by the rename.
     --@param path string File passed by the publisher.
+    --@param ... any Revision and identity of the file to be removed.
     --@return boolean|nil True if an unrelated removal succeeded.
     --@return string|nil Injected or native diagnostic.
     --@effect Records the private stage name and otherwise delegates to Windows.
-    n.fs_remove = function(path)
+    n.fs_remove_revision = function(path, ...)
         if path:match("%.xml%.rename%-%x+$") then stage = path return nil, "busy" end
-        return remove(path)
+        return checked(path, ...)
     end
     local ran, saved, warning = pcall(store.save, data, item, "Current")
-    n.fs_remove = remove
+    n.fs_remove_revision = checked
     assert(ran and saved and warning == "rename_cleanup" and stage and n.fs_stat(stage))
     local plan = assert(store.prepare_delete(data, store.list(data)[1]))
     -- Keep the previous generation locked through the first attempt to retire it.

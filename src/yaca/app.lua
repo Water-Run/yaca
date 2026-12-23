@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-22
+Date: 2026-12-23
 File: app.lua
 Description: Application frame, independent conversation agents and embedded utility pages. Shared preferences propagate between turns while live permissions stay local to each chat.
 ]]
@@ -876,23 +876,15 @@ local function checked_workspace(chat, path)
         and control.mode(chat.settings.control_mode) == "control"
 end
 
--- Open a saved XML once. Repeated selections restore the existing draft and running job.
+-- Display an already decoded selection, validating its workspace before changing the active tab.
 --@param app table Outer application.
 --@param id string Mirror address of the selected conversation.
 --@param issuer table|nil Calling chat when a local tool needs to await completion.
+--@param session table|nil Checked conversation or nil if reading failed.
+--@param err string|nil Local error detail.
 --@return nil No return value.
---@effect Reads the selected context. Only a manual request can propose a replacement workspace.
-local function open_session(app, id, issuer)
-    local existing = opened(app, id)
-    if existing then tabs.select(existing.tab) return end
-    local detached = sessions.detached(id)
-    if detached then
-        if not issuer and native.ui_message(app.root, t("relocate"), t("detached_workspace", detached), "yesno") == "yes" then
-            app.relocate(detached, id)
-        end
-        return
-    end
-    local session, err = sessions.load(app.settings.data_dir, id)
+--@effect Starts a workspace scan, opens the document or offers manual recovery.
+local function present_session(app, id, issuer, session, err)
     if not session then
         if issuer then return end
         local path = sessions.path(app.settings.data_dir, id)
@@ -923,6 +915,55 @@ local function open_session(app, id, issuer)
             app.relocate(session.workspace, id)
         end
     end)
+end
+
+-- Open a saved XML once, cancelling superseded reads before they can change tabs.
+--@param app table Outer application.
+--@param id string Relative Context address.
+--@param issuer table|nil Calling chat for an application tool.
+--@return nil No return value.
+--@effect Reads the selected conversation. Interactive reads may yield while the current editor stays usable.
+local function open_session(app, id, issuer)
+    if not issuer and app.check_folder then app.check_folder() app.check_folder = nil end
+    local existing = opened(app, id)
+    if existing then tabs.select(existing.tab) return end
+    local detached = sessions.detached(id)
+    if detached then
+        if not issuer and native.ui_message(app.root, t("relocate"), t("detached_workspace", detached), "yesno") == "yes" then
+            app.relocate(detached, id)
+        end
+        return
+    end
+    local directory, started = app.settings.data_dir, app.tabs.active
+    if not started or issuer then
+        present_session(app, id, issuer, sessions.load(directory, id))
+        return
+    end
+    local retired = false
+    -- Invalidate this read without closing a parser from outside its coroutine.
+    --@param none Captures only this selection.
+    --@return nil No value.
+    --@effect Marks the reader for cancellation at its next chunk boundary.
+    local function cancel() retired = true end
+    -- Determine whether the document still belongs on the user's current desktop.
+    --@param none Captures the starting tab and profile.
+    --@return boolean True after another navigation, shutdown or storage change.
+    local function cancelled()
+        return retired or app.quitting or app.tabs.active ~= started or app.settings.data_dir ~= directory
+    end
+    app.check_folder = cancel
+    -- Release this selection before handing it over to the independent workspace scan.
+    --@param none Uses this request's identity and profile.
+    --@return nil No value.
+    --@effect May suspend while parsing and then open the decoded conversation.
+    local function read()
+        local session, err = sessions.load_scheduled(directory, id, cancelled)
+        if app.check_folder ~= cancel then return end
+        app.check_folder = nil
+        if cancelled() or opened(app, id) or not media.attached(directory) then return end
+        present_session(app, id, nil, session, err)
+    end
+    sched.spawn(read)
 end
 
 -- Remember the workspace in settings.

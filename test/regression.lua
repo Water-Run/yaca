@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-22
+Date: 2026-12-23
 File: regression.lua
 Description: Run isolated Win32 checks serially against a matched package and display host. Publish per-case logs, replay commands and a machine-readable verdict even if another case fails.
 ]]
@@ -78,7 +78,12 @@ add("legacy-child", "无便携目录时传递 64 KiB 至 2 MiB 脚本", "private
 add("transport", "旧系统 HTTP 和模型流式调用", "private", "transport", "", "anthropic cut PASS", 120)
 add("queued-model", "排队任务使用已确认的连接", "desktop", "exequeue", "", "queued route PASS")
 add("argument-budget", "两种协议的大参数保存后可重开", "desktop", "exebroad", "", "Both protocols reopened PASS", 150)
-for _, case in ipairs({"watch", "marks", "inserts", "removed"}) do
+add("guard-backup", "原件损坏时保留可读备份", "desktop", "backup_integrity", "", "Readable backup PASS")
+add("long-chat", "大会话只排当前页，原文、草稿与请求视图一致", "desktop", "long_chat", "", "Large conversation paging PASS", 150)
+add("retry-guide", "重试前接收引导", "desktop", "retry_guide", "", "anthropic retry guide PASS")
+add("proxy-invalid", "无效代理阻止直连", "desktop", "proxy_guard", "", "Invalid proxy PASS")
+add("settings-tablet", "平板横屏设置与连接编辑器", "display", "settings_layout", "zh light 1366x720x96", "exceptions\t0")
+for _, case in ipairs({"watch", "marks", "inserts", "removed", "spelling", "trial"}) do
     add("state-" .. case, "外部配置、标记和等待保存的附图", "desktop", "conversation_state", case,
         "Controller " .. case .. " PASS")
 end

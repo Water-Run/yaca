@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-14
+Date: 2026-12-23
 File: checkpoints.lua
 Description: Exercise cooperative XML encoding, worker commits, stale revisions, inserts and cancellation on the real scheduler.
 ]]
@@ -37,6 +37,28 @@ local function exercise(root, data)
         { role = "assistant", content = "ok" }, session.facts[399], session.facts[400] }
     assert(sessions.save(data, session))
     local stale = assert(sessions.load(data, session.id))
+    local yields = 0
+    -- Force suspension with a live Expat stack while reading the large synthetic conversation.
+    --@param none Captures the yield counter.
+    --@return nil No value.
+    --@effect Dispatches pending native messages on the first three block boundaries.
+    local function pause()
+        if yields < 3 then yields = yields + 1 sched.tick() end
+    end
+    local resumed = assert(sessions.load(data, session.id, pause))
+    assert(yields == 3 and resumed.revision == stale.revision and #resumed.facts == 400)
+    resumed = nil
+    -- Cancel with an open element so the reader must release the file and parser before a new save.
+    --@param none Uses the current scheduled coroutine.
+    --@return nil Never returns normally.
+    --@effect Suspends at a block boundary.
+    --@error Simulates an abandoned document selection.
+    local function abandon()
+        sched.tick()
+        error("cancelled", 0)
+    end
+    local cancelled, why = sessions.load(data, session.id, abandon)
+    assert(not cancelled and why == "cancelled")
     local tick, pulses, longest, cancel = native.now_ms(), 0, 0
     local previous = tick
     -- Observe real message-loop opportunities without forcing a synchronous paint.

@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-22
+Date: 2026-12-23
 File: archive.lua
 Description: Bounded ZIP directory reader and extraction into a new sibling staging directory. Checks member names, local headers, attributes and checksums before publication.
 ]]
@@ -144,7 +144,7 @@ function M.extract(archive, destination, progress)
     end
     local root = util.join(parent, "yaca-unzip-" .. util.hex(native.random_bytes(8)))
     if not native.fs_mkdir(root, true) then return nil, "zip_folder" end
-    local created, dirs = {}, {}
+    local created, dirs, counts = {}, {}, {}
     -- Record the identity once, before allowing progress callbacks to run.
     --@param path string Newly created directory in the staging tree.
     --@return boolean Whether its identity could be recorded.
@@ -153,6 +153,11 @@ function M.extract(archive, destination, progress)
         local identity = native.fs_identity(path)
         created[#created + 1] = { path = path, selection = identity }
         dirs[path] = identity
+        counts[path] = 0
+        if path ~= root then
+            local above = util.dirname(path)
+            counts[above] = counts[above] + 1
+        end
         return identity ~= nil
     end
     if not remember(root) then return nil, "zip_folder", root end
@@ -212,6 +217,8 @@ function M.extract(archive, destination, progress)
                 local entry = native.fs_stat(path)
                 local record = { path = path, digest = native.sha256(raw) }
                 created[#created + 1] = record
+                local above = util.dirname(path)
+                counts[above] = counts[above] + 1
                 if not entry or not identity or entry.reparse or entry.dir then return nil, "zip_folder" end
                 record.selection = identity .. entry.stamp
             end
@@ -224,6 +231,11 @@ function M.extract(archive, destination, progress)
             if record.digest then
                 if not native.fs_check_revision(record.path, record.digest, record.selection) then return nil, "zip_folder" end
             elseif not intact(record.path) then return nil, "zip_folder" end
+        end
+        -- Every expected name was verified above. An extra child makes the staged tree foreign.
+        for path, count in pairs(counts) do
+            local entries = intact(path) and native.fs_list(path)
+            if not entries or #entries ~= count then return nil, "zip_folder" end
         end
         if not native.fs_rename(root, destination) then return nil, "zip_folder" end
         return true

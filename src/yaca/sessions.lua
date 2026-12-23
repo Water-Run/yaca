@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-22
+Date: 2026-12-23
 File: sessions.lua
 Description: Private XML contexts in a mirror of the workspace under __yaca__\CONTEXT. A logical path is the address, not a persistent session id. No separate index or credentials are stored.
 ]]
@@ -137,32 +137,36 @@ end
 --@param id string Context mirror address.
 --@param create boolean Whether to create missing mirror directories.
 --@param detached boolean|nil Permit a validated orphan source for an explicit relocation only.
+--@param spelling boolean|nil Resolve stored directory names for a new or reopened chat.
 --@return string|nil Full XML file path on success.
 --@return string|nil Failure reason.
+--@return string|nil Mirror directory using the on-disk spelling when requested.
 --@effect May create directories one at a time, verifying each component.
-local function resolve(directory, id, create, detached)
+local function resolve(directory, id, create, detached, spelling)
     if not media.attached(directory) then return nil, media.error() end
     local workspace, name = M.location(id)
     local mirror = workspace and M.mirror(workspace)
     if detached and not create and M.detached(id) then mirror, name = id:match("^(.+)\\([^\\]+)$") end
     if not mirror then return nil, "invalid Context address" end
     local parent = physical(directory)
+    local components = spelling and {}
     local root = native.fs_stat(parent)
     if not root or not root.dir or root.reparse then return nil, "invalid data directory" end
     for part in ("CONTEXT\\" .. mirror):gmatch("[^\\]+") do
         parent = util.join(parent, part)
-        local info = native.fs_stat(parent)
+        local info = native.fs_stat(parent, spelling)
         if not info and create then
             local made, why = native.fs_mkdir(parent)
             if not made then return nil, why end
-            info = native.fs_stat(parent)
+            info = native.fs_stat(parent, spelling)
         end
         if not info or not info.dir or info.reparse then return nil, "unavailable Context directory: " .. parent end
+        if components then components[#components + 1] = info.name end
     end
     local path = util.join(parent, name .. ".xml")
     local info = native.fs_stat(path)
     if info and (info.dir or info.reparse) then return nil, "invalid Context file: " .. path end
-    return path
+    return path, nil, components and table.concat(components, "\\", 2)
 end
 
 -- Return the checked path of an existing XML for a user-requested desktop operation.
@@ -476,7 +480,7 @@ local function checkpoint(directory, session, name, generation, now, ref)
             tick = native.now_ms()
         end
     end
-    local ok, bytes = pcall(context.encode, document, name, generation, now, progress)
+    local ok, bytes = pcall(context.encode, document, name, generation, now, progress, true)
     if not ok then return nil, tostring(bytes) end
     local path
     -- Resolve again after any yields and secure the per-file lock before releasing the mirror.
@@ -540,8 +544,16 @@ function M.save(data_dir, session, requested, background, expected)
         and directory .. "\\" .. name == old and coroutine.isyieldable() then
         return checkpoint(data_dir, session, name, generation, now, session.hash)
     end
-    local prior, err = resolve(data_dir, id, generation == 1)
+    local prior, err, stored = resolve(data_dir, id, generation == 1, false, generation == 1)
     if not prior then return nil, err end
+    local workspace = session.workspace
+    if stored and stored ~= directory then
+        local actual = M.location(stored .. "\\workspace-check")
+        if not actual or native.fs_identity(actual) ~= native.fs_identity(workspace) then
+            return nil, "workspace_collision"
+        end
+        directory, workspace = stored, actual
+    end
     local path, revision
     local ref = generation > 1 and session.hash or util.hex(native.random_bytes(8)):upper()
     -- Refuse to overwrite another window's newer generation or an unrelated file.
@@ -550,11 +562,16 @@ function M.save(data_dir, session, requested, background, expected)
     --@return string|nil Failure diagnostic or a warning about the previous file after a successful rename.
     --@effect Checks the previous generation under the lock and publishes the complete replacement.
     local function publish()
+        local selection = expected and expected.selection
         if expected then
             if not native.fs_check_revision(prior, expected.revision, expected.selection) then
                 catalog[prior] = nil
                 return nil, "rename_changed"
             end
+        elseif generation > 1 and requested then
+            local digest, original = native.fs_snapshot(prior)
+            if not digest or digest ~= session.revision then return nil, "rename_changed" end
+            selection = original
         elseif generation > 1 then
             local success, _, previous = pcall(xml.read, prior, true)
             if not success or previous ~= session.revision then
@@ -579,17 +596,26 @@ function M.save(data_dir, session, requested, background, expected)
         local ok, bytes = pcall(context.encode, document, candidate, generation, now)
         if not ok then return nil, tostring(bytes) end
         revision = native.sha256(bytes)
-        if generation == 1 or id == old then return native.fs_write(path, bytes, generation == 1, session.revision, expected and expected.selection) end
+        if generation == 1 or id == old then return native.fs_write(path, bytes, generation == 1, session.revision, selection) end
         local stage = prior .. ".rename-" .. util.hex(native.random_bytes(8))
+        if not selection or not native.fs_check_revision(prior, session.revision, selection) then
+            catalog[prior] = nil
+            return nil, "rename_changed"
+        end
         local staged, why = native.fs_rename(prior, stage)
         if not staged then return nil, why end
-        local written, problem = native.fs_write(path, bytes, true)
+        local written, problem
+        if native.fs_check_revision(stage, session.revision, selection) then
+            written, problem = native.fs_write(path, bytes, true)
+        else
+            catalog[prior], problem = nil, "rename_changed"
+        end
         if not written then
             local restored, failure = native.fs_rename(stage, prior)
             if not restored then return nil, tostring(failure) .. "\n" .. stage end
             return nil, problem
         end
-        if not native.fs_remove(stage) then return true, "rename_cleanup" end
+        if not native.fs_remove_revision(stage, session.revision, selection) then return true, "rename_cleanup" end
         return true
     end
     -- Serialize with a confirmed directory removal so no session can appear during its commit.
@@ -601,6 +627,7 @@ function M.save(data_dir, session, requested, background, expected)
     local saved, reason = native.fs_locked(util.join(physical(data_dir), "CONTEXT\\.workspace-lock"), guarded)
     if not saved then return nil, reason end
     session.id, session.updated = id, now
+    session.workspace = workspace
     session.title, session.name, session.hash = util.basename(id), util.basename(id), ref
     session.generation, session.revision = generation, revision
     session.unsaved = nil
@@ -612,20 +639,45 @@ end
 -- Open XML by its mirror address. Unknown formats never enter the agent loop.
 --@param data_dir string Absolute portable data directory.
 --@param id string Relative context address.
+--@param progress function|nil Cooperative progress callback used only by scheduled readers.
 --@return table|nil Verified conversation with a directory-derived workspace.
 --@return string|nil Error for a missing, malformed or unsupported document.
 --@effect Reads one bounded XML file without executing recorded operations.
-function M.load(data_dir, id)
-    local path, err = resolve(data_dir, id, false)
+function M.load(data_dir, id, progress)
+    local path, err, stored = resolve(data_dir, id, false, false, true)
     if not path then return nil, err end
-    local parsed, root, digest = pcall(xml.read, path)
+    id = stored .. "\\" .. util.basename(id)
+    local parsed, root, digest = pcall(xml.read, path, false, progress)
     if not parsed then return nil, tostring(root) end
-    local ok, record = pcall(context.decode, root)
+    local ok, record = pcall(context.decode, root, progress)
     if not ok then return nil, "Invalid Context XML: " .. tostring(record) end
     local workspace, name = M.location(id)
     if record.name ~= name then return nil, "Context name does not match its filename" end
     record.id, record.workspace, record.revision = id, workspace, digest
     return record
+end
+
+-- Read an entire validated chat on a scheduled coroutine, allowing the UI to process pending events.
+--@param directory string Profile root captured at selection.
+--@param id string Relative mirror address of the selected document.
+--@param cancelled function Returns true if the operation no longer owns this selection.
+--@return table|nil Loaded conversation or nil on failure or cancellation.
+--@return string|nil Diagnostic from the reader, including a cancelled operation.
+--@effect Borrows a file handle during parsing and yields between complete blocks without a writer lock.
+function M.load_scheduled(directory, id, cancelled)
+    local start = native.now_ms()
+    -- Give control back to the message pump only when a time slice has elapsed.
+    --@param none Uses the current owner and time of the last dispatch.
+    --@return nil No value.
+    --@effect May yield to the scheduler.
+    --@error Stops the reader when its owner has gone away, closing its input and parser.
+    local function progress()
+        if util.elapsed_ms(start, native.now_ms()) < 10 then return end
+        sched.tick()
+        if cancelled() then error("cancelled", 0) end
+        start = native.now_ms()
+    end
+    return M.load(directory, id, progress)
 end
 
 -- Recover a missing original only if the entire sibling set rules out another published generation.
@@ -658,8 +710,8 @@ local function recover_renames(directory, parent)
                         candidates[item.hash] = { from = path, stem = stem }
                     end
                 end
-            elseif entry.name:lower():sub(-4) == ".xml" then
-                if entry.reparse or entry.dir then return nil end
+            elseif entry.name:lower():sub(-4) == ".xml" and (not entry.dir or entry.reparse) then
+                if entry.reparse then return nil end
                 local ok, item = pcall(context.header, native.fs_read(path, 8192) or "")
                 if not ok then return nil end
                 if item.hash then used[item.hash] = true end

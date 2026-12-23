@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-22
+Date: 2026-12-23
 File: loop.lua
 Description: The agent loop. One user message starts a turn in a coroutine: call the model, stream its reply, check permission for each tool call, run the tool, feed results back and repeat until the model answers without tools, the step limit is reached or the user stops it.
 ]]
@@ -359,50 +359,6 @@ local function contract(agent, context)
     context.notice = notice
 end
 
--- Request the next reply, retrying only explicitly retryable HTTP responses, at most twice.
---@param agent table Agent with the current session and UI callbacks.
---@param settings table Protocol settings for this turn.
---@param context table Request contract and live tool context.
---@param hooks table Model callbacks for streaming and cancellation.
---@return table|nil Completed reply or nil on failure or cancellation.
---@return string|nil Failure reason if no reply was obtained.
---@effect Sends model requests and may suspend the coroutine for a cancellable delay.
-local function complete(agent, settings, context, hooks)
-    for attempt = 1, 3 do
-        if hooks.cancelled() then return nil, "cancelled" end
-        if not connected(agent) then return nil, media.error() end
-        contract(agent, context)
-        local messages, free = compact.request_view(agent.session.messages, agent.settings.context_window - context.overhead)
-        if free < 1 then
-            return nil, require("yaca.i18n").t("context_overflow", agent.settings.context_window, context.overhead)
-        end
-        local options = compact.fit(settings, free)
-        local sample = { tick = native.now_ms() }
-        agent.request = sample
-        local reply, err, delay = model.complete(options, context.system, messages, context.definitions, hooks)
-        agent.request = nil
-        sample.done = true
-        if reply then
-            local duration = (native.now_ms() - sample.tick) & 0xffffffff
-            -- Generation runs from the first output to the end of the stream, so a reply delivered
-            -- in one burst still has a measurable span.
-            local span = sample.first and duration - sample.first
-            reply.at = sample.at or os.time()
-            reply.model = settings.name
-            reply.metrics = { ttft = sample.first, duration = duration, generation = span and span > 0 and span or nil,
-                estimate = sample.estimate and math.floor(sample.estimate + 0.5) or nil,
-                output = reply.usage and reply.usage.output or nil, input = reply.usage and reply.usage.input or nil,
-                cached = reply.usage and reply.usage.cached or nil }
-        end
-        agent.http_id = nil
-        if hooks.cancelled() then return nil, "cancelled" end
-        if reply or not delay or attempt == 3 then return reply, err end
-        local seconds = math.max(delay, attempt)
-        agent.ui.on_notice("retrying", seconds, attempt)
-        backoff(agent, seconds)
-    end
-end
-
 -- Attach the same message to the full history and the active model view.
 --@param agent table Current agent.
 --@param text string|table User text or an image envelope.
@@ -451,6 +407,51 @@ local function guide(agent)
     return true
 end
 
+-- Request the next reply, retrying only explicitly retryable HTTP responses, at most twice.
+--@param agent table Agent with the current session and UI callbacks.
+--@param settings table Protocol settings for this turn.
+--@param context table Request contract and live tool context.
+--@param hooks table Model callbacks for streaming and cancellation.
+--@return table|nil Completed reply or nil on failure or cancellation.
+--@return string|nil Failure reason if no reply was obtained.
+--@effect Saves pending guidance, sends model requests and may suspend for a cancellable delay.
+local function complete(agent, settings, context, hooks)
+    for attempt = 1, 3 do
+        if hooks.cancelled() then return nil, "cancelled" end
+        if not connected(agent) then return nil, media.error() end
+        if not guide(agent) or hooks.cancelled() then return nil, "cancelled" end
+        contract(agent, context)
+        local messages, free = compact.request_view(agent.session.messages, agent.settings.context_window - context.overhead)
+        if free < 1 then
+            return nil, require("yaca.i18n").t("context_overflow", agent.settings.context_window, context.overhead)
+        end
+        local options = compact.fit(settings, free)
+        local sample = { tick = native.now_ms() }
+        agent.request = sample
+        local reply, err, delay = model.complete(options, context.system, messages, context.definitions, hooks)
+        agent.request = nil
+        sample.done = true
+        if reply then
+            local duration = (native.now_ms() - sample.tick) & 0xffffffff
+            -- Generation runs from the first output to the end of the stream, so a reply delivered
+            -- in one burst still has a measurable span.
+            local span = sample.first and duration - sample.first
+            reply.at = sample.at or os.time()
+            reply.model = settings.name
+            reply.metrics = { ttft = sample.first, duration = duration, generation = span and span > 0 and span or nil,
+                estimate = sample.estimate and math.floor(sample.estimate + 0.5) or nil,
+                output = reply.usage and reply.usage.output or nil, input = reply.usage and reply.usage.input or nil,
+                cached = reply.usage and reply.usage.cached or nil }
+        end
+        agent.http_id = nil
+        if hooks.cancelled() then return nil, "cancelled" end
+        if reply or not delay or attempt == 3 then return reply, err end
+        local seconds = math.max(delay, attempt)
+        agent.ui.on_notice("retrying", seconds, attempt)
+        backoff(agent, seconds)
+    end
+end
+
 -- Run one turn, advancing the step budget only for completed model decisions.
 --@param agent table Agent state.
 --@param hooks table Streaming and cancellation callbacks.
@@ -481,7 +482,6 @@ local function turn(agent, hooks)
             end
         end
         -- A second instruction may have arrived while waiting for the summary.
-        if hooks.cancelled() or not guide(agent) then return end
         local reply, err = complete(agent, model_settings, context, hooks)
         if not reply then
             if not hooks.cancelled() then
@@ -557,6 +557,7 @@ local function start(agent, operation, initial)
     local handed_off, rejected = false, false
     local prior_state, prior_finish, prior_elapsed = agent.session.state, agent.session.finished, agent.session.elapsed
     agent.running, agent.cancelled, agent.steered = true, false, false
+    if agent.ui.yield_batch then agent.session.checkpoint_cache = {} end
     agent.failed, agent.limited, agent.save_failed = false, false, false
     if operation == turn then
         agent.session.state, agent.session.finished = nil, nil
@@ -615,6 +616,7 @@ local function start(agent, operation, initial)
             save(agent)
         end
         agent.running, agent.initial = false, nil
+        agent.session.checkpoint_cache = nil
         for i = #agent.inserts, 1, -1 do table.insert(agent.guides, 1, agent.inserts[i]) end
         if agent.ui.on_return then agent.ui.on_return(agent.guides, agent.queue) end
         agent.guides, agent.queue, agent.inserts, agent.routes = {}, {}, {}, {}

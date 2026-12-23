@@ -1,6 +1,6 @@
 /*
 Author: WaterRun
-Date: 2026-12-22
+Date: 2026-12-23
 File: xml.c
 Description: Bounded YacaContext text encoder and streaming Expat reader. Computes SHA-256 while reading and rejects DTDs, processing instructions and mixed content. A general mode for the lua tool accepts mixed content, processing instructions and Expat's built-in encodings.
 */
@@ -281,29 +281,68 @@ static void declaration(void *data, const char *version, const char *encoding, i
     reject(data, "expected UTF-8 XML 1.0");
 }
 
-/* Lua: xml_parse(input, hash_only, general) reads XML bytes or a borrowed binary Lua file in 64 KiB blocks.
- * @param L lua_State* Stack with a string or open file, an optional digest-only flag and an optional general-mode flag.
+/* Continue only between complete Expat calls, leaving the open element stack and SHA state intact.
+ * @param L lua_State* Live input at slot one, parser guard at three and encoded leaves at four.
+ * @param status int Initial call or successful resume of the progress function.
+ * @param consumed lua_KContext Total number of bytes already parsed and hashed.
  * @return int result Root table or nil, binary digest and list of encoded leaves.
- * @ownership The caller closes the file. The close slot owns all other resources.
- * @error Raises on I/O failure, oversized data, invalid XML or allocation failure.
+ * @effect Reads the next blocks and may suspend through a caller-supplied progress callback.
+ * @ownership Reacquires the borrowed stream on resume. No pointer into a stack buffer survives a yield.
+ * @error Raises on closed input, invalid markup, cancellation, size limit or digest failure.
  */
-static int l_xml_parse(lua_State *L)
+static int parse_blocks(lua_State *L, int status, lua_KContext consumed)
 {
-  const size_t limit = 32 * 1024 * 1024;
-  size_t size = 0, offset = 0;
-  FILE *file = NULL;
+  (void)status;
+  document_reader *r = lua_touserdata(L, 3);
+  size_t size = 0, offset = (size_t)consumed;
   const char *input = NULL;
-  int only_hash = lua_toboolean(L, 2);
-  int general = lua_toboolean(L, 3);
+  FILE *file = NULL;
   if (lua_type(L, 1) == LUA_TSTRING) input = lua_tolstring(L, 1, &size);
   else {
     luaL_Stream *stream = luaL_checkudata(L, 1, LUA_FILEHANDLE);
     luaL_argcheck(L, stream->f && stream->closef, 1, "expected an open file");
     file = stream->f;
   }
-  lua_settop(L, 2);
+  unsigned char block[65536], digest[32];
+  for (;;) {
+    size_t n = file ? fread(block, 1, sizeof(block), file) : min(sizeof(block), size - offset);
+    const unsigned char *chunk = file ? block : (const unsigned char *)input + offset;
+    if (file && ferror(file)) return luaL_error(L, "Context read failed");
+    offset += n;
+    if (offset > 32u * 1024 * 1024)
+      return luaL_error(L, r->general ? "XML exceeds 32 MiB" : "Context exceeds 32 MiB");
+    if (mbedtls_sha256_update(&r->hash, chunk, n)) return luaL_error(L, "SHA-256 read failed");
+    if (r->parser && XML_Parse(r->parser, (const char *)chunk, (int)n, n == 0) != XML_STATUS_OK)
+      return luaL_error(L, "XML line %d: %s", (int)XML_GetCurrentLineNumber64(r->parser),
+                        r->error ? r->error : XML_ErrorString(XML_GetErrorCode(r->parser)));
+    if (!n) break;
+    if (file && lua_getiuservalue(L, 3, 1) == LUA_TFUNCTION)
+      lua_callk(L, 0, 0, (lua_KContext)offset, parse_blocks);
+    else if (file) lua_pop(L, 1);
+  }
+  if (mbedtls_sha256_finish(&r->hash, digest)) return luaL_error(L, "SHA-256 finish failed");
+  lua_pushlstring(L, (const char *)digest, sizeof(digest));
+  lua_pushvalue(L, 4);
+  return 3;
+}
+
+/* Lua: xml_parse(input, hash_only, general, progress) reads XML in 64 KiB blocks.
+ * @param L lua_State* String or open file, digest-only flag, general-mode flag and optional file progress function.
+ * @return int result Root table or nil, binary digest and list of encoded leaves.
+ * @effect May call the supplied progress function between chunks of a borrowed file.
+ * @ownership The caller closes the file. The close slot owns all other resources.
+ * @error Raises on I/O failure, oversized data, invalid XML or allocation failure.
+ */
+static int l_xml_parse(lua_State *L)
+{
+  int only_hash = lua_toboolean(L, 2);
+  int general = lua_toboolean(L, 3);
+  lua_settop(L, 4);
+  lua_remove(L, 3);
   luaL_checkstack(L, 32, "XML nesting");
-  document_reader *r = lua_newuserdatauv(L, sizeof(*r), 0);
+  document_reader *r = lua_newuserdatauv(L, sizeof(*r), 1);
+  lua_insert(L, 3);
+  lua_setiuservalue(L, 3, 1);
   memset(r, 0, sizeof(*r));
   r->L = L;
   r->general = general;
@@ -333,24 +372,8 @@ static int l_xml_parse(lua_State *L)
       XML_SetXmlDeclHandler(r->parser, declaration);
     }
   } else lua_pushnil(L);
-  unsigned char block[65536], digest[32];
   if (mbedtls_sha256_starts(&r->hash, 0)) return luaL_error(L, "SHA-256 init failed");
-  for (;;) {
-    size_t n = file ? fread(block, 1, sizeof(block), file) : min(sizeof(block), size - offset);
-    const unsigned char *chunk = file ? block : (const unsigned char *)input + offset;
-    if (file && ferror(file)) return luaL_error(L, "Context read failed");
-    offset += n;
-    if (offset > limit) return luaL_error(L, general ? "XML exceeds 32 MiB" : "Context exceeds 32 MiB");
-    if (mbedtls_sha256_update(&r->hash, chunk, n)) return luaL_error(L, "SHA-256 read failed");
-    if (r->parser && XML_Parse(r->parser, (const char *)chunk, (int)n, n == 0) != XML_STATUS_OK)
-      return luaL_error(L, "XML line %d: %s", (int)XML_GetCurrentLineNumber64(r->parser),
-                        r->error ? r->error : XML_ErrorString(XML_GetErrorCode(r->parser)));
-    if (!n) break;
-  }
-  if (mbedtls_sha256_finish(&r->hash, digest)) return luaL_error(L, "SHA-256 finish failed");
-  lua_pushlstring(L, (const char *)digest, sizeof(digest));
-  lua_pushvalue(L, 4);
-  return 3;
+  return parse_blocks(L, LUA_OK, 0);
 }
 
 /* Escape one already UTF-8-validated leaf without a pattern call for every byte.
@@ -398,18 +421,24 @@ static int l_xml_text(lua_State *L)
 }
 
 /* Bound the exact element count of a generated Context before any file replacement.
- * @param L lua_State* Complete UTF-8 output of the trusted Context encoder, with escaped leaves.
+ * @param L lua_State* Complete UTF-8 document or dense array of complete lines with escaped leaves.
  * @return int result One boolean, true when the strict reader can retain this number of elements.
- * @error Raises for a non-string argument.
+ * @error Raises on a non-string leaf.
  */
 static int l_xml_fits(lua_State *L)
 {
   size_t length;
-  const char *p = luaL_checklstring(L, 1, &length), *end = p + length;
   unsigned count = 0;
-  while (p < end && (p = memchr(p, '<', (size_t)(end - p))) != NULL) {
-    ++p;
-    if (p < end && *p != '/' && *p != '?' && ++count > CONTEXT_NODES) break;
+  int array = lua_istable(L, 1);
+  size_t lines = array ? lua_rawlen(L, 1) : 1;
+  for (size_t i = 1; i <= lines && count <= CONTEXT_NODES; ++i) {
+    if (array) lua_rawgeti(L, 1, (lua_Integer)i);
+    const char *p = luaL_checklstring(L, array ? -1 : 1, &length), *end = p + length;
+    while (p < end && (p = memchr(p, '<', (size_t)(end - p))) != NULL) {
+      ++p;
+      if (p < end && *p != '/' && *p != '?' && ++count > CONTEXT_NODES) break;
+    }
+    if (array) lua_pop(L, 1);
   }
   lua_pushboolean(L, count <= CONTEXT_NODES);
   return 1;

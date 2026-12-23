@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-15
+Date: 2026-12-23
 File: http.lua
 Description: HTTP requests from scheduled coroutines over the native worker-thread client, plus URL/proxy parsing and an incremental Server-Sent Events parser for streamed model replies.
 ]]
@@ -45,13 +45,13 @@ end
 
 -- Parse an HTTP proxy setting such as http://127.0.0.1:7890 or 127.0.0.1:7890.
 --@param value string|nil Proxy setting; empty or nil means no proxy.
---@return table|nil Proxy with host and port, or nil when unset or invalid.
+--@return table|boolean|nil Host and port, false for malformed settings, nil only for direct connections.
 function M.parse_proxy(value)
     if not value or value:match("^%s*$") then return nil end
     value = value:match("^%s*(.-)%s*$")
     if not value:find("://", 1, true) then value = "http://" .. value end
     local parts = M.parse_url(value)
-    if not parts or parts.scheme ~= "http" then return nil end
+    if not parts or parts.scheme ~= "http" or parts.path ~= "/" or value:find("[@#]") then return false end
     return { host = parts.host, port = parts.port }
 end
 
@@ -103,6 +103,7 @@ function M.request(options)
     local parts, err = M.parse_url(options.url)
     if not parts then return nil, err end
     local proxy = options.proxy
+    if proxy == false then return nil, "Invalid HTTP proxy." end
     local id, start_err = native.http_start({
         host = parts.host,
         port = parts.port,

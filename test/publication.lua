@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-22
+Date: 2026-12-23
 File: publication.lua
 Description: Exercise conflicting file saves, exact encoded byte limits, extraction rollback and ZIP naming with disposable data.
 ]]
@@ -88,6 +88,37 @@ test("zip rejects colliding relative names", function()
     equal(writer.zip("bundle.zip", {"alpha", "beta"}), 2)
     assert(archive.inspect(assert(native.fs_read(file))))
     equal(writer.read("bundle.zip", "beta/run.log"), "beta")
+end)
+
+-- Verify the entire staged tree including entries that did not come from the archive.
+--@param none Uses a locally generated archive with two directories.
+--@return nil No result.
+--@effect Adds a foreign note in the root or a nested directory between extraction steps.
+--@error Rejects publication of an extra entry, loss of the note or a missing retention warning.
+test("extraction rejects unexpected staged files", function()
+    assert(writer.zip("notes.zip", {"alpha", "beta"}) == 2)
+    local sample = assert(archive.inspect(assert(native.fs_read(path("notes.zip")))))
+    for _, sub in ipairs({"", "alpha"}) do
+        local parent = path("notes-" .. sub)
+        assert(native.fs_mkdir(parent, true))
+        local note
+        -- Save an unrelated file in the private staging directory.
+        --@param done integer Number of extracted members.
+        --@return boolean Continue to the final verification.
+        --@effect Writes a test note only after the first archive member.
+        --@error Raises on a missing stage or failed write.
+        local function add(done)
+            if done == 1 then
+                local folder = util.join(parent, assert(native.fs_list(parent))[1].name)
+                note = util.join(util.join(folder, sub), "local-note.txt")
+                assert(native.fs_write(note, "outside", true))
+            end
+            return true
+        end
+        local dest = util.join(parent, "out")
+        local ok, _, kept = archive.extract(sample, dest, add)
+        assert(not ok and kept and not native.fs_stat(dest) and native.fs_read(note) == "outside")
+    end
 end)
 
 -- Cancel after a staged member is replaced, modified or left alone.
@@ -199,6 +230,55 @@ test("backup binds the clicked XML bytes", function()
         backup.stop(app)
         assert(code == 0 and state == "failed" and native.fs_read(target) == before, "unselected XML published: " .. tostring(state) .. " code " .. tostring(code))
     end
+end)
+
+-- Compare worker parts and single-string snapshots through edits to mutable records.
+--@param none Uses temporary in-memory histories with escaped Unicode content and tool results.
+--@return nil No result.
+--@error Rejects stale cache hits, duplicate lines or changed XML limits.
+test("worker lines preserve every updated field", function()
+    local context = require("yaca.context")
+    local session = require("yaca.sessions").new(root)
+    session.hash, session.checkpoint_cache = "1234567890ABCDEF", {}
+    local text = ("日志 & text\r\n"):rep(250)
+    local result = {role="tool", name="read", tool_call_id="a", content=text, is_error=true}
+    local call = {id="a", name="read", arguments='{"path":"sample.txt"}'}
+    session.messages = {{role="user",content=text}, {role="assistant",content="",tool_calls={call}}, result}
+    for generation = 1, 5 do
+        if generation == 2 then result.content, result.is_error, result.elapsed = text.."new", nil, 51 end
+        if generation == 3 then result.decision, result.at = "allow", session.updated end
+        if generation == 4 then call.id, result.tool_call_id, call.name, result.name = "b", "b", "list", "list" end
+        if generation == 5 then session.messages[1].content = "short" end
+        local parts = context.encode(session, "worker", generation, session.updated, nil, true)
+        local xml = context.encode(session, "worker", generation, session.updated)
+        equal(table.concat(parts, "\r\n"), xml)
+        equal(context.decode(xml).messages[3].content, result.content)
+    end
+    assert(not native.xml_fits({("<N/>"):rep(300000), "<N/>"}))
+end)
+
+-- Check page boundaries independently of native RichEdit text or display language.
+--@param none Uses short turns, a long response and multi-call assistant batches.
+--@return nil No value.
+--@error Rejects omissions, unpaired results or a page that cannot make forward progress.
+test("conversation pages preserve tool batches", function()
+    local pages = require("yaca.ui.scrollback")
+    local messages = {}
+    for i = 1, 500 do
+        messages[#messages+1] = {role="user",content="Q" .. i}
+        messages[#messages+1] = {role="assistant",content="",tool_calls={{id="one"},{id="two"}}}
+        messages[#messages+1] = {role="tool",content="A"}
+        messages[#messages+1] = {role="tool",content="B"}
+        messages[#messages+1] = {role="assistant",content=i == 50 and ("large"):rep(10000) or "done"}
+    end
+    local last, visited = #messages, 0
+    while last > 0 do
+        local first = pages.first(messages, last)
+        assert(first > 0 and first <= last and messages[first].role ~= "tool")
+        if messages[last].role == "tool" then assert(messages[last].content == "B") end
+        visited, last = visited + last - first + 1, first-1
+    end
+    equal(visited, #messages)
 end)
 
 -- Recover old oversized parameters without relaxing the budget on ordinary XML.

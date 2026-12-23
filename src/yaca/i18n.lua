@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-22
+Date: 2026-12-23
 File: i18n.lua
 Description: User interface strings in Simplified Chinese and English. The language follows the Windows UI language unless config.ini sets one.
 ]]
@@ -561,6 +561,7 @@ local STRINGS = {
         model_after = "当前任务继续使用原模型。下一次发送时切换吗？",
         changed_model = "当前模型  %s",
         queued_model = "下次发送使用 %s",
+        trial_expired = "连接已变更。请复制草稿，从连接列表重新打开临时对话。",
         queue_changed = "排队任务的连接已更改或锁定。请重新选择连接并检查待发内容。",
         manage_models = "管理模型连接…",
         checking = "测试中…",
@@ -643,6 +644,8 @@ local STRINGS = {
         start_page = "新对话",
         more_pages = "更多",
         follow_latest = "跟随最新消息",
+        history_before = "上一页", history_after = "下一页", history_tail = "最新消息",
+        history_range = "第 %d 至 %d 条，共 %d 条",
         effort = "思考等级",
         effort_default_label = "默认思考等级",
         effort_default = "默认", effort_low = "低", effort_medium = "中", effort_high = "高",
@@ -1505,6 +1508,7 @@ local STRINGS = {
         model_after = "The running task keeps its model. Switch for the next task?",
         changed_model = "Model  %s",
         queued_model = "Next task  %s",
+        trial_expired = "Connection changed. Copy your draft and open a new temporary chat from the connection list.",
         queue_changed = "The queued connection changed or is locked. Select a connection and check the pending message.",
         manage_models = "Manage connections…",
         checking = "Testing…",
@@ -1587,6 +1591,8 @@ local STRINGS = {
         start_page = "New chat",
         more_pages = "More",
         follow_latest = "Follow latest",
+        history_before = "Earlier", history_after = "Later", history_tail = "Latest",
+        history_range = "Messages %d to %d of %d",
         effort = "Reasoning",
         effort_default_label = "Default reasoning",
         effort_default = "Default", effort_low = "Low", effort_medium = "Medium", effort_high = "High",

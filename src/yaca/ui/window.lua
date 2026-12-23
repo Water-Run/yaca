@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-21
+Date: 2026-12-23
 File: window.lua
 Description: Outer window commands and independent chat pages with a welcome view, RichEdit transcript, workspace, mode buttons and a task editor.
 ]]
@@ -21,6 +21,7 @@ local t, place = i18n.t, kit.place
 local commands = require("yaca.commands")
 local attachments = require("yaca.ui.attachments")
 local timeline = require("yaca.ui.timeline")
+local scrollback = require("yaca.ui.scrollback")
 local M = {}
 
 M.MENU = {
@@ -557,8 +558,10 @@ local function arrange(self)
         place(self.approval.id, left, edge, g.width, strip)
     end
     local visible = edge - g.header - 16
+    local pager = scrollback.layout(self, left, g.header + 5, g.width, not show and visible >= 105)
+    visible = visible - pager
     -- The transcript's left margin holds the message rules, so its text still lines up with the title.
-    place(self.transcript, left - 13, g.header + 8, g.width + 13, math.max(1, visible))
+    place(self.transcript, left - 13, g.header + 8 + pager, g.width + 13, math.max(1, visible))
     place(self.latest, (width - 34) // 2, edge - 65, 34, 31)
     self.suppress_latest = visible < 65
     native.ui_show(self.latest, self.detached == true and not show and not self.suppress_latest)
@@ -718,8 +721,10 @@ end
 --@effect Changes captions and disables session and configuration changes while busy.
 function M.set_busy(self, busy, steer)
     if self.cancel_clock then self.cancel_clock() self.cancel_clock = nil end
-    if busy and not self.busy then self.started, self.first_event, self.sample = native.now_ms(), nil, nil end
+    local starting = busy and not self.busy
+    if starting then self.started, self.first_event, self.sample = native.now_ms(), nil, nil end
     self.busy = busy
+    scrollback.sync(self, M.render_conversation, starting)
     if busy then
         -- Refresh just the elapsed time and activity indicator, skipping inactive pages.
         --@param none Captures this chat and the current task start time.
@@ -1019,7 +1024,9 @@ local function reply_block(self, at)
     if self.last_role ~= "assistant" then
         -- A reply made only of tool calls lends its time and metrics to the label its first step opens.
         local waiting = self.waiting_reply or {}
-        M.speaker(self, "assistant", nil, { role = "assistant", content = "", at = at or waiting.at or os.time(),
+        local stamp = at or waiting.at
+        if not stamp and not self.replaying then stamp = os.time() end
+        M.speaker(self, "assistant", nil, { role = "assistant", content = "", at = stamp,
             metrics = waiting.metrics, model = waiting.model })
     end
     self.waiting_reply = nil
@@ -1381,6 +1388,8 @@ function M.tool_result(self, call, text, failed, decision, record)
         step_preview(self, text, state)
     end)
     timeline.sync(self)
+    local messages = self.session and (self.session.facts or self.session.messages)
+    if record and messages and record == messages[#messages] then scrollback.sync(self, M.render_conversation, true) end
 end
 
 -- Show a short system notice.
@@ -1429,18 +1438,24 @@ function M.restyle(self, session)
     if self.stamp_right ~= right or self.date_key ~= format then
         self.stamp_right, self.date_key = right, format
         local messages = session and (session.facts or session.messages)
-        if not self.welcome and not self.stream and messages and #messages > 0 then M.render_conversation(self, messages) end
+        if not self.welcome and not self.stream and messages and #messages > 0 then
+            M.render_conversation(self, messages, self.pager and #self.pager.forward > 0 and self.pager.last or nil)
+        end
     end
 end
 
--- Render a whole saved conversation.
+-- Replay the requested page of complete saved messages, defaulting to the latest page.
 --@param self table Window object.
 --@param messages table yaca messages.
+--@param last integer|nil Last message in an earlier page or nil to follow the latest.
+--@param start integer|nil First message of a previously visited page when moving forward.
 --@return nil No return value.
---@effect Replaces the transcript.
-function M.render_conversation(self, messages)
+--@effect Replaces visible text, resets local actions and updates navigation without altering history.
+--@error Propagates rendering errors after restoring native painting and leaving replay mode.
+function M.render_conversation(self, messages, last, start)
+    local first, stop = scrollback.range(self, messages, last, M.render_conversation, start)
     -- A failed replay must never leave the transcript frozen or later messages captured.
-    -- Replay every saved message into an empty transcript.
+    -- Replay the visible messages into an empty transcript.
     --@param none Captures the surrounding view and values.
     --@return nil No return value.
     --@effect Replaces the transcript.
@@ -1449,7 +1464,8 @@ function M.render_conversation(self, messages)
         M.truncate(self, 0)
         self.stream = nil
         local proposed = {}
-        for _, message in ipairs(messages) do
+        for i = first, stop do
+            local message = messages[i]
             if message.role == "user" then
                 M.user_message(self, message.content, message.delivery, message.images, message)
             elseif message.role == "assistant" then

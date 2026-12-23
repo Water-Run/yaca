@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-15
+Date: 2026-12-23
 File: trial.lua
 Description: Independent short-lived connection chat with bounded memory, streamed text and cancellation. No agent tools, project prompt or transcript files are involved.
 ]]
@@ -8,6 +8,7 @@ Description: Independent short-lived connection chat with bounded memory, stream
 local native = require("yaca.native")
 local kit = require("yaca.ui.kit")
 local config = require("yaca.config")
+local catalog = require("yaca.providers.catalog")
 local sched = require("yaca.sched")
 local model = require("yaca.model")
 local compact = require("yaca.agent.compact")
@@ -41,6 +42,7 @@ function M.open(app, profile)
         return
     end
     local snapshot = config.connection(profile)
+    local route = catalog.key(snapshot, true)
     local title = (snapshot.label or "") ~= "" and snapshot.label or snapshot.model
     local dialog = kit.create("dialog", app.root, { text = t("trial") .. "  ·  " .. title,
         width = 600, height = 492, min_width = 402, min_height = 300, resize = true })
@@ -101,11 +103,29 @@ function M.open(app, profile)
     end
     kit.reflow(dialog, layout)
 
-    -- Update this independent window when the user changes input keys or animation settings.
+    -- Check ownership after a reload without transferring private history to a new endpoint.
+    --@param none Captures the opening profile, route and live application list.
+    --@return boolean True only while the original connection is still available.
+    local function current()
+        if not view.shown or view.expired then return false end
+        for _, row in ipairs(app.profiles or {}) do
+            if row == profile then return catalog.key(row, true) == route end
+        end
+        return false
+    end
+
+    -- Update this independent window when input, animation or connection settings change.
     --@param none Uses the owning application's current preferences.
     --@return nil No return value.
-    --@effect Keeps the keyboard hint, native Enter behavior and satellite consistent.
+    --@effect Updates the keyboard hint and satellite, disabling stale routes while preserving the draft.
     function view.refresh()
+        if not current() then
+            view.expired = true
+            native.ui_enable(send, false)
+            native.ui_text(note, t("trial_expired"))
+            native.ui_text(intro, t("trial_expired"))
+            native.ui_tip(input, t("trial_expired"))
+        end
         local reverse = app.settings.reverse
         native.ui_reverse(input, reverse)
         native.ui_text(hint, t("input_hint", reverse and "Shift+Enter" or "Enter", t("send"),
@@ -124,6 +144,7 @@ function M.open(app, profile)
     --@return nil No return value.
     --@effect Switches between the empty view and transcript, updates actions and gives warnings the full footer.
     local function show(label, problem)
+        if view.expired and not pending then label, problem = t("trial_expired"), true end
         view.active = pending ~= nil
         local blank = #view.speakers == 0
         if empty ~= blank or warning ~= (problem == true) then
@@ -178,7 +199,12 @@ function M.open(app, profile)
     --@return nil No return value.
     --@effect Starts one cancellable request using the private connection and updates the transcript.
     local function submit(event)
-        if pending then return end
+        if pending or not view.shown then return end
+        if not current() then
+            view.refresh()
+            show(t("trial_expired"), true)
+            return
+        end
         local question = util.trim(util.lf(native.ui_text(input)))
         if question == "" then return end
         local messages = { table.unpack(history) }

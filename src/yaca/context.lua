@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-22
+Date: 2026-12-23
 File: context.lua
 Description: Versioned YacaContext XML. Original messages form the durable facts. The model view stores a summary and references to the retained messages.
 ]]
@@ -79,9 +79,11 @@ local outcomes = { allow = true, deny = true, review_allow = true, review_deny =
 -- Encode one complete message and its tool relationships as explicit XML fields.
 --@param message table User, assistant or tool message.
 --@param seq integer One-based position in the full transcript.
+--@param cache table|nil Per-turn encoded records indexed by sequence for unchanged large text leaves.
 --@return string Message element, with no connection credentials or reusable permission grants.
+--@effect Refreshes the optional cache. Mutable call and picture arrays always take the full validation path.
 --@error Propagates XML conversion errors.
-local function message_xml(message, seq)
+local function message_xml(message, seq, cache)
     local delivery = message.delivery and (' delivery="' .. message.delivery .. '"') or ""
     if message.role == "assistant" and message.truncated then delivery = ' truncated="true"' end
     if message.role == "tool" and outcomes[message.decision] then
@@ -102,8 +104,15 @@ local function message_xml(message, seq)
             if value then delivery = delivery .. string.format(' %s="%d"', key, value) end
         end
     end
-    local out = { string.format('    <Message seq="%d" role="%s"%s>', seq, message.role, delivery),
-        leaf("Content", message.content or "") }
+    local head = string.format('    <Message seq="%d" role="%s"%s>', seq, message.role, delivery)
+    local content = message.content or ""
+    local reuse = cache and #content >= 1024 and not message.images and not message.tool_calls
+    local previous = reuse and cache[seq]
+    if previous and previous.head == head and previous.content == content
+        and previous.id == message.tool_call_id and previous.name == message.name and previous.failed == message.is_error then
+        return previous.xml
+    end
+    local out = {head, leaf("Content", content)}
     if message.images then assert(images.check(message.images)) end
     for _, picture in ipairs(message.images or {}) do
         assert(message.role == "user", "only user messages may include images")
@@ -117,7 +126,13 @@ local function message_xml(message, seq)
         out[#out + 1] = leaf("CallId", message.tool_call_id) .. leaf("Tool", message.name or "")
             .. leaf("Failed", message.is_error and "true" or "false")
     end
-    return table.concat(out) .. "</Message>"
+    out[#out + 1] = "</Message>"
+    local record = table.concat(out)
+    if reuse then
+        cache[seq] = {head=head, content=content, id=message.tool_call_id, name=message.name,
+            failed=message.is_error, xml=record}
+    end
+    return record
 end
 
 -- Classify the last durable message in the original history, independently of any model summary.
@@ -145,10 +160,11 @@ end
 --@param generation integer Next generation number.
 --@param updated integer UTC seconds for the new generation.
 --@param progress function|nil Optional cooperative yield after each sufficiently large block of facts.
---@return string UTF-8 XML with Windows line endings.
+--@param lines boolean|nil Leave complete lines separate for direct transfer into a worker buffer.
+--@return string|table UTF-8 XML with Windows line endings or an ordered array to join with CRLF.
 --@error Raises for malformed messages, detached model-view entries or excessive document size.
 --@effect Invokes progress only while no filesystem locks are held by the asynchronous caller.
-function M.encode(session, name, generation, updated, progress)
+function M.encode(session, name, generation, updated, progress, lines)
     local facts, view = session.facts or session.messages, session.messages
     assert(session.hash and #session.hash == 16 and session.hash:match("^[0-9A-F]+$"), "invalid Context identifier")
     assert(history.restore(facts))
@@ -173,11 +189,11 @@ function M.encode(session, name, generation, updated, progress)
     for seq, message in ipairs(facts) do
         assert(message.role == "assistant" or message.role == "tool" or message.role == "user", "invalid role")
         if session.facts then indices[message] = seq end
-        local record = message_xml(message, seq)
+        local record = message_xml(message, seq, lines and session.checkpoint_cache)
         fact_bytes = fact_bytes + #record + 2
         assert(fact_bytes <= xml.LIMIT, "Context exceeds 32 MiB")
         out[#out + 1] = record
-        if progress and fact_bytes >= next_block then
+        if progress and (fact_bytes >= next_block or seq % 128 == 0) then
             next_block = fact_bytes + 262144
             progress()
         end
@@ -188,14 +204,17 @@ function M.encode(session, name, generation, updated, progress)
         out[#out + 1] = "  <ModelView>" .. leaf("Summary", view[1].content) .. leaf("Reply", view[2].content)
         for i = 3, #view do
             out[#out + 1] = string.format('    <Ref seq="%d"/>', assert(indices[view[i]], "detached message"))
+            if progress and i % 512 == 0 then progress() end
         end
         out[#out + 1] = "  </ModelView>"
     else
         out[#out + 1] = "  <ModelView/>"
     end
     out[#out + 1] = "</YacaContext>\r\n"
-    local bytes = table.concat(out, "\r\n")
-    assert(#bytes <= xml.LIMIT, "Context exceeds 32 MiB")
+    local size = 2 * (#out - 1)
+    for _, line in ipairs(out) do size = size + #line end
+    assert(size <= xml.LIMIT, "Context exceeds 32 MiB")
+    local bytes = lines and out or table.concat(out, "\r\n")
     assert(native.xml_fits(bytes), "Context exceeds the XML element limit")
     return bytes
 end
@@ -266,9 +285,11 @@ end
 
 -- Read a stored conversation, separating full facts from any compressed model view.
 --@param bytes string|table Complete UTF-8 XML or a streamed document root.
+--@param progress function|nil Permit cancellation and UI dispatch between decoded batches.
 --@return table Conversation with its stable identifier. The directory provides its workspace.
+--@effect May yield while processing facts and model references.
 --@error Rejects malformed data and mismatched history rather than silently discarding it.
-function M.decode(bytes)
+function M.decode(bytes, progress)
     local root = type(bytes) == "table" and bytes or xml.parse(bytes)
     local session = metadata(root)
     local options = child(root, "Session").attrs
@@ -284,6 +305,7 @@ function M.decode(bytes)
         if message.metrics then session.metrics = message.metrics end
         for _, extra in ipairs(message.extra_images or {}) do messages[#messages + 1] = extra end
         message.extra_images = nil
+        if progress and (index % 128 == 0 or message.images) then progress() end
     end
     starts[#facts + 1] = #messages + 1
     session.messages = assert(history.restore(messages))
@@ -298,6 +320,7 @@ function M.decode(bytes)
             assert(view[i].name == "Ref" and index > last and index <= #facts, "invalid model reference")
             for seq = starts[index], starts[index + 1] - 1 do active[#active + 1] = messages[seq] end
             last = index
+            if progress and i % 512 == 0 then progress() end
         end
         assert(last == #facts and active[3].role == "user", "incomplete model view")
         session.messages = assert(history.restore(active))

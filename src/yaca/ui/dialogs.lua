@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-22
+Date: 2026-12-23
 File: dialogs.lua
 Description: Application property pages, model and connection settings with a live connection test, the searchable conversation picker and standalone settings dialogs.
 ]]
@@ -474,13 +474,13 @@ function M.settings(owner, settings, on_saved, navigate)
         end
         authority = host
         local issue = config.missing(candidate)
+        if issue == "invalid_proxy" then return nil, t(issue), proxy end
         if issue then return nil, t(issue), issue == "missing_model" and name or locked and replace or key end
         for _, f in ipairs(fields) do
             local n = config.number(f[1], native.ui_text(inputs[f[1]]))
             if not n then return nil, t("invalid_value", t(f[2]), table.unpack(config.LIMITS[f[1]])), inputs[f[1]] end
             candidate[f[1]] = n
         end
-        if candidate.proxy ~= "" and not http.parse_proxy(candidate.proxy) then return nil, t("invalid_proxy"), proxy end
         return candidate
     end
     -- Update the probe without stealing focus from another document.
