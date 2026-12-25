@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-23
+Date: 2026-12-25
 File: datadir.lua
 Description: Where yaca keeps its data. Startup looks, in order, at a --data argument, the __yaca__ folder beside the program, a yaca-data.txt pointer beside the program and the user's local application data folder; a first run settles beside the program when it can write there. Switching copies the data, keeps the old folder renamed as a backup and restarts; a factory reset sets config.ini aside.
 ]]
@@ -151,6 +151,9 @@ function M.relocate(mode, custom)
     if wanted and #wanted > 4096 then return nil, "pointer", target end
     if now.reason == "argument" and old and not portable and mode == "device"
         and util.trim(old):lower() ~= now.dir:lower() then return nil, "shadowed", pointer end
+    -- Ensure no background backup worker or suspended XML reader keeps handles open inside now.dir.
+    native.fs_wait_backup(0, 2000)
+    require("yaca.xml").release(util.join(now.dir, "CONTEXT"), true)
     local reuse = native.fs_stat(util.join(target, "config.ini")) ~= nil
     local move = { files = {}, directories = {} }
     -- Retain unknown or changed files, identifying the first entry that could not be unwound.

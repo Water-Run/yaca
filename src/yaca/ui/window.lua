@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-23
+Date: 2026-12-25
 File: window.lua
 Description: Outer window commands and independent chat pages with a welcome view, RichEdit transcript, workspace, mode buttons and a task editor.
 ]]
@@ -268,15 +268,27 @@ function M.mount_transcript(self)
         if not self.detached and self.stream then M.flush_stream(self) end
         native.ui_show(self.latest, self.detached and not self.welcome and not self.suppress_latest)
     end)
+-- Jump back to the newest scrollback page when needed and resume automatic scrolling.
+--@param self table Conversation view.
+--@return nil No return value.
+--@effect Renders the tail page if viewing an earlier page, scrolls to the bottom and hides the floating arrow.
+function M.follow(self)
+    if self.pager and #self.pager.forward > 0 and not self.busy and not self.stream then
+        native.ui_rich_top(self.transcript)
+        M.render_conversation(self, self.pager.messages)
+    end
+    self.detached = false
+    native.ui_chat(self.transcript, "follow")
+    if self.stream then M.flush_stream(self) end
+    native.ui_show(self.latest, false)
+end
+
     -- Resume automatic scrolling at the last visible paragraph.
     --@param event table Activation of the arrow by keyboard or pointer.
     --@return nil No return value.
     --@effect Restores the draft editor and dismisses the arrow.
     kit.on(self.latest, "click", function(event)
-        self.detached = false
-        native.ui_chat(self.transcript, "follow")
-        if self.stream then M.flush_stream(self) end
-        native.ui_show(self.latest, false)
+        M.follow(self)
         native.ui_focus(self.input)
     end)
 end
@@ -826,9 +838,12 @@ function M.refresh_blocks(view, changed)
         end
     end
     local origin = blocks[begin].at
-    -- Native truncation drops the suffix's code ranges. Rebuild the matching copy targets once.
+    -- Native truncation drops the suffix's code and picture ranges. Rebuild them cleanly.
     if view.codes then
         while #view.codes > 0 and view.codes[#view.codes].first >= origin do table.remove(view.codes) end
+    end
+    for offset in pairs(view.pictures or {}) do
+        if offset >= origin then view.pictures[offset] = nil end
     end
     view.reformatting = true
     native.ui_reading(view.transcript, true)
@@ -849,8 +864,13 @@ function M.refresh_blocks(view, changed)
     view.reformatting, view.pending_newlines = nil, pending
     native.ui_reading(view.transcript, false)
     if not ok then error(err, 0) end
+    local shift = native.ui_rich_length(view.transcript) - old_length
     if view.stream and view.stream.start > origin then
-        view.stream.start = view.stream.start + native.ui_rich_length(view.transcript) - old_length
+        view.stream.start = view.stream.start + shift
+    end
+    if view.step and view.step.start >= origin then
+        view.step.start = view.step.start + shift
+        if view.step.after then view.step.after = view.step.after + shift end
     end
 end
 

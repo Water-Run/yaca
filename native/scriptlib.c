@@ -1,6 +1,6 @@
 /*
 Author: WaterRun
-Date: 2026-12-14
+Date: 2026-12-25
 File: scriptlib.c
 Description: Native libraries for the lua tool: a compact SQLite binding that opens databases read-only unless asked, LPeg registration, the embedded source of the LPeg re module, PCRE2 regular expressions with match limits, a libyaml document reader, Mbed TLS digests and zlib streams.
 */
@@ -95,6 +95,7 @@ typedef struct yaml_frame {
  * @field pending int Nonzero while event holds data that must be released.
  * @field merge_key int Nonzero when the scalar just read is a plain "<<" in key position.
  * @field depth int Number of open collections.
+ * @field merges size_t Total merged key operations performed across this decode call.
  * @field documents lua_Integer Number of completed documents.
  * @field frames yaml_frame[YAML_DEPTH] Open collections, outermost first.
  */
@@ -105,6 +106,7 @@ typedef struct script_yaml {
   int pending;
   int merge_key;
   int depth;
+  size_t merges;
   lua_Integer documents;
   yaml_frame frames[YAML_DEPTH];
 } script_yaml;
@@ -823,8 +825,21 @@ static void yaml_scalar(lua_State *L, const yaml_event_t *event, int key)
   const char *tag = (const char *)event->data.scalar.tag;
   int plain = event->data.scalar.style == YAML_PLAIN_SCALAR_STYLE;
   if (!key && tag && !strcmp(tag, YAML_NULL_TAG)) { lua_pushnil(L); return; }
-  if (key || (tag && !strcmp(tag, YAML_STR_TAG)) || (!plain && !(tag && (!strcmp(tag, YAML_INT_TAG)
-      || !strcmp(tag, YAML_FLOAT_TAG) || !strcmp(tag, YAML_BOOL_TAG))))) {
+  if (key || (tag && !strcmp(tag, YAML_STR_TAG))) {
+    lua_pushlstring(L, text, size);
+    return;
+  }
+  if (tag && !strcmp(tag, YAML_BOOL_TAG)) {
+    if (!strcmp(text, "true") || !strcmp(text, "True") || !strcmp(text, "TRUE")) lua_pushboolean(L, 1);
+    else if (!strcmp(text, "false") || !strcmp(text, "False") || !strcmp(text, "FALSE")) lua_pushboolean(L, 0);
+    else lua_pushlstring(L, text, size);
+    return;
+  }
+  if (tag && (!strcmp(tag, YAML_INT_TAG) || !strcmp(tag, YAML_FLOAT_TAG))) {
+    if (!yaml_number(L, text, size)) lua_pushlstring(L, text, size);
+    return;
+  }
+  if (!plain) {
     lua_pushlstring(L, text, size);
     return;
   }
@@ -839,18 +854,20 @@ static void yaml_scalar(lua_State *L, const yaml_event_t *event, int key)
   }
 }
 
-/* Copy the keys of one mapping that the target does not define yet.
+/* Copy the keys of one mapping that the target does not define yet, with a hard merge budget.
  * @param L lua_State* Lua state with the source mapping on top.
+ * @param y script_yaml* Active YAML reader tracking total merge work.
  * @param target int Absolute stack index of the receiving mapping.
  * @return void result Leaves the stack unchanged.
  * @effect Adds fields to the target table.
- * @error Raises when the source is not a table.
+ * @error Raises when the source is not a table or merge work exceeds 200000 keys.
  */
-static void yaml_merge_one(lua_State *L, int target)
+static void yaml_merge_one(lua_State *L, script_yaml *y, int target)
 {
   if (!lua_istable(L, -1)) luaL_error(L, "yaml: merge key '<<' needs a mapping or a list of mappings");
   lua_pushnil(L);
   while (lua_next(L, -2)) {
+    if (++y->merges > 200000u) luaL_error(L, "yaml: merge expansion exceeded safety limit");
     lua_pushvalue(L, -2);
     lua_rawget(L, target);
     int present = !lua_isnil(L, -1);
@@ -900,10 +917,10 @@ static void yaml_store(lua_State *L, script_yaml *y)
       lua_Integer n = (lua_Integer)lua_rawlen(L, -1);
       for (lua_Integer i = 1; i <= n; ++i) {
         lua_rawgeti(L, -1, i);
-        yaml_merge_one(L, f->slot);
+        yaml_merge_one(L, y, f->slot);
         lua_pop(L, 1);
       }
-    } else yaml_merge_one(L, f->slot);
+    } else yaml_merge_one(L, y, f->slot);
     lua_pop(L, 2);
   } else if (lua_isnil(L, -1) || lua_rawequal(L, -1, 3)) lua_pop(L, 2);
   else lua_rawset(L, f->slot);
@@ -949,6 +966,9 @@ static int l_yaml_decode(lua_State *L)
       done = 1;
       break;
     case YAML_DOCUMENT_END_EVENT:
+      /* Reset anchors at document boundaries per YAML 1.2 so aliases never leak across documents. */
+      lua_newtable(L);
+      lua_replace(L, 5);
       done = !all;
       break;
     case YAML_SCALAR_EVENT:
@@ -1203,7 +1223,8 @@ static int l_inflate_script(lua_State *L)
     luaL_addsize(&buffer, produced);
     if (total > (size_t)limit) { problem = "decompressed data exceeds the limit"; break; }
     if (status == Z_STREAM_END) {
-      if (format != 2 && stream.avail_in >= 2 && stream.next_in[0] == 0x1f && stream.next_in[1] == 0x8b) {
+      /* Only gzip (1) and auto (3) streams concatenate additional gzip members. */
+      if ((format == 1 || format == 3) && stream.avail_in >= 2 && stream.next_in[0] == 0x1f && stream.next_in[1] == 0x8b) {
         if (inflateReset(&stream) != Z_OK) { problem = "damaged data"; break; }
         continue;
       }

@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-23
+Date: 2026-12-25
 File: loop.lua
 Description: The agent loop. One user message starts a turn in a coroutine: call the model, stream its reply, check permission for each tool call, run the tool, feed results back and repeat until the model answers without tools, the step limit is reached or the user stops it.
 ]]
@@ -161,8 +161,8 @@ local function run_call(agent, call, context, result)
     if not ok_paths then return "Invalid arguments: " .. tostring(paths), true end
     if context.data_dir and (kind == "read" or kind == "write") then
         for _, path in ipairs(paths) do
-            if util.is_within(path, context.data_dir) or
-                (kind == "write" and util.is_within(context.data_dir, path)) then
+            if util.is_within(path, context.data_dir) or native.fs_within(path, context.data_dir) or
+                (kind == "write" and (util.is_within(context.data_dir, path) or native.fs_within(context.data_dir, path))) then
                 return "Yaca's private data folder is reserved for the application. Use the yaca tool for public settings.", true
             end
         end
@@ -464,6 +464,11 @@ local function turn(agent, hooks)
     local compact_failed = false
     for step = 1, settings.max_steps do
         if hooks.cancelled() or not connected(agent) or not guide(agent) or hooks.cancelled() then return end
+        if settings.pending_permission then
+            settings.permission = settings.pending_permission
+            settings.pending_permission = nil
+            if agent.ui.on_mode then agent.ui.on_mode() end
+        end
         contract(agent, context)
         local trigger = compact.trigger(settings)
         if not compact_failed and compact.needed(session, settings.context_window, context.overhead, trigger) then

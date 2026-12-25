@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-23
+Date: 2026-12-25
 File: backup.lua
 Description: Optional XML-only backup mirror. A single Lua queue prioritizes requested writes over background comparisons. Stale callbacks cannot update another destination.
 ]]
@@ -10,6 +10,7 @@ local media = require("yaca.media")
 local sched = require("yaca.sched")
 local sessions = require("yaca.sessions")
 local util = require("yaca.util")
+local xml = require("yaca.xml")
 local log = require("yaca.log")
 local M = {}
 
@@ -69,15 +70,50 @@ end
 
 -- Retire a queue after a directory change, on disable or at shutdown.
 --@param app table Current application.
+--@param wait boolean|nil True to wait briefly for active backup file handles to close before file moves.
 --@return nil No return value.
---@effect Cancels future work and detaches the previous worker's event listener.
-function M.stop(app)
+--@effect Cancels future work, closes open verification readers and detaches the previous worker listener.
+function M.stop(app, wait)
     local queue = app.backups
     if not queue then return end
     app.backups = nil
+    if app.settings and app.settings.data_dir then
+        xml.release(util.join(app.settings.data_dir, "CONTEXT"), true)
+    end
     if queue.refresh then queue.refresh() end
     if queue.timer then queue.timer() end
-    if queue.id then sched.off("backup", queue.id) native.fs_cancel_backup(queue.id) end
+    if queue.id then
+        sched.off("backup", queue.id)
+        if wait then native.fs_wait_backup(queue.id, 2000)
+        else native.fs_cancel_backup(queue.id) end
+    end
+end
+
+-- Release open read or worker handles on one conversation (or all) before live XML replacement or removal.
+--@param app table Application owning the backup queue.
+--@param id string|nil Specific conversation id, or nil to wait for any active backup handle to close.
+--@return nil No return value.
+--@effect Cancels matching in-flight reads/workers so foreground saves and renames do not hit Windows sharing errors.
+function M.release(app, id)
+    local queue = app.backups
+    if not queue then return end
+    local same = not id or queue.active_id == id
+    if app.settings and app.settings.data_dir then
+        if id then xml.release(sessions.path(app.settings.data_dir, id))
+        else xml.release(util.join(app.settings.data_dir, "CONTEXT"), true) end
+    end
+    if not same then return end
+    if queue.reading and queue.active_id then
+        queue.records[queue.active_id] = nil
+        queue.reading, queue.active_copy, queue.active_id = nil, false, nil
+    end
+    if queue.id then
+        local wid = queue.id
+        sched.off("backup", wid)
+        if queue.timer then queue.timer() end
+        queue.id, queue.timer, queue.active_copy, queue.active_id = nil, nil, false, nil
+        native.fs_wait_backup(wid, 2000)
+    end
 end
 
 -- Coalesce multiple small-file completions so list repaints do not dominate startup.
@@ -129,15 +165,32 @@ local function launch(app, queue, job, next_job)
     local relative = "CONTEXT\\" .. item.id .. ".xml"
     local root = extended(queue.root)
     local id, failure
+    if not queue.remote and not queue.anchor then
+        queue.anchor, queue.identity = media.parent(queue.root)
+    end
     if job.reference and item.identity and item.stamp and item.size <= 32 * 1024 * 1024
         and media.attached(app.settings.data_dir, app.settings.data_identity)
         and (queue.remote or queue.anchor and native.fs_identity(queue.anchor) == queue.identity) then
         local salvage = job.copy and not item.stable
         if job.copy and not salvage and not readable(app, queue, job) then
+            if app.backups ~= queue or queue.records[item.id] ~= job then
+                if app.backups == queue then
+                    queue.reading, queue.active_copy, queue.active_id = nil, false, nil
+                    next_job(app, queue)
+                end
+                return
+            end
             failure = 13
         elseif app.backups ~= queue or queue.records[item.id] ~= job
             or not media.attached(app.settings.data_dir, app.settings.data_identity)
             or not queue.remote and native.fs_identity(queue.anchor) ~= queue.identity then
+            if app.backups ~= queue or queue.records[item.id] ~= job then
+                if app.backups == queue then
+                    queue.reading, queue.active_copy, queue.active_id = nil, false, nil
+                    next_job(app, queue)
+                end
+                return
+            end
             failure = 1306
         else
             id = native.fs_backup(extended(util.join(app.settings.data_dir, relative)),
@@ -145,7 +198,7 @@ local function launch(app, queue, job, next_job)
         end
     end
     if app.backups ~= queue then return end
-    queue.reading, queue.id, queue.active_copy = nil, id, job.copy
+    queue.reading, queue.id, queue.active_copy, queue.active_id = nil, id, job.copy, id and item.id or nil
     -- Publish one terminal result, leaving regular conversation storage independent of the backup.
     --@param event table Worker status and optional Win32 error.
     --@return nil No return value.
@@ -154,7 +207,7 @@ local function launch(app, queue, job, next_job)
         if app.backups ~= queue then return end
         if id then sched.off("backup", id) end
         if queue.timer then queue.timer() end
-        queue.id, queue.timer, queue.active_copy = nil, nil, false
+        queue.id, queue.timer, queue.active_copy, queue.active_id = nil, nil, false, nil
         job.state, job.code = event.type, event.number
         if job.copy then log.write(app.settings, event.type == "failed" and "backup_failed" or event.type, item, job.code) end
         if job.copy and event.type == "synced" then require("yaca.sound").play("backup") end
@@ -185,7 +238,7 @@ local function next_job(app, queue)
         job = table.remove(queue.writes) or table.remove(queue.checks)
     until not job or queue.records[job.item.id] == job
     if not job then return end
-    queue.reading, queue.active_copy = true, job.copy
+    queue.reading, queue.active_copy, queue.active_id = true, job.copy, job.item.id
     -- Parse the selected document cooperatively before matching its digest in the worker.
     --@param none Captures the reserved queue slot.
     --@return nil No value.
@@ -238,6 +291,9 @@ function M.configure(app, manual)
     local enabled = (settings.backup or manual or keep) and M.destination(settings.backup_dir, settings.data_dir)
     local root = enabled and M.root(settings, native.sys_info().computer)
     if (app.backups and app.backups.root) == root then
+        if app.backups and not app.backups.remote and not app.backups.anchor then
+            app.backups.anchor, app.backups.identity = media.parent(root)
+        end
         if app.backups and app.backups.manual and settings.backup then
             app.backups.manual = false
             M.request(app, app.catalog, false)

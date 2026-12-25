@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-22
+Date: 2026-12-25
 File: viewer.lua
 Description: Read-only code and text pages with on-demand file access and optional syntax highlighting.
 ]]
@@ -58,8 +58,21 @@ end
 function M.page(doc, number)
     local start = doc.pages[number]
     local raw, size, identity, stamp = native.fs_read_at(doc.path, start.offset, M.PAGE)
-    if raw and doc.size and (identity ~= doc.identity or size < doc.size
-        or size == doc.size and stamp ~= doc.stamp) then return nil, "viewer_changed" end
+    if raw and doc.size then
+        if identity ~= doc.identity or size < doc.size or (size == doc.size and stamp ~= doc.stamp) then
+            return nil, "viewer_changed"
+        end
+        if size > doc.size then
+            -- Allow append-only log growth, but reject in-place rewrites that shifted prior bytes.
+            if doc.head and native.fs_read_at(doc.path, 0, #doc.head) ~= doc.head then
+                return nil, "viewer_changed"
+            end
+            if start.prev_tail and start.offset >= #start.prev_tail and
+                native.fs_read_at(doc.path, start.offset - #start.prev_tail, #start.prev_tail) ~= start.prev_tail then
+                return nil, "viewer_changed"
+            end
+        end
+    end
     if not raw or (#raw == 0 and number > 1) or (#raw < M.PAGE and start.offset + #raw < size) then
         return nil, "viewer_missing"
     end
@@ -78,11 +91,12 @@ function M.page(doc, number)
     text = util.lf(text)
     local _, breaks = text:gsub("\n", "")
     local stop = start.offset + #raw
+    if number == 1 then doc.head = raw:sub(1, 64) end
     doc.page, doc.size, doc.text, doc.encoding = number, size, text, name
     doc.identity, doc.stamp = identity, stamp
     doc.shown = math.max(1, breaks + (text:sub(-1) == "\n" and 0 or 1))
     doc.progress = size == 0 and 100 or stop * 100 // size
-    doc.pages[number + 1] = more and { offset = stop, line = start.line + breaks } or nil
+    doc.pages[number + 1] = more and { offset = stop, line = start.line + breaks, prev_tail = raw:sub(-64) } or nil
     return true
 end
 

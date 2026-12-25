@@ -1,6 +1,6 @@
 /*
 Author: WaterRun
-Date: 2026-12-22
+Date: 2026-12-25
 File: scriptlib_sys.c
 Description: Read-only system inspection for the lua tool: registry values, processes, services, classic event logs, memory and drives, plus DNS lookup, a TCP reachability check and a streaming archive reader over the bundled libarchive. Only Windows 2000 era APIs are imported; newer ones are looked up at run time.
 */
@@ -37,11 +37,17 @@ Description: Read-only system inspection for the lua tool: registry values, proc
  */
 typedef BOOL (WINAPI *wow64_query_fn)(HANDLE process, BOOL *result);
 
-/* Signature of Wow64DisableWow64FsRedirection and Wow64RevertWow64FsRedirection (XP x64 and later).
- * @param state PVOID* Receives or supplies the redirection state.
+/* Signature of Wow64DisableWow64FsRedirection (XP x64 and later).
+ * @param state PVOID* Receives the previous redirection state.
  * @return BOOL result Nonzero on success.
  */
-typedef BOOL (WINAPI *wow64_redirect_fn)(PVOID *state);
+typedef BOOL (WINAPI *wow64_disable_fn)(PVOID *state);
+
+/* Signature of Wow64RevertWow64FsRedirection (XP x64 and later).
+ * @param state PVOID Previous redirection state passed by value.
+ * @return BOOL result Nonzero on success.
+ */
+typedef BOOL (WINAPI *wow64_revert_fn)(PVOID state);
 
 /* Signature of QueryFullProcessImageNameW (Vista and later).
  * @param process HANDLE Process opened with query rights.
@@ -519,14 +525,15 @@ static int l_services(lua_State *L)
  */
 static const HMODULE *message_modules(message_module *cache, int *used, const WCHAR *log, const WCHAR *source)
 {
-  static wow64_redirect_fn disable, revert;
+  static wow64_disable_fn disable;
+  static wow64_revert_fn revert;
   static int probed = 0;
   for (int i = 0; i < *used; ++i) if (!lstrcmpiW(cache[i].source, source)) return cache[i].modules;
   if (*used >= MODULE_CACHE) return NULL;
   if (!probed) {
     HMODULE kernel = GetModuleHandleW(L"kernel32.dll");
-    disable = (wow64_redirect_fn)(void *)GetProcAddress(kernel, "Wow64DisableWow64FsRedirection");
-    revert = (wow64_redirect_fn)(void *)GetProcAddress(kernel, "Wow64RevertWow64FsRedirection");
+    disable = (wow64_disable_fn)(void *)GetProcAddress(kernel, "Wow64DisableWow64FsRedirection");
+    revert = (wow64_revert_fn)(void *)GetProcAddress(kernel, "Wow64RevertWow64FsRedirection");
     probed = 1;
   }
   message_module *slot = &cache[(*used)++];
@@ -546,7 +553,8 @@ static const HMODULE *message_modules(message_module *cache, int *used, const WC
   RegCloseKey(key);
   if (status != ERROR_SUCCESS || (type != REG_SZ && type != REG_EXPAND_SZ)) return slot->modules;
   raw[size / sizeof(WCHAR)] = 0;
-  if (!ExpandEnvironmentStringsW(raw, files, 4096)) return slot->modules;
+  DWORD expanded = ExpandEnvironmentStringsW(raw, files, 4096);
+  if (!expanded || expanded > 4096) return slot->modules;
   WCHAR *cursor = files;
   for (int n = 0; n < 4 && cursor && *cursor;) {
     WCHAR *next = wcschr(cursor, L';');
@@ -554,11 +562,33 @@ static const HMODULE *message_modules(message_module *cache, int *used, const WC
     PVOID state = NULL;
     int redirected = under_wow64() && disable && revert && disable(&state);
     slot->modules[n] = LoadLibraryExW(cursor, NULL, LOAD_LIBRARY_AS_DATAFILE);
-    if (redirected) revert(&state);
+    if (redirected) revert(state);
     if (slot->modules[n]) ++n;
     cursor = next;
   }
   return slot->modules;
+}
+
+/* Check whether a FormatMessage template only uses safe string inserts within EVENT_INSERTS.
+ * @param text const_WCHAR* Raw message template retrieved with FORMAT_MESSAGE_IGNORE_INSERTS.
+ * @return int result Nonzero when it is safe to format with the string argument array.
+ */
+static int safe_event_template(const WCHAR *text)
+{
+  for (const WCHAR *p = text; *p; ++p) {
+    if (*p != L'%') continue;
+    ++p;
+    if (!*p) break;
+    if (*p >= L'1' && *p <= L'9') {
+      int index = *p - L'0';
+      if (p[1] >= L'0' && p[1] <= L'9') {
+        index = index * 10 + (p[1] - L'0');
+        ++p;
+      }
+      if (index > EVENT_INSERTS || p[1] == L'!') return 0;
+    }
+  }
+  return 1;
 }
 
 /* Format the message text of one event record from its source's message files.
@@ -572,18 +602,47 @@ static void push_event_message(lua_State *L, const HMODULE *modules, DWORD id, c
 {
   for (int i = 0; modules && i < 4; ++i) {
     if (!modules[i]) continue;
+    WCHAR *raw = NULL;
+    DWORD raw_len = FormatMessageW(FORMAT_MESSAGE_FROM_HMODULE | FORMAT_MESSAGE_ALLOCATE_BUFFER |
+                                   FORMAT_MESSAGE_IGNORE_INSERTS, modules[i], id, 0, (LPWSTR)&raw, 0, NULL);
+    if (!raw_len || !raw) continue;
     WCHAR *text = NULL;
-    DWORD length = FormatMessageW(FORMAT_MESSAGE_FROM_HMODULE | FORMAT_MESSAGE_ALLOCATE_BUFFER |
-                                  FORMAT_MESSAGE_ARGUMENT_ARRAY, modules[i], id, 0, (LPWSTR)&text, 0,
-                                  (va_list *)(void *)inserts);
-    if (length && text) {
-      while (length > 0 && (text[length - 1] == L'\r' || text[length - 1] == L'\n' || text[length - 1] == L' ')) --length;
-      yaca_push_wide(L, text, (int)length);
-      LocalFree(text);
-      return;
+    DWORD length = 0;
+    if (safe_event_template(raw)) {
+      length = FormatMessageW(FORMAT_MESSAGE_FROM_HMODULE | FORMAT_MESSAGE_ALLOCATE_BUFFER |
+                              FORMAT_MESSAGE_ARGUMENT_ARRAY, modules[i], id, 0, (LPWSTR)&text, 0,
+                              (va_list *)(void *)inserts);
     }
+    if (length && text) {
+      LocalFree(raw);
+    } else {
+      text = raw;
+      length = raw_len;
+    }
+    while (length > 0 && (text[length - 1] == L'\r' || text[length - 1] == L'\n' || text[length - 1] == L' ')) --length;
+    yaca_push_wide(L, text, (int)length);
+    LocalFree(text);
+    return;
   }
   lua_pushnil(L);
+}
+
+/* Match an exact comma-separated event type name without substring collisions.
+ * @param list const_char* Comma-separated filter string.
+ * @param kind const_char* Canonical event type name.
+ * @return int result Nonzero when kind appears as a complete token in list.
+ */
+static int event_type_listed(const char *list, const char *kind)
+{
+  size_t klen = strlen(kind);
+  const char *p = list;
+  while (*p) {
+    while (*p == ',' || *p == ' ' || *p == '\t') ++p;
+    const char *start = p;
+    while (*p && *p != ',' && *p != ' ' && *p != '\t') ++p;
+    if ((size_t)(p - start) == klen && !strncmp(start, kind, klen)) return 1;
+  }
+  return 0;
 }
 
 /* Name an event type.
@@ -667,7 +726,7 @@ static int l_events(lua_State *L)
       if (++examined > scan || (since > 0 && (lua_Integer)record->TimeGenerated < since)) { finished = 1; break; }
       const WCHAR *name = (const WCHAR *)(record + 1);
       const char *kind = event_type(record->EventType);
-      if (types && !strstr(types, kind)) continue;
+      if (types && !event_type_listed(types, kind)) continue;
       if (id >= 0 && (lua_Integer)(record->EventID & 0xffff) != id) continue;
       if (source && lstrcmpiW(name, source)) continue;
       const WCHAR *computer = name + wcslen(name) + 1;
@@ -995,7 +1054,11 @@ static int l_tcp(lua_State *L)
     return 2;
   }
   int problem = 0;
+  DWORD total_begin = GetTickCount();
   for (int i = 0; i < count; ++i) {
+    DWORD elapsed = GetTickCount() - total_begin;
+    lua_Integer remaining = timeout - (lua_Integer)elapsed;
+    if (remaining <= 0) { problem = WSAETIMEDOUT; break; }
     SOCKET s = socket(addresses[i].ss_family, SOCK_STREAM, IPPROTO_TCP);
     if (s == INVALID_SOCKET) { problem = WSAGetLastError(); continue; }
     u_long nonblocking = 1;
@@ -1010,8 +1073,8 @@ static int l_tcp(lua_State *L)
       FD_SET(s, &writable);
       FD_SET(s, &failed);
       struct timeval wait;
-      wait.tv_sec = (long)(timeout / 1000);
-      wait.tv_usec = (long)(timeout % 1000) * 1000;
+      wait.tv_sec = (long)(remaining / 1000);
+      wait.tv_usec = (long)(remaining % 1000) * 1000;
       int ready = select(0, NULL, &writable, &failed, &wait);
       if (ready == 0) problem = WSAETIMEDOUT;
       else if (ready < 0) problem = WSAGetLastError();
@@ -1124,8 +1187,15 @@ static int l_archive_open(lua_State *L)
   archive_read_support_filter_gzip(a);
   archive_read_set_seek_callback(a, archive_move);
   if (archive_read_open2(a, s, NULL, archive_fill, NULL, NULL) != ARCHIVE_OK) {
+    const char *msg = archive_error_string(a);
     lua_pushnil(L);
-    lua_pushfstring(L, "archive: %s", archive_error_string(a) ? archive_error_string(a) : "unrecognized format");
+    lua_pushfstring(L, "archive: %s", msg ? msg : "unrecognized format");
+    archive_read_free(a);
+    s->archive = NULL;
+    if (s->file != INVALID_HANDLE_VALUE) {
+      CloseHandle(s->file);
+      s->file = INVALID_HANDLE_VALUE;
+    }
     return 2;
   }
   return 1;

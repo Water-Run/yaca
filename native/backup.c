@@ -1,6 +1,6 @@
 /*
 Author: WaterRun
-Date: 2026-12-23
+Date: 2026-12-25
 File: backup.c
 Description: Background comparison and atomic publication of a single portable conversation XML. Never copies configuration, credentials or working files.
 */
@@ -67,7 +67,7 @@ static DWORD parents(WCHAR *path, int create)
   return 0;
 }
 
-/* Read a regular file as a snapshot. Deletion sharing lets the primary XML be replaced during a copy.
+/* Read a regular file as a snapshot. Callers replacing the primary XML wait for active backups to close.
  * @param path const_WCHAR* Full extended path.
  * @return HANDLE result Read handle or INVALID_HANDLE_VALUE.
  * @ownership The caller closes every successful handle.
@@ -126,8 +126,11 @@ static DWORD read_identity(HANDLE file, char *id)
   if (SetFilePointer(file, 0, NULL, FILE_BEGIN) == INVALID_SET_FILE_POINTER ||
       !ReadFile(file, head, sizeof(head) - 1, &got, NULL)) return GetLastError();
   head[got] = 0;
-  const char *name = strstr(head, "<Header><Name>");
-  const char *value = name ? strchr(name + strlen("<Header><Name>"), '<') : NULL;
+  const char *name = strstr(head, "<Header><Name");
+  const char *open = name ? name + strlen("<Header><Name") : NULL;
+  if (!open || (*open != '>' && *open != ' ')) return ERROR_INVALID_DATA;
+  const char *start = strchr(open, '>');
+  const char *value = start ? strchr(start + 1, '<') : NULL;
   if (!value || strncmp(value, "</Name><Id>", strlen("</Name><Id>"))) return ERROR_INVALID_DATA;
   value += strlen("</Name><Id>");
   if (strspn(value, "0123456789ABCDEF") != 16 || strncmp(value + 16, "</Id><CreatedAt>", strlen("</Id><CreatedAt>")))
@@ -390,10 +393,41 @@ static int l_cancel_backup(lua_State *L)
   return 0;
 }
 
+/* Lua: fs_wait_backup(id, timeout_ms?) cancels matching backup worker(s) and waits for handles to close.
+ * @param L lua_State* Worker id (0 for all active workers) and optional timeout in milliseconds.
+ * @return int result One boolean: true when every matching worker has closed its file handles.
+ * @effect Signals cancellation and sleeps briefly so foreground MoveFileExW calls do not hit sharing errors.
+ */
+static int l_wait_backup(lua_State *L)
+{
+  LONG id = (LONG)luaL_optinteger(L, 1, 0);
+  int limit = (int)luaL_optinteger(L, 2, 2000);
+  if (limit < 0) limit = 0;
+  if (limit > 5000) limit = 5000;
+  for (size_t i = 0; i < sizeof(workers) / sizeof(workers[0]); ++i) {
+    LONG active = workers[i].id;
+    if (active && (!id || active == id)) InterlockedExchange(&workers[i].cancelled, 1);
+  }
+  DWORD began = GetTickCount();
+  for (;;) {
+    int busy = 0;
+    for (size_t i = 0; i < sizeof(workers) / sizeof(workers[0]); ++i) {
+      LONG active = workers[i].id;
+      if (active && (!id || active == id)) {
+        InterlockedExchange(&workers[i].cancelled, 1);
+        busy = 1;
+      }
+    }
+    if (!busy) { lua_pushboolean(L, 1); return 1; }
+    if ((int)(GetTickCount() - began) >= limit) { lua_pushboolean(L, 0); return 1; }
+    Sleep(1);
+  }
+}
+
 /* Register native snapshot operations on the application module.
  * @param L lua_State* Stack with the module table on top.
  * @return void result No return value.
- * @effect Exposes the background worker and cancellation entry points.
+ * @effect Exposes the background worker, cancellation and synchronization entry points.
  */
 void yaca_open_backup(lua_State *L)
 {
@@ -401,4 +435,6 @@ void yaca_open_backup(lua_State *L)
   lua_setfield(L, -2, "fs_backup");
   lua_pushcfunction(L, l_cancel_backup);
   lua_setfield(L, -2, "fs_cancel_backup");
+  lua_pushcfunction(L, l_wait_backup);
+  lua_setfield(L, -2, "fs_wait_backup");
 }

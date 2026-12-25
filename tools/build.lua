@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-22
+Date: 2026-12-25
 File: build.lua
 Description: Builds the single-file yaca.exe: verifies pinned sources, builds stock Lua 5.5 and a static yaca.native module including Mbed TLS, SQLite, LPeg, PCRE2 and libyaml, packages src/ with luainstaller (no-extract single file) and audits the result for Windows XP compatibility.
 ]]
@@ -654,7 +654,7 @@ local function build_library(lua_dir, tls_dir, pem, markdown, expat, sqlite, lpe
     -- unused interfaces. A read-only connection is enforced by the binding, not by a compile option.
     component({ sqlite .. "/sqlite3.c" }, "sqlite", { sqlite }, { "-DSQLITE_THREADSAFE=0",
         "-DSQLITE_OMIT_LOAD_EXTENSION", "-DSQLITE_DEFAULT_MEMSTATUS=0", "-DSQLITE_OMIT_DEPRECATED", "-DSQLITE_DQS=0",
-        "-DSQLITE_MAX_EXPR_DEPTH=0", "-DSQLITE_OMIT_SHARED_CACHE", "-DSQLITE_OMIT_PROGRESS_CALLBACK",
+        "-DSQLITE_MAX_EXPR_DEPTH=200", "-DSQLITE_OMIT_SHARED_CACHE", "-DSQLITE_OMIT_PROGRESS_CALLBACK",
         "-DSQLITE_OMIT_DECLTYPE", "-DSQLITE_OMIT_AUTOINIT", "-DSQLITE_LIKE_DOESNT_MATCH_BLOBS",
         "-DSQLITE_WIN32_NO_ANSI", "-DSQLITE_ENABLE_MATH_FUNCTIONS" }, deps.sqlite.sha256)
     local patterns = {}

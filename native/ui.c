@@ -1,6 +1,6 @@
 /*
 Author: WaterRun
-Date: 2026-12-22
+Date: 2026-12-25
 File: ui.c
 Description: Win32 UI binding, including DPI-scaled drawing for native buttons and history rows, keyboard navigation, Unicode clipboard access and RichEdit rendering.
 */
@@ -413,8 +413,10 @@ static LRESULT document_message(HWND window, UINT message, WPARAM w, LPARAM l)
       POINTL *p = (POINTL *)w;
       LRESULT xy = SendMessageW(window, 0x00d6, l, 0);
       if (xy == -1 && l > 0) xy = SendMessageW(window, 0x00d6, l - 1, 0);
-      p->x = (short)LOWORD(xy);
-      p->y = (short)HIWORD(xy);
+      if (p) {
+        p->x = (short)LOWORD(xy);
+        p->y = (short)HIWORD(xy);
+      }
       return xy;
     }
     case EM_CHARFROMPOS: {
@@ -543,6 +545,13 @@ static COLORREF palette(COLORREF normal, int system)
 {
   return g_contrast ? GetSysColor(system) : normal;
 }
+
+/* Signature of msvcrt!_tzset loaded dynamically to refresh cached timezone state on WM_TIMECHANGE.
+ * @param none No arguments.
+ * @return void result No return value.
+ * @effect Updates the C runtime timezone globals from the active Windows time zone.
+ */
+typedef void (__cdecl *tzset_fn)(void);
 
 /* Update the frame menu with the same spacing, text and selection colors as the tab strip.
  * @param window HWND Main application frame.
@@ -2626,7 +2635,7 @@ static LRESULT CALLBACK scale_proc(HWND window, UINT message, WPARAM wparam, LPA
 static LRESULT CALLBACK button_proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
 {
   int id = handle_id(window);
-  if (id && g_handles[id].standard && !g_dark)
+  if (id && g_handles[id].standard && g_contrast)
     return CallWindowProcW(g_button_proc, window, message, wparam, lparam);
   if (id && message == WM_ERASEBKGND) return TRUE;
   /* A preview has no side effects to confirm on release. Own the complete pointer
@@ -3056,7 +3065,8 @@ static void highlight_command(const ui_handle *handle, HDC dc)
   if (start != end && start < (DWORD)length) return;
   WCHAR token[26];
   if (GetWindowTextW(window, token, length + 1) != length) return;
-  LRESULT origin = document_message(window, EM_POSFROMCHAR, 0, 0);
+  /* UI_INPUT is always a standard Win32 EDIT control, so query EM_POSFROMCHAR directly. */
+  LRESULT origin = SendMessageW(window, EM_POSFROMCHAR, 0, 0);
   int x = (short)LOWORD(origin), y = (short)HIWORD(origin);
   if (x < 0 || y < 0) return;
   int borrowed = dc != NULL;
@@ -3287,7 +3297,8 @@ static LRESULT CALLBACK input_proc(HWND window, UINT message, WPARAM wparam, LPA
       if (!ok) yaca_event_push("ui", id, "path_error", 0, NULL, 0);
       return 0;
     }
-    if (!IsClipboardFormatAvailable(CF_UNICODETEXT) && IsClipboardFormatAvailable(CF_BITMAP)) {
+    if (!IsClipboardFormatAvailable(CF_UNICODETEXT) &&
+        (IsClipboardFormatAvailable(CF_DIB) || IsClipboardFormatAvailable(CF_BITMAP))) {
       yaca_event_push("ui", id, "paste_image", GetClipboardSequenceNumber(), NULL, 0);
       return 0;
     }
@@ -3303,11 +3314,11 @@ static LRESULT CALLBACK input_proc(HWND window, UINT message, WPARAM wparam, LPA
     return 0;
   }
   if ((message == WM_CHAR || message == WM_SYSCHAR) && (wparam == L'\r' || wparam == L'\n')) return 0;
-  if (message == WM_KEYDOWN && control && wparam == 'A') {
+  if (message == WM_KEYDOWN && control && GetKeyState(VK_MENU) >= 0 && wparam == 'A') {
     SendMessageW(window, EM_SETSEL, 0, -1);
     return 0;
   }
-  if (message == WM_CHAR && control && wparam == 1) return 0; /* Ctrl+A beep suppression */
+  if (message == WM_CHAR && control && GetKeyState(VK_MENU) >= 0 && wparam == 1) return 0; /* Ctrl+A beep suppression */
   return CallWindowProcW(g_edit_proc, window, message, wparam, lparam);
 }
 
@@ -3989,7 +4000,11 @@ static LRESULT CALLBACK top_proc(HWND window, UINT message, WPARAM wparam, LPARA
     return 0;
   }
   switch (message) {
-  case WM_TIMECHANGE:
+  case WM_TIMECHANGE: {
+    tzset_fn refresh_tz = (tzset_fn)(void *)GetProcAddress(GetModuleHandleW(L"msvcrt.dll"), "_tzset");
+    if (refresh_tz) refresh_tz();
+  }
+    /* fall through */
   case WM_SETTINGCHANGE:
     if (message == WM_SETTINGCHANGE && id && g_handles[id].kind == UI_WINDOW)
       yaca_event_push("ui", id, "motion_policy", 0, NULL, 0);
@@ -5847,6 +5862,21 @@ static int l_ui_theme(lua_State *L)
       if (!recoloring && handle->kind != UI_RICH) continue;
       if (handle->kind == UI_WINDOW || handle->kind == UI_DIALOG) caption_theme(handle->window);
       if (handle->kind == UI_WINDOW) style_menu(handle->window);
+      if (old_contrast != g_contrast) {
+        if (handle->kind == UI_BUTTON && handle->standard)
+          SendMessageW(handle->window, BM_SETSTYLE, g_contrast ? BS_PUSHBUTTON : BS_OWNERDRAW, FALSE);
+        if (handle->kind == UI_CHECK) {
+          WNDPROC saved = (WNDPROC)GetPropW(handle->window, L"YacaChoiceProc");
+          if (g_contrast && saved) {
+            SetWindowLongPtrW(handle->window, GWLP_WNDPROC, (LONG_PTR)saved);
+            RemovePropW(handle->window, L"YacaChoiceProc");
+          } else if (!g_contrast && !saved) {
+            WNDPROC previous = (WNDPROC)GetWindowLongPtrW(handle->window, GWLP_WNDPROC);
+            if (SetPropW(handle->window, L"YacaChoiceProc", (HANDLE)previous))
+              SetWindowLongPtrW(handle->window, GWLP_WNDPROC, (LONG_PTR)choice_proc);
+          }
+        }
+      }
       if (recoloring) scrollbar_theme(handle->window, handle->kind);
       if (handle->kind == UI_RICH) {
         if (recoloring && (handle->code || handle->terminal)) yaca_event_push("ui", index, "restyle", 0, NULL, 0);
@@ -7806,6 +7836,12 @@ static int l_ui_rich_truncate(lua_State *L)
   if (handle->used && handle->spans[handle->used - 1].last > range.cpMin)
     handle->spans[handle->used - 1].last = range.cpMin;
   while (handle->head_count && handle->heads[handle->head_count - 1].first >= range.cpMin) --handle->head_count;
+  if (handle->row_hot) {
+    int keep = 0;
+    for (size_t i = 0; i < handle->head_count; ++i)
+      if (handle->heads[i].action == handle->row_hot) { keep = 1; break; }
+    if (!keep) hide_actions(handle);
+  }
   while (handle->code_count && handle->codes[2 * (handle->code_count - 1)] >= range.cpMin) --handle->code_count;
   if (handle->code_hot > handle->code_count) {
     handle->code_hot = 0;
@@ -8178,7 +8214,13 @@ typedef struct audit_scan {
 static void audit_report(audit_scan *scan, HWND window, const char *kind)
 {
   WCHAR text[256], owner[128];
-  GetWindowTextW(window, text, 256);
+  int id = handle_id(window);
+  LONG style = GetWindowLongW(window, GWL_STYLE);
+  /* Never expose password fields or user-editable input contents to UI layout audits. */
+  if (style & ES_PASSWORD) wcscpy(text, L"<password>");
+  else if (id && (g_handles[id].kind == UI_EDIT || g_handles[id].kind == UI_INPUT || g_handles[id].kind == UI_MULTILINE))
+    wcscpy(text, L"<edit>");
+  else GetWindowTextW(window, text, 256);
   owner[0] = 0;
   HWND form = GetParent(window);
   while (form && !GetWindowTextW(form, owner, 128)) form = GetParent(form);
@@ -8824,7 +8866,7 @@ cleanup:
 }
 
 /* Ask the Windows shell to restart only this executable with ordinary or elevated permissions.
- * @param L lua_State* Owner, absolute workspace, saved session stem and explicit elevation flag.
+ * @param L lua_State* Owner, absolute workspace, saved session stem, elevation flag and optional --data folder.
  * @return int result True on successful launch, or nil plus "cancelled" or a Windows error message.
  * @effect Starts a replacement and invokes Windows consent only when elevation is requested.
  * @ownership All temporary path buffers are local. The shell retains the new process.
@@ -8833,27 +8875,50 @@ cleanup:
 static int l_ui_restart(lua_State *L)
 {
   HWND owner = check_handle(L, 1)->window;
-  WCHAR exe[32768], *id, *workspace, *params;
+  WCHAR exe[32768], *id, *workspace, *data_dir = NULL, *params;
   DWORD length = GetModuleFileNameW(NULL, exe, 32768), code;
-  size_t n, count;
+  size_t n, dn = 0, count;
   BOOL started;
   SHELLEXECUTEINFOW action;
   if (!length || length >= 32768) return yaca_push_win_error(L, "executable path", ERROR_BAD_PATHNAME);
   workspace = yaca_check_wide_pair(L, 2, 3, &id);
+  if (!lua_isnoneornil(L, 5)) {
+    size_t dlen = 0;
+    const char *raw_dir = luaL_checklstring(L, 5, &dlen);
+    if (dlen) {
+      data_dir = yaca_wide(raw_dir, dlen);
+      if (!data_dir) {
+        free(workspace);
+        free(id);
+        return luaL_error(L, "invalid UTF-8 data path");
+      }
+      dn = wcslen(data_dir);
+    }
+  }
   n = wcslen(workspace);
-  count = n + wcslen(id) + 24;
-  if (!n || count + length >= 32767 || wcschr(workspace, L'"') || wcspbrk(id, L"\"\\/:*?<>|")) {
+  count = n + wcslen(id) + (dn ? dn + 14 : 0) + 24;
+  if (!n || count + length >= 32767 || wcschr(workspace, L'"') || (data_dir && wcschr(data_dir, L'"')) ||
+      wcspbrk(id, L"\"\\/:*?<>|")) {
     free(workspace);
     free(id);
+    free(data_dir);
     return yaca_push_win_error(L, "restart arguments", ERROR_INVALID_PARAMETER);
   }
   params = (WCHAR *)malloc(count * sizeof(WCHAR));
   if (!params) {
     free(workspace);
     free(id);
+    free(data_dir);
     return yaca_push_win_error(L, "restart", ERROR_OUTOFMEMORY);
   }
-  wcscpy(params, L"--reopen \"");
+  params[0] = 0;
+  if (data_dir && dn) {
+    wcscat(params, L"--data \"");
+    wcscat(params, data_dir);
+    if (data_dir[dn - 1] == L'\\') wcscat(params, L".");
+    wcscat(params, L"\" ");
+  }
+  wcscat(params, L"--reopen \"");
   wcscat(params, workspace);
   /* A drive root's final backslash must not escape the closing quote. */
   if (workspace[n - 1] == L'\\') wcscat(params, L".");
@@ -8862,6 +8927,7 @@ static int l_ui_restart(lua_State *L)
   wcscat(params, L"\"");
   free(workspace);
   free(id);
+  free(data_dir);
   ZeroMemory(&action, sizeof(action));
   action.cbSize = sizeof(action);
   action.hwnd = owner;
@@ -9031,15 +9097,16 @@ static int l_ui_run(lua_State *L)
           yaca_event_push("ui", child, "history", message.wParam == VK_UP ? -1 : 1, NULL, 0);
           continue;
         }
-        if (g_handles[child].code && GetKeyState(VK_CONTROL) < 0 && message.wParam == 'S') {
+        if (g_handles[child].code && GetKeyState(VK_CONTROL) < 0 && GetKeyState(VK_MENU) >= 0 && message.wParam == 'S') {
           if (!(message.lParam & (1L << 30))) yaca_event_push("ui", child, "save", 0, NULL, 0);
           continue;
         }
-          if (GetKeyState(VK_CONTROL) < 0 && message.wParam == 'S') {
-            if (!(message.lParam & (1L << 30))) yaca_event_push("ui", id, "shortcut", 'S', NULL, 0);
-            continue;
-          }
+        if (GetKeyState(VK_CONTROL) < 0 && GetKeyState(VK_MENU) >= 0 && message.wParam == 'S') {
+          if (!(message.lParam & (1L << 30))) yaca_event_push("ui", id, "shortcut", 'S', NULL, 0);
+          continue;
+        }
         if (g_handles[child].code && message.wParam == VK_TAB &&
+            !(GetWindowLongW(message.hwnd, GWL_STYLE) & ES_READONLY) &&
             GetKeyState(VK_CONTROL) >= 0 && GetKeyState(VK_SHIFT) >= 0) {
           document_message(message.hwnd, EM_REPLACESEL, TRUE, (LPARAM)L"\t");
           continue;
@@ -9053,8 +9120,9 @@ static int l_ui_run(lua_State *L)
         }
         int key = (int)message.wParam;
         int ctrl = GetKeyState(VK_CONTROL) < 0;
+        int alt = GetKeyState(VK_MENU) < 0;
         int shift = GetKeyState(VK_SHIFT) < 0;
-        if ((ctrl && key == 'F') || key == VK_F3 || (ctrl && key == 'A')) {
+        if ((ctrl && !alt && key == 'F') || key == VK_F3 || (ctrl && !alt && key == 'A')) {
           if (edit_command(root, key == VK_F3 ? 1408 : key == 'F' ? 1407 : 1406, 1)) continue;
         }
         if (key == VK_F1 || key == VK_F2 || key == VK_ESCAPE || (ctrl && GetKeyState(VK_MENU) >= 0 &&

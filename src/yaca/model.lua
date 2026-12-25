@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-22
+Date: 2026-12-25
 File: model.lua
 Description: Runs one streamed model call for either protocol: builds the request, feeds the SSE stream to the protocol adapter, forwards live deltas and returns the final reply or a readable error.
 ]]
@@ -118,14 +118,25 @@ function M.complete(model, system, messages, tools, hooks)
         return nil, diagnostic(model, err)
     end
     if response.status < 200 or response.status >= 300 then
+        local message = adapter.error_message(response.body) or response.body
         if response.status == 400 or response.status == 413 or response.status == 415 or response.status == 422 then
+            local has_image = false
             for _, item in ipairs(messages) do
-                if item.images then
+                if item.images then has_image = true break end
+            end
+            if has_image then
+                local detail = type(message) == "string" and util.trim(message) or ""
+                if detail == "" then
                     return nil, require("yaca.i18n").t("image_rejected", response.status)
+                end
+                local lower = detail:lower()
+                if lower:find("image", 1, true) or lower:find("vision", 1, true) or
+                    lower:find("multimodal", 1, true) or lower:find("media", 1, true) or
+                    lower:find("content_type", 1, true) or response.status == 413 or response.status == 415 then
+                    return nil, require("yaca.i18n").t("image_rejected", response.status) .. " (" .. diagnostic(model, detail) .. ")"
                 end
             end
         end
-        local message = adapter.error_message(response.body) or response.body
         return nil, string.format("HTTP %d: %s", response.status, diagnostic(model, message)), retry_delay(response)
     end
     if mode == "json" then

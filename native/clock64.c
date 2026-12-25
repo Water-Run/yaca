@@ -1,6 +1,6 @@
 /*
 Author: WaterRun
-Date: 2026-12-22
+Date: 2026-12-25
 File: clock64.c
 Description: Wide Unix seconds for Lua and TLS using FILETIME and runtime-selected Windows time zone conversions.
 */
@@ -50,7 +50,7 @@ static BOOL calendar(int64_t seconds, SYSTEMTIME *utc)
   ULARGE_INTEGER ticks;
   ticks.QuadPart = (seconds + EPOCH_OFFSET) * SECOND_TICKS;
   FILETIME value = {ticks.LowPart, ticks.HighPart};
-  return FileTimeToSystemTime(&value, utc);
+  return FileTimeToSystemTime(&value, utc) && utc->wYear >= 1900 && utc->wYear <= 9999;
 }
 
 /* Populate all fields used by strftime and Lua's date table.
@@ -151,7 +151,7 @@ int64_t yaca_mktime(struct tm *parts)
   int64_t year = 1900LL + parts->tm_year + parts->tm_mon / 12;
   int month = parts->tm_mon % 12;
   if (month < 0) { month += 12; year--; }
-  if (year < 1601 || year > 30827) return -1;
+  if (year < 1900 || year > 9999) return -1;
   SYSTEMTIME wall = {0}, utc;
   wall.wYear = (WORD)year;
   wall.wMonth = (WORD)(month + 1);

@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-23
+Date: 2026-12-25
 File: http.lua
 Description: HTTP requests from scheduled coroutines over the native worker-thread client, plus URL/proxy parsing and an incremental Server-Sent Events parser for streamed model replies.
 ]]
@@ -33,6 +33,7 @@ function M.parse_url(url)
         host, suffix = authority:match("^([^:%[%]]+)(.*)$")
     end
     if not host then return nil, "invalid or missing host" end
+    if #host > 255 then return nil, "host name is too long" end
     local port = scheme == "https" and 443 or 80
     if suffix ~= "" then
         port = tonumber(suffix:match("^:([0-9]+)$") or "")

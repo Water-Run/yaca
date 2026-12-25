@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-23
+Date: 2026-12-25
 File: app.lua
 Description: Application frame, independent conversation agents and embedded utility pages. Shared preferences propagate between turns while live permissions stay local to each chat.
 ]]
@@ -545,9 +545,9 @@ local function agent_ui(app)
                 for _, image in ipairs(view.images or {}) do pending[#pending + 1] = image end
                 attachments.set(view, pending)
             end
-            if guides[1]:sub(1, 1) == "/" and (commands.parse(guides[1], view.prefix)
+            if guides[1]:sub(1, #view.prefix) == view.prefix and (commands.parse(guides[1], view.prefix)
                 or commands.reserved(guides[1], view.prefix)) then
-                guides[1] = "/" .. guides[1]
+                guides[1] = view.prefix .. guides[1]
             end
             if draft ~= "" then guides[#guides + 1] = draft end
             native.ui_text(view.input, table.concat(guides, "\r\n\r\n"))
@@ -655,6 +655,11 @@ local function agent_ui(app)
                 native.ui_focus(view.input)
             end
             if not busy then
+                if app.settings.pending_permission then
+                    app.settings.permission = app.settings.pending_permission
+                    app.settings.pending_permission = nil
+                    refresh(app)
+                end
                 if app.pending_title then
                     local title = app.pending_title
                     app.pending_title = nil
@@ -673,6 +678,13 @@ local function agent_ui(app)
                     end
                 end
             end
+        end,
+        -- Refresh status and mode strip after a deferred permission mode switch takes effect.
+        --@param none Uses the enclosing chat controller.
+        --@return nil No return value.
+        --@effect Synchronizes the mode bar with the active permission mode.
+        on_mode = function()
+            refresh(app)
         end,
         -- Update token usage in the status bar.
         --@param session table Session with usage.
@@ -760,6 +772,7 @@ local function use_session(app, session, listed)
             local previous = session.effort
             session.effort = chat.window.levels[index] or "default"
             if #session.messages > 0 then
+                backup.release(app, session.id)
                 local ok, err = sessions.save(app.settings.data_dir, session)
                 if not ok then
                     session.effort = previous
@@ -1003,6 +1016,7 @@ local function retry_save(chat)
     if chat.agent.running or chat.agent.saving then return false end
     local directory = session.revision and media.retry_directory(chat.settings.data_dir)
     if not directory then session.unsaved = media.error() return false end
+    backup.release(chat.host, session.id)
     local called, saved, reason = pcall(sessions.save, directory, session)
     if not called or not saved then
         session.unsaved = tostring(called and reason or saved)
@@ -1058,7 +1072,9 @@ function M.preflight(app)
             pending[#pending + 1] = tab.title
         end
     end
-    if app.backups and (app.backups.active_copy or #app.backups.writes > 0) then active[#active + 1] = t("restart_backup") end
+    if app.backups and (app.backups.active_copy or app.backups.reading or app.backups.id or #app.backups.writes > 0) then
+        active[#active + 1] = t("restart_backup")
+    end
     for _, view in pairs(app.trials or {}) do
         local title = t("trial") .. "  ·  " .. view.current_model
         if view.active then active[#active + 1] = title
@@ -1092,15 +1108,21 @@ function M.restart(app, chat, elevate, confirmed)
     if #session.messages > 0 then
         local workspace, stem = sessions.location(session.id)
         if not workspace or sessions.mirror(workspace) ~= sessions.mirror(session.workspace) then
+            backup.release(app, session.id)
             local saved, reason = sessions.save(app.settings.data_dir, session)
             if not saved then native.ui_message(app.root, caption, tostring(reason), "error") return false end
             workspace, stem = sessions.location(session.id)
         end
         name = stem
     end
-    local ok, err = native.ui_restart(app.root, session.workspace, name, elevate)
+    local location = require("yaca.datadir").current
+    local data_arg = not app.settings.frozen and location and location.reason == "argument" and location.dir or nil
+    local ok, err = native.ui_restart(app.root, session.workspace, name, elevate, data_arg)
     if not ok then
         if err ~= "cancelled" then native.ui_message(app.root, caption, tostring(err), "error") end
+        if app.settings.frozen and native.ui_message(app.root, caption, t("exit_prompt"), "yesno") == "yes" then
+            M.quit(app, true)
+        end
         return false
     end
     M.quit(app, true)
@@ -1308,6 +1330,7 @@ end
 --@return nil No return value.
 --@effect May open a document, send an agent command or present a transient Windows dialog.
 local function on_menu(app, id)
+    if app.quitting then return end
     local menu, deck, owner = window.MENU, app.tabs, app.root
     local selected, chat = deck.active, current(app)
     -- Apply a verified change to the live editor controls.
@@ -1346,6 +1369,13 @@ local function on_menu(app, id)
         --@effect Reloads settings after a valid external change and reports an invalid one once.
         local function poll()
             app.watch_config = nil
+            if app.quitting then return end
+            if kit.modal() then
+                if util.elapsed_ms(started, native.now_ms()) < 30 * 60 * 1000 then
+                    app.watch_config = sched.after(2000, poll)
+                end
+                return
+            end
             local adopted, problem = config.adopt(app.settings)
             if adopted then
                 app.profiles, app.new_profile = config.profiles(app.settings, app.profiles), nil
@@ -1356,7 +1386,8 @@ local function on_menu(app, id)
                 appearance.apply(app)
                 backup.configure(app)
                 saved()
-                if app.window then native.ui_text(app.window.status, t("config_adopted")) end
+                local active_chat = current(app)
+                if active_chat and active_chat.window then native.ui_text(active_chat.window.status, t("config_adopted")) end
             elseif problem and problem ~= app.config_problem then
                 native.ui_message(owner, t("open_config"), t("config_rejected", t(tostring(problem))), "warning")
             end
@@ -1700,6 +1731,7 @@ local function on_menu(app, id)
             if id == menu[mode] and mode ~= chat.settings.permission then
                 if mode ~= "yolo" or not app.settings.confirm_yolo or native.ui_message(owner, "Yolo", t("mode_confirm"), "yesno") == "yes" then
                     chat.settings.permission = mode
+                    chat.settings.pending_permission = nil
                 end
             end
         end
@@ -1738,6 +1770,7 @@ end
 --@return boolean True when accepted.
 --@effect Sends only to this conversation, or opens a connection page without clearing its draft.
 local function on_submit(app, chat, text, priority)
+    if app.quitting then return false end
     local command, body = commands.parse(text, chat.settings.prefix)
     local pictures = chat.window.images
     if pictures and command == "ask" then
@@ -1816,7 +1849,7 @@ local function on_submit(app, chat, text, priority)
                 appearance.apply(app)
                 apply_settings(app)
             end
-        elseif command == "follow" then native.ui_chat(chat.window.transcript, "follow")
+        elseif command == "follow" then window.follow(chat.window)
         elseif command == "commands" then app.command_filter = body on_menu(app, window.MENU.commands)
         else on_menu(app, window.MENU[target]) end
         return true
@@ -1902,12 +1935,21 @@ function M.quit(app, confirmed)
     if app.backups and not confirmed and (app.backups.active_copy or #app.backups.writes > 0)
         and native.ui_message(app.root, t("storage"), t("backup_exit"), "yesno") ~= "yes" then return end
     app.quitting = true
+    if app.watch_config then app.watch_config() app.watch_config = nil end
+    if app.activate_timer then app.activate_timer() app.activate_timer = nil end
     for _, trial in pairs(app.trials or {}) do trial.close() end
     local interpreter = preferences.find(app, "lua")
     if interpreter and interpreter.cancel then interpreter.cancel() end
     local console = preferences.find(app, "shells")
     if console and console.cancel then console.cancel() end
-    backup.stop(app)
+    -- Cancel any open settings forms (including background PBKDF2 key-sealing workers) before deferred exit.
+    local options = tabs.find(app.tabs, "options")
+    if options and options.sections then
+        for _, section in pairs(options.sections) do
+            if section.body then kit.dispatch({ id = section.body, type = "close" }) end
+        end
+    end
+    backup.stop(app, true)
     log.write(app.settings, "exit")
     if app.check_folder then app.check_folder() end
     app.nav.browser.close()
@@ -2061,14 +2103,12 @@ function M.start(argv)
         end
     end)
     require("yaca.ui.instance").bind(app, M.VERSION, started, window.MENU.exit)
-    -- Reuse this profile's foreground window for a second launch, without starting a model request.
-    --@param event table Absolute file or folder path, or a named settings page.
+    -- Dispatch one external activation target once no modal dialog is blocking the frame.
+    --@param value string Absolute file or folder path, or a named settings page starting with ":".
     --@return nil No return value.
     --@effect Selects a page or opens the requested document under the current control policy.
-    kit.on(app.root, "activate_path", function(event)
-        if app.dismiss_instance then app.dismiss_instance() end
-        if app.quitting or kit.modal() then return end
-        local value = event.data
+    local function handle_activate(value)
+        if app.quitting or type(value) ~= "string" then return end
         if value:sub(1, 1) == ":" then
             local target = control.pages[value:sub(2)]
             if target and settings.control_mode == "control" then app.menu(window.MENU[target]) end
@@ -2085,6 +2125,36 @@ function M.start(argv)
             app.document = value
             app.menu(window.MENU.document)
         end
+    end
+    local drain_activate
+    -- Retry a deferred external activation once the blocking modal dialog has been dismissed.
+    --@param none Uses app.pending_activate.
+    --@return nil No return value.
+    --@effect Reschedules while a modal remains open or dispatches the queued path once idle.
+    drain_activate = function()
+        app.activate_timer = nil
+        if app.quitting or not app.pending_activate then return end
+        if kit.modal() then
+            app.activate_timer = sched.after(150, drain_activate)
+            return
+        end
+        local queued = app.pending_activate
+        app.pending_activate = nil
+        handle_activate(queued)
+    end
+    -- Reuse this profile's foreground window for a second launch, without starting a model request.
+    --@param event table Absolute file or folder path, or a named settings page.
+    --@return nil No return value.
+    --@effect Defers activation while a modal is active instead of dropping the request.
+    kit.on(app.root, "activate_path", function(event)
+        if app.dismiss_instance then app.dismiss_instance() end
+        if app.quitting then return end
+        if kit.modal() then
+            app.pending_activate = event.data
+            if not app.activate_timer then app.activate_timer = sched.after(150, drain_activate) end
+            return
+        end
+        handle_activate(event.data)
     end)
     app.tabs = tabs.create(app.root, {
         menu = app.menu, leave = leave, close = close_tab,
@@ -2161,6 +2231,8 @@ function M.start(argv)
             return
         end
         if session.name == requested then return end
+        if app.check_folder then app.check_folder() app.check_folder = nil end
+        backup.release(app, session.id)
         local ok, err = sessions.save(settings.data_dir, session, requested, false, expected)
         if not ok then
             native.ui_message(app.root, t("rename_chat"), t(tostring(err)), "error")
@@ -2284,6 +2356,7 @@ function M.start(argv)
             or t("workspace_confirm", path, #selected)
         if native.ui_message(app.root, title, question, "yesno") ~= "yes" then return false end
         if app.check_folder then app.check_folder() app.check_folder = nil end
+        backup.release(app)
         local operation = destination and sessions.relocate or sessions.remove_workspace
         local ok, err = operation(settings.data_dir, group.path, selected, destination)
         if not ok then
@@ -2388,6 +2461,8 @@ function M.start(argv)
         if selected and (not chat or chat.session.revision == selected.revision) then
             local title = item.title ~= "" and item.title or t("untitled")
             if native.ui_message(app.root, t("delete"), t("delete_confirm", title), "yesno") ~= "yes" then return end
+            if app.check_folder then app.check_folder() app.check_folder = nil end
+            backup.release(app, item.id)
             ok, err = sessions.delete(settings.data_dir, selected)
         end
         if not ok then

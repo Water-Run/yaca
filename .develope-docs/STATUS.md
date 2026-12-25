@@ -1,6 +1,48 @@
 # 当前状态
 
-更新日期：2026-12-23。版本 `1.0`（正式版未发布）。
+更新日期：2026-12-25。版本 `1.0`（正式版未发布）。
+
+## 2026-12-25　发布前审查修复与多系统兼容检查
+
+基于提交 `cec04cd2` 开展源码与实机审查，修复全部核实缺陷（共改动 38 个文件，新增 7 组回归单元测试于
+`test/audit.lua`），并完成多代 Windows 系统及低功耗 32 位设备的兼容性与性能核对。
+
+- **安全与原生层**：`native/net.c` 拒绝代理 `CONNECT 200` 响应后夹带的多余字节并在 TLS 握手前重置缓冲，
+  保留真实超时/TLS 诊断且跨解析 IP 共享总超时；`native/ui.c` 修复 `plain_documents` 下 `EM_POSFROMCHAR`
+  空指针风险、`ui_audit` 对密码框与输入框脱敏、`Ctrl+A/S/F` 避开 AltGr、高对比度切换与退出还原、只读代码视图
+  `Tab` 导航、`l_ui_rich_truncate` 同步隐藏失效操作栏及 `WM_TIMECHANGE` 动态调用 `msvcrt!_tzset`；
+  `native/clipboard.c` 优先读取无损 `CF_DIB` 修复 16 位显示环境剪贴板位图量化失真；`native/fs.c` 新增
+  `fs_within`（结合 8.3 短名展开、尾点空格剥离与 NTFS 卷/文件索引核对联接点与 `SUBST`）并在删除校验中清理只读属性；
+  `native/backup.c` 与 `src/yaca/xml.lua`/`backup.lua` 协调取消/等待备份及协程读句柄释放，兼容带属性 `<Name>`
+  （修复 `U+FFFE` Base64 标题备份）；`native/scriptlib_sys.c` 修复 WOW64 重定向按值恢复、事件日志安全格式化与精确级别过滤、
+  `l_tcp` 共享超时及归档打开失败清理；`native/scriptlib.c` 隔离 zlib 与 gzip 拼接、重置 YAML 文档锚点并限制标签及合并上限；
+  `native/secret.c` 在主线程预初始化 Mbed TLS AES 表；`native/core.c` 修复唤醒标志与 Lua 栈检查；`native/clock64.c`
+  限定年份 `1900..9999`；`tools/build.lua` 将 `SQLITE_MAX_EXPR_DEPTH` 设为 `200`。
+- **业务与界面层**：加固 OpenAI / Anthropic 适配器错误拆箱、空 `finish_reason` 与推理字段判断，保留 HTTP 400/422
+  真实诊断并限制主机名长度；`tools.lua` 增加 Lua 模式 ReDoS 检查并使指令预算钩子粘性、不可被 `pcall`/`xpcall` 捕获；
+  `archive.lua` 按完整 ZIP 魔数区分 TAR、拒绝 `CLOCK$` 与文件/目录碰撞并按大小写无关跟踪目录计数；`viewer.lua`
+  通过 64 字节头尾校验放行纯追加日志同时拦截原地改写，`source.lua` 放宽 CJK UTF-16 高亮阈值；修复 `app.lua`、
+  `operations.lua`、`window.lua`、`trial.lua`、`btw.lua`、`json.lua`、`config.lua`、`commands.lua`、`extract.lua`、
+  `attachments.lua` 中的退出/模态竞态、重启 `--data` 透传、页块刷新索引偏移、`yaca(action="mode")` 延迟生效及缩略图回滚。
+- **构建与静态门禁**：最终产物 `build/out/yaca.exe` 为 `6,838,784` 字节（低于 10 MB），SHA-256 为
+  `0ede17cbb1713c1fe8f587a3064e599c441b90e03b8792b13f59eca9f8e7053b`，配套 `build/host/lua.exe`
+  （`673e5ca20aa06a3f05c9cbc5817b1a58f1f99fe1c5d1a3bdaed316893394a158`）与 `build/host/display.exe`
+  （`14da7fbc77e9ce60ea57b7a18c19dc8fbdf22d2f5bf061958404a64731967662`）。LuaInstaller `1.9.1` 单文件不解包，
+  PE32 x86 GUI `5.0`，`543,912` 条 i686 基线指令与 `526` 个 NT 5.0 静态导入槽全部通过（既有 `SetFilePointerEx`
+  提醒仍在）。三份 `.rst` 通过 `docutils`（0 警告）。注释覆盖检查 `234` 个文件、`3,185` 项声明、`0` 违规；
+  人工复核了本次新增与改动声明的签名、所有权与语义，未重新逐条审核历史未改动声明。独立单元测试在 Windows 11
+  与 Server 2008 SP2 均通过 **`195/195`**。
+
+**多系统实机与逻辑兼容验证。** 以华硕 K0X（Windows 8 32 位、Atom Z2760、2 GB 内存、64 GB eMMC、1366 × 768 触屏）
+作为典型低功耗旧机示例进行性能压力校验，同时核对 Windows 2000 SP4 基线及 XP SP3 / Windows 7 SP1 / Windows 10 逻辑路径。
+
+| 环境 | 验证方式与编号 | 结果与边界说明 |
+| --- | --- | --- |
+| Windows 11 x64 10.0.26340 | 完整桌面回归 `e694e748146247b7` | **`53/53 PASS`**，退出 0；冷启动首次可见 `246.4 ms`，空闲私有提交 `9.12 MiB`（工作集 `26.13 MiB`，55 GDI / 114 USER / 242 句柄） |
+| Windows Server 2008 SP2 x64 6.0.6003（WOW64） | 实机交互会话 `rdp-tcp#0`（16-bit RDP）完整入口 `e42449c5c7ccf684` + 专项探针 + `stop_job` + `replay` | `46/53`：`clipboard`（16 位 RDP 无损 `CF_DIB` 修复）、`winpe-text`、`legacy-package`、`transport`、`long-chat`、`settings-tablet`、`backup`、`guard-backup`、`proxy-invalid`、`state-*`、`unit`（195/195）及 `stop_job` 进程树后备（`234 ms`）均 PASS；`replay 180/800/2500` 为 `671/718/1,045 ms`。7 项失败（`package`、`motion-96/120/144/192`、`tree`、`console`）均因 16-bit RGB565 帧缓冲量化不满足测试精确 24-bit 色值断言，非程序故障。正式 53/53 签收仍需在已登录的 32-bit `console` 会话补跑。旧机计划任务、进程与测试文件已清理，空目录 `C:\yaudit261225\build` 与 `C:\yaudit261225_fix\build` 仍被系统服务短时占用 |
+| 低功耗 32 位旧机（以 Windows 8 32 位 / Atom Z2760 / 2 GB RAM / eMMC 为例） | 作业对象 4 线程 + 1% CPU 硬上限 + 512 MiB 提交上限（`replay` / `long_chat` / `checkpoints` / `bench.lua` 420–5,000 轮） | 全部退出 0，无性能回退：`replay 2500` `703 ms`（`15.8 MiB`）；`bench.lua` 420 / 3,000 / 5,000 轮多行会话受限打开 `1,094 / 1,203 / 1,687 ms`，翻页 `0–16 ms`，峰值提交 `30.0 / 76.6 / 123.2 MiB`。实测识别的通用低功耗边界：口令保护 `pw2` 派生 48 字节触发 PBKDF2 600,000 × 2 块（本机 `1,656 ms`，Win2008 `4,384 ms`，Atom 级设备预计 13–22 秒，非跨机携带场景优先用 DPAPI）、超长会话在慢速 eMMC 上整份 XML 刷盘写放大、纯触控下 22 px 悬停操作条不易触发。未实测物理触屏、软键盘与 eMMC，旧平板检查包 `build/perf-k0x/K0X-Check.zip` 对应旧构建，真机测试前需按 `0ede17cb...` 刷新 |
+| Windows 2000 SP4（NT 5.0） | 静态 PE / 反汇编 / 源码逻辑验证 | 满足 PE32 GUI `5.0`、`526` 项已核对导入、零 `_s` 安全 CRT、`543,912` 条无未守卫 SIMD 的 i686 指令与全部 17 项 `GetProcAddress` 降级路径（`getaddrinfo`、`SetFileInformationByHandle`、`GetTickCount64`、`QueryFullProcessImageNameW`、`msftedit.dll`、`comdlg32.dll` 等）。无 Win2000 实机开机验证 |
+| XP SP3 / Windows 7 SP1 / Windows 10 | 源码与依赖逻辑验证 | 依赖与降级链路完整（Mbed TLS 3.6.7 + CryptoAPI 熵源与内嵌 Mozilla CA 独立支持 TLS 1.2/1.3，SQLite 锁定 XP 末版 `3.53.4`）。记录细微差异：Win10 1809–1909 深色标题栏属性号 `20` 不可用仍保持浅色；混合 DPI 多屏下附属顶层窗沿用全局 `g_dpi`；TLS 仅信任内嵌 Mozilla CA 不读取系统根证书库。无实机验证 |
 
 ## 2026-12-23　以华硕 K0X 为参照的大会话检查
 

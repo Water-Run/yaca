@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-22
+Date: 2026-12-25
 File: commands.lua
 Description: Single typed registry for local chat commands, completion, argument hints and the offline reference. Only complete tokens can become commands.
 ]]
@@ -87,13 +87,14 @@ function M.reserved(text, prefix)
     return name ~= nil and (prefix == "/" or M.records[name:lower()] ~= nil)
 end
 
--- Strip one quoting slash from a literal command, preserving UNC paths and non-command prose.
+-- Strip one quoting prefix from a literal command, preserving UNC paths and non-command prose.
 --@param text string Trimmed user input after local dispatch and credential checks.
 --@param prefix string Active command marker.
 --@return string Exact model message for this submission.
 function M.literal(text, prefix)
-    if text:sub(1, 2) ~= "//" then return text end
-    local quoted = text:sub(2)
+    local double = prefix .. prefix
+    if text:sub(1, #double) ~= double then return text end
+    local quoted = text:sub(#prefix + 1)
     if M.parse(quoted, prefix) or M.reserved(quoted, prefix) then return quoted end
     return text
 end

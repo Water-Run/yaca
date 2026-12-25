@@ -1,6 +1,6 @@
 /*
 Author: WaterRun
-Date: 2026-12-23
+Date: 2026-12-25
 File: fs.c
 Description: UTF-8 file system and system information functions built on wide-character Win32 APIs, so non-ASCII paths work on every supported Windows version.
 */
@@ -558,16 +558,28 @@ DWORD yaca_check_revision(HANDLE file, const unsigned char *expected, const char
   return error;
 }
 
+/* Signature of kernel32!GetLongPathNameW, loaded dynamically to expand 8.3 short aliases without new imports.
+ * @param short_path LPCWSTR Input path possibly containing 8.3 aliases.
+ * @param long_path LPWSTR Output buffer receiving the expanded path.
+ * @param capacity DWORD Capacity of long_path in UTF-16 code units.
+ * @return DWORD result Expanded length or zero on failure.
+ */
+typedef DWORD (WINAPI *long_path_fn)(LPCWSTR short_path, LPWSTR long_path, DWORD capacity);
+
 /* Remove the verified object using the open handle when the OS supports disposition.
  * @param file HANDLE Owned handle opened with DELETE access.
  * @param path const_WCHAR* Original name for the NT 5 fallback.
  * @param info const_BY_HANDLE_FILE_INFORMATION* Metadata of the verified object.
  * @return DWORD result Zero on removal, otherwise a conflict or Windows error.
- * @effect Deletes a file or an empty directory, rechecking identity before name-based removal.
+ * @effect Clears FILE_ATTRIBUTE_READONLY on verified regular files and deletes the object.
  * @ownership Always closes the supplied handle, including on failure.
  */
 static DWORD dispose_verified(HANDLE file, const WCHAR *path, const BY_HANDLE_FILE_INFORMATION *info)
 {
+  if (!(info->dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) &&
+      (info->dwFileAttributes & FILE_ATTRIBUTE_READONLY)) {
+    SetFileAttributesW(path, info->dwFileAttributes & ~FILE_ATTRIBUTE_READONLY);
+  }
   set_disposition_fn disposition = (set_disposition_fn)(void *)GetProcAddress(
       GetModuleHandleW(L"kernel32.dll"), "SetFileInformationByHandle");
   if (disposition) {
@@ -1146,6 +1158,167 @@ static int l_fs_copy_new(lua_State *L)
   return 1;
 }
 
+/* Query the physical volume serial and file index for a path, following reparse points and aliases.
+ * @param path const_WCHAR* Candidate file or directory path.
+ * @param id DWORD* Three-element output array receiving volume serial, high index and low index.
+ * @return int result Nonzero when the target exists and its file identity was read.
+ * @ownership Opens and immediately closes a metadata-only handle.
+ */
+static int object_identity(const WCHAR *path, DWORD id[3])
+{
+  HANDLE handle = CreateFileW(path, 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
+                              OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+  if (handle == INVALID_HANDLE_VALUE) return 0;
+  BY_HANDLE_FILE_INFORMATION info;
+  int ok = GetFileInformationByHandle(handle, &info) != 0;
+  CloseHandle(handle);
+  if (!ok) return 0;
+  id[0] = info.dwVolumeSerialNumber;
+  id[1] = info.nFileIndexHigh;
+  id[2] = info.nFileIndexLow;
+  return 1;
+}
+
+/* Normalize a Windows path for containment checks by removing device prefixes, short aliases and segment dots.
+ * @param raw const_WCHAR* Input path supplied by Lua.
+ * @param out WCHAR* Output buffer of at least cap code units.
+ * @param cap size_t Output capacity in UTF-16 code units.
+ * @return size_t result Normalized length in UTF-16 code units, or zero on overflow.
+ * @effect Resolves relative paths and existing 8.3 components without creating or modifying files.
+ */
+static size_t normalize_win_path(const WCHAR *raw, WCHAR *out, size_t cap)
+{
+  WCHAR *full = (WCHAR *)malloc(32768 * sizeof(WCHAR));
+  WCHAR *expanded = (WCHAR *)malloc(32768 * sizeof(WCHAR));
+  if (!full || !expanded) {
+    free(full);
+    free(expanded);
+    return 0;
+  }
+  const WCHAR *src = raw;
+  if (!wcsncmp(src, L"\\\\?\\UNC\\", 8) || !wcsncmp(src, L"\\\\.\\UNC\\", 8)) {
+    full[0] = L'\\';
+    full[1] = L'\\';
+    lstrcpynW(full + 2, src + 8, 32766);
+    src = full;
+  } else if ((!wcsncmp(src, L"\\\\?\\", 4) || !wcsncmp(src, L"\\\\.\\", 4)) &&
+             src[4] && src[5] == L':') {
+    src += 4;
+  }
+  DWORD len = GetFullPathNameW(src, 32768, expanded, NULL);
+  if (!len || len >= 32768) {
+    free(full);
+    free(expanded);
+    return 0;
+  }
+  long_path_fn to_long = (long_path_fn)(void *)GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "GetLongPathNameW");
+  const WCHAR *chosen = expanded;
+  if (to_long) {
+    DWORD llen = to_long(expanded, full, 32768);
+    if (llen && llen < 32768) chosen = full;
+  }
+  /* Copy prefix verbatim, then strip Windows-ignored trailing dots and spaces from every subsequent segment. */
+  size_t pos = 0, i = 0;
+  if (chosen[0] && chosen[1] == L':' && chosen[2] == L'\\') {
+    if (cap < 4) { free(full); free(expanded); return 0; }
+    out[pos++] = chosen[0];
+    out[pos++] = L':';
+    out[pos++] = L'\\';
+    i = 3;
+  } else if (chosen[0] == L'\\' && chosen[1] == L'\\') {
+    const WCHAR *s1 = wcschr(chosen + 2, L'\\');
+    const WCHAR *s2 = s1 ? wcschr(s1 + 1, L'\\') : NULL;
+    size_t pfx = s2 ? (size_t)(s2 - chosen + 1) : wcslen(chosen);
+    if (pfx >= cap) { free(full); free(expanded); return 0; }
+    memcpy(out, chosen, pfx * sizeof(WCHAR));
+    pos = pfx;
+    i = pfx;
+  }
+  size_t prefix_end = pos;
+  while (chosen[i]) {
+    while (chosen[i] == L'\\' || chosen[i] == L'/') ++i;
+    if (!chosen[i]) break;
+    size_t seg_start = i;
+    while (chosen[i] && chosen[i] != L'\\' && chosen[i] != L'/') ++i;
+    size_t seg_end = i;
+    while (seg_end > seg_start && (chosen[seg_end - 1] == L'.' || chosen[seg_end - 1] == L' ')) --seg_end;
+    if (seg_end == seg_start) continue;
+    if (pos > prefix_end) {
+      if (pos + 1 >= cap) { free(full); free(expanded); return 0; }
+      out[pos++] = L'\\';
+    }
+    size_t seg_len = seg_end - seg_start;
+    if (pos + seg_len >= cap) { free(full); free(expanded); return 0; }
+    memcpy(out + pos, chosen + seg_start, seg_len * sizeof(WCHAR));
+    pos += seg_len;
+  }
+  while (pos > prefix_end && out[pos - 1] == L'\\') --pos;
+  out[pos] = 0;
+  free(full);
+  free(expanded);
+  return pos;
+}
+
+/* Lua: fs_within(path, root) checks whether path equals or lies inside root across Windows path aliases.
+ * @param L lua_State* Candidate path and protected root directory in UTF-8.
+ * @return int result One boolean: true when lexical normalization or physical ancestor identity matches root.
+ * @effect Performs read-only metadata queries on existing ancestors without modifying the filesystem.
+ * @error Raises on invalid UTF-8 arguments.
+ */
+static int l_fs_within(lua_State *L)
+{
+  WCHAR *raw_path, *raw_root;
+  raw_path = yaca_check_wide_pair(L, 1, 2, &raw_root);
+  WCHAR *norm_path = (WCHAR *)malloc(32768 * sizeof(WCHAR));
+  WCHAR *norm_root = (WCHAR *)malloc(32768 * sizeof(WCHAR));
+  int inside = 0;
+  if (norm_path && norm_root) {
+    size_t plen = normalize_win_path(raw_path, norm_path, 32768);
+    size_t rlen = normalize_win_path(raw_root, norm_root, 32768);
+    if (plen && rlen) {
+      size_t cmp_len = rlen;
+      if (cmp_len > 3 && norm_root[cmp_len - 1] == L'\\') --cmp_len;
+      if (plen >= cmp_len && (plen == cmp_len || norm_path[cmp_len] == L'\\' ||
+          (cmp_len == 3 && norm_root[2] == L'\\'))) {
+        WCHAR saved = norm_path[cmp_len];
+        norm_path[cmp_len] = 0;
+        if (lstrcmpiW(norm_path, norm_root) == 0) inside = 1;
+        norm_path[cmp_len] = saved;
+      }
+    }
+  }
+  if (!inside) {
+    DWORD root_id[3], cur_id[3];
+    if (object_identity(raw_root, root_id)) {
+      WCHAR *walk = (WCHAR *)malloc((wcslen(raw_path) + 1) * sizeof(WCHAR));
+      if (walk) {
+        wcscpy(walk, raw_path);
+        for (;;) {
+          if (object_identity(walk, cur_id) && memcmp(cur_id, root_id, sizeof(root_id)) == 0) {
+            inside = 1;
+            break;
+          }
+          WCHAR *slash = wcsrchr(walk, L'\\');
+          if (!slash || slash <= walk + 2) break;
+          if (slash == walk + 2 && walk[1] == L':') {
+            if (walk[3] == 0) break;
+            walk[3] = 0;
+          } else {
+            *slash = 0;
+          }
+        }
+        free(walk);
+      }
+    }
+  }
+  free(norm_path);
+  free(norm_root);
+  free(raw_path);
+  free(raw_root);
+  lua_pushboolean(L, inside);
+  return 1;
+}
+
 /* Lua: fs_full_path(path) resolves a path against the current directory.
  * @param L lua_State* Lua state holding the path.
  * @return int result 1 on success (absolute path), 2 on failure (nil, message).
@@ -1432,6 +1605,7 @@ static const luaL_Reg fs_functions[] = {
   {"fs_rename", l_fs_rename},
   {"fs_retry_wait", l_fs_retry_wait},
   {"fs_copy_new", l_fs_copy_new},
+  {"fs_within", l_fs_within},
   {"fs_full_path", l_fs_full_path},
   {"fs_exe_path", l_fs_exe_path},
   {"fs_cwd", l_fs_cwd},

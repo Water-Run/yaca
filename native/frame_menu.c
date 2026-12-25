@@ -1,6 +1,6 @@
 /*
 Author: WaterRun
-Date: 2026-12-13
+Date: 2026-12-25
 File: frame_menu.c
 Description: DPI-aware frame and command menus. The operating system retains the hierarchy, shortcut state, keyboard tracking and command dispatch. Only rendering and mnemonic lookup are supplied here.
 */
@@ -105,7 +105,26 @@ void yaca_menu_theme(HWND window, const yaca_menu_colors *theme)
   if (!bar) return;
   int first = installed != bar || owner != window;
   int rescale = !first && colors.dpi != theme->dpi;
-  if (first && theme->system) return;
+  if (theme->system) {
+    if (!first) {
+      MENUINFO clear = {0};
+      clear.cbSize = sizeof(clear);
+      clear.fMask = MIM_BACKGROUND | MIM_APPLYTOSUBMENUS;
+      clear.hbrBack = NULL;
+      SetMenuInfo(bar, &clear);
+      for (unsigned i = 0; i < count; ++i) {
+        MENUITEMINFOW item = {0};
+        item.cbSize = sizeof(item);
+        item.fMask = MIIM_FTYPE | MIIM_DATA;
+        item.fType = rows[i].separator ? MFT_SEPARATOR : MFT_STRING;
+        item.dwItemData = 0;
+        SetMenuItemInfoW(rows[i].menu, rows[i].position, TRUE, &item);
+      }
+      DrawMenuBar(window);
+    }
+    yaca_menu_release(window);
+    return;
+  }
   HBRUSH brush = CreateSolidBrush(theme->base);
   if (!brush) return;
   MENUINFO info = {0};

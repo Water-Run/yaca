@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-23
+Date: 2026-12-25
 File: config.lua
 Description: Locates the portable data folder next to yaca.exe and loads or saves __yaca__/config.ini as a typed settings table.
 ]]
@@ -740,14 +740,21 @@ function M.load(data_dir, probe)
                 else
                     local folders, failure = native.fs_list(util.join(data_dir, item.name))
                     if not folders then return nil, failure end
-                    local recognized = #folders == 0
+                    local recognized, non_lock = false, 0
                     for _, volume in ipairs(folders) do
-                        -- Same-drive history is stored under "~" even before a new letter is known.
-                        if volume.dir and (volume.name:match("^[A-Z]$") or volume.name == "UNC" or volume.name == "~") then
-                            if volume.reparse then return nil, "Unexpected link: CONTEXT\\" .. volume.name end
-                            recognized = true
+                        -- Ignore an empty .workspace-lock file left behind in an otherwise empty CONTEXT directory.
+                        if not volume.dir and not volume.reparse and volume.name:lower() == ".workspace-lock" and volume.size == 0 then
+                            -- Ignored internal lock placeholder.
+                        else
+                            non_lock = non_lock + 1
+                            -- Same-drive history is stored under "~" even before a new letter is known.
+                            if volume.dir and (volume.name:match("^[A-Z]$") or volume.name == "UNC" or volume.name == "~") then
+                                if volume.reparse then return nil, "Unexpected link: CONTEXT\\" .. volume.name end
+                                recognized = true
+                            end
                         end
                     end
+                    if non_lock == 0 then recognized = true end
                     if not recognized then conflicts[#conflicts + 1] = item.name end
                 end
             end

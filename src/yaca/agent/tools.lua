@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-22
+Date: 2026-12-25
 File: tools.lua
 Description: The agent's tools (list, read, search, write, edit, rename, delete, exec, lua): JSON schemas sent to the model, the paths each call touches for permission checks, a human description for approval prompts, and the implementations.
 ]]
@@ -347,6 +347,73 @@ M.search = {
         if not stat or not stat.dir then return "Not a folder: " .. root, true end
         local name_mode = args.mode == "name"
         local filter = type(args.glob) == "string" and args.glob ~= "" and args.glob:lower() or nil
+-- Reject Lua search patterns prone to catastrophic exponential backtracking on the UI thread.
+--@param pattern string Caller-supplied Lua pattern.
+--@return boolean True when the pattern is safe to pass to string.find.
+--@return string|nil Diagnostic when the pattern exceeds the quantifier budget.
+local function safe_lua_pattern(pattern)
+    local i, len, quantifiers, prev_quant, in_class = 1, #pattern, 0, false, false
+    while i <= len do
+        local ch = pattern:sub(i, i)
+        if ch == "%" then
+            i = i + 2
+            if not in_class then
+                local next_ch = pattern:sub(i, i)
+                if next_ch == "*" or next_ch == "+" or next_ch == "-" then
+                    quantifiers = quantifiers + 1
+                    if prev_quant or quantifiers > 3 then
+                        return false, "Lua pattern is too complex (backtracking risk); use a simpler pattern or plain text."
+                    end
+                    prev_quant = true
+                    i = i + 1
+                else
+                    prev_quant = false
+                end
+            end
+        elseif ch == "[" and not in_class then
+            in_class = true
+            i = i + 1
+            if pattern:sub(i, i) == "^" then i = i + 1 end
+            if pattern:sub(i, i) == "]" then i = i + 1 end
+        elseif ch == "]" and in_class then
+            in_class = false
+            i = i + 1
+            local next_ch = pattern:sub(i, i)
+            if next_ch == "*" or next_ch == "+" or next_ch == "-" then
+                quantifiers = quantifiers + 1
+                if prev_quant or quantifiers > 3 then
+                    return false, "Lua pattern is too complex (backtracking risk); use a simpler pattern or plain text."
+                end
+                prev_quant = true
+                i = i + 1
+            else
+                prev_quant = false
+            end
+        elseif not in_class then
+            local next_ch = pattern:sub(i + 1, i + 1)
+            if (ch ~= "(" and ch ~= ")" and ch ~= "^" and ch ~= "$") and
+                (next_ch == "*" or next_ch == "+" or next_ch == "-") then
+                quantifiers = quantifiers + 1
+                if prev_quant or quantifiers > 3 then
+                    return false, "Lua pattern is too complex (backtracking risk); use a simpler pattern or plain text."
+                end
+                prev_quant = true
+                i = i + 2
+            else
+                if ch ~= "(" and ch ~= ")" then prev_quant = false end
+                i = i + 1
+            end
+        else
+            i = i + 1
+        end
+    end
+    return true
+end
+
+        if args.lua_pattern then
+            local safe_pat, pat_err = safe_lua_pattern(query)
+            if not safe_pat then return pat_err, true end
+        end
         local needle = args.lua_pattern and query or query:lower()
         local name_pattern = name_mode and query:lower()
         local results, skipped, interrupted = {}, 0, false
@@ -796,17 +863,46 @@ M.lua = {
                 return resolve(context, path)
             end, environment.print)
         end
+        local millions = math.min(1000, math.max(1, math.tointeger(context.lua_budget) or 200))
+        local exhausted = false
+        local budget_message = "stopped: the code used its instruction budget (" .. millions .. " million steps)"
+        -- Prevent user scripts from catching and ignoring instruction-budget exhaustion via pcall.
+        --@param fn function Protected target function.
+        --@param ... any Arguments forwarded to fn.
+        --@return boolean True when fn succeeded and the instruction budget remains available.
+        --@return ... any Return values or error object.
+        --@error Re-raises budget exhaustion immediately if the hook already tripped.
+        environment.pcall = function(fn, ...)
+            local res = table.pack(pcall(fn, ...))
+            if exhausted then error(budget_message, 0) end
+            return table.unpack(res, 1, res.n)
+        end
+        -- Prevent user scripts from catching and ignoring instruction-budget exhaustion via xpcall.
+        --@param fn function Protected target function.
+        --@param msgh function Error handler function.
+        --@param ... any Arguments forwarded to fn.
+        --@return boolean True when fn succeeded and the instruction budget remains available.
+        --@return ... any Return values or handled error object.
+        --@error Re-raises budget exhaustion immediately if the hook already tripped.
+        environment.xpcall = function(fn, msgh, ...)
+            local res = table.pack(xpcall(fn, msgh, ...))
+            if exhausted then error(budget_message, 0) end
+            return table.unpack(res, 1, res.n)
+        end
         local chunk, err = load(tostring(args.code or ""), "=lua", "t", environment)
         if not chunk then return "Syntax error: " .. tostring(err), true end
         local thread = coroutine.create(chunk)
-        local millions = math.min(1000, math.max(1, math.tointeger(context.lua_budget) or 200))
-        -- Abort code that runs too long so the window stays responsive.
+        local abort_hook
+        -- Abort code that runs too long and keep firing on every step so pcall cannot escape it.
         --@param none No arguments.
         --@return nil Does not return normally once the budget is spent.
         --@error Raises inside the approved Lua coroutine to stop it when the instruction budget expires.
-        debug.sethook(thread, function()
-            error("stopped: the code used its instruction budget (" .. millions .. " million steps)", 0)
-        end, "", millions * 1000000)
+        abort_hook = function()
+            exhausted = true
+            debug.sethook(thread, abort_hook, "crl", 1)
+            error(budget_message, 0)
+        end
+        debug.sethook(thread, abort_hook, "", millions * 1000000)
         local results = table.pack(coroutine.resume(thread))
         local text = table.concat(output, "\n")
         if not results[1] then return util.clip_middle(text .. (text ~= "" and "\n" or "") .. "Error: " .. tostring(results[2]), M.RESULT_LIMIT), true end

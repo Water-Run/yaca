@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-21
+Date: 2026-12-25
 File: operations.lua
 Description: Execute typed Yaca actions on live documents and settings without simulating user input, bypassing approvals or exporting credentials.
 ]]
@@ -202,7 +202,8 @@ end
 local function section(name)
     if name == "theme" or name == "text_scale" or name == "animate" or name == "high_contrast" or
         name:match("^prefer_") or name:match("^light_") then return "appearance" end
-    if name == "prompt_style" or name == "mode_order" or name == "review_seconds" then return "modes" end
+    if name == "prompt_style" or name == "compact_percent" then return "prompts" end
+    if name == "mode_order" or name == "review_seconds" then return "modes" end
     if name == "order" or name == "prefix" or name == "reverse" then return "priorities" end
     if name == "shell_order" then return "shells" end
     if name == "profiles" then return "connections" end
@@ -264,8 +265,7 @@ function M.perform(chat, action, value)
             native.ui_message(host.root, "Yolo", t("mode_confirm"), "yesno") ~= "yes" then
             return "The user declined Yolo.", true
         end
-        chat.settings.permission = mode
-        if host.refresh_chat then host.refresh_chat(chat) end
+        chat.settings.pending_permission = mode
         return "Permission mode is now " .. mode .. ". It applies from the next request.", false
     elseif action == "set" then
         local key, setting = control.preference(value)
@@ -298,7 +298,7 @@ function M.perform(chat, action, value)
         local target = control.pages[value]
         host.menu(menu[target])
         local page = deck.active.current or deck.active
-        local key = ({ open = "history", workspace = "folders", commands = "commands:" })[target] or target
+        local key = ({ open = "history", workspace = "folders", commands = "commands:", editor = "viewer" })[target] or target
         ok = page.key == key or key == "git" and type(page.key) == "string" and page.key:match("^git:") ~= nil
         if not ok then err = "The requested page did not open. Read view to inspect the current page." end
     elseif action == "filter" then
@@ -328,7 +328,7 @@ function M.perform(chat, action, value)
         local tab = deck.items[pos]
         local other = tab.chat
         if tab == chat.tab or kit.changed(tab) or other and
-            (other.agent.running or other.question or other.window.images or native.ui_text(other.window.input) ~= "") then
+            (other.agent.running or other.question or other.session.unsaved or other.window.images or native.ui_text(other.window.input) ~= "") then
             return "The page has work in progress or owns this request.", true
         end
         deck.close(tab)
@@ -360,7 +360,7 @@ function M.perform(chat, action, value)
         chat.session.effort = value
         host.models(chat)
         return "Reasoning level selected for the next submission.", false
-    elseif action == "follow" then native.ui_chat(chat.window.transcript, "follow")
+    elseif action == "follow" then window.follow(chat.window)
     elseif action == "test_model" and chat.tab.selected then host.menu(menu.check)
     elseif action == "preview" and chat.tab.selected and chat.window.copyable then host.menu(menu.preview)
     elseif action == "topic" and active.topic then ok = active.topic(pos)

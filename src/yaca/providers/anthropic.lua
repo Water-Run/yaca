@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-23
+Date: 2026-12-25
 File: anthropic.lua
 Description: Anthropic Messages protocol adapter: maps yaca messages and tools to content blocks (merging consecutive same-role turns as the API requires) and folds streamed events into text, thinking and tool calls.
 ]]
@@ -133,8 +133,10 @@ function M.feed(state, event_name, data, emit)
         local block = type(event.content_block) == "table" and event.content_block or {}
         local index = math.tointeger(json.value(event.index) or 0)
         if index ~= #state.blocks then return "Unexpected Messages content block index." end
-        state.blocks[index + 1] = { type = block.type, id = block.id, name = block.name,
-            input = block.input, json = {} }
+        local block_id = json.value(block.id)
+        if type(block_id) ~= "string" or block_id == "" then block_id = nil end
+        state.blocks[index + 1] = { type = block.type, id = block_id, name = block.name,
+            input = json.value(block.input), json = {} }
         if block.type == "tool_use" then
             emit({ type = "tool", name = block.name })
         elseif block.type == "text" and type(block.text) == "string" and block.text ~= "" then
@@ -200,7 +202,9 @@ function M.single(state, body, emit)
             emit({ type = "text", text = block.text })
         elseif block.type == "tool_use" then
             if not json.is_object(block.input) then return "Invalid Messages tool input." end
-            state.blocks[#state.blocks + 1] = { type = "tool_use", id = block.id, name = block.name,
+            local block_id = json.value(block.id)
+            if type(block_id) ~= "string" or block_id == "" then block_id = nil end
+            state.blocks[#state.blocks + 1] = { type = "tool_use", id = block_id, name = block.name,
                 input = block.input, json = {}, closed = true }
         end
     end
@@ -234,8 +238,9 @@ function M.finish(state)
             if arguments ~= "" and json.is_object(block.input) and next(block.input) then
                 return nil, "Conflicting Messages tool arguments."
             end
-            if arguments == "" and block.input ~= nil then arguments = json.encode(block.input) end
-            calls[#calls + 1] = { id = block.id or ("toolu_" .. index), name = block.name or "", arguments = arguments ~= "" and arguments or "{}" }
+            if arguments == "" and json.is_object(block.input) then arguments = json.encode(block.input) end
+            local call_id = (type(block.id) == "string" and block.id ~= "") and block.id or ("toolu_" .. index)
+            calls[#calls + 1] = { id = call_id, name = block.name or "", arguments = arguments ~= "" and arguments or "{}" }
         end
     end
     local reason = state.stop_reason
@@ -251,7 +256,10 @@ end
 --@return string|nil Error message when the body has the usual shape.
 function M.error_message(body)
     local decoded = json.decode(body or "")
-    if type(decoded) == "table" and type(decoded.error) == "table" then return tostring(decoded.error.message) end
+    if type(decoded) == "table" and json.is_object(decoded.error) then
+        local msg = json.value(decoded.error.message)
+        if type(msg) == "string" and msg ~= "" then return msg end
+    end
     return nil
 end
 

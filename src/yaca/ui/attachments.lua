@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-22
+Date: 2026-12-25
 File: attachments.lua
 Description: Per-conversation picture drafts, file and clipboard intake, previews and bounded static illustrations in saved chat history.
 ]]
@@ -77,14 +77,31 @@ end
 --@effect Adjusts layout, pending-work markers and the state of the add button.
 function M.set(view, list)
     if view.images == list then return true end
-    for i = 1, math.max(#view.slots, list and #list or 0) do
+    local previous = view.images
+    local limit = math.max(#view.slots, list and #list or 0)
+    for i = 1, limit do
         local row = view.slots[i] or slot(view, i)
         view.slots[i] = row
         local picture = list and list[i]
         if row.picture ~= picture then
             if picture and not native.ui_picture(row.thumb, picture.bytes, true) then
-                native.ui_show(row.thumb, false)
-                native.ui_show(row.remove, false)
+                -- Roll back any earlier thumbnails modified in this batch so UI slots stay matched to view.images.
+                for j = 1, i do
+                    local back = view.slots[j]
+                    local old = previous and previous[j]
+                    if back.picture ~= old then
+                        if old then
+                            native.ui_picture(back.thumb, old.bytes, true)
+                            native.ui_tip(back.thumb, t("image_preview") .. "    " .. old.width .. " × " .. old.height
+                                .. "    " .. util.format_size(#old.bytes))
+                        else
+                            native.ui_picture(back.thumb, 0)
+                        end
+                        back.picture = old
+                    end
+                    native.ui_show(back.thumb, old ~= nil)
+                    native.ui_show(back.remove, old ~= nil)
+                end
                 return false
             end
             if not picture then native.ui_picture(row.thumb, 0) end

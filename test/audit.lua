@@ -1,8 +1,8 @@
 --[[
 Author: WaterRun
-Date: 2026-12-22
+Date: 2026-12-25
 File: audit.lua
-Description: Exercise portable session adoption, valid Git branch names and partial searches in disposable local directories.
+Description: Exercise portable session adoption, valid Git branch names, partial searches and pre-release security, storage, protocol and scriptlib regressions in disposable local directories.
 ]]
 
 local test, equal, scratch = ...
@@ -83,4 +83,186 @@ test("search identifies excluded subtrees", function()
     assert(not failed and broad:find("partial search") and broad:find("node_modules"), broad)
     local direct, err = tools.search.run({ workspace = root }, { query = "probe-937", path = "node_modules" })
     assert(not err and direct:find("only.log:1: probe-937", 1, true), direct)
+end)
+
+-- Block Windows path aliases (trailing dots/spaces, device prefixes) from bypassing private data isolation.
+--@param none Uses disposable workspace and __yaca__ directories.
+--@return nil No return value.
+--@effect Creates temporary files under scratch and tests containment predicates.
+--@error Raises if any alias bypasses protection or an unrelated sibling is falsely blocked.
+test("private data folder alias protection", function()
+    local ws = util.join(scratch, "alias_ws")
+    local data = util.join(ws, "__yaca__")
+    local sibling = util.join(ws, "__yaca__other")
+    assert(fs.mkdirs(data) and fs.mkdirs(sibling))
+    assert(native.fs_write(util.join(data, "config.ini"), "[Yaca]\r\nFormat=2\r\n"))
+    assert(native.fs_write(util.join(sibling, "note.txt"), "ok"))
+    assert(util.is_within(util.join(ws, "__yaca__.\\config.ini"), data))
+    assert(util.is_within(util.join(ws, "__yaca__   \\config.ini"), data))
+    assert(native.fs_within(util.join(ws, "__yaca__.\\config.ini"), data))
+    assert(native.fs_within("\\\\?\\" .. data .. "\\config.ini", data))
+    assert(not util.is_within(util.join(sibling, "note.txt"), data))
+    assert(not native.fs_within(util.join(sibling, "note.txt"), data))
+end)
+
+-- Clear FILE_ATTRIBUTE_READONLY during verified rollback and ignore empty .workspace-lock in empty CONTEXT.
+--@param none Uses disposable directories under scratch.
+--@return nil No return value.
+--@effect Sets and clears read-only attributes on a private test file and loads a clean config.
+--@error Raises if read-only discard fails or an empty CONTEXT lock triggers an archive conflict.
+test("read-only rollback and empty workspace-lock adoption", function()
+    local target = util.join(scratch, "ro_rollback.txt")
+    assert(native.fs_write(target, "immutable"))
+    assert(os.execute('attrib +R "' .. target .. '" >nul 2>&1'))
+    local digest, identity = assert(native.fs_snapshot(target))
+    assert(native.fs_discard_copy(target, identity, digest))
+    assert(not native.fs_stat(target))
+    local empty_data = util.join(scratch, "empty_wlock")
+    assert(fs.mkdirs(util.join(empty_data, "CONTEXT")))
+    assert(native.fs_write(util.join(empty_data, "CONTEXT\\.workspace-lock"), ""))
+    assert(config.load(empty_data))
+end)
+
+-- Verify archive handling for case-differing parents, PK-prefixed tar entries, CLOCK$ and file/dir collisions.
+--@param none Builds minimal USTAR archives in memory and extracts into scratch.
+--@return nil No return value.
+--@effect Creates temporary extracted directories under scratch.
+--@error Raises if valid archives fail or unsafe archive layouts pass inspection.
+test("archive case-insensitive directories, PK tar and collisions", function()
+    local archive = require("yaca.archive")
+    -- Build one 512-byte USTAR header plus padded file payload.
+    --@param name string Archive member name.
+    --@param body string Member content.
+    --@return string Padded tar member bytes.
+    local function tar_entry(name, body)
+        local hdr = name .. string.rep("\0", 100 - #name)
+            .. "0000644\0" .. "0000000\0" .. "0000000\0"
+            .. string.format("%011o\0", #body) .. string.format("%011o\0", 1700000000)
+            .. "        " .. "0" .. string.rep("\0", 100) .. "ustar\0" .. "00" .. string.rep("\0", 247)
+        local sum = 0
+        for i = 1, 512 do sum = sum + hdr:byte(i) end
+        hdr = hdr:sub(1, 148) .. string.format("%06o\0 ", sum) .. hdr:sub(157)
+        return hdr .. body .. string.rep("\0", (512 - (#body % 512)) % 512)
+    end
+    local plan1 = assert(archive.inspect(tar_entry("Foo/a.txt", "1") .. tar_entry("foo/b.txt", "2") .. string.rep("\0", 1024)))
+    local dest1 = util.join(scratch, "arch_case_out")
+    assert(archive.extract(plan1, dest1))
+    equal(native.fs_read(util.join(dest1, "Foo\\a.txt")), "1")
+    equal(native.fs_read(util.join(dest1, "foo\\b.txt")), "2")
+    assert(archive.inspect(tar_entry("PKGBUILD", "pkgname=demo\n") .. string.rep("\0", 1024)))
+    assert(not archive.name("CLOCK$", 0x800))
+    local bad_plan, bad_err = archive.inspect(tar_entry("item", "f") .. tar_entry("item/sub.txt", "s") .. string.rep("\0", 1024))
+    assert(not bad_plan and bad_err == "zip_path")
+end)
+
+-- Detect in-place file rewrites that grow the file while preserving pure append-only tailing.
+--@param none Uses a private multi-page file under scratch.
+--@return nil No return value.
+--@effect Rewrites a temporary file in place using standard I/O.
+--@error Raises if page 2 silently reads shifted bytes after an in-place prepend.
+test("viewer detects in-place growth rewrite", function()
+    local viewer = require("yaca.ui.viewer")
+    local path = util.join(scratch, "grow_inplace.txt")
+    local body = ("line-initial-0123456789\r\n"):rep(6000)
+    assert(native.fs_write(path, body))
+    local doc = { path = path, family = "text", pages = { { offset = 0, line = 0 } } }
+    assert(viewer.page(doc, 1))
+    local handle = assert(io.open(path, "wb"))
+    handle:write("INSERTED!!" .. body)
+    handle:close()
+    local ok, err = viewer.page(doc, 2)
+    assert(not ok and err == "viewer_changed")
+end)
+
+-- Verify protocol adapters, sparse JSON rejection, long URL host validation and btw error cleanup.
+--@param none Runs pure in-memory protocol, JSON, URL and side-question checks.
+--@return nil No return value.
+--@error Raises on regression in error:null handling, sparse encoding or state cleanup.
+test("providers, json, http and btw edge cases", function()
+    local openai = require("yaca.providers.openai")
+    local anthropic = require("yaca.providers.anthropic")
+    local json = require("yaca.json")
+    local http = require("yaca.http")
+    local btw = require("yaca.agent.btw")
+
+    local evs = {}
+    -- Collect emitted stream deltas.
+    --@param event table Delta table emitted by the adapter.
+    --@return nil No return value.
+    local function collect(event) evs[#evs + 1] = event end
+    local st = openai.new_state()
+    equal(openai.feed(st, "message", '{"choices":[{"delta":{"content":"Hi","reasoning_content":"","reasoning":"R"},"finish_reason":""}],"error":null}', collect), nil)
+    equal(#evs, 2)
+    equal(st.stop_reason, nil)
+    local sst = openai.new_state()
+    equal(openai.single(sst, '{"choices":[{"message":{"role":"assistant","content":"Done"},"finish_reason":"stop"}],"error":null}', collect), nil)
+    equal(openai.error_message('{"error":{"message":null}}'), nil)
+    equal(openai.error_message('{"error":{"code":"bad"}}'), nil)
+
+    local ast = anthropic.new_state()
+    equal(anthropic.feed(ast, "content_block_start", '{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"","name":"read","input":null}}', collect), nil)
+    equal(anthropic.feed(ast, "content_block_stop", '{"type":"content_block_stop","index":0}', collect), nil)
+    equal(anthropic.feed(ast, "message_delta", '{"type":"message_delta","delta":{"stop_reason":"tool_use"}}', collect), nil)
+    equal(anthropic.feed(ast, "message_stop", '{"type":"message_stop"}', collect), nil)
+    local reply = assert(anthropic.finish(ast))
+    equal(reply.tool_calls[1].id, "toolu_1")
+    equal(reply.tool_calls[1].arguments, "{}")
+
+    local sparse = { "a", "b", "c", "d" }
+    sparse[2] = nil
+    sparse[6] = "x"
+    assert(not pcall(json.encode, sparse))
+    assert(not http.parse_url("https://" .. string.rep("a", 260) .. ".example.com/"))
+
+    local state = {}
+    -- Dummy callback for btw error-cleanup test.
+    --@param none Unused.
+    --@return nil No return value.
+    local function noop() end
+    assert(not pcall(btw.ask, state, { context_window = 32000 }, {}, "", "q", noop, noop))
+    equal(state.request, nil)
+end)
+
+-- Verify search ReDoS guard, Lua instruction budget under pcall and custom command prefix quoting.
+--@param none Uses disposable workspace and in-memory Lua execution.
+--@return nil No return value.
+--@effect Runs one bounded Lua snippet and one pattern search check.
+--@error Raises if a ReDoS pattern runs, pcall bypasses budget or non-slash prefixes fail.
+test("search ReDoS guard, lua pcall budget and custom prefix literals", function()
+    local commands = require("yaca.commands")
+    local ws = util.join(scratch, "redos_ws")
+    assert(fs.mkdirs(ws))
+    assert(native.fs_write(util.join(ws, "a.txt"), string.rep("a", 34) .. "b\n"))
+    local out, failed = tools.search.run({ workspace = ws }, { path = ".", query = "a*a*a*a*a*a*c", lua_pattern = true })
+    assert(failed and out:find("backtracking", 1, true), out)
+
+    local code = 'local n = 0; while n < 20 do pcall(function() while true do end end); n = n + 1 end; print(n)'
+    local lout, lfail = tools.lua.run({ workspace = ws, lua_budget = 1, lua_libraries = false }, { code = code })
+    assert(lfail and lout:find("instruction budget", 1, true), lout)
+
+    equal(commands.literal("..help", "."), ".help")
+    equal(commands.literal("!!std", "!"), "!std")
+    equal(commands.literal("//help", "/"), "/help")
+end)
+
+-- Verify scriptlib zlib trailing magic, YAML anchor scoping/tags, SQLite depth limit and clock64 bounds.
+--@param none Runs in-memory native library checks.
+--@return nil No return value.
+--@error Raises on regression in zlib, YAML, SQLite expression depth or year-10000 formatting.
+test("scriptlib zlib, yaml, sqlite depth and clock64 bounds", function()
+    local json = require("yaca.json")
+    local zdata = assert(native.script_deflate("hello world", "zlib"))
+    equal(assert(native.script_inflate(zdata .. "\31\139", "zlib")), "hello world")
+
+    assert(not pcall(native.script_yaml_decode, "---\na: &anchor x\n---\nb: *anchor\n", true, json.null))
+    local tagged = assert(native.script_yaml_decode('v: !!int "true"\n', false, json.null))
+    equal(type(tagged.v), "string")
+    equal(tagged.v, "true")
+
+    local db = assert(native.sqlite_open(":memory:", "rwc"))
+    local deep_ok, deep_err = pcall(db.exec, db, "SELECT 1" .. string.rep("+1", 1500))
+    db:close()
+    assert(not deep_ok and tostring(deep_err):find("Expression tree is too large", 1, true), tostring(deep_err))
+
+    assert(not pcall(os.date, "!%Y-%m-%d", 253402300800))
 end)

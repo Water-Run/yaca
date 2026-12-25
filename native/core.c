@@ -1,6 +1,6 @@
 /*
 Author: WaterRun
-Date: 2026-12-21
+Date: 2026-12-25
 File: core.c
 Description: Implements text conversion helpers, the thread-safe event queue that feeds Lua on the UI thread, and the yaca.native module entry point.
 */
@@ -304,7 +304,11 @@ void yaca_event_push(const char *source, int id, const char *type, long long num
     post = 1;
   }
   LeaveCriticalSection(&g_queue_lock);
-  if (post) PostMessageW(g_notify_window, YACA_WM_WAKE, 0, 0);
+  if (post && !PostMessageW(g_notify_window, YACA_WM_WAKE, 0, 0)) {
+    EnterCriticalSection(&g_queue_lock);
+    g_wake_posted = 0;
+    LeaveCriticalSection(&g_queue_lock);
+  }
 }
 
 /* Removes the oldest queued event.
@@ -380,6 +384,11 @@ void yaca_events_dispatch(void)
   unsigned delivered = 0;
   while ((event = pop_event()) != NULL) {
     int base = lua_gettop(L);
+    if (!lua_checkstack(L, 6)) {
+      free(event->data);
+      free(event);
+      continue;
+    }
     lua_pushcfunction(L, handler_traceback);
     lua_rawgeti(L, LUA_REGISTRYINDEX, g_handler_ref);
     lua_createtable(L, 0, 5);

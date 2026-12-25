@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-12
+Date: 2026-12-25
 File: json.lua
 Description: Small JSON encoder and decoder for model protocols and public release responses. Arrays and objects created empty can be marked explicitly so they keep their JSON type.
 ]]
@@ -59,12 +59,13 @@ end
 local function is_array(value)
     local kind = kinds[value]
     if kind then return kind == "array" end
-    local count = 0
+    local count, max_key = 0, 0
     for key in pairs(value) do
         if math.type(key) ~= "integer" or key < 1 then return false end
         count = count + 1
+        if key > max_key then max_key = key end
     end
-    return count > 0 and count == #value
+    return count > 0 and max_key == count
 end
 
 -- Test for a JSON object, including an empty object from the decoder.

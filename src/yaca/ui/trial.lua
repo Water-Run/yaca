@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-23
+Date: 2026-12-25
 File: trial.lua
 Description: Independent short-lived connection chat with bounded memory, streamed text and cancellation. No agent tools, project prompt or transcript files are involved.
 ]]
@@ -125,6 +125,7 @@ function M.open(app, profile)
             native.ui_text(note, t("trial_expired"))
             native.ui_text(intro, t("trial_expired"))
             native.ui_tip(input, t("trial_expired"))
+            if not pending then native.ui_text(view.status, t("trial_expired")) end
         end
         local reverse = app.settings.reverse
         native.ui_reverse(input, reverse)

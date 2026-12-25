@@ -1,6 +1,6 @@
 /*
 Author: WaterRun
-Date: 2026-12-21
+Date: 2026-12-25
 File: net.c
 Description: HTTP/1.1 client over Winsock and statically linked Mbed TLS. Each request runs on a worker thread and streams its response head and decoded body to Lua as events, so TLS 1.2/1.3 works on Windows XP without system TLS.
 */
@@ -147,6 +147,36 @@ static int conn_fail(http_conn *conn, const char *what, int code)
   return -1;
 }
 
+/* Waits until the socket is readable or writable, honouring cancellation and a millisecond budget.
+ * @param conn http_conn* Connection whose socket is polled.
+ * @param write int Non-zero to wait for writability instead of readability.
+ * @param limit_ms int Maximum milliseconds to wait; non-positive uses conn->job->timeout_ms.
+ * @return int result 1 when ready, 0 on timeout or cancellation, -1 on a select failure.
+ */
+static int conn_wait_budget(http_conn *conn, int write, int limit_ms)
+{
+  int budget = limit_ms > 0 ? limit_ms : conn->job->timeout_ms;
+  int waited = 0;
+  while (!conn->job->cancelled) {
+    fd_set set, exceptions;
+    struct timeval slice;
+    int ready;
+    int step = budget - waited;
+    if (step > NET_SLICE_MS) step = NET_SLICE_MS;
+    FD_ZERO(&set);
+    FD_SET(conn->socket, &set);
+    exceptions = set;
+    slice.tv_sec = step / 1000;
+    slice.tv_usec = (step % 1000) * 1000;
+    ready = select(0, write ? NULL : &set, write ? &set : NULL, write ? &exceptions : NULL, &slice);
+    if (ready > 0) return 1;
+    if (ready < 0) return -1;
+    waited += step;
+    if (waited >= budget) return 0;
+  }
+  return 0;
+}
+
 /* Waits until the socket is readable or writable, honouring cancellation and the idle timeout.
  * @param conn http_conn* Connection whose socket is polled.
  * @param write int Non-zero to wait for writability instead of readability.
@@ -154,23 +184,7 @@ static int conn_fail(http_conn *conn, const char *what, int code)
  */
 static int conn_wait(http_conn *conn, int write)
 {
-  int waited = 0;
-  while (!conn->job->cancelled) {
-    fd_set set, exceptions;
-    struct timeval slice;
-    int ready;
-    FD_ZERO(&set);
-    FD_SET(conn->socket, &set);
-    exceptions = set;
-    slice.tv_sec = 0;
-    slice.tv_usec = NET_SLICE_MS * 1000;
-    ready = select(0, write ? NULL : &set, write ? &set : NULL, write ? &exceptions : NULL, &slice);
-    if (ready > 0) return 1;
-    if (ready < 0) return -1;
-    waited += NET_SLICE_MS;
-    if (waited >= conn->job->timeout_ms) return 0;
-  }
-  return 0;
+  return conn_wait_budget(conn, write, 0);
 }
 
 /* Nonblocking receive callback for both plain sockets and Mbed TLS.
@@ -341,7 +355,14 @@ static int conn_connect(http_conn *conn, const char *host, int port)
     snprintf(conn->error, sizeof(conn->error), "cannot resolve %s (error %d)", host, status);
     return -1;
   }
+  DWORD began = GetTickCount();
   for (item = list; item != NULL && !conn->job->cancelled; item = item->ai_next) {
+    DWORD elapsed = GetTickCount() - began;
+    int remaining = conn->job->timeout_ms - (int)elapsed;
+    if (remaining <= 0) {
+      last_error = WSAETIMEDOUT;
+      break;
+    }
     u_long nonblocking = 1;
     SOCKET handle = socket(item->ai_family, item->ai_socktype, item->ai_protocol);
     if (handle == INVALID_SOCKET) {
@@ -358,7 +379,7 @@ static int conn_connect(http_conn *conn, const char *host, int port)
     last_error = status == 0 ? 0 : WSAGetLastError();
     if (last_error == WSAEWOULDBLOCK) {
       int error_size = sizeof(last_error);
-      int ready = conn_wait(conn, 1);
+      int ready = conn_wait_budget(conn, 1, remaining);
       if (ready == 0) last_error = WSAETIMEDOUT;
       else if (ready < 0 || getsockopt(handle, SOL_SOCKET, SO_ERROR, (char *)&last_error, &error_size) != 0)
         last_error = WSAGetLastError();
@@ -410,7 +431,11 @@ static int conn_tunnel(http_conn *conn)
                         open, conn->job->host, close, conn->job->port, open, conn->job->host, close, conn->job->port);
   if (length <= 0 || length >= (int)sizeof(request)) return conn_fail(conn, "host name too long", 0);
   if (conn_write(conn, request, (size_t)length) != 0) return -1;
-  if (conn_head(conn, &head_end) <= 0) return conn_fail(conn, "proxy closed the connection", 0);
+  {
+    int got = conn_head(conn, &head_end);
+    if (got < 0) return -1;
+    if (got == 0) return conn_fail(conn, "proxy closed the connection", 0);
+  }
   if (head_end - conn->start < 12 || conn->buffer[conn->start + 9] != '2') {
     const char *line = conn->buffer + conn->start;
     const char *cr = (const char *)memchr(line, '\r', head_end - conn->start);
@@ -419,7 +444,12 @@ static int conn_tunnel(http_conn *conn)
              (int)(length < 180 ? length : 180), line);
     return -1;
   }
-  conn->start = head_end + 4;
+  /* Reject any unencrypted bytes smuggled after the CONNECT response before TLS begins. */
+  if (head_end + 4 != conn->end) {
+    conn->start = conn->end = 0;
+    return conn_fail(conn, "unexpected data after proxy tunnel response", 0);
+  }
+  conn->start = conn->end = 0;
   return 0;
 }
 
@@ -467,7 +497,9 @@ static int stream_chunked(http_conn *conn)
     size_t line_end;
     long long size;
     char *end_of_number;
-    if (conn_line(conn, &line_end) <= 0) return conn_fail(conn, "connection closed inside a chunk header", 0);
+    int got = conn_line(conn, &line_end);
+    if (got < 0) return -1;
+    if (got == 0) return conn_fail(conn, "connection closed inside a chunk header", 0);
     conn->buffer[line_end] = 0;
     if (!isxdigit((unsigned char)conn->buffer[conn->start])) return conn_fail(conn, "malformed chunk size", 0);
     errno = 0;
@@ -488,7 +520,9 @@ static int stream_chunked(http_conn *conn)
       }
     }
     if (stream_body(conn, size) != 0) return -1;
-    if (conn_line(conn, &line_end) <= 0) return conn_fail(conn, "connection closed after a chunk", 0);
+    got = conn_line(conn, &line_end);
+    if (got < 0) return -1;
+    if (got == 0) return conn_fail(conn, "connection closed after a chunk", 0);
     if (line_end != conn->start) return conn_fail(conn, "missing chunk terminator", 0);
     conn->start = line_end + 2;
   }
@@ -538,7 +572,9 @@ static int read_response(http_conn *conn)
   char value[64];
   char *headers;
   for (;;) {
-    if (conn_head(conn, &head_end) <= 0) return conn_fail(conn, "server closed the connection without a complete response head", 0);
+    int got = conn_head(conn, &head_end);
+    if (got < 0) return -1;
+    if (got == 0) return conn_fail(conn, "server closed the connection without a complete response head", 0);
     if (head_end - conn->start < 12 || strncmp(conn->buffer + conn->start, "HTTP/1.", 7) != 0) {
       return conn_fail(conn, "malformed status line", 0);
     }

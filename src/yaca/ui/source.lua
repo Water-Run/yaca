@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-22
+Date: 2026-12-25
 File: source.lua
 Description: Unicode source buffer with lossless text conversion, delayed syntax coloring, conflict checks and native open and save dialogs, used by the Lua page; the text viewer reuses its lexer.
 ]]
@@ -58,7 +58,7 @@ end
 function M.tokens(text, language)
     local spans, offset = {}, 0
     local state = {}
-    if #text > 131072 then return spans end
+    if #text > 262144 then return spans end
     for line in (text .. "\n"):gmatch("(.-)\n") do
         if #line > 8192 then return {} end
         for _, part in ipairs(ink.line(line, false, true, language, state)) do

@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-15
+Date: 2026-12-25
 File: btw.lua
 Description: One-shot side questions use a bounded snapshot of recent text. The caller owns an independent request, with no agent loop, tool registry, approval grants or session writes.
 ]]
@@ -81,9 +81,9 @@ function M.ask(state, settings, messages, partial, question, delta, finish)
     if state.request or util.trim(question) == "" then return false end
     local free = M.space(settings, question)
     if free == 0 then return false end
+    local options = config.model(settings)
     local request = {}
     state.request = request
-    local options = config.model(settings)
     options.max_tokens = math.min(options.max_tokens > 0 and options.max_tokens or 1024, 1024, free)
     local context = M.excerpt(messages, partial, math.min(12000, settings.context_window, (free - options.max_tokens) * 3))
     local body = (context ~= "" and ("Recent context:\n" .. context .. "\n\n") or "")

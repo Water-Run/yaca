@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-23
+Date: 2026-12-25
 File: sessions.lua
 Description: Private XML contexts in a mirror of the workspace under __yaca__\CONTEXT. A logical path is the address, not a persistent session id. No separate index or credentials are stored.
 ]]
@@ -439,6 +439,7 @@ end
 --@return string|nil Conflict or filesystem diagnostic.
 --@effect Removes the corresponding mirror files only.
 function M.remove_workspace(directory, workspace, expected)
+    xml.release(util.join(physical(directory), "CONTEXT"), true)
     return retire_workspace(directory, workspace, expected)
 end
 
@@ -452,6 +453,7 @@ end
 --@effect Moves private mirror entries only. Neither project directory is a file operation target.
 function M.relocate(directory, workspace, expected, destination)
     if type(destination) ~= "string" or destination == "" then return nil, "workspace_invalid" end
+    xml.release(util.join(physical(directory), "CONTEXT"), true)
     return retire_workspace(directory, workspace, expected, destination)
 end
 
@@ -492,6 +494,7 @@ local function checkpoint(directory, session, name, generation, now, ref)
         local problem
         path, problem = resolve(directory, document.id, false)
         if not path then return nil, problem end
+        xml.release(path)
         return native.fs_checkpoint(path, bytes, document.revision)
     end
     if not media.attached(directory) then return nil, media.error() end
@@ -546,6 +549,7 @@ function M.save(data_dir, session, requested, background, expected)
     end
     local prior, err, stored = resolve(data_dir, id, generation == 1, false, generation == 1)
     if not prior then return nil, err end
+    xml.release(prior)
     local workspace = session.workspace
     if stored and stored ~= directory then
         local actual = M.location(stored .. "\\workspace-check")
@@ -875,6 +879,7 @@ function M.delete(data_dir, expected)
         --@return string|nil Conflict or I/O diagnostic.
         --@effect Removes verified files only and discards the potentially stale catalog entry.
         local function remove()
+            xml.release(path)
             catalog[path] = nil
             if expected.hash then
                 local parent = util.dirname(path)

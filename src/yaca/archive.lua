@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-23
+Date: 2026-12-25
 File: archive.lua
 Description: Bounded ZIP directory reader and extraction into a new sibling staging directory. Checks member names, local headers, attributes and checksums before publication.
 ]]
@@ -17,7 +17,7 @@ local function normal(part)
     if part == "" or #part > 255 or part:find('[%c<>:"/\\|?*]') or part:find("[. ]$") then return false end
     local stem = part:match("^[^.]*"):upper():gsub(" +$", "")
     return not (stem == "NUL" or stem == "AUX" or stem == "PRN" or stem == "CON" or stem == "CONIN$"
-        or stem == "CONOUT$" or stem:match("^COM%d$") or stem:match("^LPT%d$") or
+        or stem == "CONOUT$" or stem == "CLOCK$" or stem:match("^COM%d$") or stem:match("^LPT%d$") or
         stem:match("^COM\194[\185\178\179]$") or stem:match("^LPT\194[\185\178\179]$"))
 end
 
@@ -46,6 +46,25 @@ function M.name(raw, flags, legacy)
     return (path:gsub("/", "\\")), dir
 end
 
+-- Record one validated archive path and reject case-insensitive duplicate or file/directory collisions.
+--@param seen table Map of lower-case entry paths to "file" or "dir".
+--@param path string Normalized Windows relative path.
+--@param directory boolean True for a directory entry.
+--@return boolean True when the entry does not collide with prior entries or their ancestor directories.
+--@effect Updates seen with path and all implied ancestor directories.
+local function reserve_path(seen, path, directory)
+    local key = path:lower()
+    if seen[key] then return false end
+    local prefix = ""
+    for part in path:gmatch("([^\\]+)\\") do
+        prefix = prefix == "" and part:lower() or (prefix .. "\\" .. part:lower())
+        if seen[prefix] == "file" then return false end
+        seen[prefix] = "dir"
+    end
+    seen[key] = directory and "dir" or "file"
+    return true
+end
+
 -- Inspect the same immutable snapshot using the built-in RAR, Cabinet and tar readers.
 --@param bytes string Complete compressed input bounded by the caller.
 --@return table|nil Validated listing and original bytes for a separate extraction pass.
@@ -65,8 +84,7 @@ local function inspect_stream(bytes)
         local relative = raw:gsub("^%./", "")
         local path = M.name(relative, 0x800)
         local root = relative == "" and directory
-        if not root and (not path or seen[path:lower()]) then return nil, "zip_path" end
-        if not root then seen[path:lower()] = true end
+        if not root and (not path or not reserve_path(seen, path, directory)) then return nil, "zip_path" end
         rows[#rows + 1] = { path = root and "." or path, source = raw, directory = directory, size = size }
         total = total + size
     end
@@ -80,7 +98,8 @@ end
 --@return string|nil Short localized error key without the untrusted entry name.
 function M.inspect(bytes, legacy)
     if #bytes > M.input then return nil, "zip_limit" end
-    if bytes:sub(1, 2) ~= "PK" then return inspect_stream(bytes) end
+    local head4 = bytes:sub(1, 4)
+    if head4 ~= "PK\3\4" and head4 ~= "PK\5\6" and head4 ~= "PK\7\8" then return inspect_stream(bytes) end
     local at = math.max(1, #bytes - 65557 + 1)
     while true do
         at = bytes:find("PK\5\6", at, true)
@@ -111,8 +130,7 @@ function M.inspect(bytes, legacy)
         if name_size ~= n or local_flags ~= flags or local_method ~= method or data - 1 + compressed > offset or
             bytes:sub(pos + 31, pos + 30 + n) ~= raw then return nil, "zip_bad" end
         local path, directory = M.name(raw, flags, legacy)
-        if not path or names[path:lower()] or directory and plain ~= 0 then return nil, "zip_path" end
-        names[path:lower()] = true
+        if not path or directory and plain ~= 0 or not reserve_path(names, path, directory) then return nil, "zip_path" end
         rows[i] = { path = path, directory = directory, size = plain, offset = data,
             stored = compressed, method = method, crc = crc }
         sum = sum + plain
@@ -144,18 +162,20 @@ function M.extract(archive, destination, progress)
     end
     local root = util.join(parent, "yaca-unzip-" .. util.hex(native.random_bytes(8)))
     if not native.fs_mkdir(root, true) then return nil, "zip_folder" end
-    local created, dirs, counts = {}, {}, {}
+    local created, dirs, counts, dir_paths = {}, {}, {}, {}
     -- Record the identity once, before allowing progress callbacks to run.
     --@param path string Newly created directory in the staging tree.
     --@return boolean Whether its identity could be recorded.
     --@effect Records ownership even when metadata cannot be read, so cleanup fails closed.
     local function remember(path)
+        local key = path:lower()
         local identity = native.fs_identity(path)
         created[#created + 1] = { path = path, selection = identity }
-        dirs[path] = identity
-        counts[path] = 0
-        if path ~= root then
-            local above = util.dirname(path)
+        dirs[key] = identity
+        dir_paths[key] = path
+        counts[key] = 0
+        if key ~= root:lower() then
+            local above = util.dirname(path):lower()
             counts[above] = counts[above] + 1
         end
         return identity ~= nil
@@ -166,8 +186,9 @@ function M.extract(archive, destination, progress)
     --@param path string Staging directory already in the journal.
     --@return boolean True only for the same ordinary directory.
     local function intact(path)
-        local entry = dirs[path] and native.fs_stat(path)
-        return not not (entry and entry.dir and not entry.reparse and native.fs_identity(path) == dirs[path])
+        local key = path:lower()
+        local entry = dirs[key] and native.fs_stat(dir_paths[key] or path)
+        return not not (entry and entry.dir and not entry.reparse and native.fs_identity(dir_paths[key] or path) == dirs[key])
     end
 
     -- Create each new component exactly once and refuse substituted parents.
@@ -175,7 +196,8 @@ function M.extract(archive, destination, progress)
     --@return boolean True after establishing ownership.
     --@effect Creates a missing component and records its identity.
     local function ensure(path)
-        if dirs[path] then return intact(path) end
+        local key = path:lower()
+        if dirs[key] then return intact(path) end
         return not not (native.fs_mkdir(path, true) and remember(path))
     end
 
@@ -217,7 +239,7 @@ function M.extract(archive, destination, progress)
                 local entry = native.fs_stat(path)
                 local record = { path = path, digest = native.sha256(raw) }
                 created[#created + 1] = record
-                local above = util.dirname(path)
+                local above = util.dirname(path):lower()
                 counts[above] = counts[above] + 1
                 if not entry or not identity or entry.reparse or entry.dir then return nil, "zip_folder" end
                 record.selection = identity .. entry.stamp
@@ -233,8 +255,9 @@ function M.extract(archive, destination, progress)
             elseif not intact(record.path) then return nil, "zip_folder" end
         end
         -- Every expected name was verified above. An extra child makes the staged tree foreign.
-        for path, count in pairs(counts) do
-            local entries = intact(path) and native.fs_list(path)
+        for key, count in pairs(counts) do
+            local dir = dir_paths[key]
+            local entries = intact(dir) and native.fs_list(dir)
             if not entries or #entries ~= count then return nil, "zip_folder" end
         end
         if not native.fs_rename(root, destination) then return nil, "zip_folder" end

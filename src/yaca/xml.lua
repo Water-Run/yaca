@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-23
+Date: 2026-12-25
 File: xml.lua
 Description: Bounded reader for the element-only YacaContext profile, with text or Base64 leaves. DTDs, external entities, processing instructions and mixed content are not supported.
 ]]
@@ -10,6 +10,29 @@ local util = require("yaca.util")
 local M = {}
 
 M.LIMIT = 32 * 1024 * 1024
+local active_readers = {}
+
+-- Close any suspended cooperative reader handles targeting path or a path below it before writes.
+--@param target string Absolute XML file path or directory prefix.
+--@param prefix boolean|nil True to release every open reader below target.
+--@return nil No return value.
+--@effect Marks matching readers cancelled and closes their file handles immediately.
+function M.release(target, prefix)
+    if not target then return end
+    local key = util.normalize(target):lower()
+    for reader in pairs(active_readers) do
+        local match = reader.key == key or (prefix and util.is_within(reader.path, target))
+        if match then
+            reader.aborted = true
+            active_readers[reader] = nil
+            if reader.file then
+                local handle = reader.file
+                reader.file = nil
+                pcall(handle.close, handle)
+            end
+        end
+    end
+end
 
 -- Encode one leaf and retain non-XML control bytes with the historical Base64 carrier.
 --@param name string Trusted internal element name.
@@ -73,7 +96,27 @@ end
 --@error Propagates read, parser and byte-carrier errors.
 function M.read(path, hash_only, progress)
     local file <close> = assert(native.fs_open_read(path))
-    local root, digest, encoded = native.xml_parse(file, hash_only, false, progress)
+    local entry = progress and { path = path, key = util.normalize(path):lower(), file = file, aborted = false } or nil
+    local wrapped = progress
+    if entry then
+        active_readers[entry] = true
+        -- Wrap cooperative yield callbacks so a writer can close the handle safely before MoveFileExW.
+        --@param none Captures the active reader record and caller progress callback.
+        --@return nil No return value.
+        --@error Raises "cancelled" when a foreground write closed this reader's handle during a yield.
+        wrapped = function()
+            if entry.aborted then error("cancelled", 0) end
+            progress()
+            if entry.aborted then error("cancelled", 0) end
+        end
+    end
+    local ok, root, digest, encoded = pcall(native.xml_parse, file, hash_only, false, wrapped)
+    if entry then
+        active_readers[entry] = nil
+        entry.file = nil
+    end
+    pcall(file.close, file)
+    if not ok then error(root, 0) end
     if hash_only then return nil, digest end
     return unpack_document(root, digest, encoded, progress)
 end

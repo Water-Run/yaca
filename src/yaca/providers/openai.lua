@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-23
+Date: 2026-12-25
 File: openai.lua
 Description: OpenAI Chat Completions protocol adapter: maps yaca messages and tools to the wire format and folds streamed chunks into text, reasoning and tool calls. Works with most OpenAI-compatible services and local servers.
 ]]
@@ -101,7 +101,12 @@ function M.feed(state, event_name, data, emit)
     if state.done then return "Unexpected data after completion." end
     local chunk, err = json.decode(data)
     if not json.is_object(chunk) then return err or "Invalid Chat Completions event." end
-    if type(chunk.error) == "table" then return tostring(chunk.error.message or data) end
+    if json.is_object(chunk.error) then
+        local msg = json.value(chunk.error.message)
+        return type(msg) == "string" and msg ~= "" and msg or data
+    elseif type(chunk.error) == "string" and chunk.error ~= "" then
+        return chunk.error
+    end
     if type(chunk.usage) == "table" then
         state.usage.input = tokens(chunk.usage.prompt_tokens) or state.usage.input
         state.usage.output = tokens(chunk.usage.completion_tokens) or state.usage.output
@@ -119,7 +124,9 @@ function M.feed(state, event_name, data, emit)
         state.text[#state.text + 1] = content
         emit({ type = "text", text = content })
     end
-    local reasoning = json.value(delta.reasoning_content) or json.value(delta.reasoning)
+    local reasoning_content = json.value(delta.reasoning_content)
+    local reasoning = (type(reasoning_content) == "string" and reasoning_content ~= "") and reasoning_content
+        or json.value(delta.reasoning)
     if type(reasoning) == "string" and reasoning ~= "" then
         if state.keep_continuation then state.continuation[#state.continuation + 1] = reasoning end
         emit({ type = "reasoning", text = reasoning })
@@ -158,7 +165,7 @@ function M.feed(state, event_name, data, emit)
         end
     end
     local finish = json.value(choice.finish_reason)
-    if type(finish) == "string" then state.stop_reason = finish end
+    if type(finish) == "string" and finish ~= "" then state.stop_reason = finish end
     return nil
 end
 
@@ -171,7 +178,10 @@ end
 function M.single(state, body, emit)
     local chunk, err = json.decode(body)
     if not json.is_object(chunk) then return err or "Invalid Chat Completions response." end
-    if json.value(chunk.error) then return M.error_message(body) or "Chat Completions request failed." end
+    if json.is_object(chunk.error) or (type(chunk.error) == "string" and chunk.error ~= "") then
+        return M.error_message(body) or "Chat Completions request failed."
+    end
+    chunk.error = nil
     local choice = type(chunk.choices) == "table" and chunk.choices[1]
     local message = type(choice) == "table" and choice.message
     if not json.is_object(message) or message.role ~= "assistant" or type(choice.finish_reason) ~= "string" then
@@ -233,8 +243,12 @@ end
 --@return string|nil Error message when the body has the usual shape.
 function M.error_message(body)
     local decoded = json.decode(body or "")
-    if type(decoded) == "table" and type(decoded.error) == "table" then return tostring(decoded.error.message) end
-    if type(decoded) == "table" and type(decoded.error) == "string" then return decoded.error end
+    if type(decoded) == "table" and json.is_object(decoded.error) then
+        local msg = json.value(decoded.error.message)
+        if type(msg) == "string" and msg ~= "" then return msg end
+        return nil
+    end
+    if type(decoded) == "table" and type(decoded.error) == "string" and decoded.error ~= "" then return decoded.error end
     return nil
 end
 

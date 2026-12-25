@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-22
+Date: 2026-12-25
 File: util.lua
 Description: Pure string and Windows path helpers shared by the agent, tools and user interface. No I/O.
 ]]
@@ -162,12 +162,30 @@ function M.canonical(path)
     return prefix .. "\\" .. table.concat(parts, "\\")
 end
 
+-- Strip trailing dots and spaces Windows ignores on path segments when comparing containment.
+--@param path string Normalized path.
+--@return string Lower-case path with per-segment trailing dots and spaces removed.
+local function containment_key(path)
+    local normalized = M.normalize(path):lower()
+    local prefix, rest = normalized:match("^(%a:\\)(.*)$")
+    if not prefix then prefix, rest = normalized:match("^(\\\\[^\\]+\\[^\\]+\\?)(.*)$") end
+    if not prefix then return normalized end
+    local parts = {}
+    for part in rest:gmatch("[^\\]+") do
+        local clean = part:gsub("[. ]+$", "")
+        if clean ~= "" then parts[#parts + 1] = clean end
+    end
+    if #parts == 0 then return prefix end
+    if prefix:sub(-1) ~= "\\" then prefix = prefix .. "\\" end
+    return prefix .. table.concat(parts, "\\")
+end
+
 -- Tell whether a path lies inside a directory (case-insensitive, as Windows paths are).
 --@param path string Canonical absolute path.
 --@param root string Canonical absolute directory.
 --@return boolean True when path equals root or is below it.
 function M.is_within(path, root)
-    local lower_path, lower_root = path:lower(), M.normalize(root):lower()
+    local lower_path, lower_root = containment_key(path), containment_key(root)
     if lower_path == lower_root then return true end
     if lower_root:sub(-1) ~= "\\" then lower_root = lower_root .. "\\" end
     return lower_path:sub(1, #lower_root) == lower_root

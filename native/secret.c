@@ -1,6 +1,6 @@
 /*
 Author: WaterRun
-Date: 2026-12-15
+Date: 2026-12-25
 File: secret.c
 Description: Optional current-user Windows protection and portable password envelopes. PBKDF2-HMAC-SHA256 and AES-256-GCM run on a worker without entering the Lua state.
 */
@@ -200,10 +200,16 @@ static int start_secret(lua_State *L)
 /* Register optional OS protection and portable authenticated encryption.
  * @param L lua_State* Native module table on top of the Lua stack.
  * @return void result No return value.
- * @effect Publishes the two protection functions and the portable key capacity in bytes.
+ * @effect Initializes Mbed TLS AES tables on the main thread and publishes the protection functions.
  */
 void yaca_open_secret(lua_State *L)
 {
+  /* Warm up Mbed TLS static AES tables before any worker thread uses AES concurrently. */
+  mbedtls_gcm_context warm;
+  unsigned char zero[32] = {0};
+  mbedtls_gcm_init(&warm);
+  (void)mbedtls_gcm_setkey(&warm, MBEDTLS_CIPHER_ID_AES, zero, 256);
+  mbedtls_gcm_free(&warm);
   lua_pushcfunction(L, windows_secret);
   lua_setfield(L, -2, "secret_windows");
   lua_pushcfunction(L, start_secret);
