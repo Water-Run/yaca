@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-22
+Date: 2026-12-25
 File: terminal.lua
 Description: Manual, local line terminal with one persistent process per selected Windows interpreter. No commands or output are added to a model session or saved to disk.
 ]]
@@ -9,16 +9,16 @@ local native = require("yaca.native")
 local kit = require("yaca.ui.kit")
 local sched = require("yaca.sched")
 local util = require("yaca.util")
+local codec = require("yaca.text")
 local ink = require("yaca.ui.ink")
 local t = require("yaca.i18n").t
 local M = {}
 
--- Normalize line endings, strip console control sequences and handle legacy OEM output.
---@param text string Bounded byte batch from the local shell.
+-- Normalize line endings, strip console control sequences and decode each line on its own.
+--@param bytes string Bounded byte batch from the local shell.
 --@return string Displayable UTF-8.
-local function decode(text)
-    local value = utf8.len(text) and text or native.text_decode(text, "oem")
-    return util.lf(util.valid_utf8(value:gsub("\27%[[%d;?]*[a-zA-Z]", ""):gsub("%z", "")))
+local function decode(bytes)
+    return util.lf(util.valid_utf8((codec.console(bytes):gsub("\27%[[%d;?]*[a-zA-Z]", ""))))
 end
 
 -- Count RichEdit character positions in UTF-8 text whose line endings have already been normalized.
@@ -216,17 +216,20 @@ function M.create(owner, form, app, names, installed)
         end
     end
 
-    -- Flush pending bytes at an idle boundary or before a session exit.
+    -- Show the bytes received so far. A character that is still being written waits for its remaining bytes.
     --@param row table Shell whose private buffer is ready.
+    --@param all boolean|nil True before an exit, a notice or a new command, when nothing may be held back.
     --@return nil No return value.
-    --@effect Stops its one-shot timer and appends complete received chunks.
-    local function flush(row)
+    --@effect Stops its one-shot timer and appends complete received characters.
+    local function flush(row, all)
         if row.timer then row.timer() row.timer = nil end
         if #row.chunks > 0 then
-            local text = decode(table.concat(row.chunks))
+            local bytes = table.concat(row.chunks)
+            local held = all and 0 or codec.unfinished(bytes)
+            local text = decode(bytes:sub(1, #bytes - held))
             if row.marker then text = text:gsub("\n?" .. row.marker, "") end
             append(row, text)
-            row.chunks = {}
+            row.chunks = held > 0 and { bytes:sub(-held) } or {}
         end
     end
 
@@ -262,11 +265,11 @@ function M.create(owner, form, app, names, installed)
             elseif event.type == "sent" then
                 row.writing = nil
                 if event.number == 0 then append(row, t("terminal_end", 1) .. "\n", ink.red) end
-            elseif event.type == "limit" then flush(row) append(row, t("terminal_limit") .. "\n", ink.red)
+            elseif event.type == "limit" then flush(row, true) append(row, t("terminal_limit") .. "\n", ink.red)
             elseif event.type == "exit" then
                 sched.off("proc", id)
                 row.id, row.writing = nil, nil
-                flush(row)
+                flush(row, true)
                 if event.data == "cancelled-tree" then append(row, t("process_tree_check") .. "\n", ink.red) end
                 append(row, "\n" .. t("terminal_end", event.number) .. "\n", event.number == 0 and ink.green or ink.red)
             end
@@ -295,7 +298,7 @@ function M.create(owner, form, app, names, installed)
         local ok, reason = native.proc_write(row.id, bytes .. "\r\n")
         if not ok then append(row, tostring(reason) .. "\n", ink.red) return end
         row.writing = true
-        flush(row)
+        flush(row, true)
         native.ui_terminal(console, "edit", "")
         append(row, (row.log ~= "" and row.log:sub(-1) ~= "\n" and "\n" or "") .. row.prompt .. text .. "\n", "command")
         if text ~= "" and row.history[#row.history] ~= text then

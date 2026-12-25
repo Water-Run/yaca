@@ -163,6 +163,10 @@ To quit, choose **File > Exit**. **File > Restart application** reopens
 the current saved chat after the restart. The tray icon and the close
 button are configured in **Settings > General**.
 
+If you log off or shut down while a task is running or a draft is unsent,
+Windows lists yaca with the reason and lets you decide whether to go on.
+Windows XP cancels the request instead, and yaca then shows the reason.
+
 
 3. Connecting a model
 ---------------------

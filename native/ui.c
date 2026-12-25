@@ -3468,6 +3468,9 @@ static void reveal_field(HWND form, HWND field)
 static UINT taskbar_created;
 static HWND tray_owner;
 static int tray_enabled, tray_visible, tray_hide;
+/* Frame with work that a logoff would discard, and whether Windows displays the reason itself. */
+static HWND session_owner;
+static int session_shown;
 
 /* Maintain a notification icon only while the user has minimized to the tray.
  * @param owner HWND Main application frame.
@@ -3609,6 +3612,43 @@ static int l_ui_tray(lua_State *L)
     free(notice);
   }
   lua_pushboolean(L, !tray_enabled || tray_visible);
+  return 1;
+}
+
+/* Give the reason that Windows shows when a program holds up a logoff. Available since Windows Vista.
+ * @param window HWND Top-level window of the calling thread.
+ * @param reason LPCWSTR Text of at most 256 characters.
+ * @return BOOL result Nonzero when the reason was recorded.
+ */
+typedef BOOL (WINAPI *block_reason_fn)(HWND window, LPCWSTR reason);
+
+/* Withdraw the reason recorded for a window.
+ * @param window HWND Top-level window of the calling thread.
+ * @return BOOL result Nonzero when a reason was removed.
+ */
+typedef BOOL (WINAPI *unblock_reason_fn)(HWND window);
+
+/* Lua: ui_session_guard(root, reason?) asks for confirmation before Windows ends the session.
+ * @param L lua_State* Frame handle and a short reason, or nil when nothing would be lost.
+ * @return int result One boolean: true when Windows itself will show the reason.
+ * @effect Answers later logoff requests. Older systems receive no reason and send an "end_session" event instead.
+ * @error Raises for an unknown frame or invalid UTF-8.
+ */
+static int l_ui_session_guard(lua_State *L)
+{
+  HWND window = check_handle(L, 1)->window;
+  WCHAR *reason = lua_isnoneornil(L, 2) ? NULL : yaca_check_wide(L, 2);
+  HMODULE user = GetModuleHandleW(L"user32.dll");
+  block_reason_fn block = (block_reason_fn)(void *)GetProcAddress(user, "ShutdownBlockReasonCreate");
+  unblock_reason_fn unblock = (unblock_reason_fn)(void *)GetProcAddress(user, "ShutdownBlockReasonDestroy");
+  session_shown = 0;
+  if (block && unblock) {
+    unblock(window);
+    session_shown = reason && block(window, reason);
+  }
+  session_owner = reason ? window : NULL;
+  free(reason);
+  lua_pushboolean(L, session_shown);
   return 1;
 }
 
@@ -4423,6 +4463,13 @@ static LRESULT CALLBACK top_proc(HWND window, UINT message, WPARAM wparam, LPARA
       repaint_gaze(window, 1);
     }
     break;
+  case WM_QUERYENDSESSION:
+    /* Windows ignores the answer to a critical request (0x40000000) and expects it without delay. */
+    if (window == session_owner && !(lparam & 0x40000000)) {
+      if (!session_shown) yaca_event_push("ui", id, "end_session", 0, NULL, 0);
+      return FALSE;
+    }
+    break;
   case WM_CLOSE:
     if (window == tray_owner && tray_hide) {
       int available = tray_icon(window, 1, NULL);
@@ -4437,6 +4484,7 @@ static LRESULT CALLBACK top_proc(HWND window, UINT message, WPARAM wparam, LPARA
     yaca_menu_release(window);
     if (id && g_handles[id].kind == UI_WINDOW) yaca_surface_reset();
     if (tray_owner == window) { tray_icon(window, 0, NULL); tray_owner = NULL; tray_enabled = tray_hide = 0; }
+    if (session_owner == window) session_owner = NULL;
     if (g_active_top == window) g_active_top = NULL;
     if (gaze_root == window) gaze_root = NULL;
     break;
@@ -9507,6 +9555,7 @@ static const luaL_Reg ui_functions[] = {
   {"ui_tokens", l_ui_tokens},
   {"ui_instance", l_ui_instance},
   {"ui_tray", l_ui_tray},
+  {"ui_session_guard", l_ui_session_guard},
   {"ui_manual", l_ui_manual},
   {"ui_picture", l_ui_picture},
   {"ui_reading", l_ui_reading},

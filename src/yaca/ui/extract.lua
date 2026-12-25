@@ -54,6 +54,7 @@ function M.show(owner, initial)
     --@effect Enables cancellation and protects the destination while busy.
     local function busy(running)
         owner.running = running
+        kit.work()
         native.ui_enable(open, not running)
         native.ui_enable(encoding, not running and bytes ~= nil and bytes:sub(1, 2) == "PK")
         native.ui_enable(output, not running and snapshot ~= nil)

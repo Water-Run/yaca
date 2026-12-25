@@ -101,28 +101,6 @@ local function display(context, path)
     return path
 end
 
--- Decode console output. Tools on one machine may answer in UTF-8, the OEM code page or UTF-16.
---@param bytes string Raw bytes from the merged output pipe.
---@return string UTF-8 text without NUL characters.
-local function console_text(bytes)
-    if bytes:sub(1, 2) == "\255\254" then bytes = bytes:sub(3) end
-    if bytes:find("^[\t\r\n -~]%z") and #bytes % 2 == 0 and #bytes <= 8388608 then
-        -- sfc and wsl write UTF-16 LE even to a pipe.
-        local wide = native.text_utf16(bytes, false, false)
-        if wide then return wide end
-    end
-    if bytes:find("\0", 1, true) then bytes = bytes:gsub("%z", "") end
-    if utf8.len(bytes) then return bytes end
-    -- A single legacy line must not turn the UTF-8 around it into garbage, so decide line by line. Two-byte
-    -- UTF-8 is too weak a sign against a double-byte code page: require one longer sequence.
-    --@param line string One line with bytes above ASCII.
-    --@return string|nil Decoded line, or nil to keep the bytes.
-    return (bytes:gsub("[^\n]*[\128-\255][^\n]*", function(line)
-        if utf8.len(line) and line:find("[\224-\244]") then return nil end
-        return native.text_decode(line, "oem")
-    end))
-end
-
 -- Run a child process from a scheduled coroutine and collect its output.
 --@param context table Tool context: set_canceller(fn) lets the agent stop the process.
 --@param command_line string Full command line for CreateProcess.
@@ -168,9 +146,9 @@ local function run_process(context, command_line, directory, timeout_seconds, so
     local text = table.concat(head)
     if omitted then
         -- The cut can fall inside a character. Neither edge survives the later clipping to the result limit.
-        text = console_text((text:gsub("[\192-\247][\128-\191]*$", ""))) .. "\n[... " .. omitted ..
-            " bytes of output omitted ...]\n" .. console_text((table.concat(tail):gsub("^[\128-\191]+", "")))
-    else text = console_text(text) end
+        text = codec.console((text:gsub("[\192-\247][\128-\191]*$", ""))) .. "\n[... " .. omitted ..
+            " bytes of output omitted ...]\n" .. codec.console((table.concat(tail):gsub("^[\128-\191]+", "")))
+    else text = codec.console(text) end
     text = util.lf(util.valid_utf8(text))
     if note == "cancelled-tree" then
         note = "cancelled"

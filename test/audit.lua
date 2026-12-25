@@ -267,3 +267,26 @@ test("scriptlib zlib, yaml, sqlite depth and clock64 bounds", function()
 
     assert(not pcall(os.date, "!%Y-%m-%d", 253402300800))
 end)
+
+-- Split mixed console output at every byte and compare the joined batches with the whole text.
+--@param none Uses UTF-8 text and, where the console code page has double-byte characters, a legacy line.
+--@return nil No return value.
+--@error Raises when a batch boundary garbles a character or a complete legacy line is held back.
+test("console output cut inside a character", function()
+    local codec = require("yaca.text")
+    local whole = "进度：磁盘检查 50%\r\n第二行没有错误\r\n"
+    for cut = 1, #whole - 1 do
+        local first = whole:sub(1, cut)
+        local held = codec.unfinished(first)
+        assert(held >= 0 and held <= 3, "held " .. held)
+        equal(codec.console(first:sub(1, #first - held)) .. codec.console(first:sub(#first - held + 1) .. whole:sub(cut + 1)), whole)
+    end
+    equal(codec.unfinished("plain text"), 0)
+    equal(codec.unfinished("C:\\>"), 0)
+    equal(codec.unfinished("done \240\159\152"), 3)
+    local legacy = native.text_ansi("找不到文件", 936)
+    if not legacy or native.text_decode(legacy, "oem") ~= "找不到文件" then return end
+    equal(codec.unfinished(legacy), 0)
+    for cut = 1, #legacy - 1 do equal(codec.unfinished("dir: " .. legacy:sub(1, cut)), cut % 2) end
+    equal(codec.console("第一行正常\n" .. legacy .. "\n第三行正常"), "第一行正常\n找不到文件\n第三行正常")
+end)

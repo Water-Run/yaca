@@ -319,6 +319,32 @@ local function sync(chat)
     chat.window.effects = not chat.window.reduced
 end
 
+-- Tell Windows whether logging off now would lose running work, a draft, a script or an unsaved reply.
+--@param host table Outer application with all open pages.
+--@return nil No return value.
+--@effect Records or withdraws the reason only when it changes. Nothing is stopped or saved here.
+local function protect(host)
+    if host.quitting then return end
+    local busy, kept = {}, {}
+    for _, tab in ipairs(host.tabs.items) do
+        local chat = tab.chat
+        if chat and chat.agent and not chat.closed then
+            local name = chat.session.title ~= "" and chat.session.title or chat.start_title
+            if chat.agent.running then busy[#busy + 1] = name
+            elseif chat.session.unsaved or chat.window.images or native.ui_text(chat.window.input) ~= "" then kept[#kept + 1] = name end
+        elseif tab.key == "zip" and tab.running then busy[#busy + 1] = tab.title end
+    end
+    local script = preferences.find(host, "lua")
+    if script and script.running then busy[#busy + 1] = t("lua_title")
+    elseif script and script.dirty then kept[#kept + 1] = t("lua_title") end
+    local reason
+    if #busy > 0 then reason = t("end_busy", (util.truncate(table.concat(busy, ", "), 160)))
+    elseif #kept > 0 then reason = t("end_kept", (util.truncate(table.concat(kept, ", "), 160))) end
+    if reason == host.end_reason then return end
+    host.end_reason = reason
+    native.ui_session_guard(host.root, reason)
+end
+
 -- Update tab title and status for a chat, including a background approval or finished answer.
 --@param app table Conversation state, never the currently selected tab by implication.
 --@param state string|nil Optional task status.
@@ -374,6 +400,7 @@ local function refresh(app, state)
     tabs.caption(tab, title, symbol, flag == "tab_wait" or flag == "tab_review" or flag == "tab_error")
     if tab.selected then menu_state(app.host) end
     if app.nav_flag ~= flag then app.nav_flag = flag navigation.paint(app.host) end
+    protect(app.host)
 end
 
 -- Retire a pending review without implicitly answering it, including during cancellation.
@@ -772,8 +799,9 @@ local function use_session(app, session, listed)
         -- Update only cached labels when a draft starts or clears, including a local command from another page.
         --@param none Reads the owning chat's persisted identity.
         --@return nil No return value.
-        --@effect Refreshes the lists and the existing tree without rescanning the workspace.
+        --@effect Refreshes the lists, the existing tree and the logoff answer without rescanning the workspace.
         draft = function()
+            if not chat.closed then protect(app) end
             if not chat.closed and chat.agent and #session.messages > 0 and not chat.agent.running then
                 navigation.paint(app)
             end
@@ -1173,6 +1201,7 @@ local function discard(chat)
     tabs.remove(chat.tab)
     if chat.listed and not chat.session.generation then navigation.drafts(chat.host) end
     menu_state(chat.host)
+    protect(chat.host)
 end
 
 -- Close one tab, never mistaking a background tab's cross for the selected tab.
@@ -2129,6 +2158,20 @@ function M.start(argv)
             local tab = tabs.find(app.tabs, key)
             if tab and tab.body then kit.dispatch({ id = tab.body, type = "time_change" }) end
         end
+    end)
+    -- Follow work on pages outside the conversations.
+    --@param none Captures the main frame.
+    --@return nil No return value.
+    --@effect Updates the logoff answer when an extraction or a manual script starts, ends or changes.
+    kit.work_changed = function() protect(app) end
+    -- Explain a logoff that was held up. Newer systems show the reason themselves and never send this.
+    --@param event table Main window notification.
+    --@return nil No return value.
+    --@effect Restores the frame and shows one message. The user decides whether to stop and log off again.
+    kit.on(app.root, "end_session", function(event)
+        if app.quitting or not app.end_reason then return end
+        native.ui_show(app.root, true)
+        native.ui_message(app.root, t("app_title"), t("end_session", app.end_reason), "info")
     end)
     require("yaca.ui.instance").bind(app, M.VERSION, started, window.MENU.exit)
     -- Dispatch one external activation target once no modal dialog is blocking the frame.

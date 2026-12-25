@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-15
+Date: 2026-12-25
 File: runtime.lua
 Description: Interpreter preferences and a manual Lua console. A task in the editor runs from the displayed snapshot and holds no connection to the model or an agent session.
 ]]
@@ -210,6 +210,7 @@ function M.lua(owner, app, saved)
     --@effect Changes availability and marks the activity for exit confirmation.
     local function busy(value)
         owner.running = value
+        kit.work()
         if closed then return end
         for _, id in ipairs({ open, syntax, run, directory, buffer.edit }) do native.ui_enable(id, not value) end
         native.ui_enable(stop, value)
@@ -275,6 +276,7 @@ function M.lua(owner, app, saved)
         buffer.close()
         if owner.cancel then owner.cancel() end
         kit.close_modal(form)
+        kit.work()
     end)
     -- Keep both editor and result visible, allocating extra height to the script.
     --@param w integer Logical page width.

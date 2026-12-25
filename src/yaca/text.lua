@@ -2,12 +2,13 @@
 Author: WaterRun
 Date: 2026-12-25
 File: text.lua
-Description: Lossless conversions for editable Windows text. BOMs take precedence over guesses. Legacy code pages are accepted only after an exact round trip.
+Description: Lossless conversions for editable Windows text. BOMs take precedence over guesses. Legacy code pages are accepted only after an exact round trip. Console output, which mixes encodings, is decoded line by line.
 ]]
 
 local native = require("yaca.native")
 local M = { names = { "UTF-8", "UTF-8 BOM", "UTF-16 LE", "UTF-16 BE", "ANSI", "GBK", "Big5" } }
 local pages = { ANSI = 0, GBK = 936, Big5 = 950 }
+local leads = {}
 local signatures = { ["UTF-8 BOM"] = "\239\187\191", ["UTF-16 LE"] = "\255\254", ["UTF-16 BE"] = "\254\255" }
 
 -- Resolve user and provider spelling differences without choosing an arbitrary code page.
@@ -108,6 +109,61 @@ function M.decode(bytes, preferred)
             if utf8.len(text) and native.text_ansi(text, pages[preferred]) == bytes then return text, preferred end
         end
     end
+end
+
+-- Decode console output. Tools on one machine may answer in UTF-8, the OEM code page or UTF-16.
+--@param bytes string Raw bytes from the merged output pipe.
+--@return string UTF-8 text without NUL characters.
+function M.console(bytes)
+    if bytes:sub(1, 2) == "\255\254" then bytes = bytes:sub(3) end
+    if bytes:find("^[\t\r\n -~]%z") and #bytes % 2 == 0 and #bytes <= 8388608 then
+        -- sfc and wsl write UTF-16 LE even to a pipe.
+        local wide = native.text_utf16(bytes, false, false)
+        if wide then return wide end
+    end
+    if bytes:find("\0", 1, true) then bytes = bytes:gsub("%z", "") end
+    if utf8.len(bytes) then return bytes end
+    -- A single legacy line must not turn the UTF-8 around it into garbage, so decide line by line. Two-byte
+    -- UTF-8 is too weak a sign against a double-byte code page: require one longer sequence.
+    --@param line string One line with bytes above ASCII.
+    --@return string|nil Decoded line, or nil to keep the bytes.
+    return (bytes:gsub("[^\n]*[\128-\255][^\n]*", function(line)
+        if utf8.len(line) and line:find("[\224-\244]") then return nil end
+        return native.text_decode(line, "oem")
+    end))
+end
+
+-- Recognize the first byte of a double-byte character in the console code page.
+--@param byte integer Value above ASCII.
+--@return boolean True when this byte needs a second one.
+--@effect Remembers the answer for each byte, since the code page cannot change while the program runs.
+local function lead(byte)
+    if leads[byte] == nil then leads[byte] = utf8.len(native.text_decode(string.char(byte, 0x41), "oem")) == 1 end
+    return leads[byte]
+end
+
+-- Count the bytes at the end of a running program's output that begin a character still being written.
+--@param bytes string Output received so far, ending wherever the pipe was read.
+--@return integer Bytes to keep for the next batch, zero when the output ends with a complete character.
+function M.unfinished(bytes)
+    local line = bytes:sub((bytes:find("\n[^\n]*$") or 0) + 1)
+    if utf8.len(line) then return 0 end
+    local tail = line:match("[\194-\244][\128-\191]?[\128-\191]?$")
+    if tail then
+        local first, before = tail:byte(), line:sub(1, -#tail - 1)
+        local need = first < 224 and 2 or first < 240 and 3 or 4
+        -- After plain ASCII, two bytes can also be one complete character of the code page. Showing that character
+        -- a little later is harmless, while a wrong guess garbles the whole line.
+        if #tail < need and utf8.len(before) and (before:find("[\224-\244]") or not before:find("[\128-\255]")) then
+            return #tail
+        end
+    end
+    local at = 1
+    while at <= #line do
+        local byte = line:byte(at)
+        at = at + (byte >= 128 and lead(byte) and 2 or 1)
+    end
+    return at - #line - 1
 end
 
 return M

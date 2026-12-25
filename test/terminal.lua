@@ -1,12 +1,13 @@
 --[[
 Author: WaterRun
-Date: 2026-12-16
+Date: 2026-12-25
 File: terminal.lua
 Description: Exercise the selected persistent local interpreter in a disposable test copy. No model, personal configuration or network connection is used.
 ]]
 
 package.path = "src/?.lua;" .. package.path
 local f = require("test.fixture")
+local native = require("yaca.native")
 local op = f.op
 
 -- Verify that a second command sees the first command's environment and history stays per shell.
@@ -60,6 +61,21 @@ f.case("Interactive local interpreter", function(root, data)
         local w, h, pixels = f.wire.capture(main)
         require("tools.png").write(arg[2], w, h, pixels)
     end
+    -- One batch can hold a UTF-8 file next to a system message in the console code page.
+    local words = {}
+    for i = 1, 12 do words[i] = "第" .. i .. "行：磁盘检查完成，没有发现坏扇区。" end
+    assert(native.fs_write(root .. "\\words.txt", table.concat(words, "\r\n") .. "\r\n"))
+    line("type words.txt & dir no-such-file")
+    local shown = f.expect(page, "磁盘检查完成")
+    for _, word in ipairs(words) do assert(shown:find(word, 1, true), "garbled line " .. word) end
+    -- A slow program can pause in the middle of a character. The first part ends after two of its three bytes.
+    local whole = "进度：正在读取第二块磁盘 END_OF_SPLIT"
+    local cut = assert(whole:find("盘", 1, true)) + 1
+    assert(native.fs_write(root .. "\\one.bin", whole:sub(1, cut)))
+    assert(native.fs_write(root .. "\\two.bin", whole:sub(cut + 1) .. "\r\n"))
+    line("type one.bin & ping -n 2 127.0.0.1 >nul & type two.bin")
+    shown = f.expect(page, "END_OF_SPLIT\r")
+    assert(shown:find(whole, 1, true), "a character cut by a pause was not joined")
     f.click(page, "Stop")
     -- Wait for the actual child to terminate before retiring its settings page.
     --@param none Uses the fixture stop button.

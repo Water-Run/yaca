@@ -549,6 +549,13 @@ GitHub 后自行下载。程序不下载或覆盖自身，不写入安装目录�
 清单启用 Common Controls 6、系统 DPI 感知和 `asInvoker`。界面按 DPI 缩放；
 XP 不认识的清单元素会被忽略。
 
+## 注销与关机
+
+窗口过程不能调用 Lua，而系统要求立即回答，所以答案提前准备。`app.lua` 的 `protect` 在任务、草稿、附图、解压或
+手动脚本变化时重新计算原因，变化后才调用 `ui_session_guard`。`WM_QUERYENDSESSION` 只读取这一状态：有原因时
+返回 `FALSE`，强制关机除外。系统提供 `ShutdownBlockReasonCreate` 时由关机界面显示原因，否则发出
+`end_session` 事件，由程序提示。对话以外的页面通过 `kit.work()` 通知变化。
+
 ## 兼容性约束
 
 - 只用 XP SP3 已有的 API；构建时 `_WIN32_WINNT=0x0501`，编译选项 `-march=i686`
@@ -557,7 +564,9 @@ XP 不认识的清单元素会被忽略。
 - C 运行库是 msvcrt，不用 UCRT。构建最后审计 PE：32 位、GUI 子系统 5.0、
   逐项核对 Windows 2000 SP4 与 XP SP3 导入清单。去符号前检查指令。
 - 系统 TLS 不可用（XP 只有 TLS 1.0），HTTPS 全部走 Mbed TLS；熵源补丁改用 CryptoAPI。
-- 路径使用宽字符 API。1.9 启动器提供标准 UTF-8 参数。命令输出不是 UTF-8 时按 OEM 代码页转换。
+- 路径使用宽字符 API。1.9 启动器提供标准 UTF-8 参数。命令输出由
+  `text.console` 逐行判断，不是 UTF-8 的行按 OEM 代码页转换。命令行页用 `text.unfinished`
+  把未写完的字符留到下一批。
 - `read` 通过 `_wfopen` 打开 Unicode 路径，在 Lua 中用 64 KiB 块扫描至指定行。
   只保留单行预览和一页结果，跨块合并 CRLF 和多字节字符。使用 Lua 的文件关闭机制，
   失败、取消和提前返回都会关闭文件。

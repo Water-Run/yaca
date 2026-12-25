@@ -419,6 +419,14 @@ static LRESULT CALLBACK watch_choice(HWND window, UINT message, WPARAM wparam, L
   return CallWindowProcW(inner, window, message, wparam, lparam);
 }
 
+/* Read the reason that a window has registered for holding up a logoff. Available since Windows Vista.
+ * @param window HWND Top-level window of any process on this desktop.
+ * @param buffer LPWSTR Receives the terminated text.
+ * @param count DWORD* Buffer size on entry, text length on return.
+ * @return BOOL result Nonzero when a reason is registered.
+ */
+typedef BOOL (WINAPI *query_reason_fn)(HWND window, LPWSTR buffer, DWORD *count);
+
 /* Exercise a fixed set of control operations without system-wide keyboard or pointer input.
  * @param L lua_State* Owned handle, action and optional numeric or text argument.
  * @return int result A scalar or no value for ordinary actions. A sweep returns samples and the selected row.
@@ -431,6 +439,8 @@ static LRESULT CALLBACK watch_choice(HWND window, UINT message, WPARAM wparam, L
  *   Option reads a bounded fixture list or combo caption. Expanded checks a combo's native popup state.
  *   Focus reports keyboard focus in the target thread. Readonly checks the live text control style.
  *   Replace enters Unicode text at the current selection through the ordinary edit message.
+ *   End_session asks a window whether Windows may log off, passing the given reason flags. Zero refuses.
+ *   End_reason returns the text that Windows would show for a refusal, or nil when none is registered.
  *   Choice_watch starts observation and returns caption writes, paints and any unpainted change.
  * @effect Exercises only the child frame and measures synchronized pointer, CPU and GDI work.
  * @ownership Releases temporary text buffers.
@@ -490,6 +500,14 @@ static int operate(lua_State *L)
     send_control(window, EM_REPLACESEL, TRUE, (LPARAM)text);
     free(text);
     return 0;
+  }
+  if (!strcmp(action, "end_reason")) {
+    query_reason_fn query = (query_reason_fn)(void *)GetProcAddress(GetModuleHandleW(L"user32.dll"), "ShutdownBlockReasonQuery");
+    WCHAR reason[257];
+    DWORD count = 257;
+    if (!query || !query(window, reason, &count)) return 0;
+    yaca_push_wide(L, reason, -1);
+    return 1;
   }
   if (!strcmp(action, "text")) {
     if (lua_type(L, 3) == LUA_TSTRING) {
@@ -581,6 +599,7 @@ static int operate(lua_State *L)
   }
   else if (!strcmp(action, "click")) result = PostMessageW(window, BM_CLICK, 0, 0);
   else if (!strcmp(action, "close")) result = PostMessageW(window, WM_CLOSE, 0, 0);
+  else if (!strcmp(action, "end_session")) result = send_control(window, WM_QUERYENDSESSION, 0, (LPARAM)arg);
   else if (!strcmp(action, "menu")) result = PostMessageW(window, WM_COMMAND, arg, 0);
   else if (!strcmp(action, "enabled")) result = IsWindowEnabled(window);
   else if (!strcmp(action, "menu_state")) result = GetMenuState(GetMenu(window), arg, MF_BYCOMMAND);

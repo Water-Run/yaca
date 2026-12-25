@@ -39,6 +39,7 @@ end
 
 add("package", "成品窗口的标签与四种权限", "desktop", "packaged_strip", folder .. "/package.png", "Packaged strip PASS")
 add("instance", "重复启动、前置、进行中的对话和正常退出", "desktop", "instance", folder .. "/instance.png", "Tray instance PASS", 100)
+add("session-end", "注销和关机前的任务与草稿保护", "desktop", "session_end", "", "Logoff protection PASS")
 add("surface", "显式文件转交与现有窗口导航", "desktop", "surface", "", "Navigation and repeated launch PASS")
 for _, item in ipairs({ "zh light 96 930", "en dark 120 930", "zh dark 144 795", "en light 192 810" }) do
     add("motion-" .. item:match("%d+"), "指针移动、反向选择与后台切换", "display",

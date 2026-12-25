@@ -159,6 +159,7 @@ build/host/lua.exe test/window.lua build/out/yaca.exe
 build/host/lua.exe -E -e "require('yaca.test').isolate('.',true)" test/recovery.lua build/out/yaca.exe
 build/host/lua.exe test/timeline.lua build/out/yaca.exe
 build/host/lua.exe test/terminal.lua build/out/yaca.exe
+build/host/lua.exe test/session_end.lua build/out/yaca.exe
 build/host/lua.exe test/tasks.lua build/out/yaca.exe
 build/host/lua.exe test/transport.lua build/out/yaca.exe
 build/host/lua.exe test/large_context.lua

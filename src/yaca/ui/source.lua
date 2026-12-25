@@ -117,6 +117,7 @@ function M.buffer(owner, form, language)
         local ext = language or (state.path and ink.language(state.path)) or "lua"
         native.ui_tokens(view.edit, M.tokens(text, ext:lower()))
         owner.dirty = text ~= state.text
+        kit.work()
         local _, lines = text:gsub("\n", "")
         native.ui_text(view.status, (owner.dirty and "* " or "") .. (state.path or t("code_new")) ..
             "    " .. state.encoding .. "    " .. t("code_lines", lines + 1))
@@ -133,7 +134,10 @@ function M.buffer(owner, form, language)
     --@return nil No return value.
     --@effect Combines text analysis and highlighting into one idle pass.
     local function edited(event)
-        if event.type == "change" then owner.dirty = true end
+        if event.type == "change" and not owner.dirty then
+            owner.dirty = true
+            kit.work()
+        end
         view.close()
         cancel = sched.after(180, paint)
     end

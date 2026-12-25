@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-22
+Date: 2026-12-25
 File: kit.lua
 Description: Small layer over the native window functions: event handler registration per window handle, modal dialog bookkeeping and DPI-scaled layout helpers.
 ]]
@@ -27,6 +27,14 @@ local sched = require("yaca.sched")
 --@return boolean True while a modal prompt owns input.
 function M.modal()
     return #modal_stack > 0
+end
+
+-- Report that a page has started, finished or changed something that closing Windows would discard.
+--@param none Uses the listener that the application frame stored in work_changed.
+--@return nil No return value.
+--@effect Lets the frame update its answer to a logoff request. Does nothing without a frame.
+function M.work()
+    if M.work_changed then M.work_changed() end
 end
 
 -- Create a window or control and remember its top-level owner.
