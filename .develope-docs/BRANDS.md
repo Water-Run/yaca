@@ -43,14 +43,14 @@ DeepSeek Harness 和 Mozilla 未给出适用于致谢列表的条款；Codewhale
 ## 模型预设核对
 
 新增渠道卡片使用小写代表型号。发往服务端的标识取自相应连接。
-以下是 2026-12-12 核对时的参考页。列表供手工选取，账号及地域可用性以服务商为准。
+以下是 2026-12-25 核对时的参考页。列表供手工选取，账号及地域可用性以服务商为准。
 
 | 渠道 | 默认请求标识与参考页 |
 |---|---|
 | DeepSeek | [deepseek-flash](https://api-docs.deepseek.com/)，代表型号显示为 deepseek-v4.1-flash |
 | MiMo | [mimo-v2.6-pro](https://mimo.mi.com/docs/quick-start/model) |
 | GPT | [gpt-6.3-astra](https://developers.openai.com/api/docs/models/gpt-6.3-astra) |
-| Claude | [claude-opus-5-5](https://platform.claude.com/docs/en/models/overview) |
+| Claude | [claude-opus-5-6](https://platform.claude.com/docs/en/models/opus-5-6/overview)，要求服务端保留数据 30 天 |
 | Gemini | [gemini-4-neon](https://docs.cloud.google.com/gemini/platform/models/gemini/4-neon) |
 | Grok | [grok-4.7](https://docs.x.ai/developers/models/grok-4.7) |
 | MiniMax | [MiniMax-M4](https://www.minimax.io/blog/m4) |
@@ -58,4 +58,19 @@ DeepSeek Harness 和 Mozilla 未给出适用于致谢列表的条款；Codewhale
 | Qwen | [qwen4-max](https://help.aliyun.com/zh/model-studio/models) |
 | Kimi | [kimi-k3.1-pro](https://huggingface.co/moonshotai/Kimi-K3.1-Pro) |
 | Poe | [claude-sonnet-5.5](https://api.poe.com/v1/models)，核对每个机器人的工具支持、[接口和参数](https://creator.poe.com/docs/external-applications/openai-compatible-api) |
-| 阿里云百炼 | [deepseek-v4.1-flash-1017](https://help.aliyun.com/zh/model-studio/models)，使用[北京地域接口](https://help.aliyun.com/zh/model-studio/base-url) |
+| 阿里云百炼 | [deepseek-v4.1-flash-1214](https://help.aliyun.com/zh/model-studio/deepseek-api)，使用[北京地域接口](https://help.aliyun.com/zh/model-studio/base-url) |
+
+Kimi 的开放平台与 Kimi Code 是两套服务，密钥和地址都不通用，型号标识也不同。`catalog.coding` 列出 Kimi Code 的
+七个标识，选中后改用 `api.kimi.com/coding/v1` 或 `api.kimi.ai/coding/v1`。
+[K3.2 Flash](https://www.kimi.com/code/docs/) 目前只在 Kimi Code 中以 `k3.2-flash` 提供，开放平台的
+[文档](https://platform.kimi.com/docs/)注明 `kimi-k3.2-flash` 暂未上线，所以没有放进开放平台的列表。
+
+思考参数按各家文档核对。以下型号不能关闭思考，发送关闭开关会被拒绝，因此默认档位不带任何思考字段：
+
+| 型号 | 可选档位 | 参考页 |
+|---|---|---|
+| GLM 5.3 及以上 | low、high、max | [思考模式](https://docs.bigmodel.cn/cn/guide/capabilities/thinking-mode) |
+| MiniMax M3.1、M4 | low、medium、high、xhigh、max | [OpenAI 兼容接口](https://platform.minimax.io/docs/api-reference/text-openai-api) |
+| Kimi K3 系列 | low、high、max | [模型配置](https://www.kimi.com/code/docs/) |
+
+Poe 的离线列表用 `tools/poe_catalog.lua` 从公开的 `/v1/models` 生成，核对日期写在 `poe.lua` 文件头。

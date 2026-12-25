@@ -21,6 +21,7 @@ local t, place = i18n.t, kit.place
 local commands = require("yaca.commands")
 local attachments = require("yaca.ui.attachments")
 local timeline = require("yaca.ui.timeline")
+local appearance = require("yaca.ui.appearance")
 local scrollback = require("yaca.ui.scrollback")
 local M = {}
 
@@ -36,7 +37,7 @@ M.MENU = {
     add_workspace = 1021, shells = 1211, lua = 1212, sounds = 1213, prompts = 1214, editor = 1022, git = 1023,
     config = 1024, move_left = 1025, move_right = 1026,
     zip = 1027, save_form = 1028, restart = 1029, rename = 1030, commands = 1031, notices = 1032,
-    restart_now = 1033, settings_toggle = 1035, view_file = 1036,
+    restart_now = 1033, settings_toggle = 1035, view_file = 1036, archive = 1037, archived = 1038,
 }
 
 M.COLORS = {
@@ -120,6 +121,7 @@ function M.shell(handlers)
             { id = M.MENU.new, text = t("menu_new") .. "\tCtrl+N" },
             { id = M.MENU.open, text = t("menu_open") .. "\tCtrl+O" },
             { id = M.MENU.marked, text = t("marked") },
+            { id = M.MENU.archived, text = t("archived_chats") },
             { separator = true },
             { id = M.MENU.workspace, text = t("menu_workspace") .. "\tCtrl+Shift+O" },
             { id = M.MENU.add_workspace, text = t("workspace_new") .. "..." },
@@ -153,6 +155,7 @@ function M.shell(handlers)
         { text = t("menu_chat"), items = {
             { id = M.MENU.btw, text = t("menu_btw") .. "\tCtrl+J" },
             { id = M.MENU.mark, text = t("mark") .. "\tCtrl+D" },
+            { id = M.MENU.archive, text = t("archive") },
             { id = M.MENU.rename, text = t("rename_chat") .. "...\tF2" },
             { id = M.MENU.stop, text = t("menu_stop") .. "\tEsc" },
             { id = M.MENU.resume, text = t("menu_resume") },
@@ -268,15 +271,11 @@ function M.mount_transcript(self)
         if not self.detached and self.stream then M.flush_stream(self) end
         native.ui_show(self.latest, self.detached and not self.welcome and not self.suppress_latest)
     end)
--- Jump back to the newest scrollback page when needed and resume automatic scrolling.
+-- Return to the newest message and resume automatic scrolling.
 --@param self table Conversation view.
 --@return nil No return value.
---@effect Renders the tail page if viewing an earlier page, scrolls to the bottom and hides the floating arrow.
+--@effect Scrolls to the bottom and hides the floating arrow.
 function M.follow(self)
-    if self.pager and #self.pager.forward > 0 and not self.busy and not self.stream then
-        native.ui_rich_top(self.transcript)
-        M.render_conversation(self, self.pager.messages)
-    end
     self.detached = false
     native.ui_chat(self.transcript, "follow")
     if self.stream then M.flush_stream(self) end
@@ -304,14 +303,16 @@ function M.create(tab, handlers)
     navigation(self)
     self.title = kit.create("label", root, { heading = true, end_ellipsis = true })
     self.workspace_path = kit.create("label", root, { ellipsis = true, muted = true })
-    -- Reserve two rows for each of four optional columns, in order of reading priority.
+    -- Reserve two rows for each of five optional columns, in order of reading priority.
     self.facts = {}
-    for i = 1, 8 do
+    for i = 1, 10 do
         self.facts[i] = { key = kit.create("label", root, { small = true, muted = true }),
             value = kit.create("label", root, { small = true, end_ellipsis = true }) }
     end
     self.resume = action(self, M.MENU.resume, { text = t("resume"), primary = true })
     M.mount_transcript(self)
+    self.pending = kit.create("label", root, { small = true, muted = true, end_ellipsis = true })
+    native.ui_show(self.pending, false)
     self.input = kit.create("input", root, { images = true })
     -- Expand a wrapped draft above the stationary command row.
     --@param event table Requested text height in logical pixels, capped at six lines.
@@ -472,8 +473,10 @@ function M.create(tab, handlers)
     -- Toggle only reasoning that the provider explicitly streamed into this open chat.
     --@param event table Negative document marker resolved to a positive local disclosure number.
     --@return nil No return value.
-    --@effect Reflows the retained suffix in place without sending another model request.
+    --@effect Reflows the retained suffix in place without sending another model request. The first line of a
+    -- partly shown conversation adds the messages before it instead.
     kit.on(self.transcript, "disclose", function(event)
+        if event.number == scrollback.MORE then M.load_earlier(self) return end
         local item = self.thoughts[event.number]
         if not item or not self.blocks then return end
         item.expanded = not item.expanded
@@ -498,6 +501,31 @@ function M.place_modes(self)
         place(self.modes[key], x, self.mode_y, right - x - 1, 32)
         x = right
     end
+end
+
+-- Measure the header columns for the current font and language. The samples cover the widest usual
+-- values, so the columns keep their places while a task runs.
+--@param facts table Ten caption and value label pairs, two per column.
+--@return table Caption width of each column in logical units.
+--@return table Value width of each column in logical units.
+local function fact_widths(facts)
+    local clock = appearance.clock(720, timeline.prefs.clock12, 0)
+    local captions = {
+        { "started_at", "facts_duration", "ended_at", "updated_at", "status_running" }, { "last_reply", "facts_span" },
+        { "facts_context", "facts_compactions" }, { "facts_steps", "facts_messages" }, { "facts_tokens", "facts_xml" },
+    }
+    local samples = {
+        { clock, t("duration_minutes", 59, 59) }, { clock, t("duration_hours", 23, 59), t("duration_days", 99, 23) },
+        { "100%" }, { "9999" }, { "999.9 KB", "999.9k" },
+    }
+    local keys, values = {}, {}
+    for column, names in ipairs(captions) do
+        local pair, key, value = facts[column * 2 - 1], 0, 0
+        for _, name in ipairs(names) do key = math.max(key, native.ui_measure(pair.key, t(name))) end
+        for _, text in ipairs(samples[column]) do value = math.max(value, native.ui_measure(pair.value, text)) end
+        keys[column], values[column] = key + 1, value + 1
+    end
+    return keys, values
 end
 
 -- Size the controls for the current client area and session state.
@@ -525,17 +553,22 @@ local function arrange(self)
     local inset = self.welcome and 0 or g.header - 10
     self.short_header = g.width < 700
     local action_left = right - (header_stop and 84 or self.resumable and 126 or 0)
-    local key_width = i18n.language == "zh" and 54 or 65
-    local value_width = { 88, 88, 52, 72 }
-    local columns, stamp_width = 0, 0
-    local available = action_left - left - inset - 145
+    -- Columns that do not fit beside a readable title are hidden from the right. Spare room widens the gaps.
+    local key_width, value_width, columns, stamp_width, column_gap = {}, {}, 0, 0, 12
     if not self.welcome then
+        local available = action_left - left - inset - 145
+        key_width, value_width = fact_widths(self.facts)
         for i, space in ipairs(value_width) do
-            local total = stamp_width + key_width + 5 + space + (i > 1 and 10 or 0)
+            local total = stamp_width + key_width[i] + 7 + space + (i > 1 and column_gap or 0)
             if total > available then break end
             stamp_width, columns = total, i
         end
+        if columns > 1 then
+            local wider = math.max(0, math.min(10, (available - 50 - stamp_width) // (columns - 1)))
+            column_gap, stamp_width = column_gap + wider, stamp_width + wider * (columns - 1)
+        end
     end
+    self.fact_columns = columns
     local text_width = action_left - left - stamp_width - (header_setup and 178 or 12)
     local fact_x = action_left - stamp_width - 5
     for i, fact in ipairs(self.facts) do
@@ -545,9 +578,9 @@ local function arrange(self)
         native.ui_show(fact.value, shown)
         if shown then
             local x = fact_x
-            for before = 1, column - 1 do x = x + key_width + 5 + value_width[before] + 10 end
-            place(fact.key, x, head_y + 2 + row * 23, key_width, 22)
-            place(fact.value, x + key_width + 6, head_y + 2 + row * 23, value_width[column], 22)
+            for before = 1, column - 1 do x = x + key_width[before] + 7 + value_width[before] + column_gap end
+            place(fact.key, x, head_y + 2 + row * 23, key_width[column], 22)
+            place(fact.value, x + key_width[column] + 7, head_y + 2 + row * 23, value_width[column], 22)
         end
     end
     place(self.title, left + inset, head_y, text_width - inset, 25)
@@ -570,11 +603,15 @@ local function arrange(self)
         place(self.approval.id, left, edge, g.width, strip)
     end
     local visible = edge - g.header - 16
-    local pager = scrollback.layout(self, left, g.header + 5, g.width, not show and visible >= 105)
-    visible = visible - pager
+    local note = self.pending_note ~= nil and not show and visible >= 105
+    if note then
+        visible = visible - 24
+        place(self.pending, left, edge - 28, g.width, 20)
+    end
+    native.ui_show(self.pending, note)
     -- The transcript's left margin holds the message rules, so its text still lines up with the title.
-    place(self.transcript, left - 13, g.header + 8 + pager, g.width + 13, math.max(1, visible))
-    place(self.latest, (width - 34) // 2, edge - 65, 34, 31)
+    place(self.transcript, left - 13, g.header + 8, g.width + 13, math.max(1, visible))
+    place(self.latest, (width - 34) // 2, edge - (note and 89 or 65), 34, 31)
     self.suppress_latest = visible < 65
     native.ui_show(self.latest, self.detached == true and not show and not self.suppress_latest)
     local w = math.min(890, g.width)
@@ -688,14 +725,16 @@ end
 --@param session table Active conversation.
 --@param resumable boolean Whether the last submitted task can continue.
 --@param copyable boolean Whether a completed text reply can be copied.
+--@param archived boolean|nil True for a conversation kept out of the everyday lists.
 --@return nil No return value.
 --@effect Updates the header and relays changes to its button layout.
-function M.set_context(self, session, resumable, copyable)
+function M.set_context(self, session, resumable, copyable, archived)
     self.session = session
     local title = session.title ~= "" and session.title or t("new")
     native.ui_text(self.title, title)
-    native.ui_text(self.workspace_path, session.workspace)
-    native.ui_tip(self.workspace_path, session.workspace)
+    local place_note = (archived and t("archived") .. "  ·  " or "") .. session.workspace
+    native.ui_text(self.workspace_path, place_note)
+    native.ui_tip(self.workspace_path, archived and session.workspace .. "\n" .. t("archived_tip") or session.workspace)
     self.copyable = copyable
     if self.resumable ~= resumable then
         self.resumable = resumable
@@ -760,6 +799,34 @@ function M.set_busy(self, busy, steer)
     if self.layout_busy ~= busy then self.layout_busy = busy M.layout(self) end
 end
 
+-- Reduce a code or command argument to its first non-blank line, marking omitted lines.
+--@param value any Argument value.
+--@return string Single line, empty for missing or non-text values.
+local function first_line(value)
+    if type(value) ~= "string" then return "" end
+    local text = util.lf(value)
+    local first, last = text:find("[^\n]*%S")
+    if not first then return "" end
+    local line = text:sub(first, last):match("^%s*(.-)$")
+    return text:find("%S", last + 1) and line .. "  …" or line
+end
+
+-- Show the message waiting to reach a running task, so that sending always has a visible answer.
+--@param self table Main view.
+--@param mode string|nil guide, insert or queue, or nil when nothing waits.
+--@param text string|nil Waiting message.
+--@return nil No return value.
+--@effect Updates one line above the editor and makes room for it only when it appears or disappears.
+function M.set_pending(self, mode, text)
+    local note = mode and t("pending_" .. mode, first_line(text)) or nil
+    if note == self.pending_note then return end
+    local moved = (note == nil) ~= (self.pending_note == nil)
+    self.pending_note = note
+    native.ui_text(self.pending, note or "")
+    native.ui_tip(self.pending, mode and text or "")
+    if moved then M.layout(self) end
+end
+
 -- Append styled text to the transcript.
 --@param self table Window object.
 --@param text string UTF-8 text with LF line ends.
@@ -795,6 +862,7 @@ function M.truncate(self, position)
     self.pending_newlines = nil
     if position == 0 then
         self.speakers, self.thoughts, self.last_role, self.step, self.after_step, self.waiting_reply = {}, {}, nil, nil, nil, nil
+        self.shown_first = nil
     end
     local blocks = self.blocks
     if blocks then
@@ -874,6 +942,19 @@ function M.refresh_blocks(view, changed)
     end
 end
 
+-- Keep the presentation runs of everything appended from now on, so that it can be laid out again.
+--@param self table Document view.
+--@return nil No return value.
+--@effect Starts an empty record and binds its replay to native palette and font changes.
+local function record_blocks(self)
+    self.blocks = {}
+    -- Reapply only presentation data when the native view switches palette or font metrics.
+    --@param event table Notification queued after the native color pass.
+    --@return nil No return value.
+    --@effect Updates cell colors without executing history or restarting a request.
+    kit.on(self.transcript, "format_blocks", function(event) M.refresh_blocks(self) end)
+end
+
 -- Insert consecutive internal spans as escaped text, preserving standalone line breaks between batches.
 --@param self table Document view inside a reading or chat update.
 --@param runs table Rendered text and style pairs with no embedded pictures.
@@ -887,12 +968,7 @@ function M.append_runs(self, runs, first, last)
         if not self.blocks then
             for index = i, limit do
                 if runs[index].grid or runs[index].fence or runs[index].thought then
-                    self.blocks = {}
-                    -- Reapply only presentation data when the native view switches palette or font metrics.
-                    --@param event table Notification queued after the native color pass.
-                    --@return nil No return value.
-                    --@effect Updates cell colors without executing history or restarting a request.
-                    kit.on(self.transcript, "format_blocks", function(event) M.refresh_blocks(self) end)
+                    record_blocks(self)
                     break
                 end
             end
@@ -904,7 +980,14 @@ function M.append_runs(self, runs, first, last)
     end
     while i <= limit do
         local parts, bytes = {}, 0
-        if runs[i].thought then
+        if runs[i].more then
+            -- This line opens a document whose first messages are not laid out. The up triangle is in the WGL4 set.
+            native.ui_rich_append(self.transcript, "▲", { color = ink.muted, action = -scrollback.MORE, scale = 80 })
+            native.ui_rich_append(self.transcript, "  " .. t("load_more"), { color = ink.sky, scale = 92 })
+            self.more_length = native.ui_rich_length(self.transcript)
+            self.pending_newlines = "\n"
+            i = i + 1
+        elseif runs[i].thought then
             local item = runs[i].thought
             -- Both triangles are in the WGL4 set, so Windows 2000 fonts draw them without substitution.
             native.ui_rich_append(self.transcript, (self.pending_newlines or "") .. (item.expanded and "▼" or "►"),
@@ -1235,18 +1318,6 @@ function M.step_label(name)
     return label ~= key and label or tostring(name)
 end
 
--- Reduce a code or command argument to its first non-blank line, marking omitted lines.
---@param value any Argument value.
---@return string Single line, empty for missing or non-text values.
-local function first_line(value)
-    if type(value) ~= "string" then return "" end
-    local text = util.lf(value)
-    local first, last = text:find("[^\n]*%S")
-    if not first then return "" end
-    local line = text:sub(first, last):match("^%s*(.-)$")
-    return text:find("%S", last + 1) and line .. "  …" or line
-end
-
 -- Describe what a call acts on, from the arguments the model actually sent. Live and reopened
 -- conversations use the same text.
 --@param name string Tool name.
@@ -1457,23 +1528,151 @@ function M.restyle(self, session)
     local format = table.concat({ prefs.date_style or 1, prefs.message_date or 1, tostring(prefs.clock12) }, "/")
     if self.stamp_right ~= right or self.date_key ~= format then
         self.stamp_right, self.date_key = right, format
+        -- A 12-hour clock needs wider header columns.
+        M.layout(self)
         local messages = session and (session.facts or session.messages)
         if not self.welcome and not self.stream and messages and #messages > 0 then
-            M.render_conversation(self, messages, self.pager and #self.pager.forward > 0 and self.pager.last or nil)
+            M.render_conversation(self, messages, scrollback.keep(self, messages))
         end
     end
 end
 
--- Replay the requested page of complete saved messages, defaulting to the latest page.
+-- Append a range of saved messages as the live view would have shown them.
+--@param self table Window object in replay mode.
+--@param messages table yaca messages.
+--@param first integer First message to append.
+--@param stop integer Last message to append.
+--@return nil No return value.
+--@effect Extends the transcript and its speakers, code blocks and pictures.
+local function replay(self, messages, first, stop)
+    local proposed = {}
+    for i = first, stop do
+        local message = messages[i]
+        if message.role == "user" then
+            M.user_message(self, message.content, message.delivery, message.images, message)
+        elseif message.role == "assistant" then
+            if message.content ~= "" or message.tool_calls and #message.tool_calls > 0 then
+                if message.content ~= "" and self.last_role == "assistant" and self.after_step then
+                    M.append(self, " \n", { scale = 45 })
+                end
+                absorb(reply_block(self, message.at), message.content, message.metrics, message.model)
+            end
+            if message.content ~= "" then
+                self.after_step = nil
+                M.append_markdown(self, message.content)
+            end
+            if message.truncated then M.notice(self, t("max_tokens")) end
+            proposed = {}
+            for _, call in ipairs(message.tool_calls or {}) do proposed[call.id] = call end
+        elseif message.role == "tool" then
+            local call = proposed[message.tool_call_id] or { name = message.name or "", arguments = "" }
+            local state = outcome(message.is_error, message.decision)
+            step_line(self, call, state, message.decision, message.elapsed)
+            step_preview(self, message.content, state)
+        end
+        if #self.replaying >= 1024 then
+            M.append_runs(self, self.replaying)
+            self.replaying = {}
+        end
+    end
+    M.append_runs(self, self.replaying)
+end
+
+-- Move retained presentation runs below newly inserted messages.
+--@param below table Runs recorded for the text that was already shown, starting with its removed first line.
+--@param at integer Position where that text now begins.
+--@param shift integer Distance the rest of it has moved.
+--@param speakers integer Number of speakers added before it.
+--@param pending string|nil Line breaks that end the inserted text.
+--@return nil No return value.
+--@effect Updates offsets and speaker numbers in place and drops the removed line.
+local function move_blocks(below, at, shift, speakers, pending)
+    -- Renumber one speaker label. Every label owns its style table.
+    --@param style table|nil Native style options.
+    --@return nil No return value.
+    --@effect Changes a positive action number only.
+    local function renumber(style)
+        if style and (style.action or 0) > 0 then style.action = style.action + speakers end
+    end
+    for i, entry in ipairs(below) do
+        entry.at = i == 1 and at or entry.at + shift
+        if entry.runs then
+            for j = entry.first, entry.last do renumber(entry.runs[j].style) end
+        else renumber(entry.style) end
+    end
+    local head = below[1]
+    if not head then return end
+    head.first = head.first + 1
+    if head.first > head.last then
+        table.remove(below, 1)
+        head = below[1]
+        if head then head.at = at end
+    end
+    if head then head.pending = pending end
+end
+
+-- Lay out the batch of messages before the first one shown and keep the reader's place.
+--@param self table Chat view whose transcript starts with the line that requests earlier messages.
+--@return nil No return value.
+--@effect Inserts text above the current content, also during a running task. Nothing already shown is laid out again.
+--@error Propagates rendering errors after restoring the previous transcript.
+function M.load_earlier(self)
+    local messages, first, last = scrollback.earlier(self)
+    if not messages or not self.blocks then return end
+    local keys = { "speakers", "codes", "pictures", "blocks", "stream", "step", "last_role", "after_step",
+        "waiting_reply", "pending_newlines" }
+    local below = {}
+    for _, key in ipairs(keys) do below[key], self[key] = self[key], nil end
+    self.speakers, self.codes, self.pictures, self.blocks = {}, {}, {}, {}
+    native.ui_above(self.transcript, true, self.more_length)
+    -- Render only the added range. The text functions write above the text that is already shown.
+    --@param none Captures the surrounding view and values.
+    --@return nil No return value.
+    --@effect Extends the start of the transcript.
+    local ok, err = xpcall(function()
+        self.replaying = first > 1 and { { more = true } } or {}
+        replay(self, messages, first, last)
+    end, debug.traceback)
+    self.replaying = nil
+    if not ok then
+        native.ui_rich_truncate(self.transcript, 0)
+        self.speakers, self.codes, self.pictures, self.blocks, self.pending_newlines = {}, {}, {}, {}, nil
+        M.append_runs(self, { { more = true } })
+        first = last + 1
+    end
+    local pending, added = self.pending_newlines, self.speakers
+    local at, shift, joined = native.ui_above(self.transcript, false, #added, pending == nil)
+    move_blocks(below.blocks, at, shift, #added, pending)
+    table.move(below.blocks, 1, #below.blocks, #self.blocks + 1, self.blocks)
+    table.move(below.speakers, 1, #below.speakers, #added + 1, added)
+    for _, block in ipairs(below.codes or {}) do
+        block.first = block.first + shift
+        self.codes[#self.codes + 1] = block
+    end
+    for offset, picture in pairs(below.pictures or {}) do self.pictures[offset + shift] = picture end
+    -- Without native positions no button can appear, so the texts behind them must not be offered either.
+    if not joined then self.codes, self.pictures = {}, {} end
+    for i = 5, #keys do self[keys[i]] = below[keys[i]] end
+    if self.stream then self.stream.start = self.stream.start + shift end
+    if self.step then
+        self.step.start = self.step.start + shift
+        if self.step.after then self.step.after = self.step.after + shift end
+    end
+    self.shown_first = first
+    timeline.sync(self)
+    if not ok then error(err, 0) end
+end
+
+-- Replay complete saved messages into an empty transcript, by default only the newest batch.
 --@param self table Window object.
 --@param messages table yaca messages.
---@param last integer|nil Last message in an earlier page or nil to follow the latest.
---@param start integer|nil First message of a previously visited page when moving forward.
+--@param start integer|nil First message to show, nil to choose the newest batch.
 --@return nil No return value.
---@effect Replaces visible text, resets local actions and updates navigation without altering history.
+--@effect Replaces visible text and resets local actions without altering history. When earlier messages are
+-- left out, the transcript starts with a line that adds them.
 --@error Propagates rendering errors after restoring native painting and leaving replay mode.
-function M.render_conversation(self, messages, last, start)
-    local first, stop = scrollback.range(self, messages, last, M.render_conversation, start)
+function M.render_conversation(self, messages, start)
+    local first = start or scrollback.first(messages, #messages)
     -- A failed replay must never leave the transcript frozen or later messages captured.
     -- Replay the visible messages into an empty transcript.
     --@param none Captures the surrounding view and values.
@@ -1483,37 +1682,13 @@ function M.render_conversation(self, messages, last, start)
         self.replaying = {}
         M.truncate(self, 0)
         self.stream = nil
-        local proposed = {}
-        for i = first, stop do
-            local message = messages[i]
-            if message.role == "user" then
-                M.user_message(self, message.content, message.delivery, message.images, message)
-            elseif message.role == "assistant" then
-                if message.content ~= "" or message.tool_calls and #message.tool_calls > 0 then
-                    if message.content ~= "" and self.last_role == "assistant" and self.after_step then
-                        M.append(self, " \n", { scale = 45 })
-                    end
-                    absorb(reply_block(self, message.at), message.content, message.metrics, message.model)
-                end
-                if message.content ~= "" then
-                    self.after_step = nil
-                    M.append_markdown(self, message.content)
-                end
-                if message.truncated then M.notice(self, t("max_tokens")) end
-                proposed = {}
-                for _, call in ipairs(message.tool_calls or {}) do proposed[call.id] = call end
-            elseif message.role == "tool" then
-                local call = proposed[message.tool_call_id] or { name = message.name or "", arguments = "" }
-                local state = outcome(message.is_error, message.decision)
-                step_line(self, call, state, message.decision, message.elapsed)
-                step_preview(self, message.content, state)
-            end
-            if #self.replaying >= 1024 then
-                M.append_runs(self, self.replaying)
-                self.replaying = {}
-            end
+        self.shown_first, self.shown_messages = first, messages
+        if first > 1 then
+            -- Adding text above shifts everything recorded below it, so nothing may be left out of the record.
+            record_blocks(self)
+            self.replaying[1] = { more = true }
         end
-        M.append_runs(self, self.replaying)
+        replay(self, messages, first, #messages)
     end)
     self.replaying = nil
     timeline.sync(self)

@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-14
+Date: 2026-12-25
 File: yaml.lua
 Description: The lua tool's YAML module: documents read by the bundled libyaml parser under the YAML 1.2 core schema, and block-style output with quoting where a plain scalar would change meaning.
 ]]
@@ -11,6 +11,20 @@ local json = require("yaca.json")
 local M = { null = json.null, version = native.script_yaml_version }
 
 local ESCAPES = { ["\n"] = "\\n", ["\t"] = "\\t", ["\r"] = "\\r", ['"'] = '\\"', ["\\"] = "\\\\" }
+
+-- Characters outside ASCII that YAML treats as line breaks or refuses unescaped: C1 controls with NEL, the line and
+-- paragraph separators, the byte order mark and the two noncharacters.
+local UNUSUAL = { "\194[\128-\159]", "\226\128[\168\169]", "\239\187\191", "\239\191[\190\191]" }
+
+-- Tell whether a string holds a character that must be escaped although it is not ASCII.
+--@param text string String value.
+--@return boolean True when only a double-quoted scalar keeps the string intact.
+local function unusual(text)
+    for _, pattern in ipairs(UNUSUAL) do
+        if text:find(pattern) then return true end
+    end
+    return false
+end
 
 -- Parse the first YAML document. Mapping keys stay strings; null mapping values are left out and null
 -- sequence items become yaml.null. Anchors and aliases share tables and "<<" merges mappings.
@@ -43,7 +57,9 @@ local function needs_quotes(text)
         or lower == "on" or lower == "off" or lower == "y" or lower == "n" then
         return true
     end
-    return text:find("^[%+%-]?%.?%d") ~= nil or text:find("^[%+%-]?%.inf$") ~= nil or lower == ".nan"
+    -- A plain "<<" key merges another mapping, and three dots at the start of a line end the document.
+    if text == "<<" or text:sub(1, 3) == "..." then return true end
+    return unusual(text) or text:find("^[%+%-]?%.?%d") ~= nil or text:find("^[%+%-]?%.inf$") ~= nil or lower == ".nan"
 end
 
 -- Escape one character inside a double-quoted scalar.
@@ -53,11 +69,22 @@ local function escape_char(char)
     return ESCAPES[char] or string.format("\\x%02X", char:byte())
 end
 
+-- Escape one character outside ASCII inside a double-quoted scalar.
+--@param char string UTF-8 sequence of a character up to U+FFFF.
+--@return string Escape sequence.
+local function escape_wide(char)
+    return string.format("\\u%04X", utf8.codepoint(char))
+end
+
 -- Write a string as a double-quoted YAML scalar.
 --@param text string String value.
 --@return string Quoted scalar with escapes.
 local function quoted(text)
-    return '"' .. text:gsub('[%c"\\\127]', escape_char) .. '"'
+    text = text:gsub('[%c"\\\127]', escape_char)
+    if unusual(text) then
+        for _, pattern in ipairs(UNUSUAL) do text = text:gsub(pattern, escape_wide) end
+    end
+    return '"' .. text .. '"'
 end
 
 -- Write a scalar value.
@@ -89,11 +116,13 @@ local function key_order(a, b)
     return tostring(a) < tostring(b)
 end
 
--- Tell whether a multi-line string can be written as a literal block.
+-- Tell whether a multi-line string can be written as a literal block. The first line sets the block's indentation, so
+-- a string that begins with a space or an empty line would lose part of its text.
 --@param value string String value.
---@return boolean True when it contains a line feed, no other control characters and does not start with a space.
+--@return boolean True when it contains a line feed, no other special characters and does not start with white space.
 local function literal_block(value)
-    return value:find("\n", 1, true) ~= nil and not value:find("[%z\1-\8\11-\31\127]") and not value:find("^[ \t]")
+    return value:find("\n", 1, true) ~= nil and not value:find("[%z\1-\8\11-\31\127]") and not value:find("^%s")
+        and not unusual(value)
 end
 
 -- Write a value in block style.

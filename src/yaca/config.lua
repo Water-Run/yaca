@@ -211,7 +211,7 @@ function M.folders(document, letter, data)
     return list
 end
 
--- Decode bookmark order without retaining private titles or workspace paths.
+-- Decode bookmark or archive order without retaining private titles or workspace paths.
 --@param text string|nil Comma-separated stable conversation references.
 --@return table One-based display ranks by uppercase reference, ignoring malformed or duplicate entries.
 function M.marks(text)
@@ -223,6 +223,24 @@ function M.marks(text)
         end
     end
     return result
+end
+
+-- Encode bookmarks or archived conversations in rank order.
+--@param ranks table|nil Ranks by stable conversation reference.
+--@return string Comma-separated references, including those whose XML is temporarily unavailable.
+local function ranked(ranks)
+    local list = {}
+    for hash in pairs(ranks or {}) do list[#list + 1] = hash end
+    -- Keep the user-visible order, with the reference as a stable tie-breaker.
+    --@param a string First conversation reference.
+    --@param b string Second conversation reference.
+    --@return boolean True when the first precedes the second.
+    table.sort(list, function(a, b)
+        local x, y = tonumber(ranks[a]) or math.huge, tonumber(ranks[b]) or math.huge
+        if x == y then return a < b end
+        return x < y
+    end)
+    return table.concat(list, ",")
 end
 
 -- Project a syntactically valid portable INI into typed settings.
@@ -281,6 +299,7 @@ local function read_settings(data_dir, document, source)
         recent_limit = integer(document, "Interface", "RecentCount", 12, 1, 100),
         collapsed = integer(document, "Interface", "Collapsed", 0, 0, 7),
         marked = M.marks(ini.get(document, "Interface", "Marked")),
+        archived = M.marks(ini.get(document, "Interface", "Archived")),
         folders = M.folders(document, drive, data_dir),
         portable_drive = drive,
         reverse = ini.get(document, "Input", "ReverseEnter") == "1",
@@ -465,18 +484,10 @@ function M.save(settings, fill, preferences_only)
         ini.set(document, "Interface", "RecentHeight", settings.nav_rows or 0)
         ini.set(document, "Interface", "RecentCount", settings.recent_limit or 12)
         ini.set(document, "Interface", "Collapsed", settings.collapsed or 0)
-        local marks = {}
-        for hash in pairs(settings.marked or {}) do marks[#marks + 1] = hash end
-        -- Write the user-visible order, retaining references whose XML is temporarily unavailable.
-        --@param a string First conversation reference.
-        --@param b string Second conversation reference.
-        --@return boolean True when the first precedes the second.
-        table.sort(marks, function(a, b)
-            local x, y = tonumber(settings.marked[a]) or math.huge, tonumber(settings.marked[b]) or math.huge
-            if x == y then return a < b end
-            return x < y
-        end)
-        ini.set(document, "Interface", "Marked", table.concat(marks, ","))
+        ini.set(document, "Interface", "Marked", ranked(settings.marked))
+        if next(settings.archived or {}) or ini.get(document, "Interface", "Archived") then
+            ini.set(document, "Interface", "Archived", ranked(settings.archived))
+        end
         local folders = settings.folders or {}
         if settings.portable_drive and not fill then ini.set(document, "Workspaces", "Drive", settings.portable_drive) end
         for i = 1, 12 do

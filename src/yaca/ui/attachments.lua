@@ -127,6 +127,7 @@ end
 --@return string|nil Localized failure key for a missing, invalid or excessive image.
 function M.prepare(view, data)
     local list, problem = images.add(view.images, data)
+    if list and math.max(list[#list].width, list[#list].height) > images.edge then return nil, "image_large" end
     if list then
         local count, bytes = #list, 0
         for _, item in ipairs(list) do bytes = bytes + #item.bytes end

@@ -109,6 +109,36 @@ typedef struct ui_head {
   WCHAR stamp[24];
 } ui_head;
 
+/* @struct ui_above Transcript state set aside while earlier messages are inserted at the start.
+ * @field below LONG Characters after the insertion point. They stay unchanged until the insertion ends.
+ * @field anchor LONG Distance from the document end to the character that keeps its place on screen.
+ * @field offset LONG Vertical client position of that character before the insertion.
+ * @field cut LONG Characters removed from the start before the insertion.
+ * @field held int Whether painting was suspended.
+ * @field selection CHARRANGE Text selection before the insertion.
+ * @field spans ui_span* Color runs of the text below, owned while set aside.
+ * @field used size_t Number of those runs.
+ * @field heads ui_head* Speaker starts of the text below, owned while set aside.
+ * @field head_count size_t Number of those speaker starts.
+ * @field codes LONG* Code block ranges of the text below, owned while set aside.
+ * @field code_count int Number of those ranges.
+ * @field figures LONG* Picture positions of the text below, owned while set aside.
+ * @field figure_count int Number of those positions.
+ */
+typedef struct ui_above {
+  LONG below, anchor, offset, cut;
+  int held;
+  CHARRANGE selection;
+  ui_span *spans;
+  size_t used;
+  ui_head *heads;
+  size_t head_count;
+  LONG *codes;
+  int code_count;
+  LONG *figures;
+  int figure_count;
+} ui_above;
+
 /* @struct ui_handle Registry entry mapping a Lua handle id to its window.
  * @field window HWND Window handle, or NULL for a free slot.
  * @field parent int Parent registry id fixed at creation.
@@ -166,6 +196,7 @@ typedef struct ui_head {
  * @field codes LONG* Character ranges of code blocks, as first and end pairs in document order.
  * @field code_count int Number of registered code blocks.
  * @field code_capacity int Allocated pairs in codes.
+ * @field above ui_above* State of the text below an insertion at the start, NULL outside one.
  * @field code_button int Handle id of the copy button shown on the block under the pointer.
  * @field code_hot int One-based code block under the pointer, zero when none.
  * @field last_click DWORD Tick of the last completed slider click, cleared on a drag or double-click.
@@ -249,6 +280,7 @@ typedef struct ui_handle {
   int reset_value, clipped;
   LONG *codes;
   int code_count, code_capacity, code_button, code_hot;
+  ui_above *above;
   DWORD last_click;
   int click_x, click_y;
   HWND form;
@@ -322,6 +354,19 @@ static void recolor(ui_handle *handle, int faces);
  * @return LONG result Character count usable with EM_EXSETSEL.
  */
 static LONG rich_length(HWND window);
+
+/* Return where the next piece of a document goes: its end, or the point above text that is already shown.
+ * @param handle const_ui_handle* Document receiving text.
+ * @return LONG result Character position usable with EM_EXSETSEL.
+ */
+static LONG insert_end(const ui_handle *handle);
+
+/* Free the state of an unfinished insertion together with the lists it still owns.
+ * @param above ui_above* Allocated state.
+ * @return void result No return value.
+ * @ownership Releases every list and the record itself.
+ */
+static void release_above(ui_above *above);
 
 /* Keep the end of a document at or below the bottom of its view after a line scroll.
  * @param window HWND Read-only document or transcript.
@@ -1051,8 +1096,8 @@ static void paint_link(const ui_handle *handle, const DRAWITEMSTRUCT *item)
 /* Draw a compact mode choice with a stable semantic hue independent of its position.
  * @param dc HDC Owning button's device context.
  * @param box RECT Physical bounds.
- * @param handle const_ui_handle* Button with a one-based permission identity.
- * @param text WCHAR* Writable local caption, shortened only for inactive choices.
+ * @param handle const_ui_handle* Button with a one-based permission identity, or zero for a list filter.
+ * @param text WCHAR* Writable local caption. Inactive permissions show an initial, filters their full caption.
  * @param pressed int Nonzero for a depressed button.
  * @return void result No return value.
  * @effect Paints a colored caption, subtle selected fill and lower selection rule.
@@ -1079,11 +1124,11 @@ static void paint_mode(HDC dc, RECT box, const ui_handle *handle, WCHAR *text, i
   }
   SelectObject(dc, active ? g_font_strong : g_font_ui);
   SIZE size;
-  if (!active || !GetTextExtentPoint32W(dc, text, lstrlenW(text), &size) || size.cx + scale(6) > box.right - box.left)
-    text[1] = 0;
+  if (handle->flag && (!active || !GetTextExtentPoint32W(dc, text, lstrlenW(text), &size) ||
+      size.cx + scale(6) > box.right - box.left)) text[1] = 0;
   SetTextColor(dc, palette(tone, active ? COLOR_HIGHLIGHTTEXT : COLOR_WINDOWTEXT));
   SetBkMode(dc, TRANSPARENT);
-  DrawTextW(dc, text, -1, &box, DT_VCENTER | DT_SINGLELINE | DT_CENTER | DT_NOPREFIX);
+  DrawTextW(dc, text, -1, &box, DT_VCENTER | DT_SINGLELINE | DT_CENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
 }
 
 /* Draw a solid handle and reserve space for the complete dotted focus rectangle.
@@ -4617,17 +4662,17 @@ static int block_at(ui_handle *view, POINTL point, LONG *head, LONG *end)
   return view->heads[lo].action;
 }
 
-/* Resolve a reasoning disclosure by its first character on the hit-tested display line.
- * @param view ui_handle* Conversation transcript and ordered style ranges.
- * @param point POINTL Pointer in client coordinates.
- * @return int result Positive disclosure number, or zero for ordinary prose and speaker labels.
+/* Resolve the command shown on one display line: a reasoning disclosure or the request for earlier messages.
+ * @param view const_ui_handle* Conversation transcript and ordered style ranges.
+ * @param at LONG Character position anywhere on the line.
+ * @param start LONG* Receives the first character of that line.
+ * @return int result Positive command number, or zero for ordinary prose and speaker labels.
  */
-static int disclosure_at(ui_handle *view, POINTL point)
+static int disclosure_line(const ui_handle *view, LONG at, LONG *start)
 {
   HWND w = view->window;
-  LONG at = (LONG)document_message(w, EM_CHARFROMPOS, 0, (LPARAM)&point);
   LONG line = (LONG)document_message(w, EM_EXLINEFROMCHAR, 0, at);
-  LONG first = (LONG)SendMessageW(w, EM_LINEINDEX, line, 0);
+  LONG first = *start = (LONG)SendMessageW(w, EM_LINEINDEX, line, 0);
   if (first < 0 || !view->used) return 0;
   size_t lo = 0, hi = view->used;
   while (lo < hi) {
@@ -4636,10 +4681,24 @@ static int disclosure_at(ui_handle *view, POINTL point)
     else hi = mid;
   }
   if (lo >= view->used || view->spans[lo].first != first || view->spans[lo].action >= 0) return 0;
+  return -view->spans[lo].action;
+}
+
+/* Resolve the inline command under the pointer.
+ * @param view ui_handle* Conversation transcript and ordered style ranges.
+ * @param point POINTL Pointer in client coordinates.
+ * @return int result Positive command number, or zero outside such a line.
+ */
+static int disclosure_at(ui_handle *view, POINTL point)
+{
+  HWND w = view->window;
+  LONG first = 0, at = (LONG)document_message(w, EM_CHARFROMPOS, 0, (LPARAM)&point);
+  int command = disclosure_line(view, at, &first);
+  if (!command) return 0;
   POINTL p = {0, 0};
   document_message(w, EM_POSFROMCHAR, (WPARAM)&p, first);
   if (point.y < p.y || point.y - p.y > scale(28)) return 0;
-  return -view->spans[lo].action;
+  return command;
 }
 
 /* Find the recorded speaker start at an exact position.
@@ -5004,6 +5063,17 @@ static LRESULT CALLBACK transcript_proc(HWND window, UINT message, WPARAM wparam
   }
   if (id && g_handles[id].copy_button) {
     ui_handle *view = g_handles + id;
+    if (message == WM_KEYDOWN && wparam == VK_RETURN) {
+      /* The caret selects an inline command for the keyboard. Auto-repeat must not run it twice. */
+      CHARRANGE caret;
+      LONG start = 0;
+      document_message(window, EM_EXGETSEL, 0, (LPARAM)&caret);
+      int command = caret.cpMin == caret.cpMax ? disclosure_line(view, caret.cpMin, &start) : 0;
+      if (command) {
+        if (!(lparam & (1L << 30))) yaca_event_push("ui", id, "disclose", command, NULL, 0);
+        return 0;
+      }
+    }
     if (message == WM_MOUSEMOVE || message == WM_LBUTTONDOWN) {
       POINTL pt = {(short)LOWORD(lparam), (short)HIWORD(lparam)};
       int disclosure = disclosure_at(view, pt);
@@ -6314,6 +6384,7 @@ static int l_ui_destroy(lua_State *L)
       free(g_handles[index].spans);
       free(g_handles[index].heads);
       free(g_handles[index].codes);
+      if (g_handles[index].above) release_above(g_handles[index].above);
       memset(&g_handles[index], 0, sizeof(ui_handle));
     }
   }
@@ -6915,6 +6986,28 @@ static int l_ui_extent(lua_State *L)
   return 0;
 }
 
+/* Lua: ui_measure(id, text) reports how wide one line of text is in a control's font.
+ * @param L lua_State* Live control and single-line text.
+ * @return int result One value: the width in logical units, rounded up.
+ * @effect Selects the control's font into a temporary device context.
+ * @error Rejects unknown controls and text that cannot be converted.
+ */
+static int l_ui_measure(lua_State *L)
+{
+  ui_handle *handle = check_handle(L, 1);
+  const WCHAR *text = yaca_check_wide(L, 2);
+  HDC dc = GetDC(handle->window);
+  SIZE size = {0};
+  if (dc) {
+    HGDIOBJ old = SelectObject(dc, (HFONT)SendMessageW(handle->window, WM_GETFONT, 0, 0));
+    GetTextExtentPoint32W(dc, text, lstrlenW(text), &size);
+    if (old) SelectObject(dc, old);
+    ReleaseDC(handle->window, dc);
+  }
+  lua_pushinteger(L, (size.cx * 96 + g_dpi - 1) / g_dpi);
+  return 1;
+}
+
 /* Lua: ui_group(form, slot, caption, x, y, w, h) defines a passive Win32 property group.
  * @param L lua_State* Form handle, slot, label and logical rectangle.
  * @return int result No values.
@@ -7164,6 +7257,15 @@ static LONG rich_length(HWND window)
   query.flags = GTL_NUMCHARS | GTL_PRECISE;
   query.codepage = 1200;
   return (LONG)document_message(window, EM_GETTEXTLENGTHEX, (WPARAM)&query, 0);
+}
+
+/* Return where the next piece of a document goes: its end, or the point above text that is already shown.
+ * @param handle const_ui_handle* Document receiving text.
+ * @return LONG result Character position usable with EM_EXSETSEL.
+ */
+static LONG insert_end(const ui_handle *handle)
+{
+  return rich_length(handle->window) - (handle->above ? handle->above->below : 0);
 }
 
 /* Replace one terminal range, converting LF output to a single RichEdit paragraph separator.
@@ -7470,13 +7572,13 @@ static int l_ui_rich_runs(lua_State *L)
     lua_pushboolean(L, 0);
     return 1;
   }
-  LONG start = rich_length(window);
+  LONG start = insert_end(handle);
   CHARRANGE selection = {start, start};
   document_message(window, EM_EXSETSEL, 0, (LPARAM)&selection);
   int ok = yaca_insert_runs(L, window, runs, (int)count, g_logfont_ui.lfFaceName, g_mono_face,
                             columns ? stops : NULL, palette(GRAY30, COLOR_WINDOWTEXT),
                             code ? palette(GRAY10, COLOR_WINDOW) : CLR_INVALID);
-  LONG end = rich_length(window);
+  LONG end = insert_end(handle);
   if (columns && ok && end > start) {
     handle->blocks = 1;
     /* Embedded row delimiters vary with the RichEdit version. Do not reuse linear text offsets. */
@@ -7485,7 +7587,7 @@ static int l_ui_rich_runs(lua_State *L)
   }
   if (!ok || end - start != runs[count - 1].last) {
     if (end > start) {
-      selection.cpMax = -1;
+      selection.cpMax = handle->above ? end : -1;
       document_message(window, EM_EXSETSEL, 0, (LPARAM)&selection);
       document_message(window, EM_REPLACESEL, FALSE, (LPARAM)L"");
     }
@@ -7549,7 +7651,7 @@ static int l_ui_rich_append(lua_State *L)
     }
     held = redraw_hold(handle->window);
   }
-  start = rich_length(handle->window);
+  start = insert_end(handle);
   range.cpMin = range.cpMax = start;
   document_message(handle->window, EM_EXSETSEL, 0, (LPARAM)&range);
   memset(&format, 0, sizeof(format));
@@ -7668,6 +7770,190 @@ static int l_ui_chat(lua_State *L)
       SendMessageW(window, WM_VSCROLL, SB_BOTTOM, 0);
   } else return luaL_argerror(L, 2, "unknown transcript action");
   return 0;
+}
+
+/* Put one character back at a vertical position after text above it has changed.
+ * @param window HWND Transcript whose layout is current.
+ * @param at LONG Character that keeps its place.
+ * @param y LONG Former vertical client position.
+ * @return void result No return value.
+ * @effect Scrolls by display lines, then by pixels where the scroll range is not scaled to 16 bits.
+ */
+static void place_anchor(HWND window, LONG at, LONG y)
+{
+  LONG line = (LONG)document_message(window, EM_EXLINEFROMCHAR, 0, at);
+  LONG now = (LONG)SendMessageW(window, EM_GETFIRSTVISIBLELINE, 0, 0);
+  if (line != now) SendMessageW(window, EM_LINESCROLL, 0, line - now);
+  POINTL place = {0, 0};
+  for (int i = 0; i < 400; ++i) {
+    document_message(window, EM_POSFROMCHAR, (WPARAM)&place, at);
+    now = (LONG)SendMessageW(window, EM_GETFIRSTVISIBLELINE, 0, 0);
+    if (place.y >= y || now <= 0) break;
+    SendMessageW(window, EM_LINESCROLL, 0, -1);
+    if ((LONG)SendMessageW(window, EM_GETFIRSTVISIBLELINE, 0, 0) == now) break;
+  }
+  SCROLLINFO info = {.cbSize = sizeof(info), .fMask = SIF_RANGE};
+  POINT origin = {0, 0};
+  if (place.y != y && GetScrollInfo(window, SB_VERT, &info) && info.nMax < 65534 &&
+      SendMessageW(window, EM_GETSCROLLPOS, 0, (LPARAM)&origin)) {
+    origin.y = max(0, origin.y + place.y - y);
+    SendMessageW(window, EM_SETSCROLLPOS, 0, (LPARAM)&origin);
+  }
+  clamp_end(window);
+}
+
+/* Free the state of an unfinished insertion together with the lists it still owns.
+ * @param above ui_above* Allocated state.
+ * @return void result No return value.
+ * @ownership Releases every list and the record itself.
+ */
+static void release_above(ui_above *above)
+{
+  free(above->spans);
+  free(above->heads);
+  free(above->codes);
+  free(above->figures);
+  free(above);
+}
+
+/* Join the positions recorded for inserted text with those of the text below it.
+ * @param handle ui_handle* Transcript holding the inserted part's lists.
+ * @param above ui_above* Lists of the text below.
+ * @param shift LONG Distance the text below has moved.
+ * @param speakers int Speakers added by the insertion, which renumbers the later ones.
+ * @return int result Nonzero on success. On failure no list is kept, so no command can reach the wrong text.
+ * @ownership The handle owns the joined lists. The lists in above stay with their owner.
+ */
+static int join_above(ui_handle *handle, const ui_above *above, LONG shift, int speakers)
+{
+  size_t used = handle->used + above->used, count = handle->head_count + above->head_count;
+  int blocks = handle->code_count + above->code_count, pictures = handle->figure_count + above->figure_count;
+  ui_span *spans = realloc(handle->spans, max(used, (size_t)1) * sizeof(ui_span));
+  if (spans) { handle->spans = spans; handle->capacity = max(used, (size_t)1); }
+  ui_head *heads = realloc(handle->heads, max(count, (size_t)1) * sizeof(ui_head));
+  if (heads) { handle->heads = heads; handle->head_capacity = max(count, (size_t)1); }
+  LONG *codes = realloc(handle->codes, (size_t)max(blocks, 1) * 2 * sizeof(LONG));
+  if (codes) { handle->codes = codes; handle->code_capacity = max(blocks, 1); }
+  /* Insertion elsewhere relies on room for 128 pictures whenever the list exists. */
+  LONG *figures = realloc(handle->figures, (size_t)max(pictures, 128) * sizeof(LONG));
+  if (figures) handle->figures = figures;
+  if (!spans || !heads || !codes || !figures) {
+    handle->used = handle->head_count = 0;
+    handle->code_count = handle->figure_count = 0;
+    return 0;
+  }
+  for (size_t i = 0; i < above->used; ++i) {
+    ui_span span = above->spans[i];
+    if (span.first < above->cut) continue;
+    span.first += shift;
+    span.last += shift;
+    if (span.action > 0) span.action += speakers;
+    spans[handle->used++] = span;
+  }
+  for (size_t i = 0; i < above->head_count; ++i) {
+    ui_head head = above->heads[i];
+    head.first += shift;
+    head.action += speakers;
+    heads[handle->head_count++] = head;
+  }
+  for (int i = 0; i < 2 * above->code_count; ++i) codes[2 * handle->code_count + i] = above->codes[i] + shift;
+  handle->code_count += above->code_count;
+  for (int i = 0; i < above->figure_count; ++i) figures[handle->figure_count++] = above->figures[i] + shift;
+  return 1;
+}
+
+/* Lua: ui_above(id, true, cut) starts inserting earlier messages at the start of a transcript, and
+ * ui_above(id, false, speakers, trim) ends it. In between, text functions write above the shown text.
+ * @param L lua_State* Transcript handle and phase. Starting takes the number of leading characters to
+ *   remove, ending takes the number of inserted speakers and whether to drop the next paragraph mark.
+ * @return int result No values when starting. When ending, the inserted length, the distance the text below
+ *   has moved, and whether its positions were kept.
+ * @effect Suspends painting in between and keeps the reader's place and selection.
+ * @ownership The handle owns the state set aside until the insertion ends or the control is destroyed.
+ * @error Raises for another control, a call out of order or exhausted memory.
+ */
+static int l_ui_above(lua_State *L)
+{
+  ui_handle *handle = check_handle(L, 1);
+  HWND window = handle->window;
+  luaL_argcheck(L, handle->kind == UI_RICH && handle->chat, 1, "expected a transcript");
+  if (lua_toboolean(L, 2)) {
+    LONG cut = (LONG)luaL_checkinteger(L, 3), length = rich_length(window);
+    luaL_argcheck(L, cut >= 0 && cut <= length, 3, "invalid length");
+    if (handle->above || handle->flag) return luaL_error(L, "the transcript is being changed");
+    ui_above *above = calloc(1, sizeof(*above));
+    if (!above) return luaL_error(L, "out of memory");
+    hide_actions(handle);
+    hide_code(handle);
+    yaca_fx_cancel(window, YACA_SCROLL);
+    document_message(window, EM_EXGETSEL, 0, (LPARAM)&above->selection);
+    /* The removed line and the blank one after it cannot mark the place. The next line can. */
+    LONG first = (LONG)SendMessageW(window, EM_GETFIRSTVISIBLELINE, 0, 0);
+    LONG top = (LONG)SendMessageW(window, EM_LINEINDEX, first, 0);
+    LONG anchor = min(length, max(top, cut ? cut + 2 : 0));
+    POINTL place = {0, 0};
+    document_message(window, EM_POSFROMCHAR, (WPARAM)&place, anchor);
+    above->anchor = length - anchor;
+    above->offset = place.y;
+    above->cut = cut;
+    above->below = length - cut;
+    handle->flag = 1;
+    above->held = redraw_hold(window);
+    if (cut) {
+      CHARRANGE range = {0, cut};
+      document_message(window, EM_EXSETSEL, 0, (LPARAM)&range);
+      document_message(window, EM_REPLACESEL, FALSE, (LPARAM)L"");
+    }
+    above->spans = handle->spans;
+    above->used = handle->used;
+    above->heads = handle->heads;
+    above->head_count = handle->head_count;
+    above->codes = handle->codes;
+    above->code_count = handle->code_count;
+    above->figures = handle->figures;
+    above->figure_count = handle->figure_count;
+    handle->spans = NULL;
+    handle->heads = NULL;
+    handle->codes = handle->figures = NULL;
+    handle->used = handle->capacity = handle->head_count = handle->head_capacity = 0;
+    handle->code_count = handle->code_capacity = handle->figure_count = 0;
+    handle->above = above;
+    return 0;
+  }
+  ui_above *above = handle->above;
+  int speakers = (int)luaL_checkinteger(L, 3);
+  if (!above) return luaL_error(L, "no insertion is open");
+  LONG at = insert_end(handle), trimmed = 0;
+  if (lua_toboolean(L, 4) && above->below) {
+    /* The inserted text already ends its last paragraph. */
+    CHARRANGE mark = {at, at + 1};
+    document_message(window, EM_EXSETSEL, 0, (LPARAM)&mark);
+    document_message(window, EM_REPLACESEL, FALSE, (LPARAM)L"");
+    trimmed = at + above->below - rich_length(window);
+  }
+  handle->above = NULL;
+  LONG length = rich_length(window), shift = at - above->cut - trimmed;
+  int joined = join_above(handle, above, shift, speakers);
+  CHARRANGE range = above->selection;
+  range.cpMin = min(length, max(at, range.cpMin + shift));
+  range.cpMax = min(length, max(range.cpMin, range.cpMax + shift));
+  document_message(window, EM_EXSETSEL, 0, (LPARAM)&range);
+  LONG anchor = max(0, length - above->anchor), offset = above->offset;
+  int held = above->held;
+  release_above(above);
+  place_anchor(window, anchor, offset);
+  handle->flag = 0;
+  redraw_release(window, held);
+  /* As after recoloring, the first scroll on a long page can round past the requested line. */
+  POINTL place = {0, 0};
+  document_message(window, EM_POSFROMCHAR, (WPARAM)&place, anchor);
+  if (place.y != offset) place_anchor(window, anchor, offset);
+  InvalidateRect(window, NULL, TRUE);
+  track_reader(handle_id(window), 0);
+  lua_pushinteger(L, at);
+  lua_pushinteger(L, shift);
+  lua_pushboolean(L, joined);
+  return 3;
 }
 
 /* Lua: ui_rich_top(id) restores the first line after loading a read-only document.
@@ -7808,19 +8094,21 @@ static int l_ui_tokens(lua_State *L)
 }
 
 /* Lua: ui_rich_length(id) returns the transcript length in RichEdit character positions.
+ * While earlier messages are inserted at the start, only the inserted part counts.
  * @param L lua_State* Lua state holding the RichEdit id.
  * @return int result 1 value: character count.
  */
 static int l_ui_rich_length(lua_State *L)
 {
-  lua_pushinteger(L, rich_length(check_handle(L, 1)->window));
+  lua_pushinteger(L, insert_end(check_handle(L, 1)));
   return 1;
 }
 
 /* Lua: ui_rich_truncate(id, position) deletes everything from a character position to the end.
  * @param L lua_State* Lua state holding the RichEdit id and the 0-based position.
  * @return int result 0 values.
- * @effect Removes transcript text and retains selections wholly before the replaced tail.
+ * @effect Removes transcript text and retains selections wholly before the replaced tail. While earlier
+ *   messages are inserted at the start, only the inserted part is removed.
  */
 static int l_ui_rich_truncate(lua_State *L)
 {
@@ -7828,8 +8116,8 @@ static int l_ui_rich_truncate(lua_State *L)
   CHARRANGE range, selection;
   POINT position;
   range.cpMin = (LONG)luaL_checkinteger(L, 2);
-  range.cpMax = -1;
-  if (!range.cpMin) handle->blocks = 0;
+  range.cpMax = handle->above ? insert_end(handle) : -1;
+  if (!range.cpMin && !handle->above) handle->blocks = 0;
   while (handle->figure_count && handle->figures[handle->figure_count - 1] >= range.cpMin)
     --handle->figure_count;
   while (handle->used && handle->spans[handle->used - 1].first >= range.cpMin) --handle->used;
@@ -7847,8 +8135,8 @@ static int l_ui_rich_truncate(lua_State *L)
     handle->code_hot = 0;
     if (handle->code_button) ShowWindow(g_handles[handle->code_button].window, SW_HIDE);
   }
-  if (!handle->head_count) handle->stamps = 0;
-  if (!handle->used) handle->rails = 0;
+  if (!handle->head_count && !handle->above) handle->stamps = 0;
+  if (!handle->used && !handle->above) handle->rails = 0;
   document_message(handle->window, EM_EXGETSEL, 0, (LPARAM)&selection);
   LONG first = remember_view(handle->window, &position);
   int held = handle->flag ? 0 : redraw_hold(handle->window);
@@ -8499,12 +8787,12 @@ static int l_ui_inline(lua_State *L)
   int width = (int)luaL_checkinteger(L, 3);
   luaL_argcheck(L, handle->kind == UI_RICH, 1, "expected RichEdit");
   HWND window = handle->window;
-  LONG start = rich_length(window);
+  LONG start = insert_end(handle);
   CHARRANGE tail = {start, start};
   document_message(window, EM_EXSETSEL, 0, (LPARAM)&tail);
   if (!handle->figures) handle->figures = (LONG *)calloc(128, sizeof(LONG));
   if (!plain_documents && handle->figures && handle->figure_count < 128 &&
-      yaca_inline_picture(window, document_bitmap(L), width, g_dpi) && rich_length(window) > start) {
+      yaca_inline_picture(window, document_bitmap(L), width, g_dpi) && insert_end(handle) > start) {
     handle->figures[handle->figure_count++] = start;
     DWORD mask = (DWORD)SendMessageW(window, EM_GETEVENTMASK, 0, 0);
     SendMessageW(window, EM_SETEVENTMASK, 0, mask | ENM_MOUSEEVENTS);
@@ -9190,6 +9478,7 @@ static const luaL_Reg ui_functions[] = {
   {"ui_book", l_ui_book},
   {"ui_group", l_ui_group},
   {"ui_extent", l_ui_extent},
+  {"ui_measure", l_ui_measure},
   {"ui_index", l_ui_index},
   {"ui_selections", l_ui_selections},
   {"ui_zoom", l_ui_zoom},
@@ -9201,6 +9490,7 @@ static const luaL_Reg ui_functions[] = {
   {"ui_actions", l_ui_actions},
   {"ui_rich_length", l_ui_rich_length},
   {"ui_rich_top", l_ui_rich_top},
+  {"ui_above", l_ui_above},
   {"ui_chat", l_ui_chat},
   {"ui_markdown_file", l_ui_markdown_file},
   {"ui_rich_truncate", l_ui_rich_truncate},

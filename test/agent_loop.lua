@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-23
+Date: 2026-12-25
 File: agent_loop.lua
 Description: Drives the actual agent scheduler, permission checks and on-disk sessions against deterministic model decisions, including interrupted and redirected turns.
 ]]
@@ -404,14 +404,53 @@ test("agent steering during model call", function()
     assert(loop.submit(agent, "first"))
     assert(not loop.submit(agent, "concurrent"))
     assert(loop.steer(agent, "instead", "insert"))
-    equal(assert(sessions.load(data, agent.session.id)).messages[2].content, "instead")
+    -- The turn saves the message, so accepting it never holds the window while a long chat is written.
+    equal(#agent.session.messages, 1)
     assert(sched.wake(stale.wait))
+    equal(assert(sessions.load(data, agent.session.id)).messages[2].content, "instead")
     equal(#requests, 2)
     equal(requests[2].content, "instead")
     equal(#agent.ui.approvals, 0)
     equal(#agent.ui.busy, 2)
     equal(#agent.ui.errors, 0)
     equal(#agent.session.messages, 3)
+end)
+
+-- An instruction that cannot be saved stays in the editor, which must not receive a second copy.
+--@param none No arguments.
+--@return nil No return value.
+--@effect Fails one save while a retry delay is being ended by the instruction.
+--@error Raises if the instruction is reported as accepted, or returned as well as refused.
+test("refused instruction is not duplicated", function()
+    local agent = fixture()
+    local stale = reply()
+    stale.wait = "test-refused"
+    decisions, requests = { stale, reply() }, {}
+    local returned
+    -- Collect what the turn gives back to the editor.
+    --@param guides table Undelivered instructions.
+    --@param queue table Undelivered tasks.
+    --@return nil No return value.
+    --@effect Stores the number of returned messages.
+    agent.ui.on_return = function(guides, queue) returned = #guides + #queue end
+    assert(loop.submit(agent, "first"))
+    -- End the wait inside steer(), as a retry delay does.
+    --@param none Uses the suspended request.
+    --@return nil No return value.
+    --@effect Resumes the turn, which then tries to save the instruction.
+    agent.retry = function() sched.wake(stale.wait) end
+    local save = sessions.save
+    -- Refuse every write.
+    --@param none Arguments are ignored.
+    --@return nil Always fails.
+    --@return string Synthetic failure.
+    sessions.save = function() return nil, "disk full" end
+    local ok, kept = pcall(loop.steer, agent, "instead", "insert")
+    sessions.save = save
+    assert(ok, kept)
+    equal(kept, false)
+    equal(returned, 0)
+    assert(not agent.running and #agent.session.messages == 1 and #agent.ui.errors > 0)
 end)
 
 -- Steering during a running tool finishes that action and suppresses the rest of the batch.

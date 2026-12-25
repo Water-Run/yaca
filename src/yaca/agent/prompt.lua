@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-22
+Date: 2026-12-25
 File: prompt.lua
 Description: Builds the agent's system prompt. Parts that stay the same for the whole run come first (role, approach, standing rules, this computer), so requests share a cacheable prefix; the workspace, date, project instructions and tool policy follow.
 ]]
@@ -25,7 +25,7 @@ M.RULES = {
     { "protect_home", true, "Never delete, move, rename or empty the user's profile folder, its top-level folders (Desktop, Documents, Downloads, AppData) or a drive root, even when a task seems to need it. Confirm the exact path before any recursive deletion elsewhere." },
     { "protect_system", true, "Do not change the Windows or Program Files folders, boot files, drivers, services or machine-wide registry keys unless the user names that exact change." },
     { "powershell_vars", true, "In PowerShell, never assign to automatic variables such as $HOME, $PWD, $PROFILE, $Host, $Error, $Input, $Args, $_ or $PSScriptRoot: an assignment to a read-only one fails, the old value stays and a later command acts on the user's folder. Use distinct names such as $target. Before Remove-Item, Move-Item or any recursive change, set $ErrorActionPreference = 'Stop', confirm the path variable is not empty and resolves where intended, and stop if an earlier step failed." },
-    { "backup_first", true, "Before editing an existing configuration file or script, keep a copy beside it with a .bak suffix and say where it is." },
+    { "backup_first", true, "Before editing an existing configuration file or script, keep a copy beside it with a .bak suffix and say where it is. Files under version control need no copy." },
     { "no_downloads", false, "Do not download and run programs, installers or scripts from the internet. Ask the user to obtain them." },
     { "mask_secrets", false, "Never repeat passwords, API keys, tokens or private keys found in files or output; show them masked." },
     { "prefer_lua", false, "Use the built-in lua tool actively: for counting, parsing, comparing files, statistics over logs, structured data and batch text edits, write one bounded Lua script instead of a series of shell commands. Use the shell for programs and system commands that Lua cannot reach." },
@@ -202,7 +202,7 @@ function M.guidance(context, info)
         return table.concat(notes, "\n")
     end
     if enabled.read then
-        notes[#notes + 1] = "Use read with offset and limit for long text. Check the returned file name and line range. Page length depends on available context. Use the reported next offset. Search skips content over 2 MiB. Check skipped file counts before concluding that no result exists. File tools honor Unicode signatures. For ambiguous legacy text specify encoding GBK, Big5 or ANSI consistently for read, search and edit."
+        notes[#notes + 1] = "Use read with offset and limit for long text. Check the returned file name and line range. Page length depends on available context. Use the reported next offset. A folder search skips files over 2 MiB; give one file as the path to search up to 16 MiB. Check skipped file counts before concluding that no result exists. File tools honor Unicode signatures. For ambiguous legacy text specify encoding GBK, Big5 or ANSI consistently for read, search and edit."
     end
     if enabled.search then
         notes[#notes + 1] = "For the same field across many logs, use one focused search with a glob. Match each value to its source file. If bytes were omitted, narrow the query before drawing conclusions about missing rows."

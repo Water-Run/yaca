@@ -10,7 +10,7 @@ yaca 1.0
 
 :Status:    In development. Target qualification pending.
 :Platforms: Windows 2000 through Windows 11, one 32-bit executable
-:Size:      About 6.8 MB
+:Size:      About 6.9 MB
 :License:   GNU General Public License v3.0 (GPL-3.0)
 :Copyright: © 2026 WaterRun
 
@@ -35,7 +35,7 @@ Windows machine needs attention.
 That's what yaca is for. As befits a program with a name like Yet
 Another Coding Agent, it's designed to run on versions of Windows
 going all the way back to Windows 2000. Everything fits in a single
-6.8 MB executable, down to the TLS library and root certificates for
+6.9 MB executable, down to the TLS library and root certificates for
 HTTPS. Double-click ``yaca.exe``, set up a model and you're ready to
 go. You can easily carry a copy on a USB drive.
 
@@ -55,7 +55,7 @@ Then there's **Readonly**, **Yolo** (in practice, probably the one
 you'll use most, at your own risk) and **User**, where you set the rules
 yourself.
 
-There's still room in those 6.8 MB for a full Markdown renderer, a
+There's still room in those 6.9 MB for a full Markdown renderer, a
 workspace tree, an archive extractor, a Git repository viewer, side
 questions (``/btw``), animation, notification sounds and even an illustrated
 manual.
@@ -771,7 +771,8 @@ Default key      Action    Effect
 Use **Guide** to add a requirement, such as "Only check today's logs."
 Use **Insert** for an immediate correction, such as "That was the wrong
 folder." Use **Queue** for follow-up work, such as "Write a report when
-you're done."
+you're done." Until a guide or queue message is sent, a line above the
+editor shows the latest one.
 
 .. image:: docs/images/en/priorities.png
    :alt: Send action order and Enter behavior
@@ -794,10 +795,10 @@ processes and files before deciding whether to try again.
 Press ``Ctrl+O`` to find an earlier conversation by title, workspace or
 full conversation ID.
 
-Long conversations open on the most recent page. When the task is idle,
-use **Earlier** and **Later** to turn pages. Choose **Latest** or send a
-message to return to the end. Turning pages leaves the draft, saved
-conversation and model context unchanged.
+Long conversations open with the most recent messages. Scroll up to the
+beginning and click **Load more** to add earlier messages above. Your
+reading position stays where it is, and you can do this while a task is
+running. The draft, saved conversation and model context are unchanged.
 
 .. image:: docs/images/en/history.png
    :alt: Finding the earlier log investigation by searching for backup
@@ -820,6 +821,19 @@ Press ``Ctrl+D`` to mark the current chat and again to unmark it. Marked
 chats come first under **Recent and marked**. The list shows 12 recent
 chats by default, which you can change in **Settings > General**. Use
 ``Ctrl+O`` to find older ones.
+
+You can archive a chat you have finished with. Right-click it in a list,
+or choose **Chat > Archive chat**. Archived chats no longer appear in the
+navigation pane or on the start page. Their files, marks and backups stay
+as they are. Press ``Ctrl+O`` and click **Archived** to view, open or
+restore them. Sending a message in an archived chat returns it to the
+lists.
+
+To the right of the title, yaca shows the start time and task duration,
+last reply and elapsed time, context use and compactions, steps and
+messages, and tokens and file size. **Duration** covers the latest task.
+**Elapsed** starts at the first message and includes the time between
+tasks. In a narrow window, columns are left out from the right.
 
 The title is also the name of the XML file. Rename a chat in yaca with
 ``F2``. Its ID and mark stay the same. A rename during a task takes
@@ -908,7 +922,8 @@ sent as a picture.
 
 The model has to support pictures. Use PNG or JPEG, up to 4 MiB each and
 four per message. The total, including pictures waiting to be sent,
-can't exceed 8 MiB.
+can't exceed 8 MiB. In a chat with many pictures, each request includes
+only the most recent ones, up to 20 pictures and 16 MiB in total.
 
    **Caution**  Pictures are sent to the selected service and saved in
    the chat XML and its backups. Later requests may include them again.
@@ -1042,6 +1057,8 @@ The default slash is used below.
 ``/new``, ``/recent``       Start a chat or open the chat list
 ``/history log``            Find chats matching ``log``
 ``/marked log``             Search marked chats for ``log``
+``/archived log``           Search archived chats for ``log``
+``/archive``                Archive or restore the current chat
 ``/workspace``              Choose a workspace
 ``/settings``, ``/model``   Open settings or the model connection list
 ``/help``, ``/keys``        Open Getting started or keyboard shortcuts

@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-23
+Date: 2026-12-25
 File: desktop.lua
 Description: Offline desktop preference, command, provider, release catalog, append-only log and background XML mirror tests, using only disposable folders and the Lua host.
 ]]
@@ -242,7 +242,7 @@ test("Poe and Bailian service identity and request fields", function()
     for _, row in ipairs({ qwen, poe, bailian }) do row.timeout, row.proxy = 30, "" end
     equal(qwen.endpoint, bailian.endpoint)
     equal(catalog.defaults(1).model, "deepseek-flash")
-    equal(catalog.defaults(4).model, "claude-opus-5-5")
+    equal(catalog.defaults(4).model, "claude-opus-5-6")
     equal(catalog.defaults(5).model, "gemini-4-neon")
     equal(poe.endpoint, "https://api.poe.com/v1/chat/completions")
     assert(config.publish(settings, { bailian, qwen, poe }))
@@ -271,8 +271,8 @@ test("Poe and Bailian service identity and request fields", function()
     local claude = catalog.filter(11, names, "claude")
     equal(claude[1], "claude-sonnet-5.5")
     equal(claude[2], "claude-haiku-5.5")
-    equal(claude[3], "claude-opus-4.8")
-    equal(claude[4], "claude-opus-4.7")
+    equal(claude[3], "claude-opus-5.6")
+    equal(claude[4], "claude-sonnet-5.6")
     equal(#names, #require("yaca.providers.poe"))
     local seen, incomplete = {}, 0
     for _, id in ipairs(names) do
@@ -657,6 +657,58 @@ test("regional providers and Kimi Code", function()
         equal(body.reasoning_effort, "max")
     end
     equal(catalog.filter(10, catalog.models(10), "K2.8")[1], row.model)
+    -- The Flash model is offered through Kimi Code, whose names differ from the open platform's.
+    row.model = catalog.filter(10, catalog.models(10), "k3.2 flash")[1]
+    equal(row.model, "k3.2-flash")
+    equal(catalog.destination(10, row.model, 1), catalog.coding_url)
+    equal(catalog.destination(10, "kimi-k3.1-pro", 1), "https://api.moonshot.cn/v1/chat/completions")
+    equal(catalog.context_size(10, row.model), 1000000)
+    equal(catalog.context_size(10, "k3-256k"), 262144)
+end)
+
+-- Follow each service's published reasoning controls, including models that cannot stop thinking.
+--@param none No arguments.
+--@return nil No return value.
+--@error Raises when a request carries a field or level that the service rejects.
+test("reasoning fields of models that always think", function()
+    -- Build one request and return its reasoning fields.
+    --@param provider integer Preset index.
+    --@param model string Model id.
+    --@param effort string Selected level.
+    --@return table|nil Decoded thinking object.
+    --@return string|nil Decoded reasoning level.
+    --@return table Form values used for the request.
+    local function fields(provider, model, effort)
+        local row = catalog.defaults(provider)
+        row.model, row.effort, row.timeout, row.proxy = model, effort, 30, ""
+        local body = json.decode(openai.build(config.model(row), "", {}, {}).body)
+        return body.thinking, body.reasoning_effort, row
+    end
+    for _, model in ipairs({ "glm-5.4", "glm-5.3", "glm-5.3-flash", "glm-5.3-flashx" }) do
+        for _, effort in ipairs({ "default", "off", "on" }) do
+            local thinking, level = fields(8, model, effort)
+            assert(not thinking and not level, model .. " received a switch it rejects")
+        end
+        local thinking, level, row = fields(8, model, "max")
+        equal(thinking.type, "enabled")
+        equal(level, "max")
+        equal(catalog.light_effort(row), "low")
+        assert(catalog.continuation_key(config.model(row)), "tool rounds would lose the reasoning")
+    end
+    local thinking = fields(8, "glm-5.1", "off")
+    equal(thinking.type, "disabled")
+    for _, model in ipairs({ "MiniMax-M4", "MiniMax-M4-Highspeed", "MiniMax-M3.1-Flash" }) do
+        for _, effort in ipairs({ "low", "medium", "high", "xhigh", "max" }) do
+            local switch, level = fields(7, model, effort)
+            assert(switch == nil and level == effort, model .. " " .. effort)
+        end
+        local switch, level = fields(7, model, "default")
+        assert(switch == nil and level == nil)
+    end
+    equal(select(2, fields(5, "gemini-4-neon", "xhigh")), "xhigh")
+    equal(select(2, fields(5, "gemini-4-carbon", "xhigh")), nil)
+    equal(catalog.defaults(8).context_window, 1000000)
+    equal(catalog.context_size(8, "glm-5.1"), 200000)
 end)
 
 -- Keep the tray icon and the close action independent even when only one setting is specified.

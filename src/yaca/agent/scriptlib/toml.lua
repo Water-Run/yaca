@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-14
+Date: 2026-12-25
 File: toml.lua
 Description: The lua tool's TOML reader: TOML 1.0 documents (tables, arrays of tables, inline tables, dotted keys, all string forms, integers in four bases, floats, booleans) to Lua tables. Dates and times stay text; arrays are marked for json.encode.
 ]]
@@ -280,7 +280,9 @@ function M.decode(text)
         local c = char()
         if c == '"' or c == "'" then return read_string() end
         if c == "[" then
+            -- A later [header] cannot reopen this array. Keys below it would vanish from the result.
             local items = json.array({})
+            inline[items] = true
             pos = pos + 1
             while true do
                 skip_blank()

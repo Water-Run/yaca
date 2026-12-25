@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-23
+Date: 2026-12-25
 File: context.lua
 Description: Versioned YacaContext XML. Original messages form the durable facts. The model view stores a summary and references to the retained messages.
 ]]
@@ -182,7 +182,8 @@ function M.encode(session, name, generation, updated, progress, lines)
            .. leaf("UpdatedAt", os.date(time_format, updated)) .. outcome .. timing .. "</Header>",
         string.format('  <Session input="%d" output="%d" effort="%s"%s/>', session.usage.input, session.usage.output,
             session.effort and session.effort:match("^[%w_%.%-]+$") or "default",
-            session.last_input and (' lastInput="' .. session.last_input .. '"') or ""),
+            (session.last_input and (' lastInput="' .. session.last_input .. '"') or "")
+            .. ((session.compactions or 0) > 0 and (' compactions="' .. session.compactions .. '"') or "")),
         "  <Facts>" }
     local indices = {}
     local fact_bytes, next_block = 0, 262144
@@ -297,6 +298,8 @@ function M.decode(bytes, progress)
     local facts, view = child(root, "Facts").children, child(root, "ModelView").children
     session.usage = { input = count(options.input), output = count(options.output) }
     if options.lastInput then session.last_input = count(options.lastInput) end
+    -- Files written before the count was kept show at least the compaction that produced their summary.
+    session.compactions = options.compactions and count(options.compactions) or #view > 0 and 1 or 0
     local messages, starts = {}, {}
     for index, item in ipairs(facts) do
         local message = message_from(item, index)

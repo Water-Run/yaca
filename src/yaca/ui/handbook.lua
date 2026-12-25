@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-21
+Date: 2026-12-25
 File: handbook.lua
 Description: Assembles the Advanced book of the offline guide. Topic text lives in the content modules; this module fixes the topic order, fills the reference lists from the live registries (provider catalog, model tools, standing rules, application actions and interface messages), adapts command examples to the current prefix and reports undocumented entries for the tests.
 ]]
@@ -125,9 +125,8 @@ local function endpoints(language)
             end
         end
         add(name, urls)
-        if catalog.label(index, "kimi-for-coding") ~= "kimi-for-coding" then
-            add(zh and "Kimi Code（kimi-for-coding）" or "Kimi Code (kimi-for-coding)",
-                { catalog.destination(index, "kimi-for-coding", 1), catalog.destination(index, "kimi-for-coding", 2) })
+        if catalog.coding(index, "kimi-for-coding") then
+            add("Kimi Code", { catalog.destination(index, "kimi-for-coding", 1), catalog.destination(index, "kimi-for-coding", 2) })
         end
     end
     out[#out + 1] = "~~~"

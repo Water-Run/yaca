@@ -1,6 +1,6 @@
 /*
 Author: WaterRun
-Date: 2026-12-23
+Date: 2026-12-25
 File: driver.c
 Description: Test-host-only Win32 bridge for disposable yaca builds. Drives only the child started here and listens only on an ephemeral IPv4 loopback address. Not linked into the GUI.
 */
@@ -505,9 +505,11 @@ static int operate(lua_State *L)
     result = send_control(window, WM_GETTEXT, 8192, (LPARAM)buffer);
     if (result < 0) return luaL_error(L, "text query failed");
     if (result == 8191) {
-      /* A full chat page exceeds the small control scratch buffer. Bound temporary test storage. */
-      WCHAR *page = lua_newuserdatauv(L, 131072 * sizeof(WCHAR), 0);
-      result = send_control(window, WM_GETTEXT, 131072, (LPARAM)page);
+      /* A chat with earlier messages loaded can be long. Size the buffer to the text, within a limit. */
+      LRESULT units = send_control(window, WM_GETTEXTLENGTH, 0, 0);
+      if (units < 0 || units > 4 * 1024 * 1024) return luaL_error(L, "page text is out of range");
+      WCHAR *page = lua_newuserdatauv(L, (size_t)(units + 1) * sizeof(WCHAR), 0);
+      result = send_control(window, WM_GETTEXT, (WPARAM)(units + 1), (LPARAM)page);
       if (result < 0) return luaL_error(L, "page text query failed");
       yaca_push_wide(L, page, (int)result);
       return 1;
@@ -791,9 +793,9 @@ static int listen_local(lua_State *L)
   return 1;
 }
 
-/* Accept one bounded HTTP request from a test child.
- * @param L lua_State* Timeout in milliseconds.
- * @return int result Peer slot, HTTP headers and body, or no values when no peer arrived.
+/* Accept one bounded HTTP request from a test child, or read the next one on a connection kept open.
+ * @param L lua_State* Timeout in milliseconds and an optional peer slot whose connection must carry the request.
+ * @return int result Peer slot, HTTP headers and body, or no values when no peer arrived or the kept peer closed.
  * @effect Reads up to 2 MiB, using finite timeouts.
  * @ownership Retains the accepted socket until reply or fixture teardown. Lua owns the receive buffer.
  * @error Raises on truncated input, an oversized request or excessive simultaneous test peers.
@@ -801,15 +803,18 @@ static int listen_local(lua_State *L)
 static int request(lua_State *L)
 {
   int ms = (int)luaL_optinteger(L, 1, 8000);
+  int slot = (int)luaL_optinteger(L, 2, 0) - 1;
+  int kept = slot >= 0;
+  luaL_argcheck(L, !kept || (slot < 8 && peers[slot] != INVALID_SOCKET), 2, "unknown test peer");
   fd_set readset;
   FD_ZERO(&readset);
-  FD_SET(listener, &readset);
+  FD_SET(kept ? peers[slot] : listener, &readset);
   struct timeval wait = {ms / 1000, (ms % 1000) * 1000};
   if (select(0, &readset, NULL, NULL, &wait) <= 0) return 0;
-  int slot = 0;
-  while (slot < 8 && peers[slot] != INVALID_SOCKET) ++slot;
+  if (!kept) slot = 0;
+  while (!kept && slot < 8 && peers[slot] != INVALID_SOCKET) ++slot;
   if (slot >= 8) return luaL_error(L, "all test peers busy");
-  SOCKET client = accept(listener, NULL, NULL);
+  SOCKET client = kept ? peers[slot] : accept(listener, NULL, NULL);
   if (client == INVALID_SOCKET) return luaL_error(L, "accept failed");
   peers[slot] = client;
   DWORD timeout = 8000;
@@ -820,6 +825,7 @@ static int request(lua_State *L)
   int size = 0, header = 0, length = 0;
   while (!header || size < header + length) {
     int n = recv(client, bytes + size, cap - size, 0);
+    if (n <= 0 && kept && !size) return 0;
     if (n <= 0) return luaL_error(L, "truncated HTTP fixture request");
     size += n;
     bytes[size] = 0;

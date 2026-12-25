@@ -38,12 +38,13 @@ M.topics = {
 - **Claude** 是唯一使用 Anthropic Messages 协议的预设，其余服务使用 OpenAI Chat
   Completions。**最大输出** 为 0 时，Messages 协议对 Claude 4.5 及更新的型号按
   64000 处理，对其他型号按 8192 处理，思考也计入其中。型号名称中的版本号用连字符
-  书写，例如 `claude-opus-5-5`。
+  书写，例如 `claude-opus-5-6`。5.6 的型号要求服务端保留数据 30 天，启用零数据保留的
+  组织会收到 HTTP 400，可以改选 `claude-opus-5-5`。
 - **Gemini** 使用 Google 提供的 OpenAI 兼容接口。
 - **MiniMax**、**GLM** 和 **Kimi** 可在 **服务地区** 中选择中国内地或国际接口，
   两处的密钥互不通用。
-- **Kimi** 的 `kimi-for-coding`（Kimi K2.8 Preview）使用 Kimi Code 的密钥和单独
-  的接口。
+- **Kimi** 列表中带 Kimi Code 字样的型号和 `kimi-for-coding`（Kimi K2.8 Preview）
+  使用 Kimi Code 会员的密钥和单独的接口，与开放平台的密钥不通用。
 - **Qwen** 和 **阿里云百炼** 可用北京的原有地址，也可以在 **服务地区** 中选择地域，
   再填写控制台提供的 **业务空间 ID**。百炼列出多家厂商在百炼上提供的型号。
 - **Poe** 的型号列表依据 Poe 公开的模型目录，共 <<poe_count>> 个。标有 **需测试**
@@ -73,13 +74,16 @@ provider and the account.
   other services use OpenAI Chat Completions. With **Max output** set to 0,
   the Messages protocol uses 64000 for Claude 4.5 and later and 8192 for
   other models, including reasoning. Version numbers in its model names are
-  written with hyphens, for example `claude-opus-5-5`.
+  written with hyphens, for example `claude-opus-5-6`. The 5.6 models require
+  30-day data retention. An organization with zero data retention receives
+  HTTP 400 and can choose `claude-opus-5-5` instead.
 - **Gemini** uses the OpenAI-compatible endpoint provided by Google.
 - **MiniMax**, **GLM** and **Kimi** offer a China mainland and an
   international endpoint under **Service region**; keys do not carry over
   between the two.
-- `kimi-for-coding` (Kimi K2.8 Preview) under **Kimi** uses a Kimi Code key
-  and its own endpoint.
+- Under **Kimi**, the models labeled Kimi Code and `kimi-for-coding` (Kimi K2.8
+  Preview) use a Kimi Code membership key and their own endpoint. An open
+  platform key does not work there.
 - **Qwen** and **Alibaba Cloud Bailian** can use the original Beijing address,
   or a region chosen under **Service region** together with the **Workspace
   ID** from the console. Bailian lists models that several vendors offer

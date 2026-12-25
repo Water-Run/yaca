@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-21
+Date: 2026-12-25
 File: advanced.lua
 Description: Bilingual text of the guide topics about working with yaca: a routine for on-site work, older Windows releases, the course of a task, long conversations and their files, and copying from replies. The handbook module numbers and assembles the topics.
 ]]
@@ -165,7 +165,8 @@ the direction is clear.
 - 一轮任务最多向模型请求 80 次，可在 `config.ini` 的 `[Agent] MaxSteps` 中改为
   1 至 1000。达到上限时任务停下，对话状态显示 **可继续**。
 - 服务暂时不可用（HTTP 408、429、500、502、503、504 或 529），且答复尚未开始
-  时，程序等待片刻后自动重试，最多两次。等待期间可以停止任务。
+  时，程序等待片刻后自动重试，最多两次。很快就连接失败、请求还没有发出时也是
+  如此。等待期间可以停止任务。
 
 停止和继续任务的方法见入门 7.1 和 7.2。
 
@@ -198,7 +199,8 @@ the model sees the error and can usually correct its arguments and try again.
   stops and the chat shows **Paused**.
 - When the service is temporarily unavailable (HTTP 408, 429, 500, 502, 503,
   504 or 529) before a reply has started, yaca waits and retries, up to two
-  times. You can stop the task while it waits.
+  times. It does the same when a connection fails quickly, before the request
+  was sent. You can stop the task while it waits.
 
 Stopping and resuming a task are described in Basics, sections 7.1 and 7.2.
 

@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-22
+Date: 2026-12-25
 File: navigation.lua
 Description: Docked and full-page workspace browsing. Native workers enumerate one selected level, with generation checks before any delayed result touches the controls.
 ]]
@@ -186,9 +186,15 @@ local function publish(app, list, mirrors, rebuild)
             items[#items + 1] = item
         end
     end
+    -- Archived chats stay in the catalog, but only All chats lists them.
+    local listed, archived = {}, 0
     for _, item in ipairs(list) do
         local group = registered[item.workspace:lower()]
-        group.items[#group.items + 1] = item
+        if settings.archived[item.hash] then
+            archived, group.archived = archived + 1, (group.archived or 0) + 1
+        else
+            listed[#listed + 1], group.items[#group.items + 1] = item, item
+        end
     end
     -- Prefer the most recently used Context folder, then order empty folders by path.
     --@param a table First registered workspace.
@@ -206,7 +212,8 @@ local function publish(app, list, mirrors, rebuild)
         places[i] = util.basename(group.path) .. "    " .. t("workspace_count", #group.items) .. "\n" .. group.path
     end
     app.recent, app.marked, app.places, app.paths, app.catalog = {}, {}, folders, places, list
-    for i, item in ipairs(list) do
+    app.archived_count = archived
+    for i, item in ipairs(listed) do
         if i <= settings.recent_limit then app.recent[i] = item end
         if settings.marked[item.hash] then app.marked[#app.marked + 1] = item end
     end
@@ -222,7 +229,7 @@ local function publish(app, list, mirrors, rebuild)
     app.combined = {}
     for i, item in ipairs(app.marked) do app.combined[i] = item end
     for _, item in ipairs(drafts) do app.combined[#app.combined + 1] = item end
-    for _, item in ipairs(list) do
+    for _, item in ipairs(listed) do
         if #app.combined >= #app.marked + #drafts + settings.recent_limit then break end
         if not settings.marked[item.hash] then app.combined[#app.combined + 1] = item end
     end
@@ -353,7 +360,8 @@ end
 --@param item table Selected summary or conversation with an id.
 --@param remove boolean|nil Remove only when called after deletion.
 --@return nil No return value.
---@effect Commits the mark and updates both groups, preserving the prior state on conflict.
+--@effect Commits the mark and updates both groups, preserving the prior state on conflict. Removal also
+-- forgets that a deleted conversation was archived.
 function M.mark(app, item, remove)
     if item.transient then return end
     local hash = item.hash or sessions.hash(item.id)
@@ -367,13 +375,42 @@ function M.mark(app, item, remove)
         marks[key] = tonumber(rank) or 1
         first = math.min(first, marks[key])
     end
+    local archived
+    if remove and app.settings.archived[hash] then
+        archived = {}
+        for key, rank in pairs(app.settings.archived) do if key ~= hash then archived[key] = rank end end
+    end
     if marks[hash] then marks[hash] = nil
     elseif not remove then marks[hash] = first - 1
-    else return end
-    local ok, err = config.change(app.settings, { marked = marks })
+    elseif not archived then return end
+    local ok, err = config.change(app.settings, { marked = marks, archived = archived })
     if not ok then native.ui_message(app.root, t("marked"), tostring(err), "error") return end
-    log.write(app.settings, marks[hash] and "marked" or "unmarked", item)
+    if not remove or not archived then log.write(app.settings, marks[hash] and "marked" or "unmarked", item) end
     M.refresh(app, not remove)
+end
+
+-- Move one conversation between the everyday lists and the archive. Its XML, mark and backups stay as they are.
+--@param app table Shared application.
+--@param item table Selected summary or conversation with an id.
+--@param state boolean True to archive, false to restore.
+--@return boolean True when the settings hold the requested state.
+--@effect Commits the change and updates all lists, preserving the prior state on conflict.
+function M.archive(app, item, state)
+    if item.transient then return false end
+    local hash = item.hash or sessions.hash(item.id)
+    if (app.settings.archived[hash] ~= nil) == state then return true end
+    local archived, first = {}, 1
+    for key, rank in pairs(app.settings.archived) do
+        archived[key] = rank
+        first = math.min(first, rank)
+    end
+    archived[hash] = state and first - 1 or nil
+    local ok, err = config.change(app.settings, { archived = archived })
+    if not ok then native.ui_message(app.root, t("archive"), tostring(err), "error") return false end
+    log.write(app.settings, state and "archived" or "unarchived", item)
+    -- A new list object makes every open tree rebuild its folders without rereading the files.
+    if app.catalog then publish(app, table.move(app.catalog, 1, #app.catalog, 1, {}), app.mirrors, true) end
+    return true
 end
 
 -- Reorder only visible bookmarks, keeping filtered-out and temporarily unavailable items in their slots.
@@ -432,25 +469,28 @@ function M.context(app, item, event)
     if not item then return end
     if item.detached then app.relocate(item.workspace, item.id) return end
     if item.transient then app.open(item.id) return end
-    local labels = { t("open"), t(app.settings.marked[item.hash] and "unmark" or "mark"), "",
+    local archived = app.settings.archived[item.hash] ~= nil
+    local labels = { t("open"), t(app.settings.marked[item.hash] and "unmark" or "mark"),
+        t(archived and "unarchive" or "archive"), "",
         t("show_xml"), t("locate_xml"), t("visit_folder"), "", t("copy_title"), t("copy"),
         t("copy_path"), t("copy_folder"), t("copy_ref"), "", t("delete"), "",
         t(app.backups and "backup_now" or "storage"), t("rename_chat") .. "..." }
     local choice = native.ui_popup(event.id, labels, event.data ~= "key")
     if choice == 1 then app.open(item.id)
     elseif choice == 2 then M.mark(app, item)
-    elseif choice == 4 or choice == 5 or choice == 10 then
+    elseif choice == 3 then app.archive(item, not archived)
+    elseif choice == 5 or choice == 6 or choice == 11 then
         local path, err = sessions.path(app.settings.data_dir, item.id)
-        external(app, path, choice == 4 and "edit" or choice == 5 and "locate" or "copy", err)
-    elseif choice == 6 then app.visit(item.workspace)
-    elseif choice == 8 then external(app, item.title, "copy")
-    elseif choice == 9 then app.copy_reply(item)
-    elseif choice == 11 then external(app, item.workspace, "copy")
-    elseif choice == 12 then external(app, item.hash, "copy")
-    elseif choice == 14 then app.remove(item)
-    elseif choice == 16 then
+        external(app, path, choice == 5 and "edit" or choice == 6 and "locate" or "copy", err)
+    elseif choice == 7 then app.visit(item.workspace)
+    elseif choice == 9 then external(app, item.title, "copy")
+    elseif choice == 10 then app.copy_reply(item)
+    elseif choice == 12 then external(app, item.workspace, "copy")
+    elseif choice == 13 then external(app, item.hash, "copy")
+    elseif choice == 15 then app.remove(item)
+    elseif choice == 17 then
         if app.backups then backup.request(app, { item }, true) else app.storage() end
-    elseif choice == 17 then app.rename(item)
+    elseif choice == 18 then app.rename(item)
     end
 end
 
@@ -829,7 +869,9 @@ end
 function M.tree_hint(app, node)
     local item = node.item
     if not item then
-        return node.path .. (node.group and "\n" .. t("workspace_count", #node.group.items) or "")
+        local group = node.group
+        return node.path .. (group and "\n" .. t("workspace_count", #group.items)
+            .. (group.archived and "  ·  " .. t("archived_count", group.archived) or "") or "")
     end
     local state = timed_status(app, item, M.activity(app, item))
     if item.transient then return item.title .. "\n" .. state .. "\n" .. item.workspace end
@@ -1122,7 +1164,8 @@ function M.workspaces(tab, app, initial)
     local function select(workspace, item)
         local group = workspace and app.registered[workspace:lower()]
         path, items = group and group.path, group and group.items or {}
-        native.ui_text(folder, workspace or t("workspace_subtitle"))
+        native.ui_text(folder, workspace and workspace .. (group and group.archived
+            and "    " .. t("archived_count", group.archived) or "") or t("workspace_subtitle"))
         local labels, signals, index = {}, {}, 1
         for i, row in ipairs(items) do
             labels[i], signals[i] = M.row(app, row, false)

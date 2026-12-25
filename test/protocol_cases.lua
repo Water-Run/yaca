@@ -9,6 +9,7 @@ local test, equal = ...
 local http = require("yaca.http")
 local model = require("yaca.model")
 local json = require("yaca.json")
+local native = require("yaca.native")
 local transport = http.request
 local body, status, stride
 local marker = "test-only-credential-112233"
@@ -299,13 +300,84 @@ test("signed thinking and cached prefix", function()
     assert(ok, why)
 end)
 
+-- Hold one request to a bounded number of pictures while the conversation keeps all of them.
+--@param none Uses synthetic pictures and builds requests without sending them.
+--@return nil No return value.
+--@error Rejects unbounded pictures, a silent gap, reasoning that no longer matches, or a side services refuse.
+test("pictures carried by one request", function()
+    local images, history = require("yaca.images"), require("yaca.agent.history")
+    local compact, attachments = require("yaca.agent.compact"), require("yaca.ui.attachments")
+    local pixel = native.base64("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", true)
+    -- Give the sample picture other dimensions.
+    --@param width integer Width in pixels.
+    --@param height integer Height in pixels.
+    --@return string PNG bytes with a changed header.
+    local function sized(width, height)
+        return pixel:sub(1, 16) .. string.pack(">I4I4", width, height) .. pixel:sub(25)
+    end
+    local list
+    for _ = 1, 4 do list = assert(images.add(list, sized(3840, 2160))) end
+    local options = { name = "claude-opus-5-6", endpoint = "https://api.anthropic.com/v1/messages", api_key = marker,
+        protocol = "anthropic", max_tokens = 0, effort = "high" }
+    local definitions = { { name = "list", description = "List", parameters = json.object({ type = "object" }) } }
+    local messages = {}
+    -- Build the next request for one adapter and count its blocks.
+    --@param name string Adapter module name.
+    --@return integer Pictures in the request.
+    --@return integer Notes standing in for older pictures.
+    --@return table Unsent request.
+    local function count(name)
+        local request = require("yaca.providers." .. name).build(options, "fixture", messages, definitions)
+        local _, pictures = request.body:gsub('"type":"image[_url]*"', "")
+        local _, notes = request.body:gsub("earlier picture%(s%) no longer included", "")
+        return pictures, notes, request
+    end
+    -- Ask with four pictures and store a signed reply for that request.
+    --@param none Uses the captured conversation.
+    --@return nil No return value.
+    --@effect Extends the conversation by one round.
+    local function round()
+        messages[#messages + 1] = { role = "user", content = "look", images = list }
+        local _, _, request = count("anthropic")
+        messages[#messages + 1] = { role = "assistant", content = "seen", continuation_key = request.continuation_key,
+            continuation = { blocks = json.array({ { type = "thinking", thinking = "", signature = "s" },
+                { type = "text", text = "seen" } }), size = 1 } }
+    end
+    for _ = 1, 5 do round() end
+    messages[#messages + 1] = { role = "user", content = "next" }
+    local pictures, notes, request = count("anthropic")
+    assert(pictures == 20 and notes == 0 and request.replayed == 5, pictures)
+    table.remove(messages)
+    local full = compact.estimate(messages)
+    round()
+    messages[#messages + 1] = { role = "user", content = "next" }
+    pictures, notes, request = count("anthropic")
+    -- The sixth set displaces the first, so only the reply written afterwards still matches its signature.
+    assert(pictures == 20 and notes == 1 and request.replayed == 1, pictures .. " " .. notes .. " " .. request.replayed)
+    pictures, notes = count("openai")
+    assert(pictures == 20 and notes == 1, pictures)
+    assert(compact.estimate(messages) - full < 200, "hidden pictures still count")
+    equal(#messages[1].images, 4)
+    -- Large pictures reach the size limit first, and the newest message always keeps its own.
+    local large = assert(images.parse(pixel .. ("x"):rep(images.bytes - #pixel)))
+    equal(images.window({ { images = { large, large } }, { images = { large, large } } }), 0)
+    equal(images.window({ { images = { large } }, { images = { large, large } }, { images = { large, large } } }), 2)
+    equal(images.window({}), 0)
+    -- A new picture respects the side limit of the services. A stored one from before still opens.
+    local view = { chat_tab = { chat = { agent = { guides = {}, queue = {} } } } }
+    assert(attachments.prepare(view, sized(8000, 100)))
+    local refused, reason = attachments.prepare(view, sized(8001, 100))
+    assert(not refused and reason == "image_large", reason)
+    assert(images.add(nil, sized(8192, 100)))
+end)
+
 -- Give short private requests room to reason and count what follows the last reported input.
 --@param none Uses connection rows without contacting a service.
 --@return nil No return value.
 --@error Rejects a level the service does not offer, an output limit consumed by reasoning or a late compaction.
 test("private request effort and pending input", function()
     local catalog, compact, btw = require("yaca.providers.catalog"), require("yaca.agent.compact"), require("yaca.agent.btw")
-    for index, level in pairs({ [1] = "off", [2] = "off", [3] = "low", [4] = "low", [5] = "low", [8] = "off",
+    for index, level in pairs({ [1] = "off", [2] = "off", [3] = "low", [4] = "low", [5] = "low", [7] = "low", [8] = "low",
         [9] = "default", [10] = "low", [12] = "default" }) do
         equal(catalog.light_effort(catalog.defaults(index)), level, catalog.rows[index].title)
     end
@@ -329,9 +401,21 @@ test("private request effort and pending input", function()
     --@return nil No return value.
     local function ignore() end
     local ok, why = pcall(btw.ask, {}, settings, {}, "", "question", ignore, ignore)
-    model.complete = original
     assert(ok and why, why)
-    assert(seen.max_tokens == btw.OUTPUT and seen.effort == "low")
+    -- A side question may answer as fully as the main chat. Reasoning counts toward the same limit.
+    equal(seen.max_tokens, settings.max_tokens or 0)
+    equal(seen.effort, "low")
+    settings.protocol, settings.max_tokens = "anthropic", 32000
+    assert(btw.ask({}, settings, {}, "", "question", ignore, ignore))
+    equal(seen.max_tokens, 32000)
+    settings.context_window = 4096
+    assert(btw.ask({}, settings, {}, "", "question", ignore, ignore))
+    assert(seen.max_tokens > 1024 and seen.max_tokens < 4096, seen.max_tokens)
+    model.complete = original
+    -- The answer being asked about is quoted whole, and older turns still find room.
+    local long = "HEAD" .. ("x"):rep(12000) .. "TAIL"
+    local quoted = btw.excerpt({ { role = "user", content = "OLDER" }, { role = "assistant", content = long } }, "", btw.CONTEXT)
+    assert(quoted:find(long, 1, true) and quoted:find("OLDER", 1, true))
     local session = { last_input = 700, messages = { { role = "user", content = "a" }, { role = "assistant", content = "b" },
         { role = "user", content = "c" }, { role = "assistant", content = "", tool_calls = { { id = "x", name = "read", arguments = "{}" } } },
         { role = "tool", tool_call_id = "x", name = "read", content = ("x"):rep(900) } } }

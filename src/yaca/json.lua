@@ -158,7 +158,8 @@ end
 --@return any|nil Decoded value, or nil on malformed input.
 --@return string|nil Error description on failure.
 function M.decode(text)
-    local position = 1
+    -- Windows programs often save JSON with a UTF-8 byte order mark.
+    local position = text:sub(1, 3) == "\239\187\191" and 4 or 1
     local decode_value
 
     -- Skip whitespace.

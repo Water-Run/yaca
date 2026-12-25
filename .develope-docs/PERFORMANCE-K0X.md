@@ -1,11 +1,15 @@
 <!--
 Author: WaterRun
-Date: 2026-12-23
+Date: 2026-12-25
 File: PERFORMANCE-K0X.md
 Description: 说明 VivoTab Smart 大会话的性能检查方法、重排和保存成本、目标机复测与证据边界。
 -->
 
 # 华硕 K0X 大会话性能检查
+
+本文的数据和程序都来自 2026-12-23 的分页版。2026-12-25 起，正文不再分页，改为向上滚动并手动加载更早的
+消息，做法见 [ARCHITECTURE.md](ARCHITECTURE.md) 的“对话正文”，新的数据见 [STATUS.md](STATUS.md)。
+下文关于翻页按钮和往返翻阅的检查已不适用，首批载入的上限和保存流程没有变化。
 
 ## 参考设备
 

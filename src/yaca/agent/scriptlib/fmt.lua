@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-14
+Date: 2026-12-25
 File: fmt.lua
 Description: The lua tool's fmt module: aligned text tables that count East Asian wide characters as two columns, byte sizes, durations, grouped numbers and hex dumps for compact reports.
 ]]
@@ -161,7 +161,8 @@ end
 function M.number(value, decimals)
     local number = tonumber(value) or 0
     local places = math.tointeger(decimals) or (math.type(number) == "integer" and 0 or 2)
-    local text = string.format("%." .. places .. "f", number)
+    local exact = places == 0 and math.type(number) == "integer"
+    local text = exact and tostring(number) or string.format("%." .. places .. "f", number)
     local sign, whole, fraction = text:match("^(-?)(%d+)(.*)$")
     if not whole then return text end
     whole = whole:reverse():gsub("(%d%d%d)", "%1,"):reverse():gsub("^,", "")

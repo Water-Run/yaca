@@ -2,7 +2,7 @@
 Author: WaterRun
 Date: 2026-12-25
 File: net.c
-Description: HTTP/1.1 client over Winsock and statically linked Mbed TLS. Each request runs on a worker thread and streams its response head and decoded body to Lua as events, so TLS 1.2/1.3 works on Windows XP without system TLS.
+Description: HTTP/1.1 client over Winsock and statically linked Mbed TLS. Each request runs on a worker thread and streams its response head and decoded body to Lua as events, so TLS 1.2/1.3 works on Windows XP without system TLS. A worker may keep its connection for the next request to the same service.
 */
 
 #include "yaca.h"
@@ -23,6 +23,13 @@ Description: HTTP/1.1 client over Winsock and statically linked Mbed TLS. Each r
 
 #define NET_BUFFER 65536
 #define NET_SLICE_MS 200
+/* How long and how many idle connections wait for another request to the same service. */
+#define NET_KEEP_MS 30000
+#define NET_KEEP_MAX 4
+/* A kept connection that closes this soon after a request was sent had already been given up by the server. */
+#define NET_STALE_MS 5000
+/* A connection that could not be opened within this time is reported at once instead of being tried again. */
+#define NET_RETRY_MS 5000
 
 /* PEM certificate bundle generated at build time from the pinned Mozilla CA list, NUL-terminated. */
 extern const char yaca_ca_bundle[];
@@ -39,6 +46,7 @@ extern const size_t yaca_ca_bundle_size;
  * @field request char* Complete request bytes (line, headers and body) built by Lua.
  * @field request_size size_t Byte length of request.
  * @field timeout_ms int Connect and idle-read timeout in milliseconds.
+ * @field keep int Non-zero when the connection may serve a later request to the same service.
  * @field cancelled LONG Set to 1 when Lua cancels the request.
  * @field next struct_http_job* Next job in the active list.
  */
@@ -52,26 +60,53 @@ typedef struct http_job {
   char *request;
   size_t request_size;
   int timeout_ms;
+  int keep;
   volatile LONG cancelled;
   struct http_job *next;
 } http_job;
 
 /* @struct http_conn Buffered connection used by one worker thread.
- * @field job http_job* Request that owns this connection.
+ * @field job http_job* Request that owns this connection, or NULL while it is idle.
  * @field socket SOCKET Connected socket, or INVALID_SOCKET.
  * @field ssl mbedtls_ssl_context* TLS session when HTTPS is active, otherwise NULL.
+ * @field secured int Non-zero while the four TLS objects below hold allocations.
+ * @field session mbedtls_ssl_context TLS session storage.
+ * @field config mbedtls_ssl_config TLS settings of this connection.
+ * @field entropy mbedtls_entropy_context Entropy source of the generator.
+ * @field drbg mbedtls_ctr_drbg_context Random generator of this connection.
  * @field buffer char[NET_BUFFER] Received bytes not yet consumed.
  * @field start size_t Offset of the first unconsumed byte.
  * @field end size_t Offset after the last received byte.
+ * @field answered int Non-zero once the current request received a byte.
+ * @field lost int Non-zero when the peer closed or reset the connection.
+ * @field transient int Non-zero when the network failed before any byte of the request was sent.
+ * @field persistent int Non-zero when the response left the connection ready for another request.
+ * @field route char* Copy of the service address this connection belongs to.
+ * @field wake HANDLE Signalled when an idle connection receives another job.
+ * @field since DWORD Tick count when the connection became idle.
+ * @field next struct_http_conn* Next idle connection.
  * @field error char[256] Last failure description for the "error" event.
  */
 typedef struct http_conn {
   http_job *job;
   SOCKET socket;
   mbedtls_ssl_context *ssl;
+  int secured;
+  mbedtls_ssl_context session;
+  mbedtls_ssl_config config;
+  mbedtls_entropy_context entropy;
+  mbedtls_ctr_drbg_context drbg;
   char buffer[NET_BUFFER];
   size_t start;
   size_t end;
+  int answered;
+  int lost;
+  int transient;
+  int persistent;
+  char *route;
+  HANDLE wake;
+  DWORD since;
+  struct http_conn *next;
   char error[256];
 } http_conn;
 
@@ -82,6 +117,8 @@ static int g_net_ready;
 static int g_net_failed;
 static mbedtls_x509_crt g_ca;
 static http_job *g_jobs;
+/* Idle connections, guarded by g_jobs_lock together with the active list. */
+static http_conn *g_idle;
 static int g_next_http_id = 1;
 
 /* Initializes Winsock, PSA crypto and the shared CA chain once.
@@ -197,7 +234,7 @@ static int bio_recv(void *context, unsigned char *buffer, size_t length)
 {
   http_conn *conn = (http_conn *)context;
   int got;
-  if (conn->job->cancelled) return MBEDTLS_ERR_SSL_TIMEOUT;
+  if (conn->job != NULL && conn->job->cancelled) return MBEDTLS_ERR_SSL_TIMEOUT;
   got = recv(conn->socket, (char *)buffer, (int)(length > 0x7fffffff ? 0x7fffffff : length), 0);
   if (got < 0) return WSAGetLastError() == WSAEWOULDBLOCK ? MBEDTLS_ERR_SSL_WANT_READ : MBEDTLS_ERR_NET_RECV_FAILED;
   return got;
@@ -213,7 +250,7 @@ static int bio_send(void *context, const unsigned char *buffer, size_t length)
 {
   http_conn *conn = (http_conn *)context;
   int sent;
-  if (conn->job->cancelled) return MBEDTLS_ERR_SSL_TIMEOUT;
+  if (conn->job != NULL && conn->job->cancelled) return MBEDTLS_ERR_SSL_TIMEOUT;
   sent = send(conn->socket, (const char *)buffer, (int)(length > 0x7fffffff ? 0x7fffffff : length), 0);
   if (sent < 0) return WSAGetLastError() == WSAEWOULDBLOCK ? MBEDTLS_ERR_SSL_WANT_WRITE : MBEDTLS_ERR_NET_SEND_FAILED;
   return sent;
@@ -239,7 +276,10 @@ static int conn_write(http_conn *conn, const char *data, size_t size)
         return conn_fail(conn, "timed out sending the request", 0);
       continue;
     }
-    if (sent <= 0) return conn_fail(conn, "send", sent < 0 ? sent : 0);
+    if (sent <= 0) {
+      conn->lost = 1;
+      return conn_fail(conn, "send", sent < 0 ? sent : 0);
+    }
     data += sent;
     size -= (size_t)sent;
   }
@@ -276,9 +316,11 @@ static int conn_fill(http_conn *conn)
 #endif
     break;
   }
-  if (got == MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY || got == 0) return 0;
   if (got == MBEDTLS_ERR_SSL_TIMEOUT) return conn_fail(conn, "timed out waiting for the server", 0);
+  if (got <= 0) conn->lost = 1;
+  if (got == MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY || got == 0) return 0;
   if (got < 0) return conn_fail(conn, "receive", got);
+  conn->answered = 1;
   conn->end += (size_t)got;
   return got;
 }
@@ -353,6 +395,7 @@ static int conn_connect(http_conn *conn, const char *host, int port)
   if (status != 0) {
     if (conn->job->cancelled) return conn_fail(conn, "cancelled", 0);
     snprintf(conn->error, sizeof(conn->error), "cannot resolve %s (error %d)", host, status);
+    conn->transient = 1;
     return -1;
   }
   DWORD began = GetTickCount();
@@ -395,6 +438,7 @@ static int conn_connect(http_conn *conn, const char *host, int port)
     closesocket(handle);
   }
   if (release) release(list);
+  conn->transient = 1;
   return conn_fail(conn, "cannot connect", last_error);
 }
 
@@ -564,14 +608,29 @@ static int header_value(const char *headers, const char *name, char *out, size_t
   return 0;
 }
 
+/* Tells whether a response leaves its connection open for another request.
+ * @param line const_char* Status line at the start of the response head.
+ * @param headers const_char* NUL-terminated header block.
+ * @return int result Non-zero for HTTP/1.1 without a "close" option.
+ */
+static int stays_open(const char *line, const char *headers)
+{
+  char value[64];
+  if (strncmp(line, "HTTP/1.1", 8) != 0) return 0;
+  if (!header_value(headers, "connection:", value, sizeof(value))) return 1;
+  for (const char *part = value; *part; ++part) if (_strnicmp(part, "close", 5) == 0) return 0;
+  return 1;
+}
+
 /* Reads the status line and headers, reports them, then streams the body.
  * @param conn http_conn* Connection after the request was sent.
  * @return int result 0 on success, -1 with conn->error set on failure.
+ * @effect Sets conn->persistent when a delimited response allows another request.
  */
 static int read_response(http_conn *conn)
 {
   size_t head_end;
-  int status;
+  int status, open;
   char value[64];
   char *headers;
   for (;;) {
@@ -594,14 +653,18 @@ static int read_response(http_conn *conn)
   memcpy(headers + (head_end - conn->start), "\r\n", 3);
   conn->start = head_end + 4;
   yaca_event_push("http", conn->job->id, "head", status, headers, strlen(headers));
+  open = stays_open(headers, headers);
   if (status == 204 || status == 304) {
     free(headers);
+    conn->persistent = open;
     return 0;
   }
   if (header_value(headers, "transfer-encoding:", value, sizeof(value)) && _stricmp(value, "identity") != 0) {
     free(headers);
     if (_stricmp(value, "chunked") != 0) return conn_fail(conn, "unsupported transfer encoding", 0);
-    return stream_chunked(conn);
+    if (stream_chunked(conn) != 0) return -1;
+    conn->persistent = open;
+    return 0;
   }
   if (header_value(headers, "content-length:", value, sizeof(value))) {
     long long count;
@@ -611,111 +674,228 @@ static int read_response(http_conn *conn)
     count = strtoll(value, &end, 10);
     if (!isdigit((unsigned char)value[0]) || *end || errno == ERANGE)
       return conn_fail(conn, "invalid content length", 0);
-    return stream_body(conn, count);
+    if (stream_body(conn, count) != 0) return -1;
+    conn->persistent = open;
+    return 0;
   }
   free(headers);
   return stream_body(conn, -1);
 }
 
-/* Performs one complete request on a worker thread. TLS calls share a lock; socket waits never hold it.
- * @param parameter LPVOID The http_job owned by this thread.
- * @return DWORD result Always 0.
- * @effect Opens network connections, pushes "head", "data", "done" or "error" events and frees the job.
+/* Releases the socket and TLS state, leaving the connection object ready to connect again.
+ * @param conn http_conn* Connection owned by the calling worker, active or idle.
+ * @return void result No value.
+ * @effect Sends a TLS close notification when a session was established.
  */
-static DWORD WINAPI http_worker(LPVOID parameter)
+static void conn_close(http_conn *conn)
 {
-  http_job *job = (http_job *)parameter;
-  http_conn *conn = (http_conn *)calloc(1, sizeof(http_conn));
-  mbedtls_ssl_context ssl;
-  mbedtls_ssl_config config;
-  mbedtls_entropy_context entropy;
-  mbedtls_ctr_drbg_context drbg;
-  int status = -1;
-  int tls_ready = 0;
-  if (conn == NULL) {
-    yaca_event_push("http", job->id, "error", 0, "out of memory", 13);
-    goto finish;
-  }
-  conn->job = job;
-  conn->socket = INVALID_SOCKET;
-  if (job->cancelled) {
-    conn_fail(conn, "cancelled", 0);
-    goto report;
-  }
-  if (conn_connect(conn, job->proxy_host != NULL ? job->proxy_host : job->host,
-                   job->proxy_host != NULL ? job->proxy_port : job->port) != 0) goto report;
-  if (job->proxy_host != NULL && job->tls && conn_tunnel(conn) != 0) goto report;
-  if (job->tls) {
-    int code;
-    static const char personal[] = "yaca-http";
-    EnterCriticalSection(&g_tls_lock);
-    mbedtls_ssl_init(&ssl);
-    mbedtls_ssl_config_init(&config);
-    mbedtls_entropy_init(&entropy);
-    mbedtls_ctr_drbg_init(&drbg);
-    tls_ready = 1;
-    code = mbedtls_ctr_drbg_seed(&drbg, mbedtls_entropy_func, &entropy,
-                                 (const unsigned char *)personal, sizeof(personal) - 1);
-    if (code != 0) { conn_fail(conn, "random generator", code); goto tls_failure; }
-    code = mbedtls_ssl_config_defaults(&config, MBEDTLS_SSL_IS_CLIENT, MBEDTLS_SSL_TRANSPORT_STREAM,
-                                       MBEDTLS_SSL_PRESET_DEFAULT);
-    if (code != 0) { conn_fail(conn, "TLS configuration", code); goto tls_failure; }
-    mbedtls_ssl_conf_authmode(&config, MBEDTLS_SSL_VERIFY_REQUIRED);
-    mbedtls_ssl_conf_ca_chain(&config, &g_ca, NULL);
-    mbedtls_ssl_conf_rng(&config, mbedtls_ctr_drbg_random, &drbg);
-    code = mbedtls_ssl_setup(&ssl, &config);
-    if (code != 0) { conn_fail(conn, "TLS setup", code); goto tls_failure; }
-    code = mbedtls_ssl_set_hostname(&ssl, job->host);
-    if (code != 0) { conn_fail(conn, "TLS host name", code); goto tls_failure; }
-    mbedtls_ssl_set_bio(&ssl, conn, bio_send, bio_recv, NULL);
-    while ((code = mbedtls_ssl_handshake(&ssl)) != 0) {
-      if (code == MBEDTLS_ERR_SSL_WANT_READ || code == MBEDTLS_ERR_SSL_WANT_WRITE) {
-        LeaveCriticalSection(&g_tls_lock);
-        if (conn_wait(conn, code == MBEDTLS_ERR_SSL_WANT_WRITE) <= 0) {
-          conn_fail(conn, "timed out during the TLS handshake", 0);
-          goto report;
-        }
-        EnterCriticalSection(&g_tls_lock);
-        continue;
-      }
-      if (code == MBEDTLS_ERR_X509_CERT_VERIFY_FAILED) {
-        char detail[200];
-        uint32_t flags = mbedtls_ssl_get_verify_result(&ssl);
-        mbedtls_x509_crt_verify_info(detail, sizeof(detail), "", flags);
-        snprintf(conn->error, sizeof(conn->error), "certificate check failed: %.200s", detail);
-        goto tls_failure;
-      }
-      if (code == MBEDTLS_ERR_SSL_TIMEOUT) {
-        conn_fail(conn, "timed out during the TLS handshake", 0);
-        goto tls_failure;
-      }
-      conn_fail(conn, "TLS handshake", code);
-      goto tls_failure;
-    }
-    LeaveCriticalSection(&g_tls_lock);
-    conn->ssl = &ssl;
-  }
-  if (conn_write(conn, job->request, job->request_size) != 0) goto report;
-  if (read_response(conn) != 0) goto report;
-  status = 0;
-  goto report;
-tls_failure:
-  LeaveCriticalSection(&g_tls_lock);
-report:
-  if (status == 0) yaca_event_push("http", job->id, "done", 0, NULL, 0);
-  else yaca_event_push("http", job->id, "error", 0, conn->error, strlen(conn->error));
-  if (tls_ready) {
+  if (conn->secured) {
     EnterCriticalSection(&g_tls_lock);
     if (conn->ssl != NULL) mbedtls_ssl_close_notify(conn->ssl);
-    mbedtls_ssl_free(&ssl);
-    mbedtls_ssl_config_free(&config);
-    mbedtls_ctr_drbg_free(&drbg);
-    mbedtls_entropy_free(&entropy);
+    mbedtls_ssl_free(&conn->session);
+    mbedtls_ssl_config_free(&conn->config);
+    mbedtls_ctr_drbg_free(&conn->drbg);
+    mbedtls_entropy_free(&conn->entropy);
     LeaveCriticalSection(&g_tls_lock);
   }
+  conn->ssl = NULL;
+  conn->secured = 0;
   if (conn->socket != INVALID_SOCKET) closesocket(conn->socket);
-finish:
-  free(conn);
+  conn->socket = INVALID_SOCKET;
+  conn->start = conn->end = 0;
+}
+
+/* Prepares certificate-checked TLS settings for the target host.
+ * @param conn http_conn* Connected connection without TLS state. The caller holds g_tls_lock.
+ * @return int result 0 on success, -1 with conn->error set on failure.
+ * @effect Allocates the TLS objects released by conn_close.
+ */
+static int conn_configure(http_conn *conn)
+{
+  static const char personal[] = "yaca-http";
+  int code;
+  mbedtls_ssl_init(&conn->session);
+  mbedtls_ssl_config_init(&conn->config);
+  mbedtls_entropy_init(&conn->entropy);
+  mbedtls_ctr_drbg_init(&conn->drbg);
+  conn->secured = 1;
+  code = mbedtls_ctr_drbg_seed(&conn->drbg, mbedtls_entropy_func, &conn->entropy,
+                               (const unsigned char *)personal, sizeof(personal) - 1);
+  if (code != 0) return conn_fail(conn, "random generator", code);
+  code = mbedtls_ssl_config_defaults(&conn->config, MBEDTLS_SSL_IS_CLIENT, MBEDTLS_SSL_TRANSPORT_STREAM,
+                                     MBEDTLS_SSL_PRESET_DEFAULT);
+  if (code != 0) return conn_fail(conn, "TLS configuration", code);
+  mbedtls_ssl_conf_authmode(&conn->config, MBEDTLS_SSL_VERIFY_REQUIRED);
+  mbedtls_ssl_conf_ca_chain(&conn->config, &g_ca, NULL);
+  mbedtls_ssl_conf_rng(&conn->config, mbedtls_ctr_drbg_random, &conn->drbg);
+  code = mbedtls_ssl_setup(&conn->session, &conn->config);
+  if (code != 0) return conn_fail(conn, "TLS setup", code);
+  code = mbedtls_ssl_set_hostname(&conn->session, conn->job->host);
+  if (code != 0) return conn_fail(conn, "TLS host name", code);
+  mbedtls_ssl_set_bio(&conn->session, conn, bio_send, bio_recv, NULL);
+  return 0;
+}
+
+/* Completes the TLS handshake. Library calls share a lock; socket waits never hold it.
+ * @param conn http_conn* Connected connection without TLS state.
+ * @return int result 0 with conn->ssl set, -1 with conn->error set on failure.
+ */
+static int conn_secure(http_conn *conn)
+{
+  int code;
+  EnterCriticalSection(&g_tls_lock);
+  code = conn_configure(conn);
+  LeaveCriticalSection(&g_tls_lock);
+  if (code != 0) return -1;
+  for (;;) {
+    EnterCriticalSection(&g_tls_lock);
+    code = mbedtls_ssl_handshake(&conn->session);
+    LeaveCriticalSection(&g_tls_lock);
+    if (code == 0) {
+      conn->ssl = &conn->session;
+      return 0;
+    }
+    if (code != MBEDTLS_ERR_SSL_WANT_READ && code != MBEDTLS_ERR_SSL_WANT_WRITE) break;
+    if (conn_wait(conn, code == MBEDTLS_ERR_SSL_WANT_WRITE) <= 0)
+      return conn_fail(conn, "timed out during the TLS handshake", 0);
+  }
+  if (code == MBEDTLS_ERR_X509_CERT_VERIFY_FAILED) {
+    char detail[200];
+    uint32_t flags = mbedtls_ssl_get_verify_result(&conn->session);
+    mbedtls_x509_crt_verify_info(detail, sizeof(detail), "", flags);
+    snprintf(conn->error, sizeof(conn->error), "certificate check failed: %.200s", detail);
+    return -1;
+  }
+  if (code == MBEDTLS_ERR_SSL_TIMEOUT) return conn_fail(conn, "timed out during the TLS handshake", 0);
+  conn->transient = code == MBEDTLS_ERR_NET_RECV_FAILED || code == MBEDTLS_ERR_NET_SEND_FAILED
+                    || code == MBEDTLS_ERR_SSL_CONN_EOF;
+  return conn_fail(conn, "TLS handshake", code);
+}
+
+/* Opens the route of the current request: socket, optional proxy tunnel and optional TLS.
+ * @param conn http_conn* Closed connection with a job.
+ * @return int result 0 when a request can be written, -1 with conn->error set otherwise.
+ * @effect Sets conn->transient for a quick network failure worth another attempt.
+ */
+static int conn_open(http_conn *conn)
+{
+  const http_job *job = conn->job;
+  DWORD began = GetTickCount();
+  int proxied = job->proxy_host != NULL;
+  conn->transient = 0;
+  if (conn_connect(conn, proxied ? job->proxy_host : job->host, proxied ? job->proxy_port : job->port) == 0
+      && (!proxied || !job->tls || conn_tunnel(conn) == 0) && (!job->tls || conn_secure(conn) == 0)) return 0;
+  if (job->cancelled || GetTickCount() - began > NET_RETRY_MS) conn->transient = 0;
+  return -1;
+}
+
+/* Tells whether an idle connection must not carry another request. Any unexpected byte counts as a close.
+ * @param conn http_conn* Connected connection without a request in progress.
+ * @return int result Non-zero when the peer closed the connection or sent something.
+ */
+static int conn_stale(const http_conn *conn)
+{
+  fd_set set;
+  struct timeval now = {0, 0};
+  if (conn->start != conn->end || (conn->ssl != NULL && mbedtls_ssl_check_pending(conn->ssl))) return 1;
+  FD_ZERO(&set);
+  FD_SET(conn->socket, &set);
+  return select(0, &set, NULL, NULL, &now) != 0;
+}
+
+/* Performs the current request, reusing a kept connection when it is still open.
+ * @param conn http_conn* Connection with a job, connected or not.
+ * @return int result 0 on success, -1 with conn->error set on failure.
+ * @effect Sends the request again on a new connection only when a kept one had already been closed by the server.
+ */
+static int conn_exchange(http_conn *conn)
+{
+  const http_job *job = conn->job;
+  int kept = conn->socket != INVALID_SOCKET;
+  if (kept && conn_stale(conn)) {
+    conn_close(conn);
+    kept = 0;
+  }
+  for (;;) {
+    DWORD began;
+    if (!kept && conn_open(conn) != 0) return -1;
+    conn->answered = conn->lost = conn->persistent = 0;
+    began = GetTickCount();
+    if (conn_write(conn, job->request, job->request_size) == 0 && read_response(conn) == 0) return 0;
+    if (!kept || conn->answered || !conn->lost || job->cancelled || GetTickCount() - began > NET_STALE_MS) return -1;
+    conn_close(conn);
+    kept = 0;
+  }
+}
+
+/* Describes the service a request talks to, so that only identical routes share a connection.
+ * @param job const_http_job* Request with a host.
+ * @return char* route Text allocated with malloc, or NULL without memory.
+ * @ownership The caller frees the text.
+ */
+static char *route_of(const http_job *job)
+{
+  const char *proxy = job->proxy_host != NULL ? job->proxy_host : "";
+  size_t size = strlen(job->host) + strlen(proxy) + 48;
+  char *route = (char *)malloc(size);
+  if (route != NULL) snprintf(route, size, "%d|%d|%s|%d|%s", job->tls != 0, job->port, job->host, job->proxy_port, proxy);
+  return route;
+}
+
+/* Offers a finished connection to later requests before its result is announced.
+ * @param conn http_conn* Connection whose current request succeeded.
+ * @return int result Non-zero when the connection is idle and may receive a job at any moment.
+ * @effect Clears conn->job and adds the connection to the idle list.
+ */
+static int conn_offer(http_conn *conn)
+{
+  const http_job *job = conn->job;
+  int count = 0;
+  /* A plain request through a proxy leaves the connection's lifetime to that proxy. */
+  if (!job->keep || !conn->persistent || job->cancelled || conn->start != conn->end
+      || (job->proxy_host != NULL && !job->tls)) return 0;
+  if (conn->wake == NULL) conn->wake = CreateEventW(NULL, FALSE, FALSE, NULL);
+  if (conn->route == NULL) conn->route = route_of(job);
+  if (conn->wake == NULL || conn->route == NULL) return 0;
+  ResetEvent(conn->wake);
+  conn->since = GetTickCount();
+  EnterCriticalSection(&g_jobs_lock);
+  for (const http_conn *item = g_idle; item != NULL; item = item->next) ++count;
+  if (count < NET_KEEP_MAX) {
+    conn->job = NULL;
+    conn->next = g_idle;
+    g_idle = conn;
+  }
+  LeaveCriticalSection(&g_jobs_lock);
+  return count < NET_KEEP_MAX;
+}
+
+/* Waits for another request until the server closes the connection or the idle time ends.
+ * @param conn http_conn* Connection accepted by conn_offer.
+ * @return http_job* job Next request, or NULL when the connection is no longer listed.
+ */
+static http_job *conn_idle(http_conn *conn)
+{
+  http_job *job;
+  while (WaitForSingleObject(conn->wake, 1000) == WAIT_TIMEOUT)
+    if (GetTickCount() - conn->since >= NET_KEEP_MS || conn_stale(conn)) break;
+  EnterCriticalSection(&g_jobs_lock);
+  job = conn->job;
+  if (job == NULL) {
+    http_conn **link = &g_idle;
+    while (*link != NULL && *link != conn) link = &(*link)->next;
+    if (*link == conn) *link = conn->next;
+  }
+  LeaveCriticalSection(&g_jobs_lock);
+  return job;
+}
+
+/* Removes a finished request from the active list and frees it.
+ * @param job http_job* Request whose final event was pushed.
+ * @return void result No value.
+ */
+static void job_retire(http_job *job)
+{
   EnterCriticalSection(&g_jobs_lock);
   {
     http_job **link = &g_jobs;
@@ -724,6 +904,40 @@ finish:
   }
   LeaveCriticalSection(&g_jobs_lock);
   job_free(job);
+}
+
+/* Performs requests on a worker thread: the first one, then any handed over while its connection is kept.
+ * @param parameter LPVOID The first http_job owned by this thread.
+ * @return DWORD result Always 0.
+ * @effect Opens network connections, pushes "head", "data", "done" or "error" events and frees each job.
+ */
+static DWORD WINAPI http_worker(LPVOID parameter)
+{
+  http_job *job = (http_job *)parameter;
+  http_conn *conn = (http_conn *)calloc(1, sizeof(http_conn));
+  if (conn == NULL) {
+    yaca_event_push("http", job->id, "error", 0, "out of memory", 13);
+    job_retire(job);
+    return 0;
+  }
+  conn->socket = INVALID_SOCKET;
+  while (job != NULL) {
+    int status, kept;
+    conn->job = job;
+    status = job->cancelled ? conn_fail(conn, "cancelled", 0) : conn_exchange(conn);
+    kept = status == 0 && conn_offer(conn);
+    if (status == 0) yaca_event_push("http", job->id, "done", 0, NULL, 0);
+    else yaca_event_push("http", job->id, "error", conn->transient, conn->error, strlen(conn->error));
+    /* An unkept connection must stop using the request before it is freed. */
+    if (!kept) conn_close(conn);
+    job_retire(job);
+    job = kept ? conn_idle(conn) : NULL;
+  }
+  conn->job = NULL;
+  conn_close(conn);
+  if (conn->wake != NULL) CloseHandle(conn->wake);
+  free(conn->route);
+  free(conn);
   return 0;
 }
 
@@ -773,11 +987,38 @@ static int integer_field(lua_State *L, const char *name, int fallback)
   return value;
 }
 
+/* Hands a request to an idle connection for the same service.
+ * @param job http_job* Complete request that allows a kept connection.
+ * @return int result Non-zero when a waiting worker took the request.
+ * @effect Moves the connection out of the idle list and the request into the active list.
+ */
+static int hand_over(http_job *job)
+{
+  char *route = route_of(job);
+  http_conn **link = &g_idle, *conn;
+  if (route == NULL) return 0;
+  EnterCriticalSection(&g_jobs_lock);
+  /* After the computer sleeps, the worker needs a moment to notice that its idle time is over. */
+  while (*link != NULL && (strcmp((*link)->route, route) != 0 || GetTickCount() - (*link)->since >= NET_KEEP_MS))
+    link = &(*link)->next;
+  conn = *link;
+  if (conn != NULL) {
+    *link = conn->next;
+    job->next = g_jobs;
+    g_jobs = job;
+    conn->job = job;
+    SetEvent(conn->wake);
+  }
+  LeaveCriticalSection(&g_jobs_lock);
+  free(route);
+  return conn != NULL;
+}
+
 /* Start one bounded HTTP request with an independent cancellation id.
  * @param L lua_State* Lua state whose argument 1 is the options table.
  * @return int result 1 on success (request id), 2 on startup failure (nil, message).
  * @error Raises on invalid options or insufficient memory for the job.
- * @effect Starts a worker thread that performs network I/O.
+ * @effect Starts a worker thread that performs network I/O, or gives the request to one that kept its connection.
  */
 static int l_http_start(lua_State *L)
 {
@@ -801,19 +1042,22 @@ static int l_http_start(lua_State *L)
   job->timeout_ms = integer_field(L, "timeout_ms", 300000);
   lua_getfield(L, 1, "tls");
   job->tls = lua_toboolean(L, -1);
-  lua_pop(L, 1);
+  lua_getfield(L, 1, "keep");
+  job->keep = lua_toboolean(L, -1);
+  lua_pop(L, 2);
   if (job->host == NULL || job->request == NULL || job->port <= 0 || job->port > 65535
       || strlen(job->host) > 255) {
     job_free(job);
     return luaL_error(L, "http_start needs host, port and request");
   }
   if (job->timeout_ms < 1000) job->timeout_ms = 1000;
-  EnterCriticalSection(&g_jobs_lock);
   job->id = g_next_http_id++;
+  lua_pushinteger(L, job->id);
+  if (job->keep && hand_over(job)) return 1;
+  EnterCriticalSection(&g_jobs_lock);
   job->next = g_jobs;
   g_jobs = job;
   LeaveCriticalSection(&g_jobs_lock);
-  lua_pushinteger(L, job->id);
   thread = CreateThread(NULL, 0, http_worker, job, 0, NULL);
   if (thread == NULL) {
     DWORD code = GetLastError();

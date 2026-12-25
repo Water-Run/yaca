@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-23
+Date: 2026-12-25
 File: replay.lua
 Description: Measure many short turns separately from a single long response. Verify that switching the palette and reopening an active transcript retain its selection and position.
 ]]
@@ -68,9 +68,9 @@ f.case("Many-turn replay and palette", function(root, data)
     local ready = (native.now_ms() - tick) & 0xffffffff
     print("turns", turns, "startup ms", ready, "length", size)
     io.stdout:flush()
-    if f.find(main, "Button", "Earlier") then
+    if op(reader, "text"):find("^[^\r\n]*Load more") then
         local text = op(reader, "text")
-        assert(size > 1500 and size < 24000 and text:find("Check task " .. turns, 1, true))
+        assert(size > 1500 and size < 60000 and text:find("Check task " .. turns, 1, true))
         assert(not text:find("Check task 1\r", 1, true))
     else
         assert(size > turns * 50)

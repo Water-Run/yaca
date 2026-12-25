@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-13
+Date: 2026-12-25
 File: poe.lua
 Description: Offline text and tool inventory from https://api.poe.com/v1/models. Recreate with tools/poe_catalog.lua.
 ]]
@@ -47,6 +47,8 @@ return {
     { "qwen3.8-max-0902", "Alibaba", 991000, false, "", "" },
     { "qwen4-max", "Alibaba", 1000000, false, "reasoning_effort", "low high xhigh" },
     { "claude-haiku-5.5", "Anthropic", 1000000, false, "effort", "low medium high xhigh max" },
+    { "claude-opus-5.6", "Anthropic", 1000000, false, "effort", "low medium high xhigh max" },
+    { "claude-sonnet-5.6", "Anthropic", 1000000, false, "effort", "low medium high xhigh max" },
     { "gpt-oss-120b-cs", "CerebrasAI", 128000, false, "", "" },
     { "deepseek-v3.1", "DeepSeek", 164000, false, "", "" },
     { "deepseek-v3.2", "DeepSeek", 128000, false, "enable_thinking", "off on" },
@@ -102,6 +104,8 @@ return {
     { "minimax-m2.1", "MiniMax", 204800, false, "", "" },
     { "minimax-m2.5", "MiniMax", 196608, false, "", "" },
     { "minimax-m3", "MiniMax", 512000, false, "enable_thinking", "off on" },
+    { "mistral-5-flash", "Mistral", 1048576, false, "reasoning_effort", "low high max" },
+    { "mistral-5-nano", "Mistral", 1048576, false, "reasoning_effort", "low high max" },
     { "mistral-large-4", "Mistral", 524288, false, "reasoning_effort", "off high" },
     { "kimi-k2.6", "Moonshot AI", 262000, false, "", "" },
     { "kimi-k3", "Moonshot AI", 1000000, false, "reasoning_effort", "low medium high" },

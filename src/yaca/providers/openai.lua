@@ -8,6 +8,7 @@ Description: OpenAI Chat Completions protocol adapter: maps yaca messages and to
 local json = require("yaca.json")
 local tokens = require("yaca.util").token_count
 local history = require("yaca.agent.history")
+local images = require("yaca.images")
 local catalog = require("yaca.providers.catalog")
 
 local M = {}
@@ -20,10 +21,11 @@ local M = {}
 --@return table Wire messages.
 local function wire_messages(system, messages, provider, scope)
     local out = { { role = "system", content = system } }
-    for _, message in ipairs(messages) do
+    local pictures = images.window(messages)
+    for index, message in ipairs(messages) do
         if message.role == "user" then
             out[#out + 1] = { role = "user", content = message.images and
-                require("yaca.images").parts(message, false) or message.content }
+                images.parts(message, false, index < pictures) or message.content }
         elseif message.role == "assistant" then
             local item = { role = "assistant", content = message.content ~= "" and message.content or json.null }
             if scope and scope == message.continuation_key and message.continuation then

@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-14
+Date: 2026-12-25
 File: timeline.lua
 Description: Drive a split provider response to verify timestamps, measured streaming speed, transient reasoning disclosure and message actions without writing to the user clipboard.
 ]]
@@ -44,8 +44,11 @@ f.case("Conversation timing and disclosure", function(root, data)
     assert(f.wire.respond(peer, tail, false))
     f.finished(main, "Show reasoning")
     f.wait(300)
-    f.control(main, "Static", "XML")
-    f.control(main, "Static", "Last reply")
+    -- Hide the navigation pane, so that even a small test desktop has room for every pair of facts.
+    f.menu(main, 1013)
+    for _, caption in ipairs({ "Last reply", "Elapsed", "Compacted", "Messages", "Tokens", "XML" }) do
+        f.control(main, "Static", caption)
+    end
     local rich = f.rich(main)
     local text = op(rich, "text")
     assert(not text:find("synthetic reasoning sample", 1, true))

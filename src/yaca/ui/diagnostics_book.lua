@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-21
+Date: 2026-12-25
 File: diagnostics_book.lua
 Description: Bilingual troubleshooting topics of the guide. Each entry names an interface message by its string key; the handbook uses the exact message text as the heading, so a message pasted into the guide's search box finds its remedy.
 ]]
@@ -231,8 +231,8 @@ side questions and update checks.
             "图片无法解码。选择有效的 PNG 或 JPEG 文件；从网页复制时，剪贴板中可能只有链接，可以先另存为图片文件再添加。",
             "The picture cannot be decoded. Choose a valid PNG or JPEG file; when copying from a web page the clipboard may hold only a link, so save the picture to a file first." },
           { "image_large",
-            "单张图片不超过 4 MiB、约 1677 万像素，任一边不超过 8192 像素。截取需要的区域，或缩小后再添加。",
-            "A picture may not exceed 4 MiB, about 16.7 million pixels or 8192 pixels on either side. Capture only the area you need, or scale the picture down." },
+            "单张图片不超过 4 MiB、约 1677 万像素，任一边不超过 8000 像素。截取需要的区域，或缩小后再添加。",
+            "A picture may not exceed 4 MiB, about 16.7 million pixels or 8000 pixels on either side. Capture only the area you need, or scale the picture down." },
           { "image_limit",
             "一条消息连同等待发送的图片，至多 4 张、合计 8 MiB。移除不需要的缩略图，或分几次发送。",
             "A message, together with pictures waiting to be sent, holds at most 4 pictures and 8 MiB in total. Remove thumbnails you do not need, or send in several messages." },

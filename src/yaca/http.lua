@@ -62,8 +62,9 @@ end
 --@param headers table Array of {name, value} pairs.
 --@param body string|nil Request body.
 --@param proxy table|nil Configured proxy; plain HTTP requests use an absolute target.
+--@param keep boolean|nil Ask the server to leave the connection open for another request.
 --@return string Request bytes.
-local function build_request(parts, method, headers, body, proxy)
+local function build_request(parts, method, headers, body, proxy, keep)
     local host = parts.host:find(":", 1, true) and ("[" .. parts.host .. "]") or parts.host
     if (parts.tls and parts.port ~= 443) or (not parts.tls and parts.port ~= 80) then
         host = host .. ":" .. parts.port
@@ -73,7 +74,7 @@ local function build_request(parts, method, headers, body, proxy)
         "Host: " .. host,
         "User-Agent: " .. M.USER_AGENT,
         "Accept-Encoding: identity",
-        "Connection: close",
+        "Connection: " .. (keep and "keep-alive" or "close"),
     }
     for _, pair in ipairs(headers or {}) do
         lines[#lines + 1] = pair[1] .. ": " .. tostring(pair[2]):gsub("[\r\n]", "")
@@ -94,11 +95,29 @@ local function parse_headers(head)
     return headers
 end
 
+-- Requests whose caller is still waiting, by worker id. Each entry releases that caller early.
+local active = {}
+
+-- Cancel a request and release its caller without waiting for the worker to notice.
+-- A worker blocked in a name lookup or between socket polls would otherwise delay the next request.
+--@param id integer Worker identifier passed to on_start.
+--@return nil No return value.
+--@effect Stops further callbacks at once. The caller resumes with "cancelled" from the message loop,
+-- never inside this call.
+function M.cancel(id)
+    native.http_cancel(id)
+    local release = active[id]
+    active[id] = nil
+    if release then release() end
+end
+
 -- Perform a request from inside a scheduled coroutine.
 --@param options table url, method, headers, body, timeout_ms, optional max_bytes, proxy, on_start(id), on_head(status, headers) and on_data(chunk).
+-- With keep, a request to the same service within a short time reuses the open connection.
 --@return table|nil Response with status, headers and body; successful streamed bodies stay empty.
 --@return string|nil Error description on failure, "cancelled" after a cancel.
---@return table|nil Partial response on worker failure, including any buffered error body.
+--@return table|nil Partial response on worker failure, including any buffered error body. Its unsent field is true
+-- when the network failed quickly, before any part of the request was sent.
 --@effect Opens a network connection on a worker thread and yields until the response ends.
 function M.request(options)
     local parts, err = M.parse_url(options.url)
@@ -109,7 +128,8 @@ function M.request(options)
         host = parts.host,
         port = parts.port,
         tls = parts.tls,
-        request = build_request(parts, options.method or "GET", options.headers, options.body, proxy),
+        request = build_request(parts, options.method or "GET", options.headers, options.body, proxy, options.keep),
+        keep = options.keep,
         timeout_ms = options.timeout_ms or 300000,
         proxy_host = proxy and proxy.host or nil,
         proxy_port = proxy and proxy.port or nil,
@@ -119,6 +139,24 @@ function M.request(options)
     local response = { status = 0, headers = {} }
     local chunks, received, overflow = {}, 0, false
     local key = "http:" .. id
+    -- Detach this request from its worker and let the caller continue on the next dispatch.
+    --@param none Captures the request's wait key.
+    --@return nil No return value.
+    --@effect Keeps a silent sink until the worker reports its end, so no late event reaches other handlers.
+    active[id] = function()
+        -- Discard everything a retired worker still delivers.
+        --@param event table Late native http event.
+        --@return nil No return value.
+        --@effect Removes itself after the final event.
+        sched.on("http", id, function(event)
+            if event.type == "done" or event.type == "error" then sched.off("http", id) end
+        end)
+        -- Resume outside the button or key handler that cancelled the request.
+        --@param none Captures the request's wait key.
+        --@return nil No return value.
+        --@effect Wakes the caller with a cancellation.
+        sched.after(1, function() sched.wake(key, false, "cancelled") end)
+    end
     -- Collect head and body events for this request and wake the caller when it ends.
     --@param event table Native http event.
     --@return nil No return value.
@@ -140,9 +178,12 @@ function M.request(options)
             end
         elseif event.type == "done" then
             sched.off("http", id)
+            active[id] = nil
             sched.wake(key, true)
         elseif event.type == "error" then
             sched.off("http", id)
+            active[id] = nil
+            response.unsent = event.number == 1 or nil
             sched.wake(key, false, event.data or "network error")
         end
     end)

@@ -1,13 +1,19 @@
 --[[
 Author: WaterRun
-Date: 2026-12-22
+Date: 2026-12-25
 File: images.lua
 Description: Bound user-selected pictures, recover their media types from bytes and prepare inline request parts without sharing filenames or fetching remote images.
 ]]
 
 local native = require("yaca.native")
 local json = require("yaca.json")
-local M = { limit = 4, bytes = 4 * 1024 * 1024, total = 8 * 1024 * 1024 }
+-- Limits of one message: picture count, bytes of one picture and bytes of all pictures. Stored conversations may
+-- hold sides up to 8192 pixels, but services accept 8000, so a new picture is held to edge.
+-- One request carries sent pictures and sent_bytes at most. Above 20 pictures Claude also refuses large sides.
+local M = { limit = 4, bytes = 4 * 1024 * 1024, total = 8 * 1024 * 1024, edge = 8000, sent = 20, sent_bytes = 16 * 1024 * 1024 }
+
+-- Stands in for pictures that are no longer sent, so that the model does not guess at them.
+M.HIDDEN = "[%d earlier picture(s) no longer included. Ask for them again if they matter.]"
 
 -- Read the dimensions of a sequential or progressive JPEG before calling a graphics decoder.
 --@param data string Bounded candidate beginning with SOI.
@@ -82,13 +88,36 @@ function M.add(current, data)
     return list
 end
 
+-- Find the oldest message whose pictures still belong in a request. Every request repeats the conversation, and
+-- without a bound its pictures would grow until the service refused each further request.
+--@param messages table yaca messages in chronological order.
+--@return integer Index from which pictures are sent, 0 when all of them fit.
+function M.window(messages)
+    local count, bytes, first = 0, 0, 0
+    for index = #messages, 1, -1 do
+        local list = messages[index].images
+        if list and #list > 0 then
+            count = count + #list
+            for _, item in ipairs(list) do bytes = bytes + #item.bytes end
+            -- The newest pictures are always sent. Their own message is already bounded.
+            if first > 0 and (count > M.sent or bytes > M.sent_bytes) then return first end
+            first = index
+        end
+    end
+    return 0
+end
+
 -- Convert a local user message to typed content only when images are present.
 --@param message table User message with zero or more validated pictures.
 --@param anthropic boolean Use Messages base64 sources rather than Chat Completions data URLs.
+--@param hidden boolean|nil Replace the pictures with a note because newer ones fill the request.
 --@return table Ordered JSON content blocks. No local path, URL or clipboard text is added.
-function M.parts(message, anthropic)
+function M.parts(message, anthropic, hidden)
     local blocks = json.array({})
-    for _, item in ipairs(message.images or {}) do
+    if hidden and #(message.images or {}) > 0 then
+        blocks[1] = { type = "text", text = M.HIDDEN:format(#message.images) }
+    end
+    for _, item in ipairs(not hidden and message.images or {}) do
         local content = native.base64(item.bytes, false)
         blocks[#blocks + 1] = anthropic and { type = "image", source = {
             type = "base64", media_type = item.mime, data = content } } or

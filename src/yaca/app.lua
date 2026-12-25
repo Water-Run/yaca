@@ -119,7 +119,10 @@ local function menu_state(app)
     local can_mark = chat and #chat.session.messages > 0
     native.ui_menu_enable(app.root, menu.mark, not not can_mark)
     native.ui_menu_enable(app.root, menu.rename, not not can_mark)
-    native.ui_menu_check(app.root, menu.mark, not not (can_mark and app.settings.marked[chat.session.hash or sessions.hash(chat.session.id)]))
+    local reference = can_mark and (chat.session.hash or sessions.hash(chat.session.id))
+    native.ui_menu_check(app.root, menu.mark, not not (reference and app.settings.marked[reference]))
+    native.ui_menu_enable(app.root, menu.archive, not not can_mark)
+    native.ui_menu_check(app.root, menu.archive, not not (reference and app.settings.archived[reference]))
     local copyable = chat and chat.window.copyable
     native.ui_menu_enable(app.root, menu.btw, chat ~= nil)
     native.ui_menu_enable(app.root, menu.copy, not not copyable)
@@ -345,13 +348,21 @@ local function refresh(app, state)
         app.window.retry_save = pending
         native.ui_text(app.window.resume, t(pending and "retry_save" or "resume"))
     end
-    window.set_context(app.window, session, pending or loop.can_resume(app.agent), last_reply(session.facts or session.messages) ~= nil)
+    window.set_context(app.window, session, pending or loop.can_resume(app.agent), last_reply(session.facts or session.messages) ~= nil,
+        session.hash ~= nil and app.host.settings.archived[session.hash] ~= nil)
     if app.reviewing then state = t("status_review")
     elseif app.deferred or app.pending_approval then state = t("waiting_approval")
     elseif #app.agent.guides + #app.agent.queue > 0 then state = t("waiting_input", #app.agent.guides, #app.agent.queue) end
     app.window.context_window = app.settings.context_window
     app.window.compact_percent = app.settings.compact_percent
     window.set_status(app.window, state, configured and app.settings.model or t("connect"), usage, app.settings.permission)
+    -- Show the message that will be delivered next. The status line counts the others.
+    local mode, waiting
+    for _, list in ipairs({ { "insert", app.agent.inserts }, { "guide", app.agent.guides }, { "queue", app.agent.queue } }) do
+        waiting = app.agent.running and list[2][#list[2]]
+        if waiting then mode = list[1] break end
+    end
+    window.set_pending(app.window, mode, type(waiting) == "table" and waiting.content or waiting or nil)
     local title = session.title ~= "" and session.title or app.start_title
     local symbol = #session.messages > 0 and "chat" or "home"
     local flag = app.reviewing and "tab_review" or (app.deferred or app.pending_approval) and "tab_wait"
@@ -524,6 +535,8 @@ local function agent_ui(app)
             window.user_message(view, text, delivery, pictures, item)
             log.write(app.host.settings, "submitted", app.session)
             navigation.committed(app.host, app.session)
+            -- A conversation in use belongs in the everyday lists again.
+            if app.host.settings.archived[app.session.hash] then app.host.archive(app.session, false) end
         end,
         -- Restore any unsent guidance and queued tasks to the draft after a stop or failed turn.
         --@param guides table Unconsumed guidance in arrival order.
@@ -678,6 +691,13 @@ local function agent_ui(app)
                     end
                 end
             end
+        end,
+        -- Retire the note about a waiting message once the task has taken it.
+        --@param none Uses the enclosing chat controller.
+        --@return nil No return value.
+        --@effect Updates the waiting message, its counts and the status line.
+        on_pending = function()
+            refresh(app)
         end,
         -- Refresh status and mode strip after a deferred permission mode switch takes effect.
         --@param none Uses the enclosing chat controller.
@@ -1664,13 +1684,19 @@ local function on_menu(app, id)
         local keys = id == menu.shortcuts
         local tab = utility(app, keys and "shortcuts" or "help", t(keys and "shortcuts" or "guide_title"), "info", false)
         if tab then help.show(tab, app.settings, keys, navigate) end
-    elseif id == menu.open or id == menu.marked then
+    elseif id == menu.open or id == menu.marked or id == menu.archived then
         local marked = id == menu.marked
         local key = marked and "marked" or "history"
         local tab = utility(app, key, t(key), "search", false)
         if tab then dialogs.open_session(tab, app, marked) end
+        local page = tabs.find(app.tabs, key)
+        if not marked and page and page.show_archived then page.show_archived(id == menu.archived) end
     elseif id == menu.mark and selected.chat and #selected.chat.session.messages > 0 then
         navigation.mark(app, selected.chat.session)
+        menu_state(app)
+    elseif id == menu.archive and selected.chat and #selected.chat.session.messages > 0 then
+        local session = selected.chat.session
+        app.archive(session, app.settings.archived[session.hash or sessions.hash(session.id)] == nil)
         menu_state(app)
     elseif id == menu.rename and selected.chat and #selected.chat.session.messages > 0 then
         app.rename(selected.chat.session)
@@ -1795,7 +1821,7 @@ local function on_submit(app, chat, text, priority)
         elseif command == "resume" and not loop.can_resume(chat.agent) then unavailable = "cmd_no_resume"
         elseif command == "compact" and (chat.agent.running or not compact.can_compact(chat.session.messages)) then
             unavailable = chat.agent.running and "busy" or "cmd_no_compact"
-        elseif (command == "mark" or command == "rename") and #chat.session.messages == 0 then unavailable = "cmd_unsaved"
+        elseif (command == "mark" or command == "rename" or command == "archive") and #chat.session.messages == 0 then unavailable = "cmd_unsaved"
         elseif (command == "preview" or command == "copy") and not chat.window.copyable then unavailable = "no_reply"
         end
         if unavailable then
@@ -1822,10 +1848,10 @@ local function on_submit(app, chat, text, priority)
         elseif command == "recent" and body ~= "" then
             if not app.recent[index] then return invalid() end
             app.open(app.recent[index].id)
-        elseif command == "history" or command == "marked" then
+        elseif command == "history" or command == "marked" or command == "archived" then
             on_menu(app, window.MENU[target])
             local page = app.tabs.active
-            if not page or not page.search_field or page.key ~= command then return false end
+            if not page or not page.search_field or page.key ~= (command == "archived" and "history" or command) then return false end
             native.ui_text(page.search_field, body)
             native.ui_focus(page.search_field, true)
         elseif command == "effort" then
@@ -1899,6 +1925,8 @@ local function on_submit(app, chat, text, priority)
             return false
         end
         if not remember_workspace(app, chat.session.workspace) then return false end
+        -- A question sent while reading earlier messages appears at the end, so go there with it.
+        window.follow(chat.window)
         accepted = loop.submit(chat.agent, payload)
     end
     if accepted and pictures and chat.window.images == pictures then attachments.set(chat.window, nil) end
@@ -2346,7 +2374,8 @@ function M.start(argv)
                 closing[#closing + 1] = chat
             end
         end
-        local selected, reason = sessions.prepare_workspace(settings.data_dir, group.path, group.items, destination ~= nil)
+        -- The registered group leaves out archived chats, which share the folder and its fate.
+        local selected, reason = sessions.prepare_workspace(settings.data_dir, group.path, app.catalog, destination ~= nil)
         if not selected then
             native.ui_message(app.root, title, t(reason), "error")
             navigation.refresh(app)
@@ -2354,6 +2383,7 @@ function M.start(argv)
         end
         local question = destination and t("relocate_confirm", path, destination, #selected)
             or t("workspace_confirm", path, #selected)
+        if group.archived then question = question .. "\n\n" .. t("workspace_archived", group.archived) end
         if native.ui_message(app.root, title, question, "yesno") ~= "yes" then return false end
         if app.check_folder then app.check_folder() app.check_folder = nil end
         backup.release(app)
@@ -2364,14 +2394,17 @@ function M.start(argv)
             navigation.refresh(app)
             return false
         end
-        local marks, folders, surviving = {}, {}, {}
+        local marks, archived, folders, surviving = {}, {}, {}, {}
         for _, remaining in ipairs(sessions.list(settings.data_dir)) do surviving[remaining.hash] = true end
         for hash, rank in pairs(settings.marked) do marks[hash] = rank end
+        for hash, rank in pairs(settings.archived) do archived[hash] = rank end
         for _, item in ipairs(selected) do
-            if destination and not item.stable and marks[item.hash] then
-                marks[sessions.hash(sessions.mirror(destination) .. "\\" .. util.basename(item.id))] = marks[item.hash]
+            for _, ranks in ipairs({ marks, archived }) do
+                if destination and not item.stable and ranks[item.hash] then
+                    ranks[sessions.hash(sessions.mirror(destination) .. "\\" .. util.basename(item.id))] = ranks[item.hash]
+                end
+                if not surviving[item.hash] and (not destination or not item.stable) then ranks[item.hash] = nil end
             end
-            if not surviving[item.hash] and (not destination or not item.stable) then marks[item.hash] = nil end
             log.write(settings, destination and "relocated" or "deleted", item)
         end
         for _, previous in ipairs(settings.folders) do
@@ -2379,7 +2412,7 @@ function M.start(argv)
             if previous then folders[#folders + 1] = previous end
         end
         local workspace = settings.workspace:lower() == path:lower() and (destination or "") or settings.workspace
-        ok, err = config.change(settings, { marked = marks, folders = folders, workspace = workspace })
+        ok, err = config.change(settings, { marked = marks, archived = archived, folders = folders, workspace = workspace })
         if not ok then native.ui_message(app.root, t("options"), tostring(err), "error") end
         if app.workspace:lower() == path:lower() then
             app.workspace = destination or initial_workspace({}, { workspace = "" })
@@ -2474,6 +2507,24 @@ function M.start(argv)
         log.write(settings, "deleted", item)
         navigation.mark(app, item, true)
         navigation.refresh(app)
+    end
+    -- Put a finished conversation away, or return it to the lists. The XML file is not touched.
+    --@param item table Catalog entry or open conversation.
+    --@param state boolean True to archive, false to restore.
+    --@return nil No return value.
+    --@effect Archiving closes the conversation's idle tab. Work in progress or a draft must be settled first.
+    app.archive = function(item, state)
+        local chat = opened(app, item.id)
+        if state and chat and (chat.agent.running or chat.session.unsaved or chat.question or chat.window.images
+            or native.ui_text(chat.window.input) ~= "") then
+            native.ui_message(app.root, t("archive"), t("archive_in_use"), "info")
+            return
+        end
+        if not navigation.archive(app, item, state) then return end
+        if state and chat then
+            discard(chat)
+            navigation.paint(app)
+        elseif chat then refresh(chat) end
     end
     navigation.initialize(app)
     app.nav = navigation.dock(app, window.MENU)

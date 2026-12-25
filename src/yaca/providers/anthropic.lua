@@ -9,6 +9,7 @@ local json = require("yaca.json")
 local native = require("yaca.native")
 local tokens = require("yaca.util").token_count
 local history = require("yaca.agent.history")
+local images = require("yaca.images")
 
 local M = {}
 
@@ -60,6 +61,7 @@ end
 local function wire_messages(messages, scope)
     local out = {}
     local chosen, replayed = replayable(messages, scope)
+    local pictures = images.window(messages)
     -- Append blocks to the last turn when it has the same role, otherwise start a new turn.
     --@param role string "user" or "assistant".
     --@param blocks table Content blocks to add.
@@ -74,9 +76,9 @@ local function wire_messages(messages, scope)
             out[#out + 1] = { role = role, content = json.array(table.move(blocks, 1, #blocks, 1, {})) }
         end
     end
-    for _, message in ipairs(messages) do
+    for index, message in ipairs(messages) do
         if message.role == "user" then
-            push("user", require("yaca.images").parts(message, true))
+            push("user", images.parts(message, true, index < pictures))
         elseif message.role == "assistant" and chosen[message] then
             push("assistant", message.continuation.blocks)
         elseif message.role == "assistant" then
@@ -130,8 +132,9 @@ function M.build(model, system, messages, tools)
         for _, tool in ipairs(tools) do
             body.tools[#body.tools + 1] = { name = tool.name, description = tool.description, input_schema = tool.parameters }
         end
+        -- Leaving out older pictures changes what came before a signed block, so it starts a new scope.
         scope = native.sha256(table.concat({ model.endpoint or "", model.name or "", model.api_key or "", system,
-            json.encode(body.tools) }, "\0"))
+            json.encode(body.tools), images.window(messages) }, "\0"))
     end
     local replayed
     body.messages, replayed = wire_messages(messages, scope)

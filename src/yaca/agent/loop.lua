@@ -7,6 +7,7 @@ Description: The agent loop. One user message starts a turn in a coroutine: call
 
 local native = require("yaca.native")
 local media = require("yaca.media")
+local http = require("yaca.http")
 local json = require("yaca.json")
 local util = require("yaca.util")
 local sched = require("yaca.sched")
@@ -403,11 +404,12 @@ local function guide(agent)
         if agent.cancelled or agent.steered then return false end
         if not append_user(agent, agent.guides[1], "guide") then return false end
         table.remove(agent.guides, 1)
+        if agent.ui.on_pending then agent.ui.on_pending() end
     end
     return true
 end
 
--- Request the next reply, retrying only explicitly retryable HTTP responses, at most twice.
+-- Request the next reply, retrying only transient HTTP responses and requests that never left, at most twice.
 --@param agent table Agent with the current session and UI callbacks.
 --@param settings table Protocol settings for this turn.
 --@param context table Request contract and live tool context.
@@ -622,6 +624,10 @@ local function start(agent, operation, initial)
         end
         agent.running, agent.initial = false, nil
         agent.session.checkpoint_cache = nil
+        if agent.offered and #agent.inserts > 0 then
+            -- The editor still holds the message being handed over. Refuse it instead of returning a second copy.
+            agent.inserts[#agent.inserts], agent.offered = nil, false
+        end
         for i = #agent.inserts, 1, -1 do table.insert(agent.guides, 1, agent.inserts[i]) end
         if agent.ui.on_return then agent.ui.on_return(agent.guides, agent.queue) end
         agent.guides, agent.queue, agent.inserts, agent.routes = {}, {}, {}, {}
@@ -653,6 +659,7 @@ local function start(agent, operation, initial)
                 if not append_user(agent, agent.inserts[1], "insert") then break end
                 table.remove(agent.inserts, 1)
                 agent.steered = false
+                if agent.ui.on_pending then agent.ui.on_pending() end
             end
             if not agent.cancelled then operation(agent, hooks) end
             if not agent.cancelled and not agent.failed and not agent.limited and not agent.steered and operation == turn then
@@ -665,6 +672,7 @@ local function start(agent, operation, initial)
                     if agent.steered then
                         table.remove(agent.queue, 1)
                         table.remove(agent.routes, 1)
+                        if agent.ui.on_pending then agent.ui.on_pending() end
                         -- Saving can yield. Recheck after the commit, before a new service
                         -- sees the conversation. A committed task remains resumable on disk.
                         if route and not agent.ui.bind_queue(route) then
@@ -697,7 +705,7 @@ end
 --@param mode string|nil guide (default), insert or queue.
 --@param route table|nil Connection and fingerprint for UI-queued tasks only.
 --@return boolean True if the message was accepted.
---@effect Queues guidance or work. An insert interrupts the turn but waits for an in-flight checkpoint.
+--@effect Queues guidance or work. An insert interrupts the turn, which then saves and sends the message.
 function M.steer(agent, text, mode, route)
     if not M.can_steer(agent) then return false end
     if type(text) == "table" and not require("yaca.images").check(text.images) then return false end
@@ -707,19 +715,18 @@ function M.steer(agent, text, mode, route)
         if mode == "queue" then agent.routes[#pending] = route or false end
         return true
     end
-    if agent.saving then
-        agent.inserts[#agent.inserts + 1] = text
-        agent.steered = true
-        return true
-    end
-    local accepted = append_user(agent, text, "insert")
-    agent.steered = accepted
-    if accepted then
-        if agent.canceller then agent.canceller() end
-        if agent.http_id then native.http_cancel(agent.http_id) end
-        if agent.retry then agent.retry() end
-    end
-    return accepted
+    -- The turn saves the message itself, off the window's thread. Until then finish() would return it to the draft.
+    agent.inserts[#agent.inserts + 1] = text
+    agent.steered = true
+    if agent.saving then return true end
+    agent.offered = true
+    if agent.canceller then agent.canceller() end
+    if agent.http_id then http.cancel(agent.http_id) end
+    -- Ending a retry delay continues the turn at once, which may already have failed to save the message.
+    if agent.retry then agent.retry() end
+    local kept = agent.offered
+    agent.offered = nil
+    return kept
 end
 
 -- Check whether the saved conversation is waiting for another model decision.
@@ -782,7 +789,7 @@ end
 function M.cancel(agent)
     if not agent.running then return end
     agent.cancelled = true
-    if agent.http_id then native.http_cancel(agent.http_id) end
+    if agent.http_id then http.cancel(agent.http_id) end
     if agent.canceller then agent.canceller() end
     if agent.retry then agent.retry() end
     if agent.pending_question then sched.wake(agent.pending_question, "deny") end

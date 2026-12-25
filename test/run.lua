@@ -90,6 +90,7 @@ test("json", function()
         assert(type(reason) == "string" and reason ~= "", "missing JSON error")
     end
     equal(json.decode("-0.25E+2"), -25)
+    equal(json.decode("\239\187\191 {\"a\":1}").a, 1, "byte order mark")
     assert(json.is_object(json.decode("{}")) and not json.is_object(json.decode("[]")))
     assert(not json.is_object(json.null))
 end)
@@ -496,6 +497,15 @@ test("compact active exchange", function()
     assert(record.messages[1].summary and record.messages[1].content:find("earlier summary"))
     equal(record.facts[5], record.messages[5])
     equal(session.last_input, nil)
+    -- The count survives a reopened file. A file written before it existed shows its one certain compaction.
+    equal(session.compactions, 1)
+    equal(record.compactions, 1)
+    record.compactions, record.generation = 7, nil
+    local again = xml.encode(record, "Task", 3, session.created)
+    equal(xml.decode(again).compactions, 7)
+    equal(xml.decode((again:gsub(' compactions="7"', ""))).compactions, 1)
+    equal(xml.decode(xml.encode({ messages = { prior[1], prior[2] }, usage = session.usage, created = session.created,
+        hash = session.hash }, "Task", 1, session.created)).compactions, 0)
     for index = 3, 5 do equal(session.messages[index], prior[index]) end
 end)
 
@@ -1052,7 +1062,7 @@ test("lua diff, glob and format libraries", function()
         assert(fmt.width("中文ab") == 6 and fmt.size(512) == "512 B" and fmt.size(1536) == "1.5 KB" and fmt.size(3 * 1024 ^ 3, 0) == "3 GB")
         assert(fmt.duration(0.25) == "250 ms" and fmt.duration(12.34) == "12.3 s" and fmt.duration(3725) == "1h 02m")
         assert(fmt.duration(190) == "3m 10s" and fmt.duration(200000) == "2d 07h")
-        assert(fmt.number(1234567) == "1,234,567" and fmt.number(-1234.5) == "-1,234.50" and fmt.number(12.345, 1) == "12.3")
+        assert(fmt.number(9007199254740993) == "9,007,199,254,740,993" and fmt.number(1234567) == "1,234,567" and fmt.number(-1234.5) == "-1,234.50" and fmt.number(12.345, 1) == "12.3")
         assert(fmt.hexdump("AB\0", { offset = 16 }) == "00000010  41 42 00" .. string.rep(" ", 41) .. "|AB.|")
         assert(fmt.hexdump(string.rep("x", 20), { limit = 16 }):find("... 4 more bytes", 1, true))
         print("diff glob fmt OK")
@@ -1098,6 +1108,12 @@ folded: >
         assert(l[5] == math.huge and l[6] == yaml.null and l[7] == true and l[8] == "true" and l[9] == "x" and l[10] == 10 and l[11] == 1000.0)
         assert(#doc.nested == 2 and doc.nested[1].tags[2] == "y" and doc.text == "line 1\nline 2\n" and doc.folded == "a b\n")
         assert(yaml.decode("") == nil and yaml.decode("~") == nil and yaml.decode("plain") == "plain")
+        -- Written strings must read back unchanged, also when they begin with a line break or hold Unicode breaks.
+        for _, sample in ipairs({ "\n", "\n\n", "\n  indented\nnext", "line\n\n", "a\n  b\n ", "end \n", "a\194\133b",
+            "a\226\128\168b\nc", "\239\187\191text", "\194\155x", "\239\191\191", "<<", "- x", "a: b", "tab\there\n" }) do
+            local copy = yaml.decode(yaml.encode(json.object({ k = sample, list = json.array({ sample }), [sample] = 1 })))
+            assert(copy.k == sample and copy.list[1] == sample and copy[sample] == 1, ("%q"):format(sample))
+        end
         local all = yaml.decode_all("--- 1\n--- two\n--- ~\n")
         assert(#all == 3 and all[1] == 1 and all[2] == "two" and all[3] == yaml.null)
         local ok, err = pcall(yaml.decode, "a: [1, 2\nb: 3\n")
@@ -1113,6 +1129,7 @@ folded: >
         assert(back.script == value.script and back.ratio == 0.5 and back.ok == false and back.n == nil and back.items[1].b == "x: y")
 
         local toml = require("toml")
+        assert(not pcall(toml.decode, "a = [ 1 ]\n[a]\nb = 2\n") and not pcall(toml.decode, "a = []\n[[a]]\n"))
         local t = toml.decode([=[
 # comment
 title = "TOML \"test\" \u00e9"
@@ -1903,11 +1920,13 @@ test("btw scope", function()
     local excerpt = btw.excerpt({
         { role = "user", content = string.rep("说明", 900) },
         { role = "assistant", content = "", tool_calls = { { arguments = "hidden" } } },
-        { role = "tool", content = "pending", is_error = true },
+        { role = "tool", content = "Access denied", is_error = true },
+        { role = "tool", content = require("yaca.agent.history").INTERRUPTED, is_error = true },
         { role = "tool", content = "log" },
     }, "stream", 100)
     assert(#excerpt <= 100 and utf8.len(excerpt))
-    assert(excerpt:find("log") and excerpt:find("stream") and not excerpt:find("hidden") and not excerpt:find("pending"))
+    assert(excerpt:find("log") and excerpt:find("stream") and not excerpt:find("hidden") and not excerpt:find("Interrupted"))
+    assert(excerpt:find("tool failed: Access denied", 1, true), excerpt)
 end)
 
 -- Verify that read, write and external edit all reject the same malformed profile list.
@@ -2001,6 +2020,8 @@ assert(loadfile("test/desktop.lua"))(test, equal, scratch)
 assert(loadfile("test/sounds.lua"))(test)
 assert(loadfile("test/document_tools.lua"))(test, equal, scratch)
 assert(loadfile("test/tool_process.lua"))(test, equal, scratch)
+assert(loadfile("test/connection.lua"))(test, equal, scratch)
+assert(loadfile("test/earlier.lua"))(test, equal)
 assert(loadfile("test/protocol_cases.lua"))(test, equal)
 assert(loadfile("test/agent_loop.lua"))(test, equal, scratch)
 assert(loadfile("test/audit.lua"))(test, equal, scratch)

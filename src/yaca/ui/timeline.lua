@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-15
+Date: 2026-12-25
 File: timeline.lua
 Description: Per-message actions, timestamps, response timing, the header's conversation facts and source-only copying. Measurements come from this conversation or the provider's own usage report; a rate marked ≈ is estimated from streamed text until the provider reports its count, or when it never does.
 ]]
@@ -80,13 +80,15 @@ local function amount(value)
     return tostring(value)
 end
 
--- Format a running or finished task length to the second.
+-- Format the length of a task or conversation with its two largest units.
 --@param ms integer Milliseconds.
---@return string Seconds below a minute, then minutes and seconds.
+--@return string Seconds, then minutes with seconds, hours with minutes, or days with hours.
 local function length(ms)
     local seconds = ms // 1000
     if seconds < 60 then return t("elapsed_seconds", seconds) end
-    return t("duration_minutes", seconds // 60, seconds % 60)
+    if seconds < 3600 then return t("duration_minutes", seconds // 60, seconds % 60) end
+    if seconds < 86400 then return t("duration_hours", seconds // 3600, seconds % 3600 // 60) end
+    return t("duration_days", seconds // 86400, seconds % 86400 // 3600)
 end
 
 -- Count the tool steps of a conversation, caching the result per message count.
@@ -112,8 +114,8 @@ local function header_time(stamp)
     return appearance.clock(fields.hour * 60 + fields.min, M.prefs.clock12, fields.sec)
 end
 
--- Fill the timer, last reply, file size, step count and context and usage columns.
---@param view table Chat page with its eight header facts.
+-- Fill the header columns: task time, conversation time, context, counts and totals.
+--@param view table Chat page with its ten header facts, two per column.
 --@param session table Attached conversation.
 --@param messages table Complete history.
 --@param elapsed integer|nil Running or recorded task length in milliseconds.
@@ -140,28 +142,35 @@ local function facts(view, session, messages, elapsed)
         local label = session.finished and t("ended_at") or t("updated_at")
         values[2] = { label, header_time(finished), label .. "  " .. M.date(finished) }
     end
+    -- The conversation lasts from its first message to its latest activity, or to now while a task runs.
+    local newest = view.busy and os.time() or math.max(finished, messages[#messages].at or 0)
+    local lasted = length(math.max(0, newest - first) * 1000)
+    values[3] = { t("last_reply"), header_time(last), t("last_reply") .. "  " .. M.date(last) }
+    values[4] = { t("facts_span"), lasted, t("facts_span_tip", M.date(first), M.date(newest), lasted) }
+    local trigger = view.compact_percent or math.floor(require("yaca.agent.compact").TRIGGER * 100 + 0.5)
+    local compactions = session.compactions or 0
+    values[6] = { t("facts_compactions"), tostring(compactions), compactions > 0
+        and t("facts_compactions_tip", compactions) or t("facts_compactions_none", trigger) }
     local count = steps(view, messages)
-    values[5] = { t("facts_steps"), tostring(count), t("facts_steps_tip", count, #messages) }
+    values[7] = { t("facts_steps"), tostring(count), t("facts_steps_tip", count, #messages) }
     local window, used = view.context_window, session.last_input
     if window and window > 0 and used then
-        local trigger = view.compact_percent or math.floor(require("yaca.agent.compact").TRIGGER * 100 + 0.5)
         local share = math.min(999, (used * 100 + window // 2) // window)
-        values[6] = { t("facts_context"), (share < 1 and used > 0 and "<1" or tostring(share)) .. "%",
+        values[5] = { t("facts_context"), (share < 1 and used > 0 and "<1" or tostring(share)) .. "%",
             t("facts_context_tip", amount(used), amount(window), trigger) }
     else
-        values[6] = { t("facts_context"), "—", t("facts_context_none") }
+        values[5] = { t("facts_context"), "—", t("facts_context_none") }
     end
     local usage = session.usage or {}
     local spent = (usage.input or 0) + (usage.output or 0)
-    values[7] = { t("facts_tokens"), spent > 0 and amount(spent) or "—",
+    values[9] = { t("facts_tokens"), spent > 0 and amount(spent) or "—",
         t("facts_tokens_tip", amount(usage.input or 0), amount(usage.output or 0)) }
     -- The file size changes only when the conversation is saved, so it is read once per save.
     if view.xml_stamp ~= session.generation or view.xml_id ~= session.id then
         local stat = session.id and native.fs_stat(util.join(require("yaca.config").data_dir(), "CONTEXT\\" .. session.id .. ".xml"))
         view.xml_size, view.xml_stamp, view.xml_id = stat and stat.size, session.generation, session.id
     end
-    values[3] = { t("last_reply"), header_time(last), t("last_reply") .. "  " .. M.date(last) }
-    values[4] = { t("facts_xml"), view.xml_size and util.format_size(view.xml_size) or "—", t("facts_xml_tip") }
+    values[10] = { t("facts_xml"), view.xml_size and util.format_size(view.xml_size) or "—", t("facts_xml_tip") }
     values[8] = { t("facts_messages"), tostring(#messages), t("facts_steps_tip", count, #messages) }
     for i, row in ipairs(rows) do
         native.ui_text(row.key, values[i][1])

@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-23
+Date: 2026-12-25
 File: history.lua
 Description: Keeps each assistant tool batch paired with its results, including on disk during execution and after reopening an interrupted conversation.
 ]]
@@ -80,13 +80,16 @@ local function validate(calls)
     return true
 end
 
+-- Text of a reserved result, which also marks a call that is still running.
+M.INTERRUPTED = "Interrupted before a result was saved. The action may have run. Check its effects before continuing."
+
 -- Reserve a result for an action whose outcome was not recorded. Never assume it is safe to retry.
 --@param call table Tool call with id and name.
 --@return table Error result suitable for either model protocol.
 local function interrupted(call)
     return {
         role = "tool", tool_call_id = call.id, name = call.name, is_error = true,
-        content = "Interrupted before a result was saved. The action may have run. Check its effects before continuing.",
+        content = M.INTERRUPTED,
     }
 end
 

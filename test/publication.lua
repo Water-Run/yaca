@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-23
+Date: 2026-12-25
 File: publication.lua
 Description: Exercise conflicting file saves, exact encoded byte limits, extraction rollback and ZIP naming with disposable data.
 ]]
@@ -257,11 +257,11 @@ test("worker lines preserve every updated field", function()
     assert(not native.xml_fits({("<N/>"):rep(300000), "<N/>"}))
 end)
 
--- Check page boundaries independently of native RichEdit text or display language.
+-- Check batch boundaries independently of native RichEdit text or display language.
 --@param none Uses short turns, a long response and multi-call assistant batches.
 --@return nil No value.
---@error Rejects omissions, unpaired results or a page that cannot make forward progress.
-test("conversation pages preserve tool batches", function()
+--@error Rejects omissions, unpaired results or a batch that cannot make forward progress.
+test("conversation batches preserve tool results", function()
     local pages = require("yaca.ui.scrollback")
     local messages = {}
     for i = 1, 500 do
@@ -279,6 +279,54 @@ test("conversation pages preserve tool batches", function()
         visited, last = visited + last - first + 1, first-1
     end
     equal(visited, #messages)
+end)
+
+-- Keep archived chats out of the everyday lists while the catalog still holds them.
+--@param none Uses four saved conversations and a controller without windows.
+--@return nil No return value.
+--@effect Writes and reads a disposable profile.
+--@error Rejects a lost, listed or renumbered conversation, a forgotten mark or a stale archive entry.
+test("archived conversations leave only the lists", function()
+    local config, sessions = require("yaca.config"), require("yaca.sessions")
+    local navigation = require("yaca.ui.navigation")
+    local data = util.join(root, "archived")
+    assert(native.fs_mkdir(data))
+    local settings, chats = assert(config.load(data)), {}
+    for i, title in ipairs({ "one", "two", "three", "four" }) do
+        chats[i] = sessions.new(root)
+        chats[i].title, chats[i].messages = title, { { role = "user", content = title } }
+        assert(sessions.save(data, chats[i]))
+    end
+    local app = { settings = settings, tabs = { items = {} }, root = 0 }
+    navigation.refresh(app)
+    equal(#app.recent, 4)
+    navigation.mark(app, chats[2])
+    assert(navigation.archive(app, chats[2], true) and navigation.archive(app, chats[3], true))
+    assert(navigation.archive(app, chats[3], true), "a repeated request must succeed")
+    for _, state in ipairs({ app, { settings = assert(config.load(data)), tabs = app.tabs, root = 0 } }) do
+        navigation.refresh(state)
+        equal(#state.catalog, 4)
+        equal(#state.recent, 2)
+        equal(#state.combined, 2)
+        equal(#state.marked, 0)
+        equal(state.archived_count, 2)
+        equal(#state.groups[1].items, 2)
+        equal(state.groups[1].archived, 2)
+        assert(state.settings.marked[chats[2].hash], "archiving dropped the mark")
+    end
+    -- Removal must see every conversation of the folder, not only the listed ones.
+    equal(#assert(sessions.prepare_workspace(data, root, app.catalog, false)), 4)
+    assert(navigation.archive(app, chats[2], false))
+    equal(#app.marked, 1)
+    equal(#app.recent, 3)
+    for _, item in ipairs(sessions.list(data)) do
+        if item.hash == chats[3].hash then
+            assert(sessions.delete(data, assert(sessions.prepare_delete(data, item))))
+            navigation.mark(app, item, true)
+        end
+    end
+    equal(#app.catalog, 3)
+    assert(not assert(config.load(data)).archived[chats[3].hash], "a deleted chat is still listed as archived")
 end)
 
 -- Recover old oversized parameters without relaxing the budget on ordinary XML.

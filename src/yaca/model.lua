@@ -58,7 +58,7 @@ end
 --@param hooks table on_event(delta), on_start(request_id), optional max_bytes bound and require_finish for review.
 --@return table|nil Reply with text, tool_calls, stop_reason and usage.
 --@return string|nil Error message, or "cancelled".
---@return integer|nil Minimum wait in seconds for a safe HTTP retry, otherwise nil.
+--@return integer|nil Minimum wait in seconds for a safe retry, otherwise nil.
 --@effect Sends the conversation to the configured model service. Drops signed thinking the service refuses.
 function M.complete(model, system, messages, tools, hooks)
     local adapter = M.PROTOCOLS[model.protocol]
@@ -105,6 +105,7 @@ function M.complete(model, system, messages, tools, hooks)
         proxy = model.proxy,
         timeout_ms = model.timeout_ms,
         max_bytes = hooks.max_bytes or 32 * 1024 * 1024,
+        keep = true,
         on_start = hooks.on_start,
         on_data = feed,
     })
@@ -115,7 +116,8 @@ function M.complete(model, system, messages, tools, hooks)
             return nil, string.format("HTTP %d: %s", status, diagnostic(model, adapter.error_message(partial.body) or err)),
                 retry_delay(partial)
         end
-        return nil, diagnostic(model, err)
+        -- A network that failed before the request left this computer may be tried again without repeating work.
+        return nil, diagnostic(model, err), partial and partial.unsent and 0 or nil
     end
     if response.status < 200 or response.status >= 300 then
         local message = adapter.error_message(response.body) or response.body

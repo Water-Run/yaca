@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-23
+Date: 2026-12-25
 File: regression.lua
 Description: Run isolated Win32 checks serially against a matched package and display host. Publish per-case logs, replay commands and a machine-readable verdict even if another case fails.
 ]]
@@ -70,6 +70,7 @@ add("recovery", "损坏配置和对话恢复", "private", "recovery", "", "Unrea
 add("data-ui", "重启草稿、日志编号、标记顺序和模型别名", "private", "data_ui", "", "same-model aliases PASS", 120)
 add("workspaces", "整组移除的文件身份和空白标签", "desktop", "workspace_actions", "", "Workspace actions PASS")
 add("rename", "历史改名时保留同名替换件", "desktop", "rename", "", "Rename from history PASS")
+add("archived", "归档、查找、恢复对话和移除工作目录时的计数", "desktop", "archived_chats", folder .. "/archived", "Archive and restore PASS")
 add("backup", "手动备份和排队中的同名替换", "desktop", "manual_backup", "", "Queued backup keeps selected identity PASS")
 add("terminal", "CMD 与可用的 PowerShell 会话", "private", "terminal", "", "Interactive local interpreter PASS")
 add("legacy-package", "旧系统导入、核心工具及完整图文界面", "desktop", "legacy_package", folder .. "/legacy", "Legacy package PASS", 350)
@@ -79,7 +80,7 @@ add("transport", "旧系统 HTTP 和模型流式调用", "private", "transport",
 add("queued-model", "排队任务使用已确认的连接", "desktop", "exequeue", "", "queued route PASS")
 add("argument-budget", "两种协议的大参数保存后可重开", "desktop", "exebroad", "", "Both protocols reopened PASS", 150)
 add("guard-backup", "原件损坏时保留可读备份", "desktop", "backup_integrity", "", "Readable backup PASS")
-add("long-chat", "大会话只排当前页，原文、草稿与请求视图一致", "desktop", "long_chat", "", "Large conversation paging PASS", 150)
+add("long-chat", "长对话连续上滚与加载更多，原文、草稿与请求视图一致", "desktop", "long_chat", "", "Long conversation scrolling PASS", 150)
 add("retry-guide", "重试前接收引导", "desktop", "retry_guide", "", "anthropic retry guide PASS")
 add("proxy-invalid", "无效代理阻止直连", "desktop", "proxy_guard", "", "Invalid proxy PASS")
 add("settings-tablet", "平板横屏设置与连接编辑器", "display", "settings_layout", "zh light 1366x720x96", "exceptions\t0")

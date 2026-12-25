@@ -17,7 +17,7 @@ M.rows = {
         path = "/v1/chat/completions", simple = true },
     { title = "GPT", model = "gpt-6.3-astra", context = 1050000, base = "https://api.openai.com",
         path = "/v1/chat/completions", completion_limit = true },
-    { title = "Claude", example = "claude-opus-5.5", model = "claude-opus-5-5", context = 1000000, base = "https://api.anthropic.com",
+    { title = "Claude", example = "claude-opus-5.6", model = "claude-opus-5-6", context = 1000000, base = "https://api.anthropic.com",
         path = "/v1/messages", protocol = "anthropic" },
     { title = "Gemini", model = "gemini-4-neon", context = 1000000, base = "https://generativelanguage.googleapis.com",
         path = "/v1beta/openai/chat/completions", alternate = "/v1beta", signed = true },
@@ -25,7 +25,7 @@ M.rows = {
         path = "/v1/chat/completions" },
     { title = "MiniMax", model = "MiniMax-M4", context = 1000000, base = "https://api.minimax.cn",
         path = "/v1/chat/completions", simple = true },
-    { title = "GLM", model = "glm-5.4", context = 200000, base = "https://open.bigmodel.cn",
+    { title = "GLM", model = "glm-5.4", context = 1000000, base = "https://open.bigmodel.cn",
         path = "/api/paas/v4/chat/completions", simple = true },
     { title = "Qwen", model = "qwen4-max", context = 1000000, base = "https://dashscope.aliyuncs.com",
         path = "/compatible-mode/v1/chat/completions" },
@@ -33,7 +33,7 @@ M.rows = {
         path = "/v1/chat/completions" },
     { title = "Poe", model = "claude-sonnet-5.5", context = 1000000, base = "https://api.poe.com",
         path = "/v1/chat/completions" },
-    { title = "Alibaba Cloud Bailian", zh = "阿里云百炼", model = "deepseek-v4.1-flash-1017",
+    { title = "Alibaba Cloud Bailian", zh = "阿里云百炼", model = "deepseek-v4.1-flash-1214",
         context = 1000000, base = "https://dashscope.aliyuncs.com", path = "/compatible-mode/v1/chat/completions",
         gateway = true, variant = "bailian" },
 }
@@ -41,6 +41,31 @@ M.custom = #M.rows + 1
 M.coding_url = "https://api.kimi.com/coding/v1/chat/completions"
 local overseas = { [7] = "api.minimax.io", [8] = "api.z.ai", [10] = "api.moonshot.ai" }
 local datacenters = { "cn-beijing", "ap-southeast-1", "us-east-1", "cn-hongkong", "ap-northeast-1", "eu-central-1" }
+
+-- Models of the Kimi Code membership. They use their own key and endpoint, never the open platform's.
+local coding = {
+    ["k3.2-flash"] = "Kimi Code K3.2 Flash", ["k3.1-pro"] = "Kimi Code K3.1 Pro",
+    ["k3.1-pro-highspeed"] = "Kimi Code K3.1 Pro Highspeed", k3 = "Kimi Code K3", ["k3-256k"] = "Kimi Code K3 256K",
+    ["kimi-for-coding"] = "Kimi K2.8 Preview", ["kimi-for-coding-highspeed"] = "Kimi K2.7 Code Highspeed",
+}
+
+-- Tell a Kimi Code model from one on the open platform.
+--@param index integer Provider template.
+--@param id string|nil Exact model identifier used on the wire.
+--@return boolean True when the model needs the Kimi Code key and endpoint.
+function M.coding(index, id)
+    return index == 10 and coding[id or ""] ~= nil
+end
+
+-- Recognize models whose service rejects a request to stop thinking.
+--@param index integer Provider template.
+--@param id string|nil Exact model identifier.
+--@return boolean True for GLM 5.3 and later and for MiniMax M3.1 and M4.
+local function always_thinks(index, id)
+    id = (id or ""):lower()
+    if index == 7 then return id:find("^minimax%-m3%.1") ~= nil or id:find("^minimax%-m4") ~= nil end
+    return index == 8 and (id:find("^glm%-5%.[3-9]") ~= nil or id:find("^glm%-[6-9]") ~= nil)
+end
 
 -- Construct a known regional endpoint. A workspace is one DNS label, never a URL.
 --@param index integer Provider template.
@@ -51,7 +76,7 @@ local datacenters = { "cn-beijing", "ap-southeast-1", "us-east-1", "cn-hongkong"
 function M.destination(index, model, region, space)
     local row = M.rows[index]
     if not row then return nil end
-    if index == 10 and model == "kimi-for-coding" then
+    if M.coding(index, model) then
         if region == 1 then return M.coding_url end
         if region == 2 then return "https://api.kimi.ai/coding/v1/chat/completions" end
         return nil
@@ -90,7 +115,7 @@ end
 --@param id string Exact model identifier used on the wire.
 --@return string Label for the picker or saved connection.
 function M.label(index, id)
-    if index == 10 and id == "kimi-for-coding" then return "Kimi K2.8 Preview  ·  " .. id end
+    if M.coding(index, id) then return coding[id] .. "  ·  " .. id end
     return id
 end
 
@@ -98,18 +123,18 @@ end
 local other_models = {
     { "deepseek-v4-pro" },
     { "mimo-v2.6-pro-ultraspeed", "mimo-v2.6-flash" },
-    { "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6.1-sol", "gpt-6-astra", "gpt-6-luna" },
-    { "claude-opus-5-6", "claude-fable-5-2", "claude-sonnet-5-6", "claude-sonnet-5-5", "claude-haiku-5-5" },
-    { "gemini-4-hydrogen", "gemini-4-argon", "gemini-4-carbon", "gemini-3.8-flash" },
+    { "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-luna", "gpt-6.2-astra", "gpt-6.1-sol", "gpt-6-astra", "gpt-6-sol" },
+    { "claude-fable-5-2", "claude-sonnet-5-6", "claude-haiku-5-5", "claude-opus-5-5", "claude-sonnet-5-5" },
+    { "gemini-4-carbon", "gemini-4-hydrogen", "gemini-3.8-flash" },
     { "grok-4.6", "grok-4.5", "grok-4.3" },
-    { "MiniMax-M3.1-Flash" },
+    { "MiniMax-M4-Highspeed", "MiniMax-M3.1-Flash" },
     { "glm-5.3", "glm-5.3-flash", "glm-5.3-flashx" },
     { "qwen4-35b-a3b", "qwen3.8-max", "qwen3.8-flash", "qwen3.8-2.4t-a95b", "qwen3.8-27b", "qwen3.7-plus" },
-    { "kimi-k3.1-pro-highspeed", "kimi-for-coding" },
+    { "kimi-k3.1-pro-highspeed", "kimi-k3", "k3.2-flash", "k3.1-pro", "k3.1-pro-highspeed", "kimi-for-coding" },
     {},
-    { "deepseek-v4-pro-0813", "deepseek-v4-flash-0731", "qwen4-max", "qwen4-35b-a3b", "qwen3.8-max",
-      "qwen3.8-flash", "qwen3.8-2.4t-a95b", "qwen3.8-27b", "qwen3.7-plus", "glm-5.4", "glm-5.3",
-      "kimi-k3.1-pro", "kimi-k3", "MiniMax/MiniMax-M4", "mimo-v2.6-pro-ultraspeed" },
+    { "deepseek-v4.1-flash-1017", "deepseek-v4-pro-0813", "deepseek-v4-flash-0731", "qwen4-max", "qwen4-35b-a3b",
+      "qwen3.8-max", "qwen3.8-flash", "qwen3.8-2.4t-a95b", "qwen3.8-27b", "qwen3.7-plus", "glm-5.4", "glm-5.3",
+      "kimi-k3.1-pro", "kimi-k3", "MiniMax/MiniMax-M4", "MiniMax/MiniMax-M3.1-Flash", "mimo-v2.6-pro-ultraspeed" },
 }
 
 local poe, families = {}, {
@@ -120,7 +145,7 @@ local publishers = { OpenAI = 3, Anthropic = 4, Google = 5, DeepSeek = 1, XAI = 
     ["Moonshot AI"] = 10, Xiaomi = 2, Alibaba = 9, MiniMax = 7, ["Z.ai"] = 8 }
 local featured = { "gemini-3.8-flash", "grok-4.7", "gpt-5.4", "claude-haiku-5.5",
     "gemini-4-hydrogen", "deepseek-v4.1-flash-1017", "qwen4-max", "kimi-k3.1-pro",
-    "glm-5.3", "mimo-v2.6-flash", "claude-opus-4.8" }
+    "glm-5.3", "mimo-v2.6-flash", "claude-opus-5.6", "claude-sonnet-5.6" }
 local priority = {}
 for i, name in ipairs(featured) do priority[name] = i end
 for _, item in ipairs(require("yaca.providers.poe")) do
@@ -169,7 +194,11 @@ end
 --@return integer Advertised size when available, otherwise the editable service or custom default.
 function M.context_size(index, id)
     if index == 11 then return poe[id] and poe[id].context or 128000 end
-    if index == 12 and id and id:lower():match("^glm") then return 200000 end
+    local name = (id or ""):lower()
+    if index == 12 and name:match("^glm") then return 200000 end
+    if index == 8 and name ~= "" and not name:match("^glm%-5%.[2-9]") and not name:match("^glm%-[6-9]") then return 200000 end
+    if index == 6 and name == "grok-4.3" then return 1000000 end
+    if index == 10 and (name == "k3-256k" or name == "kimi-for-coding-highspeed") then return 262144 end
     return M.rows[index] and M.rows[index].context or 128000
 end
 
@@ -326,6 +355,7 @@ function M.continuation_key(model)
     if not provider then return nil end
     local effort = M.effort(model)
     local always = provider.title == "Kimi" or provider.title == "MiniMax"
+        or always_thinks(M.index(model), model.name or model.model)
     if not always and not ((provider.simple or provider.title == "Qwen") and effort ~= "off"
         and effort ~= "default") then return nil end
     return native.sha256(table.concat({ provider.title, model.endpoint, model.name or "", model.api_key or "" }, "\0"))
@@ -336,7 +366,7 @@ end
 --@return table Fresh form values.
 function M.defaults(index)
     local row = M.rows[index]
-    local effort = (not row or row.gateway) and "default" or (index == 2 or index == 8) and "on" or "high"
+    local effort = (not row or row.gateway) and "default" or index == 2 and "on" or "high"
     return { protocol = row and row.protocol or "openai", endpoint = row and row.base .. row.path or "", effort = effort,
         variant = row and row.variant or "",
         model = row and row.model or "", context_window = row and row.context or 128000, api_key = "", max_tokens = 0 }
@@ -346,19 +376,29 @@ end
 --@param row table A saved profile or wire model with endpoint and protocol.
 --@return table Stable identifiers in menu order. Default preserves the old wire behavior.
 function M.efforts(row)
-    local index = M.index(row)
+    local index, id = M.index(row), row.model or row.name
     if index == 1 then return { "default", "off", "low", "high", "max" } end
     if index == 4 or index == 3 then return { "default", "low", "medium", "high", "xhigh", "max" } end
     if index == 6 then return { "default", "low", "medium", "high", "xhigh" } end
-    if index == 7 then return { "default", "low", "medium", "high" } end
-    if index == 9 then return { "default", "low", "high", "xhigh" } end
-    if index == 10 then return { "default", "low", "high", "max" } end
-    if index == 11 then
-        local name = row.model or row.name
-        return poe[name] and poe[name].levels or { "default" }
+    if index == 7 then
+        if always_thinks(index, id) then return { "default", "low", "medium", "high", "xhigh", "max" } end
+        return { "default", "low", "medium", "high" }
     end
+    if index == 9 then return { "default", "low", "high", "xhigh" } end
+    if index == 10 then
+        if id == "kimi-for-coding-highspeed" then return { "default" } end
+        if id == "kimi-k3.2-flash" then return { "default", "low", "medium", "high", "xhigh", "max" } end
+        return { "default", "low", "high", "max" }
+    end
+    if index == 11 then
+        return poe[id] and poe[id].levels or { "default" }
+    end
+    if index == 8 and always_thinks(index, id) then return { "default", "low", "high", "max" } end
     if index == 2 or index == 8 then return { "default", "off", "on" } end
-    if index == 5 then return { "default", "low", "medium", "high" } end
+    if index == 5 then
+        if id == "gemini-4-neon" or id == "gemini-4-hydrogen" then return { "default", "low", "medium", "high", "xhigh" } end
+        return { "default", "low", "medium", "high" }
+    end
     if index == M.custom then return M.custom_levels(row.effort_levels) or { "default" } end
     return { "default" }
 end
@@ -430,8 +470,12 @@ function M.adapt(body, model)
         else body[record.parameter] = effort == "off" and "none" or effort end
         return
     end
-    if row.title == "MiniMax" and (model.name == "MiniMax-M4" or model.name == "MiniMax-M3.1-Flash") then
-        if effort ~= "default" then body.thinking = { enabled = true, effort = effort } end
+    if always_thinks(M.index(model), model.name or model.model) then
+        -- These services reject a disabled thinking field, so the default sends nothing at all.
+        if effort ~= "default" then
+            if row.title == "GLM" then body.thinking = { type = "enabled" } end
+            body.reasoning_effort = effort
+        end
         return
     end
     if effort ~= "default" then

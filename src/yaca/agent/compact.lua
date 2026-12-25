@@ -7,6 +7,7 @@ Description: Keeps long conversations inside the model's context window: estimat
 
 local model = require("yaca.model")
 local history = require("yaca.agent.history")
+local images = require("yaca.images")
 local util = require("yaca.util")
 
 local M = {}
@@ -24,11 +25,11 @@ Keep exact identifiers the user needs later. Link each finding to its actual sou
 --@param messages table yaca messages.
 --@return integer Rough token estimate (about 3 bytes per token, which errs high for English).
 function M.estimate(messages)
-    local bytes = 0
-    for _, message in ipairs(messages) do
+    local bytes, pictures = 0, images.window(messages)
+    for index, message in ipairs(messages) do
         local kept = message.continuation or ""
         bytes = bytes + #history.model_text(message) + (type(kept) == "table" and kept.size or #kept) + 16
-        for _, image in ipairs(message.images or {}) do
+        for _, image in ipairs(index >= pictures and message.images or {}) do
             bytes = bytes + 3 * (128 + ((image.width + 511) // 512) * ((image.height + 511) // 512) * 170)
         end
         for _, call in ipairs(message.tool_calls or {}) do bytes = bytes + #call.arguments + #call.name + 16 end
@@ -199,7 +200,7 @@ end
 --@return boolean|nil True when the history was compacted, nil on failure or cancellation.
 --@return string|table Error message on failure, or {before, after} estimated tokens on success.
 --@effect Sends history to the model without streaming its response to the transcript.
--- Retains the transcript, counts the accepted summary and resets the previous input estimate after success.
+-- Retains the transcript, counts the accepted summary and its tokens, and resets the previous input estimate after success.
 function M.run(session, model_settings, context_window, hooks, trigger)
     local messages = session.messages
     if not M.can_compact(messages) then return nil, "nothing to compact" end
@@ -248,6 +249,7 @@ function M.run(session, model_settings, context_window, hooks, trigger)
     for _, kept in ipairs(tail) do
         if type(kept.continuation) == "table" then kept.continuation, kept.continuation_key = nil, nil end
     end
+    session.compactions = (session.compactions or 0) + 1
     session.messages = rebuilt
     session.last_input = nil
     if reply.usage and session.usage then

@@ -305,7 +305,7 @@ function M.settings(owner, settings, on_saved, navigate)
         kit.place(list, w - 185, 8, 168, 30)
         kit.show_field(key, true, locked)
         if provider == 10 then
-            native.ui_text(advice, t(chosen == "kimi-for-coding" and "kimi_code_key" or "kimi_platform_key"))
+            native.ui_text(advice, t(catalog.coding(provider, chosen) and "kimi_code_key" or "kimi_platform_key"))
         elseif region then
             native.ui_text(advice, t("region_key"))
         end
@@ -818,7 +818,7 @@ end
 
 
 
--- Manage a complete or marked conversation catalog without loading message bodies.
+-- Manage the current, archived or marked conversations without loading message bodies.
 --@param owner table Detail page.
 --@param app table Application providing shared file operations.
 --@param marked boolean True to restrict search to marked conversations.
@@ -826,7 +826,20 @@ end
 --@effect Registers storage, clipboard, search and navigation actions for the selected record.
 function M.open_session(owner, app, marked)
     navigation.refresh(app)
-    local list = marked and app.marked or app.catalog
+    local archived, list, others = false, nil, nil
+    -- Divide the catalog into the shown list and the one behind the other filter.
+    --@param none Uses the application's current summaries and the selected filter.
+    --@return nil No return value.
+    --@effect Replaces both source lists.
+    local function divide()
+        if marked then list, others = app.marked, {} return end
+        list, others = {}, {}
+        for _, item in ipairs(app.catalog) do
+            local target = (app.settings.archived[item.hash] ~= nil) == archived and list or others
+            target[#target + 1] = item
+        end
+    end
+    divide()
     local dialog = kit.form(owner, { text = t(marked and "marked" or "open_title"), width = 600, height = 442, resize = true })
     local label = child(dialog, "label", { text = t("search_label"), strong = true }, 24, 16, 552, 22)
     local search = child(dialog, "edit", {}, 24, 44, 552, 32)
@@ -844,6 +857,12 @@ function M.open_session(owner, app, marked)
     local delete = child(dialog, "button", { text = t("delete"), danger = true }, 24, 392, 112, 36)
     local open = child(dialog, "button", { text = t("open"), primary = true }, 464, 392, 112, 36)
     local mark = kit.create("button", dialog, { text = t("mark") })
+    local store = kit.create("button", dialog, { text = t("archive") })
+    -- Marked chats need no filter. Elsewhere two adjacent segments show both totals at a glance.
+    local scopes = {}
+    if not marked then
+        for i = 1, 2 do scopes[i] = kit.create("button", dialog, { flat = true, segment = true }) end
+    end
     -- Give the catalog the full available page. Reserve the footer for path details and actions.
     --@param event table|nil Page resize notification or nil for initial placement.
     --@return nil No return value.
@@ -855,18 +874,23 @@ function M.open_session(owner, app, marked)
         local margin = w < 640 and 14 or 24
         local width = w - margin * 2
         native.ui_frame(dialog, 0, kit.px(h - 60))
-        kit.place(label, margin, 15, width, 22)
-        kit.place(search, margin, 42, width, 32)
-        kit.place(results, margin, 86, width, h - 192)
+        local segment = w < 640 and 100 or 120
+        kit.place(label, margin, 15, width - (marked and 0 or segment * 2 + 14), 22)
+        for i, id in ipairs(scopes) do kit.place(id, w - margin - (3 - i) * segment + i - 2, 9, segment, 29) end
+        kit.place(search, margin, 44, width, 32)
+        kit.place(results, margin, 88, width, h - 194)
         kit.place(empty, margin, h // 2 - 10, width, 32)
         kit.place(where, margin, h - 94, width, 22)
-        kit.place(delete, margin, h - 48, 100, 36)
-        kit.place(mark, margin + 110, h - 48, 152, 36)
-        kit.place(open, w - margin - 102, h - 48, 102, 36)
+        local gap = w < 560 and 6 or 10
+        local widths = w < 560 and { 80, 112, 112, 92 } or { 100, 132, 132, 102 }
+        kit.place(delete, margin, h - 48, widths[1], 36)
+        kit.place(mark, margin + widths[1] + gap, h - 48, widths[2], 36)
+        kit.place(store, margin + widths[1] + widths[2] + gap * 2, h - 48, widths[3], 36)
+        kit.place(open, w - margin - widths[4], h - 48, widths[4], 36)
     end
     kit.on(dialog, "resize", layout)
     layout()
-    local filtered = {}
+    local filtered, elsewhere = {}, 0
     -- Show the selected folder or explain the empty list.
     --@param event table|nil Selection notification or nil after refilling the list.
     --@return nil No return value.
@@ -875,12 +899,16 @@ function M.open_session(owner, app, marked)
         local item = filtered[native.ui_index(results)]
         native.ui_show(results, #filtered > 0)
         native.ui_show(empty, #filtered == 0)
-        native.ui_text(empty, t(#list == 0 and "no_sessions" or "no_matches"))
+        native.ui_text(empty, #others > 0 and #filtered == 0 and native.ui_text(search) ~= "" and elsewhere > 0
+            and t(archived and "matches_current" or "matches_archived", elsewhere)
+            or t(#list > 0 and "no_matches" or archived and "no_archived" or marked and "no_marks" or "no_sessions"))
         native.ui_text(where, item and (item.hash .. "    " .. item.workspace) or "")
         native.ui_enable(open, item ~= nil)
         native.ui_enable(delete, item ~= nil)
         native.ui_enable(mark, item ~= nil)
         native.ui_text(mark, t(item and app.settings.marked[item.hash] and "unmark" or "mark"))
+        native.ui_enable(store, item ~= nil)
+        native.ui_text(store, t(archived and "unarchive" or "archive"))
     end
     -- Filter the in-memory summaries without reopening files on every keystroke.
     --@param event table|nil Text change notification or nil on initial display and after deletion.
@@ -889,7 +917,13 @@ function M.open_session(owner, app, marked)
     local function fill(event)
         local selected = filtered[native.ui_index(results)]
         filtered = sessions.filter(list, native.ui_text(search))
+        elsewhere = #filtered == 0 and #sessions.filter(others, native.ui_text(search)) or 0
         if type(owner) == "table" then owner.match_count = #filtered end
+        for i, id in ipairs(scopes) do
+            local count = (i == 2) == archived and #list or #others
+            native.ui_text(id, t(i == 1 and "current_chats" or "archived") .. "  " .. count)
+            native.ui_segment(id, (i == 2) == archived)
+        end
         local rows, signals, active = {}, {}, #filtered > 0 and 1 or 0
         for index, item in ipairs(filtered) do
             rows[index], signals[index] = navigation.row(app, item, false)
@@ -903,9 +937,33 @@ function M.open_session(owner, app, marked)
     --@return nil No return value.
     --@effect Keeps a mark change or a deletion in sync with both detail pages.
     owner.redraw = function()
-        list = marked and app.marked or app.catalog
+        divide()
         fill()
     end
+    -- Switch between current and archived chats, keeping the search text.
+    --@param state boolean True for the archive.
+    --@return nil No return value.
+    --@effect Replaces the list contents.
+    owner.show_archived = function(state)
+        if archived == state then return end
+        archived = state
+        owner.redraw()
+    end
+    for i, id in ipairs(scopes) do
+        -- Choose the list behind this segment.
+        --@param event table Click notification.
+        --@return nil No return value.
+        --@effect Shows current or archived chats.
+        kit.on(id, "click", function(event) owner.show_archived(i == 2) end)
+    end
+    -- Archive the highlighted conversation, or return it to the current ones.
+    --@param event table Button click.
+    --@return nil No return value.
+    --@effect Uses the shared operation, which refreshes this page.
+    kit.on(store, "click", function(event)
+        local item = filtered[native.ui_index(results)]
+        if item then app.archive(item, app.settings.archived[item.hash] == nil) end
+    end)
     -- Reload after a possible write from another running instance.
     --@param event table Page activation.
     --@return nil No return value.

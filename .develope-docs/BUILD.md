@@ -255,7 +255,9 @@ build/host/lua.exe test/shells.lua
 | `test/instance.lua` | 在同一独立桌面实际启动第二个进程，验证原进程的版本、时间、程序路径和实时任务数。核对收起、前置与标准退出，确认拒绝退出能保留草稿 |
 | `test/trial.lua` | 临时对话、连接别名、URL 补全、自定义思考等级、消息与代码排版、清空、流式停止和历史隔离。第二参数为协议 |
 | `test/large_context.lua` | 记录 XML 大小、目录扫描、读取及保存耗时，不含排版 |
-| `test/long_chat.lua` | 成品打开、翻页、草稿、回环请求和完成后的全文核对。程序路径后可指定轮数和每条答复的重复行数，如 `3000 64` |
+| `test/long_chat.lua` | 成品打开、连续加载更早的消息、草稿、回环请求和完成后的全文核对。程序路径后可指定轮数和每条答复的重复行数，如 `3000 64` |
+| `test/earlier.lua` | 由 `test/run.lua` 载入。用隐藏控件核对分批加载与一次排完的正文、发送者、代码块和位置完全相同，答复进行中加载不丢不重。另按实测字宽核对标题栏各列，覆盖双语、两种时钟和五种宽度 |
+| `test/archived_chats.lua` | 对话的归档、查找提示、发送后恢复、菜单操作和移除工作目录。程序路径后可指定截图目录 |
 | `test/checkpoints.lua` | 验证解析器跨协程暂停、恢复和取消。测量大会话分段编码和后台提交时的计时器响应，验证过期版本、插入和停止时序 |
 | `test/shells.lua` | 运行本机可用的 Windows PowerShell 和 pwsh |
 | `test/codecopy.lua` | 对话中代码块的“复制代码”按钮：初始隐藏，指针停在代码块上时出现，移开后隐藏，不触碰剪贴板 |
@@ -481,6 +483,8 @@ PNG 到各自的测试目录。检查不含私人路径和凭据、示例脚本�
 数据目录的切换、输入留存及压缩滑块连续变化后的保存，不会搬移数据。
 
 完整图集在已登录的测试会话内生成。下面三条命令依次运行，输出目录须为空缺。
+显示缩放不是 100% 时，先执行 `set __COMPAT_LAYER=DPIUNAWARE`，让程序按 96 DPI 绘制。直接缩小高 DPI
+画面会产生大量过渡色，20 幅插图因此多占约 400 KB，全部编进 `yaca.exe`。
 
 ```text
 build\host\lua.exe -e "require('yaca.test').isolate('.')" test/manual_screens.lua build/out/yaca.exe stills

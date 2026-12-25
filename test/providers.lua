@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-13
+Date: 2026-12-25
 File: providers.lua
 Description: Open every preset in the real editor without sending credentials. Verify gateway filtering, retention of custom limits and stable selection after save, reopen and cancellation.
 ]]
@@ -78,7 +78,7 @@ f.case("Preset catalog and filtered model editor", function(root, data)
     assert(total > 100)
     op(filter, "text", "claude")
     f.wait(210)
-    assert(position(model, "claude-haiku-5.5") == 2 and position(model, "claude-opus-4.8") == 3)
+    assert(position(model, "claude-haiku-5.5") == 2 and position(model, "claude-opus-5.6") == 3)
     assert(op(model, "option", 2):find("Check access", 1, true))
     f.click(edit, "Clear filter")
     f.wait(180)
@@ -168,7 +168,7 @@ f.case("Kimi billing region and credential isolation", function(root, data)
     local key = f.control(edit, "Edit")
     assert(op(region, "option", 1):find("api.moonshot.cn", 1, true))
     op(key, "text", "moonshot-fixture")
-    op(model, "choose", position(model, "Kimi K2.8 Preview"))
+    op(model, "choose", position(model, "Kimi Code K3.2 Flash"))
     f.wait(230)
     snapshot(main, "kimi")
     assert(op(key, "masked") ~= 0 and op(region, "option", 1):find("api.kimi.com", 1, true))
@@ -189,11 +189,12 @@ f.case("Kimi billing region and credential isolation", function(root, data)
     assert(op(f.control(edit, "Button", "Save"), "point", 1) == 1)
     home = f.control(main, nil, "Model connections")
     local saved = assert(config.load(data))
-    assert(saved.model == "kimi-for-coding" and saved.endpoint == "https://api.kimi.ai/coding/v1/chat/completions")
+    assert(saved.model == "k3.2-flash" and saved.endpoint == "https://api.kimi.ai/coding/v1/chat/completions")
     f.click(home, "Edit")
     edit = f.control(main, nil, "Model and connection")
     assert(op(f.control(edit, "ComboBox", nil, 4), "index") == 2)
-    assert(op(f.control(edit, "ComboBox"), "index") == 3)
+    model = f.control(edit, "ComboBox")
+    assert(op(model, "index") == position(model, "Kimi Code K3.2 Flash"))
     f.click(edit, "Model connections")
     f.control(main, nil, "Model connections")
     op(main, "close")
