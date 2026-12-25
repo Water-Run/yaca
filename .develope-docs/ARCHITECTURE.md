@@ -31,7 +31,7 @@ Windows 2000 为下限，原有 XP SP3 至 Windows 11 的兼容要求不变，�
 │   net.c   Winsock + Mbed TLS 的 HTTP/1.1 客户端（工作线程）             │
 │   scriptlib.c · scriptlib_sys.c  Lua 扩展库的原生绑定和只读系统查询      │
 ├──────────────────────────────────────────────────────────────────────┤
-│ Lua 5.5.1 · Mbed TLS 3.6.7（XP 补丁）· Mozilla CA 证书 · MinGW 运行时   │
+│ Lua 5.5.1 · Mbed TLS 3.6.8（XP 补丁）· Mozilla CA 证书 · MinGW 运行时   │
 │ Expat · MD4C · libarchive · SQLite · LPeg · PCRE2 · libyaml             │
 └──────────────────────────────────────────────────────────────────────┘
 ```

@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-22
+Date: 2026-12-26
 File: instance.lua
 Description: Exercise repeat launch, restore, concurrent chat counts and normal exit confirmations in a disposable copy of the packaged application.
 ]]
@@ -52,6 +52,18 @@ local function confirm(answer)
     end
 end
 
+-- Record a prompt when a picture was requested.
+--@param dialog integer Existing process's dialog window.
+--@param suffix string Text added before the file extension.
+--@return nil No return value.
+--@effect Writes one PNG, or none where Windows cannot draw for another process.
+--@error Raises for a failed capture on a drawable desktop.
+local function picture(dialog, suffix)
+    if not arg[2] then return end
+    local w, h, rgb = f.capture(dialog)
+    if w then require("tools.png").write(arg[2]:gsub("%.png$", suffix .. ".png"), w, h, rgb) end
+end
+
 -- Observe one and two pending conversations, including a background chat, then decline and accept exit.
 --@param root string Temporary application and working folder.
 --@param data string Isolated settings folder.
@@ -95,7 +107,7 @@ f.case("Running instance", function(root, data)
     local second = f.request()
     dialog = relaunch(data, title)
     f.control(dialog, "Static", "2 conversations in progress.")
-    if arg[2] then require("tools.png").write(arg[2], f.wire.capture(dialog)) end
+    picture(dialog, "")
     f.answer(first, f.stream("openai", "First reply"))
     f.control(dialog, "Static", "1 conversation in progress.")
     f.click(dialog, "Close running yaca")
@@ -136,7 +148,7 @@ f.case("Tray instance", function(root, data)
     for _, label in ipairs({ "确定", "置顶窗口", "关闭运行中的 yaca" }) do
         assert(op(f.control(dialog, "Button", label), "point", 0) == 1, label)
     end
-    if arg[2] then require("tools.png").write(arg[2]:gsub("%.png$", "-zh.png"), f.wire.capture(dialog)) end
+    picture(dialog, "-zh")
     op(dialog, "close")
     f.wait(200)
     assert(op(main, "minimized") == 1 or op(main, "visible") == 0)

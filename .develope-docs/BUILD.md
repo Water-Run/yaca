@@ -32,9 +32,10 @@ lua55 tools/build.lua clean    # 清理构建产物，保留下载缓存和便�
 构建脚本依次：
 
 1. 下载并按 `tools/deps.lua` 的 SHA-256 校验 Lua、Mbed TLS、CA 证书、Expat、MD4C、libarchive、
-   SQLite 3.53.4、LPeg 1.1.0、PCRE2 10.49、libyaml 0.2.5、zlib、stb_image 和 MinGW-w64 CRT 源码。按标签和提交克隆 luainstaller。
-   缓存在 `build/cache/`。SQLite 停在 3.53：3.54 起导入 `GetTickCount64`，XP 没有。
-2. 解压并校验 `third_party/patches/` 中的 Mbed TLS 兼容补丁。
+   SQLite 3.53.4、LPeg 1.1.0、PCRE2 10.50、libyaml 0.2.7、zlib、stb_image 和 MinGW-w64 CRT 源码。按标签和提交克隆 luainstaller。
+   缓存在 `build/cache/`。SQLite 停在 3.53.4：3.54 起导入 `GetTickCount64`，XP 没有；
+   3.53.5 至 3.53.7 只有源码库标签，没有发布合并源码。
+2. 解压并校验 `third_party/patches/` 中的 Mbed TLS 兼容补丁和 PCRE2 行首匹配补丁。
    归档或补丁摘要改变时重新解压。依赖对象缓存同时核对编译器路径、版本及编译选项。
 3. 编译 Lua（去掉 `lua.c`、`luac.c`），保留原版初始化代码，生成
    `build/prefix/lib/liblua.a`。原生模块、Mbed TLS、Expat、MD4C、libarchive 读取模块、SQLite、
@@ -257,7 +258,7 @@ build/host/lua.exe test/shells.lua
 | `test/trial.lua` | 临时对话、连接别名、URL 补全、自定义思考等级、消息与代码排版、清空、流式停止和历史隔离。第二参数为协议 |
 | `test/large_context.lua` | 记录 XML 大小、目录扫描、读取及保存耗时，不含排版 |
 | `test/long_chat.lua` | 成品打开、连续加载更早的消息、草稿、回环请求和完成后的全文核对。程序路径后可指定轮数和每条答复的重复行数，如 `3000 64` |
-| `test/earlier.lua` | 由 `test/run.lua` 载入。用隐藏控件核对分批加载与一次排完的正文、发送者、代码块和位置完全相同，答复进行中加载不丢不重。另按实测字宽核对标题栏各列，覆盖双语、两种时钟和五种宽度 |
+| `test/earlier.lua` | 由 `test/run.lua` 载入。用隐藏控件核对分批加载与一次排完的正文、发送者、代码块和位置完全相同，答复进行中加载不丢不重。另按实测字宽核对标题栏各列，覆盖双语、两种时钟和五种宽度。对测量、设置文字、列表、提示和分组各调用 2,000 次，核对已提交内存不随之增长 |
 | `test/archived_chats.lua` | 对话的归档、查找提示、发送后恢复、菜单操作和移除工作目录。程序路径后可指定截图目录 |
 | `test/checkpoints.lua` | 验证解析器跨协程暂停、恢复和取消。测量大会话分段编码和后台提交时的计时器响应，验证过期版本、插入和停止时序 |
 | `test/shells.lua` | 运行本机可用的 Windows PowerShell 和 pwsh |
@@ -405,7 +406,8 @@ schtasks /Delete /TN yacaui /F
 `markdown.bmp`、`modes.bmp`、`shortcuts.bmp`、`storage.bmp`、`marked.bmp`、
 `workspace.bmp` 和 `add-workspace.bmp`，并确认报告中 `layout issues 0`。
 断开桌面后，系统有时会返回有标题和边框但缺少 RichEdit 正文的图片。
-自检单独检查当前页内非空只读文本的客户区。若为单色，使用该控件的
+自检单独检查当前页内非空只读文本的客户区，对话页避开由 yaca 绘制的左侧竖线、
+引用竖线和右端时间，只看两者之间的正文。若为单色，使用该控件的
 [EM_FORMATRANGE](https://learn.microsoft.com/en-us/windows/win32/controls/em-formatrange)
 绘制同一可见范围并在报告中写明次数，仍为空时返回错误。含此标注的图片
 可以核对文字与格式，不能据此证明显示器上的帧率或窗口遮挡情况。

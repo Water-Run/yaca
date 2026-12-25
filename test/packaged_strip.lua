@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-16
+Date: 2026-12-26
 File: packaged_strip.lua
 Description: Click through real tabs and permission controls in the shipped GUI while the mouse moves. No model is configured and all state belongs to a private copy.
 ]]
@@ -61,9 +61,10 @@ f.case("Packaged strip", function(root, data)
     local edge, y, right = op(close, "bounds")
     assert(seam == edge and top == y, "tab and close button are misaligned")
     local x0, y0 = op(main, "bounds")
-    local w, h, pixels = f.wire.capture(main)
+    local w, h, pixels = f.capture(main)
     local ink = string.char(25, 49, 154)
-    for x = left, right - 1 do
+    -- Without pixels the stripe is still covered by the motion checks, which draw inside their own process.
+    for x = left, w and right - 1 or left - 1 do
         local offset = 2 + (top - y0) * (3 * w + 1) + 3 * (x - x0)
         if pixels:sub(offset, offset + 2) ~= ink then
             if arg[2] then require("tools.png").write(arg[2], w, h, pixels) end

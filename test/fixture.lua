@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-21
+Date: 2026-12-26
 File: fixture.lua
 Description: Shared Lua test client for private Win32 instances, real controls, temporary Context data and synthetic local HTTP streams. No existing settings or external model is used.
 ]]
@@ -16,6 +16,27 @@ local program = assert(native.fs_full_path(arg[1] or "build\\out\\yaca.exe"))
 local staging = util.canonical(assert(native.fs_full_path("build")))
 local binary = assert(native.fs_read(program))
 assert(binary:sub(1, 2) == "MZ")
+
+local undrawable = false
+
+-- Copy a window's pixels, or go on without them where Windows cannot draw for another process.
+-- A Server 2008 session with a disconnected display returns nothing. The remaining steps still run there,
+-- and the printed SKIP line keeps the whole check from counting as passed.
+--@param window integer Fixture-owned top-level or child window.
+--@return integer|nil Width in physical pixels, or nil without pixels.
+--@return integer|nil Height in physical pixels.
+--@return string|nil PNG scanlines with a filter byte before each row.
+--@effect Prints one SKIP line in each test process that could not read pixels.
+--@error Raises for a failed capture on any other system.
+function M.capture(window)
+    local ok, w, h, pixels = pcall(driver.capture, window)
+    if ok then return w, h, pixels end
+    local system = native.sys_info()
+    assert(system.server and system.major == 6 and system.minor == 0
+        and tostring(w):find("window capture failed", 1, true), w)
+    if not undrawable then print("SKIP cross-process pixels on disconnected Server 2008. The other steps ran.") end
+    undrawable = true
+end
 
 -- Remove only this run's private scratch tree, refusing all links.
 --@param root string Already checked direct child of the test staging folder.
@@ -80,8 +101,10 @@ function M.configure(data, port, protocol, language, extra)
     assert(native.fs_write(util.join(data, "config.ini"), source .. (extra or "")))
 end
 
--- Launch the program in the disposable folder with properly quoted test-owned arguments.
---@param root string Private working directory.
+-- Launch the private program copy with properly quoted test-owned arguments.
+-- Windows can start an input helper on a new desktop. It inherits the working directory and outlives the
+-- test, so the program starts in the staging folder rather than in the one that is removed afterwards.
+--@param root string Private folder that holds the program copy.
 --@param ... string Individual fixture arguments.
 --@return nil No return value.
 --@effect Starts only the private yaca.exe.
@@ -92,7 +115,7 @@ function M.start(root, ...)
         assert(not value:find('"', 1, true))
         values[i] = '"' .. value .. '"'
     end
-    driver.start(util.join(root, "yaca.exe"), root, table.concat(values, " "))
+    driver.start(util.join(root, "yaca.exe"), staging, table.concat(values, " "))
 end
 
 -- Wait for the private executable to terminate and verify its exit status.

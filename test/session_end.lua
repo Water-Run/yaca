@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-25
+Date: 2026-12-26
 File: session_end.lua
 Description: Ask the packaged frame whether Windows may log off while it is idle, holds a draft or a script, or runs a task. No logoff is started and only a loopback service is contacted.
 ]]
@@ -23,7 +23,10 @@ f.case("Logoff protection", function(root, data)
     f.start(root, root)
     local main = f.control(nil, nil, "New chat  -  yaca")
     local input = f.control(main, "Edit")
-    local explained = native.sys_info().major >= 6
+    -- Systems before Windows Vista cannot show a reason. Windows 6.0 shows it, but does not let another
+    -- process read it. There, a refusal without a prompt from yaca means that Windows took the reason.
+    local system = native.sys_info()
+    local readable = system.major > 6 or system.major == 6 and system.minor >= 1
     -- Wait for the frame to give the expected answer to an ordinary logoff request.
     --@param allowed boolean True when nothing would be lost.
     --@param state string Description of the current state.
@@ -36,10 +39,12 @@ f.case("Logoff protection", function(root, data)
         --@return boolean True once the answers agree.
         f.until_ready(function() return (op(main, "end_session", ordinary) ~= 0) == allowed end, state, 6000)
         assert(op(main, "end_session", critical) ~= 0, "refused a critical shutdown while " .. state)
-        -- Systems before Windows Vista cannot show a reason.
-        if explained then
+        if readable then
             local shown = op(main, "end_reason")
             assert(shown == reason, state .. ": " .. tostring(shown))
+        elseif system.major == 6 and not allowed then
+            f.wait(200)
+            assert(not f.find(0, "#32770"), "Windows did not take the reason while " .. state)
         end
     end
     answers(true, "idle")

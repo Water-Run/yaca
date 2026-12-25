@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-25
+Date: 2026-12-26
 File: archived_chats.lua
 Description: Archive, find, reopen and restore a conversation in the packaged program, and count archived chats when a workspace is removed. Uses synthetic conversations on a private desktop.
 ]]
@@ -22,8 +22,8 @@ if evidence then assert(require("yaca.fsx").mkdirs(evidence)) end
 local function shot(main, name)
     if not evidence then return end
     f.wait(350)
-    local w, h, rgb = f.wire.capture(main)
-    require("tools.png").write(evidence .. "\\" .. name .. ".png", w, h, rgb)
+    local w, h, rgb = f.capture(main)
+    if w then require("tools.png").write(evidence .. "\\" .. name .. ".png", w, h, rgb) end
 end
 
 -- Drive every entry point that changes or shows the archive.

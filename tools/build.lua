@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-25
+Date: 2026-12-26
 File: build.lua
 Description: Builds the single-file yaca.exe: verifies pinned sources, builds stock Lua 5.5 and a static yaca.native module including Mbed TLS, SQLite, LPeg, PCRE2 and libyaml, packages src/ with luainstaller (no-extract single file) and audits the result for Windows XP compatibility.
 ]]
@@ -284,7 +284,7 @@ end
 --@param entry table Dependency entry with directory name.
 --@param archive string Verified archive path.
 --@return string Extracted source directory.
---@effect Runs tar and applies the verified Mbed TLS compatibility patch.
+--@effect Runs tar and applies the entry's verified patch, if it has one.
 --@error Stops if archive extraction or the pinned patch check or application fails.
 local function extract(entry, archive)
     local directory = SRC .. "/" .. entry.directory
@@ -713,7 +713,7 @@ local function build_library(lua_dir, tls_dir, pem, markdown, expat, sqlite, lpe
     end
     component(regex, "pcre2", { regex_private, regex_include, pcre2 .. "/src" }, { "-DHAVE_CONFIG_H",
         "-DPCRE2_CODE_UNIT_WIDTH=8", "-DPCRE2_STATIC", "-DSUPPORT_UNICODE", "-DHAVE_STDINT_H", "-DHAVE_INTTYPES_H" },
-        deps.pcre2.sha256)
+        deps.pcre2.sha256 .. deps.pcre2.patch_sha256)
     local parser = {}
     for _, name in ipairs({ "api", "reader", "scanner", "parser" }) do parser[#parser + 1] = yaml .. "/src/" .. name .. ".c" end
     component(parser, "yaml", { yaml_config, yaml .. "/include" }, { "-DHAVE_CONFIG_H", "-DYAML_DECLARE_STATIC" },

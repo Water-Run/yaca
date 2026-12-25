@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-22
+Date: 2026-12-26
 File: transitions.lua
 Description: Stress the shared effect clock under pointer movement. Run on an isolated desktop in the interactive station so Windows reports visible controls.
 ]]
@@ -47,6 +47,13 @@ local appearance = require("yaca.ui.appearance")
 local policy = require("yaca.agent.permission")
 
 local accent = theme == "dark" and string.char(165,184,255) or string.char(25,49,154)
+-- A desktop with 16 bits per pixel keeps five, six and five bits of each channel and repeats the leading
+-- ones when read back. Controls painted through a compatible bitmap then show this nearest color.
+local r, g, b = accent:byte(1, 3)
+local r5, g6, b5 = (r * 31 + 127) // 255, (g * 63 + 127) // 255, (b * 31 + 127) // 255
+local reduced = string.char(r5 << 3 | r5 >> 2, g6 << 2 | g6 >> 4, b5 << 3 | b5 >> 2)
+local truncated = string.char(r >> 3 << 3 | r >> 5, g >> 2 << 2 | g >> 6, b >> 3 << 3 | b >> 5)
+local inks = { [accent] = true, [reduced] = true, [truncated] = true }
 
 -- Return a complete strip button by its accessible caption.
 --@param title string Expected localized caption.
@@ -77,7 +84,7 @@ local function stripe(tab, settled)
         total = total + w
         for x = 0, w - 1 do
             local p = 3 * x + 2
-            if rgb:sub(p, p + 2) == accent then
+            if inks[rgb:sub(p, p + 2)] then
                 assert(not gap, "gap in selected stripe at " .. op(part, "text") .. " " .. x)
                 count = count + 1
             else gap = true end

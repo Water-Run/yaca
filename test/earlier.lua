@@ -1,8 +1,8 @@
 --[[
 Author: WaterRun
-Date: 2026-12-25
+Date: 2026-12-26
 File: earlier.lua
-Description: Verify that earlier messages inserted above a shown conversation give the same document as one complete layout, keep the reader's place and leave a running reply intact. Also measure the facts beside the chat title. Uses hidden controls and synthetic messages only.
+Description: Verify that earlier messages inserted above a shown conversation give the same document as one complete layout, keep the reader's place and leave a running reply intact. Also measure the facts beside the chat title and the memory kept by text calls. Uses hidden controls and synthetic messages only.
 ]]
 
 local test, equal = ...
@@ -205,4 +205,70 @@ test("chat header facts fit their columns", function()
     end
     i18n.choose(language, 0)
     timeline.prefs.clock12 = clock
+end)
+
+-- Read the memory this test host has committed.
+--@param none Identifies the host by its executable, which no other running program shares.
+--@return integer Committed bytes of the host, or of the largest copy when several are running.
+--@effect Collects unreachable Lua values first.
+--@error Raises when Windows reports no memory counters for the host.
+local function committed()
+    local path, most = assert(native.fs_exe_path()):lower(), nil
+    collectgarbage()
+    collectgarbage()
+    for _, process in ipairs(assert(native.script_processes())) do
+        if process.path and process.path:lower() == path then most = math.max(most or 0, process.private or 0) end
+    end
+    return assert(most, "no memory counters for the test host")
+end
+
+-- Pass long captions through every call that converts text and watch the committed memory.
+-- The chat header measures more than twenty captions whenever it is laid out.
+--@param none Uses hidden controls and synthetic text.
+--@return nil No return value.
+--@effect Creates and destroys one hidden window with a few controls.
+--@error Raises when a call keeps the text it converted.
+test("interface text calls release what they convert", function()
+    native.ui_init()
+    local owner = kit.create("window")
+    local label, edit = kit.create("label", owner, { text = "" }), kit.create("edit", owner, { text = "" })
+    local combo, button = kit.create("combo", owner), kit.create("button", owner, { text = "" })
+    local form = kit.create("form", kit.create("page", owner, { text = "" }), { text = "" })
+    local long = { ("a"):rep(4095), ("b"):rep(4095) }
+    -- Measure one caption.
+    --@param text string Caption.
+    --@return nil No return value.
+    local function measure(text) native.ui_measure(label, text) end
+    -- Replace a label and read it back.
+    --@param text string Caption.
+    --@return nil No return value.
+    local function caption(text)
+        native.ui_text(label, text)
+        native.ui_text(label)
+    end
+    -- Replace an edit's contents.
+    --@param text string Contents.
+    --@return nil No return value.
+    local function field(text) native.ui_text(edit, text) end
+    -- Fill a drop-down list with one row.
+    --@param text string Row.
+    --@return nil No return value.
+    local function rows(text) native.ui_items(combo, { text }) end
+    -- Replace a hint.
+    --@param text string Hint.
+    --@return nil No return value.
+    local function hint(text) native.ui_tip(button, text) end
+    -- Rename a property group.
+    --@param text string Group title.
+    --@return nil No return value.
+    local function group(text) native.ui_group(form, 1, text, 0, 0, 10, 10) end
+    local calls = { measure = measure, caption = caption, field = field, rows = rows, hint = hint, group = group }
+    for name, call in pairs(calls) do
+        for i = 1, 40 do call(long[i % 2 + 1]) end
+        local before = committed()
+        for i = 1, 2000 do call(long[i % 2 + 1]) end
+        local grown = committed() - before
+        assert(grown < 4 * 1048576, ("%s kept %d KB after 2000 calls"):format(name, grown // 1024))
+    end
+    native.ui_destroy(owner)
 end)

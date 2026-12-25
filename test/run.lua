@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-25
+Date: 2026-12-26
 File: run.lua
 Description: Unit tests for the pure-Lua parts of yaca and the file-system native functions. Run with the 32-bit interpreter the build produces: build\host\lua.exe test\run.lua
 ]]
@@ -1007,6 +1007,28 @@ test("lua regex library", function()
         print("regex OK")
     ]==] })
     assert(not failed and text:find("regex OK", 1, true), text)
+end)
+
+-- Continue a multi-line pattern exactly where the previous match ended, right after a line break. PCRE2 10.50
+-- skips such a line start unless the build applies its patch.
+--@param none Uses synthetic text with LF, CRLF and empty lines.
+--@return nil No return value.
+--@error Raises when a line is skipped or an assertion with the largest repeat count disturbs the matcher.
+test("lua regex multi-line starts", function()
+    local regex = require("yaca.agent.scriptlib.regex")
+    equal((regex.gsub("# one\n# two\n# three\nkeep\n", "^#.*\n", "", nil, "m")), "keep\n")
+    equal((regex.gsub("# one\r\n# two\r\n# three\r\nkeep\r\n", "^#.*\\R", "", nil, "m")), "keep\r\n")
+    equal((regex.gsub("a\n\nb\nc", "^", "> ", nil, "m")), "> a\n> \n> b\n> c")
+    equal((regex.gsub("一=1\n二=2\n三=3\n", "^(\\w)=(\\d)\\n", "$2$1;", nil, "mu")), "1一;2二;3三;")
+    equal((regex.find("x\ny", "^", 3, "m")), 3)
+    equal(regex.find("x\ny", "^", 2, "m"), 3)
+    equal(regex.find("xy", "^", 2, "m"), nil)
+    for _, subject in ipairs({ "aaa", "bbb", "" }) do
+        for _, pattern in ipairs({ "(?=a){65535,}", "(?:(?=a){65535,}+a)+", "(?!a){65535,}b" }) do
+            local ok, first = pcall(regex.find, subject, pattern)
+            assert(not ok or first == nil or math.type(first) == "integer", pattern)
+        end
+    end
 end)
 
 -- Unified diffs round-trip through apply, glob finds files in a nested tree and fmt aligns wide text.

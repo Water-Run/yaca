@@ -1,6 +1,6 @@
 /*
 Author: WaterRun
-Date: 2026-12-25
+Date: 2026-12-26
 File: ui.c
 Description: Win32 UI binding, including DPI-scaled drawing for native buttons and history rows, keyboard navigation, Unicode clipboard access and RichEdit rendering.
 */
@@ -7038,12 +7038,13 @@ static int l_ui_extent(lua_State *L)
  * @param L lua_State* Live control and single-line text.
  * @return int result One value: the width in logical units, rounded up.
  * @effect Selects the control's font into a temporary device context.
+ * @ownership Releases the converted text and the borrowed device context before returning.
  * @error Rejects unknown controls and text that cannot be converted.
  */
 static int l_ui_measure(lua_State *L)
 {
   ui_handle *handle = check_handle(L, 1);
-  const WCHAR *text = yaca_check_wide(L, 2);
+  WCHAR *text = yaca_check_wide(L, 2);
   HDC dc = GetDC(handle->window);
   SIZE size = {0};
   if (dc) {
@@ -7052,6 +7053,7 @@ static int l_ui_measure(lua_State *L)
     if (old) SelectObject(dc, old);
     ReleaseDC(handle->window, dc);
   }
+  free(text);
   lua_pushinteger(L, (size.cx * 96 + g_dpi - 1) / g_dpi);
   return 1;
 }
@@ -9098,9 +9100,13 @@ int yaca_capture_documents(HWND owner, RECT bounds, HDC memory, const BYTE *pixe
     if (!GetClientRect(w, &area) || !ClientToScreen(w, &origin)) return -1;
     OffsetRect(&area, origin.x - bounds.left, origin.y - bounds.top);
     if (!IntersectRect(&clip, &frame, &area)) continue;
-    /* A post-painted message rail can survive a missing RichEdit print. Test the text band itself. */
+    /* Rules, quotation bars and message times are painted by yaca and survive a missing RichEdit print.
+       Test only the band between them. A second print over text that is already there changes nothing. */
     RECT body = clip;
-    if (view->chat && view->rails && body.right - body.left > scale(48)) body.left += scale(16);
+    if (view->chat && (view->rails || view->stamps) && body.right - body.left > scale(120)) {
+      body.left += scale(RAIL_GUTTER + 24);
+      body.right -= (body.right - body.left) / 3;
+    }
     if (captured_text(pixels, width, height, body, channels)) continue;
     int saved = SaveDC(memory);
     if (!saved) return -1;

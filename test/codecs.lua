@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-13
+Date: 2026-12-26
 File: codecs.lua
 Description: Exercise actual upstream libarchive fixtures against the static reader and Yaca's path and publication rules in a private scratch directory.
 ]]
@@ -10,7 +10,7 @@ local archive = require("yaca.archive")
 local native = require("yaca.native")
 local f = require("test.fixture")
 local util = require("yaca.util")
-local base = "build/src/libarchive-3.8.11/libarchive/test/"
+local base = "build/src/" .. dofile("tools/deps.lua").libarchive.directory .. "/libarchive/test/"
 
 -- Decode a trusted test archive from the pinned distribution without writing the encoded input.
 --@param name string Upstream fixture filename including the format extension.

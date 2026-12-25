@@ -1,6 +1,6 @@
 /*
 Author: WaterRun
-Date: 2026-12-13
+Date: 2026-12-26
 File: config.h
 Description: MinGW i686 features for the selected read-only libarchive codecs. The Windows API baseline is inherited from the application compiler flags.
 */
@@ -112,9 +112,9 @@ Description: MinGW i686 features for the selected read-only libarchive codecs. T
 #define HAVE__MKGMTIME 1
 #define ICONV_CONST
 #define LIBARCHIVE_VERSION_NUMBER "3008011"
-#define LIBARCHIVE_VERSION_STRING "3.8.11"
+#define LIBARCHIVE_VERSION_STRING "3.8.12"
 #define SIZEOF_WCHAR_T 2
 #define SAFE_TO_DEFINE_EXTENSIONS 1
-#define VERSION "3.8.11"
+#define VERSION "3.8.12"
 #define _FILE_OFFSET_BITS 64
 #endif

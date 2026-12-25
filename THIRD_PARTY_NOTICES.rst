@@ -34,11 +34,11 @@ Component                    Purpose                 License
 `Lua`_ 5.5.1                 Application runtime     MIT License (section 2)
 `Expat`_ 2.11.0              XML parser              MIT License (section 4)
 `MD4C`_ 0.6.0                Markdown parser         MIT License (section 3)
-`Mbed TLS`_ 3.6.7            HTTPS connections       Apache License 2.0
-`libarchive`_ 3.8.11         Archive readers         BSD license (section 5)
+`Mbed TLS`_ 3.6.8            HTTPS connections       Apache License 2.0
+`libarchive`_ 3.8.12         Archive readers         BSD license (section 5)
 `LPeg`_ 1.1.0                Pattern matching        MIT License (section 6)
-`PCRE2`_ 10.49               Regular expressions     BSD license (section 7)
-`libyaml`_ 0.2.5             YAML parser             MIT License (section 8)
+`PCRE2`_ 10.50               Regular expressions     BSD license (section 7)
+`libyaml`_ 0.2.7             YAML parser             MIT License (section 8)
 `SQLite`_ 3.53.4             SQL database engine     Public domain
                                                      (section 9)
 `zlib`_ 1.4                  Compression             zlib License
@@ -54,7 +54,7 @@ libgcc, GCC 16               Compiler runtime        GCC Runtime Library
 ===========================  ======================  ========================
 
 The Mbed TLS entropy source is adapted for Windows XP. The certificate
-bundle is the Mozilla root list dated 2026-08-13, distributed by the
+bundle is the Mozilla root list dated 2026-12-03, distributed by the
 curl project.
 
 The LuaInstaller launcher uses optional Windows entry points,
@@ -65,7 +65,8 @@ copyright 1995-2026 Jean-loup Gailly and Mark Adler.
 
 LPeg, PCRE2, libyaml and SQLite serve the extension libraries of the
 built-in Lua tool. The ``re`` module is the ``re.lua`` file of the LPeg
-distribution. PCRE2 is built without its just-in-time compiler.
+distribution. PCRE2 is built without its just-in-time compiler and with
+a small correction for line starts in multi-line patterns.
 
 The connection presets identify DeepSeek, Xiaomi MiMo, OpenAI GPT,
 Anthropic Claude, Google Gemini, Grok, MiniMax, GLM, Qwen, Kimi, Poe
@@ -88,14 +89,14 @@ copy here is a raster of the original SVG.
 .. _Lua: https://www.lua.org/
 .. _zlib: https://zlib.net/zlib_license.html
 .. _stb_image: https://github.com/nothings/stb/blob/master/stb_image.h
-.. _libarchive: https://github.com/libarchive/libarchive/tree/v3.8.11
+.. _libarchive: https://github.com/libarchive/libarchive/tree/v3.8.12
 .. _LPeg: https://www.inf.puc-rio.br/~roberto/lpeg/
-.. _PCRE2: https://github.com/PCRE2Project/pcre2/tree/pcre2-10.49
-.. _libyaml: https://github.com/yaml/libyaml/tree/0.2.5
+.. _PCRE2: https://github.com/PCRE2Project/pcre2/tree/pcre2-10.50
+.. _libyaml: https://github.com/yaml/libyaml/tree/0.2.7
 .. _SQLite: https://www.sqlite.org/copyright.html
 .. _Expat: https://github.com/libexpat/libexpat/tree/R_2_11_0
 .. _MD4C: https://github.com/mity/md4c/tree/v0.6.0
-.. _Mbed TLS: https://github.com/Mbed-TLS/mbedtls/tree/mbedtls-3.6.7
+.. _Mbed TLS: https://github.com/Mbed-TLS/mbedtls/tree/mbedtls-3.6.8
 .. _Mozilla CA list: https://curl.se/docs/caextract.html
 .. _luainstaller: https://github.com/Water-Run/luainstaller/tree/v1.9.1
 .. _MinGW-w64: https://www.mingw-w64.org/
@@ -186,7 +187,7 @@ copy here is a raster of the original SVG.
 5. libarchive license notices
 -----------------------------
 
-The application uses selected readers from libarchive 3.8.11, including
+The application uses selected readers from libarchive 3.8.12, including
 the ZIP, ISO 9660 and raw readers used by the archive module of the Lua
 tool. The PPMd code is based on work by Dmitry Shkarin, Dmitry Subbotin
 and Igor Pavlov in the public domain. The BLAKE2 reference routines by

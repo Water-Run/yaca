@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-22
+Date: 2026-12-26
 File: deps.lua
 Description: Pinned third-party inputs of the yaca build. Every archive is verified by SHA-256 before use; luainstaller is pinned by tag and commit.
 ]]
@@ -31,11 +31,11 @@ return {
         license = "MIT OR Unlicense",
     },
     libarchive = {
-        version = "3.8.11",
-        url = "https://github.com/libarchive/libarchive/releases/download/v3.8.11/libarchive-3.8.11.tar.gz",
-        file = "libarchive-3.8.11.tar.gz",
-        directory = "libarchive-3.8.11",
-        sha256 = "900fe9fc7237c2b04f090f3c3648de8fe597525771f5035016537ce2d667d12b",
+        version = "3.8.12",
+        url = "https://github.com/libarchive/libarchive/releases/download/v3.8.12/libarchive-3.8.12.tar.gz",
+        file = "libarchive-3.8.12.tar.gz",
+        directory = "libarchive-3.8.12",
+        sha256 = "6f7a14d9988277aa115ef9b6c83a4aaae8e0ff0aa5861ed1e743dbd81f4d7454",
         license = "BSD-2-Clause",
     },
     lua = {
@@ -47,12 +47,12 @@ return {
         license = "MIT",
     },
     mbedtls = {
-        version = "3.6.7",
-        url = "https://github.com/Mbed-TLS/mbedtls/releases/download/mbedtls-3.6.7/mbedtls-3.6.7.tar.bz2",
-        file = "mbedtls-3.6.7.tar.bz2",
-        sha256 = "a7e8bcbec0e6f761b4af24f25677626b35f762f68eef79c08677a363212d11f6",
-        directory = "mbedtls-3.6.7",
-        patch = "third_party/patches/mbedtls-3.6.7-winxp.patch",
+        version = "3.6.8",
+        url = "https://github.com/Mbed-TLS/mbedtls/releases/download/mbedtls-3.6.8/mbedtls-3.6.8.tar.bz2",
+        file = "mbedtls-3.6.8.tar.bz2",
+        sha256 = "bc54b818e87f49c0b3281dd85d24adaede0e63b4e822e3fbd49c005a38b9595b",
+        directory = "mbedtls-3.6.8",
+        patch = "third_party/patches/mbedtls-3.6.8-winxp.patch",
         patch_sha256 = "500c30ccad77f5e33d95c2241b97b6f879dcc1525de6c58b0456fbdd9c6dd4f2",
         license = "Apache-2.0 OR GPL-2.0-or-later",
     },
@@ -72,7 +72,8 @@ return {
         directory = "md4c-0.6.0",
         license = "MIT",
     },
-    -- 3.53.4 is the final release line with Windows XP support. 3.54.0 and later require Vista.
+    -- 3.53 is the final release line with Windows XP support. 3.54.0 and later require Vista. The project
+    -- published no amalgamation for 3.53.5 to 3.53.7, which exist only as tags in its repository.
     sqlite = {
         version = "3.53.4",
         url = "https://www.sqlite.org/2026/sqlite-amalgamation-3530400.zip",
@@ -90,29 +91,32 @@ return {
         license = "MIT",
     },
     -- The 8-bit interpreter only: no JIT, no DFA matcher, no POSIX wrapper. The digest matches the
-    -- asset digest GitHub publishes for the release.
+    -- asset digest GitHub publishes for the release. Release 10.50 skips a multi-line "^" at the position where
+    -- a search continues after a line break, unless the newline is a fixed sequence. The patch restores it.
     pcre2 = {
-        version = "10.49",
-        url = "https://github.com/PCRE2Project/pcre2/releases/download/pcre2-10.49/pcre2-10.49.tar.gz",
-        file = "pcre2-10.49.tar.gz",
-        sha256 = "929f0b20e62879252a15886b06c89f1edef61a363cbd5826fb041080a5e557ae",
-        directory = "pcre2-10.49",
+        version = "10.50",
+        url = "https://github.com/PCRE2Project/pcre2/releases/download/pcre2-10.50/pcre2-10.50.tar.gz",
+        file = "pcre2-10.50.tar.gz",
+        sha256 = "6b82c13aec938cc8187e31d067277160ebd2262524c3ecd2dbf392511d623e4d",
+        directory = "pcre2-10.50",
+        patch = "third_party/patches/pcre2-10.50-line-start.patch",
+        patch_sha256 = "5104b59a01e6c11a3617947ee7b36f9ca31e900b3f924913c7e1e3a8e1a829be",
         license = "BSD-3-Clause",
     },
     -- Only the reader, scanner and event parser are linked; documents are built by the binding.
     libyaml = {
-        version = "0.2.5",
-        url = "https://pyyaml.org/download/libyaml/yaml-0.2.5.tar.gz",
-        file = "yaml-0.2.5.tar.gz",
-        sha256 = "c642ae9b75fee120b2d96c712538bd2cf283228d2337df2cf2988e3c02678ef4",
-        directory = "yaml-0.2.5",
+        version = "0.2.7",
+        url = "https://github.com/yaml/libyaml/releases/download/0.2.7/yaml-0.2.7.tar.gz",
+        file = "yaml-0.2.7.tar.gz",
+        sha256 = "0c39256b8be0fc689f5c7bfdea1bc9f3fb1fd648468fd3cc6fd375e09ffb6f13",
+        directory = "yaml-0.2.7",
         license = "MIT",
     },
     cacert = {
-        version = "2026-08-13",
-        url = "https://curl.se/ca/cacert-2026-08-13.pem",
-        file = "cacert-2026-08-13.pem",
-        sha256 = "f66dff1bdf8f96060b8177976f8b7d9254bc89bc4db933d769f7384d28480bc9",
+        version = "2026-12-03",
+        url = "https://curl.se/ca/cacert-2026-12-03.pem",
+        file = "cacert-2026-12-03.pem",
+        sha256 = "e356a5219f234da64b8589947e3a6f1ed9fc0906358c8d354d804bf3c0ff2f12",
         license = "MPL-2.0",
     },
     luainstaller = {

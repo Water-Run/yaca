@@ -1,0 +1,13 @@
+--- a/src/pcre2_compile.c
++++ b/src/pcre2_compile.c
+@@ -6719,6 +6719,10 @@
+       {
+         if (firstcuflags == REQ_UNSET)
+           zerofirstcuflags = firstcuflags = REQ_NONE;
++        /* The matcher inspects the character before the current point. Keep it
++        inside the checked part of the subject when matching starts there. */
++        if (cb->max_lookbehind == 0)
++          cb->max_lookbehind = 1;
+         *code++ = OP_CIRCM;
+       }
+       else
