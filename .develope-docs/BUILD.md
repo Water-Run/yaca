@@ -17,6 +17,7 @@ pacman -S --needed mingw-w64-i686-gcc mingw-w64-i686-binutils
 
 编译器默认位置是 `C:/SoftWare/msys2/mingw32/bin`，其他位置用环境变量
 `YACA_MINGW32` 指定。必须是 `i686-w64-mingw32` 目标、msvcrt 运行库。
+各源文件并行编译，默认占用一半逻辑处理器，最多 8 个。环境变量 `YACA_JOBS` 可改为 1 至 64。
 
 ## 构建
 

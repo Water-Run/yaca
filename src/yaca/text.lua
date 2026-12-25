@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-13
+Date: 2026-12-25
 File: text.lua
 Description: Lossless conversions for editable Windows text. BOMs take precedence over guesses. Legacy code pages are accepted only after an exact round trip.
 ]]
@@ -66,7 +66,7 @@ end
 --@param encoding string Encoding name from the list of supported editor formats.
 --@return string|nil Encoded bytes including any required byte order mark.
 function M.encode(text, encoding)
-    if not utf8.len(text) or text:find("%z") then return nil end
+    if not utf8.len(text) or text:find("\0", 1, true) then return nil end
     if encoding == "UTF-8" then return text end
     if encoding == "UTF-8 BOM" then return signatures[encoding] .. text end
     if signatures[encoding] then
@@ -88,7 +88,7 @@ function M.decode(bytes, preferred)
     if not preferred then
         local signature = M.signature(bytes)
         if signature then return M.decode(bytes, signature) end
-        if bytes:find("%z") then return nil end
+        if bytes:find("\0", 1, true) then return nil end
         if utf8.len(bytes) then return bytes, "UTF-8" end
         for _, name in ipairs({ "ANSI", "GBK", "Big5" }) do
             local value = M.decode(bytes, name)
@@ -101,7 +101,7 @@ function M.decode(bytes, preferred)
     if preferred == "UTF-16 LE" or preferred == "UTF-16 BE" then
         local text = wide(bytes, false, preferred == "UTF-16 BE")
         if text then return text, preferred end
-    elseif not bytes:find("%z") then
+    elseif not bytes:find("\0", 1, true) then
         if (preferred == "UTF-8" or preferred == "UTF-8 BOM") and utf8.len(bytes) then return bytes, preferred end
         if pages[preferred] then
             local text = native.text_decode(bytes, pages[preferred])

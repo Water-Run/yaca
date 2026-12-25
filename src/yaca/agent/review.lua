@@ -1,16 +1,22 @@
 --[[
 Author: WaterRun
-Date: 2026-12-21
+Date: 2026-12-25
 File: review.lua
 Description: Independent, time-bounded review of a single proposed action. The reviewer cannot execute tools, extend its deadline or grant a permission for another operation.
 ]]
 
 local native = require("yaca.native")
 local config = require("yaca.config")
+local catalog = require("yaca.providers.catalog")
+local compact = require("yaca.agent.compact")
 local model = require("yaca.model")
 local sched = require("yaca.sched")
 local util = require("yaca.util")
 local M = {}
+
+-- Many services count reasoning toward the output limit and cannot turn it off, so a one-word verdict still
+-- needs room. The deadline bounds the time and the byte limit bounds a stream that never ends.
+local OUTPUT, STREAM = 4096, 1024 * 1024
 
 local policy = [[You review one proposed Windows operation for the user. You have no tools.
 Output exactly ALLOW, DENY or ASK, with no other text. Judge the actual arguments and paths.
@@ -111,12 +117,15 @@ function M.start(agent, request, report)
         local task = M.intent(agent.session)
         if not task or task == "" or #request.arguments > 16384 then finish("manual") return end
         local options = config.model(agent.settings)
-        options.timeout_ms, options.max_tokens, options.effort = math.max(1, left()), 256, "off"
+        options.timeout_ms, options.effort = math.max(1, left()), catalog.light_effort(options)
         local input = "User task\n" .. task .. "\n\nWorkspace\n" .. request.workspace
             .. "\n\nTool\n" .. request.tool .. "\nScope\n" .. request.reason
             .. "\nResolved targets\n" .. table.concat(request.paths, "\n") .. "\nArguments\n" .. request.arguments
-        local reply = model.complete(options, policy, { { role = "user", content = input } }, {},
-            { on_start = track, require_finish = true, max_bytes = 65536 })
+        local messages = { { role = "user", content = input } }
+        options.max_tokens = math.min(OUTPUT, compact.text_space(agent.settings.context_window, policy, messages))
+        if options.max_tokens < 16 then finish("manual") return end
+        local reply = model.complete(options, policy, messages, {},
+            { on_start = track, require_finish = true, max_bytes = STREAM })
         http_id = nil
         finish(M.verdict(reply))
     end

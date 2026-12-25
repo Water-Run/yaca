@@ -87,7 +87,7 @@ function M.page(doc, number)
         if text then raw = shorter end
     end
     if not text and encoding then text, name = codec.decode(raw) end
-    if not text or text:find("%z") then return nil, "viewer_binary" end
+    if not text or text:find("\0", 1, true) then return nil, "viewer_binary" end
     text = util.lf(text)
     local _, breaks = text:gsub("\n", "")
     local stop = start.offset + #raw

@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-22
+Date: 2026-12-25
 File: run.lua
 Description: Unit tests for the pure-Lua parts of yaca and the file-system native functions. Run with the 32-bit interpreter the build produces: build\host\lua.exe test\run.lua
 ]]
@@ -2000,6 +2000,7 @@ end)
 assert(loadfile("test/desktop.lua"))(test, equal, scratch)
 assert(loadfile("test/sounds.lua"))(test)
 assert(loadfile("test/document_tools.lua"))(test, equal, scratch)
+assert(loadfile("test/tool_process.lua"))(test, equal, scratch)
 assert(loadfile("test/protocol_cases.lua"))(test, equal)
 assert(loadfile("test/agent_loop.lua"))(test, equal, scratch)
 assert(loadfile("test/audit.lua"))(test, equal, scratch)

@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-21
+Date: 2026-12-25
 File: compact.lua
 Description: Keeps long conversations inside the model's context window: estimates the size of the next request and, when it gets too large, replaces older history with a model-written summary while keeping the latest request and its most recent tool exchange.
 ]]
@@ -26,7 +26,8 @@ Keep exact identifiers the user needs later. Link each finding to its actual sou
 function M.estimate(messages)
     local bytes = 0
     for _, message in ipairs(messages) do
-        bytes = bytes + #history.model_text(message) + #(message.continuation or "") + 16
+        local kept = message.continuation or ""
+        bytes = bytes + #history.model_text(message) + (type(kept) == "table" and kept.size or #kept) + 16
         for _, image in ipairs(message.images or {}) do
             bytes = bytes + 3 * (128 + ((image.width + 511) // 512) * ((image.height + 511) // 512) * 170)
         end
@@ -50,7 +51,9 @@ end
 --@return table Original options when they fit or an independent copy with a smaller output allowance.
 function M.fit(model_settings, free)
     local requested = model_settings.max_tokens or 0
-    if requested == 0 and model_settings.protocol == "anthropic" then requested = 8192 end
+    if requested == 0 and model_settings.protocol == "anthropic" then
+        requested = model.PROTOCOLS.anthropic.output_limit(model_settings.name)
+    end
     if requested <= free then return model_settings end
     local options = {}
     for key, value in pairs(model_settings) do options[key] = value end
@@ -131,7 +134,15 @@ end
 --@return boolean True when the estimated request exceeds the trigger share of the window.
 function M.needed(session, context_window, system_tokens, trigger)
     local estimate = M.estimate(session.messages) + system_tokens
-    if session.last_input and session.last_input > estimate then estimate = session.last_input end
+    if session.last_input then
+        -- The reported count ends before the reply it belongs to. Add that reply and everything after it.
+        local first = #session.messages + 1
+        for index = #session.messages, 1, -1 do
+            if session.messages[index].role == "assistant" then first = index break end
+        end
+        local recent = table.move(session.messages, first, #session.messages, 1, {})
+        estimate = math.max(estimate, session.last_input + M.estimate(recent))
+    end
     return estimate > context_window * (trigger or M.TRIGGER) and M.can_compact(session.messages)
 end
 
@@ -233,6 +244,10 @@ function M.run(session, model_settings, context_window, hooks, trigger)
     session.facts = session.facts or messages
     -- Release old, memory-only provider state once the summary has replaced its prefix.
     for _, old in ipairs(older) do old.continuation, old.continuation_key = nil, nil end
+    -- Signed thinking is valid only after the history it was written for, so the kept exchange loses it too.
+    for _, kept in ipairs(tail) do
+        if type(kept.continuation) == "table" then kept.continuation, kept.continuation_key = nil, nil end
+    end
     session.messages = rebuilt
     session.last_input = nil
     if reply.usage and session.usage then

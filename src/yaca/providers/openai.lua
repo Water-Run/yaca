@@ -79,11 +79,58 @@ function M.build(model, system, messages, tools)
     return { url = model.endpoint, headers = headers, body = json.encode(body) }
 end
 
+-- Tell whether a delta carries nothing that belongs to the reply.
+--@param delta table Decoded delta object.
+--@return boolean True without text, reasoning or tool call parts.
+local function blank(delta)
+    for _, name in ipairs({ "content", "reasoning_content", "reasoning" }) do
+        local value = json.value(delta[name])
+        if value ~= nil and value ~= "" then return false end
+    end
+    return type(delta.tool_calls) ~= "table" or next(delta.tool_calls) == nil
+end
+
+-- Find or open the tool call a streamed part belongs to. Services disagree about the index: some leave it
+-- out and some send zero for every parallel call. There a new id together with a function name opens a call.
+-- Once a service has numbered its calls, a changed id under one number means a damaged stream.
+--@param state table Stream state holding calls in arrival order and the current call of each index.
+--@param part table One element of delta.tool_calls.
+--@return table|nil Accumulating call, or nil for an invalid part.
+--@return string|nil Diagnostic for a part that cannot be placed.
+--@effect Appends a call to the state when the part starts one.
+local function streamed_call(state, part)
+    local index = json.value(part.index)
+    if index ~= nil then
+        index = math.tointeger(index)
+        if not index or index < 0 or index >= 1024 then return nil, "Invalid streamed tool index." end
+    end
+    local id = json.value(part.id)
+    if type(id) ~= "string" then id = "" end
+    local fn = json.is_object(part["function"]) and part["function"] or {}
+    local call
+    if index then call = state.slots[index] else call = state.calls[#state.calls] end
+    if call and id ~= "" and call.id ~= "" and id ~= call.id then
+        local name = json.value(fn.name)
+        if type(name) ~= "string" or name == "" or (index and state.top > 0) then
+            return nil, "Conflicting streamed tool ids."
+        end
+        call = nil
+    end
+    if not call then
+        if #state.calls >= 1024 then return nil, "Too many streamed tool calls." end
+        call = { id = "", name = "", arguments = {} }
+        state.calls[#state.calls + 1] = call
+        if index then state.slots[index], state.top = call, math.max(state.top, index) end
+    end
+    if id ~= "" then call.id = id end
+    return call
+end
+
 -- Create the accumulation state for one streamed reply.
 --@param none No arguments.
 --@return table Empty stream state.
 function M.new_state()
-    return { text = {}, continuation = {}, calls = {}, stop_reason = nil, usage = {}, done = false }
+    return { text = {}, continuation = {}, calls = {}, slots = {}, top = -1, stop_reason = nil, usage = {}, done = false }
 end
 
 -- Fold one Server-Sent Event into the stream state.
@@ -117,8 +164,13 @@ function M.feed(state, event_name, data, emit)
     end
     local choice = type(chunk.choices) == "table" and chunk.choices[1] or nil
     if type(choice) ~= "table" then return nil end
-    if state.stop_reason then return "Unexpected choice after the finish reason." end
     local delta = type(choice.delta) == "table" and choice.delta or {}
+    if state.stop_reason then
+        -- A usage record may repeat an empty choice. Anything of substance means a damaged stream.
+        local again = json.value(choice.finish_reason)
+        if blank(delta) and (again == nil or again == "" or again == state.stop_reason) then return nil end
+        return "Unexpected choice after the finish reason."
+    end
     local content = json.value(delta.content)
     if type(content) == "string" and content ~= "" then
         state.text[#state.text + 1] = content
@@ -134,22 +186,11 @@ function M.feed(state, event_name, data, emit)
     if type(delta.tool_calls) == "table" then
         for _, part in ipairs(delta.tool_calls) do
             if not json.is_object(part) then return "Invalid streamed tool call." end
-            if #delta.tool_calls > 1 and json.value(part.index) == nil then
+            if #delta.tool_calls > 1 and json.value(part.index) == nil and json.value(part.id) == nil then
                 return "Missing index in a parallel tool batch."
             end
-            local position = math.tointeger(json.value(part.index) or 0)
-            if not position or position < 0 or position >= 1024 then return "Invalid streamed tool index." end
-            local index = position + 1
-            local call = state.calls[index]
-            if not call then
-                call = { id = "", name = "", arguments = {} }
-                state.calls[index] = call
-                state.call_count = (state.call_count or 0) + 1
-            end
-            if type(part.id) == "string" and part.id ~= "" then
-                if call.id ~= "" and call.id ~= part.id then return "Conflicting streamed tool ids." end
-                call.id = part.id
-            end
+            local call, problem = streamed_call(state, part)
+            if not call then return problem end
             local google = type(part.extra_content) == "table" and part.extra_content.google
             if type(google) == "table" and type(google.thought_signature) == "string" then call.signature = google.thought_signature end
             local fn = type(part["function"]) == "table" and part["function"] or {}
@@ -207,18 +248,22 @@ function M.finish(state)
     if not state.done and not state.stop_reason then
         return nil, "Model stream ended before the reply was complete."
     end
-    if state.stop_reason == "length" then
+    if state.stop_reason == "length" or state.stop_reason == "model_length" then
         return { text = table.concat(state.text), tool_calls = {}, stop_reason = "max_tokens", usage = state.usage }
     end
     if state.stop_reason == "content_filter" then return nil, "Model response was filtered." end
     if state.stop_reason == "insufficient_system_resource" then return nil, "Model service ran out of resources." end
     if state.stop_reason == "aborted" then return nil, "Model service aborted the response." end
+    if state.stop_reason == "eos" then state.stop_reason = "stop" end
     if state.stop_reason and state.stop_reason ~= "stop" and state.stop_reason ~= "tool_calls"
         and state.stop_reason ~= "function_call" then return nil, "Unrecognized completion reason." end
+    -- A gap in the numbering is a lost fragment, so none of the batch may run.
+    for index = 0, state.top do
+        if not state.slots[index] then return nil, "Incomplete streamed tool call." end
+    end
     local calls = {}
-    for index = 1, state.call_count or #state.calls do
-        local call = state.calls[index]
-        if not call or call.name == "" then return nil, "Incomplete streamed tool call." end
+    for index, call in ipairs(state.calls) do
+        if call.name == "" then return nil, "Incomplete streamed tool call." end
         calls[#calls + 1] = {
             id = call.id ~= "" and call.id or ("call_" .. index),
             name = call.name,
@@ -227,7 +272,8 @@ function M.finish(state)
     end
     local expects_calls = state.stop_reason == "tool_calls" or state.stop_reason == "function_call"
     if expects_calls and #calls == 0 then return nil, "Missing streamed tool calls." end
-    if not expects_calls and #calls > 0 then return nil, "Tool call did not finish normally." end
+    -- "stop" is a normal end too: compatible services use it for tool calls. No reason at all is not.
+    if not state.stop_reason and #calls > 0 then return nil, "Tool call did not finish normally." end
     local reason = state.stop_reason
     if reason == "stop" then reason = "end"
     elseif reason == "tool_calls" or reason == "function_call" then reason = "tool_use"

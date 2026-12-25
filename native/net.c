@@ -385,8 +385,11 @@ static int conn_connect(http_conn *conn, const char *host, int port)
         last_error = WSAGetLastError();
     }
     if (last_error == 0) {
-        if (release) release(list);
-        return 0;
+      /* The request follows the last handshake message at once. Do not hold its tail for an acknowledgement. */
+      int immediate = 1;
+      setsockopt(handle, IPPROTO_TCP, TCP_NODELAY, (const char *)&immediate, sizeof(immediate));
+      if (release) release(list);
+      return 0;
     }
     conn->socket = INVALID_SOCKET;
     closesocket(handle);

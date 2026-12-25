@@ -33,7 +33,7 @@ local function schema(properties, required)
 end
 
 -- Check arguments against the same schemas used to advertise the tools to the model.
---@param tool table Registered tool with a parameters schema.
+--@param tool table Registered tool with a parameters schema and an optional check(args) for rules a schema cannot state.
 --@param encoded string JSON arguments assembled from the complete stream.
 --@return table|nil Decoded arguments with optional nulls removed, or nil for an invalid request.
 --@return string|nil Actionable validation error for the model.
@@ -69,6 +69,10 @@ function M.arguments(tool, encoded)
             return nil, name .. " cannot contain NUL."
         end
     end
+    if tool.check then
+        local problem = tool.check(args)
+        if problem then return nil, problem end
+    end
     return args
 end
 
@@ -97,29 +101,49 @@ local function display(context, path)
     return path
 end
 
+-- Decode console output. Tools on one machine may answer in UTF-8, the OEM code page or UTF-16.
+--@param bytes string Raw bytes from the merged output pipe.
+--@return string UTF-8 text without NUL characters.
+local function console_text(bytes)
+    if bytes:sub(1, 2) == "\255\254" then bytes = bytes:sub(3) end
+    if bytes:find("^[\t\r\n -~]%z") and #bytes % 2 == 0 and #bytes <= 8388608 then
+        -- sfc and wsl write UTF-16 LE even to a pipe.
+        local wide = native.text_utf16(bytes, false, false)
+        if wide then return wide end
+    end
+    if bytes:find("\0", 1, true) then bytes = bytes:gsub("%z", "") end
+    if utf8.len(bytes) then return bytes end
+    -- A single legacy line must not turn the UTF-8 around it into garbage, so decide line by line. Two-byte
+    -- UTF-8 is too weak a sign against a double-byte code page: require one longer sequence.
+    --@param line string One line with bytes above ASCII.
+    --@return string|nil Decoded line, or nil to keep the bytes.
+    return (bytes:gsub("[^\n]*[\128-\255][^\n]*", function(line)
+        if utf8.len(line) and line:find("[\224-\244]") then return nil end
+        return native.text_decode(line, "oem")
+    end))
+end
+
 -- Run a child process from a scheduled coroutine and collect its output.
 --@param context table Tool context: set_canceller(fn) lets the agent stop the process.
 --@param command_line string Full command line for CreateProcess.
 --@param directory string Working directory.
 --@param timeout_seconds integer Time limit after which the process tree is killed.
 --@param source string|nil Private source to send via the worker's standard input.
---@return string Output text decoded to UTF-8.
+--@return string Output text decoded to UTF-8, with a note in place of anything left out of a very long output.
 --@return integer|nil Exit code, or nil when the process could not start.
 --@return string|nil "timeout", "cancelled" or a start error.
 --@effect Starts processes and yields until they exit.
 local function run_process(context, command_line, directory, timeout_seconds, source)
     local id, err = native.proc_start(command_line, directory, source)
     if not id then return "", nil, err end
-    local chunks, size, timed_out = {}, 0, false
-    -- Keep process output up to a generous cap and wake the tool when the process exits.
-    --@param event table Native proc event ("data" or "exit").
+    local head, tail, chunks, omitted, timed_out = {}, {}, nil, nil, false
+    chunks = head
+    -- Keep the start and the end of the output, which the reader bounds, and wake the tool at exit.
+    --@param event table Native proc event ("data", "omitted" or "exit").
     --@return nil No return value.
     sched.on("proc", id, function(event)
-        if event.type == "data" then
-            if size < 4 * 1024 * 1024 then
-                chunks[#chunks + 1] = event.data
-                size = size + #event.data
-            end
+        if event.type == "data" then chunks[#chunks + 1] = event.data
+        elseif event.type == "omitted" then omitted, chunks = event.number, tail
         elseif event.type == "exit" then
             sched.off("proc", id)
             sched.wake("proc:" .. id, event.number, event.data)
@@ -141,8 +165,12 @@ local function run_process(context, command_line, directory, timeout_seconds, so
     local code, note = sched.wait("proc:" .. id)
     cancel_timer()
     context.set_canceller(nil)
-    local bytes = table.concat(chunks)
-    local text = utf8.len(bytes) and bytes or native.text_decode(bytes, "oem")
+    local text = table.concat(head)
+    if omitted then
+        -- The cut can fall inside a character. Neither edge survives the later clipping to the result limit.
+        text = console_text((text:gsub("[\192-\247][\128-\191]*$", ""))) .. "\n[... " .. omitted ..
+            " bytes of output omitted ...]\n" .. console_text((table.concat(tail):gsub("^[\128-\191]+", "")))
+    else text = console_text(text) end
     text = util.lf(util.valid_utf8(text))
     if note == "cancelled-tree" then
         note = "cancelled"
@@ -308,17 +336,55 @@ M.read = {
     end,
 }
 
+M.SEARCH_BYTES = 2 * 1024 * 1024
+M.SEARCH_FILE_BYTES = 16 * 1024 * 1024
+M.SEARCH_FILE_MS = 10000
+
+-- Format one matching line around the match.
+--@param line string Complete source line in UTF-8.
+--@param found integer Byte position of the match.
+--@return string Trimmed excerpt with ellipses for omitted parts.
+local function excerpt_line(line, found)
+    local first = found > 220 and (utf8.offset(line, 0, found - 80) or 1) or 1
+    local excerpt, clipped = util.truncate(line:sub(first, first + 303), 300)
+    local after = (clipped or first + #excerpt <= #line) and " …" or ""
+    return (first > 1 and "… " or "") .. util.trim(excerpt) .. after
+end
+
+-- Find literal text in a whole document, so files without a match are never split into lines.
+--@param text string LF text.
+--@param needle string Lowercase literal text without a line break.
+--@param report function Receives the line number, the line and the match position; returns false to stop.
+--@return nil No return value.
+local function find_text(text, needle, report)
+    local folded, from, number, counted = text:lower(), 1, 1, 1
+    while true do
+        local found = folded:find(needle, from, true)
+        if not found then return end
+        local newline = text:find("\n", counted, true)
+        local start = counted
+        while newline and newline < found do
+            number, start = number + 1, newline + 1
+            newline = text:find("\n", start, true)
+        end
+        counted = start
+        local stop = newline or #text + 1
+        if report(number, text:sub(start, stop - 1), found - start + 1) == false or not newline then return end
+        number, counted, from = number + 1, newline + 1, newline + 1
+    end
+end
+
 M.search = {
     name = "search",
     kind = "read",
-    description = "Search by content in text files up to 2 MiB or find names with mode=name and a wildcard such as *.log. Plain queries ignore ASCII case. Use lua_pattern only for Lua patterns. Check skipped counts before relying on a negative result.",
+    description = "Search the contents of text files up to 2 MiB, or find names with mode=name and a wildcard such as *.log. path may also be one file up to 16 MiB. The query is literal and ignores ASCII case unless regex is true. Check skipped counts before relying on a negative result.",
     parameters = schema({
         encoding = encoding_field,
-        query = { type = "string", description = "Text, wildcard (name mode) or Lua pattern to look for." },
-        path = { type = "string", description = "Folder to search. Default: the workspace." },
+        query = { type = "string", description = "Text, wildcard (name mode) or regular expression to look for." },
+        path = { type = "string", description = "Folder or file to search. Default: the workspace." },
         mode = { type = "string", enum = json.array({ "content", "name" }), description = "content or name. Default content." },
         glob = { type = "string", description = "Only search files whose name matches this wildcard, e.g. *.c" },
-        lua_pattern = { type = "boolean", description = "Treat query as a Lua pattern instead of plain text." },
+        regex = { type = "boolean", description = "Treat query as a case-sensitive PCRE regular expression matched within one line, e.g. (?i)error|fail." },
     }, { "query" }),
     -- Report the folder a search call reads.
     --@param context table Tool context.
@@ -344,81 +410,21 @@ M.search = {
         local query = tostring(args.query or "")
         if query == "" then return "query is empty", true end
         local stat = fsx.stat(root)
-        if not stat or not stat.dir then return "Not a folder: " .. root, true end
+        if not stat then return "Not found: " .. root, true end
         local name_mode = args.mode == "name"
         local filter = type(args.glob) == "string" and args.glob ~= "" and args.glob:lower() or nil
--- Reject Lua search patterns prone to catastrophic exponential backtracking on the UI thread.
---@param pattern string Caller-supplied Lua pattern.
---@return boolean True when the pattern is safe to pass to string.find.
---@return string|nil Diagnostic when the pattern exceeds the quantifier budget.
-local function safe_lua_pattern(pattern)
-    local i, len, quantifiers, prev_quant, in_class = 1, #pattern, 0, false, false
-    while i <= len do
-        local ch = pattern:sub(i, i)
-        if ch == "%" then
-            i = i + 2
-            if not in_class then
-                local next_ch = pattern:sub(i, i)
-                if next_ch == "*" or next_ch == "+" or next_ch == "-" then
-                    quantifiers = quantifiers + 1
-                    if prev_quant or quantifiers > 3 then
-                        return false, "Lua pattern is too complex (backtracking risk); use a simpler pattern or plain text."
-                    end
-                    prev_quant = true
-                    i = i + 1
-                else
-                    prev_quant = false
-                end
-            end
-        elseif ch == "[" and not in_class then
-            in_class = true
-            i = i + 1
-            if pattern:sub(i, i) == "^" then i = i + 1 end
-            if pattern:sub(i, i) == "]" then i = i + 1 end
-        elseif ch == "]" and in_class then
-            in_class = false
-            i = i + 1
-            local next_ch = pattern:sub(i, i)
-            if next_ch == "*" or next_ch == "+" or next_ch == "-" then
-                quantifiers = quantifiers + 1
-                if prev_quant or quantifiers > 3 then
-                    return false, "Lua pattern is too complex (backtracking risk); use a simpler pattern or plain text."
-                end
-                prev_quant = true
-                i = i + 1
-            else
-                prev_quant = false
-            end
-        elseif not in_class then
-            local next_ch = pattern:sub(i + 1, i + 1)
-            if (ch ~= "(" and ch ~= ")" and ch ~= "^" and ch ~= "$") and
-                (next_ch == "*" or next_ch == "+" or next_ch == "-") then
-                quantifiers = quantifiers + 1
-                if prev_quant or quantifiers > 3 then
-                    return false, "Lua pattern is too complex (backtracking risk); use a simpler pattern or plain text."
-                end
-                prev_quant = true
-                i = i + 2
-            else
-                if ch ~= "(" and ch ~= ")" then prev_quant = false end
-                i = i + 1
-            end
-        else
-            i = i + 1
-        end
-    end
-    return true
-end
-
-        if args.lua_pattern then
-            local safe_pat, pat_err = safe_lua_pattern(query)
-            if not safe_pat then return pat_err, true end
-        end
-        local needle = args.lua_pattern and query or query:lower()
-        local name_pattern = name_mode and query:lower()
-        local results, skipped, interrupted = {}, 0, false
         local _, invalid = codec.name(args.encoding)
         if invalid then return invalid, true end
+        local pattern
+        if args.regex then
+            local ok, compiled = pcall(native.script_regex, query, "v")
+            if not ok then return "Invalid regular expression. " .. tostring(compiled):gsub("^.-regex: ", ""), true end
+            pattern = compiled
+        elseif not name_mode and query:find("[\r\n]") then
+            return "query must be a single line. Matches never span lines.", true
+        end
+        local needle = query:lower()
+        local results, skipped, slow, interrupted = {}, 0, 0, false
         local tick = native.now_ms()
         -- Yield on wall time, including during a long single file or a tree of empty directories.
         --@param none Uses the current tool cancellation callback and captured tick.
@@ -432,51 +438,95 @@ end
             interrupted = context.cancelled and context.cancelled() or false
             return not interrupted
         end
+        -- Match a regular expression in short slices, so a costly pattern leaves the window responsive.
+        --@param text string One line or file name in UTF-8.
+        --@param deadline integer Millisecond count after which the file is given up.
+        --@return integer|nil Position of the match, or nil without one.
+        --@return boolean|nil True when the time for this file is used up or the search was cancelled.
+        --@error Raises when one position needs more backtracking than allowed.
+        local function match(text, deadline)
+            local at = 1
+            while true do
+                local first, second = pattern:scan(text, at, 15)
+                if first then return first end
+                if first == nil then return nil end
+                at = second
+                if not checkpoint() or ((native.now_ms() - deadline) & 0xffffffff) < 0x80000000 then return nil, true end
+            end
+        end
         -- Check one file against the search and stop after enough matches.
         --@param path string Absolute file path.
         --@param entry table Directory entry with name and size.
         --@return boolean False on cancellation or at the match limit, true to keep walking.
-        --@error Raises for an invalid Lua pattern; the enclosing search returns the message.
+        --@error Raises for a pattern beyond the backtracking limit; the enclosing search returns the message.
         local function visit(path, entry)
             if not checkpoint() then return false end
             local name = entry.name:lower()
             if filter and not util.glob_match(name, filter) then return true end
+            local deadline = native.now_ms() + M.SEARCH_FILE_MS
+            -- Record one matching line.
+            --@param number integer Line number.
+            --@param line string Complete line.
+            --@param found integer Byte position of the match.
+            --@return boolean False once enough matches were collected.
+            --@effect Appends to the shared result list.
+            local function report(number, line, found)
+                results[#results + 1] = string.format("%s:%d: %s", display(context, path), number, excerpt_line(line, found))
+                return #results < 300
+            end
             if name_mode then
-                if args.lua_pattern and entry.name:find(query) or not args.lua_pattern and util.glob_match(name, name_pattern) then
+                local hit
+                if pattern then hit = match(entry.name, deadline) else hit = util.glob_match(name, needle) end
+                if hit then
                     results[#results + 1] = string.format("%s    %s", display(context, path), util.format_size(entry.size))
                 end
-            elseif entry.size <= 2 * 1024 * 1024 then
-                local text, truncated, binary = fsx.read_text(path, 2 * 1024 * 1024, args.encoding)
-                if text and not binary and not truncated then
-                    local number = 0
-                    for line in (text .. "\n"):gmatch("(.-)\n") do
-                        number = number + 1
-                        if number % 512 == 0 and not checkpoint() then return false end
-                        local haystack = args.lua_pattern and line or line:lower()
-                        local ok, found = pcall(string.find, haystack, needle, 1, not args.lua_pattern)
-                        if not ok then error("invalid Lua pattern: " .. tostring(found)) end
-                        if found then
-                            local first = found > 220 and (utf8.offset(line, 0, found - 80) or 1) or 1
-                            local excerpt, clipped = util.truncate(line:sub(first, first + 303), 300)
-                            local before = first > 1 and "… " or ""
-                            local after = (clipped or first + #excerpt <= #line) and " …" or ""
-                            results[#results + 1] = string.format("%s:%d: %s%s%s", display(context, path), number,
-                                before, util.trim(excerpt), after)
-                            if #results >= 300 then return false end
-                        end
-                    end
-                else skipped = skipped + 1 end
-            else skipped = skipped + 1 end
+                return #results < 300
+            end
+            local limit = stat.dir and M.SEARCH_BYTES or M.SEARCH_FILE_BYTES
+            local text, truncated, binary
+            if entry.size <= limit then text, truncated, binary = fsx.read_text(path, limit, args.encoding) end
+            if not text or binary or truncated then
+                skipped = skipped + 1
+            elseif not pattern then
+                find_text(text, needle, report)
+            else
+                if not utf8.len(text) then text = util.valid_utf8(text) end
+                -- Reading a large file takes a while. Serve the window before the search itself.
+                if not checkpoint() then return false end
+                local number, from = 0, 1
+                while from <= #text + 1 do
+                    local stop = text:find("\n", from, true) or #text + 1
+                    local line = text:sub(from, stop - 1)
+                    number, from = number + 1, stop + 1
+                    if number % 512 == 0 and not checkpoint() then return false end
+                    local found, expired = match(line, deadline)
+                    if interrupted then return false end
+                    if expired then slow = slow + 1 break end
+                    if found and not report(number, line, found) then return false end
+                end
+            end
             return #results < 300
         end
         if not checkpoint() then return "Search cancelled.", true end
-        local ok, result, directories, omitted = pcall(fsx.walk, root, visit, checkpoint, context.data_dir)
-        if not ok then return tostring(result), true end
+        local directories, omitted, ok, result = 0, {}, true, nil
+        if stat.dir then
+            ok, result, directories, omitted = pcall(fsx.walk, root, visit, checkpoint, context.data_dir)
+        else
+            ok, result = pcall(visit, root, { name = util.basename(root), size = stat.size })
+        end
+        if not ok then
+            result = tostring(result):gsub("^.-regex: ", "")
+            return "The regular expression needs too much backtracking (" .. result .. "). Use a simpler expression.", true
+        end
         if interrupted then return "Search cancelled.", true end
         local text = #results > 0 and table.concat(results, "\n") or "No matches."
         if skipped > 0 or directories > 0 then
             text = text .. string.format("\n[partial search: skipped %d large, binary or unreadable files and %d unreadable directories]",
                 skipped, directories)
+        end
+        if slow > 0 then
+            text = text .. string.format("\n[partial search: gave up on %d files after %d s each; use a simpler expression]",
+                slow, M.SEARCH_FILE_MS // 1000)
         end
         if next(omitted) then
             local reasons = {}
@@ -689,12 +739,21 @@ end
 M.exec = {
     name = "exec",
     kind = "exec",
-    description = "Run a command with cmd.exe and return its output and exit code. No console window and no input; do not start interactive programs. Default time limit 120 seconds (max 1800).",
+    description = "Run one command line with cmd.exe and return its output and exit code. Join several commands with && or &; line breaks are rejected. No console window and no input; do not start interactive programs. Default time limit 120 seconds (max 1800).",
     parameters = schema({
         command = { type = "string", description = "Command line, as typed at a cmd.exe prompt. Use powershell.exe or pwsh.exe explicitly only when installed." },
         cwd = { type = "string", description = "Working directory. Default: the workspace." },
         timeout = { type = "integer", description = "Time limit in seconds." },
     }, { "command" }),
+    -- Reject text that cmd.exe would silently cut at its first line while still reporting success.
+    --@param args table Validated call arguments, whose outer line breaks are removed.
+    --@return string|nil Explanation for the model, or nil for a single line.
+    check = function(args)
+        args.command = args.command:gsub("^[\r\n]+", ""):gsub("%s+$", "")
+        if args.command:find("[\r\n]") then
+            return "cmd.exe runs only the first line of a command. Nothing was run. Join the commands with && or &, or use the lua tool for a script."
+        end
+    end,
     -- Report the working directory of a command.
     --@param context table Tool context.
     --@param args table Call arguments.
@@ -841,7 +900,16 @@ M.lua = {
         environment._VERSION = _VERSION
         environment.fs = {
             read = workspace_fs(context, native.fs_read),
-            write = workspace_fs(context, native.fs_write),
+            -- Replace a file like the write tool does, keeping its permissions and attributes.
+            --@param path string Resolved path.
+            --@param bytes string New content.
+            --@param exclusive boolean|nil True to require an unused name.
+            --@return boolean|nil True on success.
+            --@return string|nil Diagnostic on failure.
+            --@effect Creates or replaces the file.
+            write = workspace_fs(context, function(path, bytes, exclusive)
+                return native.fs_write(path, bytes, exclusive, nil, nil, true)
+            end),
             list = workspace_fs(context, native.fs_list),
             stat = workspace_fs(context, native.fs_stat),
         }

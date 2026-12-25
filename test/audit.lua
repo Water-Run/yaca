@@ -226,15 +226,16 @@ end)
 -- Verify search ReDoS guard, Lua instruction budget under pcall and custom command prefix quoting.
 --@param none Uses disposable workspace and in-memory Lua execution.
 --@return nil No return value.
---@effect Runs one bounded Lua snippet and one pattern search check.
+--@effect Runs one bounded Lua snippet and one regular expression search.
 --@error Raises if a ReDoS pattern runs, pcall bypasses budget or non-slash prefixes fail.
 test("search ReDoS guard, lua pcall budget and custom prefix literals", function()
     local commands = require("yaca.commands")
     local ws = util.join(scratch, "redos_ws")
     assert(fs.mkdirs(ws))
-    assert(native.fs_write(util.join(ws, "a.txt"), string.rep("a", 34) .. "b\n"))
-    local out, failed = tools.search.run({ workspace = ws }, { path = ".", query = "a*a*a*a*a*a*c", lua_pattern = true })
+    assert(native.fs_write(util.join(ws, "a.txt"), string.rep("a", 3000) .. "!b\n"))
+    local out, failed = tools.search.run({ workspace = ws }, { path = ".", query = "(a*)*b", regex = true })
     assert(failed and out:find("backtracking", 1, true), out)
+    assert(not tools.arguments(tools.search, '{"query":"a","lua_pattern":true}'))
 
     local code = 'local n = 0; while n < 20 do pcall(function() while true do end end); n = n + 1 end; print(n)'
     local lout, lfail = tools.lua.run({ workspace = ws, lua_budget = 1, lua_libraries = false }, { code = code })

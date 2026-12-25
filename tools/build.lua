@@ -14,6 +14,7 @@ Description: Builds the single-file yaca.exe: verifies pinned sources, builds st
 --   lua55 tools/build.lua clean      remove build outputs, keep the download cache
 -- Environment:
 --   YACA_MINGW32  development i686 msvcrt GCC bin directory, independent of the pinned target CRT
+--   YACA_JOBS     concurrent compilers, 1 to 64 (default: half of the processors, at most 8)
 
 local deps = dofile("tools/deps.lua")
 
@@ -350,17 +351,50 @@ local function build_auditor(lua_dir)
         "-o", BUILD .. "/host/comments.exe" }, "build comment checker")
 end
 
+-- Choose how many compilers may run together, leaving half of the processors to the desktop.
+--@param none Reads YACA_JOBS and the processor count reported by Windows.
+--@return integer Number of concurrent compiler processes, from 1 through 8 unless YACA_JOBS sets it.
+local function job_limit()
+    local chosen = math.tointeger(tonumber(os.getenv("YACA_JOBS") or ""))
+    if chosen and chosen >= 1 and chosen <= 64 then return chosen end
+    local processors = math.tointeger(tonumber(os.getenv("NUMBER_OF_PROCESSORS") or "")) or 2
+    return math.max(1, math.min(8, processors // 2))
+end
+
 -- Compile a set of C sources to objects, skipping objects that already exist.
 --@param sources table Absolute source paths.
 --@param out_directory string Directory receiving the objects.
 --@param includes table Include directories.
 --@param extra table Additional compiler flags.
 --@return table Object paths in source order.
---@effect Starts one compiler process per missing object; stops the build on the first failure.
---@error Stops on compiler or object installation failure; the partial object is never reused.
+--@effect Starts one compiler process per missing object, a bounded number at a time, and prints their diagnostics.
+--@error Stops on compiler or object installation failure after the running compilers end; a partial object is never reused.
 local function compile(sources, out_directory, includes, extra)
     mkdir(out_directory)
     local objects, built = {}, 0
+    local running, limit = {}, job_limit()
+    -- Wait for the oldest compiler, show its messages and install the finished object.
+    --@param none Uses the queue of started compilers.
+    --@return string|nil Failure description, or nil when the object was installed.
+    --@effect Closes one child pipe and renames its partial object.
+    local function collect()
+        local job = table.remove(running, 1)
+        local output = job.pipe:read("a") or ""
+        local ok = job.pipe:close()
+        if output ~= "" then io.write(output) io.flush() end
+        if not ok then return "compile " .. job.source .. "\n  " .. job.command end
+        local renamed, err = os.rename(job.partial, job.object)
+        if not renamed then return "cannot install " .. job.object .. ": " .. tostring(err) end
+        built = built + 1
+    end
+    -- Let every started compiler finish before the build stops, so none writes into a later run.
+    --@param message string First failure.
+    --@return nil Does not return.
+    --@effect Drains the queue, then exits the build.
+    local function abort(message)
+        while #running > 0 do collect() end
+        die(message)
+    end
     for _, source in ipairs(sources) do
         local object = out_directory .. "/" .. source:match("([^/]+)%.c$") .. ".o"
         objects[#objects + 1] = object
@@ -380,11 +414,20 @@ local function compile(sources, out_directory, includes, extra)
             arguments[#arguments + 1] = "-o"
             local partial = object .. ".part"
             arguments[#arguments + 1] = partial
-            run(arguments, "compile " .. source)
-            local ok, err = os.rename(partial, object)
-            if not ok then die("cannot install " .. object .. ": " .. tostring(err)) end
-            built = built + 1
+            for index, value in ipairs(arguments) do arguments[index] = quote(value) end
+            local command = table.concat(arguments, " ")
+            if #running >= limit then
+                local failure = collect()
+                if failure then abort(failure) end
+            end
+            local pipe, message = io.popen(PATH_PREFIX .. command .. " 2>&1", "r")
+            if not pipe then abort("cannot start the compiler: " .. tostring(message)) end
+            running[#running + 1] = { pipe = pipe, source = source, object = object, partial = partial, command = command }
         end
+    end
+    while #running > 0 do
+        local failure = collect()
+        if failure then abort(failure) end
     end
     say("compiled", tostring(built) .. " new of " .. #sources, out_directory:match("[^/]+$"))
     return objects

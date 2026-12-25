@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-21
+Date: 2026-12-25
 File: reference_book.lua
 Description: Bilingual text of the guide's reference topics: the preset model list, the model tools and their permission rules, config.ini and the command-line options. Also holds the short purpose of each model tool that the handbook places in the tool table.
 ]]
@@ -36,8 +36,9 @@ M.topics = {
 
 ## 各服务的说明
 - **Claude** 是唯一使用 Anthropic Messages 协议的预设，其余服务使用 OpenAI Chat
-  Completions。**最大输出** 为 0 时，Messages 协议按 8192 处理。型号名称中的版本
-  号用连字符书写，例如 `claude-opus-5-5`。
+  Completions。**最大输出** 为 0 时，Messages 协议对 Claude 4.5 及更新的型号按
+  64000 处理，对其他型号按 8192 处理，思考也计入其中。型号名称中的版本号用连字符
+  书写，例如 `claude-opus-5-5`。
 - **Gemini** 使用 Google 提供的 OpenAI 兼容接口。
 - **MiniMax**、**GLM** 和 **Kimi** 可在 **服务地区** 中选择中国内地或国际接口，
   两处的密钥互不通用。
@@ -70,7 +71,8 @@ provider and the account.
 ## Notes on the services
 - **Claude** is the only preset that uses the Anthropic Messages protocol; the
   other services use OpenAI Chat Completions. With **Max output** set to 0,
-  the Messages protocol uses 8192. Version numbers in its model names are
+  the Messages protocol uses 64000 for Claude 4.5 and later and 8192 for
+  other models, including reasoning. Version numbers in its model names are
   written with hyphens, for example `claude-opus-5-5`.
 - **Gemini** uses the OpenAI-compatible endpoint provided by Google.
 - **MiniMax**, **GLM** and **Kimi** offer a China mainland and an

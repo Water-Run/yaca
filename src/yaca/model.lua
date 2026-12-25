@@ -59,14 +59,14 @@ end
 --@return table|nil Reply with text, tool_calls, stop_reason and usage.
 --@return string|nil Error message, or "cancelled".
 --@return integer|nil Minimum wait in seconds for a safe HTTP retry, otherwise nil.
---@effect Sends the conversation to the configured model service.
+--@effect Sends the conversation to the configured model service. Drops signed thinking the service refuses.
 function M.complete(model, system, messages, tools, hooks)
     local adapter = M.PROTOCOLS[model.protocol]
     if not adapter then return nil, "unknown protocol: " .. tostring(model.protocol) end
     local request = adapter.build(model, system, messages, tools)
     local state = adapter.new_state()
     local catalog = require("yaca.providers.catalog")
-    state.continuation_key = tools and #tools > 0 and catalog.continuation_key(model) or nil
+    state.continuation_key = request.continuation_key or tools and #tools > 0 and catalog.continuation_key(model) or nil
     state.keep_continuation = state.continuation_key ~= nil
     local stream_error
     local emit = hooks.on_event or ignore
@@ -119,6 +119,16 @@ function M.complete(model, system, messages, tools, hooks)
     end
     if response.status < 200 or response.status >= 300 then
         local message = adapter.error_message(response.body) or response.body
+        if response.status == 400 and (request.replayed or 0) > 0 and type(message) == "string"
+            and (message:find("thinking", 1, true) or message:find("signature", 1, true))
+            and not (hooks.cancelled and hooks.cancelled()) then
+            -- Signed thinking is optional context. A service that no longer accepts it must not block the
+            -- conversation: forget it and send the same decision once more. Nothing was generated yet.
+            for _, item in ipairs(messages) do
+                if type(item.continuation) == "table" then item.continuation, item.continuation_key = nil, nil end
+            end
+            return M.complete(model, system, messages, tools, hooks)
+        end
         if response.status == 400 or response.status == 413 or response.status == 415 or response.status == 422 then
             local has_image = false
             for _, item in ipairs(messages) do

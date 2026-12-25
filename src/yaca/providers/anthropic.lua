@@ -2,22 +2,64 @@
 Author: WaterRun
 Date: 2026-12-25
 File: anthropic.lua
-Description: Anthropic Messages protocol adapter: maps yaca messages and tools to content blocks (merging consecutive same-role turns as the API requires) and folds streamed events into text, thinking and tool calls.
+Description: Anthropic Messages protocol adapter: maps yaca messages and tools to content blocks (merging consecutive same-role turns as the API requires), marks the cacheable prefix of a tool conversation, returns signed thinking to the service that wrote it and folds streamed events into text, thinking and tool calls.
 ]]
 
 local json = require("yaca.json")
+local native = require("yaca.native")
 local tokens = require("yaca.util").token_count
 local history = require("yaca.agent.history")
 
 local M = {}
 
 M.API_VERSION = "2023-06-01"
+-- Accepted by every Messages service. Thinking counts toward the limit, so later Claude models get more.
+M.OUTPUT, M.LONG_OUTPUT = 8192, 64000
+
+-- Read the family and version from a Claude model name, with or without a gateway prefix or date suffix.
+--@param name string|nil Wire model name such as claude-opus-5-5 or claude-sonnet-4-20250514.
+--@return string|nil Lower-case family, or nil for another vendor's model or the older naming scheme.
+--@return number Version as major plus tenths, zero when unknown.
+local function claude(name)
+    local family, major, minor = tostring(name or ""):lower():match("claude%-(%a+)%-(%d+)[%-%.]?(%d*)")
+    if not family or #major > 2 then return nil, 0 end
+    return family, tonumber(major) + (#minor == 1 and tonumber(minor) / 10 or 0)
+end
+
+-- Choose the output limit sent when the connection leaves it to the program.
+--@param name string|nil Wire model name.
+--@return integer Token limit the named model is documented to accept.
+function M.output_limit(name)
+    local _, version = claude(name)
+    return version >= 4.5 and M.LONG_OUTPUT or M.OUTPUT
+end
+
+-- Select the replies whose signed blocks may go back. A block is bound to the instructions, tools and turns
+-- before it and to the block it followed, so only an unbroken run at the end of the conversation is valid.
+--@param messages table yaca messages.
+--@param scope string|nil Fingerprint of the connection, instructions and tools of this request.
+--@return table Set of assistant messages to send from their original blocks.
+--@return integer Number of selected messages.
+local function replayable(messages, scope)
+    local chosen, count = {}, 0
+    for index = scope and #messages or 0, 1, -1 do
+        local message = messages[index]
+        if type(message.continuation) == "table" then
+            if message.continuation_key ~= scope then break end
+            chosen[message], count = true, count + 1
+        end
+    end
+    return chosen, count
+end
 
 -- Convert yaca conversation messages to alternating Messages API turns.
 --@param messages table yaca messages.
+--@param scope string|nil Fingerprint of this request, nil when signed thinking must stay out.
 --@return table Wire messages whose content is always an array of blocks.
-local function wire_messages(messages)
+--@return integer Number of replies sent from their original signed blocks.
+local function wire_messages(messages, scope)
     local out = {}
+    local chosen, replayed = replayable(messages, scope)
     -- Append blocks to the last turn when it has the same role, otherwise start a new turn.
     --@param role string "user" or "assistant".
     --@param blocks table Content blocks to add.
@@ -28,15 +70,19 @@ local function wire_messages(messages)
         if last and last.role == role then
             for _, block in ipairs(blocks) do last.content[#last.content + 1] = block end
         else
-            out[#out + 1] = { role = role, content = json.array(blocks) }
+            -- Copy the list: later merges must not extend blocks kept with a message.
+            out[#out + 1] = { role = role, content = json.array(table.move(blocks, 1, #blocks, 1, {})) }
         end
     end
     for _, message in ipairs(messages) do
         if message.role == "user" then
             push("user", require("yaca.images").parts(message, true))
+        elseif message.role == "assistant" and chosen[message] then
+            push("assistant", message.continuation.blocks)
         elseif message.role == "assistant" then
             local blocks = {}
-            if message.content and message.content ~= "" then blocks[#blocks + 1] = { type = "text", text = message.content } end
+            -- The service rejects text blocks without a visible character.
+            if message.content and message.content:find("%S") then blocks[#blocks + 1] = { type = "text", text = message.content } end
             for _, call in ipairs(message.tool_calls or {}) do
                 local input = json.decode(call.arguments ~= "" and call.arguments or "{}")
                 if not json.is_object(input) then input = {} end
@@ -53,7 +99,7 @@ local function wire_messages(messages)
             } })
         end
     end
-    return out
+    return out, replayed
 end
 
 -- Build the HTTP request for one streamed message.
@@ -61,22 +107,40 @@ end
 --@param system string System prompt.
 --@param messages table yaca messages.
 --@param tools table Tool definitions with name, description and parameters.
---@return table Request with url, headers and body.
+--@return table Request with url, headers and body, the continuation_key that scopes its reply and the number
+-- of replies replayed with signed thinking.
 function M.build(model, system, messages, tools)
     local body = {
         model = model.name,
-        max_tokens = (model.max_tokens and model.max_tokens > 0) and model.max_tokens or 8192,
+        max_tokens = (model.max_tokens and model.max_tokens > 0) and model.max_tokens or M.output_limit(model.name),
         system = system,
-        messages = wire_messages(messages),
         stream = true,
     }
+    local family, version = claude(model.name)
     local effort = require("yaca.providers.catalog").effort(model)
-    if effort ~= "default" then body.output_config = { effort = effort } end
+    -- Of the 4.5 generation only Opus accepts an effort level. Older models accept none.
+    if effort ~= "default" and (not family or version > 4.5 or family == "opus" and version == 4.5) then
+        body.output_config = { effort = effort }
+        -- Some models think only when asked, and none returns readable thinking unless asked.
+        if version >= 4.6 then body.thinking = { type = "adaptive", display = "summarized" } end
+    end
+    local scope
     if tools and #tools > 0 then
         body.tools = json.array()
         for _, tool in ipairs(tools) do
             body.tools[#body.tools + 1] = { name = tool.name, description = tool.description, input_schema = tool.parameters }
         end
+        scope = native.sha256(table.concat({ model.endpoint or "", model.name or "", model.api_key or "", system,
+            json.encode(body.tools) }, "\0"))
+    end
+    local replayed
+    body.messages, replayed = wire_messages(messages, scope)
+    if scope then
+        -- A tool conversation sends its whole history at every step. Mark the instructions and the newest
+        -- block so that the service reads the unchanged part from its cache.
+        body.system = json.array({ { type = "text", text = system, cache_control = { type = "ephemeral" } } })
+        local last = body.messages[#body.messages]
+        if last and last.role == "user" then last.content[#last.content].cache_control = { type = "ephemeral" } end
     end
     local headers = {
         { "Content-Type", "application/json" },
@@ -84,7 +148,7 @@ function M.build(model, system, messages, tools)
         { "anthropic-version", M.API_VERSION },
     }
     if model.api_key and model.api_key ~= "" then headers[#headers + 1] = { "x-api-key", model.api_key } end
-    return { url = model.endpoint, headers = headers, body = json.encode(body) }
+    return { url = model.endpoint, headers = headers, body = json.encode(body), continuation_key = scope, replayed = replayed }
 end
 
 -- Create the accumulation state for one streamed reply.
@@ -108,6 +172,43 @@ local function usage_totals(state, usage)
         state.usage.cached = cached
     end
     state.usage.output = tokens(usage.output_tokens) or state.usage.output
+end
+
+-- Keep the signature that lets a thinking block return to its service.
+--@param block table Accumulating block.
+--@param signature any Field from the wire.
+--@return nil No return value.
+--@effect Extends the signature of the block. Empty and foreign values are ignored.
+local function signed(block, signature)
+    if type(signature) == "string" and signature ~= "" then block.signature = (block.signature or "") .. signature end
+end
+
+-- Rebuild the exact content of a finished reply when it holds signed thinking.
+--@param state table Completed stream state with continuation_key.
+--@return table|nil Record with blocks in wire order and an approximate size, or nil when there is nothing to
+-- return or a block cannot be repeated faithfully.
+local function continuation(state)
+    if not state.continuation_key then return nil end
+    local blocks, size, thought = json.array(), 0, false
+    for _, block in ipairs(state.blocks) do
+        local text = table.concat(block.text or {})
+        if block.type == "thinking" and block.signature then
+            blocks[#blocks + 1] = { type = "thinking", thinking = text, signature = block.signature }
+            -- The signature carries the encrypted reasoning, which is longer than the summary shown.
+            size, thought = size + #block.signature // 2, true
+        elseif block.type == "redacted_thinking" and type(block.data) == "string" then
+            blocks[#blocks + 1] = { type = "redacted_thinking", data = block.data }
+            size, thought = size + #block.data // 2, true
+        elseif block.type == "text" then
+            if text:find("%S") then blocks[#blocks + 1] = { type = "text", text = text } end
+        elseif block.type == "tool_use" then
+            local input = block.input
+            if #block.json > 0 then input = json.decode(table.concat(block.json)) end
+            if not block.id or not json.is_object(input) then return nil end
+            blocks[#blocks + 1] = { type = "tool_use", id = block.id, name = block.name, input = json.object(input) }
+        else return nil end
+    end
+    return thought and { blocks = blocks, size = size } or nil
 end
 
 -- Fold one Server-Sent Event into the stream state.
@@ -136,13 +237,16 @@ function M.feed(state, event_name, data, emit)
         local block_id = json.value(block.id)
         if type(block_id) ~= "string" or block_id == "" then block_id = nil end
         state.blocks[index + 1] = { type = block.type, id = block_id, name = block.name,
-            input = json.value(block.input), json = {} }
+            input = json.value(block.input), json = {}, text = {}, data = json.value(block.data) }
+        signed(state.blocks[index + 1], block.signature)
         if block.type == "tool_use" then
             emit({ type = "tool", name = block.name })
         elseif block.type == "text" and type(block.text) == "string" and block.text ~= "" then
             state.text[#state.text + 1] = block.text
+            state.blocks[index + 1].text[1] = block.text
             emit({ type = "text", text = block.text })
         elseif block.type == "thinking" and type(block.thinking) == "string" and block.thinking ~= "" then
+            state.blocks[index + 1].text[1] = block.thinking
             emit({ type = "reasoning", text = block.thinking })
         end
     elseif kind == "content_block_delta" then
@@ -154,9 +258,13 @@ function M.feed(state, event_name, data, emit)
         if delta.type == "text_delta" and type(delta.text) == "string" then
             if block and block.type ~= "text" then return "Unexpected text in a Messages block." end
             state.text[#state.text + 1] = delta.text
+            if block then block.text[#block.text + 1] = delta.text end
             emit({ type = "text", text = delta.text })
         elseif delta.type == "thinking_delta" and type(delta.thinking) == "string" then
+            if block then block.text[#block.text + 1] = delta.thinking end
             emit({ type = "reasoning", text = delta.thinking })
+        elseif delta.type == "signature_delta" then
+            if block then signed(block, delta.signature) end
         elseif delta.type == "input_json_delta" then
             if not block or block.type ~= "tool_use" or type(delta.partial_json) ~= "string" then
                 return "Unexpected Messages tool arguments."
@@ -199,7 +307,15 @@ function M.single(state, body, emit)
         if not json.is_object(block) then return "Invalid Messages content." end
         if block.type == "text" and type(block.text) == "string" then
             state.text[#state.text + 1] = block.text
+            state.blocks[#state.blocks + 1] = { type = "text", json = {}, text = { block.text }, closed = true }
             emit({ type = "text", text = block.text })
+        elseif block.type == "thinking" and type(block.thinking) == "string" then
+            local kept = { type = "thinking", json = {}, text = { block.thinking }, closed = true }
+            signed(kept, block.signature)
+            state.blocks[#state.blocks + 1] = kept
+            if block.thinking ~= "" then emit({ type = "reasoning", text = block.thinking }) end
+        elseif block.type == "redacted_thinking" then
+            state.blocks[#state.blocks + 1] = { type = "redacted_thinking", json = {}, data = block.data, closed = true }
         elseif block.type == "tool_use" then
             if not json.is_object(block.input) then return "Invalid Messages tool input." end
             local block_id = json.value(block.id)
@@ -217,6 +333,7 @@ end
 --@param state table Stream state after the last event.
 --@return table|nil Reply or nil on failure. Output or context limits return partial text, no calls and max_tokens.
 --@return string|nil Error for an interrupted or refused reply or an incomplete tool batch.
+-- A complete reply with signed thinking also carries its original blocks as continuation.
 function M.finish(state)
     if not state.done and not state.stop_reason then
         return nil, "Model stream ended before the reply was complete."
@@ -248,7 +365,9 @@ function M.finish(state)
     if reason ~= "tool_use" and #calls > 0 then return nil, "Messages tool call did not finish normally." end
     if reason == "end_turn" or reason == "stop_sequence" then reason = "end" end
     if #calls > 0 then reason = "tool_use" end
-    return { text = table.concat(state.text), tool_calls = calls, stop_reason = reason or "end", usage = state.usage }
+    local kept = continuation(state)
+    return { text = table.concat(state.text), tool_calls = calls, stop_reason = reason or "end", usage = state.usage,
+        continuation = kept, continuation_key = kept and state.continuation_key or nil }
 end
 
 -- Extract a readable message from an error response body.

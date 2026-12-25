@@ -26,6 +26,12 @@ Description: Native libraries for the lua tool: a compact SQLite binding that op
 /* Backtracking steps per match and the heap one match may use, in KiB. */
 #define REGEX_MATCH_LIMIT 20000000u
 #define REGEX_HEAP_KIB 65536u
+/* Backtracking steps one start position may use while the search tool scans a line on the UI thread. */
+#define REGEX_SCAN_LIMIT 1000000u
+/* Remaining text in bytes up to which the scan may use PCRE2's search for a possible start. */
+#define REGEX_SCAN_SHORT 4096u
+/* Texts from this size are checked for valid UTF-8 once instead of before every match. */
+#define REGEX_LONG 1024u
 /* Largest buffer the zlib helpers accept or produce. */
 #define ZLIB_LIMIT 268435456u
 
@@ -64,13 +70,23 @@ typedef struct script_stmt {
 
 /* @struct script_regex One compiled PCRE2 pattern owned by a Lua userdata.
  * @field code pcre2_code* Compiled pattern, or NULL before compilation succeeds and after close.
+ * @field plain pcre2_code* Same pattern for text known to be valid UTF-8, or NULL in byte mode and for the v flag.
+ * @field steady pcre2_code* Same pattern without start optimization, only for the v flag.
  * @field data pcre2_match_data* Match results sized for the pattern's groups.
  * @field context pcre2_match_context* Backtracking and heap limits applied to every match.
+ * @field window size_t Start positions per step reached by the last unfinished scan.
+ * @field whole int Non-zero when the pattern may refer to the start of the search, which must not be split then.
+ * @field valid int Non-zero when the text remembered as user value is valid UTF-8.
  */
 typedef struct script_regex {
   pcre2_code *code;
+  pcre2_code *plain;
+  pcre2_code *steady;
   pcre2_match_data *data;
   pcre2_match_context *context;
+  size_t window;
+  int whole;
+  int valid;
 } script_regex;
 
 /* @struct yaml_frame One open collection while a YAML document is assembled.
@@ -600,7 +616,7 @@ static int regex_fail(lua_State *L, int code, long offset)
 /* Lua: regex:close(), also the finalizer and closing method; safe to call more than once.
  * @param L lua_State* Regex userdata at index one.
  * @return int result 0 values.
- * @effect Frees the compiled pattern, its match data and its match context.
+ * @effect Frees every compiled form of the pattern, its match data and its match context.
  */
 static int regex_close(lua_State *L)
 {
@@ -608,9 +624,13 @@ static int regex_close(lua_State *L)
   if (r->data) pcre2_match_data_free(r->data);
   if (r->context) pcre2_match_context_free(r->context);
   if (r->code) pcre2_code_free(r->code);
+  if (r->plain) pcre2_code_free(r->plain);
+  if (r->steady) pcre2_code_free(r->steady);
   r->data = NULL;
   r->context = NULL;
   r->code = NULL;
+  r->plain = NULL;
+  r->steady = NULL;
   return 0;
 }
 
@@ -628,7 +648,8 @@ static int regex_tostring(lua_State *L)
 /* Lua: regex_compile(pattern, flags) compiles a PCRE2 pattern. UTF-8 mode tolerates invalid input
  * bytes in subjects, which never match. Newlines are CR, LF or CRLF.
  * @param L lua_State* Pattern and optional flag letters: i caseless, m multiline, s dot matches newline,
- *          x extended, u Unicode classes for \w \d \b, b byte mode without UTF-8.
+ *          x extended, u Unicode classes for \w \d \b, b byte mode without UTF-8, v subjects are
+ *          always valid UTF-8, as regex:scan requires.
  * @return int result 1: the compiled pattern object.
  * @error Raises on an unknown flag, a syntax error with its offset, or memory exhaustion.
  */
@@ -637,7 +658,7 @@ static int l_regex_compile(lua_State *L)
   size_t size, count;
   const char *pattern = luaL_checklstring(L, 1, &size);
   const char *flags = luaL_optlstring(L, 2, "", &count);
-  uint32_t options = PCRE2_UTF | PCRE2_MATCH_INVALID_UTF | PCRE2_NEVER_BACKSLASH_C;
+  uint32_t options = PCRE2_UTF | PCRE2_MATCH_INVALID_UTF | PCRE2_NEVER_BACKSLASH_C | PCRE2_USE_OFFSET_LIMIT;
   for (size_t i = 0; i < count; ++i) {
     switch (flags[i]) {
     case 'i': options |= PCRE2_CASELESS; break;
@@ -646,11 +667,12 @@ static int l_regex_compile(lua_State *L)
     case 'x': options |= PCRE2_EXTENDED; break;
     case 'u': options |= PCRE2_UCP; break;
     case 'b': options &= ~(uint32_t)(PCRE2_UTF | PCRE2_MATCH_INVALID_UTF); break;
+    case 'v': options &= ~(uint32_t)PCRE2_MATCH_INVALID_UTF; break;
     default: return luaL_error(L, "regex: unknown flag '%c' (use i, m, s, x, u or b)", flags[i]);
     }
   }
   if (!(options & PCRE2_UTF)) options &= ~(uint32_t)PCRE2_UCP;
-  script_regex *r = lua_newuserdatauv(L, sizeof(*r), 0);
+  script_regex *r = lua_newuserdatauv(L, sizeof(*r), 1);
   memset(r, 0, sizeof(*r));
   /* @metatable yaca.regex Give the new pattern holder its methods and finalizer. */
   luaL_setmetatable(L, REGEX_TYPE);
@@ -660,6 +682,17 @@ static int l_regex_compile(lua_State *L)
   int code = 0;
   PCRE2_SIZE offset = 0;
   r->code = pcre2_compile((PCRE2_SPTR)pattern, (PCRE2_SIZE)size, options, &code, &offset, compile);
+  if (r->code && (options & PCRE2_UTF)) {
+    if (options & PCRE2_MATCH_INVALID_UTF)
+      r->plain = pcre2_compile((PCRE2_SPTR)pattern, (PCRE2_SIZE)size, options & ~(uint32_t)PCRE2_MATCH_INVALID_UTF,
+                               &code, &offset, compile);
+    else
+      r->steady = pcre2_compile((PCRE2_SPTR)pattern, (PCRE2_SIZE)size, options | PCRE2_NO_START_OPTIMIZE, &code,
+                                &offset, compile);
+  }
+  /* \G and verbs such as (*COMMIT) depend on where a search began. */
+  for (size_t i = 0; i + 1 < size; ++i)
+    if ((pattern[i] == '\\' && pattern[i + 1] == 'G') || (pattern[i] == '(' && pattern[i + 1] == '*')) r->whole = 1;
   pcre2_compile_context_free(compile);
   if (!r->code) return regex_fail(L, code, (long)offset);
   r->data = pcre2_match_data_create_from_pattern(r->code, NULL);
@@ -668,6 +701,56 @@ static int l_regex_compile(lua_State *L)
   pcre2_set_match_limit(r->context, REGEX_MATCH_LIMIT);
   pcre2_set_heap_limit(r->context, REGEX_HEAP_KIB);
   return 1;
+}
+
+/* Tell whether bytes form valid UTF-8 as PCRE2 defines it, without overlong forms, surrogates or values above
+ * U+10FFFF.
+ * @param text const_char* Bytes to check.
+ * @param size size_t Number of bytes.
+ * @return int result Non-zero for valid text.
+ */
+static int valid_utf8(const char *text, size_t size)
+{
+  const unsigned char *p = (const unsigned char *)text, *end = p + size;
+  while (p < end) {
+    unsigned char lead = *p;
+    if (lead < 0x80) { ++p; continue; }
+    int extra = lead >= 0xC2 && lead <= 0xDF ? 1 : lead >= 0xE0 && lead <= 0xEF ? 2 : lead >= 0xF0 && lead <= 0xF4 ? 3 : 0;
+    if (!extra || end - p <= extra) return 0;
+    if ((lead == 0xE0 && p[1] < 0xA0) || (lead == 0xED && p[1] > 0x9F) || (lead == 0xF0 && p[1] < 0x90)
+        || (lead == 0xF4 && p[1] > 0x8F)) return 0;
+    for (int i = 1; i <= extra; ++i) if ((p[i] & 0xC0) != 0x80) return 0;
+    p += extra + 1;
+  }
+  return 1;
+}
+
+/* Choose the compiled form for a subject, so that a long text is checked once and not before every match.
+ * @param L lua_State* Pattern at index one and subject at index two.
+ * @param r script_regex* Live pattern.
+ * @param subject const_char* Subject bytes.
+ * @param size size_t Subject size.
+ * @param at size_t Zero-based start of the search.
+ * @param options uint32_t* Match options; receives PCRE2_NO_UTF_CHECK with the plain form.
+ * @return const_pcre2_code* result Compiled form owned by the pattern.
+ * @effect Remembers a long subject and the outcome of its check.
+ * @ownership The pattern keeps the last long subject referenced until it is replaced or the pattern is collected.
+ */
+static const pcre2_code *regex_form(lua_State *L, script_regex *r, const char *subject, size_t size, size_t at,
+                                    uint32_t *options)
+{
+  if (!r->plain || size < REGEX_LONG) return r->code;
+  /* The remembered text is still referenced, so an equal address means the same string. Lua would compare all bytes. */
+  if (lua_getiuservalue(L, 1, 1) != LUA_TSTRING || lua_tostring(L, -1) != subject) {
+    r->valid = valid_utf8(subject, size);
+    lua_pushvalue(L, 2);
+    lua_setiuservalue(L, 1, 1);
+  }
+  lua_pop(L, 1);
+  /* A start inside a character is only defined for the tolerant form. */
+  if (!r->valid || (at < size && ((unsigned char)subject[at] & 0xC0) == 0x80)) return r->code;
+  *options |= PCRE2_NO_UTF_CHECK;
+  return r->plain;
 }
 
 /* Lua: regex:exec(subject, init, retry) finds the next match at or after a byte position.
@@ -688,8 +771,8 @@ static int regex_exec(lua_State *L)
     lua_pushnil(L);
     return 1;
   }
-  int rc = pcre2_match(r->code, (PCRE2_SPTR)subject, (PCRE2_SIZE)size, (PCRE2_SIZE)(init - 1), options, r->data,
-                       r->context);
+  const pcre2_code *code = regex_form(L, r, subject, size, (size_t)(init - 1), &options);
+  int rc = pcre2_match(code, (PCRE2_SPTR)subject, (PCRE2_SIZE)size, (PCRE2_SIZE)(init - 1), options, r->data, r->context);
   if (rc == PCRE2_ERROR_NOMATCH) {
     lua_pushnil(L);
     return 1;
@@ -705,6 +788,79 @@ static int regex_exec(lua_State *L)
     else lua_pushlstring(L, subject + ovector[2 * i], ovector[2 * i + 1] - ovector[2 * i]);
   }
   return (int)pairs + 1;
+}
+
+/* Lua: regex:scan(subject, from, milliseconds) looks for one match in bounded slices of time.
+ * A long line can take quadratic time even with a match limit, because the limit applies to each start
+ * position. The caller regains control after every slice and passes the returned position back.
+ * Continuing with the same text keeps the step size and does not validate the text again.
+ * @param L lua_State* Pattern, subject, 1-based byte position to start from and the slice length.
+ * @return int result nil without a match, first and last byte positions of a match, or false and the
+ *         position to continue from when the slice is used up.
+ * @ownership The pattern keeps an unfinished text referenced until its scan ends.
+ * @error Raises when one start position exceeds the backtracking limit, for a pattern compiled without the
+ *        v flag, or for text that is not valid UTF-8.
+ */
+static int regex_scan(lua_State *L)
+{
+  script_regex *r = check_regex(L, 1);
+  size_t size;
+  const char *subject = luaL_checklstring(L, 2, &size);
+  lua_Integer from = luaL_optinteger(L, 3, 1), slice = luaL_optinteger(L, 4, 15);
+  luaL_argcheck(L, from >= 1 && (lua_Unsigned)(from - 1) <= (lua_Unsigned)size, 3, "position outside the text");
+  luaL_argcheck(L, slice >= 1 && slice <= 1000, 4, "slice must be 1..1000 ms");
+  /* Tolerating invalid text would validate the whole subject again for every window. */
+  luaL_argcheck(L, r->steady != NULL, 1, "scan needs a pattern compiled with the v flag");
+  int resumed = lua_getiuservalue(L, 1, 1) == LUA_TSTRING && lua_tostring(L, -1) == subject;
+  size_t window = resumed ? r->window : 64;
+  lua_pushnil(L);
+  lua_setiuservalue(L, 1, 1);
+  size_t at = (size_t)(from - 1);
+  while (at < size && ((unsigned char)subject[at] & 0xC0) == 0x80) ++at;
+  LARGE_INTEGER rate, began, last, now;
+  QueryPerformanceFrequency(&rate);
+  QueryPerformanceCounter(&began);
+  last = began;
+  uint32_t options = resumed ? PCRE2_NO_UTF_CHECK : 0;
+  int rc;
+  pcre2_set_match_limit(r->context, REGEX_SCAN_LIMIT);
+  for (;;) {
+    size_t limit = window < size - at && !r->whole ? at + window - 1 : size;
+    pcre2_set_offset_limit(r->context, limit);
+    /* The start optimization ignores the offset limit. On a long text it would read the rest for every window. */
+    const pcre2_code *code = size - at > REGEX_SCAN_SHORT ? r->steady : r->code;
+    rc = pcre2_match(code, (PCRE2_SPTR)subject, (PCRE2_SIZE)size, (PCRE2_SIZE)at, options, r->data, r->context);
+    if (rc != PCRE2_ERROR_NOMATCH || limit >= size) break;
+    options = PCRE2_NO_UTF_CHECK;
+    at = limit + 1;
+    while (at < size && ((unsigned char)subject[at] & 0xC0) == 0x80) ++at;
+    QueryPerformanceCounter(&now);
+    LONGLONG step = now.QuadPart - last.QuadPart;
+    last = now;
+    if ((now.QuadPart - began.QuadPart) * 1000 >= slice * rate.QuadPart) {
+      pcre2_set_match_limit(r->context, REGEX_MATCH_LIMIT);
+      pcre2_set_offset_limit(r->context, PCRE2_UNSET);
+      r->window = window;
+      lua_pushvalue(L, 2);
+      lua_setiuservalue(L, 1, 1);
+      lua_pushboolean(L, 0);
+      lua_pushinteger(L, (lua_Integer)at + 1);
+      return 2;
+    }
+    if (step * 1000 < rate.QuadPart) window *= 2;
+    else if (step * 250 > rate.QuadPart && window > 1) window /= 2;
+  }
+  pcre2_set_match_limit(r->context, REGEX_MATCH_LIMIT);
+  pcre2_set_offset_limit(r->context, PCRE2_UNSET);
+  if (rc == PCRE2_ERROR_NOMATCH) {
+    lua_pushnil(L);
+    return 1;
+  }
+  if (rc < 0) return regex_fail(L, rc, -1);
+  PCRE2_SIZE *ovector = pcre2_get_ovector_pointer(r->data);
+  lua_pushinteger(L, (lua_Integer)ovector[0] + 1);
+  lua_pushinteger(L, (lua_Integer)ovector[1]);
+  return 2;
 }
 
 /* Lua: regex:names() maps each named group to its number.
@@ -1263,6 +1419,7 @@ static const luaL_Reg stmt_methods[] = {
 
 static const luaL_Reg regex_methods[] = {
   {"exec", regex_exec},
+  {"scan", regex_scan},
   {"names", regex_names},
   {"close", regex_close},
   {NULL, NULL}

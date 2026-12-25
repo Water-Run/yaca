@@ -45,7 +45,7 @@ function M.write(state, path, text)
     if not bytes then return nil, "code_unrepresentable" end
     local record, problem = M.decode(bytes, same and state.encoding or nil)
     if not record then return nil, problem end
-    local ok, err = native.fs_write(path, bytes, not entry, same and native.sha256(state.raw) or nil)
+    local ok, err = native.fs_write(path, bytes, not entry, same and native.sha256(state.raw) or nil, nil, true)
     if not ok then return nil, err end
     record.path = path
     return record

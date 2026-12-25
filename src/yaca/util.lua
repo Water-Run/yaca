@@ -38,7 +38,9 @@ end
 --@param text string Input text.
 --@return string Text with LF line ends only.
 function M.lf(text)
-    return (text:gsub("\r\n", "\n"):gsub("\r", "\n"))
+    -- Most text has no carriage return. A plain search costs far less than a replacement pass.
+    if not text:find("\r", 1, true) then return text end
+    return (text:gsub("\r\n?", "\n"))
 end
 
 -- Replace invalid UTF-8 sequences with U+FFFD so text is safe for JSON and the UI.

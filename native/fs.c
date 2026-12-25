@@ -373,11 +373,39 @@ static BOOL same_output(const WCHAR *path, const BY_HANDLE_FILE_INFORMATION *ori
   return same;
 }
 
+/* Signature of ReplaceFileW, looked up at run time because a missing export must not stop the program.
+ * @param replaced LPCWSTR Existing file whose identity is kept.
+ * @param replacement LPCWSTR New content under a sibling name.
+ * @param backup LPCWSTR Unused backup name, NULL.
+ * @param flags DWORD Zero, so a metadata error fails the call instead of being ignored.
+ * @param exclude LPVOID Reserved, NULL.
+ * @param reserved LPVOID Reserved, NULL.
+ * @return BOOL result Nonzero when the replacement carries the original's name and metadata.
+ */
+typedef BOOL (WINAPI *replace_file_fn)(LPCWSTR replaced, LPCWSTR replacement, LPCWSTR backup, DWORD flags,
+                                       LPVOID exclude, LPVOID reserved);
+
+/* Install new content while keeping the permissions, attributes, creation time and named streams of a user's file.
+ * @param path const_WCHAR* Existing ordinary file.
+ * @param temporary const_WCHAR* Flushed sibling holding the new content.
+ * @return int result Nonzero on success. On zero the sibling still exists and a plain move may follow.
+ * @effect Replaces the file in one step on systems and volumes that support it.
+ */
+static int replace_keeping(const WCHAR *path, const WCHAR *temporary)
+{
+  DWORD attributes = GetFileAttributesW(path);
+  if (attributes == INVALID_FILE_ATTRIBUTES ||
+      (attributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT))) return 0;
+  replace_file_fn replace = (replace_file_fn)(void *)GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "ReplaceFileW");
+  return replace && replace(path, temporary, NULL, 0, NULL, NULL);
+}
+
 /* Publish a full file on either the Lua thread or a checkpoint worker.
  * @param path const_WCHAR* Final file name.
  * @param data const_char* Immutable content for the duration of the call.
  * @param size size_t Number of bytes to write.
  * @param exclusive int Nonzero to require an unused destination name.
+ * @param keep int Nonzero to retain the metadata of an existing user file.
  * @param expected const_unsigned_char* Optional digest of the destination being replaced.
  * @param selection const_char* Optional file identity and write time for the expected version.
  * @param created DWORD* Optional output of five identity words for an exclusive creation.
@@ -386,7 +414,7 @@ static BOOL same_output(const WCHAR *path, const BY_HANDLE_FILE_INFORMATION *ori
  * @effect Flushes a new sibling file before renaming it into place.
  * @ownership Releases the temporary path and closes the output handle on all paths.
  */
-static DWORD publish_bytes(const WCHAR *path, const char *data, size_t size, int exclusive,
+static DWORD publish_bytes(const WCHAR *path, const char *data, size_t size, int exclusive, int keep,
                            const unsigned char *expected, const char *selection, DWORD *created, const char **stage)
 {
   size_t length = wcslen(path);
@@ -441,7 +469,8 @@ static DWORD publish_bytes(const WCHAR *path, const char *data, size_t size, int
   if (!code) {
     *stage = "replace";
     DWORD flags = MOVEFILE_WRITE_THROUGH | (exclusive ? 0 : MOVEFILE_REPLACE_EXISTING);
-    if (!MoveFileExW(temporary, path, flags)) code = GetLastError();
+    if ((exclusive || !keep || !replace_keeping(path, temporary)) && !MoveFileExW(temporary, path, flags))
+      code = GetLastError();
   }
   if (code && same_output(temporary, &identity)) DeleteFileW(temporary);
   if (!code && created) {
@@ -456,7 +485,8 @@ static DWORD publish_bytes(const WCHAR *path, const char *data, size_t size, int
 }
 
 /* Commit a file through a sibling temporary file, optionally checking the destination revision.
- * @param L lua_State* Path, bytes, exclusive flag, optional SHA-256 or true for creation identity, optional selection.
+ * @param L lua_State* Path, bytes, exclusive flag, optional SHA-256 or true for creation identity, optional
+ *          selection, and true to keep the permissions, attributes and named streams of a user's file.
  * @return int result True and optionally the new identity, or nil and a diagnostic.
  * @effect Publishes only after flush and any requested revision check.
  * @error Raises for invalid fingerprints or failure to convert the path.
@@ -475,7 +505,8 @@ static int l_fs_write(lua_State *L)
   luaL_argcheck(L, !expected || length == 32, 4, "expected SHA-256");
   luaL_argcheck(L, !selection || bytes == sizeof(created) + sizeof(FILETIME), 5, "invalid file selection");
   WCHAR *path = storage_path(yaca_check_wide(L, 1));
-  DWORD code = publish_bytes(path, data, size, exclusive, expected, selection, track ? created : NULL, &stage);
+  DWORD code = publish_bytes(path, data, size, exclusive, lua_toboolean(L, 6), expected, selection,
+                             track ? created : NULL, &stage);
   free(path);
   if (code) return yaca_push_win_error(L, stage, code);
   lua_pushboolean(L, 1);
@@ -747,7 +778,7 @@ static DWORD WINAPI checkpoint_worker(LPVOID argument)
   const char *stage = "verify";
   DWORD code = ERROR_SUCCESS;
   if (mbedtls_sha256((const unsigned char *)job->bytes, job->size, digest, 0)) code = ERROR_INVALID_DATA;
-  if (!code) code = publish_bytes(job->path, job->bytes, job->size, 0, job->expected, NULL, NULL, &stage);
+  if (!code) code = publish_bytes(job->path, job->bytes, job->size, 0, 0, job->expected, NULL, NULL, &stage);
   LONG id = job->id;
   CloseHandle(job->lock);
   free(job->path);

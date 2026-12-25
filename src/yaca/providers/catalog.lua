@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-14
+Date: 2026-12-25
 File: catalog.lua
 Description: Official model service templates, narrowly scoped base URL completion and the identity of an in-memory connection. No credentials are supplied by a template.
 ]]
@@ -99,7 +99,7 @@ local other_models = {
     { "deepseek-v4-pro" },
     { "mimo-v2.6-pro-ultraspeed", "mimo-v2.6-flash" },
     { "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6.1-sol", "gpt-6-astra", "gpt-6-luna" },
-    { "claude-fable-5-2", "claude-sonnet-5-5", "claude-haiku-5-5" },
+    { "claude-opus-5-6", "claude-fable-5-2", "claude-sonnet-5-6", "claude-sonnet-5-5", "claude-haiku-5-5" },
     { "gemini-4-hydrogen", "gemini-4-argon", "gemini-4-carbon", "gemini-3.8-flash" },
     { "grok-4.6", "grok-4.5", "grok-4.3" },
     { "MiniMax-M3.1-Flash" },
@@ -384,6 +384,19 @@ function M.map_effort(row, choice)
         return valid.high and "high" or valid.on and "on" or "default"
     end
     return "default"
+end
+
+-- Find the lightest reasoning for a short private request such as a permission review.
+--@param row table Selected connection. A custom service keeps its default unless the user enabled a level.
+--@return string Supported protocol value: off where thinking can stop, low where it cannot, otherwise default.
+function M.light_effort(row)
+    local index = M.index(row)
+    if index == M.custom and M.effort(row) == "default" then return "default" end
+    -- Any level turns thinking on for Qwen, whose default leaves the choice to the model.
+    if M.rows[index] and M.rows[index].title == "Qwen" then return "default" end
+    local valid = {}
+    for _, level in ipairs(M.efforts(row)) do valid[level] = true end
+    return valid.off and "off" or valid.low and "low" or "default"
 end
 
 -- Treat obsolete or malformed stored values as the protocol default.

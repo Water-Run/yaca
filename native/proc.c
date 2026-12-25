@@ -1,6 +1,6 @@
 /*
 Author: WaterRun
-Date: 2026-12-22
+Date: 2026-12-25
 File: proc.c
 Description: Starts child processes without a console window, streams their merged stdout/stderr to Lua as events and terminates whole process trees through job objects.
 */
@@ -12,7 +12,15 @@ Description: Starts child processes without a console window, streams their merg
 #include <string.h>
 
 #define PROC_SLOTS 32
-#define PROC_CHUNK 16384
+#define PROC_CHUNK 65536
+/* Output streamed as it arrives, and the most recent output kept once that is used up. */
+#define PROC_HEAD (2u * 1024 * 1024)
+#define PROC_TAIL (2u * 1024 * 1024)
+/* Longest time a partly filled block waits for more output, in milliseconds. */
+#define PROC_LATENCY 30u
+#ifndef FILE_FLAG_FIRST_PIPE_INSTANCE
+#define FILE_FLAG_FIRST_PIPE_INSTANCE 0x00080000
+#endif
 
 /* @struct proc_slot State of one running child process.
  * @field used int Non-zero while the slot is owned by a running process.
@@ -20,7 +28,8 @@ Description: Starts child processes without a console window, streams their merg
  * @field process HANDLE Child process handle.
  * @field pid DWORD System identifier of the owned child, used only with the matching handle.
  * @field job HANDLE Job object containing the child tree, or NULL when assignment failed.
- * @field output HANDLE Read end of the merged output pipe.
+ * @field output HANDLE Overlapped read end of the merged output pipe.
+ * @field ready HANDLE Manual-reset event signalled when the pending pipe read completes.
  * @field input HANDLE Non-inheritable writer owned only by an interactive local terminal.
  * @field cancelled LONG 1 for job cancellation, 2 for best-effort cancellation without a job.
  */
@@ -31,9 +40,29 @@ typedef struct proc_slot {
   DWORD pid;
   HANDLE job;
   HANDLE output;
+  HANDLE ready;
   HANDLE input;
   LONG cancelled;
 } proc_slot;
+
+/* @struct proc_stream Output accounting owned by one reader thread.
+ * @field id int Public handle id used in events.
+ * @field head DWORD Bytes that may still be delivered as they arrive.
+ * @field keep int Nonzero to retain the latest output after the head, zero for an interactive terminal.
+ * @field ring char* Circular buffer of PROC_TAIL bytes, NULL until the head is used up.
+ * @field at DWORD Next write position in the ring.
+ * @field held DWORD Valid bytes in the ring.
+ * @field dropped long_long Bytes that fell out between the head and the ring.
+ */
+typedef struct proc_stream {
+  int id;
+  DWORD head;
+  int keep;
+  char *ring;
+  DWORD at;
+  DWORD held;
+  long long dropped;
+} proc_stream;
 
 static proc_slot g_slots[PROC_SLOTS];
 static CRITICAL_SECTION g_proc_lock;
@@ -52,53 +81,167 @@ static void proc_lock_init(void)
   }
 }
 
+/* Create the merged output pipe with an overlapped reader, so waiting for output needs no polling.
+ * @param reader HANDLE* Receives the private, non-inheritable read end.
+ * @param writer HANDLE* Receives the write end passed to the child.
+ * @param inherit SECURITY_ATTRIBUTES* Attributes that make the write end inheritable.
+ * @return DWORD result Zero on success, otherwise a Windows error with both handles closed.
+ * @effect Creates one uniquely named, single-instance pipe that only this process connects to.
+ * @ownership The caller closes both handles on success.
+ */
+static DWORD output_pipe(HANDLE *reader, HANDLE *writer, SECURITY_ATTRIBUTES *inherit)
+{
+  static LONG sequence;
+  WCHAR name[64];
+  wsprintfW(name, L"\\\\.\\pipe\\yaca-%08lx-%08lx", GetCurrentProcessId(), (DWORD)InterlockedIncrement(&sequence));
+  *reader = CreateNamedPipeW(name, PIPE_ACCESS_INBOUND | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE,
+                             PIPE_TYPE_BYTE | PIPE_WAIT, 1, PROC_CHUNK, PROC_CHUNK, 0, NULL);
+  if (*reader == INVALID_HANDLE_VALUE) return GetLastError();
+  *writer = CreateFileW(name, GENERIC_WRITE | FILE_READ_ATTRIBUTES, 0, inherit, OPEN_EXISTING, 0, NULL);
+  if (*writer != INVALID_HANDLE_VALUE) return ERROR_SUCCESS;
+  DWORD code = GetLastError();
+  CloseHandle(*reader);
+  return code ? code : ERROR_BROKEN_PIPE;
+}
+
+/* Keep the most recent output after the streamed head is used up.
+ * @param stream proc_stream* Accounting of the current child.
+ * @param data const_char* Output bytes.
+ * @param size DWORD Number of bytes, at most PROC_CHUNK.
+ * @return void result Overwrites the oldest bytes and counts them as dropped.
+ * @effect Allocates the ring on first use. Without memory every byte counts as dropped.
+ */
+static void keep_tail(proc_stream *stream, const char *data, DWORD size)
+{
+  if (!stream->ring) stream->ring = malloc(PROC_TAIL);
+  if (!stream->ring) {
+    stream->dropped += size;
+    return;
+  }
+  DWORD first = min(size, PROC_TAIL - stream->at);
+  memcpy(stream->ring + stream->at, data, first);
+  memcpy(stream->ring, data + first, size - first);
+  stream->at = (stream->at + size) % PROC_TAIL;
+  DWORD lost = size > PROC_TAIL - stream->held ? size - (PROC_TAIL - stream->held) : 0;
+  stream->dropped += lost;
+  stream->held += size - lost;
+}
+
+/* Hand one block to Lua while the head lasts, then retain it for the end of the output.
+ * @param stream proc_stream* Accounting of the current child.
+ * @param data const_char* Output bytes.
+ * @param size DWORD Number of bytes, zero for no work.
+ * @return int result Nonzero when an interactive terminal has just used its whole allowance.
+ * @effect Queues a "data" event or updates the retained tail.
+ */
+static int deliver_output(proc_stream *stream, const char *data, DWORD size)
+{
+  DWORD accepted = min(size, stream->head);
+  if (accepted) {
+    yaca_event_push("proc", stream->id, "data", 0, data, accepted);
+    stream->head -= accepted;
+    if (!stream->head && !stream->keep) return 1;
+  }
+  if (size > accepted && stream->keep) keep_tail(stream, data + accepted, size - accepted);
+  return 0;
+}
+
+/* Deliver the retained end of a long output, preceded by the number of bytes left out.
+ * @param stream proc_stream* Accounting of a child whose pipe has been drained.
+ * @return void result Queues an optional "omitted" event and up to two "data" events.
+ * @ownership Releases the ring.
+ */
+static void deliver_tail(proc_stream *stream)
+{
+  if (stream->dropped) yaca_event_push("proc", stream->id, "omitted", stream->dropped, NULL, 0);
+  if (stream->held) {
+    DWORD start = (stream->at + PROC_TAIL - stream->held) % PROC_TAIL;
+    DWORD first = min(stream->held, PROC_TAIL - start);
+    yaca_event_push("proc", stream->id, "data", 0, stream->ring + start, first);
+    if (stream->held > first) yaca_event_push("proc", stream->id, "data", 0, stream->ring, stream->held - first);
+  }
+  free(stream->ring);
+}
+
 /* Drain the direct child's output. An inherited writer in another process must not hold Stop open.
  * @param parameter LPVOID Pointer to the proc_slot owned by this thread.
  * @return DWORD result Always 0.
- * @effect Drains the pipe until process exit plus the bytes buffered at exit. Bounds UI events at 4 MiB.
- * @ownership Closes the output, process and optional job handles before releasing the slot.
+ * @effect Reads until every writer has closed or the child has exited, then takes what was buffered at
+ * exit. Streams the first PROC_HEAD bytes and keeps the last PROC_TAIL bytes of a longer output.
+ * An interactive child is stopped at 4 MiB instead.
+ * @ownership Closes the output, event, process and optional job handles before releasing the slot.
  */
 static DWORD WINAPI proc_reader(LPVOID parameter)
 {
   proc_slot *slot = (proc_slot *)parameter;
-  char buffer[PROC_CHUNK];
-  DWORD got = 0;
-  DWORD exit_code = 0;
-  int id = slot->id;
-  DWORD budget = 4 * 1024 * 1024, tail = 0;
-  int exited = 0;
-  for (;;) {
-    DWORD available = 0;
-    if (!exited && WaitForSingleObject(slot->process, 0) == WAIT_OBJECT_0) {
-      exited = 1;
-      if (!PeekNamedPipe(slot->output, NULL, 0, NULL, &tail, NULL)) break;
+  char *buffer = malloc(PROC_CHUNK);
+  proc_stream stream = { slot->id, slot->input ? PROC_HEAD + PROC_TAIL : PROC_HEAD, slot->input == NULL, NULL, 0, 0, 0 };
+  DWORD exit_code = 0, filled = 0, sent = 0, since = 0;
+  int id = slot->id, pending = 0;
+  OVERLAPPED wait;
+  HANDLE signals[2] = { slot->process, slot->ready };
+  memset(&wait, 0, sizeof(wait));
+  wait.hEvent = slot->ready;
+  if (!buffer) TerminateProcess(slot->process, 1);
+  while (buffer) {
+    DWORD got = 0;
+    if (!pending) {
+      if (filled == PROC_CHUNK || filled == sent) filled = sent = 0;
+      if (!ReadFile(slot->output, buffer + filled, PROC_CHUNK - filled, NULL, &wait) &&
+          GetLastError() != ERROR_IO_PENDING) break;
+      pending = 1;
     }
-    if (exited) {
-      if (!tail) break;
-      available = tail;
-    } else if (!PeekNamedPipe(slot->output, NULL, 0, NULL, &available, NULL)) break;
-    if (!available) {
-      WaitForSingleObject(slot->process, 20);
-      continue;
+    DWORD waited = filled > sent ? GetTickCount() - since : 0;
+    DWORD state = WaitForMultipleObjects(2, signals, FALSE,
+        filled > sent ? (waited < PROC_LATENCY ? PROC_LATENCY - waited : 0) : INFINITE);
+    int exited = state == WAIT_OBJECT_0;
+    if (state != WAIT_TIMEOUT) {
+      if (exited) CancelIo(slot->output);
+      int complete = GetOverlappedResult(slot->output, &wait, &got, exited) != 0;
+      pending = 0;
+      if (complete && got) {
+        if (filled == sent) since = GetTickCount();
+        filled += got;
+      }
+      if (!complete && !exited) break;
     }
-    if (!ReadFile(slot->output, buffer, min(available, PROC_CHUNK), &got, NULL) || !got) break;
-    if (exited) tail -= got;
-    if (budget) {
-      DWORD accepted = min(got, budget);
-      yaca_event_push("proc", id, "data", 0, buffer, accepted);
-      budget -= accepted;
-      if (!budget && slot->input && !exited) {
+    if (exited || state == WAIT_TIMEOUT || filled == PROC_CHUNK) {
+      DWORD size = filled - sent;
+      if (deliver_output(&stream, buffer + sent, size) && !exited) {
         yaca_event_push("proc", id, "limit", 0, NULL, 0);
         if (!slot->job || !TerminateJobObject(slot->job, 1)) TerminateProcess(slot->process, 1);
       }
+      sent = filled;
     }
+    if (!exited) continue;
+    /* Take only what the child left in the pipe. Another process may still hold a writer. */
+    DWORD tail = 0;
+    if (!PeekNamedPipe(slot->output, NULL, 0, NULL, &tail, NULL)) tail = 0;
+    while (tail) {
+      got = 0;
+      if (!ReadFile(slot->output, buffer, min(tail, PROC_CHUNK), NULL, &wait) && GetLastError() != ERROR_IO_PENDING) break;
+      if (!GetOverlappedResult(slot->output, &wait, &got, TRUE) || !got) break;
+      deliver_output(&stream, buffer, got);
+      tail -= min(got, tail);
+    }
+    filled = sent = 0;
+    break;
   }
+  if (pending) {
+    DWORD got = 0;
+    CancelIo(slot->output);
+    if (GetOverlappedResult(slot->output, &wait, &got, TRUE)) filled += got;
+  }
+  if (buffer && filled > sent) deliver_output(&stream, buffer + sent, filled - sent);
+  free(buffer);
+  deliver_tail(&stream);
   WaitForSingleObject(slot->process, INFINITE);
   GetExitCodeProcess(slot->process, &exit_code);
   EnterCriticalSection(&g_proc_lock);
   const char *notice = slot->cancelled == 2 ? "cancelled-tree" : slot->cancelled ? "cancelled" : NULL;
   yaca_event_push("proc", id, "exit", (long long)(int)exit_code, notice, notice ? strlen(notice) : 0);
   CloseHandle(slot->output);
+  CloseHandle(slot->ready);
   if (slot->input) CloseHandle(slot->input);
   CloseHandle(slot->process);
   if (slot->job != NULL) CloseHandle(slot->job);
@@ -133,6 +276,7 @@ static DWORD WINAPI send_script(LPVOID parameter)
 }
 
 /* Lua: proc_start(command_line, cwd, source?, interactive?) starts a hidden child with merged output.
+ * Events are "data", an optional "omitted" with a byte count before the retained end, and "exit".
  * @param L lua_State* Command, working directory, optional script or a persistent local terminal flag.
  * @return int result 1 on success (yaca process id), 2 on failure (nil, message).
  * @effect Starts a process, a reader thread and, for scripts, a bounded asynchronous input writer.
@@ -152,6 +296,7 @@ static int l_proc_start(lua_State *L)
   STARTUPINFOW startup;
   PROCESS_INFORMATION info;
   HANDLE read_end = NULL, write_end = NULL, null_input;
+  HANDLE ready = CreateEventW(NULL, TRUE, FALSE, NULL);
   HANDLE job;
   HANDLE thread;
   proc_slot *slot = NULL;
@@ -161,25 +306,25 @@ static int l_proc_start(lua_State *L)
   inherit.nLength = sizeof(inherit);
   inherit.lpSecurityDescriptor = NULL;
   inherit.bInheritHandle = TRUE;
-  if (!CreatePipe(&read_end, &write_end, &inherit, 0)) {
-    code = GetLastError();
+  code = ready ? output_pipe(&read_end, &write_end, &inherit) : GetLastError();
+  if (code) {
+    if (ready) CloseHandle(ready);
     free(command);
     free(directory);
     return yaca_push_win_error(L, "pipe", code);
   }
   null_input = INVALID_HANDLE_VALUE;
-  if (SetHandleInformation(read_end, HANDLE_FLAG_INHERIT, 0)) {
-    if (input || interactive) {
-      HANDLE reader = NULL;
-      if (CreatePipe(&reader, &sender, &inherit, 0)) {
-        if (SetHandleInformation(sender, HANDLE_FLAG_INHERIT, 0)) null_input = reader;
-        else { CloseHandle(reader); CloseHandle(sender); sender = NULL; }
-      }
-    } else null_input = CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, &inherit,
-                                     OPEN_EXISTING, 0, NULL);
-  }
+  if (input || interactive) {
+    HANDLE reader = NULL;
+    if (CreatePipe(&reader, &sender, &inherit, PROC_CHUNK)) {
+      if (SetHandleInformation(sender, HANDLE_FLAG_INHERIT, 0)) null_input = reader;
+      else { CloseHandle(reader); CloseHandle(sender); sender = NULL; }
+    }
+  } else null_input = CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, &inherit,
+                                   OPEN_EXISTING, 0, NULL);
   if (null_input == INVALID_HANDLE_VALUE) {
     code = GetLastError();
+    CloseHandle(ready);
     CloseHandle(read_end);
     CloseHandle(write_end);
     free(command);
@@ -198,6 +343,7 @@ static int l_proc_start(lua_State *L)
                       CREATE_NO_WINDOW | CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT,
                       NULL, directory[0] ? directory : NULL, &startup, &info)) {
     code = GetLastError();
+    CloseHandle(ready);
     CloseHandle(read_end);
     CloseHandle(write_end);
     CloseHandle(null_input);
@@ -223,6 +369,7 @@ static int l_proc_start(lua_State *L)
       code = pending ? GetLastError() : ERROR_OUTOFMEMORY;
       free(pending);
       CloseHandle(sender);
+      CloseHandle(ready);
       CloseHandle(read_end);
       TerminateProcess(info.hProcess, 1);
       CloseHandle(info.hThread);
@@ -246,6 +393,7 @@ static int l_proc_start(lua_State *L)
       slot->pid = info.dwProcessId;
       slot->job = job;
       slot->output = read_end;
+      slot->ready = ready;
       slot->input = interactive ? sender : NULL;
       slot->cancelled = 0;
       break;
@@ -257,6 +405,7 @@ static int l_proc_start(lua_State *L)
     TerminateProcess(info.hProcess, 1);
     CloseHandle(info.hThread);
     CloseHandle(info.hProcess);
+    CloseHandle(ready);
     CloseHandle(read_end);
     if (job != NULL) CloseHandle(job);
     lua_pushnil(L);
@@ -271,6 +420,7 @@ static int l_proc_start(lua_State *L)
     TerminateProcess(info.hProcess, 1);
     CloseHandle(info.hThread);
     CloseHandle(slot->output);
+    CloseHandle(slot->ready);
     if (slot->input) CloseHandle(slot->input);
     CloseHandle(slot->process);
     if (slot->job != NULL) CloseHandle(slot->job);

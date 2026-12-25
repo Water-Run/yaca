@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-22
+Date: 2026-12-25
 File: protocol_cases.lua
 Description: Exercise provider completion boundaries and error handling with deterministic response bytes. No secrets, files or external services are used.
 ]]
@@ -144,6 +144,199 @@ test("usage counter validation", function()
         equal(b.cached, a.cached)
         equal(b.input, 12 + (a.cached or 0))
     end
+end)
+
+-- Compatible services close a correct reply in several ways. Accept the known ones without accepting a damaged one.
+--@param none Uses one synthetic list call or text reply for each dialect.
+--@return nil No return value.
+--@error Rejects a discarded complete reply, a merged parallel call or a call from a stream with a lost fragment.
+test("compatible stream dialects", function()
+    -- Wrap one choice object in a stream record.
+    --@param choice string JSON choice.
+    --@return string Complete SSE record.
+    local function record(choice) return 'data: {"choices":[' .. choice .. ']}\n\n' end
+    -- Describe one streamed tool call part.
+    --@param index string JSON index field with its trailing comma, or an empty string.
+    --@param id string Call identifier.
+    --@param name string Function name.
+    --@return string JSON choice carrying the part.
+    local function part(index, id, name)
+        return '{"delta":{"tool_calls":[{' .. index .. '"id":"' .. id .. '","function":{"name":"' .. name
+            .. '","arguments":"{}"}}]}}'
+    end
+    local done, text = "data: [DONE]\n\n", record('{"delta":{"content":"hi"}}')
+    local stop = record('{"delta":{},"finish_reason":"stop"}')
+    for label, bytes in pairs({
+        trailing = text .. stop .. record('{"delta":{"content":""},"finish_reason":null}') .. done,
+        repeated = text .. stop .. stop .. done,
+        eos = text .. record('{"delta":{},"finish_reason":"eos"}') .. done,
+    }) do
+        local reply, why = complete("openai", bytes)
+        equal(assert(reply, label .. ": " .. tostring(why)).text, "hi")
+        equal(reply.stop_reason, "end")
+    end
+    local finish = record('{"delta":{},"finish_reason":"tool_calls"}') .. done
+    equal(#assert(complete("openai", record(part('"index":0,', "a", "list")) .. stop .. done)).tool_calls, 1)
+    for _, index in ipairs({ "", '"index":0,' }) do
+        local calls = assert(complete("openai", record(part(index, "a", "list")) .. record(part(index, "b", "read")) .. finish)).tool_calls
+        assert(#calls == 2 and calls[1].id == "a" and calls[2].id == "b" and calls[2].name == "read")
+    end
+    assert(not complete("openai", text .. stop .. text .. done), "text after the end")
+    assert(not complete("openai", record(part('"index":0,', "a", "list")) .. done), "no reason")
+    assert(not complete("openai", record(part('"index":0,', "a", "list")) .. record(part('"index":2,', "c", "list")) .. finish), "gap")
+    assert(not complete("openai", record(part('"index":0,', "a", "list")) .. record(part('"index":1,', "b", "list"))
+        .. record(part('"index":1,', "c", "list")) .. finish), "changed id")
+end)
+
+-- Build a stream holding signed thinking, text and one tool call.
+--@param signature string Opaque value issued by the service.
+--@param id string Tool call identifier.
+--@return string Complete Messages stream.
+local function thoughtful(signature, id)
+    local rows = {
+        { type = "content_block_start", index = 0, content_block = { type = "thinking", thinking = "", signature = "" } },
+        { type = "content_block_delta", index = 0, delta = { type = "thinking_delta", thinking = "plan" } },
+        { type = "content_block_delta", index = 0, delta = { type = "signature_delta", signature = signature } },
+        { type = "content_block_stop", index = 0 },
+        { type = "content_block_start", index = 1, content_block = { type = "text", text = "" } },
+        { type = "content_block_delta", index = 1, delta = { type = "text_delta", text = "Looking." } },
+        { type = "content_block_stop", index = 1 },
+        { type = "content_block_start", index = 2, content_block = { type = "tool_use", id = id, name = "list", input = json.object() } },
+        { type = "content_block_delta", index = 2, delta = { type = "input_json_delta", partial_json = '{"path":"."}' } },
+        { type = "content_block_stop", index = 2 },
+        { type = "message_delta", delta = { stop_reason = "tool_use" } }, { type = "message_stop" },
+    }
+    for i, row in ipairs(rows) do rows[i] = "data: " .. json.encode(row) .. "\n\n" end
+    return table.concat(rows)
+end
+
+-- Drive one tool conversation through the Messages adapter and inspect what it sends.
+--@param none Uses a synthetic service that records every body.
+--@return nil No return value.
+--@error Rejects lost reasoning, reasoning returned to another scope, a missing cache mark or a stuck conversation.
+test("signed thinking and cached prefix", function()
+    local history, compact = require("yaca.agent.history"), require("yaca.agent.compact")
+    local fixed, bodies, refuse = http.request, {}, nil
+    -- Record the body and answer with the configured stream, or refuse replayed thinking once.
+    --@param options table Adapter request.
+    --@return table HTTP response.
+    --@effect Extends the list of request bodies.
+    http.request = function(options)
+        bodies[#bodies + 1] = json.decode(options.body)
+        if refuse and options.body:find('"signature"', 1, true) then
+            return { status = 400, headers = {}, body = refuse }
+        end
+        return fixed(options)
+    end
+    local options = { name = "claude-opus-5-5", endpoint = "https://api.anthropic.com/v1/messages", api_key = marker,
+        protocol = "anthropic", max_tokens = 0, effort = "high" }
+    local definitions = { { name = "list", description = "List", parameters = json.object({ type = "object" }) } }
+    local messages = { { role = "user", content = "look" } }
+    -- Request one decision and store it with a result for each call.
+    --@param signature string Signature of the simulated thinking.
+    --@param system string|nil Instructions, the usual fixture when omitted.
+    --@return table Decoded body of the last request.
+    --@effect Extends the conversation.
+    local function step(signature, system)
+        body, status, stride = thoughtful(signature, "id-" .. signature), 200, 4096
+        local reply = assert(model.complete(options, system or "fixture", messages, definitions, {}))
+        for _, result in ipairs(assert(history.append(messages, reply))) do result.content = "ok" end
+        return bodies[#bodies]
+    end
+    -- Walk through the conversation while the recording transport is installed.
+    --@param none Uses the captured conversation and options.
+    --@return nil No return value.
+    --@effect Extends the conversation and the list of bodies.
+    --@error Raises on the first unexpected request, after which the transport is restored.
+    local ok, why = pcall(function()
+        local first = step("one")
+        equal(first.max_tokens, 64000)
+        equal(first.thinking.type, "adaptive")
+        equal(first.output_config.effort, "high")
+        equal(first.system[1].cache_control.type, "ephemeral")
+        equal(first.messages[1].content[1].cache_control.type, "ephemeral")
+        local second = step("two")
+        local kept = second.messages[2].content
+        equal(#kept, 3)
+        assert(kept[1].type == "thinking" and kept[1].thinking == "plan" and kept[1].signature == "one")
+        assert(kept[2].text == "Looking." and kept[3].type == "tool_use" and kept[3].input.path == ".")
+        assert(not kept[3].cache_control and second.messages[3].content[1].cache_control)
+        equal(#step("three").messages[4].content, 3)
+        -- New instructions invalidate every older block. Those written afterwards return again.
+        equal(#step("four", "changed").messages[6].content, 2)
+        local fifth = step("five", "changed")
+        assert(#fifth.messages[6].content == 2 and #fifth.messages[8].content == 3)
+        -- A reply under the first instructions cannot bring back blocks from before the change.
+        equal(#step("six").messages[4].content, 2)
+        -- A service that refuses the blocks gets the same decision without them, once.
+        refuse = '{"type":"error","error":{"message":"messages.11.content.0: Invalid `signature` in `thinking` block."}}'
+        local count = #bodies
+        step("seven")
+        equal(#bodies, count + 2)
+        for _, item in ipairs(bodies[#bodies].messages) do
+            for _, block in ipairs(item.content) do assert(block.type ~= "thinking") end
+        end
+        refuse = nil
+        local size = compact.estimate(messages)
+        messages[#messages - 1].continuation = nil
+        assert(compact.estimate(messages) <= size)
+        options.name, options.effort = "claude-haiku-4-5", "high"
+        local old = step("eight")
+        assert(not old.thinking and not old.output_config and old.max_tokens == 64000)
+        options.name, options.effort = "claude-sonnet-4-20250514", "default"
+        equal(step("nine").max_tokens, 8192)
+        -- A private request without tools carries neither thinking nor a cache mark.
+        body = '{"type":"message","role":"assistant","content":[{"type":"text","text":"A"}],"stop_reason":"end_turn"}'
+        messages[#messages + 1] = { role = "assistant", content = " \n" }
+        messages[#messages + 1] = { role = "user", content = "next" }
+        assert(model.complete(options, "fixture", messages, {}, {}))
+        local plain = bodies[#bodies]
+        equal(plain.system, "fixture")
+        assert(not json.encode(plain):find("cache_control", 1, true) and not json.encode(plain):find('"signature"', 1, true))
+        equal(plain.messages[#plain.messages - 1].content[1].text, "(no reply)")
+    end)
+    http.request = fixed
+    assert(ok, why)
+end)
+
+-- Give short private requests room to reason and count what follows the last reported input.
+--@param none Uses connection rows without contacting a service.
+--@return nil No return value.
+--@error Rejects a level the service does not offer, an output limit consumed by reasoning or a late compaction.
+test("private request effort and pending input", function()
+    local catalog, compact, btw = require("yaca.providers.catalog"), require("yaca.agent.compact"), require("yaca.agent.btw")
+    for index, level in pairs({ [1] = "off", [2] = "off", [3] = "low", [4] = "low", [5] = "low", [8] = "off",
+        [9] = "default", [10] = "low", [12] = "default" }) do
+        equal(catalog.light_effort(catalog.defaults(index)), level, catalog.rows[index].title)
+    end
+    local own = { protocol = "openai", endpoint = "http://127.0.0.1:8080/v1/chat/completions", model = "local", effort = "default" }
+    equal(catalog.light_effort(own), "default")
+    own.effort = "high"
+    equal(catalog.light_effort(own), "low")
+    local original, seen = model.complete, nil
+    -- Capture the options of a side question without sending it.
+    --@param options table Request options.
+    --@return table Synthetic answer.
+    --@effect Stores the options.
+    model.complete = function(options)
+        seen = options
+        return { text = "answer", tool_calls = {}, stop_reason = "end", usage = {} }
+    end
+    local settings = catalog.defaults(4)
+    settings.api_key, settings.proxy, settings.timeout, settings.context_window = marker, "", 10, 128000
+    -- Accept the streamed text and the final answer.
+    --@param none Arguments are ignored.
+    --@return nil No return value.
+    local function ignore() end
+    local ok, why = pcall(btw.ask, {}, settings, {}, "", "question", ignore, ignore)
+    model.complete = original
+    assert(ok and why, why)
+    assert(seen.max_tokens == btw.OUTPUT and seen.effort == "low")
+    local session = { last_input = 700, messages = { { role = "user", content = "a" }, { role = "assistant", content = "b" },
+        { role = "user", content = "c" }, { role = "assistant", content = "", tool_calls = { { id = "x", name = "read", arguments = "{}" } } },
+        { role = "tool", tool_call_id = "x", name = "read", content = ("x"):rep(900) } } }
+    assert(not compact.needed({ last_input = 700, messages = { table.unpack(session.messages, 1, 3) } }, 1200, 0))
+    assert(compact.needed(session, 1200, 0), "a result after the last request was not counted")
 end)
 
 http.request = transport

@@ -299,8 +299,10 @@ Setting          Description
 ===============  ===========================================================
 Context length   Tokens the model can take at once. Set it to the model's
                  capacity. The default is 128,000.
-Max output       Token limit for one reply. With 0, the OpenAI protocol
-                 uses the server default and the Anthropic protocol 8,192.
+Max output       Token limit for one reply, including reasoning. With 0,
+                 the OpenAI protocol uses the server default. The
+                 Anthropic protocol uses 64,000 for Claude 4.5 and later
+                 and 8,192 for other models.
 Timeout          Seconds to wait for a response. The default is 300.
 HTTP proxy       For example ``127.0.0.1:7890``. Leave blank to connect
                  directly.
@@ -625,8 +627,9 @@ Tool                         Purpose
 ``list``                     List names, sizes and modification times.
 ``read``                     Read text by line. Large files can be read
                              from a given line.
-``search``                   Find files by name or content. Content
-                             searches skip files over 2 MiB.
+``search``                   Find files by name or content, with regular
+                             expressions if needed. Content searches in a
+                             folder skip files over 2 MiB.
 ``write``, ``edit``          Create or overwrite files, or replace text.
 ``rename``, ``delete``       Rename, move or delete files and empty folders.
 ===========================  ===============================================
@@ -641,11 +644,11 @@ file leaves the line endings elsewhere unchanged. If the new text can't
 be represented in the original encoding, yaca refuses to write it.
 Existing files can be edited or overwritten up to 32 MiB.
 
-The second is file size. Content searches with ``search`` skip files
-over 2 MiB. For a larger log, give the file name and have the agent read
-it in sections, or have it write a Lua script. Consecutive identical
-lines are combined before they go to the model, with the line numbers
-and count. The chat still keeps every line.
+The second is file size. When ``search`` looks through a folder, it skips
+files over 2 MiB. Given the name of one file, it accepts up to 16 MiB. For
+a larger log, have the agent read it in sections or write a Lua script.
+Consecutive identical lines are combined before they go to the model, with
+the line numbers and count. The chat still keeps every line.
 
 6.2 Command Prompt and PowerShell
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

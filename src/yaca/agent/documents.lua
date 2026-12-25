@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-22
+Date: 2026-12-25
 File: documents.lua
 Description: Lossless whole-document writes and exact replacements for agent tools. Decoded matches keep unrelated Windows line endings, signatures and untouched text intact.
 ]]
@@ -128,7 +128,7 @@ function M.publish(path, args, cancelled)
         local ok, err = fsx.mkdirs(util.dirname(path))
         if not ok then return nil, tostring(err) end
     end
-    local ok, err = native.fs_write(path, encoded, not entry, before and native.sha256(before), selection)
+    local ok, err = native.fs_write(path, encoded, not entry, before and native.sha256(before), selection, true)
     if not ok then return nil, tostring(err) end
     return #encoded, count
 end

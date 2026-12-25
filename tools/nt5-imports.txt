@@ -85,6 +85,7 @@ gdi32.dll StretchDIBits
 gdi32.dll TextOutW
 kernel32.dll AreFileApisANSI
 kernel32.dll AssignProcessToJobObject
+kernel32.dll CancelIo
 kernel32.dll CloseHandle
 kernel32.dll CompareFileTime
 kernel32.dll CopyFileW
@@ -96,6 +97,7 @@ kernel32.dll CreateFileW
 kernel32.dll CreateJobObjectA
 kernel32.dll CreateJobObjectW
 kernel32.dll CreateMutexW
+kernel32.dll CreateNamedPipeW
 kernel32.dll CreatePipe
 kernel32.dll CreateProcessW
 kernel32.dll CreateThread
@@ -143,6 +145,7 @@ kernel32.dll GetModuleFileNameW
 kernel32.dll GetModuleHandleA
 kernel32.dll GetModuleHandleW
 kernel32.dll GetOEMCP
+kernel32.dll GetOverlappedResult
 kernel32.dll GetProcAddress
 kernel32.dll GetProcessHeap
 kernel32.dll GetProcessTimes
@@ -532,4 +535,5 @@ ws2_32.dll ioctlsocket
 ws2_32.dll recv
 ws2_32.dll select
 ws2_32.dll send
+ws2_32.dll setsockopt
 ws2_32.dll socket
