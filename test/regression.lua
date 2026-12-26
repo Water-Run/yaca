@@ -77,7 +77,7 @@ add("terminal", "CMD 与可用的 PowerShell 会话", "private", "terminal", "",
 add("legacy-package", "旧系统导入、核心工具及完整图文界面", "desktop", "legacy_package", folder .. "/legacy", "Legacy package PASS", 350)
 add("staging", "候选程序版本资源与暂存目录一致", "desktop", "staging", "", "Candidate version guard PASS")
 add("legacy-child", "无便携目录时传递 64 KiB 至 2 MiB 脚本", "private", "legacy_child", "", "Legacy Lua pipe PASS", 80)
-add("transport", "旧系统 HTTP 和模型流式调用", "private", "transport", "", "anthropic cut PASS", 120)
+add("transport", "旧系统 HTTP 和模型流式调用", "private", "transport", "", "anthropic lost PASS", 120)
 add("queued-model", "排队任务使用已确认的连接", "desktop", "exequeue", "", "queued route PASS")
 add("argument-budget", "两种协议的大参数保存后可重开", "desktop", "exebroad", "", "Both protocols reopened PASS", 150)
 add("guard-backup", "原件损坏时保留可读备份", "desktop", "backup_integrity", "", "Readable backup PASS")

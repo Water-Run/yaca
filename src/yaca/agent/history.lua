@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-25
+Date: 2026-12-26
 File: history.lua
 Description: Keeps each assistant tool batch paired with its results, including on disk during execution and after reopening an interrupted conversation.
 ]]
@@ -63,6 +63,21 @@ function M.model_text(message)
     return page.view
 end
 
+-- What the model is told after a reply that reached the output limit. Sent with the request, never saved.
+M.CONTINUE = "[yaca] Your last reply reached the output limit and was cut off. Continue exactly where it stopped, "
+    .. "without repeating what is already there. A tool call that was being written did not run: issue it again with less "
+    .. "content, for example write the first part of a long file and add the rest with append=true."
+
+-- Tell whether a cut-off reply continues without a new message from the user.
+--@param messages table Ordered model messages.
+--@param index integer Position of the message to examine.
+--@return boolean True when the wire form needs M.CONTINUE after this message.
+function M.resumes(messages, index)
+    local message, following = messages[index], messages[index + 1]
+    return message.role == "assistant" and message.truncated == true and #(message.tool_calls or {}) == 0
+        and (following == nil or following.role ~= "user")
+end
+
 -- Validate the identity of every call before any part of this batch can run.
 --@param calls table Ordered tool calls from a model reply or a saved assistant message.
 --@return boolean|nil True for distinct nonempty ids and usable names and argument strings.
@@ -78,6 +93,27 @@ local function validate(calls)
         seen[call.id] = true
     end
     return true
+end
+
+-- Give every call of a new reply its own id. Some compatible services number each call alike, others deliver one
+-- call twice.
+--@param reply table Completed model reply with an ordered tool_calls list.
+--@return nil No return value.
+--@effect Drops exact repetitions and renames other calls that share an id. Replies returned to their service from
+-- original blocks stay unchanged, because the results must name the ids in those blocks.
+function M.settle(reply)
+    if type(reply.continuation) == "table" then return end
+    local seen, kept = {}, {}
+    for _, call in ipairs(reply.tool_calls) do
+        local earlier = seen[call.id]
+        if not earlier or earlier.name ~= call.name or earlier.arguments ~= call.arguments then
+            local id, number = call.id, 2
+            while seen[id] do id, number = call.id .. "_" .. number, number + 1 end
+            call.id = id
+            seen[id], kept[#kept + 1] = call, call
+        end
+    end
+    reply.tool_calls = kept
 end
 
 -- Text of a reserved result, which also marks a call that is still running.

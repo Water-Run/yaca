@@ -50,6 +50,7 @@ for _, row in ipairs(cases) do
             local reviewer, request = f.request()
             assert(not request.tools and #request.messages == 2 and request.messages[2].content:find("One local test action", 1, true))
             assert(request.messages[2].content:find("review-proof.txt", 1, true))
+            assert(not request.messages[2].content:find("Earlier requests", 1, true))
             assert(not native.fs_stat(marker))
             local body = f.stream("openai", row[2], scenario == "tool" and calls or nil, scenario == "incomplete")
             if scenario == "stop" or scenario == "inspect" then

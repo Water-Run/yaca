@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-21
+Date: 2026-12-26
 File: tabs.lua
 Description: Document strip for the Win32 shell. Each page owns its child windows, focus and callbacks. A narrow window scrolls the strip without destroying hidden documents.
 ]]
@@ -179,6 +179,17 @@ end
 --@effect Keeps the navigation controls in their own sibling batch.
 function M.layout(deck)
     native.ui_layout(deck.root, arrange, deck)
+end
+
+-- Give a page that has not been shown yet the size it will have in front. A text control that is filled while it
+-- is only a few pixels wide wraps every character, which takes seconds for a long conversation on a slow computer.
+--@param tab table Page before its first selection.
+--@return nil No return value.
+--@effect Resizes the hidden page. Selecting it corrects any remaining difference.
+function M.fit(tab)
+    local deck = tab.deck
+    local w, h = native.ui_size(deck.active and deck.active.page or deck.root)
+    native.ui_move(tab.page, 0, 0, math.max(kit.px(320), w), math.max(kit.px(240), h))
 end
 
 -- Switch documents without sending a message, saving settings or stealing another tab's task.

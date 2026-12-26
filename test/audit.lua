@@ -289,4 +289,11 @@ test("console output cut inside a character", function()
     equal(codec.unfinished(legacy), 0)
     for cut = 1, #legacy - 1 do equal(codec.unfinished("dir: " .. legacy:sub(1, cut)), cut % 2) end
     equal(codec.console("第一行正常\n" .. legacy .. "\n第三行正常"), "第一行正常\n找不到文件\n第三行正常")
+    -- A UTF-8 script that prints an argument in the code page writes both on one line.
+    local text, mixed = codec.console("已添加 [1] " .. native.text_ansi("买牛奶", 936) .. " 完成\n完成\n")
+    equal(text, "已添加 [1] 买牛奶 完成\n完成\n")
+    equal(mixed, true)
+    text, mixed = codec.console(legacy .. ": " .. native.text_ansi("乗客", 936) .. "\n已添加\n")
+    equal(text, "找不到文件: 乗客\n已添加\n")
+    equal(mixed, false)
 end)

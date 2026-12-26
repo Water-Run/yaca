@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-25
+Date: 2026-12-26
 File: json.lua
 Description: Small JSON encoder and decoder for model protocols and public release responses. Arrays and objects created empty can be marked explicitly so they keep their JSON type.
 ]]
@@ -46,11 +46,21 @@ local function escape_character(character)
     return ESCAPES[character] or string.format("\\u%04x", character:byte())
 end
 
+--@metatable memory Escaped long strings of the last encoding made for an owner, such as the first message of a conversation.
+--@field __mode string Fixed "k": the strings are released together with their owner.
+local memory = setmetatable({}, { __mode = "k" })
+-- Strings escaped for the owner's previous encoding, and those used so far in the current one.
+local earlier, current
+
 -- Encode a Lua string as a JSON string literal.
 --@param value string UTF-8 text.
 --@return string Quoted and escaped JSON string.
+--@effect Remembers a long string while an encoding for an owner is under way.
 local function encode_string(value)
-    return '"' .. value:gsub('[%c"\\]', escape_character) .. '"'
+    if not current or #value < 128 then return '"' .. value:gsub('[%c"\\]', escape_character) .. '"' end
+    local text = current[value] or earlier[value] or '"' .. value:gsub('[%c"\\]', escape_character) .. '"'
+    current[value] = text
+    return text
 end
 
 -- Decide whether a table encodes as an array.
@@ -138,11 +148,16 @@ end
 
 -- Encode a Lua value as compact JSON text.
 --@param value any Value to encode.
+--@param owner table|nil Long-lived table that stands for a series of similar encodings, such as the first message
+-- of a conversation. The escaped form of long strings is kept until the owner's next encoding.
 --@return string JSON text.
 --@error Raises an error for unsupported values.
-function M.encode(value)
+function M.encode(value, owner)
     local out = {}
+    earlier, current = owner and (memory[owner] or {}), owner and {}
     encode_value(value, out, 0)
+    if owner then memory[owner] = current end
+    earlier, current = nil, nil
     return table.concat(out)
 end
 

@@ -1,6 +1,6 @@
 /*
 Author: WaterRun
-Date: 2026-12-25
+Date: 2026-12-26
 File: fs.c
 Description: UTF-8 file system and system information functions built on wide-character Win32 APIs, so non-ASCII paths work on every supported Windows version.
 */
@@ -252,29 +252,30 @@ static int close_reader(lua_State *L)
   return luaL_fileresult(L, fclose(reader->f) == 0, NULL);
 }
 
-/* Lua: fs_open_read(path) opens a Unicode path for bounded sequential binary reads.
+/* Open a Unicode path as a standard Lua file.
  * @param L lua_State* State holding the UTF-8 file name.
+ * @param mode const_WCHAR* Open mode of the C library.
  * @return int result One Lua file handle, or nil, an error message and errno.
- * @effect Opens the file read-only without translating CRLF or treating Ctrl-Z as EOF.
+ * @effect Opens the file, creating or emptying it when the mode says so.
  * @ownership The returned file closes explicitly, at Lua scope exit or during collection.
  * @error Raises for an invalid path or userdata allocation failure.
  */
-static int l_fs_open_read(lua_State *L)
+static int open_stream(lua_State *L, const WCHAR *mode)
 {
   luaL_Stream *reader = (luaL_Stream *)lua_newuserdatauv(L, sizeof(*reader), 0);
   WCHAR *path;
   int code;
   reader->f = NULL;
   reader->closef = NULL;
-  /* @metatable LUA_FILEHANDLE Standard Lua I/O operations for this read-only stream.
-   * @field __index table File methods, including read and close.
+  /* @metatable LUA_FILEHANDLE Standard Lua I/O operations for this stream.
+   * @field __index table File methods, including read, write and close.
    * @field __close function Releases the stream at the end of a to-be-closed scope.
    * @field __gc function Releases a still-open stream when collected.
    * @field __tostring function Reports the file's identity or closed state.
    */
   luaL_setmetatable(L, LUA_FILEHANDLE);
   path = storage_path(yaca_check_wide(L, 1));
-  reader->f = _wfopen(path, L"rb");
+  reader->f = _wfopen(path, mode);
   code = errno;
   free(path);
   if (reader->f == NULL) {
@@ -283,6 +284,35 @@ static int l_fs_open_read(lua_State *L)
   }
   reader->closef = close_reader;
   return 1;
+}
+
+/* Lua: fs_open_read(path) opens a Unicode path for bounded sequential binary reads.
+ * @param L lua_State* State holding the UTF-8 file name.
+ * @return int result One Lua file handle, or nil, an error message and errno.
+ * @effect Opens the file read-only without translating CRLF or treating Ctrl-Z as EOF.
+ * @error Raises for an invalid path or userdata allocation failure.
+ */
+static int l_fs_open_read(lua_State *L)
+{
+  return open_stream(L, L"rb");
+}
+
+/* Lua: fs_open(path, mode) opens a Unicode path like io.open, which reads names in the ANSI code page.
+ * @param L lua_State* State holding the UTF-8 file name and one of the modes r, w, a, optionally with + and b.
+ * @return int result One Lua file handle, or nil, an error message and errno.
+ * @effect Opens the file, creating or emptying it when the mode says so.
+ * @error Raises for an invalid path or mode.
+ */
+static int l_fs_open(lua_State *L)
+{
+  const char *mode = luaL_checkstring(L, 2);
+  size_t length = strlen(mode);
+  WCHAR wide[4] = {0};
+  size_t index;
+  luaL_argcheck(L, length > 0 && length < 4 && strchr("rwa", mode[0]) != NULL
+    && strspn(mode + 1, "+") + strspn(mode + 1 + strspn(mode + 1, "+"), "b") == length - 1, 2, "invalid mode");
+  for (index = 0; index < length; index++) wide[index] = (WCHAR)mode[index];
+  return open_stream(L, wide);
 }
 
 /* Writes all bytes to an open handle.
@@ -1619,6 +1649,7 @@ static const luaL_Reg fs_functions[] = {
   {"fs_read", l_fs_read},
   {"fs_read_at", l_fs_read_at},
   {"fs_open_read", l_fs_open_read},
+  {"fs_open", l_fs_open},
   {"fs_write", l_fs_write},
   {"fs_checkpoint", l_fs_checkpoint},
   {"fs_locked", l_fs_locked},

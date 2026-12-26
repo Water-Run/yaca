@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-25
+Date: 2026-12-26
 File: tool_process.lua
 Description: Exercise regular expression search, command validation, bounded process output, metadata of edited files and the independent review request on a real event loop, in a disposable directory without network access.
 ]]
@@ -218,6 +218,53 @@ test("long and mixed process output", function()
     end)
 end)
 
+-- Commands see the system the user sees, and their output reaches the model without terminal codes.
+--@param none Runs short commands on this computer.
+--@return nil No return value.
+--@effect Starts two short processes in the test folder.
+--@error Rejects a 32-bit shell on 64-bit Windows, escape sequences, or progress lines kept or dropped silently.
+test("native shell and plain output", function()
+    local codec = require("yaca.text")
+    equal(codec.plain("\27[31;1mError\27[0m: \27]0;title\7done\27(B\r\nnext"), "Error: done\nnext")
+    equal(codec.plain("\27]8;;http://x\27\\link\27]8;;\27\\"), "link")
+    equal(codec.plain("1%\r2%\r3%\r4%\r5%\r100% done\r\nok"), "[5 earlier states of this line omitted]\n100% done\nok")
+    equal(codec.plain("old\rnew\r\n"), "old\rnew\n")
+    local path = (native.env_get("SystemRoot") or "C:\\Windows") .. "\\System32\\cmd.exe"
+    local wide = native.sys_info().wow64 and native.sys_info().major >= 6
+    assert((tools.system_path(path) ~= path) == wide)
+    equal(tools.system_path("C:\\Program Files\\PowerShell\\7\\pwsh.exe"), "C:\\Program Files\\PowerShell\\7\\pwsh.exe")
+    -- Ask the shell itself.
+    --@param none Uses the selected command interpreter.
+    --@return nil No return value.
+    --@effect Starts two commands.
+    --@error Raises on the wrong architecture or remaining terminal codes.
+    drive(function()
+        local text = tools.exec.run(context, { command = "echo %PROCESSOR_ARCHITECTURE%" })
+        assert((text:find("x86", 1, true) == nil) == wide, text)
+        assert(native.fs_write(util.join(folder, "colors.txt"), "\27[32mgreen\27[0m\r\n"))
+        text = tools.exec.run(context, { command = "type colors.txt" })
+        assert(text:find("green", 1, true) == 1 and not text:find("\27", 1, true), text)
+    end)
+end)
+
+-- The model learns how a bundled module works on request, or from the failure of its script.
+--@param none Runs scripts inside this process.
+--@return nil No return value.
+--@error Rejects a module without a note, a note for a missing module or a failure without the note.
+test("script module notes", function()
+    local manual = require("yaca.agent.scriptlib.manual")
+    local names = require("yaca.agent.scriptlib").names()
+    local known = { fs = true }
+    for _, name in ipairs(names) do known[name] = true assert(manual[name], "no note for " .. name) end
+    for name in pairs(manual) do assert(known[name], "note for a missing module: " .. name) end
+    local text, failed = tools.lua.run(context, { code = 'help("csv") help()' })
+    assert(not failed and text:find("csv: parse", 1, true) and text:find("sqlite", 1, true), text)
+    text, failed = tools.lua.run(context, { code = 'for _, f in ipairs(fs.list(".")) do print(f:match("x")) end' })
+    assert(failed and text:find("[usage] fs:", 1, true) and text:find("not of strings", 1, true), text)
+    text, failed = tools.lua.run(context, { code = 'require("csv").read("a")' })
+    assert(failed and text:find("[usage] csv:", 1, true) and not text:find("[usage] fs:", 1, true), text)
+end)
+
 -- Editing a configuration file must not publish it to other accounts or drop what Windows stores beside it.
 --@param none Uses one file with a restricted access list, two attributes and a named stream.
 --@return nil No return value.
@@ -299,4 +346,60 @@ test("independent review leaves room to reason", function()
     equal(verdict, "allow")
     equal(options.effort, "low")
     assert(options.max_tokens >= 2048 and limits.max_bytes >= 512 * 1024)
+end)
+
+-- The C library reads names in the ANSI code page. Scripts write UTF-8, and tool results show it.
+--@param none Runs scripts in this process.
+--@return nil No return value.
+--@effect Creates and removes files whose names need Unicode, and starts one short command.
+--@error Rejects a name that is misread, a wrong mode, changed error reports or a file left open.
+test("scripts open files with any name", function()
+    local text, failed = tools.lua.run({ workspace = folder }, { code = [[
+        local name = "站点 Ω.txt"
+        local f = assert(io.open(name, "wb"))
+        assert(io.type(f) == "file" and f:write("一\r\n二\n三"))
+        f:close()
+        print(fs.stat(name).size, fs.read(name) == "一\r\n二\n三")
+        local list = {}
+        for line in io.lines(name) do list[#list + 1] = line end
+        print(table.concat(list, "|"))
+        for number, rest in io.lines(name, 3, "a") do print(number, #rest) break end
+        f = assert(io.open(name, "a+"))
+        f:write("!")
+        f:seek("set")
+        print(#f:read("a"))
+        f:close()
+        print(io.open("没有.txt"))
+        print(pcall(io.lines, "没有.txt"))
+        print(pcall(io.open, name, "x"))
+        print(pcall(io.open, name, "rb+x"))
+        assert(os.rename(name, "改名 Ω.txt"))
+        print(fs.stat(name) == nil, os.remove("改名 Ω.txt"), fs.stat("改名 Ω.txt") == nil)
+        print(os.remove("没有.txt"))
+        print(os.getenv("NO_SUCH_VALUE"), utf8.len(os.getenv("PATH")) ~= nil)
+        local p = io.popen("echo ready")
+        print(p:read("l"), p:close())
+        print(io.output() == io.stdout, io.input() == io.stdin)]] })
+    assert(not failed, text)
+    local lines = util.lines(text)
+    equal(lines[1], "12\ttrue")
+    equal(lines[2], "一|二|三")
+    equal(lines[3], "一\t8")
+    equal(lines[4], "12")
+    assert(lines[5]:find("^nil\t没有.txt: .+\t2$"), lines[5])
+    assert(lines[6]:find("^false\t.*没有.txt: "), lines[6])
+    assert(lines[7]:find("^false\t.*invalid mode") and lines[8]:find("^false\t.*invalid mode"), text)
+    equal(lines[9], "true\ttrue\ttrue")
+    assert(lines[10]:find("^nil\t没有.txt: "), lines[10])
+    equal(lines[11], "nil\ttrue")
+    assert(lines[12]:find("^ready"), lines[12])
+    equal(lines[13], "true\ttrue")
+    -- A command keeps its Chinese text wherever the code page has it.
+    if require("yaca.text").encode("中文", "ANSI") then
+        text = tools.lua.run({ workspace = folder }, { code = [[
+            local path = '"' .. workspace .. '\\命令中文"'
+            io.popen("md " .. path):close()
+            print(fs.stat("命令中文").dir, os.execute("rd " .. path))]] })
+        assert(text:find("true\ttrue", 1, true), text)
+    end
 end)

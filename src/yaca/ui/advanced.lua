@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-25
+Date: 2026-12-26
 File: advanced.lua
 Description: Bilingual text of the guide topics about working with yaca: a routine for on-site work, older Windows releases, the course of a task, long conversations and their files, and copying from replies. The handbook module numbers and assembles the topics.
 ]]
@@ -91,12 +91,13 @@ Windows XP 和 Windows Server 2003 通常没有 PowerShell，Windows 7 自带的
 用来核对。
 
 ## 64 位 Windows 上的文件和注册表视图
-yaca 是 32 位程序，它的文件工具和它启动的命令都在 32 位视图中工作。在 64 位
-Windows 上，访问 `C:\Windows\System32` 时多数文件会被转到
-`C:\Windows\SysWOW64`，注册表的 `HKLM\SOFTWARE` 会被转到
-`HKLM\SOFTWARE\WOW6432Node`。检查 64 位程序的配置时，可以要求通过
-`%SystemRoot%\Sysnative\cmd.exe` 运行命令，以 64 位视图查看。这一路径适用于
-Windows Vista 及以后的 64 位系统。
+yaca 是 32 位程序。在 64 位 Windows 上，它的文件工具访问
+`C:\Windows\System32` 时，多数文件会被转到 `C:\Windows\SysWOW64`；要读取原位置的
+文件，把路径写成 `C:\Windows\Sysnative`。命令由 64 位的命令解释器运行，看到的是
+原来的 `System32` 和注册表，`bcdedit`、`pnputil` 等只有 64 位版本的工具也可以使用。
+这适用于 Windows Vista 及以后的 64 位系统；64 位的 Windows XP 和 Windows Server
+2003 仍以 32 位视图运行命令，注册表的 `HKLM\SOFTWARE` 会被转到
+`HKLM\SOFTWARE\WOW6432Node`。
 
 ## 内存、磁盘与网络共享
 物理内存不超过 1 GB 时，程序提示模型分页读取大文件、控制输出长度。旧硬盘、
@@ -129,13 +130,14 @@ encoding in your request, for example "read backup.log as GBK". The
 **View code/text** status line shows the detected encoding.
 
 ## File and registry views on 64-bit Windows
-yaca is a 32-bit program, so its file tools and the commands it starts work in
-the 32-bit view. On 64-bit Windows, most requests for `C:\Windows\System32`
-are redirected to `C:\Windows\SysWOW64`, and the registry key `HKLM\SOFTWARE`
-is redirected to `HKLM\SOFTWARE\WOW6432Node`. To inspect the settings of a
-64-bit program, ask for commands to run through
-`%SystemRoot%\Sysnative\cmd.exe`, which sees the 64-bit view. This path is
-available on 64-bit Windows Vista and later.
+yaca is a 32-bit program. On 64-bit Windows, most requests of its file tools
+for `C:\Windows\System32` are redirected to `C:\Windows\SysWOW64`; name
+`C:\Windows\Sysnative` to read the original location. Commands run in 64-bit
+shells, which see the real `System32` and registry and can use tools that
+exist only in 64-bit form, such as `bcdedit` and `pnputil`. This applies to
+64-bit Windows Vista and later. On 64-bit Windows XP and Windows Server 2003,
+commands still run in the 32-bit view, where the registry key `HKLM\SOFTWARE`
+is redirected to `HKLM\SOFTWARE\WOW6432Node`.
 
 ## Memory, disks and network shares
 With 1 GB of physical memory or less, yaca asks the model to read large files
@@ -162,11 +164,15 @@ the direction is clear.
 操作确实执行过。操作失败时，模型会看到错误信息，通常能够自行修正参数再试。
 
 ## 内置的界限
-- 一轮任务最多向模型请求 80 次，可在 `config.ini` 的 `[Agent] MaxSteps` 中改为
+- 一轮任务最多向模型请求 300 次，可在 `config.ini` 的 `[Agent] MaxSteps` 中改为
   1 至 1000。达到上限时任务停下，对话状态显示 **可继续**。
-- 服务暂时不可用（HTTP 408、429、500、502、503、504 或 529），且答复尚未开始
-  时，程序等待片刻后自动重试，最多两次。很快就连接失败、请求还没有发出时也是
-  如此。等待期间可以停止任务。
+- 连接中断、服务暂时不可用（HTTP 408、429、500、502、503、504 或 529）或答复没有
+  完整到达时，程序等待片刻后重新请求，已显示的半截答复会撤去。任务已有进展时
+  最多重试七次，前后约一分半钟；刚开始时次数较少，以便尽早发现地址填写错误。
+  等待期间状态栏显示进度，也可以停止任务。操作只在答复完整到达后执行，所以重试
+  不会重复执行操作。
+- 答复达到输出上限时，模型自动接着写，连续最多三次，此后显示 **答复截断**。
+- 任务进行期间，程序不让电脑自动睡眠，显示器仍可关闭。等待你审批时不作此限制。
 
 停止和继续任务的方法见入门 7.1 和 7.2。
 
@@ -194,13 +200,20 @@ when its step and result appear in the conversation. When an operation fails,
 the model sees the error and can usually correct its arguments and try again.
 
 ## Built-in limits
-- A turn sends at most 80 requests to the model. Change this with
+- A turn sends at most 300 requests to the model. Change this with
   `[Agent] MaxSteps` in `config.ini`, from 1 to 1000. At the limit the task
   stops and the chat shows **Paused**.
-- When the service is temporarily unavailable (HTTP 408, 429, 500, 502, 503,
-  504 or 529) before a reply has started, yaca waits and retries, up to two
-  times. It does the same when a connection fails quickly, before the request
-  was sent. You can stop the task while it waits.
+- When the connection breaks, the service is temporarily unavailable (HTTP
+  408, 429, 500, 502, 503, 504 or 529) or a reply arrives incomplete, yaca
+  waits and asks again, removing the partial reply from the screen. Once a
+  task has made progress it tries up to seven more times over about a minute
+  and a half; at the start it tries fewer times, so that a wrong address shows
+  soon. The status bar shows the wait, and you can stop the task. Operations
+  run only after a complete reply, so a retry never repeats one.
+- When a reply reaches the output limit, the model continues by itself, up to
+  three times in a row. After that the chat shows **Cut short**.
+- While a task runs, yaca keeps the computer from falling asleep by itself;
+  the display may still turn off. Waiting for your approval does not count.
 
 Stopping and resuming a task are described in Basics, sections 7.1 and 7.2.
 

@@ -1,8 +1,8 @@
 --[[
 Author: WaterRun
-Date: 2026-12-15
+Date: 2026-12-26
 File: scriptlib.lua
-Description: Bundled libraries behind the lua tool's private require: workspace-bound SQLite, LPeg and re, PCRE2 regex, CSV, timestamps, bounded dumps, XML, YAML, TOML, diff, glob, fmt, archives, PE files, URLs, versions, UUIDs, read-only Windows inspection, DNS and TCP checks, Base64 and the text, INI, JSON, path, hash and zlib helpers. Larger modules live in yaca.agent.scriptlib.* and load on first use. No search path or DLL is involved.
+Description: Bundled libraries behind the lua tool's private require: workspace-bound SQLite, LPeg and re, PCRE2 regex, CSV, timestamps, bounded dumps, XML, YAML, TOML, diff, glob, fmt, archives, PE files, URLs, versions, UUIDs, read-only Windows inspection, web pages and downloads, DNS and TCP checks, Base64 and the text, INI, JSON, path, hash and zlib helpers. Larger modules live in yaca.agent.scriptlib.* and load on first use. No search path or DLL is involved.
 ]]
 
 local native = require("yaca.native")
@@ -609,13 +609,21 @@ local function registry(resolve, print)
             --@param bytes string Encoded bytes.
             --@param encoding string|integer|nil UTF-8, UTF-8 BOM, UTF-16 LE, UTF-16 BE, ANSI, GBK, Big5, a code page
             -- number, or a name such as cp932, shift_jis, windows-1252, iso-8859-2 or koi8-r.
-            --@return string|nil UTF-8 text, nil when the bytes do not fit the encoding.
+            --@return string|nil UTF-8 text, nil when no encoding was given and none fits.
             --@return string|nil Encoding used.
+            --@return boolean|nil True when some bytes did not fit the given encoding and were replaced.
             --@error Raises for an unknown encoding name.
             module.decode = function(bytes, encoding)
                 if encoding == nil then return shared.decode(bytes) end
                 local name = shared.name(encoding)
-                if name then return shared.decode(bytes, name) end
+                if name then
+                    local value, used = shared.decode(bytes, name)
+                    if value then return value, used end
+                    -- A download or a piece of a log is often cut inside a character.
+                    if name:find("^UTF%-16") then return shared.decode(bytes:sub(1, #bytes - #bytes % 2), name) end
+                    if name:find("^UTF%-8") then return util.valid_utf8(bytes), name, true end
+                    return util.valid_utf8(native.text_decode(bytes, ({ GBK = 936, Big5 = 950 })[name] or "ansi")), name, true
+                end
                 local page = codepage(encoding)
                 if not page then error("text: unknown encoding " .. tostring(encoding), 2) end
                 return native.text_decode(bytes, page), "CP" .. page
@@ -812,6 +820,12 @@ local function registry(resolve, print)
         --@param none No arguments.
         --@return table resolve(host) and tcp(host, port[, timeout_ms]).
         net = function() return { resolve = native.script_resolve, tcp = native.script_tcp } end,
+        -- Web pages and downloads.
+        --@param none No arguments.
+        --@return table get, text, links and join.
+        http = function()
+            return require("yaca.agent.scriptlib.http").new(resolve, print, load_module("text").decode)
+        end,
         -- Base64 text for binary data.
         --@param none No arguments.
         --@return table encode and decode.

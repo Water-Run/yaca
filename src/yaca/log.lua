@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-25
+Date: 2026-12-26
 File: log.lua
 Description: Append-only UTF-8 activity log. Entries are constructed from fixed event names, a conversation reference and optional numeric counts. No prompts, paths, command lines or credentials are accepted.
 ]]
@@ -43,17 +43,19 @@ end
 --@param id table|string|nil Stable session reference or a path hashed before use.
 --@param number integer|nil Optional count, elapsed time or Windows error.
 --@param when integer|nil Local timestamp for deterministic rotation tests.
+--@param code integer|nil HTTP status or system error that ended a task, written after the count.
 --@return boolean|nil True on success or when disabled.
 --@return string|nil Diagnostic when the directory or file is unavailable.
 --@effect Writes one CRLF record with append-only access. Concurrent writers choose a separate file on contention.
-function M.write(settings, event, id, number, when)
+function M.write(settings, event, id, number, when, code)
     if settings.logging == false then return true end
     if not names[event] then return nil, "Unknown log event" end
     local folder, err = M.folder(settings, true)
     if not folder then settings.log_error = err return nil, err end
     when = when or os.time()
     local ref = type(id) == "table" and (id.hash or sessions.hash(id.id)) or id and sessions.hash(id) or "-"
-    local count = math.type(number) == "integer" and ("\t" .. number) or ""
+    local count = math.type(number) == "integer" and ("\t" .. number) or math.type(code) == "integer" and "\t-" or ""
+    if math.type(code) == "integer" then count = count .. "\t" .. code end
     local line = os.date("%Y-%m-%d %H:%M:%S", when) .. "\t" .. event .. "\t" .. ref .. count .. "\r\n"
     local size_mode = settings.log_mode == "size"
     local base = size_mode and "size" or os.date(settings.log_mode == "hourly" and "%Y-%m-%d-%H" or "%Y-%m-%d", when)

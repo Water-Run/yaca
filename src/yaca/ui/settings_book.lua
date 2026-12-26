@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-25
+Date: 2026-12-26
 File: settings_book.lua
 Description: Bilingual text of the guide topics about settings: the settings pages, key storage, the Prompts page, the data location, the workspace picker, and the yaca tool. Also holds the descriptions of the standing rules and the grouping of application actions that the handbook turns into lists.
 ]]
@@ -20,8 +20,8 @@ M.rules = {
         "在 PowerShell 中不给 `$HOME`、`$PWD` 等自动变量赋值；删除、移动或递归修改之前，确认路径变量非空且指向预期的位置，前一步失败即停止。",
         "In PowerShell, never assign to automatic variables such as `$HOME` or `$PWD`; before a deletion, move or recursive change, confirm that the path variable is set and points where intended, and stop if an earlier step failed." },
     backup_first = {
-        "修改已有的配置文件或脚本之前，在旁边保留一份 `.bak` 副本，并说明位置。已纳入版本控制的文件不需要副本。",
-        "Before editing an existing configuration file or script, keep a `.bak` copy beside it and say where it is. Files under version control need no copy." },
+        "首次改动已有的配置文件或脚本之前，程序在旁边保留一份 `.bak` 副本；模型用命令或 Lua 脚本改动时自行复制。已纳入版本控制的文件不需要副本。",
+        "Before the first change to an existing configuration file or script, yaca keeps a `.bak` copy beside it; the model makes the copy itself when it changes such a file through a command or a Lua script. Files under version control need no copy." },
     no_downloads = {
         "不从网络下载并运行程序、安装包或脚本，需要时请你自行取得。",
         "Never download and run programs, installers or scripts from the internet; ask you to obtain them instead." },

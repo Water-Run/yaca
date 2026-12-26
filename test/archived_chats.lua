@@ -2,7 +2,7 @@
 Author: WaterRun
 Date: 2026-12-26
 File: archived_chats.lua
-Description: Archive, find, reopen and restore a conversation in the packaged program, and count archived chats when a workspace is removed. Uses synthetic conversations on a private desktop.
+Description: Archive, find, reopen and restore a conversation in the packaged program, check that an archived one is locked and a running one stays, and count archived chats when a workspace is removed. Uses synthetic conversations on a private desktop.
 ]]
 
 package.path = "src/?.lua;" .. package.path
@@ -31,7 +31,8 @@ end
 --@param data string Disposable profile.
 --@return nil No return value.
 --@effect Saves four conversations, changes only the archive list and sends one message to a loopback server.
---@error Raises when a chat is lost, a list still shows it, its file changes or it stays archived after use.
+--@error Raises when a chat is lost, a list still shows it, its file changes, an archived chat can continue or a
+-- running chat can be archived.
 f.case("Archive and restore", function(root, data)
     f.configure(data, f.wire.listen(), "openai", "en", "[Sound]\r\nEnabled=0\r\n")
     local items = {}
@@ -80,14 +81,50 @@ f.case("Archive and restore", function(root, data)
     f.control(main, "Static", "Archived  ·  " .. root)
     rows(3)
     shot(main, "chat")
+    -- An archived chat is read-only: its editor is locked and the send button restores it instead.
     local input = f.control(main, "Edit")
+    f.control(main, "Static", "This chat is archived and read-only. Unarchive it to continue.")
+    assert(op(input, "enabled") == 0, "the editor of an archived chat accepts text")
+    assert(not f.find(main, "Button", "Send"), "an archived chat still offers to send")
+    for _, id in ipairs({ 1102, 1103, 1105 }) do
+        assert(op(main, "menu_state", id) & 3 ~= 0, "an archived chat offers command " .. id)
+    end
+    f.click(main, "Unarchive")
+    rows(4)
+    assert(not next(config.load(data).archived), "the chat stayed archived")
+    f.control(main, "Static", root)
+    -- Wait for the unlocked editor.
+    --@param none Captures the editor.
+    --@return boolean True once it accepts text.
+    f.until_ready(function() return op(input, "enabled") == 1 end, "unlocked editor")
+    assert(not f.find(main, "Static", "This chat is archived and read-only. Unarchive it to continue."), "the note stayed")
     op(input, "text", "Check again")
     f.click(main, "Send")
-    f.answer(f.request(), f.stream("openai", "Checked."))
+    -- A chat with a running task stays where it is, whichever way the archive is reached.
+    local peer = f.request()
+    assert(op(main, "menu_state", 1037) & 3 ~= 0, "a running chat can be archived from the menu")
+    page = f.menu(main, 1002, "All chats")
+    op(f.control(page, "Edit"), "text", "Network")
+    -- Narrow the page to the running chat.
+    --@param none Captures the page.
+    --@return boolean True with one result.
+    f.until_ready(function()
+        local box = f.find(page, "ListBox")
+        return box and op(box, "count") == 1
+    end, "running chat found")
+    f.click(page, "Archive chat")
+    local refusal = f.control(nil, "#32770", "Archive chat")
+    op(refusal, "menu", 2)
+    -- The page accepts clicks again once the message has closed.
+    --@param none Captures the message box.
+    --@return boolean True after it has gone.
+    f.until_ready(function() return not op(refusal, "exists") end, "refusal closed")
+    assert(not next(config.load(data).archived), "a running chat was archived")
+    f.answer(peer, f.stream("openai", "Checked."))
+    f.click(page, "Open")
+    f.control(nil, nil, "Network check  -  yaca")
     f.finished(main, "Checked.")
-    rows(4)
-    assert(not next(config.load(data).archived), "a chat in use stayed archived")
-    f.control(main, "Static", root)
+    op(search, "text", "Network")
     -- The menu archives the open chat and closes its idle tab.
     f.menu(main, 1037)
     rows(3)

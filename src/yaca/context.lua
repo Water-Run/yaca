@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-25
+Date: 2026-12-26
 File: context.lua
 Description: Versioned YacaContext XML. Original messages form the durable facts. The model view stores a summary and references to the retained messages.
 ]]
@@ -76,12 +76,28 @@ end
 
 local outcomes = { allow = true, deny = true, review_allow = true, review_deny = true }
 
+-- Compare the tool calls of a message with those an earlier record was made from.
+--@param calls table|nil Tool calls of the message.
+--@param kept table Flat list of id, name, arguments and signature of each earlier call.
+--@return boolean True when the record would come out the same.
+local function same_calls(calls, kept)
+    calls = calls or {}
+    if #calls * 4 ~= #kept then return false end
+    for index, call in ipairs(calls) do
+        local at = index * 4
+        if call.id ~= kept[at - 3] or call.name ~= kept[at - 2] or call.arguments ~= kept[at - 1]
+            or (call.signature or false) ~= kept[at] then return false end
+    end
+    return true
+end
+
 -- Encode one complete message and its tool relationships as explicit XML fields.
 --@param message table User, assistant or tool message.
 --@param seq integer One-based position in the full transcript.
---@param cache table|nil Per-turn encoded records indexed by sequence for unchanged large text leaves.
+--@param cache table|nil Per-turn encoded records indexed by sequence for unchanged messages.
 --@return string Message element, with no connection credentials or reusable permission grants.
---@effect Refreshes the optional cache. Mutable call and picture arrays always take the full validation path.
+--@effect Refreshes the optional cache. A record is reused only when every field it was made from is the same.
+-- Messages with pictures always take the full validation path.
 --@error Propagates XML conversion errors.
 local function message_xml(message, seq, cache)
     local delivery = message.delivery and (' delivery="' .. message.delivery .. '"') or ""
@@ -106,10 +122,11 @@ local function message_xml(message, seq, cache)
     end
     local head = string.format('    <Message seq="%d" role="%s"%s>', seq, message.role, delivery)
     local content = message.content or ""
-    local reuse = cache and #content >= 1024 and not message.images and not message.tool_calls
+    local reuse = cache and (#content >= 256 or message.tool_calls) and not message.images
     local previous = reuse and cache[seq]
     if previous and previous.head == head and previous.content == content
-        and previous.id == message.tool_call_id and previous.name == message.name and previous.failed == message.is_error then
+        and previous.id == message.tool_call_id and previous.name == message.name and previous.failed == message.is_error
+        and same_calls(message.tool_calls, previous.calls) then
         return previous.xml
     end
     local out = {head, leaf("Content", content)}
@@ -129,8 +146,12 @@ local function message_xml(message, seq, cache)
     out[#out + 1] = "</Message>"
     local record = table.concat(out)
     if reuse then
+        local calls = {}
+        for _, call in ipairs(message.tool_calls or {}) do
+            table.move({ call.id, call.name, call.arguments, call.signature or false }, 1, 4, #calls + 1, calls)
+        end
         cache[seq] = {head=head, content=content, id=message.tool_call_id, name=message.name,
-            failed=message.is_error, xml=record}
+            failed=message.is_error, calls=calls, xml=record}
     end
     return record
 end

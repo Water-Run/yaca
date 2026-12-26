@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-21
+Date: 2026-12-26
 File: selftest.lua
 Description: Built-in checks used to verify a build on a target machine without a person at the screen: renders the windows into BMP files, performs an HTTPS request, and exercises the tools against a scratch folder. Each writes a plain-text report.
 ]]
@@ -404,6 +404,11 @@ function M.agent(endpoint, protocol, directory, report_path)
         --@param text string Notice.
         --@return nil No return value.
         on_notice = function(text) log("notice " .. text) end,
+        -- Record that a failed request is repeated.
+        --@param seconds integer|nil Wait before the attempt, or nil when it starts.
+        --@param attempt integer Number of the attempt.
+        --@return nil No return value.
+        on_retry = function(seconds, attempt) if seconds then log("notice retrying " .. attempt) end end,
         -- Record an error.
         --@param text string Error message.
         --@return nil No return value.

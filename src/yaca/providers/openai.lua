@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-25
+Date: 2026-12-26
 File: openai.lua
 Description: OpenAI Chat Completions protocol adapter: maps yaca messages and tools to the wire format and folds streamed chunks into text, reasoning and tool calls. Works with most OpenAI-compatible services and local servers.
 ]]
@@ -44,6 +44,7 @@ local function wire_messages(system, messages, provider, scope)
                 end
             end
             out[#out + 1] = item
+            if history.resumes(messages, index) then out[#out + 1] = { role = "user", content = history.CONTINUE } end
         elseif message.role == "tool" then
             out[#out + 1] = { role = "tool", tool_call_id = message.tool_call_id, content = history.model_text(message) }
         end
@@ -78,7 +79,7 @@ function M.build(model, system, messages, tools)
     catalog.adapt(body, model)
     local headers = { { "Content-Type", "application/json" }, { "Accept", "text/event-stream" } }
     if model.api_key and model.api_key ~= "" then headers[#headers + 1] = { "Authorization", "Bearer " .. model.api_key } end
-    return { url = model.endpoint, headers = headers, body = json.encode(body) }
+    return { url = model.endpoint, headers = headers, body = json.encode(body, messages[1]) }
 end
 
 -- Tell whether a delta carries nothing that belongs to the reply.
@@ -244,28 +245,31 @@ end
 
 -- Produce the final reply from the stream state.
 --@param state table Stream state after the last event.
---@return table|nil Reply or nil on failure. Length truncation returns partial text, no calls and max_tokens.
+--@return table|nil Reply or nil on failure. Length truncation returns partial text, no calls and max_tokens, with
+-- dropped set when an unfinished tool call was discarded.
 --@return string|nil Error for an interrupted or filtered reply or an incomplete tool batch.
+--@return string|nil "network", "service" or "reply" when the same request may be sent again.
 function M.finish(state)
     if not state.done and not state.stop_reason then
-        return nil, "Model stream ended before the reply was complete."
+        return nil, "Model stream ended before the reply was complete.", "network"
     end
     if state.stop_reason == "length" or state.stop_reason == "model_length" then
-        return { text = table.concat(state.text), tool_calls = {}, stop_reason = "max_tokens", usage = state.usage }
+        return { text = table.concat(state.text), tool_calls = {}, stop_reason = "max_tokens", usage = state.usage,
+            dropped = #state.calls > 0 or nil }
     end
     if state.stop_reason == "content_filter" then return nil, "Model response was filtered." end
-    if state.stop_reason == "insufficient_system_resource" then return nil, "Model service ran out of resources." end
-    if state.stop_reason == "aborted" then return nil, "Model service aborted the response." end
+    if state.stop_reason == "insufficient_system_resource" then return nil, "Model service ran out of resources.", "service" end
+    if state.stop_reason == "aborted" then return nil, "Model service aborted the response.", "service" end
     if state.stop_reason == "eos" then state.stop_reason = "stop" end
     if state.stop_reason and state.stop_reason ~= "stop" and state.stop_reason ~= "tool_calls"
         and state.stop_reason ~= "function_call" then return nil, "Unrecognized completion reason." end
     -- A gap in the numbering is a lost fragment, so none of the batch may run.
     for index = 0, state.top do
-        if not state.slots[index] then return nil, "Incomplete streamed tool call." end
+        if not state.slots[index] then return nil, "Incomplete streamed tool call.", "reply" end
     end
     local calls = {}
     for index, call in ipairs(state.calls) do
-        if call.name == "" then return nil, "Incomplete streamed tool call." end
+        if call.name == "" then return nil, "Incomplete streamed tool call.", "reply" end
         calls[#calls + 1] = {
             id = call.id ~= "" and call.id or ("call_" .. index),
             name = call.name,
@@ -273,9 +277,9 @@ function M.finish(state)
         }
     end
     local expects_calls = state.stop_reason == "tool_calls" or state.stop_reason == "function_call"
-    if expects_calls and #calls == 0 then return nil, "Missing streamed tool calls." end
+    if expects_calls and #calls == 0 then return nil, "Missing streamed tool calls.", "reply" end
     -- "stop" is a normal end too: compatible services use it for tool calls. No reason at all is not.
-    if not state.stop_reason and #calls > 0 then return nil, "Tool call did not finish normally." end
+    if not state.stop_reason and #calls > 0 then return nil, "Tool call did not finish normally.", "reply" end
     local reason = state.stop_reason
     if reason == "stop" then reason = "end"
     elseif reason == "tool_calls" or reason == "function_call" then reason = "tool_use"

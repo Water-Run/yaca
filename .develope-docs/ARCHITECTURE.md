@@ -91,7 +91,7 @@ CLI、自检和 Lua 子进程不争用交互窗口。
 | `ui/prompts.lua`、`agent/prompt.lua` | 提示词页：五种风格、`prompt.RULES` 常设规则、上下文压缩阈值（50–95 %，默认 75 %，即时生效）和只读的本机环境提示。风格、规则和 User 附加提示词在启动时冻结进 `settings.startup.prompt`，运行期间提示词前缀不变，服务端可复用缓存 |
 | `ui/runtime.lua` | 控制 Lua 运行预算、扩展库和本机命令解释器顺序 |
 | `datadir.lua` | 数据位置：`--data`、程序旁 `__yaca__`、`yaca-data.txt` 指针、`%LOCALAPPDATA%\yaca` 依次查找，首次运行在程序目录可写时用原地。切换时复制数据、原标准目录改名为 `.moved-时间` 后重启；恢复出厂设置把 `config.ini` 改名为 `.reset-时间`。数据在可移动磁盘时，同盘工作目录记为 `CONTEXT\~`。命令行查询只查找、不创建 |
-| `agent/scriptlib.lua`、`agent/scriptlib/`、`native/scriptlib*.c` | Lua 工具私有 `require` 的扩展库：sqlite、lpeg 与 re、regex（PCRE2，无 JIT）、csv、date、dump、xml、json、ini、text、path、hash、zlib、base64、diff、glob、archive、pe、只读 win、net、yaml、toml、fmt、url、version、uuid。较大的模块按需从 `scriptlib/` 载入，不搜索路径、不加载 DLL。sqlite 默认只读 |
+| `agent/scriptlib.lua`、`agent/scriptlib/`、`native/scriptlib*.c` | Lua 工具私有 `require` 的扩展库：sqlite、lpeg 与 re、regex（PCRE2，无 JIT）、csv、date、dump、xml、json、ini、text、path、hash、zlib、base64、diff、glob、archive、pe、只读 win、net、yaml、toml、fmt、url、version、uuid，以及用 yaca 自带 TLS 访问网页和续传下载的 http、按名称给出用法的 manual。`stdio.lua` 让 `io.open`、`os.remove` 等按 UTF-8 文件名和工作目录工作。较大的模块按需从 `scriptlib/` 载入，不搜索路径、不加载 DLL。sqlite 默认只读 |
 | `archive.lua`、`native/archive.c`、`ui/extract.lua` | ZIP 走专用校验，RAR、RAR5、CAB、TAR、TGZ 走静态 libarchive。统一检查路径和容量，在临时目录完成后一次改名 |
 | `git.lua` | 只读本地 SHA-1 松散对象和 v2 包索引，限定历史长度与解压上限 |
 | `ui/navigation.lua`、`native/navigation.c` | 管理标记、最近对话、可折叠工作树和右键菜单。工作树按 Context 登记项分组，仅直接有对话的文件夹带固定圆点。盘符、纯父目录和对话没有点。运行中、待决定和失败三种状态按此顺序沿实际显示的祖先链合并。运行时图标与文字共用颜色相位，关闭动画时保持高亮。`native/ui.c` 在双行对话的状态行内逐层检查后续同级节点，接续对应的树线。新建工作目录时由后台枚举文件系统，丢弃迟到结果 |
@@ -274,7 +274,8 @@ HTTP 工作线程分别持有非阻塞套接字。Mbed TLS 和 PSA 仍以临界�
 [功能与权限清单](CAPABILITIES.md)。
 
 模型判断由 `agent/review.lua` 对每次操作单独发起。对话在可见且有焦点的
-标签中显示审批窗口后才开始计时。请求不含工具和对话历史。截止检查同时在
+标签中显示审批窗口后才开始计时。请求中的对话内容只有用户自己的话：当前任务，以及合计 8 KB 以内的先前请求，
+用来说明“继续”之类的短句。不含工具、工具结果和模型答复。看不出用途的步骤交给用户，不直接拒绝。截止检查同时在
 计时器与传输完成时执行，晚到的结果无效。授权只属于原操作，实际执行前再次
 核对权限和目录边界。删除和改名在 Std 下须逐次确认。
 
@@ -319,11 +320,18 @@ OpenAI 兼容流只以 `finish_reason` 判定工具调用可否执行。调用�
    超过窗口的 75% 时，`compact.lua` 优先摘要较早的对话。单次请求本身很长时，
    可以按完整的工具批次压缩，保留原始用户请求及最近一批调用与结果。若只有摘要和
    保留部分，不再重复压缩。中断、截断或空摘要均不改动原会话。
-2. `model.complete` 发送请求并交付流式增量。暂时性 HTTP 错误最多重试两次，
-   等待 1、2 秒，服务端要求更长时采用其整数秒数，超过 30 秒或无法解析就报错。
-   解析域名、连接或握手在 5 秒内失败时请求尚未发出，按同样的次数重试。证书错误和代理拒绝除外。
-   倒计时结束后先保存等待中的引导，再计算上下文和输出余量。鉴权失败、已开始的流中断和工具执行均不自动重试。首个非空字节识别整条
-   JSON 或 SSE。只有明确结束的工具请求可以执行。被截断的操作不交给工具。
+2. `model.complete` 发送请求并交付流式增量，失败时附上类别：`service`（暂时性 HTTP 错误）、
+   `network`（请求未发出，或答复中途断线）和 `reply`（答复残缺）。`loop.lua` 的 `persist`
+   按 1、2、4、8、15、30、30 秒等待后重发，总时长不超过 10 分钟。本轮已有答复，或对话中
+   最近一条答复来自同一型号时，最多重试 7 次；否则 `service` 4 次，`network` 2 次。
+   `reply` 始终 2 次。服务端要求更长的等待时采用其秒数，超过上限或无法解析就报错。
+   等待答复时最多静默 300 秒。连接静默 30 秒后由 Windows 发送保活探测，对端已经不在时约一分钟即可发现并重试，
+   思考时间长的模型不受影响。
+   重发前撤去已显示的残缺答复，它不保存也不执行。证书错误、代理拒绝和鉴权失败不重试，
+   工具执行也不自动重试。倒计时结束后先保存等待中的引导，再计算上下文和输出余量。
+   首个非空字节识别整条 JSON 或 SSE。只有明确结束的工具请求可以执行，被截断的操作不交给工具。
+   答复达到输出上限时，保留已完成的部分并自动续写，每轮最多 3 次。服务端报告上下文超限时，
+   先清理旧的工具结果，再压缩后重发一次。
 3. `history.lua` 检查本批调用 ID，保存助手回复，为每个调用预留一条结果。
    逐个按工具定义校验参数，执行 `permission.decide`，需要时等用户确认。
    最近六次调用只保留工具名及规范化参数的摘要。连续第三次重复一个动作或

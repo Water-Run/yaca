@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-25
+Date: 2026-12-26
 File: http.lua
 Description: HTTP requests from scheduled coroutines over the native worker-thread client, plus URL/proxy parsing and an incremental Server-Sent Events parser for streamed model replies.
 ]]
@@ -72,13 +72,15 @@ local function build_request(parts, method, headers, body, proxy, keep)
     local lines = {
         method .. " " .. (proxy and not parts.tls and ("http://" .. host) or "") .. parts.path .. " HTTP/1.1",
         "Host: " .. host,
-        "User-Agent: " .. M.USER_AGENT,
         "Accept-Encoding: identity",
         "Connection: " .. (keep and "keep-alive" or "close"),
     }
+    local agent = false
     for _, pair in ipairs(headers or {}) do
-        lines[#lines + 1] = pair[1] .. ": " .. tostring(pair[2]):gsub("[\r\n]", "")
+        agent = agent or pair[1]:lower() == "user-agent"
+        lines[#lines + 1] = pair[1]:gsub("[\r\n:]", "") .. ": " .. tostring(pair[2]):gsub("[\r\n]", "")
     end
+    if not agent then lines[#lines + 1] = "User-Agent: " .. M.USER_AGENT end
     if body then lines[#lines + 1] = "Content-Length: " .. #body end
     return table.concat(lines, "\r\n") .. "\r\n\r\n" .. (body or "")
 end
@@ -117,7 +119,8 @@ end
 --@return table|nil Response with status, headers and body; successful streamed bodies stay empty.
 --@return string|nil Error description on failure, "cancelled" after a cancel.
 --@return table|nil Partial response on worker failure, including any buffered error body. Its unsent field is true
--- when the network failed quickly, before any part of the request was sent.
+-- when the network failed quickly, before any part of the request was sent. Its lost field is true when the
+-- connection broke or expired, possibly after the service had received the request.
 --@effect Opens a network connection on a worker thread and yields until the response ends.
 function M.request(options)
     local parts, err = M.parse_url(options.url)
@@ -184,6 +187,7 @@ function M.request(options)
             sched.off("http", id)
             active[id] = nil
             response.unsent = event.number == 1 or nil
+            response.lost = event.number == 2 or nil
             sched.wake(key, false, event.data or "network error")
         end
     end)

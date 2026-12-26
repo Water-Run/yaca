@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-25
+Date: 2026-12-26
 File: window.lua
 Description: Outer window commands and independent chat pages with a welcome view, RichEdit transcript, workspace, mode buttons and a task editor.
 ]]
@@ -448,6 +448,7 @@ function M.create(tab, handlers)
     --@return nil No return value.
     --@effect Starts or redirects a turn and clears accepted input.
     local function submit(event)
+        if self.archived then handlers.unarchive() return end
         local draft = native.ui_text(self.input)
         local text = util.trim(util.lf(draft))
         if #self.matches > 0 and self.match_draft == draft then
@@ -725,9 +726,10 @@ end
 --@param session table Active conversation.
 --@param resumable boolean Whether the last submitted task can continue.
 --@param copyable boolean Whether a completed text reply can be copied.
---@param archived boolean|nil True for a conversation kept out of the everyday lists.
+--@param archived boolean|nil True for a conversation kept out of the everyday lists. It can be read but not continued.
 --@return nil No return value.
---@effect Updates the header and relays changes to its button layout.
+--@effect Updates the header and relays changes to its button layout. Locks the editor of an archived conversation
+-- and turns its send button into the one that restores it.
 function M.set_context(self, session, resumable, copyable, archived)
     self.session = session
     local title = session.title ~= "" and session.title or t("new")
@@ -736,10 +738,27 @@ function M.set_context(self, session, resumable, copyable, archived)
     native.ui_text(self.workspace_path, place_note)
     native.ui_tip(self.workspace_path, archived and session.workspace .. "\n" .. t("archived_tip") or session.workspace)
     self.copyable = copyable
+    archived = archived == true
+    if (self.archived or false) ~= archived then
+        self.archived = archived
+        native.ui_enable(self.input, not archived)
+        native.ui_enable(self.attach, not archived)
+        native.ui_text(self.send, t(archived and "unarchive" or "send"))
+        native.ui_tip(self.send, t(archived and "archived_locked" or "tip_send"))
+        M.layout(self)
+    end
     if self.resumable ~= resumable then
         self.resumable = resumable
         M.layout(self)
     end
+end
+
+-- Give the keyboard to the control where work continues.
+--@param self table Window handles.
+--@return nil No return value.
+--@effect Focuses the editor, or the restore button while the conversation is archived.
+function M.focus(self)
+    native.ui_focus(self.archived and self.send or self.input)
 end
 
 -- Update the model shortcut, permission switch and status line.
@@ -793,7 +812,7 @@ function M.set_busy(self, busy, steer)
     if busy then motion.set(self, "waiting")
     elseif self.motion ~= "speaking" then motion.set(self, self.welcome and "welcome" or "idle") end
     native.ui_enable(self.send, not busy or steer == true)
-    native.ui_text(self.send, t(steer and "steer" or "send"))
+    native.ui_text(self.send, t(self.archived and "unarchive" or steer and "steer" or "send"))
     native.ui_enable(self.stop, busy)
     native.ui_enable(self.effort, not busy and self.levels and #self.levels > 1 and not self.needs_setup or false)
     if self.layout_busy ~= busy then self.layout_busy = busy M.layout(self) end
@@ -816,9 +835,10 @@ end
 --@param mode string|nil guide, insert or queue, or nil when nothing waits.
 --@param text string|nil Waiting message.
 --@return nil No return value.
---@effect Updates one line above the editor and makes room for it only when it appears or disappears.
+--@effect Updates one line above the editor and makes room for it only when it appears or disappears. The line of an
+-- archived conversation says how to continue it.
 function M.set_pending(self, mode, text)
-    local note = mode and t("pending_" .. mode, first_line(text)) or nil
+    local note = mode and t("pending_" .. mode, first_line(text)) or self.archived and t("archived_locked") or nil
     if note == self.pending_note then return end
     local moved = (note == nil) ~= (self.pending_note == nil)
     self.pending_note = note
@@ -1269,6 +1289,29 @@ function M.stream_delta(self, kind, text)
     end
 end
 
+-- Remove a streamed reply that failed, so that the next attempt starts at the same place.
+--@param self table Window object.
+--@return nil No return value.
+--@effect Rewrites the end of the transcript. Does nothing when no reply is being streamed.
+function M.discard_reply(self)
+    local stream = self.stream
+    if not stream then return end
+    if stream.cancel then stream.cancel() stream.cancel = nil end
+    if stream.thought then self.thoughts[stream.thought.index] = nil end
+    stream.speaker.content = stream.base
+    self.stream, self.first_event = nil, nil
+    if self.motion == "speaking" then motion.set(self, "waiting") end
+    -- Take back everything the failed reply added.
+    --@param none Captures the discarded stream.
+    --@return nil No return value.
+    --@effect Rewrites the end of the transcript.
+    batch(self, function()
+        M.truncate(self, stream.start)
+        self.pending_newlines = stream.lead
+    end)
+    timeline.sync(self)
+end
+
 -- Replace the streamed raw text with the rendered final reply.
 --@param self table Window object.
 --@param text string Final reply text.
@@ -1342,7 +1385,10 @@ local function step_detail(name, arguments)
         detail = '"' .. (text("query") or "") .. '"  ·  ' .. ((path and path ~= ".") and path or t("step_workspace"))
     elseif name == "write" then
         detail = (path or "") .. "  ·  " .. util.format_size(#(text("content") or ""))
-    elseif name == "edit" then detail = (path or "") .. (args.all == true and "  ·  " .. t("step_all") or "")
+    elseif name == "edit" then
+        local glob = text("glob")
+        if glob then path = (path and path ~= ".") and path .. "\\" .. glob or glob end
+        detail = (path or "") .. ((args.all == true or glob) and "  ·  " .. t("step_all") or "")
     elseif name == "rename" then detail = (text("from") or "") .. "  →  " .. (text("to") or "")
     elseif name == "exec" or name == "pwsh" or name == "powershell" then detail = first_line(args.command)
     elseif name == "lua" then detail = first_line(args.code)
@@ -1363,7 +1409,9 @@ local function outcome(failed, decision, state)
     return failed and "failed" or "done"
 end
 
+-- Refusals the step line already shows. Conversations saved earlier contain the older wording.
 local DECLINED = {
+    [permission.REVIEW_DENIED] = true,
     ["The user denied this action. Do not retry it; ask or choose another way."] = true,
     ["Independent review denied this operation. Do not retry or route around the refusal."] = true,
 }

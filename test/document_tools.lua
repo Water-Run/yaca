@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-13
+Date: 2026-12-26
 File: document_tools.lua
 Description: Exercise the agent's own text operations on actual mixed-format Windows files. Check exact bytes after success and after refused conversions.
 ]]
@@ -135,4 +135,211 @@ test("search completeness and cancellation", function()
     result, failed = tools.search.run({ workspace = folder, cancelled = stopped }, { query = "*.txt", mode = "name" })
     assert(failed and result:lower():find("cancel", 1, true))
     assert(native.fs_remove(path))
+end)
+
+-- Change one value in many files the way the evaluation task does: other encodings and longer values stay intact.
+--@param none Uses generated GBK and UTF-8 settings files in nested folders.
+--@return nil No return value.
+--@effect Writes and edits a small tree below the test folder, then leaves it to the scratch cleanup.
+--@error Rejects a changed neighbor such as 192.168.1.100, a lost encoding, a missed file or a silent partial match.
+test("one replacement across many files", function()
+    local root = util.join(folder, "bulk")
+    assert(fs.mkdirs(util.join(root, "deep")))
+    -- Build one settings file.
+    --@param address string Server address.
+    --@param port string Port number.
+    --@return string Content with a Chinese comment.
+    local function content(address, port)
+        return "; 门店\r\nAddress=" .. address .. "\r\nPort=" .. port .. "\r\nOld=8080x\r\n"
+    end
+    local files = { { "a.ini", "192.168.1.10", "GBK" }, { "b.ini", "192.168.1.100", "UTF-8" }, { "deep\\c.INI", "192.168.1.10", "UTF-16 LE" } }
+    for _, item in ipairs(files) do
+        assert(native.fs_write(util.join(root, item[1]), assert(codec.encode(content(item[2], "8080"), item[3]))))
+    end
+    assert(native.fs_write(util.join(root, "note.txt"), "192.168.1.10"))
+    local args = assert(tools.arguments(tools.edit, '{"path":"bulk","glob":"*.ini","old":"192.168.1.10","new":"10.0.0.5","whole":true}'))
+    assert(tools.edit.describe(context, args):find("bulk\\*.ini (whole words): 192.168.1.10 → 10.0.0.5\n", 1, true))
+    assert(tools.edit.describe(context, { path = ".", glob = "*.ini", old = "a\nb", new = "" }):find("^edit %(replace all%) %*%.ini\n"))
+    local text, failed = tools.edit.run(context, args)
+    assert(not failed and text:find("2 replacements in 2 files", 1, true) and text:find("192.168.1.100 (1)", 1, true), text)
+    text, failed = tools.edit.run(context, { path = "bulk", glob = "*.ini", old = "8080", new = "9090", whole = true })
+    assert(not failed and text:find("3 replacements in 3 files", 1, true) and text:find("8080x (3)", 1, true), text)
+    for index, item in ipairs(files) do
+        local expected = content(index == 2 and item[2] or "10.0.0.5", "9090")
+        assert(native.fs_read(util.join(root, item[1])) == codec.encode(expected, item[3]), item[1])
+    end
+    equal(native.fs_read(util.join(root, "note.txt")), "192.168.1.10")
+    -- Without whole every occurrence changes, and the result names what else that touched.
+    text, failed = tools.edit.run(context, { path = "bulk\\b.ini", old = "192.168.1.10", new = "10.0.0.5", all = true })
+    assert(not failed and text:find("inside longer words", 1, true) and text:find("192.168.1.100 (1)", 1, true), text)
+    text, failed = tools.edit.run(context, { path = "bulk\\a.ini", old = "909", new = "1", whole = true, all = true })
+    assert(failed and text:find("only inside longer words", 1, true), text)
+    for _, case in ipairs({ { path = "bulk", old = "a", new = "b" }, { path = "bulk\\a.ini", glob = "*.txt", old = "9090", new = "1" },
+        { path = "missing", glob = "*.ini", old = "a", new = "b" }, { path = "bulk", glob = "*.ini", old = "not there", new = "b" },
+        { path = "bulk", glob = "*.ini", old = "", new = "b" } }) do
+        text, failed = tools.edit.run(context, case)
+        assert(failed, text)
+    end
+    -- A model may repeat the pattern next to the one file it names.
+    text, failed = tools.edit.run(context, { path = "bulk\\a.ini", glob = "*.INI", old = "Old=8080x", new = "Old=8081x", whole = true })
+    assert(not failed and text:find("1 replacement", 1, true), text)
+    assert(not tools.edit.run(context, { path = "bulk\\a.ini", old = "Old=8081x", new = "Old=8080x" }):find("Cannot", 1, true))
+    -- A failed match shows the place that looks like it.
+    text, failed = tools.edit.run(context, { path = "bulk\\a.ini", old = "Port = 9090\nOld=8080x", new = "" })
+    assert(failed and not text:find("begins alike", 1, true), text)
+    text, failed = tools.edit.run(context, { path = "bulk\\a.ini", old = "Port=9090\n  Old=8080x", new = "" })
+    assert(failed and text:find("Line 3 begins alike", 1, true) and text:find("Old=8080x", 1, true), text)
+    text, failed = tools.edit.run(context, { path = "bulk\\a.ini", old = "     3  Port=9090", new = "" })
+    assert(failed and text:find("line numbers", 1, true), text)
+end)
+
+-- Keep one original of a configuration file or script, as the user's standing rule promises.
+--@param none Uses disposable files, two of them in a folder that looks like a repository.
+--@return nil No return value.
+--@effect Creates .bak copies below the test folder.
+--@error Rejects a missing, repeated or overwritten copy, a copy under version control or one nobody asked for.
+test("previous versions of configuration files", function()
+    local root = util.join(folder, "kept")
+    assert(fs.mkdirs(util.join(root, "repo\\.git")))
+    local own = { workspace = root, cancelled = running, prompt_rules = {}, kept = {} }
+    local path = util.join(root, "app.ini")
+    assert(native.fs_write(path, "a=1\r\nb=1\r\n"))
+    assert(tools.edit.describe(own, { path = "app.ini", old = "a=1", new = "a=2" }):find("keeping app.ini.bak", 1, true))
+    local text, failed = tools.edit.run(own, { path = "app.ini", old = "a=1", new = "a=2" })
+    assert(not failed and text:find("Previous version: app.ini.bak", 1, true), text)
+    text = tools.edit.run(own, { path = "app.ini", old = "b=1", new = "b=2" })
+    assert(not text:find("Previous version", 1, true), text)
+    equal(native.fs_read(path .. ".bak"), "a=1\r\nb=1\r\n")
+    -- A later conversation must not overwrite the copy that is already there.
+    own.kept = {}
+    text = tools.write.run(own, { path = "app.ini", content = "c=3\n" })
+    assert(text:find("Previous version: app.ini.2", 1, true), text)
+    equal(native.fs_read(path .. ".bak"), "a=1\r\nb=1\r\n")
+    -- No copy for an unchanged file, a new file, ordinary text, a repository or with the rule switched off.
+    own.kept = {}
+    -- One entry as Git writes it: length in the flags, name, terminator. The other files here are not tracked.
+    local entry = string.rep("\0", 60) .. string.pack(">I2", #"sub/x.ini") .. "Sub/x.ini\0"
+    assert(fs.mkdirs(util.join(root, "repo\\sub")))
+    assert(native.fs_write(util.join(root, "repo\\.git\\index"), "DIRC" .. string.pack(">I4I4", 2, 1) .. entry))
+    assert(native.fs_write(util.join(root, "repo\\sub\\x.ini"), "a=1"))
+    assert(native.fs_write(util.join(root, "repo\\x.ini"), "a=1"))
+    assert(native.fs_write(util.join(root, "note.txt"), "a=1"))
+    assert(native.fs_write(util.join(root, "same.ini"), "a=1"))
+    assert(native.fs_write(util.join(root, "off.ini"), "a=1"))
+    tools.edit.run(own, { path = "repo\\sub\\x.ini", old = "1", new = "2" })
+    text = tools.edit.run(own, { path = "repo\\x.ini", old = "1", new = "2" })
+    assert(text:find("Previous version: x.ini.bak", 1, true), text)
+    tools.edit.run(own, { path = "note.txt", old = "1", new = "2" })
+    tools.write.run(own, { path = "same.ini", content = "a=1" })
+    tools.write.run(own, { path = "fresh.ini", content = "a=1" })
+    tools.edit.run(own, { path = "fresh.ini", old = "1", new = "2" })
+    own.prompt_rules = { backup_first = false }
+    tools.edit.run(own, { path = "off.ini", old = "1", new = "2" })
+    for _, name in ipairs({ "repo\\sub\\x.ini", "note.txt", "same.ini", "fresh.ini", "off.ini" }) do
+        assert(native.fs_stat(util.join(root, name)) and not native.fs_stat(util.join(root, name .. ".bak")), name)
+    end
+end)
+
+-- Batch files are read in the ANSI code page and Windows PowerShell needs a signature, so UTF-8 text would be garbled.
+--@param none Uses new and existing scripts.
+--@return nil No return value.
+--@effect Writes disposable scripts and a growing text file.
+--@error Rejects a script its interpreter misreads, a changed existing encoding or a damaged append.
+test("scripts and appended text get a usable encoding", function()
+    local text, failed = tools.write.run(context, { path = "plain.ps1", content = "Write-Output '中文'\n" })
+    assert(not failed and text:find("UTF-8 BOM", 1, true), text)
+    equal(native.fs_read(util.join(folder, "plain.ps1")):sub(1, 3), "\239\187\191")
+    local batch = codec.encode("@echo 中文\r\n", "ANSI")
+    if batch then
+        tools.write.run(context, { path = "say.cmd", content = "@echo 中文\r\n" })
+        equal(native.fs_read(util.join(folder, "say.cmd")), batch)
+        tools.write.run(context, { path = "forced.cmd", content = "@echo 中文\r\n", encoding = "UTF-8" })
+        equal(native.fs_read(util.join(folder, "forced.cmd")), "@echo 中文\r\n")
+    end
+    -- A complete rewrite may choose another encoding. A wrong hint for an edit or an addition changes nothing.
+    assert(native.fs_write(util.join(folder, "turn.lua"), "print('进度')\r\n"))
+    text, failed = tools.write.run(context, { path = "turn.lua", content = "print('进度条')\n", encoding = "gbk" })
+    assert(not failed and text:find("was UTF-8 before", 1, true), text)
+    equal(native.fs_read(util.join(folder, "turn.lua")), codec.encode("print('进度条')\r\n", "GBK"))
+    text, failed = tools.write.run(context, { path = "turn.lua", content = "print('进度')\n", encoding = "GBK" })
+    assert(not failed and not text:find("before", 1, true), text)
+    text, failed = tools.write.run(context, { path = "turn.lua", content = "print('进度')\n", encoding = "UTF-16LE" })
+    assert(not failed and native.fs_read(util.join(folder, "turn.lua")):sub(1, 2) == "\255\254", text)
+    text, failed = tools.write.run(context, { path = "turn.lua", content = "print('进度')\n", encoding = "UTF-8" })
+    assert(not failed, text)
+    equal(native.fs_read(util.join(folder, "turn.lua")), "print('进度')\r\n")
+    for _, name in ipairs({ "GBK", "UTF-16LE", "Big5" }) do
+        text, failed = tools.edit.run(context, { path = "turn.lua", old = "进度", new = "进度", encoding = name })
+        assert(not failed, name .. ": " .. text)
+        text, failed = tools.write.run(context, { path = "turn.lua", content = "", append = true, encoding = name })
+        assert(not failed, name .. ": " .. text)
+    end
+    equal(native.fs_read(util.join(folder, "turn.lua")), "print('进度')\r\n")
+    -- Plain search text matches under every reading, so it cannot prove the hint right.
+    for _, name in ipairs({ "GBK", "ANSI", "Big5", "UTF-16LE" }) do
+        assert(native.fs_write(util.join(folder, "mixed.lua"), "print('进度')\r\n"))
+        text, failed = tools.edit.run(context, { path = "mixed.lua", old = "print", new = "--[[显示]] print", encoding = name })
+        assert(not failed, name .. ": " .. text)
+        equal(native.fs_read(util.join(folder, "mixed.lua")), "--[[显示]] print('进度')\r\n")
+    end
+    assert(native.fs_write(util.join(folder, "mixed.lua"), codec.encode("print('进度')\r\n", "GBK")))
+    text, failed = tools.edit.run(context, { path = "mixed.lua", old = "print", new = "--[[显示]] print", encoding = "GBK" })
+    assert(not failed, text)
+    equal(native.fs_read(util.join(folder, "mixed.lua")), codec.encode("--[[显示]] print('进度')\r\n", "GBK"))
+    -- In a folder with several encodings a hint that fits some files must not hide the others.
+    for name, form in pairs({ ["a.txt"] = "UTF-8", ["b.txt"] = "GBK", ["c.txt"] = "UTF-8 BOM" }) do
+        tools.write.run(context, { path = "forms\\" .. name, content = "端口=8080\r\n", encoding = form })
+    end
+    text, failed = tools.edit.run(context, { path = "forms", glob = "*.txt", old = "端口=8080", new = "端口=9090", encoding = "GBK" })
+    assert(not failed and text:find("3 replacements in 3 files", 1, true), text)
+    equal(native.fs_read(util.join(folder, "forms\\a.txt")), "端口=9090\r\n")
+    equal(native.fs_read(util.join(folder, "forms\\b.txt")), codec.encode("端口=9090\r\n", "GBK"))
+    equal(native.fs_read(util.join(folder, "forms\\c.txt")), "\239\187\191端口=9090\r\n")
+    tools.write.run(context, { path = "ascii.cmd", content = "@echo off\r\n" })
+    equal(native.fs_read(util.join(folder, "ascii.cmd")), "@echo off\r\n")
+    assert(native.fs_write(util.join(folder, "long.md"), "一\r\n"))
+    text, failed = tools.write.run(context, { path = "long.md", content = "二\n三\n", append = true })
+    assert(not failed, text)
+    equal(native.fs_read(util.join(folder, "long.md")), "一\r\n二\r\n三\r\n")
+    tools.write.run(context, { path = "started.md", content = "first", append = true })
+    equal(native.fs_read(util.join(folder, "started.md")), "first")
+    text = tools.read.run(context, { path = "long.md" })
+    assert(text:find("(UTF-8, CRLF)", 1, true), text)
+end)
+
+-- The encoding named above a page belongs to the file, not to the lines that happen to be shown.
+--@param none Uses files with special characters before, after and across the blocks a page is read in.
+--@return nil No return value.
+--@effect Writes disposable files of up to 200 KB.
+--@error Rejects a UTF-8 label for a file in an older code page, and the other way round.
+test("read names the encoding of the file", function()
+    local ansi = codec.label("ANSI")
+    -- Write a file and check the label over one page of it.
+    --@param bytes string File content.
+    --@param offset integer First line shown.
+    --@param wanted string Expected encoding.
+    --@return nil No return value.
+    --@effect Replaces the sample file.
+    --@error Raises for another label.
+    local function expect(bytes, offset, wanted)
+        assert(native.fs_write(util.join(folder, "label.txt"), bytes))
+        local text, failed = tools.read.run(context, { path = "label.txt", offset = offset, limit = 2 })
+        assert(not failed and text:find("(" .. wanted .. ", LF)", 1, true), text)
+    end
+    local plain = ("print(1)\n"):rep(20)
+    expect("-- \214\208\n" .. plain, 5, ansi)
+    expect(plain .. "-- \214\208\n", 1, ansi)
+    expect(plain .. "-- \214", 1, ansi)
+    expect("-- 中\n" .. plain, 5, "UTF-8")
+    expect(plain, 5, "UTF-8")
+    -- Characters of three bytes meet the end of a block at each of their positions.
+    for shift = 0, 2 do
+        expect(("x"):rep(shift) .. ("中"):rep(60000) .. "\nlast\nline\n", 2, "UTF-8")
+        expect(("x"):rep(shift) .. ("中"):rep(60000) .. "\nlast \214\208\nline\n", 3, ansi)
+    end
+    -- Text that another program has already damaged is reported, a long line cut for display is not.
+    assert(native.fs_write(util.join(folder, "label.txt"), "name=\239\191\189\239\191\18902\nport=1\n"))
+    assert(tools.read.run(context, { path = "label.txt" }):find("contains U+FFFD", 1, true))
+    assert(native.fs_write(util.join(folder, "label.txt"), "x" .. ("中"):rep(3000) .. "\nport=1\n"))
+    assert(not tools.read.run(context, { path = "label.txt" }):find("U+FFFD", 1, true))
 end)

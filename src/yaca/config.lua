@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-25
+Date: 2026-12-26
 File: config.lua
 Description: Locates the portable data folder next to yaca.exe and loads or saves __yaca__/config.ini as a typed settings table.
 ]]
@@ -324,7 +324,7 @@ local function read_settings(data_dir, document, source)
         alternatives = {},
         user_rules = profiles.matrix("user", rules),
         user_prompt = (ini.get(document, "Permission.User", "SystemPrompt") or ""):gsub("%%0A", "\n"):gsub("%%25", "%%"),
-        max_steps = integer(document, "Agent", "MaxSteps", 80, 1, 1000),
+        max_steps = integer(document, "Agent", "MaxSteps", 300, 1, 1000),
         review_seconds = integer(document, "Agent", "ReviewSeconds", M.REVIEW_SECONDS, table.unpack(M.LIMITS.review_seconds)),
         compact_percent = integer(document, "Agent", "CompactPercent", M.COMPACT_PERCENT, table.unpack(M.LIMITS.compact_percent)),
         workspace = read_workspace(util.trim(ini.get(document, "Agent", "Workspace") or ""),

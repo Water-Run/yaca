@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-25
+Date: 2026-12-26
 File: anthropic.lua
 Description: Anthropic Messages protocol adapter: maps yaca messages and tools to content blocks (merging consecutive same-role turns as the API requires), marks the cacheable prefix of a tool conversation, returns signed thinking to the service that wrote it and folds streamed events into text, thinking and tool calls.
 ]]
@@ -92,6 +92,7 @@ local function wire_messages(messages, scope)
             end
             if #blocks == 0 then blocks[1] = { type = "text", text = "(no reply)" } end
             push("assistant", blocks)
+            if history.resumes(messages, index) then push("user", { { type = "text", text = history.CONTINUE } }) end
         elseif message.role == "tool" then
             push("user", { {
                 type = "tool_result",
@@ -151,7 +152,7 @@ function M.build(model, system, messages, tools)
         { "anthropic-version", M.API_VERSION },
     }
     if model.api_key and model.api_key ~= "" then headers[#headers + 1] = { "x-api-key", model.api_key } end
-    return { url = model.endpoint, headers = headers, body = json.encode(body), continuation_key = scope, replayed = replayed }
+    return { url = model.endpoint, headers = headers, body = json.encode(body, messages[1]), continuation_key = scope, replayed = replayed }
 end
 
 -- Create the accumulation state for one streamed reply.
@@ -229,7 +230,8 @@ function M.feed(state, event_name, data, emit)
     if state.stop_reason and kind:match("^content_block_") then return "Content arrived after the stop reason." end
     if kind == "error" then
         local err = type(event.error) == "table" and event.error or {}
-        return tostring(err.message or data)
+        -- Keep the machine-readable type: it tells an overloaded service from a rejected request.
+        return (type(err.type) == "string" and err.type .. ": " or "") .. tostring(err.message or data)
     elseif kind == "message_start" then
         local usage = type(event.message) == "table" and event.message.usage or nil
         usage_totals(state, usage)
@@ -334,15 +336,19 @@ end
 
 -- Produce the final reply from the stream state.
 --@param state table Stream state after the last event.
---@return table|nil Reply or nil on failure. Output or context limits return partial text, no calls and max_tokens.
+--@return table|nil Reply or nil on failure. Output or context limits return partial text, no calls and max_tokens,
+-- with dropped set when an unfinished tool call was discarded.
 --@return string|nil Error for an interrupted or refused reply or an incomplete tool batch.
+--@return string|nil "network" or "reply" when the same request may be sent again.
 -- A complete reply with signed thinking also carries its original blocks as continuation.
 function M.finish(state)
     if not state.done and not state.stop_reason then
-        return nil, "Model stream ended before the reply was complete."
+        return nil, "Model stream ended before the reply was complete.", "network"
     end
     if state.stop_reason == "max_tokens" or state.stop_reason == "model_context_window_exceeded" then
-        return { text = table.concat(state.text), tool_calls = {}, stop_reason = "max_tokens", usage = state.usage }
+        local dropped
+        for _, block in ipairs(state.blocks) do dropped = dropped or block.type == "tool_use" or nil end
+        return { text = table.concat(state.text), tool_calls = {}, stop_reason = "max_tokens", usage = state.usage, dropped = dropped }
     end
     if state.stop_reason == "refusal" then return nil, "Model refused the request." end
     if state.stop_reason and state.stop_reason ~= "end_turn" and state.stop_reason ~= "stop_sequence"
@@ -352,7 +358,7 @@ function M.finish(state)
         local block = state.blocks[index]
         if block and block.type == "tool_use" then
             if not block.closed or type(block.name) ~= "string" or not block.name:find("%S") then
-                return nil, "Incomplete Messages tool block."
+                return nil, "Incomplete Messages tool block.", "reply"
             end
             local arguments = table.concat(block.json)
             if arguments ~= "" and json.is_object(block.input) and next(block.input) then
@@ -364,8 +370,8 @@ function M.finish(state)
         end
     end
     local reason = state.stop_reason
-    if reason == "tool_use" and #calls == 0 then return nil, "Missing Messages tool calls." end
-    if reason ~= "tool_use" and #calls > 0 then return nil, "Messages tool call did not finish normally." end
+    if reason == "tool_use" and #calls == 0 then return nil, "Missing Messages tool calls.", "reply" end
+    if reason ~= "tool_use" and #calls > 0 then return nil, "Messages tool call did not finish normally.", "reply" end
     if reason == "end_turn" or reason == "stop_sequence" then reason = "end" end
     if #calls > 0 then reason = "tool_use" end
     local kept = continuation(state)

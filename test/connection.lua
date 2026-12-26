@@ -1,8 +1,8 @@
 --[[
 Author: WaterRun
-Date: 2026-12-25
+Date: 2026-12-26
 File: connection.lua
-Description: Verify which requests share a connection, when a kept connection is given up, when a lost request may be sent again and which failures are reported as never sent. Uses a private loopback listener only.
+Description: Verify which requests share a connection, when a kept connection is given up, when a lost request may be sent again, which failures are reported as never sent, and the web module of the lua tool. Uses a private loopback listener only.
 ]]
 
 local test, equal = ...
@@ -220,7 +220,8 @@ test("connection failure before sending is transient", function()
         sched.spawn(ask)
         driver.respond(assert(driver.request(4000)), "")
         finish(record)
-        assert(not record.reply and record.failure and record.delay == nil, tostring(record.failure))
+        -- No tool of the lost reply has run, so this request may be repeated as well.
+        assert(not record.reply and record.failure and record.delay == 0, tostring(record.failure))
     end)
 end)
 
@@ -256,5 +257,134 @@ test("cancelled request releases its caller at once", function()
             assert(not record.data, "data arrived after the cancellation")
         end
         assert(worst < 120, "the caller waited " .. worst .. " ms")
+    end)
+end)
+
+-- Run one script in a worker process, the way the lua tool does, while this test plays the server.
+--@param port integer Loopback port, available to the script as PORT.
+--@param folder string Workspace of the script.
+--@param code string Script source.
+--@param timeout integer|nil Seconds before the worker is stopped.
+--@return table Record receiving text, failed and ended when the worker has finished.
+--@effect Writes a small launcher into the folder and starts a process.
+local function worker(port, folder, code, timeout)
+    local tools, root = require("yaca.agent.tools"), native.fs_cwd()
+    local launcher = "package.path = [[" .. root .. "\\src\\?.lua;]] .. package.path\n"
+        .. "local tools = require('yaca.agent.tools')\nlocal function out(line) io.write(line, '\\n') io.flush() end\n"
+        .. "local text, failed = tools.lua.run({ workspace = [[" .. folder .. "]], on_print = out }, { code = [==[local PORT = "
+        .. port .. "\n" .. code .. "]==] })\nio.write(text) os.exit(failed and 1 or 0)\n"
+    assert(native.fs_write(folder .. "\\worker.lua", launcher))
+    local record = {}
+    -- Decline a cancellation hook.
+    --@param stop function|nil Hook installed by the tool.
+    --@return nil No return value.
+    local function ignore(stop) end
+    -- Wait for the worker outside the serving coroutine.
+    --@param none Uses the enclosing launcher.
+    --@return nil No return value.
+    --@effect Yields until the process ends.
+    local function run()
+        record.text, record.failed = tools.exec.run({ workspace = folder, set_canceller = ignore },
+            { command = '"' .. root .. '\\build\\host\\lua.exe" worker.lua', timeout = timeout or 40 })
+        record.ended = true
+        if record.waiting then sched.wake(record) end
+    end
+    sched.spawn(run)
+    return record
+end
+
+-- Fetch pages and files the way a script does on a system whose own TLS is too old.
+--@param none Uses a private listener and a disposable folder.
+--@return nil No return value.
+--@effect Starts four short worker processes that contact only the loopback listener.
+--@error Rejects a lost redirect, a wrong character set, a damaged or restarted download, or a silent HTTP error.
+test("script web pages and downloads", function()
+    local folder = native.fs_full_path("build") .. "\\web-" .. native.now_ms()
+    assert(native.fs_mkdir(folder))
+    -- Serve every exchange of the four scripts in order.
+    --@param port integer Loopback port.
+    --@return nil No return value.
+    --@effect Yields while each worker finishes.
+    --@error Raises for an unexpected request or result.
+    drive(function(port)
+        -- Answer the next request.
+        --@param wanted string Text the request line must contain.
+        --@param status string Status code and reason.
+        --@param headers string Header lines, each with CRLF.
+        --@param body string Body bytes.
+        --@param length integer|nil Announced length when it differs from the body.
+        --@return string Request head.
+        --@error Raises for a missing or different request.
+        local function serve(wanted, status, headers, body, length)
+            local peer, head = driver.request(15000)
+            assert(peer, "no request for " .. wanted)
+            assert(head:find(wanted, 1, true), head)
+            driver.respond(peer, "HTTP/1.1 " .. status .. "\r\n" .. headers .. "Content-Length: " .. (length or #body)
+                .. "\r\nConnection: close\r\n\r\n" .. body)
+            return head
+        end
+        local record = worker(port, folder, [[
+            local http = require("http")
+            local r = assert(http.get("http://127.0.0.1:" .. PORT .. "/start?q=中 文", { headers = { Authorization = "secret" } }))
+            print(r.status, r.url)
+            print(http.text(r))
+            for _, l in ipairs(http.links(r)) do print(l.text, l.url) end
+            print(http.join("http://a/b/c/d?x#y", "../e/./f?g"), http.join("http://a/b/", "//h/i"), http.join("http://a", "?q"))
+            local gone = http.get("http://127.0.0.1:" .. PORT .. "/gone")
+            print(gone.status, gone.body)
+            print(pcall(http.get, "http://127.0.0.1/", { files = "x" }))]])
+        local head = serve("GET /start?q=%E4%B8%AD%20%E6%96%87 ", "302 Found", "Location: /page/index.html\r\n", "moved")
+        assert(head:find("Mozilla/5.0 (compatible; yaca/", 1, true) and head:find("Authorization: secret", 1, true), head)
+        local page = "<html><head><meta charset=gb2312><title>\214\208\206\196</title><style>.x{}</style></head><body><!-- no -->"
+            .. "<script>var a = '<p>hidden</p>';</script><h1>A &amp; B</h1><ul><li>one<li>two&#33;</ul><p>x&nbsp;<b>y</b>\n z</p>"
+            .. "<a class=k href='next.html?a=1&amp;b=2'><i>Next</i> page</a><a href=\"#top\">top</a><a href=/abs>Abs</a></body></html>"
+        serve("GET /page/index.html ", "200 OK", "Content-Type: text/html\r\n", page)
+        serve("GET /gone ", "404 Not Found", "", "nothing here")
+        finish(record)
+        local base = "http://127.0.0.1:" .. port
+        assert(not record.failed, record.text)
+        assert(record.text:find("200\t" .. base .. "/page/index.html", 1, true), record.text)
+        assert(record.text:find("中文\n\nA & B\n\n- one\n- two!\n\nx y z\nNext pagetopAbs", 1, true), record.text)
+        assert(record.text:find("Next page\t" .. base .. "/page/next.html?a=1&b=2", 1, true), record.text)
+        assert(record.text:find("Abs\t" .. base .. "/abs", 1, true) and not record.text:find("#top", 1, true), record.text)
+        assert(record.text:find("http://a/b/e/f?g\thttp://h/i\thttp://a/?q", 1, true), record.text)
+        assert(record.text:find("404\tnothing here", 1, true) and record.text:find("unknown option files", 1, true), record.text)
+
+        -- The connection breaks twice. The download goes on from the bytes already stored.
+        local file = string.rep("0123456789abcdef", 40000)
+        local download = [[
+            local http = require("http")
+            local r, why = http.get("http://127.0.0.1:" .. PORT .. "/big.bin", { file = "sub/big.bin" })
+            print(r and r.size or why)]]
+        record = worker(port, folder, download)
+        head = serve("GET /big.bin ", "200 OK", 'ETag: "v1"\r\n', file:sub(1, 300000), #file)
+        assert(not head:find("Range:", 1, true), head)
+        local range = 'Content-Range: bytes 300000-' .. #file - 1 .. "/" .. #file .. "\r\n"
+        head = serve("GET /big.bin ", "206 Partial Content", range, file:sub(300001, 500000), #file - 300000)
+        assert(head:find("Range: bytes=300000-", 1, true) and head:find('If-Range: "v1"', 1, true), head)
+        range = 'Content-Range: bytes 500000-' .. #file - 1 .. "/" .. #file .. "\r\n"
+        serve("Range: bytes=500000-", "206 Partial Content", range, file:sub(500001))
+        finish(record)
+        assert(not record.failed and record.text:find(tostring(#file), 1, true), record.text)
+        assert(native.fs_read(folder .. "\\sub\\big.bin") == file, "damaged download")
+        assert(not native.fs_stat(folder .. "\\sub\\big.bin.part") and not native.fs_stat(folder .. "\\sub\\big.bin.part.txt"))
+
+        -- An error page never replaces the file, and a new version of the file starts from the beginning.
+        record = worker(port, folder, download)
+        serve("GET /big.bin ", "403 Forbidden", "", "<html>no</html>")
+        finish(record)
+        assert(record.text:find("HTTP 403", 1, true) and native.fs_read(folder .. "\\sub\\big.bin") == file, record.text)
+        assert(native.fs_write(folder .. "\\sub\\big.bin.part", "old bytes"))
+        assert(native.fs_write(folder .. "\\sub\\big.bin.part.txt", base .. '/big.bin\n"v0"'))
+        record = worker(port, folder, download)
+        serve("Range: bytes=9-", "200 OK", 'ETag: "v2"\r\n', "new version")
+        finish(record)
+        assert(native.fs_read(folder .. "\\sub\\big.bin") == "new version", record.text)
+
+        -- What a script printed before its time limit is part of the result.
+        record = worker(port, folder, [[print("step one") require("http").get("http://127.0.0.1:" .. PORT .. "/slow")]], 3)
+        assert(driver.request(15000))
+        finish(record)
+        assert(record.failed and record.text:find("step one", 1, true) and record.text:find("3 s time limit", 1, true), record.text)
     end)
 end)

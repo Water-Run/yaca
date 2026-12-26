@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-25
+Date: 2026-12-26
 File: text.lua
 Description: Lossless conversions for editable Windows text. BOMs take precedence over guesses. Legacy code pages are accepted only after an exact round trip. Console output, which mixes encodings, is decoded line by line.
 ]]
@@ -23,6 +23,15 @@ function M.name(value)
         if item:upper():gsub("[%s_%-]", "") == normalized then return item end
     end
     return nil, "Unknown encoding. Choose UTF-8, UTF-8 BOM, UTF-16 LE, UTF-16 BE, ANSI, GBK or Big5."
+end
+
+-- Name the encoding behind "ANSI" on this computer where the name says more.
+--@param name string Canonical codec name.
+--@return string GBK or Big5 for "ANSI" on a Chinese system, otherwise the same name.
+function M.label(name)
+    if name ~= "ANSI" then return name end
+    local page = native.sys_info().acp
+    return page == 936 and "GBK" or page == 950 and "Big5" or name
 end
 
 -- Recognize a leading byte-order mark without reading or guessing the rest of a file.
@@ -111,9 +120,48 @@ function M.decode(bytes, preferred)
     end
 end
 
+-- Remove what only a terminal understands: colors, cursor movement, window titles and redrawn progress lines.
+--@param text string Decoded console output.
+--@return string Plain text with LF or CRLF line ends. A line redrawn many times keeps its last state and says so.
+function M.plain(text)
+    if text:find("\27", 1, true) then
+        text = text:gsub("\27%][^\7\27]*\7?", ""):gsub("\27%[[0-?]*[ -/]*[@-~]", ""):gsub("\27[ -/]*[0-~]", "")
+    end
+    text = text:gsub("\r+\n", "\n")
+    if not text:find("\r", 1, true) then return text end
+    -- Shorten one progress line.
+    --@param line string Line without its LF.
+    --@return string|nil Replacement, or nil to keep a line with few redraws.
+    return (text:gsub("[^\n]*\r[^\n]*", function(line)
+        local _, count = line:gsub("\r", "")
+        local last = count > 4 and line:match("([^\r]*[^%s][^\r]*)[\r%s]*$")
+        return last and "[" .. count .. " earlier states of this line omitted]\n" .. last or nil
+    end))
+end
+
+-- Decode one line that is not valid UTF-8. A script saved as UTF-8 that also prints its arguments writes both
+-- encodings on one line, and decoding all of it with the code page hides which part is wrong.
+--@param line string Bytes without LF.
+--@return string UTF-8 text.
+--@return boolean True when the line holds words of both encodings.
+local function legacy_line(line)
+    local out, from, mixed = {}, 1, false
+    for start, run, stop in line:gmatch("()([\128-\255]+)()") do
+        -- One character is too weak a sign: its three bytes are also one and a half of the code page.
+        if #run >= 6 and utf8.len(run) and not run:find("[\192-\223]") then
+            out[#out + 1] = native.text_decode(line:sub(from, start - 1), "oem") .. run
+            from, mixed = stop, true
+        end
+    end
+    local rest = line:sub(from)
+    if not mixed then return native.text_decode(line, "oem"), false end
+    return table.concat(out) .. native.text_decode(rest, "oem"), true
+end
+
 -- Decode console output. Tools on one machine may answer in UTF-8, the OEM code page or UTF-16.
 --@param bytes string Raw bytes from the merged output pipe.
 --@return string UTF-8 text without NUL characters.
+--@return boolean|nil True when at least one line mixes UTF-8 with the code page.
 function M.console(bytes)
     if bytes:sub(1, 2) == "\255\254" then bytes = bytes:sub(3) end
     if bytes:find("^[\t\r\n -~]%z") and #bytes % 2 == 0 and #bytes <= 8388608 then
@@ -123,14 +171,19 @@ function M.console(bytes)
     end
     if bytes:find("\0", 1, true) then bytes = bytes:gsub("%z", "") end
     if utf8.len(bytes) then return bytes end
+    local mixed = false
     -- A single legacy line must not turn the UTF-8 around it into garbage, so decide line by line. Two-byte
     -- UTF-8 is too weak a sign against a double-byte code page: require one longer sequence.
     --@param line string One line with bytes above ASCII.
     --@return string|nil Decoded line, or nil to keep the bytes.
-    return (bytes:gsub("[^\n]*[\128-\255][^\n]*", function(line)
-        if utf8.len(line) and line:find("[\224-\244]") then return nil end
-        return native.text_decode(line, "oem")
-    end))
+    --@effect Notes a line written in two encodings.
+    local text = bytes:gsub("[^\n]*[\128-\255][^\n]*", function(line)
+        if utf8.len(line) then return not line:find("[\224-\244]") and native.text_decode(line, "oem") or nil end
+        local decoded, both = legacy_line(line)
+        mixed = mixed or both
+        return decoded
+    end)
+    return text, mixed
 end
 
 -- Recognize the first byte of a double-byte character in the console code page.

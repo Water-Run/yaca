@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-25
+Date: 2026-12-26
 File: reference_book.lua
 Description: Bilingual text of the guide's reference topics: the preset model list, the model tools and their permission rules, config.ini and the command-line options. Also holds the short purpose of each model tool that the handbook places in the tool table.
 ]]
@@ -169,7 +169,7 @@ commands".
 - `[Updates]`：启动时检查更新。
 
 `[Agent]` 节的 `MaxSteps` 只能在文件中修改，它限制一轮任务向模型请求的次数，
-初始为 80，可设 1 至 1000。
+初始为 300，可设 1 至 1000。
 
 ## 编辑文件
 **设置 > 打开配置文件** 用记事本打开它。此后半小时内，程序每两秒检查一次文件；
@@ -210,7 +210,7 @@ file directly when preparing several USB copies or checking a value.
 - `[Updates]`: the update check at startup.
 
 `MaxSteps` in `[Agent]` can be changed only in the file. It limits the number
-of model requests in one turn; the initial value is 80, and the range is 1 to
+of model requests in one turn; the initial value is 300, and the range is 1 to
 1000.
 
 ## Editing the file

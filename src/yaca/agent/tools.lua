@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-25
+Date: 2026-12-26
 File: tools.lua
 Description: The agent's tools (list, read, search, write, edit, rename, delete, exec, lua): JSON schemas sent to the model, the paths each call touches for permission checks, a human description for approval prompts, and the implementations.
 ]]
@@ -15,7 +15,7 @@ local control = require("yaca.agent.control")
 local documents = require("yaca.agent.documents")
 local codec = require("yaca.text")
 local scriptlib = require("yaca.agent.scriptlib")
-local encoding_field = { type = "string", description = "Optional file encoding for unsigned input. Auto, UTF-8, UTF-8 BOM, UTF-16 LE, UTF-16 BE, ANSI, GBK or Big5. Signed files retain their format." }
+local encoding_field = { type = "string", description = "Files are detected and keep their encoding. Give one only when detection fails, or to write a file in another encoding: UTF-8, UTF-8 BOM, UTF-16 LE, UTF-16 BE, ANSI, GBK or Big5." }
 
 local M = {}
 
@@ -143,13 +143,17 @@ local function run_process(context, command_line, directory, timeout_seconds, so
     local code, note = sched.wait("proc:" .. id)
     cancel_timer()
     context.set_canceller(nil)
-    local text = table.concat(head)
+    local text, mixed = table.concat(head), false
     if omitted then
         -- The cut can fall inside a character. Neither edge survives the later clipping to the result limit.
         text = codec.console((text:gsub("[\192-\247][\128-\191]*$", ""))) .. "\n[... " .. omitted ..
             " bytes of output omitted ...]\n" .. codec.console((table.concat(tail):gsub("^[\128-\191]+", "")))
-    else text = codec.console(text) end
-    text = util.lf(util.valid_utf8(text))
+    else text, mixed = codec.console(text) end
+    text = util.lf(codec.plain(util.valid_utf8(text)))
+    if mixed then
+        text = text:gsub("\n*$", "\n") .. "[Some lines mix UTF-8 with the code page of the console: the program prints text in two encodings,"
+            .. " often a UTF-8 script and its arguments. Both are readable here, but one of them is garbled in a console window.]"
+    end
     if note == "cancelled-tree" then
         note = "cancelled"
         text = text .. "\n[No private job. Check for surviving processes and file changes before retrying.]"
@@ -157,6 +161,139 @@ local function run_process(context, command_line, directory, timeout_seconds, so
     end
     local reason = timed_out and "timeout" or (note == "cancelled" and "cancelled" or nil)
     return text, code, reason
+end
+
+-- Name a system program in the native folder. A 32-bit process that starts C:\Windows\System32\cmd.exe on 64-bit
+-- Windows gets the 32-bit shell, which misses bcdedit, pnputil and other tools and sees the 32-bit registry.
+--@param path string Absolute path of a program about to be started.
+--@return string Path through Sysnative when Windows provides it, otherwise the same path.
+--@effect Reads file attributes.
+function M.system_path(path)
+    local root = util.normalize(native.env_get("SystemRoot") or "C:\\Windows")
+    local folder = root .. "\\System32\\"
+    if path:sub(1, #folder):lower() ~= folder:lower() or not native.sys_info().wow64 then return path end
+    local full = root .. "\\Sysnative\\" .. path:sub(#folder + 1)
+    return native.fs_stat(full) and full or path
+end
+
+-- Configuration files and scripts that get a copy before their first change in a conversation.
+local kept_types = {}
+for kind in ("ini cfg conf config cnf xml json yaml yml toml properties reg inf env bat cmd ps1 psm1 psd1 vbs wsf js sh py pl lua sql hosts"):gmatch("%S+") do
+    kept_types[kind] = true
+end
+
+-- Largest Git index searched for a file name.
+local INDEX_BYTES = 32 * 1024 * 1024
+--@metatable indexes Git indexes read during a multi-file change, by path.
+--@field __mode string Fixed "v": the text is released at the next collection.
+local indexes = setmetatable({}, { __mode = "v" })
+
+-- Look a file up in the list of files a Git working tree tracks.
+--@param index string Path of the index file.
+--@param name string Path below the working tree, with forward slashes.
+--@return boolean True when the file is tracked, or when the index cannot be searched.
+--@effect Reads the index, or uses the copy read last.
+local function tracked(index, name)
+    local stat = fsx.stat(index)
+    if not stat then return false end
+    if stat.size > INDEX_BYTES then return true end
+    local entry = indexes[index]
+    if not entry or entry.size ~= stat.size or entry.mtime ~= stat.mtime then
+        local bytes = native.fs_read(index)
+        if not bytes then return true end
+        entry = { size = stat.size, mtime = stat.mtime, text = bytes:lower(), packed = bytes:byte(8) == 4 }
+        indexes[index] = entry
+    end
+    -- Version 4 shortens names against their predecessor, so they cannot be found by a plain search.
+    if entry.packed then return true end
+    name = name:lower()
+    -- The search text is in lower case, so the length byte is compared in the same form.
+    local length = string.pack(">I2", math.min(#name, 0xFFF)):lower()
+    local from = 1
+    while true do
+        local first, last = entry.text:find(name .. "\0", from, true)
+        if not first then return false end
+        -- The name follows its length in the low 12 bits of the flags, with two more bytes in extended entries.
+        for _, back in ipairs({ 2, 4 }) do
+            local high, low = entry.text:byte(first - back, first - back + 1)
+            if low and string.char(high & 0x0F, low) == length then return true end
+        end
+        from = last
+    end
+end
+
+-- Tell whether version control can bring back the content of a file.
+--@param path string Resolved file.
+--@return boolean True for a file tracked by Git, and for any file in a Subversion or Mercurial working copy.
+--@effect Reads file attributes in the parent folders and the Git index.
+local function versioned(path)
+    local folder = util.dirname(path)
+    while true do
+        for _, mark in ipairs({ ".svn", ".hg" }) do
+            if native.fs_stat(util.join(folder, mark)) then return true end
+        end
+        local mark = util.join(folder, ".git")
+        local stat = native.fs_stat(mark)
+        if stat then
+            if not stat.dir then
+                -- A linked working tree or a submodule names its own directory in a small file.
+                local target = (native.fs_read(mark, 4096) or ""):match("^gitdir: ([^\r\n]+)")
+                if not target then return false end
+                mark = util.canonical(util.join(folder, target))
+            end
+            return tracked(util.join(mark, "index"), (path:sub(#util.join(folder, "x")):gsub("\\", "/")))
+        end
+        local parent = util.dirname(folder)
+        if parent == folder then return false end
+        folder = parent
+    end
+end
+
+-- Choose where the previous version of a file is kept, when the user's rules ask for it.
+--@param context table Tool context with prompt_rules and the paths already copied in this conversation.
+--@param path string Resolved file about to be changed.
+--@return string|nil Unused path beside the file, or nil when no copy is needed.
+--@effect Reads file attributes and the version control index of the folder.
+local function copy_target(context, path)
+    local rules, kept = context.prompt_rules, context.kept or {}
+    if not rules or rules.backup_first == false or kept[path:lower()] then return end
+    local name = util.basename(path):lower()
+    local stat = kept_types[name:match("[^.]+$")] and fsx.stat(path)
+    if not stat or stat.dir or stat.reparse or versioned(path) then return end
+    local target = path .. ".bak"
+    if not native.fs_stat(target) then return target end
+    return path .. os.date(".%Y%m%d-%H%M%S.bak")
+end
+
+-- Prepare the copy made just before a file is replaced.
+--@param context table Tool context.
+--@param path string Resolved file about to be changed.
+--@return function|nil Callback for documents.publish, or nil when no copy is needed.
+--@return string|nil Path of the copy.
+local function keeper(context, path)
+    local target = copy_target(context, path)
+    if not target then return end
+    -- Write the original bytes beside the file.
+    --@param bytes string Original content.
+    --@return boolean|nil True on success.
+    --@return string|nil Diagnostic on failure.
+    --@effect Creates one file and remembers that this conversation has kept a copy.
+    return function(bytes)
+        local ok, err = native.fs_write(target, bytes, true)
+        if not ok then return nil, "Cannot keep a copy as " .. target .. ": " .. tostring(err) .. ". The file was not changed." end
+        if context.kept then context.kept[path:lower()] = target end
+        return true
+    end, target
+end
+
+-- Tell the model where the previous version of a changed file is.
+--@param context table Tool context.
+--@param path string Changed file.
+--@param target string|nil Path returned by keeper.
+--@return string Sentence to append, or an empty string when no copy was made.
+--@effect Reads file attributes.
+local function kept_note(context, path, target)
+    return target and native.fs_stat(target) and " Previous version: " .. util.basename(target) .. "." or ""
 end
 
 M.list = {
@@ -239,7 +376,7 @@ M.list = {
 M.read = {
     name = "read",
     kind = "read",
-    description = "Read numbered lines of a text file. Follow the suggested offset to continue. Long lines show the first 2000 bytes.",
+    description = "Read numbered lines of a text file in any common encoding. The first line of the result names the encoding and line ending. Continue with the offset given at the end. Lines are cut after 2000 bytes.",
     parameters = schema({
         encoding = encoding_field,
         path = { type = "string", description = "File, relative to the workspace or absolute." },
@@ -276,7 +413,7 @@ M.read = {
         local budget = math.min(M.RESULT_LIMIT, context.read_bytes or M.RESULT_LIMIT)
         if budget < 256 then return "Not enough context to read a page. Compact before continuing.", true end
         local source = "File: " .. util.clip_middle(display(context, path), math.min(512, budget // 4)) .. "\n"
-        local out, used = {}, #source
+        local out, used = {}, #source + 24
         -- Keep whole previews and reserve enough room for the continuation footer.
         --@param number integer Source line number.
         --@param text string UTF-8 line preview.
@@ -305,11 +442,16 @@ M.read = {
             end
             return not context.cancelled()
         end
-        local last, more = fsx.read_lines(path, stat.size, offset, collect, checkpoint, args.encoding)
+        local last, more, encoding, newline = fsx.read_lines(path, stat.size, offset, collect, checkpoint, args.encoding)
         if not last then return "Cannot read " .. path .. ": " .. util.valid_utf8(more), true end
         if #out == 0 then return string.format("%s has %d lines; offset %d is past the end.", path, last, offset), true end
         local footer = more and string.format("\n[lines %d-%d; continue with offset %d]", offset, last, last + 1)
             or string.format("\n[end of file, %d lines]", last)
+        if encoding:find("^UTF") and table.concat(out, "\n"):find("\239\191\189", 1, true) then
+            footer = footer .. "\n[The file itself contains U+FFFD characters. Usually a program read it in the wrong encoding and saved it"
+                .. " again; the lost text must then come from a copy.]"
+        end
+        source = source:gsub("\n$", "  (" .. codec.label(encoding) .. (newline and ", " .. newline or "") .. ")\n")
         return source .. table.concat(out, "\n") .. footer, false
     end,
 }
@@ -355,7 +497,7 @@ end
 M.search = {
     name = "search",
     kind = "read",
-    description = "Search the contents of text files up to 2 MiB, or find names with mode=name and a wildcard such as *.log. path may also be one file up to 16 MiB. The query is literal and ignores ASCII case unless regex is true. Check skipped counts before relying on a negative result.",
+    description = "Search text files below a folder for a line of text, or find files with mode=name and a wildcard such as *.log. Any common encoding is recognized. The query is literal and ignores ASCII case unless regex is true. Files over 2 MiB are skipped and counted; give such a file as path to search up to 16 MiB of it.",
     parameters = schema({
         encoding = encoding_field,
         query = { type = "string", description = "Text, wildcard (name mode) or regular expression to look for." },
@@ -521,11 +663,12 @@ M.search = {
 M.write = {
     name = "write",
     kind = "write",
-    description = "Create or replace a text file, preserving its encoding and line-ending style. Use edit for small changes.",
+    description = "Create or replace a text file, or add to its end with append=true. An existing file keeps its encoding and line endings. Use edit for small changes. Write a long file in parts of up to about 300 lines, the later ones with append=true.",
     parameters = schema({
         encoding = encoding_field,
         path = { type = "string", description = "File, relative to the workspace or absolute." },
-        content = { type = "string", description = "Complete new file content." },
+        content = { type = "string", description = "Complete new file content, or the text to add." },
+        append = { type = "boolean", description = "Add content to the end of the file instead of replacing it. Default false." },
     }, { "path", "content" }),
     -- Report the file a write call changes.
     --@param context table Tool context.
@@ -541,8 +684,10 @@ M.write = {
     describe = function(context, args)
         local content = tostring(args.content or "")
         local path = resolve(context, args.path)
-        local verb = fsx.stat(path) and "overwrite " or "create "
-        return verb .. display(context, path) .. " (" .. util.format_size(#content) .. ")\n\n" .. content
+        local verb = fsx.stat(path) and (args.append and "append to " or "overwrite ") or "create "
+        local target = copy_target(context, path)
+        return verb .. display(context, path) .. " (" .. util.format_size(#content) .. (args.encoding and ", " .. args.encoding or "") .. ")"
+            .. (target and ", keeping " .. util.basename(target) or "") .. "\n\n" .. content
     end,
     -- Write the text with a checked encoding and the existing file's line-ending convention.
     --@param context table Tool context.
@@ -552,24 +697,110 @@ M.write = {
     --@effect Creates missing parent directories and atomically replaces the target file.
     run = function(context, args)
         local path = resolve(context, args.path)
-        local size, err = documents.publish(path, args, context.cancelled)
+        local fresh = not fsx.stat(path)
+        local keep, target = keeper(context, path)
+        local size, err, encoding, _, former = documents.publish(path, args, context.cancelled, keep)
         if not size then return "Cannot write " .. path .. ": " .. tostring(err), true end
-        return "Wrote " .. display(context, path) .. " (" .. util.format_size(size) .. ").", false
+        -- Later changes to a file made in this conversation need no copy of its first draft.
+        if fresh and context.kept then context.kept[path:lower()] = true end
+        return "Wrote " .. display(context, path) .. " (" .. util.format_size(size) .. ", " .. codec.label(encoding) .. ")."
+            .. (former and " The file was " .. codec.label(former) .. " before; leave encoding out to keep the encoding of a file." or "")
+            .. kept_note(context, path, target), false
     end,
 }
+
+-- Most files one call may change.
+local EDIT_FILES = 500
+
+-- Apply one replacement to every matching file below a folder.
+--@param context table Tool context.
+--@param args table Validated call arguments with old, new, glob and optional whole and encoding.
+--@param root string Resolved folder.
+--@return string Replacements per file and anything left out.
+--@return boolean True when nothing was changed or a file failed.
+--@effect Replaces files one at a time, keeping copies as the user's rules ask. Yields while searching.
+local function edit_files(context, args, root)
+    local filter = args.glob and args.glob ~= "" and args.glob:lower() or "*"
+    local wanted, found, skipped, tick = util.lf(args.old), {}, 0, native.now_ms()
+    -- Serve the window during a long search.
+    --@param none Uses the captured tick.
+    --@return boolean False once the user has stopped the task.
+    --@effect Suspends the tool for one message loop iteration.
+    local function checkpoint()
+        if coroutine.isyieldable() and ((native.now_ms() - tick) & 0xffffffff) >= 24 then
+            sched.tick()
+            tick = native.now_ms()
+        end
+        return not (context.cancelled and context.cancelled())
+    end
+    -- Collect one file that contains the text.
+    --@param path string Absolute file path.
+    --@param entry table Directory entry.
+    --@return boolean False on cancellation or once too many files match.
+    --@effect Reads the file.
+    local function visit(path, entry)
+        if not checkpoint() then return false end
+        if not util.glob_match(entry.name:lower(), filter) then return true end
+        local text, truncated, binary
+        if entry.size <= M.SEARCH_FILE_BYTES then
+            text, truncated, binary = fsx.read_text(path, nil, args.encoding)
+            -- One encoding seldom fits a whole folder. A file in another one must not pass for a file without the text.
+            if args.encoding and not (text and text:find(wanted, 1, true)) then text, truncated, binary = fsx.read_text(path) end
+        end
+        if not text or truncated or binary then skipped = skipped + 1
+        elseif text:find(wanted, 1, true) then found[#found + 1] = path end
+        return #found <= EDIT_FILES
+    end
+    fsx.walk(root, visit, checkpoint, context.data_dir)
+    if not checkpoint() then return "Edit cancelled. No file was changed.", true end
+    if #found > EDIT_FILES then return "More than " .. EDIT_FILES .. " files match. Nothing was changed. Narrow path or glob.", true end
+    if #found == 0 then
+        return "No file matching " .. filter .. " contains the old text. Nothing was changed."
+            .. (skipped > 0 and " Skipped " .. skipped .. " binary, unreadable or very large files." or ""), true
+    end
+    local lines, total, changed, failed, copies, inside = {}, 0, 0, 0, 0, {}
+    for _, path in ipairs(found) do
+        local keep, target = keeper(context, path)
+        local size, count, _, words = documents.publish(path, { old = args.old, new = args.new, all = true, whole = args.whole,
+            encoding = args.encoding }, context.cancelled, keep)
+        if size then
+            total, changed = total + count, changed + 1
+            if target and native.fs_stat(target) then copies = copies + 1 end
+            lines[#lines + 1] = display(context, path) .. ": " .. count
+            for word, number in pairs(words or {}) do inside[word] = (inside[word] or 0) + number end
+        elseif args.whole and tostring(count):find("only inside longer words", 1, true) then
+            lines[#lines + 1] = display(context, path) .. ": unchanged, " .. count
+        else
+            failed = failed + 1
+            lines[#lines + 1] = display(context, path) .. ": FAILED, " .. tostring(count)
+        end
+        if not checkpoint() then lines[#lines + 1] = "[stopped by the user; later files were not changed]" failed = failed + 1 break end
+    end
+    local text = string.format("%d replacement%s in %d file%s.\n", total, total == 1 and "" or "s", changed, changed == 1 and "" or "s")
+        .. table.concat(lines, "\n")
+    if next(inside) then
+        text = text .. (args.whole and "\nLeft alone inside longer words: " or "\nAlso changed inside longer words, check that this was intended: ")
+            .. documents.words(inside)
+    end
+    if skipped > 0 then text = text .. "\nSkipped " .. skipped .. " binary, unreadable or very large files." end
+    if copies > 0 then text = text .. "\nPrevious versions of " .. copies .. " are kept beside them with the suffix .bak." end
+    return text, failed > 0 or changed == 0
+end
 
 M.edit = {
     name = "edit",
     kind = "write",
-    description = "Replace exact text in a file. old must match the file exactly once (include surrounding lines to make it unique) unless all is true.",
+    description = "Replace exact text in a file. old must match exactly once (include surrounding lines to make it unique) unless all is true. To make the same replacement in many files, give a folder as path and glob such as *.ini. Encoding and line endings are kept.",
     parameters = schema({
         encoding = encoding_field,
-        path = { type = "string", description = "File, relative to the workspace or absolute." },
-        old = { type = "string", description = "Exact text to replace." },
+        path = { type = "string", description = "File, relative to the workspace or absolute; or a folder together with glob." },
+        old = { type = "string", description = "Exact text to replace, without the line numbers shown by read." },
         new = { type = "string", description = "Replacement text." },
-        all = { type = "boolean", description = "Replace every occurrence. Default false." },
+        all = { type = "boolean", description = "Replace every occurrence. Default false; always on with glob." },
+        whole = { type = "boolean", description = "Skip matches inside a longer word, number or address, e.g. 10.0.0.1 in 10.0.0.15. Use it when replacing a value or name." },
+        glob = { type = "string", description = "Wildcard for the files to change below the folder path, including subfolders." },
     }, { "path", "old", "new" }),
-    -- Report the file an edit call changes.
+    -- Report the file or folder an edit call changes.
     --@param context table Tool context.
     --@param args table Call arguments.
     --@return table Canonical paths.
@@ -581,22 +812,45 @@ M.edit = {
     --@param args table Call arguments.
     --@return string Description.
     describe = function(context, args)
-        local verb = args.all and "edit (replace all) " or "edit "
-        return verb .. display(context, resolve(context, args.path))
-            .. "\n\n--- before\n" .. tostring(args.old or "") .. "\n+++ after\n" .. tostring(args.new or "")
+        local path = resolve(context, args.path)
+        local verb = (args.all or args.glob) and "edit (replace all) " or "edit "
+        local target = not args.glob and copy_target(context, path)
+        local shown, old, new = display(context, path), tostring(args.old or ""), tostring(args.new or "")
+        if args.glob then shown = shown == "." and args.glob or shown .. "\\" .. args.glob end
+        -- The first line is all that a confirmation shows at once, so a short change belongs there.
+        local short = #old <= 60 and #new <= 60 and not (old .. new):find("%c")
+        return verb .. shown .. (args.whole and " (whole words)" or "")
+            .. (short and ": " .. old .. " → " .. (new == "" and '""' or new) or "")
+            .. (target and ", keeping " .. util.basename(target) or "")
+            .. "\n\n--- before\n" .. old .. "\n+++ after\n" .. new
     end,
     -- Apply the replacement, matching LF text against CRLF files too.
     --@param context table Tool context.
     --@param args table Call arguments.
     --@return string Confirmation or error.
     --@return boolean True when the call failed.
-    --@effect Replaces the file only after a successful match.
+    --@effect Replaces the file, or each matching file below a folder, only after a successful match.
     run = function(context, args)
         local path = resolve(context, args.path)
-        local size, count = documents.publish(path, args, context.cancelled)
+        local stat = fsx.stat(path)
+        if stat and stat.dir then
+            if not args.glob then return "path is a folder. Add glob, such as *.ini, to change every matching file below it.", true end
+            if args.old == "" then return "old must not be empty", true end
+            return edit_files(context, args, path)
+        elseif args.glob and not (stat and util.glob_match(util.basename(path):lower(), args.glob:lower())) then
+            -- A glob that also covers the one named file changes nothing about the request.
+            return stat and "glob needs a folder as path. Leave glob out to edit one file." or "Folder not found: " .. path, true
+        end
+        local keep, target = keeper(context, path)
+        local size, count, _, inside = documents.publish(path, args, context.cancelled, keep)
         if not size then return "Cannot edit " .. display(context, path) .. ": " .. tostring(count), true end
+        local note = ""
+        if inside and next(inside) and (args.all or args.whole) then
+            note = (args.whole and " Left alone inside longer words: " or " Some were inside longer words, check that this was intended: ")
+                .. documents.words(inside) .. "."
+        end
         return string.format("Edited %s (%d replacement%s).", display(context, path), count,
-            count == 1 and "" or "s"), false
+            count == 1 and "" or "s") .. note .. kept_note(context, path, target), false
     end,
 }
 
@@ -717,9 +971,9 @@ end
 M.exec = {
     name = "exec",
     kind = "exec",
-    description = "Run one command line with cmd.exe and return its output and exit code. Join several commands with && or &; line breaks are rejected. No console window and no input; do not start interactive programs. Default time limit 120 seconds (max 1800).",
+    description = "Run one command line and return its output and exit code. cmd.exe already runs it: write the command itself, never cmd /c \"...\" around it, and quote every path with spaces. Join commands with && or &; line breaks are rejected. No console window and no input, so nothing interactive. Default time limit 120 seconds (max 1800).",
     parameters = schema({
-        command = { type = "string", description = "Command line, as typed at a cmd.exe prompt. Use powershell.exe or pwsh.exe explicitly only when installed." },
+        command = { type = "string", description = "Command line, as typed at a cmd.exe prompt, e.g. backup.cmd \"src files\" backup" },
         cwd = { type = "string", description = "Working directory. Default: the workspace." },
         timeout = { type = "integer", description = "Time limit in seconds." },
     }, { "command" }),
@@ -759,9 +1013,9 @@ M.exec = {
         local cwd = resolve(context, args.cwd)
         local timeout = math.max(1, math.min(1800, math.tointeger(args.timeout) or 120))
         local shell = native.env_get("ComSpec") or "cmd.exe"
-        local line = '"' .. shell .. '" /d /s /c "' .. command .. '"'
+        local line = '"' .. M.system_path(shell) .. '" /d /s /c "' .. command .. '"'
         if context.shell then
-            line = '"' .. context.shell .. '" -NoProfile -NonInteractive -Command ' .. quote_script(command)
+            line = '"' .. M.system_path(context.shell) .. '" -NoProfile -NonInteractive -Command ' .. quote_script(command)
         end
         local output, code, reason = run_process(context, line, cwd, timeout)
         if not code then return "Cannot start the command: " .. tostring(reason), true end
@@ -781,7 +1035,9 @@ M.exec = {
 local function shell_tool(name)
     return {
         name = name, kind = "exec", paths = M.exec.paths, describe = M.exec.describe,
-        description = "Run noninteractive " .. name .. ".exe with no profile. Use syntax supported by the installed version.",
+        description = (name == "pwsh" and "Run PowerShell 7" or "Run Windows PowerShell") .. " source code and return its output"
+            .. " and exit code. To change text in files use edit instead: one call covers a whole folder and keeps each file's"
+            .. " encoding and line endings.",
         parameters = schema({ command = { type = "string", description = "PowerShell source code." },
             cwd = M.exec.parameters.properties.cwd, timeout = M.exec.parameters.properties.timeout }, { "command" }),
         -- Execute the approved script using the exact path advertised for this turn.
@@ -824,25 +1080,52 @@ end
 -- Run the editor or an approved model script in a second copy of this executable.
 --@param context table Verified working directory, cancellation hook, timeout and instruction budget.
 --@param source string UTF-8 Lua source. Never placed on disk or in command arguments.
+--@param timeout integer|nil Seconds asked for by the call, instead of the setting.
 --@return string Standard output or an error diagnostic.
 --@return boolean True on failure, cancellation or timeout.
 --@effect Starts a separate Lua process and waits through the scheduler. File I/O uses the selected workspace.
-function M.script(context, source)
+function M.script(context, source, timeout)
     local budget = math.min(1000, math.max(1, math.tointeger(context.lua_budget) or 200))
-    local timeout = math.min(1800, math.max(1, math.tointeger(context.lua_timeout) or 30))
+    local timeout = math.min(1800, math.max(1, math.tointeger(timeout) or math.tointeger(context.lua_timeout) or 30))
     local command = '"' .. assert(native.fs_exe_path()) .. '" --lua-stdio ' .. budget ..
         (context.lua_libraries == false and " standard" or " extended")
     local text, code, reason = run_process(context, command, context.workspace, timeout, source)
+    if reason == "timeout" then return text .. "\n[stopped after " .. timeout .. " s time limit]", true end
     if reason then return text .. "\n[" .. reason .. "]", true end
     return text, code ~= 0
+end
+
+-- Collect the usage notes of what a failed script used, so the next attempt need not guess.
+--@param code string Lua source.
+--@param problem string|nil Error message of the script.
+--@return string Notes for at most three entries, each on its own line, or an empty string.
+function M.reference(code, problem)
+    local manual, seen, notes = require("yaca.agent.scriptlib.manual"), {}, ""
+    if problem and problem:find("assign to const variable", 1, true) then
+        notes = "\n[hint] Loop variables are read-only in Lua 5.5. Copy the value into a local first."
+    elseif problem and problem:find("invalid escape sequence", 1, true) then
+        notes = "\n[hint] In a quoted Lua string a backslash is written \\\\, or use [[...]]. Lua patterns use % and not a backslash."
+    end
+    -- Add one entry unless it is unknown, repeated or beyond the limit.
+    --@param name string Module name or "fs".
+    --@return nil No return value.
+    --@effect Extends the notes.
+    local function add(name)
+        if not manual[name] or seen[name] or #notes > 2000 then return end
+        seen[name], notes = true, notes .. "\n[usage] " .. name .. ": " .. manual[name]
+    end
+    if code:find("fs%s*%.%s*%a") then add("fs") end
+    for name in code:gmatch("require%s*%(?%s*[\"']([%w_]+)[\"']") do add(name) end
+    return notes
 end
 
 M.lua = {
     name = "lua",
     kind = "lua",
-    description = "Use for local computation, counts, log analysis, parsing and multi-file comparisons. Run one bounded Lua 5.5 script and print a compact result. fs.read, fs.write, fs.list and fs.stat accept UTF-8 paths relative to the workspace or absolute paths. For standard io and os calls, use the absolute workspace path in the workspace variable. When extension libraries are enabled, require(name) loads only bundled modules: sqlite (query or change SQLite databases; read-only unless opened with \"rw\"), regex (PCRE2), lpeg and re (PEG parsing), csv, json, xml, yaml, toml, ini, date (parse timestamps, differences), diff (unified diffs, apply patches), glob (recursive file search), archive (read zip, rar, tar, cab, iso, gz; write zip), pe (EXE and DLL imports, exports, versions), win (read-only registry, processes, services, event logs, drives), net (DNS lookup, TCP port check), fmt (text tables, sizes), dump (readable nested tables), text (encodings, line endings), hash (md5, sha1, sha256, file digests), zlib (gzip), url, version, uuid, path and base64.",
+    description = "Run one Lua 5.5 script for counting, parsing, log statistics, comparing files and structured data. Print a compact result. fs.read(path[, limit]) returns bytes, fs.write(path, bytes), fs.list(path) returns entries {name, size, mtime, dir}, fs.stat(path); paths are relative to the workspace or absolute. When extension libraries are enabled, require(name) loads bundled modules and help(name) prints how one is used: sqlite (query or change SQLite databases; read-only unless opened with \"rw\"), regex (PCRE2), lpeg and re (PEG parsing), csv, json, xml, yaml, toml, ini, date (parse timestamps, differences), diff (unified diffs, apply patches), glob (recursive file search), archive (read zip, rar, tar, cab, iso, gz; write zip), pe (EXE and DLL imports, exports, versions), win (read-only registry, processes, services, event logs, drives), http (web pages and downloads that resume, with its own TLS 1.3), net (DNS lookup, TCP port check), fmt (text tables, sizes), dump (readable nested tables), text (encodings, line endings), hash (md5, sha1, sha256, file digests), zlib (gzip), url, version, uuid, path and base64.",
     parameters = schema({
         code = { type = "string", description = "Lua source code." },
+        timeout = { type = "integer", description = "Seconds before the script is stopped, up to 1800. Raise it for downloads and large files." },
     }, { "code" }),
     -- Report the workspace as the folder Lua code may touch.
     --@param context table Tool context.
@@ -865,15 +1148,21 @@ M.lua = {
     --@return boolean True when the code failed.
     --@effect Runs the approved code with file and process access under the current account.
     run = function(context, args)
-        if context.isolated_lua then return M.script(context, args.code) end
-        local output = {}
+        if context.isolated_lua then return M.script(context, args.code, args.timeout) end
+        local output, written = {}, false
         local environment = {}
         for _, name in ipairs({ "assert", "error", "ipairs", "next", "pairs", "pcall", "select", "tonumber",
             "tostring", "type", "xpcall", "rawequal", "rawget", "rawset", "rawlen", "setmetatable", "getmetatable" }) do
             environment[name] = _G[name]
         end
         environment.string, environment.table, environment.math = string, table, math
-        environment.utf8, environment.os, environment.io = utf8, os, io
+        environment.utf8 = utf8
+        -- Resolve a name given to io or os like the fs helpers do.
+        --@param path string Relative or absolute UTF-8 path.
+        --@return string Canonical absolute path.
+        environment.io, environment.os = require("yaca.agent.scriptlib.stdio").new(function(path)
+            return resolve(context, path)
+        end)
         environment.workspace = context.workspace
         environment._VERSION = _VERSION
         environment.fs = {
@@ -894,10 +1183,24 @@ M.lua = {
         -- Capture print output instead of writing to the (absent) console.
         --@param ... any Values to print.
         --@return nil No return value.
+        --@effect Extends the result, or passes the line to the worker's on_print.
         environment.print = function(...)
             local parts = {}
             for index = 1, select("#", ...) do parts[index] = tostring((select(index, ...))) end
-            output[#output + 1] = table.concat(parts, "\t")
+            local line = table.concat(parts, "\t")
+            -- A script worker writes at once, so that a script stopped by its time limit still shows how far it came.
+            if context.on_print then context.on_print(line) written = true else output[#output + 1] = line end
+        end
+        -- Print how a helper table or bundled module is used.
+        --@param name string|nil Module name, or "fs". Without a name the available names are printed.
+        --@return nil No return value.
+        environment.help = function(name)
+            local manual = require("yaca.agent.scriptlib.manual")
+            if manual[name] then environment.print(name .. ": " .. manual[name]) return end
+            local names = {}
+            for key in pairs(manual) do names[#names + 1] = key end
+            table.sort(names)
+            environment.print("help(name) explains one of: " .. table.concat(names, ", "))
         end
         if context.lua_libraries ~= false then
             -- Resolve library paths exactly like the fs helpers. Only bundled modules load; no search path is used.
@@ -936,7 +1239,7 @@ M.lua = {
             return table.unpack(res, 1, res.n)
         end
         local chunk, err = load(tostring(args.code or ""), "=lua", "t", environment)
-        if not chunk then return "Syntax error: " .. tostring(err), true end
+        if not chunk then return "Syntax error: " .. tostring(err) .. M.reference("", tostring(err)), true end
         local thread = coroutine.create(chunk)
         local abort_hook
         -- Abort code that runs too long and keep firing on every step so pcall cannot escape it.
@@ -951,13 +1254,16 @@ M.lua = {
         debug.sethook(thread, abort_hook, "", millions * 1000000)
         local results = table.pack(coroutine.resume(thread))
         local text = table.concat(output, "\n")
-        if not results[1] then return util.clip_middle(text .. (text ~= "" and "\n" or "") .. "Error: " .. tostring(results[2]), M.RESULT_LIMIT), true end
+        if not results[1] then
+            return util.clip_middle(text .. (text ~= "" and "\n" or "") .. "Error: " .. tostring(results[2])
+                .. M.reference(tostring(args.code or ""), tostring(results[2])), M.RESULT_LIMIT), true
+        end
         if results.n > 1 then
             local values = {}
             for index = 2, results.n do values[#values + 1] = tostring(results[index]) end
             text = text .. (text ~= "" and "\n" or "") .. "=> " .. table.concat(values, ", ")
         end
-        return util.clip_middle(text ~= "" and text or "(no output)", M.RESULT_LIMIT), false
+        return util.clip_middle(text == "" and not written and "(no output)" or text, M.RESULT_LIMIT), false
     end,
 }
 

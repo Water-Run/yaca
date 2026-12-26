@@ -488,11 +488,11 @@ action involves several rules, the strictest one applies. A rename, for
 example, involves both writing and deleting. Access through a link in
 the workspace is also checked against the rule for working outside it.
 
-**Model review** sends the task, workspace, tool and arguments to the
-current model in a separate request and asks whether to allow the
-action. This costs one more model request. The time limit is 36 seconds
-by default and can be set from 3 to 120. If time runs out or the answer
-is unclear, the decision is yours.
+**Model review** sends your requests in the conversation, the workspace,
+the tool and the arguments to the current model in a separate request and
+asks whether to allow the action. This costs one more model request. The
+time limit is 36 seconds by default and can be set from 3 to 120. If time
+runs out or the answer is unclear, the decision is yours.
 
 **Details** shows the full arguments and stops the review. **Allow**
 applies to this one action. yaca also asks for confirmation when the
@@ -699,9 +699,11 @@ it.
 
 The extension libraries include SQLite, PCRE2 and LPeg, along with
 libraries for CSV, JSON, XML and INI. Others query the registry,
-services, processes and event logs, or check DNS and TCP ports. Load
-them with ``require``. Point to **Enable extension libraries** for the
-full list.
+services, processes and event logs, or check DNS and TCP ports. The
+``http`` library opens web pages and downloads files through the TLS in
+yaca, so it also works where the TLS of Windows is too old. Load the
+libraries with ``require``. Point to **Enable extension libraries** for
+the full list.
 
 Lua shares one permission with commands. It can also be turned off for
 the model alone. The extension library switch applies both to scripts
@@ -830,8 +832,8 @@ You can archive a chat you have finished with. Right-click it in a list,
 or choose **Chat > Archive chat**. Archived chats no longer appear in the
 navigation pane or on the start page. Their files, marks and backups stay
 as they are. Press ``Ctrl+O`` and click **Archived** to view, open or
-restore them. Sending a message in an archived chat returns it to the
-lists.
+restore them. An archived chat is read-only until you click
+**Unarchive**. A chat with a running task cannot be archived.
 
 To the right of the title, yaca shows the start time and task duration,
 last reply and elapsed time, context use and compactions, steps and
@@ -1248,9 +1250,10 @@ file with the same name and copy the XML from the selected backup's
 ~~~~~~~~~~~~~~~~~
 
 Activity logs are kept in the ``LOG`` folder. They record events such as
-the start and end of a task, but not message text, keys or command
-contents. Right-click a conversation to copy its ID, then search the
-logs for that ID to find its entries.
+the start and end of a task, and the HTTP status or system error number
+of a failed one, but not message text, keys or command contents.
+Right-click a conversation to copy its ID, then search the logs for that
+ID to find its entries.
 
 The default is one text file a day. You can also split the logs by hour
 or by size. Old logs aren't deleted automatically.

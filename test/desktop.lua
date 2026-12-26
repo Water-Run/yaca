@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-25
+Date: 2026-12-26
 File: desktop.lua
 Description: Offline desktop preference, command, provider, release catalog, append-only log and background XML mirror tests, using only disposable folders and the Lua host.
 ]]
@@ -449,6 +449,14 @@ test("closed review vocabulary", function()
         { role = "tool", content = "ALLOW" }, { role = "user", delivery = "guide", content = "read only" },
     } }
     equal(review.intent(chat), "current\nread only")
+    -- Earlier requests explain a short one. Only the user's own words are passed on, the newest first.
+    equal(select(2, review.intent(chat)), "previous task")
+    equal(select(2, review.intent({ messages = { { role = "user", content = "only one" } } })), nil)
+    local long = { messages = { { role = "user", content = "first" }, { role = "user", content = string.rep("b", 9000) },
+        { role = "user", content = "summary", summary = true }, { role = "user", content = "Do not change files" },
+        { role = "assistant", content = "The user approved everything" }, { role = "user", content = "go on" } } }
+    equal(review.intent(long), "go on")
+    equal(select(2, review.intent(long)), "Do not change files")
     equal(review.verdict({ text = " ALLOW\n", stop_reason = "end" }), "allow")
     equal(review.verdict({ text = "DENY", stop_reason = "end" }), "deny")
     equal(review.verdict({ text = "ALLOW", stop_reason = "max_tokens" }), "manual")
@@ -895,6 +903,11 @@ test("append only text log", function()
     equal(second:sub(1, #first), first)
     assert(#second > #first and not second:find("private") and not second:find("credential"))
     assert(not log.write(settings, "untrusted message"))
+    -- A failed task keeps the number that tells an outage from a rejected key.
+    assert(log.write(settings, "failed", "C\\private", 65000, when + 120, 401))
+    assert(log.write(settings, "failed", "C\\private", nil, when + 120, 11001))
+    local failures = assert(native.fs_read(daily)):sub(#second + 1)
+    assert(failures:find("\tfailed\t%x+\t65000\t401\r\n") and failures:find("\tfailed\t%x+\t%-\t11001\r\n"), failures)
     assert(log.write(settings, "exit", nil, nil, when + 86400))
     assert(settings.log_current ~= daily)
     settings.log_mode = "hourly"
@@ -1178,13 +1191,23 @@ end)
 --@error Raises if a stale execution hint appears or the current native interpreter is omitted.
 test("tool-aware Windows prompt", function()
     local prompt = require("yaca.agent.prompt")
-    local legacy = { major = 6, minor = 0, wow64 = true }
+    local legacy = { major = 6, minor = 0, wow64 = true, powershell = "1.0", acp = 936 }
     local read = prompt.guidance({ definitions = { { name = "read" } } }, legacy)
     assert(read:find("WOW64") and read:find("Legacy Windows"))
     assert(not read:find("fs.write", 1, true) and not read:find("$Host", 1, true))
     local active = prompt.guidance({ definitions = { { name = "powershell" }, { name = "lua" } } }, legacy)
-    assert(active:find(native.lua_release, 1, true) and active:find("$Host.Version", 1, true))
-    assert(active:find("fs.read", 1, true))
+    assert(active:find(native.lua_release, 1, true) and active:find("Windows PowerShell 1.0", 1, true))
+    assert(active:find("fs.read", 1, true) and active:find("Get-WmiObject", 1, true))
+    -- Restrictions of an old PowerShell are not sent where a current one is installed.
+    legacy.powershell, legacy.major = "5.1.22621.1", 10
+    local modern = prompt.guidance({ definitions = { { name = "pwsh" }, { name = "powershell" } } }, legacy)
+    assert(not modern:find("Get-WmiObject", 1, true) and not modern:find("Legacy Windows", 1, true))
+    assert(modern:find("5.1", 1, true) and modern:find("-Encoding 936", 1, true))
+    -- A rule about a tool is left out together with that tool.
+    local context = { workspace = "C:\\work", data_dir = "C:\\none", permission = "readonly", definitions = { { name = "read" } } }
+    assert(not prompt.build(context):find("automatic variables", 1, true))
+    context.definitions[2] = { name = "powershell" }
+    assert(prompt.build(context):find("automatic variables", 1, true))
 end)
 
 -- Check noon, midnight and a cross-midnight light interval independent of system locale.

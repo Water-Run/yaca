@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-12
+Date: 2026-12-26
 File: transport.lua
 Description: Drive the packaged HTTP and agent self-tests using a private IPv4 loopback listener, including incomplete replies, retries and exact XML tool-result pairing.
 ]]
@@ -47,7 +47,7 @@ end)
 
 local calls = { { "write", { path = "proof.txt", content = "YACA_OK" } }, { "read", { path = "proof.txt" } } }
 for _, protocol in ipairs({ "openai", "anthropic" }) do
-    for _, scenario in ipairs({ "retry", "auth", "cut" }) do
+    for _, scenario in ipairs({ "retry", "auth", "cut", "lost" }) do
         -- Simulate failures before and after one complete permission-gated tool batch.
         --@param root string Synthetic workspace and program location.
         --@param data string Portable data folder, distinct from the agent self-test's own mirror.
@@ -58,10 +58,19 @@ for _, protocol in ipairs({ "openai", "anthropic" }) do
             local endpoint = "http://127.0.0.1:" .. driver.listen() .. "/test"
             local report = root .. "\\agent.txt"
             f.start(root, "--selftest-agent", endpoint, protocol, root, report)
-            local peer = f.request()
+            local peer, opening = f.request()
+            if scenario == "cut" or scenario == "lost" then
+                -- An unfinished reply runs nothing and is asked for again, twice before any reply has succeeded.
+                for _ = 1, scenario == "cut" and 1 or 2 do
+                    f.answer(peer, f.stream(protocol, nil, calls, true))
+                    local again
+                    peer, again = f.request()
+                    assert(json.encode(again) == json.encode(opening) and not native.fs_stat(root .. "\\proof.txt"))
+                end
+            end
             if scenario == "auth" then f.answer(peer, '{"error":"test"}', 401)
-            else f.answer(peer, f.stream(protocol, nil, calls, scenario == "cut")) end
-            if scenario == "retry" then
+            else f.answer(peer, f.stream(protocol, nil, calls, scenario == "lost")) end
+            if scenario == "retry" or scenario == "cut" then
                 local second, request = f.request()
                 f.answer(second, '{"error":"test"}', 503)
                 local third, replay = f.request()
@@ -73,10 +82,11 @@ for _, protocol in ipairs({ "openai", "anthropic" }) do
                 assert(results[2].content:find("YACA_OK", 1, true))
                 f.answer(third, f.stream(protocol, "verified"))
             end
-            f.exit(scenario == "retry" and 0 or 1)
+            local complete = scenario == "retry" or scenario == "cut"
+            f.exit(complete and 0 or 1)
             local text = assert(native.fs_read(report))
             local proof = root .. "\\proof.txt"
-            if scenario == "retry" then
+            if complete then
                 assert(text:find("approvals=1") and text:find("notice retrying") and native.fs_read(proof) == "YACA_OK", text)
                 local folder = root .. "\\data"
                 local items = sessions.list(folder)

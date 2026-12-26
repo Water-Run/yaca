@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-22
+Date: 2026-12-26
 File: fsx.lua
 Description: File system conveniences over yaca.native: recursive directory creation, text reads with encoding repair and cooperative recursive walks for search.
 ]]
@@ -109,6 +109,19 @@ function M.read_text(path, limit, encoding)
     return util.lf(decode(bytes, truncated)), truncated, false
 end
 
+-- Tell text in an older code page from UTF-8 by one block of a file.
+--@param block string Bytes as read, possibly beginning or ending inside a character.
+--@param first boolean True for the first block.
+--@param last boolean True for the final block.
+--@return boolean True when the block cannot be part of a UTF-8 file.
+local function foreign(block, first, last)
+    local from = first and 1 or #block:match("^[\128-\191]?[\128-\191]?[\128-\191]?") + 1
+    local length, at = utf8.len(block, from)
+    if length then return false end
+    -- A character cut off by the end of the block goes on in the next one.
+    return last or #block - at > 2 or not block:find("^[\194-\244][\128-\191]*$", at)
+end
+
 -- Visit a page of lines without retaining skipped text or a long unterminated line.
 --@param path string Absolute UTF-8 path.
 --@param size integer Byte length at the start of the operation; ignore subsequent appends.
@@ -118,6 +131,9 @@ end
 --@param encoding string|nil Optional encoding hint for unsigned logs. A file signature takes precedence.
 --@return integer|nil Last accepted or skipped line number; nil on failure.
 --@return boolean|string True when more lines remain, false at EOF or an error message on failure.
+--@return string|nil Encoding of the file as far as it was read, "ANSI" for unsigned text that is not UTF-8. A page
+-- without any special character says nothing about the encoding, so skipped lines and the rest of the block count.
+--@return string|nil First line ending found: CRLF, LF or CR; nil for a single line without one.
 --@effect Reads a single file handle in bounded blocks and closes it on every exit.
 --@error Propagates callback failures after closing the reader.
 function M.read_lines(path, size, offset, visit, checkpoint, encoding)
@@ -127,6 +143,7 @@ function M.read_lines(path, size, offset, visit, checkpoint, encoding)
     if not file then return nil, err end
     local remaining, number, prefix = size, 0, ""
     local after_cr, pending, carry, wide, failure = false, false, "", false, nil
+    local legacy, newline = false, nil
     -- Complete one logical line, keeping its preview in the result only if space remains.
     --@param none Uses the current prefix and line counter.
     --@return boolean True when scanning should continue.
@@ -142,7 +159,9 @@ function M.read_lines(path, size, offset, visit, checkpoint, encoding)
                     if value then break end
                 end
                 if not value then failure = "Line " .. next_line .. " is not valid " .. format return false end
-            else value = decode(prefix, #prefix > 2000) end
+            else
+                value = decode(prefix, #prefix > 2000)
+            end
             local text, clipped = util.truncate(value, 2000)
             if not visit(next_line, text .. (clipped and " [...]" or "")) then return false end
         end
@@ -174,13 +193,17 @@ function M.read_lines(path, size, offset, visit, checkpoint, encoding)
             if remaining == 0 and carry ~= "" then return nil, "Incomplete " .. preferred .. " character at EOF." end
             block = native.text_utf16(block:sub(1, length), false, big)
             if not block then return nil, "Invalid " .. preferred .. " text." end
-        elseif block:find("\0", 1, true) then return nil, "looks like a binary file" end
+        elseif block:find("\0", 1, true) then return nil, "looks like a binary file"
+        elseif not preferred then legacy = legacy or foreign(block, first, remaining == 0) end
         local pos = 1
         while pos <= #block do
             if after_cr and block:byte(pos) == 10 then pos = pos + 1 end
             after_cr = false
             if pos > #block then break end
             local stop = block:find("[\r\n]", pos)
+            if stop and not newline then
+                newline = block:byte(stop) == 10 and "LF" or (stop == #block or block:byte(stop + 1) == 10) and "CRLF" or "CR"
+            end
             pending = true
             if number + 1 >= offset and #prefix < 2004 then
                 local last = stop and stop - 1 or #block
@@ -189,7 +212,7 @@ function M.read_lines(path, size, offset, visit, checkpoint, encoding)
             if not stop then break end
             if not finish() then
                 if failure then return nil, failure end
-                return number, true
+                return number, true, preferred or legacy and "ANSI" or "UTF-8", newline
             end
             after_cr, pos = block:byte(stop) == 13, stop + 1
         end
@@ -197,10 +220,10 @@ function M.read_lines(path, size, offset, visit, checkpoint, encoding)
     if pending or number == 0 then
         if not finish() then
             if failure then return nil, failure end
-            return number, true
+            return number, true, preferred or legacy and "ANSI" or "UTF-8", newline
         end
     end
-    return number, false
+    return number, false, preferred or legacy and "ANSI" or "UTF-8", newline
 end
 
 -- Walk readable directories depth-first, skipping configured directory names and reparse points.

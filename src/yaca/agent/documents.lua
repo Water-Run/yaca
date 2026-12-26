@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-25
+Date: 2026-12-26
 File: documents.lua
 Description: Lossless whole-document writes and exact replacements for agent tools. Decoded matches keep unrelated Windows line endings, signatures and untouched text intact.
 ]]
@@ -13,6 +13,26 @@ local sched = require("yaca.sched")
 local M = {}
 local limit = 32 * 1024 * 1024
 
+-- List words with their counts, the most frequent first.
+--@param words table Counts keyed by word.
+--@return string Text such as "192.168.1.100 (2), 8080x (14)", shortened after eight words.
+function M.words(words)
+    local list = {}
+    for word, count in pairs(words) do list[#list + 1] = { word, count } end
+    -- Order by count, then by name for a stable result.
+    --@param left table Word and count.
+    --@param right table Word and count.
+    --@return boolean True when left comes first.
+    table.sort(list, function(left, right)
+        if left[2] ~= right[2] then return left[2] > right[2] end
+        return left[1] < right[1]
+    end)
+    local parts = {}
+    for index = 1, math.min(8, #list) do parts[index] = list[index][1] .. " (" .. list[index][2] .. ")" end
+    if #list > 8 then parts[#parts + 1] = "and " .. #list - 8 .. " more" end
+    return table.concat(parts, ", ")
+end
+
 -- Get a line's own separator, using the surrounding document's style for a single-line replacement.
 --@param text string Unnormalized Unicode text.
 --@param fallback string|nil Default separator when the input has no line ending.
@@ -23,12 +43,54 @@ local function ending(text, fallback)
     return text:sub(at, at + 1) == "\r\n" and "\r\n" or text:sub(at, at)
 end
 
+-- Files whose interpreter does not read UTF-8 without a signature, with the encoding for text beyond ASCII.
+local native_formats = { bat = "ANSI", cmd = "ANSI", vbs = "ANSI", ps1 = "UTF-8 BOM", psm1 = "UTF-8 BOM", psd1 = "UTF-8 BOM" }
+
+-- Tell whether a match lies inside a longer word, number or address, such as 192.168.1.10 in 192.168.1.100.
+--@param text string Source text.
+--@param first integer Position of the match.
+--@param after integer Position after the match.
+--@return string|nil The whole word around the match, or nil when the match stands alone.
+local function embedded(text, first, after)
+    local before, head = text:sub(first - 1, first - 1), text:sub(first, first)
+    local tail, following = text:sub(after - 1, after - 1), text:sub(after, after)
+    if first > 1 and before:find("[%w_]") and head:find("[%w_]") or tail:find("[%w_]") and following:find("[%w_]")
+        or tail:find("%d") and text:find("^%.%d", after) or first > 2 and head:find("%d") and text:find("^%d%.", first - 2) then
+        local left, right = first, after
+        while left > 1 and first - left < 40 and text:find("^[%w_.%-]", left - 1) do left = left - 1 end
+        while right - after < 40 and text:find("^[%w_.%-]", right) do right = right + 1 end
+        return text:sub(left, right - 1)
+    end
+end
+
+-- Explain a failed match with the place that looks like it.
+--@param text string LF source text.
+--@param old string LF text that does not occur.
+--@return string Diagnostic for the model.
+local function missing(text, old)
+    local message = "old text not found. Read the file again and copy the text exactly."
+    if old:find("^ *%d+  ") and not text:find(old:match("^[^\n]*"), 1, true) then
+        return message .. " Leave out the line numbers that read adds."
+    end
+    local wanted = old:match("[^%s][^\n]*")
+    wanted = wanted and util.trim(wanted)
+    local at = wanted and #wanted >= 4 and text:find(wanted, 1, true)
+    if not at then return message end
+    local _, line = text:sub(1, at):gsub("\n", "")
+    local start, stop = at, at
+    while start > 1 and text:byte(start - 1) ~= 10 do start = start - 1 end
+    local _, rows = old:gsub("\n", "")
+    for _ = 0, math.min(rows, 7) do stop = (text:find("\n", stop, true) or #text) + 1 end
+    return message .. " Line " .. line + 1 .. " begins alike. The file has:\n" .. (util.truncate(text:sub(start, stop - 1), 800))
+end
+
 -- Match with normalized newlines, then map boundaries back to original byte positions in increasing order.
 --@param text string Complete decoded source with its original CR and LF characters.
---@param args table Exact old and new text and optional all flag.
+--@param args table Exact old and new text and optional all and whole flags.
 --@param cancelled function|nil Read-only cancellation probe from the active tool context.
 --@return string|nil Updated Unicode text, or nil if no safe match was available.
 --@return integer|string Number of replacements on success or diagnostic on failure.
+--@return table|nil Longer words around matches with their counts: left alone with whole, otherwise changed.
 --@effect Yields during dense replacements and discards partial output if the turn stops.
 local function replace(text, args, cancelled)
     local old, new = util.lf(args.old), util.lf(args.new)
@@ -48,9 +110,16 @@ local function replace(text, args, cancelled)
     local default = ending(text)
     local chunks, blocks = {}, {}
     local cursor, offset, count, size = 1, 1, 0, 0
+    local inside, checked = {}, #old <= 80 and not old:find("\n", 1, true)
     while true do
         local at = normalized:find(old, offset, true)
         if not at then break end
+        local word = checked and embedded(normalized, at, at + #old)
+        if word then inside[word] = (inside[word] or 0) + 1 end
+        if word and args.whole then
+            offset = at + #old
+            goto continue
+        end
         if count > 0 and not args.all then
             return nil, "old text occurs more than once. Add surrounding lines or set all to true."
         end
@@ -70,22 +139,33 @@ local function replace(text, args, cancelled)
             if coroutine.isyieldable() then sched.tick() end
             if cancelled and cancelled() then return nil, "Edit cancelled." end
         end
+        ::continue::
     end
-    if count == 0 then return nil, "old text not found. Read the file again and copy the text exactly." end
+    if count == 0 then
+        if next(inside) then return nil, "old text occurs only inside longer words: " .. M.words(inside) end
+        return nil, missing(normalized, old)
+    end
     if size + #text - cursor + 1 > limit then return nil, "Edited text exceeds the 32 MiB in-memory limit." end
     chunks[#chunks + 1] = text:sub(cursor)
     blocks[#blocks + 1] = table.concat(chunks)
-    return table.concat(blocks), count
+    return table.concat(blocks), count, inside
 end
 
--- Prepare and publish a checked text generation, retaining the exact original for conflict detection.
+-- Prepare and publish a checked text generation, retaining the exact original for conflict detection. The encoding of
+-- the arguments decides how a new or completely replaced file is stored. For a replacement or an addition it only
+-- helps to read the original, whose encoding stays.
 --@param path string Resolved Windows file path.
---@param args table Complete write content or a validated exact replacement.
+--@param args table Complete write content, optionally with append, or a validated exact replacement.
 --@param cancelled function|nil Cancellation callback from the issuing conversation.
+--@param keep function|nil Receives the original bytes just before they are replaced and returns true, or nil and a
+-- diagnostic to leave the file unchanged.
 --@return integer|nil Encoded byte length on success, nil on failure.
 --@return integer|string Number of replacements or a diagnostic for the model.
+--@return string|nil Encoding of the published file.
+--@return table|nil Longer words around the matches of a replacement, with their counts.
+--@return string|nil Former encoding of a file that was converted.
 --@effect Creates missing parents only for a new document. Publishes via a sibling temporary file.
-function M.publish(path, args, cancelled)
+function M.publish(path, args, cancelled, keep)
     local preferred, problem = codec.name(args.encoding)
     if problem then return nil, problem end
     local entry = fsx.stat(path)
@@ -101,17 +181,42 @@ function M.publish(path, args, cancelled)
         if truncated then return nil, "File exceeds the 32 MiB in-memory edit limit. Read it in pages." end
         signature = codec.signature(before)
         text, format = codec.decode(before, signature or preferred)
+        if not text and preferred then text, format = codec.decode(before) end
+        local plain = args.content ~= nil or not args.old:find("[\128-\255]")
+        if preferred and plain and not signature and utf8.len(before) and not before:find("\0", 1, true)
+            and (before:find("[\128-\255]") or preferred:find("^UTF%-16")) then
+            -- The same bytes also pass as another encoding. Without a match in the text itself only this reading is
+            -- safe: new text in the other encoding would not fit the rest of the file.
+            text, format = before, "UTF-8"
+        end
         if not text then return nil, "Not lossless text. Check the file and encoding before editing." end
     elseif args.content == nil then return nil, "File not found: " .. path
     else format = preferred or "UTF-8" end
-    local updated, count
+    local updated, count, inside, former
     if args.content ~= nil then
+        if entry and preferred and not args.append and preferred ~= format then
+            if codec.label(preferred) ~= codec.label(format) then former = format end
+            format, signature = preferred, preferred
+        end
         updated, count = args.content, 1
         if text and text:find("[\r\n]") then updated = util.lf(updated):gsub("\n", ending(text)) end
+        if args.append and text then updated = text .. updated end
     else
-        updated, count = replace(text, args, cancelled)
+        updated, count, inside = replace(text, args, cancelled)
+        if not updated and preferred and not signature then
+            -- UTF-8 bytes often pass as text of a code page. The match proves which reading is right.
+            local other, detected = codec.decode(before)
+            if other and other ~= text then
+                local result, number, words = replace(other, args, cancelled)
+                if result then updated, count, inside, format = result, number, words, detected end
+            end
+        end
         if not updated then return nil, count end
     end
+    -- Give text beyond ASCII the form its interpreter expects, unless the file or the call has already chosen one.
+    local suited = native_formats[(path:match("%.(%w+)$") or ""):lower()]
+    if suited and format == "UTF-8" and not preferred and updated:find("[\128-\255]") and not (text and text:find("[\128-\255]"))
+        and codec.encode(updated, suited) then format = suited end
     if cancelled and cancelled() then return nil, "Write cancelled." end
     local encoded = codec.encode(updated, format)
     if not encoded then return nil, "Text cannot be represented in " .. format .. ". The file was not changed." end
@@ -123,14 +228,18 @@ function M.publish(path, args, cancelled)
             current.stamp ~= entry.stamp or native.fs_read(path, #before + 1) ~= before then
             return nil, "File changed during the operation. Read it again before editing."
         end
-        if encoded == before then return #encoded, count end
+        if encoded == before then return #encoded, count, format, inside, former end
+        if keep then
+            local kept, reason = keep(before)
+            if not kept then return nil, reason end
+        end
     else
         local ok, err = fsx.mkdirs(util.dirname(path))
         if not ok then return nil, tostring(err) end
     end
     local ok, err = native.fs_write(path, encoded, not entry, before and native.sha256(before), selection, true)
     if not ok then return nil, tostring(err) end
-    return #encoded, count
+    return #encoded, count, format, inside, former
 end
 
 return M

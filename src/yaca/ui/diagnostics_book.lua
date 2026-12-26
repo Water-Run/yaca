@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-25
+Date: 2026-12-26
 File: diagnostics_book.lua
 Description: Bilingual troubleshooting topics of the guide. Each entry names an interface message by its string key; the handbook uses the exact message text as the heading, so a message pasted into the guide's search box finds its remedy.
 ]]
@@ -115,8 +115,8 @@ message.
             "答复达到了长度上限，已收到的部分保留在对话中。选择 **继续任务**，模型会接着写；经常出现时，调高这条连接的 **最大输出**。",
             "The reply reached its length limit; the part received stays in the conversation. Choose **Resume task** and the model continues; if this happens often, raise **Max output** for the connection." },
           { "max_steps",
-            "本轮已向模型请求 80 次，或 `[Agent] MaxSteps` 设定的次数。先查看最后几项操作的结果，确认工作确有进展，再选择 **继续任务**；模型在原地重复时，补充线索或改换做法。",
-            "This turn has made 80 model requests, or the number set by `[Agent] MaxSteps`. Look at the results of the last few operations to confirm progress before choosing **Resume task**; if the model is going in circles, add information or change the approach." },
+            "本轮已向模型请求 300 次，或 `[Agent] MaxSteps` 设定的次数。先查看最后几项操作的结果，确认工作确有进展，再选择 **继续任务**；模型在原地重复时，补充线索或改换做法。",
+            "This turn has made 300 model requests, or the number set by `[Agent] MaxSteps`. Look at the results of the last few operations to confirm progress before choosing **Resume task**; if the model is going in circles, add information or change the approach." },
           { "previous_error",
             "上一轮任务因请求失败而中断。先测试连接；最后一项操作若涉及写入、删除或命令，先核对实际结果，再选择 **继续任务**。",
             "The previous turn stopped because a request failed. Test the connection first; if the last operation wrote, deleted or ran a command, check its actual result before choosing **Resume task**." },

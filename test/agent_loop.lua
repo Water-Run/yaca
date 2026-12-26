@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-25
+Date: 2026-12-26
 File: agent_loop.lua
 Description: Drives the actual agent scheduler, permission checks and on-disk sessions against deterministic model decisions, including interrupted and redirected turns.
 ]]
@@ -41,12 +41,18 @@ local function fixture(session)
     ui.ask = function(request) table.insert(ui.approvals, request) end
     -- Record a notice key or message.
     --@param text string Notice supplied by the agent.
-    --@param value any First formatting argument, the delay in seconds for a retry.
     --@return nil No return value.
     --@effect Extends the notice list.
-    ui.on_notice = function(text, value)
-        table.insert(ui.notices, text)
-        if text == "retrying" then table.insert(ui.delays, value) end
+    ui.on_notice = function(text) table.insert(ui.notices, text) end
+    -- Record the wait before a failed request is repeated.
+    --@param seconds integer|nil Delay, or nil when the attempt starts.
+    --@return nil No return value.
+    --@effect Extends the notice and delay lists.
+    ui.on_retry = function(seconds)
+        if seconds then
+            table.insert(ui.notices, "retrying")
+            table.insert(ui.delays, seconds)
+        end
     end
     -- Record a fatal error.
     --@param text string Failure description.
@@ -112,6 +118,7 @@ local decisions, requests
 --@return table|nil Synthetic model reply on success.
 --@return string|nil HTTP error on a retryable request.
 --@return integer|nil Minimum retry wait in seconds.
+--@return string|nil Kind of the failure.
 --@effect Consumes one scripted decision and records a copy of the request text.
 --@error Raises when a scenario requests an unexpected decision.
 model.complete = function(settings, system, messages, definitions, hooks)
@@ -119,7 +126,8 @@ model.complete = function(settings, system, messages, definitions, hooks)
     requests[#requests + 1] = { count = #messages, content = last.content, role = last.role,
         system = system, tools = #definitions, limit = settings.max_tokens }
     local decision = assert(table.remove(decisions, 1), "unexpected model request")
-    if decision == "retry" then return nil, "HTTP 503", 0 end
+    if decision == "retry" then return nil, "HTTP 503", 0, "service" end
+    if decision.fail then return nil, decision.fail, decision.delay, decision.kind end
     if decision.wait then sched.wait(decision.wait) end
     return decision
 end
@@ -208,18 +216,29 @@ test("oversized argument depth remains a paired tool error", function()
     end
 end)
 
--- Reject an ambiguous batch before any of its operations can run.
+-- Some compatible services number every call alike or deliver one call twice.
 --@param none No arguments.
 --@return nil No return value.
---@effect Saves a user request and simulates an invalid model reply.
---@error Raises if duplicate ids yield an approval or appear in session history.
+--@effect Lists the workspace twice in one scripted batch.
+--@error Raises if a repeated call runs twice, a result loses its own id or signed blocks are renamed.
 test("agent duplicate call ids", function()
     local agent = fixture()
-    decisions, requests = { reply(call("d", "exec", '{"command":"ver"}'), call("d", "list", "{}")) }, {}
+    decisions, requests = { reply(call("d", "list", "{}"), call("d", "list", "{}"), call("d", "list", '{"depth":2}')), reply() }, {}
     assert(loop.submit(agent, "ambiguous"))
-    equal(#agent.ui.approvals, 0)
-    equal(#agent.session.messages, 1)
-    assert(agent.ui.errors[1]:find("duplicate"))
+    equal(#agent.ui.errors, 0)
+    local messages = assert(sessions.load(data, agent.session.id)).messages
+    equal(#messages, 5)
+    equal(#messages[2].tool_calls, 2)
+    equal(messages[3].tool_call_id, "d")
+    equal(messages[4].tool_call_id, "d_2")
+    assert(not messages[3].is_error and not messages[4].is_error)
+    -- Blocks returned to their service name the original ids, so such a batch is refused instead.
+    agent = fixture()
+    local signed = reply(call("d", "list", "{}"), call("d", "list", '{"depth":2}'))
+    signed.continuation = { blocks = {} }
+    decisions, requests = { signed }, {}
+    assert(loop.submit(agent, "ambiguous"))
+    assert(agent.ui.errors[1]:find("duplicate") and #agent.session.messages == 1)
 end)
 
 -- A step limit applies to a completed action even if other messages arrived during the request.
@@ -511,18 +530,139 @@ end)
 test("agent retry budget", function()
     local agent = fixture()
     agent.settings.max_steps = 1
-    decisions, requests = { "retry", "retry", "retry", reply() }, {}
+    decisions, requests = { "retry", "retry", "retry", "retry", "retry", reply() }, {}
     assert(loop.submit(agent, "network"))
-    assert(agent.retry)
-    equal(agent.ui.delays[1], 1)
-    agent.retry()
-    assert(agent.retry)
-    equal(agent.ui.delays[2], 2)
-    agent.retry()
-    equal(#requests, 3)
+    for _, seconds in ipairs({ 1, 2, 4, 8 }) do
+        assert(agent.retry)
+        equal(agent.ui.delays[#agent.ui.delays], seconds)
+        agent.retry()
+    end
+    equal(#requests, 5)
     equal(#agent.session.messages, 1)
     equal(agent.ui.errors[1], "HTTP 503")
     assert(loop.can_resume(agent) and not agent.retry and not agent.retry_due)
+end)
+
+-- A task that has already made progress waits out an outage of about a minute and a half.
+--@param none Uses scripted failures of several kinds between two successful replies.
+--@return nil No return value.
+--@effect Lists the workspace and wakes each retry timer at once.
+--@error Raises when the task ends early, a tool repeats, a wrong address is retried for long or an unusable reply ends the task.
+test("agent outlasts an interrupted connection", function()
+    local agent = fixture()
+    local lost = { fail = "receive: connection reset", delay = 0, kind = "network" }
+    decisions, requests = { reply(call("a", "list", "{}")), lost, lost, "retry", lost, lost, lost, lost, reply() }, {}
+    assert(loop.submit(agent, "long task"))
+    local waits = 0
+    while agent.retry do waits = waits + 1 agent.retry() end
+    equal(waits, 7)
+    equal(table.concat(agent.ui.delays, " "), "1 2 4 8 15 30 30")
+    equal(#agent.ui.errors, 0)
+    equal(#agent.session.messages, 4)
+    equal(agent.session.state, "done")
+    -- Before the first reply the same failure more likely means a wrong address.
+    agent = fixture()
+    decisions, requests = { lost, lost, lost }, {}
+    assert(loop.submit(agent, "wrong address"))
+    while agent.retry do agent.retry() end
+    equal(#requests, 3)
+    equal(#agent.ui.errors, 1)
+    -- An empty or malformed reply is asked for twice more. A service may ask for a longer pause.
+    agent = fixture()
+    local empty = { fail = "The model returned an empty reply.", delay = 0, kind = "reply" }
+    decisions, requests = { empty, { fail = "HTTP 429", delay = 60, kind = "service" }, reply() }, {}
+    assert(loop.submit(agent, "short"))
+    while agent.retry do agent.retry() end
+    equal(table.concat(agent.ui.delays, " "), "1 60")
+    equal(#agent.ui.errors, 0)
+end)
+
+-- Continue a reply that was cut off by the output limit, without a message from the user.
+--@param none Uses scripted partial replies.
+--@return nil No return value.
+--@effect Saves and reloads a conversation with several parts of one answer.
+--@error Raises for a stopped task, an endless continuation or a part that the reopened conversation loses.
+test("agent continues after the output limit", function()
+    local agent = fixture()
+    -- Construct one part of a long answer.
+    --@param text string Visible text.
+    --@return table Reply that reached the output limit.
+    local function part(text)
+        return { text = text, tool_calls = {}, stop_reason = "max_tokens", usage = { input = 5, output = 5 } }
+    end
+    local dropped = part("")
+    dropped.dropped = true
+    decisions, requests = { part("one"), dropped, reply(call("a", "list", "{}")), part("two"), reply() }, {}
+    assert(loop.submit(agent, "write a long answer"))
+    equal(#requests, 5)
+    equal(#agent.ui.errors, 0)
+    equal(agent.session.state, "done")
+    equal(table.concat(agent.ui.notices, " "), "continuing continuing continuing")
+    local saved = assert(sessions.load(data, agent.session.id))
+    equal(#saved.messages, 7)
+    assert(saved.messages[2].truncated and saved.messages[3].truncated and saved.messages[3].content ~= "")
+    local history = require("yaca.agent.history")
+    assert(history.resumes(saved.messages, 2) and not history.resumes(saved.messages, 4))
+    agent = fixture()
+    decisions, requests = {}, {}
+    for index = 1, loop.CONTINUATIONS + 1 do decisions[index] = part("again") end
+    assert(loop.submit(agent, "never ends"))
+    equal(#requests, loop.CONTINUATIONS + 1)
+    equal(agent.session.state, "truncated")
+    equal(agent.ui.notices[#agent.ui.notices], "max_tokens")
+    assert(loop.can_resume(agent))
+end)
+
+-- A service may have a smaller window than the connection setting says, or count tokens differently.
+--@param none Uses a scripted refusal, a scripted summary and a synthetic long history.
+--@return nil No return value.
+--@effect Shortens the in-memory model view once and lowers the window for this conversation.
+--@error Raises when the task stops at the refusal, asks twice or forgets the reported limit.
+test("agent recovers from a context overflow", function()
+    local refusal = "HTTP 400: This model's maximum context length is 32768 tokens. However, your messages resulted in 40012 tokens."
+    equal(compact.overflow(refusal), 32768)
+    equal(compact.overflow("HTTP 400: prompt is too long: 210000 tokens > 200000 maximum"), 200000)
+    equal(compact.overflow("HTTP 413: input is too long for this context window"), 0)
+    equal(compact.overflow("HTTP 400: Unsupported parameter: temperature"), nil)
+    equal(compact.overflow("HTTP 503: context length service unavailable"), nil)
+    local session = sessions.new(root)
+    for index = 1, 6 do
+        session.messages[index * 2 - 1] = { role = "user", content = "question " .. index }
+        session.messages[index * 2] = { role = "assistant", content = string.rep("answer ", 900) }
+    end
+    local agent = fixture(session)
+    decisions, requests = { { fail = refusal }, reply(), reply() }, {}
+    assert(loop.submit(agent, "one more"))
+    equal(#agent.ui.errors, 0)
+    equal(#requests, 3)
+    equal(agent.learned.window, 32768)
+    assert(table.concat(agent.ui.notices, " "):find("window_reduced", 1, true))
+    assert(requests[3].count < 13, "the retry sent the whole history again")
+    agent = fixture()
+    decisions, requests = { { fail = refusal }, { fail = refusal } }, {}
+    assert(loop.submit(agent, "short"))
+    equal(#requests, 2)
+    equal(#agent.ui.errors, 1)
+end)
+
+-- Without a summary the oldest results shrink first, so a long task can still go on.
+--@param none Uses a synthetic history larger than its window.
+--@return nil No return value.
+--@error Raises when the view does not fit, loses a message pair, or changes the newest step or the saved history.
+test("agent sheds old results when no summary is available", function()
+    local messages = { { role = "user", content = "task" } }
+    for index = 1, 8 do
+        messages[#messages + 1] = { role = "assistant", content = "", tool_calls = { call("c" .. index, "read", "{}") } }
+        messages[#messages + 1] = { role = "tool", tool_call_id = "c" .. index, content = string.rep("line " .. index .. "\n", 700) }
+    end
+    local before = #messages[3].content
+    local view, free = compact.request_view(messages, 9000)
+    assert(free >= 512 and #view == #messages, free)
+    assert(#view[3].content < 400 and view[3].content:find("shortened", 1, true) and view[3].tool_call_id == "c1")
+    equal(view[#view].content, messages[#messages].content)
+    equal(#messages[3].content, before)
+    local same = compact.request_view(messages, 200000)
+    equal(same, messages)
 end)
 
 -- The backoff timer must be interruptible and a cancelled retry must not send a request.

@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-25
+Date: 2026-12-26
 File: model.lua
 Description: Runs one streamed model call for either protocol: builds the request, feeds the SSE stream to the protocol adapter, forwards live deltas and returns the final reply or a readable error.
 ]]
@@ -20,6 +20,9 @@ end
 
 M.PROTOCOLS = { openai = openai, anthropic = anthropic }
 
+-- The longest pause a service may ask for before its answer counts as a failure.
+M.RETRY_AFTER = 120
+
 -- Retry only explicit transient HTTP failures before any successful stream was delivered.
 --@param response table Failed HTTP response including lower-case headers.
 --@return integer|nil Minimum wait in seconds, or nil to surface the error without retrying.
@@ -30,8 +33,20 @@ local function retry_delay(response)
     local value = response.headers["retry-after"]
     if not value then return 0 end
     local seconds = tonumber(value:match("^%s*(%d+)%s*$"))
-    if seconds and seconds <= 30 then return math.tointeger(seconds) end
+    if seconds and seconds <= M.RETRY_AFTER then return math.tointeger(seconds) end
     return nil
+end
+
+-- Recognize an overloaded or failing service from the error it reports inside a successful stream.
+--@param text any Message or serialized event supplied by the provider.
+--@return boolean True when the same request may succeed a little later.
+local function overloaded(text)
+    local lower = tostring(text or ""):lower()
+    for _, word in ipairs({ "overload", "unavailable", "try again", "server_error", "internal server", "rate limit",
+        "rate_limit", "timeout", "timed out" }) do
+        if lower:find(word, 1, true) then return true end
+    end
+    return false
 end
 
 -- Keep reflected credentials and control bytes out of diagnostics, before applying the length limit.
@@ -58,7 +73,8 @@ end
 --@param hooks table on_event(delta), on_start(request_id), optional max_bytes bound and require_finish for review.
 --@return table|nil Reply with text, tool_calls, stop_reason and usage.
 --@return string|nil Error message, or "cancelled".
---@return integer|nil Minimum wait in seconds for a safe retry, otherwise nil.
+--@return integer|nil Minimum wait in seconds for a safe retry, otherwise nil. No tool of the failed reply has run.
+--@return string|nil Kind of a retryable failure: "network", "service" or "reply" for an unusable answer.
 --@effect Sends the conversation to the configured model service. Drops signed thinking the service refuses.
 function M.complete(model, system, messages, tools, hooks)
     local adapter = M.PROTOCOLS[model.protocol]
@@ -109,15 +125,19 @@ function M.complete(model, system, messages, tools, hooks)
         on_start = hooks.on_start,
         on_data = feed,
     })
+    -- A connection that broke after the last event took nothing away from the reply.
+    if not response and partial and partial.lost and partial.status == 200 and state.done and not stream_error then
+        response = partial
+    end
     if not response then
         if err == "cancelled" then return nil, "cancelled" end
         local status = partial and partial.status or 0
         if status ~= 0 and status ~= 200 then
             return nil, string.format("HTTP %d: %s", status, diagnostic(model, adapter.error_message(partial.body) or err)),
-                retry_delay(partial)
+                retry_delay(partial), "service"
         end
-        -- A network that failed before the request left this computer may be tried again without repeating work.
-        return nil, diagnostic(model, err), partial and partial.unsent and 0 or nil
+        -- Nothing of an unfinished reply is kept or run, so a broken connection may always be tried again.
+        return nil, diagnostic(model, err), partial and (partial.unsent or partial.lost) and 0 or nil, "network"
     end
     if response.status < 200 or response.status >= 300 then
         local message = adapter.error_message(response.body) or response.body
@@ -149,19 +169,20 @@ function M.complete(model, system, messages, tools, hooks)
                 end
             end
         end
-        return nil, string.format("HTTP %d: %s", response.status, diagnostic(model, message)), retry_delay(response)
+        return nil, string.format("HTTP %d: %s", response.status, diagnostic(model, message)), retry_delay(response), "service"
     end
     if mode == "json" then
         local ok, issue = pcall(adapter.single, state, table.concat(chunks), emit)
         if ok then stream_error = issue else stream_error = "Invalid model response." end
     else events("\n\n") end
-    if stream_error then return nil, diagnostic(model, stream_error) end
+    if stream_error then return nil, diagnostic(model, stream_error), overloaded(stream_error) and 0 or nil, "service" end
     if hooks.require_finish and (not state.stop_reason or not state.done) then return nil, "Incomplete review." end
-    local reply, reason = adapter.finish(state)
-    if not reply then return nil, diagnostic(model, reason) end
-    if #reply.tool_calls == 0 and not reply.text:find("%S") then
-        return nil, reply.stop_reason == "max_tokens" and "The output limit was reached before any answer."
-            or "The model returned an empty reply."
+    local reply, reason, again = adapter.finish(state)
+    if not reply then return nil, diagnostic(model, reason), again and 0 or nil, again end
+    if #reply.tool_calls == 0 and not reply.text:find("%S") and not reply.dropped then
+        if reply.stop_reason == "max_tokens" then return nil, "The output limit was reached before any answer." end
+        -- Some models occasionally stop after thinking. The same request usually gets an answer the next time.
+        return nil, "The model returned an empty reply.", 0, "reply"
     end
     for _, key in ipairs({"input", "output", "cached"}) do
         reply.usage[key] = util.token_count(reply.usage[key])

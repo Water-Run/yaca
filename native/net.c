@@ -1,6 +1,6 @@
 /*
 Author: WaterRun
-Date: 2026-12-25
+Date: 2026-12-26
 File: net.c
 Description: HTTP/1.1 client over Winsock and statically linked Mbed TLS. Each request runs on a worker thread and streams its response head and decoded body to Lua as events, so TLS 1.2/1.3 works on Windows XP without system TLS. A worker may keep its connection for the next request to the same service.
 */
@@ -12,6 +12,7 @@ Description: HTTP/1.1 client over Winsock and statically linked Mbed TLS. Each r
 #include <errno.h>
 #include <stdlib.h>
 #include <string.h>
+#include <mstcpip.h>
 
 #include "mbedtls/ctr_drbg.h"
 #include "mbedtls/entropy.h"
@@ -28,8 +29,14 @@ Description: HTTP/1.1 client over Winsock and statically linked Mbed TLS. Each r
 #define NET_KEEP_MAX 4
 /* A kept connection that closes this soon after a request was sent had already been given up by the server. */
 #define NET_STALE_MS 5000
-/* A connection that could not be opened within this time is reported at once instead of being tried again. */
+/* A connection that could not be opened within this time is reported as lost rather than as unsent. */
 #define NET_RETRY_MS 5000
+/* Number of an "error" event. Unsent: the network failed quickly, before any byte of the request left.
+ * Lost: the connection broke or expired, possibly after the service received the request. */
+#define NET_UNSENT 1
+#define NET_LOST 2
+/* Received bytes that may wait for the reader before a worker pauses. */
+#define NET_BACKLOG (8 * 1024 * 1024)
 
 /* PEM certificate bundle generated at build time from the pinned Mozilla CA list, NUL-terminated. */
 extern const char yaca_ca_bundle[];
@@ -78,8 +85,8 @@ typedef struct http_job {
  * @field start size_t Offset of the first unconsumed byte.
  * @field end size_t Offset after the last received byte.
  * @field answered int Non-zero once the current request received a byte.
- * @field lost int Non-zero when the peer closed or reset the connection.
- * @field transient int Non-zero when the network failed before any byte of the request was sent.
+ * @field lost int Non-zero when the peer closed or reset the connection, or stopped responding.
+ * @field transient int NET_UNSENT or NET_LOST after a network failure worth another attempt, otherwise 0.
  * @field persistent int Non-zero when the response left the connection ready for another request.
  * @field route char* Copy of the service address this connection belongs to.
  * @field wake HANDLE Signalled when an idle connection receives another job.
@@ -184,6 +191,18 @@ static int conn_fail(http_conn *conn, const char *what, int code)
   return -1;
 }
 
+/* Records an operation that ran out of time. The connection cannot be used again.
+ * @param conn http_conn* Connection receiving the message.
+ * @param what const_char* Description of the expired wait.
+ * @return int result Always -1 so callers can return it directly.
+ * @effect Marks the connection as lost.
+ */
+static int conn_expire(http_conn *conn, const char *what)
+{
+  conn->lost = 1;
+  return conn_fail(conn, what, 0);
+}
+
 /* Waits until the socket is readable or writable, honouring cancellation and a millisecond budget.
  * @param conn http_conn* Connection whose socket is polled.
  * @param write int Non-zero to wait for writability instead of readability.
@@ -273,7 +292,7 @@ static int conn_write(http_conn *conn, const char *data, size_t size)
     } else sent = bio_send(conn, (const unsigned char *)data, size);
     if (sent == MBEDTLS_ERR_SSL_WANT_READ || sent == MBEDTLS_ERR_SSL_WANT_WRITE) {
       if (conn_wait(conn, sent == MBEDTLS_ERR_SSL_WANT_WRITE) <= 0)
-        return conn_fail(conn, "timed out sending the request", 0);
+        return conn_expire(conn, "timed out sending the request");
       continue;
     }
     if (sent <= 0) {
@@ -308,7 +327,7 @@ static int conn_fill(http_conn *conn)
     } else got = bio_recv(conn, (unsigned char *)conn->buffer + conn->end, NET_BUFFER - conn->end);
     if (got == MBEDTLS_ERR_SSL_WANT_READ || got == MBEDTLS_ERR_SSL_WANT_WRITE) {
       if (conn_wait(conn, got == MBEDTLS_ERR_SSL_WANT_WRITE) <= 0)
-        return conn_fail(conn, "timed out waiting for the server", 0);
+        return conn_expire(conn, "timed out waiting for the server");
       continue;
     }
 #ifdef MBEDTLS_ERR_SSL_RECEIVED_NEW_SESSION_TICKET
@@ -316,7 +335,7 @@ static int conn_fill(http_conn *conn)
 #endif
     break;
   }
-  if (got == MBEDTLS_ERR_SSL_TIMEOUT) return conn_fail(conn, "timed out waiting for the server", 0);
+  if (got == MBEDTLS_ERR_SSL_TIMEOUT) return conn_expire(conn, "timed out waiting for the server");
   if (got <= 0) conn->lost = 1;
   if (got == MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY || got == 0) return 0;
   if (got < 0) return conn_fail(conn, "receive", got);
@@ -345,6 +364,36 @@ static int conn_line(http_conn *conn, size_t *line_end)
       if (got <= 0) return got;
     }
   }
+}
+
+/* WSAIoctl, looked up at run time so that the import list stays as it is.
+ * @param socket SOCKET Socket to change.
+ * @param code DWORD Control code.
+ * @param input void* Input structure.
+ * @param input_size DWORD Bytes of input.
+ * @param output void* Output buffer, or NULL.
+ * @param output_size DWORD Bytes of output.
+ * @param returned DWORD* Receives the number of output bytes.
+ * @param overlapped void* NULL for a synchronous call.
+ * @param routine void* NULL for a synchronous call.
+ * @return int result 0 on success.
+ */
+typedef int (WINAPI *socket_control_fn)(SOCKET socket, DWORD code, void *input, DWORD input_size, void *output,
+                                        DWORD output_size, DWORD *returned, void *overlapped, void *routine);
+
+/* Lets Windows probe a silent connection. A model may think for minutes without sending a byte, while a peer that is
+ * gone, for example after Wi-Fi was lost, would otherwise be noticed only when the whole wait has expired.
+ * @param handle SOCKET Connected socket.
+ * @return void result
+ * @effect Probes after 30 seconds of silence and then every 3 seconds. Windows gives up after 5 to 10 lost probes and
+ * the pending receive fails. A system that refuses the setting keeps the plain wait.
+ */
+static void conn_probe(SOCKET handle)
+{
+  socket_control_fn control = (socket_control_fn)(void *)GetProcAddress(GetModuleHandleW(L"ws2_32.dll"), "WSAIoctl");
+  struct tcp_keepalive probe = {1, 30000, 3000};
+  DWORD written = 0;
+  if (control) control(handle, SIO_KEEPALIVE_VALS, &probe, sizeof(probe), NULL, 0, &written, NULL, NULL);
 }
 
 /* Resolves a host synchronously, then tries each address with a bounded socket wait.
@@ -395,7 +444,7 @@ static int conn_connect(http_conn *conn, const char *host, int port)
   if (status != 0) {
     if (conn->job->cancelled) return conn_fail(conn, "cancelled", 0);
     snprintf(conn->error, sizeof(conn->error), "cannot resolve %s (error %d)", host, status);
-    conn->transient = 1;
+    conn->transient = NET_UNSENT;
     return -1;
   }
   DWORD began = GetTickCount();
@@ -431,6 +480,7 @@ static int conn_connect(http_conn *conn, const char *host, int port)
       /* The request follows the last handshake message at once. Do not hold its tail for an acknowledgement. */
       int immediate = 1;
       setsockopt(handle, IPPROTO_TCP, TCP_NODELAY, (const char *)&immediate, sizeof(immediate));
+      conn_probe(handle);
       if (release) release(list);
       return 0;
     }
@@ -438,7 +488,7 @@ static int conn_connect(http_conn *conn, const char *host, int port)
     closesocket(handle);
   }
   if (release) release(list);
-  conn->transient = 1;
+  conn->transient = NET_UNSENT;
   return conn_fail(conn, "cannot connect", last_error);
 }
 
@@ -505,9 +555,12 @@ static int conn_tunnel(http_conn *conn)
  * @param data const_char* Body bytes.
  * @param size size_t Number of bytes; nothing is sent for zero.
  * @return void result Queues an event.
+ * @effect Waits while too much data has not been collected yet.
  */
 static void emit_body(http_conn *conn, const char *data, size_t size)
 {
+  /* A download can arrive faster than it is written to a slow disk. */
+  while (yaca_events_backlog() > NET_BACKLOG && !conn->job->cancelled) Sleep(10);
   if (size > 0) yaca_event_push("http", conn->job->id, "data", (long long)size, data, size);
 }
 
@@ -756,8 +809,10 @@ static int conn_secure(http_conn *conn)
       return 0;
     }
     if (code != MBEDTLS_ERR_SSL_WANT_READ && code != MBEDTLS_ERR_SSL_WANT_WRITE) break;
-    if (conn_wait(conn, code == MBEDTLS_ERR_SSL_WANT_WRITE) <= 0)
+    if (conn_wait(conn, code == MBEDTLS_ERR_SSL_WANT_WRITE) <= 0) {
+      conn->transient = NET_UNSENT;
       return conn_fail(conn, "timed out during the TLS handshake", 0);
+    }
   }
   if (code == MBEDTLS_ERR_X509_CERT_VERIFY_FAILED) {
     char detail[200];
@@ -766,16 +821,16 @@ static int conn_secure(http_conn *conn)
     snprintf(conn->error, sizeof(conn->error), "certificate check failed: %.200s", detail);
     return -1;
   }
+  if (code == MBEDTLS_ERR_SSL_TIMEOUT || code == MBEDTLS_ERR_NET_RECV_FAILED || code == MBEDTLS_ERR_NET_SEND_FAILED
+      || code == MBEDTLS_ERR_SSL_CONN_EOF) conn->transient = NET_UNSENT;
   if (code == MBEDTLS_ERR_SSL_TIMEOUT) return conn_fail(conn, "timed out during the TLS handshake", 0);
-  conn->transient = code == MBEDTLS_ERR_NET_RECV_FAILED || code == MBEDTLS_ERR_NET_SEND_FAILED
-                    || code == MBEDTLS_ERR_SSL_CONN_EOF;
   return conn_fail(conn, "TLS handshake", code);
 }
 
 /* Opens the route of the current request: socket, optional proxy tunnel and optional TLS.
  * @param conn http_conn* Closed connection with a job.
  * @return int result 0 when a request can be written, -1 with conn->error set otherwise.
- * @effect Sets conn->transient for a quick network failure worth another attempt.
+ * @effect Sets conn->transient to NET_UNSENT for a quick network failure and to NET_LOST for a slow one.
  */
 static int conn_open(http_conn *conn)
 {
@@ -785,7 +840,8 @@ static int conn_open(http_conn *conn)
   conn->transient = 0;
   if (conn_connect(conn, proxied ? job->proxy_host : job->host, proxied ? job->proxy_port : job->port) == 0
       && (!proxied || !job->tls || conn_tunnel(conn) == 0) && (!job->tls || conn_secure(conn) == 0)) return 0;
-  if (job->cancelled || GetTickCount() - began > NET_RETRY_MS) conn->transient = 0;
+  if (job->cancelled) conn->transient = 0;
+  else if (conn->transient && GetTickCount() - began > NET_RETRY_MS) conn->transient = NET_LOST;
   return -1;
 }
 
@@ -807,6 +863,7 @@ static int conn_stale(const http_conn *conn)
  * @param conn http_conn* Connection with a job, connected or not.
  * @return int result 0 on success, -1 with conn->error set on failure.
  * @effect Sends the request again on a new connection only when a kept one had already been closed by the server.
+ * Sets conn->transient to NET_LOST when the connection broke or expired after the request was sent.
  */
 static int conn_exchange(http_conn *conn)
 {
@@ -822,6 +879,7 @@ static int conn_exchange(http_conn *conn)
     conn->answered = conn->lost = conn->persistent = 0;
     began = GetTickCount();
     if (conn_write(conn, job->request, job->request_size) == 0 && read_response(conn) == 0) return 0;
+    if (conn->lost && !job->cancelled) conn->transient = NET_LOST;
     if (!kept || conn->answered || !conn->lost || job->cancelled || GetTickCount() - began > NET_STALE_MS) return -1;
     conn_close(conn);
     kept = 0;

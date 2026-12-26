@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-25
+Date: 2026-12-26
 File: i18n.lua
 Description: User interface strings in Simplified Chinese and English. The language follows the Windows UI language unless config.ini sets one.
 ]]
@@ -514,8 +514,10 @@ local STRINGS = {
         key_archive = "归档或取消归档对话",
         archive = "归档对话", unarchive = "取消归档", archived = "已归档", archived_chats = "已归档的对话",
         current_chats = "对话", archived_count = "已归档 %d 段",
-        archived_tip = "此对话已归档，不在导航栏中显示。再次发送消息时自动取消归档。",
-        archive_in_use = "此对话有任务、随问或草稿。请先处理，再归档。",
+        archived_tip = "此对话已归档，不在导航栏中显示，只能查看。取消归档后可以继续。",
+        archived_locked = "此对话已归档，只能查看。取消归档后可以继续。",
+        archive_running = "此对话有任务正在进行，不能归档。请等任务结束或停止任务后再归档。",
+        archive_in_use = "此对话有随问、草稿或未保存的内容。请先处理，再归档。",
         no_archived = "没有已归档的对话。",
         matches_archived = "没有匹配的对话。已归档的对话中有 %d 段匹配。",
         matches_current = "没有匹配的已归档对话。其他对话中有 %d 段匹配。",
@@ -906,7 +908,11 @@ local STRINGS = {
         waiting_approval = "等待你的确认",
         stopped = "已停止。",
         stopping = "正在停止…",
-        retrying = "模型服务暂时不可用，%d 秒后重试（第 %d 次，共 2 次）。",
+        retrying = "模型请求没有完成，%d 秒后自动重试。（%s）",
+        retry_wait = "第 %d 次重试，%d 秒后",
+        continuing = "回复达到输出上限，已自动继续。",
+        dropped_call = "（达到输出上限，未写完的工具调用没有执行。）",
+        window_reduced = "模型服务报告的上下文上限为 %d token，低于连接设置。本对话按此上限继续，建议在连接设置中改正。",
         compacting = "正在压缩上下文...",
         compacted = "上下文已压缩。",
         compacting_auto = "上下文已超过窗口的 %d%%，正在把较早的内容压缩成摘要...",
@@ -1479,8 +1485,10 @@ local STRINGS = {
         key_archive = "Archive or restore chat",
         archive = "Archive chat", unarchive = "Unarchive", archived = "Archived", archived_chats = "Archived chats",
         current_chats = "Chats", archived_count = "%d archived",
-        archived_tip = "This chat is archived and hidden from the navigation pane. Sending a message restores it.",
-        archive_in_use = "This chat has active work, a draft or a side question. Settle it before archiving the chat.",
+        archived_tip = "This chat is archived: hidden from the navigation pane and read-only. Unarchive it to continue.",
+        archived_locked = "This chat is archived and read-only. Unarchive it to continue.",
+        archive_running = "This chat has a running task and cannot be archived. Wait for the task to end, or stop it first.",
+        archive_in_use = "This chat has a side question, a draft or unsaved content. Settle it before archiving the chat.",
         no_archived = "No archived chats.",
         matches_archived = "No matching chats. Matches in the archive: %d",
         matches_current = "No matching archived chats. Matches in other chats: %d",
@@ -1871,7 +1879,11 @@ local STRINGS = {
         waiting_approval = "Waiting for your approval",
         stopped = "Stopped.",
         stopping = "Stopping…",
-        retrying = "Model service temporarily unavailable. Retrying in %d s (attempt %d of 2).",
+        retrying = "The model request did not complete. Retrying automatically in %d s. (%s)",
+        retry_wait = "Retry %d in %d s",
+        continuing = "The reply reached the output limit and continues automatically.",
+        dropped_call = "(The output limit was reached. The unfinished tool call did not run.)",
+        window_reduced = "The model service reports a context limit of %d tokens, below the connection setting. This conversation continues within that limit. Correct the connection setting.",
         compacting = "Compacting the context...",
         compacted = "Context compacted.",
         compacting_auto = "The context exceeds %d%% of the window. Summarizing the earlier conversation...",

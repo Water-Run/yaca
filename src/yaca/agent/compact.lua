@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-25
+Date: 2026-12-26
 File: compact.lua
 Description: Keeps long conversations inside the model's context window: estimates the size of the next request and, when it gets too large, replaces older history with a model-written summary while keeping the latest request and its most recent tool exchange.
 ]]
@@ -62,6 +62,31 @@ function M.fit(model_settings, free)
     return options
 end
 
+-- Shorten the results of earlier steps, oldest first, when the history could not be summarized.
+--@param messages table Ordered active messages.
+--@param free integer Estimated remaining tokens, at least when negative the shortage.
+--@param wanted integer Tokens the next reply should have.
+--@return table Wire view, sharing unmodified messages with the input.
+--@return integer Estimated remaining tokens of the view.
+local function shed(messages, free, wanted)
+    local newest = #messages
+    while newest > 0 and messages[newest].role == "tool" do newest = newest - 1 end
+    local view
+    for index = 1, newest do
+        if free >= wanted then break end
+        local result = messages[index]
+        local text = result.role == "tool" and history.model_text(result) or ""
+        if #text > 600 then
+            view = view or table.move(messages, 1, #messages, 1, {})
+            local copy = {}
+            for key, value in pairs(result) do copy[key] = value end
+            copy.content = util.truncate(text, 200) .. "\n[older result shortened to fit the context; run the tool again if needed]"
+            view[index], free = copy, free + (#text - #copy.content) // 3
+        end
+    end
+    return view or messages, free
+end
+
 -- Fit the newest protected tool batch even when search or shell output fills the window.
 --@param messages table Ordered active messages, including any historical summary.
 --@param capacity integer Context tokens after charging the system prompt and tool definitions.
@@ -69,6 +94,7 @@ end
 --@return integer Estimated remaining reply tokens, nonpositive when no useful request can fit.
 function M.request_view(messages, capacity)
     local free = capacity - M.estimate(messages)
+    if free < 512 then messages, free = shed(messages, free, math.min(4096, capacity // 8)) end
     local last = #messages
     if free >= 512 or last == 0 or messages[last].role ~= "tool" then return messages, free end
     local lengths, total = {}, 0
@@ -147,6 +173,23 @@ function M.needed(session, context_window, system_tokens, trigger)
     return estimate > context_window * (trigger or M.TRIGGER) and M.can_compact(session.messages)
 end
 
+-- Recognize a request the service refused because it does not fit the model's context.
+--@param err any Error text of the failed request.
+--@return integer|nil Context limit in tokens named by the service, 0 when it named none, or nil for any other error.
+function M.overflow(err)
+    local text = tostring(err or ""):lower()
+    if not text:find("^http 4%d%d") then return nil end
+    local about = text:find("context", 1, true) and (text:find("length", 1, true) or text:find("window", 1, true)
+        or text:find("exceed", 1, true) or text:find("size", 1, true))
+        or text:find("prompt is too long", 1, true) or text:find("too many tokens", 1, true)
+        or text:find("maximum number of tokens", 1, true) or text:find("input is too long", 1, true)
+    if not about then return nil end
+    local limit = text:match("maximum context length[^%d]*(%d+)") or text:match("context length of[^%d]*(%d+)")
+        or text:match("context window[^%d]*(%d+)") or text:match("> (%d+) maximum") or text:match("limit[^%d]*(%d+)")
+    limit = math.tointeger(tonumber(limit))
+    return limit and limit >= 4096 and limit or 0
+end
+
 -- Write a token count briefly, such as 950, 12.3k or 1.2M.
 --@param value integer Token count.
 --@return string Short form for notices.
@@ -195,7 +238,8 @@ end
 --@param session table Session whose messages are replaced only after a successful summary.
 --@param model_settings table Model call settings.
 --@param context_window integer Model context window in tokens.
---@param hooks table Optional on_start(request_id) and cancelled() callbacks.
+--@param hooks table Optional on_start(request_id), cancelled() and persist(send) callbacks. persist repeats a request
+-- that failed for a passing reason.
 --@param trigger number|nil Share of the window that starts compaction; M.TRIGGER when nil.
 --@return boolean|nil True when the history was compacted, nil on failure or cancellation.
 --@return string|table Error message on failure, or {before, after} estimated tokens on success.
@@ -221,7 +265,15 @@ function M.run(session, model_settings, context_window, hooks, trigger)
     local request = { { role = "user", content = "Summarize this conversation:\n\n" .. transcript(older, budget) } }
     local free = M.text_space(context_window, M.SUMMARY_PROMPT, request)
     if free == 0 then return nil, "No room for a summary." end
-    local reply, err = model.complete(M.fit(model_settings, free), M.SUMMARY_PROMPT, request, {}, { on_start = hooks.on_start })
+    -- Ask for the summary once.
+    --@param none Captures the prepared request.
+    --@return table|nil Reply, followed by the error, delay and failure kind of model.complete.
+    --@effect Contacts the model service.
+    local function send()
+        return model.complete(M.fit(model_settings, free), M.SUMMARY_PROMPT, request, {}, { on_start = hooks.on_start })
+    end
+    local reply, err
+    if hooks.persist then reply, err = hooks.persist(send) else reply, err = send() end
     if hooks.cancelled and hooks.cancelled() then return nil, "cancelled" end
     if not reply then return nil, err end
     if reply.stop_reason == "max_tokens" or #(reply.tool_calls or {}) > 0 then

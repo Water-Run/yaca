@@ -1,6 +1,6 @@
 /*
 Author: WaterRun
-Date: 2026-12-22
+Date: 2026-12-26
 File: yaca.h
 Description: Shared declarations for the yaca native layer: UTF-8/UTF-16 helpers, the cross-thread event queue and per-subsystem Lua registration.
 */
@@ -132,6 +132,12 @@ void yaca_event_push(const char *source, int id, const char *type, long long num
  * @effect Calls into Lua on the UI thread.
  */
 void yaca_events_dispatch(void);
+
+/* Tells how much data waits for the Lua handler.
+ * @param none No arguments.
+ * @return size_t result Payload bytes of all queued events.
+ */
+size_t yaca_events_backlog(void);
 
 /* Removes queued UI events for handles retired by ui_destroy.
  * @param retired const_unsigned_char* Borrowed map with a nonzero entry for each retired id.

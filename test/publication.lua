@@ -244,7 +244,9 @@ test("worker lines preserve every updated field", function()
     local result = {role="tool", name="read", tool_call_id="a", content=text, is_error=true}
     local call = {id="a", name="read", arguments='{"path":"sample.txt"}'}
     session.messages = {{role="user",content=text}, {role="assistant",content="",tool_calls={call}}, result}
-    for generation = 1, 5 do
+    for generation = 1, 7 do
+        if generation == 6 then call.arguments = '{"path":"other.txt"}' end
+        if generation == 7 then call.signature = "signed" end
         if generation == 2 then result.content, result.is_error, result.elapsed = text.."new", nil, 51 end
         if generation == 3 then result.decision, result.at = "allow", session.updated end
         if generation == 4 then call.id, result.tool_call_id, call.name, result.name = "b", "b", "list", "list" end

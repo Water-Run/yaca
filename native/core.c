@@ -1,12 +1,13 @@
 /*
 Author: WaterRun
-Date: 2026-12-25
+Date: 2026-12-26
 File: core.c
 Description: Implements text conversion helpers, the thread-safe event queue that feeds Lua on the UI thread, and the yaca.native module entry point.
 */
 
 #include "yaca.h"
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <zlib.h>
@@ -34,8 +35,12 @@ typedef struct yaca_event {
 static CRITICAL_SECTION g_queue_lock;
 static yaca_event *g_queue_head;
 static yaca_event *g_queue_tail;
+/* Payload bytes of all queued events, guarded by g_queue_lock. */
+static size_t g_queue_bytes;
 static int g_wake_posted;
 static int g_dispatching;
+/* Non-zero while a script worker collects its events. It has no user to show a message box to. */
+static int g_worker_wait;
 static HWND g_notify_window;
 static lua_State *g_main_state;
 static int g_handler_ref = LUA_NOREF;
@@ -299,6 +304,7 @@ void yaca_event_push(const char *source, int id, const char *type, long long num
   if (g_queue_tail != NULL) g_queue_tail->next = event;
   else g_queue_head = event;
   g_queue_tail = event;
+  g_queue_bytes += event->size;
   if (!g_wake_posted) {
     g_wake_posted = 1;
     post = 1;
@@ -322,6 +328,7 @@ static yaca_event *pop_event(void)
   EnterCriticalSection(&g_queue_lock);
   event = g_queue_head;
   if (event != NULL) {
+    g_queue_bytes -= event->size;
     g_queue_head = event->next;
     if (g_queue_head == NULL) g_queue_tail = NULL;
   } else {
@@ -329,6 +336,19 @@ static yaca_event *pop_event(void)
   }
   LeaveCriticalSection(&g_queue_lock);
   return event;
+}
+
+/* Tells how much data waits for the Lua handler, so that a fast producer can pause.
+ * @param none No arguments.
+ * @return size_t result Payload bytes of all queued events.
+ */
+size_t yaca_events_backlog(void)
+{
+  size_t bytes;
+  EnterCriticalSection(&g_queue_lock);
+  bytes = g_queue_bytes;
+  LeaveCriticalSection(&g_queue_lock);
+  return bytes;
 }
 
 /* Drops queued UI messages for controls that have been destroyed before their ids can be reused.
@@ -348,6 +368,7 @@ void yaca_discard_ui_events(const unsigned char *retired, size_t count)
       if (previous != NULL) previous->next = next;
       else g_queue_head = next;
       if (g_queue_tail == event) g_queue_tail = previous;
+      g_queue_bytes -= event->size;
       free(event->data);
       free(event);
     } else {
@@ -371,7 +392,7 @@ static int handler_traceback(lua_State *L)
 
 /* Deliver queued events in order, yielding to Windows between bursts of network or process output.
  * @param none No arguments.
- * @return void result Handler errors are shown in a message box and delivery continues.
+ * @return void result Handler errors are shown in a message box, or printed by a script worker, and delivery continues.
  * @effect Calls into Lua on the UI thread.
  */
 void yaca_events_dispatch(void)
@@ -415,9 +436,13 @@ void yaca_events_dispatch(void)
       WCHAR *wide;
       size_t length = 0;
       const char *message = lua_tolstring(L, -1, &length);
-      wide = message != NULL ? yaca_wide(message, length) : NULL;
-      MessageBoxW(NULL, wide != NULL ? wide : L"Unknown error", L"yaca", MB_ICONERROR | MB_OK);
-      free(wide);
+      if (g_worker_wait) {
+        printf("%s\n", message != NULL ? message : "Unknown error");
+      } else {
+        wide = message != NULL ? yaca_wide(message, length) : NULL;
+        MessageBoxW(NULL, wide != NULL ? wide : L"Unknown error", L"yaca", MB_ICONERROR | MB_OK);
+        free(wide);
+      }
     }
     lua_settop(L, base);
     if (++delivered >= 96 || GetTickCount() - began >= 10) {
@@ -440,6 +465,33 @@ static int l_events_set_handler(lua_State *L)
   lua_pushvalue(L, 1);
   g_handler_ref = luaL_ref(L, LUA_REGISTRYINDEX);
   yaca_set_main_state(L);
+  return 0;
+}
+
+/* Lua: events_wait(ms) lets a script worker, which has no message loop, receive its network events and timers.
+ * @param L lua_State* Lua state holding the longest wait in milliseconds. The event handler runs on this state.
+ * @return int result No values.
+ * @effect Waits for a window message or the time limit, then delivers everything queued so far.
+ * @error Raises without a free timer, or when called from an event handler, which could never be entered again.
+ */
+static int l_events_wait(lua_State *L)
+{
+  lua_Integer limit = luaL_checkinteger(L, 1);
+  lua_State *previous = g_main_state;
+  MSG message;
+  UINT_PTR timer;
+  if (g_dispatching) return luaL_error(L, "events_wait is not available inside an event handler");
+  timer = SetTimer(NULL, 0, limit < 10 ? 10 : limit > 60000 ? 60000 : (UINT)limit, NULL);
+  if (timer == 0) return luaL_error(L, "could not start a timer");
+  g_main_state = L;
+  g_worker_wait = 1;
+  /* The timer has no window, so its message only ends the wait. */
+  if (GetMessageW(&message, NULL, 0, 0) > 0) DispatchMessageW(&message);
+  KillTimer(NULL, timer);
+  while (PeekMessageW(&message, NULL, 0, 0, PM_REMOVE)) DispatchMessageW(&message);
+  yaca_events_dispatch();
+  g_worker_wait = 0;
+  g_main_state = previous;
   return 0;
 }
 
@@ -675,9 +727,77 @@ static int l_random_bytes(lua_State *L)
   return 1;
 }
 
+/* @struct power_reason Layout of the Windows REASON_CONTEXT with a simple text, absent from the XP headers.
+ * @field version ULONG Always 0.
+ * @field flags DWORD 1 when text holds the reason.
+ * @field text WCHAR* Reason shown by "powercfg /requests".
+ * @field unused void*[3] Room of the larger alternative in the same union.
+ */
+typedef struct power_reason {
+  ULONG version;
+  DWORD flags;
+  WCHAR *text;
+  void *unused[3];
+} power_reason;
+
+/* PowerCreateRequest, available since Windows 7.
+ * @param reason power_reason* Reason of the new request.
+ * @return HANDLE result Request, or NULL or INVALID_HANDLE_VALUE on failure.
+ */
+typedef HANDLE (WINAPI *power_create_fn)(power_reason *reason);
+/* PowerSetRequest and PowerClearRequest, available since Windows 7.
+ * @param request HANDLE Request from PowerCreateRequest.
+ * @param type int 1 keeps the system on; 3 also keeps the process running in connected standby, since Windows 8.
+ * @return BOOL result Non-zero on success.
+ */
+typedef BOOL (WINAPI *power_change_fn)(HANDLE request, int type);
+/* SetThreadExecutionState, the only choice before Windows 7.
+ * @param state DWORD ES_CONTINUOUS, alone or with ES_SYSTEM_REQUIRED.
+ * @return DWORD result Previous state, or 0 on failure.
+ */
+typedef DWORD (WINAPI *execution_state_fn)(DWORD state);
+
+/* Lua: power_hold(active) keeps the computer from falling asleep by itself while a task runs.
+ * @param L lua_State* One boolean: true to hold, false to release. The display may still turn off.
+ * @return int result One boolean: true when Windows accepted the change.
+ * @effect Changes the power request of this process. Windows withdraws it when the process ends.
+ */
+static int l_power_hold(lua_State *L)
+{
+  static HANDLE request;
+  static WCHAR reason_text[] = L"yaca is running a task";
+  HMODULE kernel = GetModuleHandleW(L"kernel32.dll");
+  power_create_fn create = (power_create_fn)(void *)GetProcAddress(kernel, "PowerCreateRequest");
+  power_change_fn hold = (power_change_fn)(void *)GetProcAddress(kernel, "PowerSetRequest");
+  power_change_fn release = (power_change_fn)(void *)GetProcAddress(kernel, "PowerClearRequest");
+  int active = lua_toboolean(L, 1), done = 0;
+  if (create && hold && release) {
+    if (!request) {
+      power_reason reason;
+      memset(&reason, 0, sizeof(reason));
+      reason.flags = 1;
+      reason.text = reason_text;
+      request = create(&reason);
+      if (request == INVALID_HANDLE_VALUE) request = NULL;
+    }
+    if (request) {
+      power_change_fn change = active ? hold : release;
+      done = change(request, 1) != 0;
+      change(request, 3); /* Unknown to Windows 7, which needs nothing more. */
+    }
+  }
+  if (!done) {
+    execution_state_fn state = (execution_state_fn)(void *)GetProcAddress(kernel, "SetThreadExecutionState");
+    done = state && state(0x80000000u | (active ? 1u : 0u)) != 0;
+  }
+  lua_pushboolean(L, done);
+  return 1;
+}
+
 static const luaL_Reg core_functions[] = {
   {"events_set_handler", l_events_set_handler},
   {"events_post", l_events_post},
+  {"events_wait", l_events_wait},
   {"timer_start", l_timer_start},
   {"timer_stop", l_timer_stop},
   {"text_decode", l_text_decode},
@@ -687,6 +807,7 @@ static const luaL_Reg core_functions[] = {
   {"deflate", l_deflate},
   {"zip_member", l_zip_member},
   {"now_ms", l_now_ms},
+  {"power_hold", l_power_hold},
   {"random_bytes", l_random_bytes},
   {NULL, NULL}
 };

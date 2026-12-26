@@ -68,6 +68,29 @@ test("desktop regression verdicts", function()
     equal(classify(0, true, "finished PASS", "finished PASS"), "TIMEOUT")
 end)
 
+-- Compare repeated encodings of a growing conversation with encodings made from nothing.
+--@param none Uses strings around the length from which escaped text is kept.
+--@return nil No return value.
+--@effect Encodes values in memory only.
+--@error Raises when a kept string is stale, belongs to other text or changes an ordinary encoding.
+test("json repeated encoding", function()
+    local owner, list = {}, {}
+    for turn = 1, 6 do
+        list[#list + 1] = { role = "user", content = ("第 " .. turn .. ' 轮 "x"\\\r\n\1'):rep(turn * 9) }
+        if turn == 4 then list[2] = { role = "user", content = list[2].content:sub(1, -2) .. "Z" } end
+        if turn == 5 then table.remove(list, 1) end
+        local text = json.encode({ messages = list, [list[1].content] = 1 }, owner)
+        local back = json.decode(text)
+        equal(#back.messages, #list)
+        for index, item in ipairs(list) do equal(back.messages[index].content, item.content) end
+        equal(back[list[1].content], 1)
+        for index, item in ipairs(list) do equal(json.encode(item, owner), json.encode(item)) end
+    end
+    -- A value that cannot be encoded leaves nothing behind.
+    assert(not pcall(json.encode, { ("a"):rep(200), print }, owner))
+    equal(json.encode(("b\n"):rep(100)), '"' .. ("b\\n"):rep(100) .. '"')
+end)
+
 -- JSON round trip, escapes and explicit empty containers.
 --@param none No arguments.
 --@return nil No return value.
@@ -780,7 +803,7 @@ test("paged log reader", function()
     assert(not failed and rows:find("     3  xy中\n[lines 3-3; continue with offset 4]", 1, true), rows)
     rows, failed = tools.read.run(context, { path = name, offset = 45004 })
     assert(not failed, rows)
-    equal(rows, "File: 大日志.txt\n 45004  目标\n 45005  \n 45006  last\n[end of file, 45006 lines]")
+    equal(rows, "File: 大日志.txt  (UTF-8 BOM, CRLF)\n 45004  目标\n 45005  \n 45006  last\n[end of file, 45006 lines]")
     rows, failed = tools.read.run(context, { path = name, offset = 45007 })
     assert(failed and rows:find("past the end"))
     -- Cancel before reading the second block.

@@ -103,6 +103,35 @@ test("earlier messages join above the shown ones", function()
     native.ui_destroy(whole.window)
 end)
 
+-- A conversation opened in a new tab is written before the tab is shown. In a control a few pixels wide each character
+-- took a line of its own, which made a slow computer wait seconds for one long chat.
+--@param none Uses synthetic messages and a frame that is never shown.
+--@return nil No return value.
+--@effect Creates and destroys one frame with two pages.
+--@error Raises when the hidden page is not as large as the page in front.
+test("a hidden page has its size before the first text", function()
+    native.ui_init()
+    local tabs = require("yaca.ui.tabs")
+    local frame = kit.create("window")
+    -- Stand in for the application callbacks, which this test does not reach.
+    --@param none Ignores its arguments.
+    --@return nil No return value.
+    local function idle() end
+    local deck = tabs.create(frame, { enter = idle, leave = idle, close = idle, empty = idle, menu = idle },
+        { toggle = 9001, new = 9002, more = 9003, previous = 9004, next = 9005, admin = 9006, settings_toggle = 9007 })
+    native.ui_move(frame, 0, 0, 1000, 700)
+    local first = tabs.add(deck, "chat", "First", "home")
+    tabs.select(first)
+    local tab = tabs.add(deck, "chat", "Second", "home")
+    assert(native.ui_size(tab.page) < 320)
+    tabs.fit(tab)
+    local width, height = native.ui_size(first.page)
+    equal(table.pack(native.ui_size(tab.page))[1], width)
+    equal(table.pack(native.ui_size(tab.page))[2], height)
+    assert(width > 600 and height > 300)
+    native.ui_destroy(frame)
+end)
+
 -- Load earlier messages while a reply is streaming, a disclosure is open and a tool line is pending.
 --@param none Uses synthetic messages.
 --@return nil No return value.
@@ -129,6 +158,27 @@ test("earlier messages load during a running reply", function()
     local _, copies = text(view):gsub("hostname", "")
     equal(copies, 1)
     assert(text(view):find("PENDING_RESULT", 1, true))
+    native.ui_destroy(view.window)
+end)
+
+-- The step line of a change to many files names the files and says that every occurrence is replaced.
+--@param none Uses synthetic calls.
+--@return nil No return value.
+--@effect Creates and destroys one hidden document.
+--@error Raises when the folder, the wildcard or the mark for all occurrences is missing.
+test("a step line names a change to many files", function()
+    native.ui_init()
+    local all = require("yaca.i18n").t("step_all")
+    local view = mount({ messages = {} })
+    for arguments, wanted in pairs({
+        ['{"path":".","glob":"*.ini","old":"a","new":"b"}'] = "   *.ini  ·  " .. all,
+        ['{"path":"conf","glob":"*.ini","old":"a","new":"b"}'] = "   conf\\*.ini  ·  " .. all,
+        ['{"path":"a.ini","old":"a","new":"b","all":true}'] = "   a.ini  ·  " .. all,
+    }) do
+        window.tool_line(view, { id = "z", name = "edit", arguments = arguments }, "running")
+        assert(text(view):find(wanted, 1, true), text(view))
+        window.tool_result(view, { id = "z", name = "edit", arguments = arguments }, "Edited.", false)
+    end
     native.ui_destroy(view.window)
 end)
 

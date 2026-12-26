@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-15
+Date: 2026-12-26
 File: main.lua
 Description: Entry point of yaca.exe. Starts the window application, or one of the built-in self-tests, and turns any startup failure into a message box because the program has no console.
 ]]
@@ -53,8 +53,21 @@ if argv[1] == "--lua-stdio" then
     local source = io.stdin:read(2097153) or ""
     if #source > 2097152 or source:find("%z") then os.exit(2) end
     local budget = math.tointeger(tonumber(argv[2]) or 200)
+    local flushed = native.now_ms()
+    -- Pass printed lines on while the script runs.
+    --@param line string Text without a line end.
+    --@return nil No return value.
+    --@effect Writes to standard output and empties its buffer about ten times a second.
+    local function on_print(line)
+        io.stdout:write(line, "\n")
+        if ((native.now_ms() - flushed) & 0xffffffff) >= 100 then
+            io.stdout:flush()
+            flushed = native.now_ms()
+        end
+    end
     local ok, output, failed = pcall(require("yaca.agent.tools").lua.run,
-        { workspace = native.fs_cwd(), lua_budget = budget, lua_libraries = argv[3] == "extended" }, { code = source })
+        { workspace = native.fs_cwd(), lua_budget = budget, lua_libraries = argv[3] == "extended", on_print = on_print },
+        { code = source })
     io.stdout:write(tostring(output))
     io.stdout:flush()
     os.exit(ok and not failed and 0 or 1)

@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-25
+Date: 2026-12-26
 File: loop.lua
 Description: The agent loop. One user message starts a turn in a coroutine: call the model, stream its reply, check permission for each tool call, run the tool, feed results back and repeat until the model answers without tools, the step limit is reached or the user stops it.
 ]]
@@ -24,10 +24,13 @@ local redact = require("yaca.agent.redact")
 
 local M = {}
 
+-- Replies in a row that may continue by themselves after reaching the output limit.
+M.CONTINUATIONS = 3
+
 -- Create an agent bound to settings, a session and user interface callbacks.
 --@param settings table Loaded settings.
 --@param session table Conversation record.
---@param ui table Callbacks: optional bind_queue(route), on_submitted(text, delivery, pictures, item), on_first(ms, sample), on_text(delta), on_reasoning(delta), on_assistant_end(reply), on_tool(call, description, state, decision), on_tool_result(call, text, failed, decision, record), on_notice(text, ...), on_error(text), on_busy(busy), on_usage(session), ask(request).
+--@param ui table Callbacks: optional bind_queue(route), on_submitted(text, delivery, pictures, item), on_first(ms, sample), on_text(delta), on_reasoning(delta), optional on_retry(seconds, attempt, err) before a failed reply is asked for again and on_retry(nil, attempt) once the wait is over, on_assistant_end(reply), on_tool(call, description, state, decision), on_tool_result(call, text, failed, decision, record), on_notice(text, ...), on_error(text), on_busy(busy), on_usage(session), ask(request).
 --@return table Agent state.
 --@effect Captures the workspace identity before the first user or model request.
 function M.new(settings, session, ui)
@@ -37,6 +40,7 @@ function M.new(settings, session, ui)
         session = session,
         ui = ui,
         guides = {}, queue = {}, inserts = {}, routes = {},
+        kept = {},
         running = false,
         cancelled = false,
         http_id = nil,
@@ -65,6 +69,24 @@ local function connected(agent)
     return false
 end
 
+-- Name the service and model a learned limit belongs to.
+--@param settings table Live connection settings.
+--@return string Key that changes when the user selects another connection.
+local function route(settings)
+    return tostring(settings.endpoint) .. "\n" .. tostring(settings.model)
+end
+
+-- Use the smaller of the configured context window and the limit the service itself reported.
+--@param agent table Agent with live settings.
+--@return integer Context capacity in tokens.
+local function window(agent)
+    local learned = agent.learned
+    if learned and learned.route == route(agent.settings) then
+        return math.min(agent.settings.context_window, learned.window)
+    end
+    return agent.settings.context_window
+end
+
 -- Build the tool context handed to tool implementations.
 --@param agent table Agent state.
 --@return table Context with workspace, cancelled() and set_canceller(fn).
@@ -75,6 +97,7 @@ local function tool_context(agent)
         isolated_lua = true,
         on_notice = agent.ui.on_notice,
         control = agent.ui.control,
+        kept = agent.kept,
         -- Tell a long-running tool that the user pressed Stop.
         --@param none No arguments.
         --@return boolean True after cancel.
@@ -198,7 +221,7 @@ local function run_call(agent, call, context, result)
         if answer ~= "allow" and answer ~= "review_allow" then
             result.decision = answer == "review_deny" and answer or "deny"
             agent.ui.on_tool(call, description, "denied", result.decision)
-            if answer == "review_deny" then return "Independent review denied this operation. Do not retry or route around the refusal.", true end
+            if answer == "review_deny" then return permission.REVIEW_DENIED, true end
             return "The user denied this action. Do not retry it; ask or choose another way.", true
         end
         local current, why = permission.decide(agent.settings.permission, kind, paths,
@@ -260,7 +283,7 @@ local function dispatch(agent, context, calls, results)
     if reads > 0 then
         -- The newest batch must fit even after compaction. Hold back up to half the
         -- free space for the next reply, then divide the rest among pending reads.
-        local free = math.max(0, agent.settings.context_window - context.overhead - compact.estimate(agent.session.messages))
+        local free = math.max(0, window(agent) - context.overhead - compact.estimate(agent.session.messages))
         local output = agent.settings.max_tokens or 0
         remaining = 3 * (free - math.min(free // 2, output > 0 and output or 2048))
     end
@@ -326,7 +349,7 @@ local function contract(agent, context)
     local style, standing = frozen.style or settings.prompt_style or "Codewhale", frozen.rules or settings.prompt_rules
     local extra = frozen.user or settings.user_prompt
     if context.mode == settings.permission and context.user_rules == settings.user_rules
-        and context.window == settings.context_window
+        and context.window == window(agent)
         and context.control_mode == settings.control_mode and context.control_modes == settings.control_modes
         and context.shell_order == settings.shell_order
         and context.lua_enabled == settings.lua_enabled and context.lua_budget == settings.lua_budget
@@ -345,7 +368,7 @@ local function contract(agent, context)
     context.shells = tools.shells(rules.Shell ~= "deny")
     context.definitions = tools.definitions(context.mode, settings.user_rules, context.shells, settings)
     local schema_bytes = #json.encode(json.array(context.definitions))
-    local capacity = settings.context_window
+    local capacity = window(agent)
     context.window = capacity
     local prompt_bytes = (capacity - math.min(4096, capacity // 3)) * 3 - schema_bytes
     local system, notice = prompt.build({ workspace = context.workspace, data_dir = settings.data_dir,
@@ -409,7 +432,58 @@ local function guide(agent)
     return true
 end
 
--- Request the next reply, retrying only transient HTTP responses and requests that never left, at most twice.
+-- Seconds to wait before each further attempt of a failed model request.
+local DELAYS = { 1, 2, 4, 8, 15, 30, 30 }
+-- Attempts end once this much time has passed since the first one began.
+local RETRY_LIMIT_MS = 600000
+
+-- Decide how often a failed request may be sent again. A conversation that has already received a reply from this
+-- model has a working connection, so an outage is waited out, such as Wi-Fi that is not up yet after a restart.
+-- Before that, a wrong address must be reported soon.
+--@param agent table Agent running the model call.
+--@param kind string|nil Failure kind reported by model.complete.
+--@return integer Number of attempts after the first one.
+local function allowance(agent, kind)
+    if kind == "reply" then return 2 end
+    if agent.progressed then return #DELAYS end
+    local messages = agent.session.messages
+    for index = #messages, 1, -1 do
+        if messages[index].role == "assistant" then
+            if messages[index].model == agent.settings.name then return #DELAYS end
+            break
+        end
+    end
+    return kind == "service" and 4 or 2
+end
+
+-- Repeat a model request until it succeeds, fails for good or is stopped.
+--@param agent table Agent whose status shows the wait.
+--@param hooks table Callbacks with cancelled().
+--@param send function Sends one request and returns a reply, or nil, an error, a delay and a failure kind.
+--@return table|nil Completed reply, or nil on failure or cancellation.
+--@return string|nil Failure reason if no reply was obtained.
+--@effect May suspend for cancellable delays. Discards the shown part of a reply before asking for it again.
+local function persist(agent, hooks, send)
+    local attempt, started = 0, native.now_ms()
+    while true do
+        local reply, err, delay, kind = send()
+        if hooks.cancelled() then return nil, "cancelled" end
+        if reply then
+            agent.progressed = true
+            return reply
+        end
+        attempt = attempt + 1
+        if not delay or attempt > allowance(agent, kind)
+            or ((native.now_ms() - started) & 0xffffffff) > RETRY_LIMIT_MS then return nil, err end
+        local seconds = math.max(delay, DELAYS[attempt])
+        if agent.ui.on_retry then agent.ui.on_retry(seconds, attempt, err) end
+        backoff(agent, seconds)
+        if hooks.cancelled() then return nil, "cancelled" end
+        if agent.ui.on_retry then agent.ui.on_retry(nil, attempt) end
+    end
+end
+
+-- Request the next reply. A failed request is repeated when nothing of it was kept.
 --@param agent table Agent with the current session and UI callbacks.
 --@param settings table Protocol settings for this turn.
 --@param context table Request contract and live tool context.
@@ -418,22 +492,30 @@ end
 --@return string|nil Failure reason if no reply was obtained.
 --@effect Saves pending guidance, sends model requests and may suspend for a cancellable delay.
 local function complete(agent, settings, context, hooks)
-    for attempt = 1, 3 do
+    -- Send one request built from the current history and guidance.
+    --@param none Captures the enclosing request.
+    --@return table|nil Reply with its measured timing.
+    --@return string|nil Failure reason.
+    --@return integer|nil Minimum wait in seconds before another attempt.
+    --@return string|nil Kind of a retryable failure.
+    --@effect Consumes pending guidance and contacts the model service.
+    local function send()
         if hooks.cancelled() then return nil, "cancelled" end
         if not connected(agent) then return nil, media.error() end
         if not guide(agent) or hooks.cancelled() then return nil, "cancelled" end
         contract(agent, context)
-        local messages, free = compact.request_view(agent.session.messages, agent.settings.context_window - context.overhead)
-        if free < 1 then
-            return nil, require("yaca.i18n").t("context_overflow", agent.settings.context_window, context.overhead)
-        end
+        local capacity = window(agent)
+        local messages, free = compact.request_view(agent.session.messages, capacity - context.overhead)
+        if free < 1 then return nil, require("yaca.i18n").t("context_overflow", capacity, context.overhead) end
         local options = compact.fit(settings, free)
         local sample = { tick = native.now_ms() }
         agent.request = sample
-        local reply, err, delay = model.complete(options, context.system, messages, context.definitions, hooks)
+        local reply, err, delay, kind = model.complete(options, context.system, messages, context.definitions, hooks)
         agent.request = nil
         sample.done = true
+        agent.http_id = nil
         if reply then
+            history.settle(reply)
             local duration = (native.now_ms() - sample.tick) & 0xffffffff
             -- Generation runs from the first output to the end of the stream, so a reply delivered
             -- in one burst still has a measurable span.
@@ -445,13 +527,33 @@ local function complete(agent, settings, context, hooks)
                 output = reply.usage and reply.usage.output or nil, input = reply.usage and reply.usage.input or nil,
                 cached = reply.usage and reply.usage.cached or nil }
         end
-        agent.http_id = nil
-        if hooks.cancelled() then return nil, "cancelled" end
-        if reply or not delay or attempt == 3 then return reply, err end
-        local seconds = math.max(delay, attempt)
-        agent.ui.on_notice("retrying", seconds, attempt)
-        backoff(agent, seconds)
+        return reply, err, delay, kind
     end
+    return persist(agent, hooks, send)
+end
+
+-- Shorten the history before the next request.
+--@param agent table Running agent.
+--@param settings table Protocol settings for this turn.
+--@param hooks table Cancellation callbacks.
+--@param trigger number Share of the window that starts compaction, shown to the user and used to keep the tail.
+--@return boolean|nil True when the history was shortened and saved, false when saving failed, nil without a summary.
+--@effect Requests a summary, saves the session and reports the outcome.
+local function shorten(agent, settings, hooks, trigger)
+    local session = agent.session
+    agent.ui.on_notice("compacting_auto", math.floor(trigger * 100 + 0.5))
+    local ok, err = compact.run(session, settings, window(agent), hooks, trigger)
+    agent.http_id = nil
+    if hooks.cancelled() then return nil end
+    if not ok then
+        agent.ui.on_notice("Compaction failed: " .. tostring(err))
+        return nil
+    end
+    if not save(agent) then return false end
+    agent.ui.on_usage(session)
+    agent.ui.on_notice("compacted_sizes", compact.amount(err.before), compact.amount(err.after))
+    require("yaca.sound").play("compacted")
+    return true
 end
 
 -- Run one turn, advancing the step budget only for completed model decisions.
@@ -463,7 +565,7 @@ local function turn(agent, hooks)
     local session, settings = agent.session, agent.settings
     local context = tool_context(agent)
     local model_settings = config.model(settings)
-    local compact_failed = false
+    local compact_failed, overflowed, continued = false, false, 0
     for step = 1, settings.max_steps do
         if hooks.cancelled() or not connected(agent) or not guide(agent) or hooks.cancelled() then return end
         if settings.pending_permission then
@@ -473,23 +575,28 @@ local function turn(agent, hooks)
         end
         contract(agent, context)
         local trigger = compact.trigger(settings)
-        if not compact_failed and compact.needed(session, settings.context_window, context.overhead, trigger) then
-            agent.ui.on_notice("compacting_auto", math.floor(trigger * 100 + 0.5))
-            local ok, err = compact.run(session, model_settings, settings.context_window, hooks, trigger)
-            agent.http_id = nil
-            if hooks.cancelled() then return end
-            if ok then
-                if not save(agent) then return end
-                agent.ui.on_usage(session)
-                agent.ui.on_notice("compacted_sizes", compact.amount(err.before), compact.amount(err.after))
-                require("yaca.sound").play("compacted")
-            else
-                compact_failed = true
-                agent.ui.on_notice("Compaction failed: " .. tostring(err))
-            end
+        if not compact_failed and compact.needed(session, window(agent), context.overhead, trigger) then
+            local ok = shorten(agent, model_settings, hooks, trigger)
+            if hooks.cancelled() or ok == false then return end
+            compact_failed = not ok
         end
         -- A second instruction may have arrived while waiting for the summary.
         local reply, err = complete(agent, model_settings, context, hooks)
+        local limit = not reply and not overflowed and not hooks.cancelled() and compact.overflow(err)
+        if limit then
+            -- The service counts more tokens than the estimate or has a smaller window than configured.
+            overflowed = true
+            if limit > 0 and limit < window(agent) then
+                agent.learned = { route = route(settings), window = limit }
+                agent.ui.on_notice("window_reduced", limit)
+                contract(agent, context)
+            end
+            if compact.can_compact(session.messages) then
+                local ok = shorten(agent, model_settings, hooks, trigger)
+                if hooks.cancelled() or ok == false then return end
+            end
+            reply, err = complete(agent, model_settings, context, hooks)
+        end
         if not reply then
             if not hooks.cancelled() then
                 agent.failed = true
@@ -497,6 +604,7 @@ local function turn(agent, hooks)
             end
             return
         end
+        if reply.dropped and not reply.text:find("%S") then reply.text = require("yaca.i18n").t("dropped_call") end
         local first = #session.messages + 1
         local results, invalid = history.append(session.messages, reply)
         if not results then
@@ -508,7 +616,11 @@ local function turn(agent, hooks)
             for i = first, #session.messages do session.facts[#session.facts + 1] = session.messages[i] end
         end
         session.metrics = reply.metrics
-        if #reply.tool_calls == 0 then session.finished = os.time() end
+        -- A reply cut off by the output limit continues by itself unless the model makes no headway.
+        local cut = #reply.tool_calls == 0 and reply.stop_reason == "max_tokens"
+        continued = cut and continued + 1 or 0
+        local proceed = cut and continued <= M.CONTINUATIONS and step < settings.max_steps
+        if #reply.tool_calls == 0 and not proceed then session.finished = os.time() end
         if reply.usage then
             session.last_input = reply.usage.input or session.last_input
             session.usage.input = session.usage.input + (reply.usage.input or 0)
@@ -517,18 +629,21 @@ local function turn(agent, hooks)
         end
         if not save(agent) then return end
         agent.ui.on_assistant_end(reply)
-        if #reply.tool_calls == 0 then
-            if reply.stop_reason == "max_tokens" then
+        if proceed then
+            agent.ui.on_notice("continuing")
+        elseif #reply.tool_calls == 0 then
+            if cut then
                 agent.session.state, agent.limited = "truncated", true
                 agent.ui.on_notice("max_tokens")
             end
             return
-        end
-        dispatch(agent, context, reply.tool_calls, results)
-        if hooks.cancelled() then return end
-        if step == settings.max_steps then
-            agent.session.state, agent.limited = "paused", true
-            agent.ui.on_notice("max_steps")
+        else
+            dispatch(agent, context, reply.tool_calls, results)
+            if hooks.cancelled() then return end
+            if step == settings.max_steps then
+                agent.session.state, agent.limited = "paused", true
+                agent.ui.on_notice("max_steps")
+            end
         end
     end
 end
@@ -540,7 +655,7 @@ end
 --@effect Requests a summary and saves the session if it was installed.
 local function compact_now(agent, hooks)
     agent.ui.on_notice("compacting")
-    local ok, err = compact.run(agent.session, config.model(agent.settings), agent.settings.context_window, hooks,
+    local ok, err = compact.run(agent.session, config.model(agent.settings), window(agent), hooks,
         compact.trigger(agent.settings))
     if agent.cancelled then return end
     if ok then
@@ -565,7 +680,7 @@ local function start(agent, operation, initial)
     local prior_state, prior_finish, prior_elapsed = agent.session.state, agent.session.finished, agent.session.elapsed
     agent.running, agent.cancelled, agent.steered = true, false, false
     if agent.ui.yield_batch then agent.session.checkpoint_cache = {} end
-    agent.failed, agent.limited, agent.save_failed = false, false, false
+    agent.failed, agent.limited, agent.save_failed, agent.progressed = false, false, false, false
     if operation == turn then
         agent.session.state, agent.session.finished = nil, nil
         agent.turn_tick = native.now_ms()
@@ -608,6 +723,14 @@ local function start(agent, operation, initial)
             return agent.cancelled or agent.steered
         end,
     }
+    -- Give the summarizer the same patience with a failing connection as the task itself.
+    --@param send function Sends one summary request and returns the results of model.complete.
+    --@return table|nil Reply, or nil on failure.
+    --@return string|nil Failure reason.
+    --@effect May suspend for cancellable delays between attempts.
+    hooks.persist = function(send)
+        return persist(agent, hooks, send)
+    end
     -- Restore the idle state on success, cancellation or a coroutine error.
     --@param message string|nil Traceback on an unexpected error.
     --@return nil No return value.

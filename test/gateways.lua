@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-22
+Date: 2026-12-26
 File: gateways.lua
 Description: Verify that interrupted provider output cannot dispatch incomplete work, that pending input returns to its draft and that retry after reopening keeps one complete tool exchange.
 ]]
@@ -21,6 +21,19 @@ local function response(protocol)
     return [=[{"type":"message","role":"assistant","content":[{"type":"tool_use","id":"one","name":"read","input":{"path":"one.txt"}}],"stop_reason":"tool_use"}]=]
 end
 
+-- Find the list of recent conversations once it is filled, which happens after the window appears.
+--@param main integer Main window of the restarted program.
+--@return integer List with at least one conversation.
+--@error Raises when no conversation is listed in time.
+local function listed(main)
+    local list = f.control(f.control(main, nil, "Navigation"), "ListBox")
+    -- Look for the first row.
+    --@param none Captures the list.
+    --@return boolean True once there is a row to select.
+    f.until_ready(function() return op(list, "count") > 0 end, "recent conversations")
+    return list
+end
+
 for _, protocol in ipairs({ "openai", "anthropic" }) do
     -- Trigger an interrupted action, restart the private process and return one valid JSON response on resume.
     --@param root string Generated installation and workspace.
@@ -37,7 +50,7 @@ for _, protocol in ipairs({ "openai", "anthropic" }) do
         f.click(main, "Send")
         local peer = f.request()
         local stream = f.stream(protocol, nil, { { "write", { path = "never.txt", content = "incomplete" }, "cut" } })
-        if protocol == "openai" then stream = stream:gsub('"finish_reason":"tool_calls"', '"finish_reason":"aborted"')
+        if protocol == "openai" then stream = stream:gsub('"finish_reason":"tool_calls"', '"finish_reason":"content_filter"')
         else stream = stream:gsub('"stop_reason":"tool_use"', '"stop_reason":"pause_turn"') end
         f.answer(peer, stream)
         f.finished(main, "Error")
@@ -50,8 +63,7 @@ for _, protocol in ipairs({ "openai", "anthropic" }) do
         f.exit(0)
         f.start(root, root)
         main = f.control(nil, nil, "New chat  -  yaca")
-        local recent = f.control(f.control(main, nil, "Navigation"), "ListBox")
-        op(recent, "row", 1)
+        op(listed(main), "row", 1)
         f.expect(main, "previous request")
         local resume = f.control(main, "Button", "Resume task")
         assert(op(resume, "point", 1) == 1)
@@ -73,12 +85,12 @@ for _, protocol in ipairs({ "openai", "anthropic" }) do
         assert(#saved.messages == 4 and saved.messages[3].tool_call_id == "one")
     end)
 
-    -- A length limit needs a visible partial result and an explicit request before generating more text.
+    -- A reply that reaches the output limit continues by itself three times. After that the user decides.
     --@param root string Private model simulation installation.
     --@param data string Temporary settings and conversation folder.
     --@return nil No return value.
     --@effect Restarts the program after a partial reply and clicks the action on the restored transcript.
-    --@error Rejects an automatic follow-up, a repeated partial call, an orphan continuation or a lost draft.
+    --@error Rejects a missing or endless continuation, a repeated partial call, an orphan continuation or a lost draft.
     f.case("Output limit and continuation " .. protocol, function(root, data)
         f.configure(data, f.wire.listen(), protocol)
         f.start(root, root)
@@ -87,14 +99,22 @@ for _, protocol in ipairs({ "openai", "anthropic" }) do
         op(input, "text", "Long answer")
         f.click(main, "Send")
         local peer = f.request()
-        op(input, "text", "Next task")
-        f.click(main, "Send")
         local stream = f.stream(protocol, "PART_ONE", { { "write", { path = "truncated.txt", content = "no" } } })
         stream = stream:gsub('"finish_reason":"tool_calls"', '"finish_reason":"length"')
             :gsub('"stop_reason":"tool_use"', '"stop_reason":"max_tokens"')
+        for _ = 1, 3 do
+            f.answer(peer, stream)
+            local request
+            peer, request = f.request()
+            local tail = request.messages[#request.messages]
+            local text = protocol == "openai" and tail.content or tail.content[1].text
+            assert(tail.role == "user" and text:find("Continue exactly where it stopped", 1, true), text)
+            assert(request.messages[#request.messages - 1].role == "assistant" and not request.messages[#request.messages - 1].tool_calls)
+        end
+        op(input, "text", "Next task")
         f.answer(peer, stream)
         f.expect(main, "length limit")
-        assert(not f.wire.request(280), "automatic delivery after truncated output")
+        assert(not f.wire.request(280), "endless continuation of truncated output")
         assert(op(input, "text") == "Next task")
         assert(not native.fs_stat(root .. "\\truncated.txt"))
         local item = assert(sessions.list(data)[1])
@@ -105,7 +125,7 @@ for _, protocol in ipairs({ "openai", "anthropic" }) do
         f.exit(0)
         f.start(root, root)
         main = f.control(nil, nil, "New chat  -  yaca")
-        op(f.control(f.control(main, nil, "Navigation"), "ListBox"), "row", 1)
+        op(listed(main), "row", 1)
         f.expect(main, "length limit")
         local resume = f.control(main, "Button", "Resume task")
         assert(op(resume, "point", 1) == 1)
@@ -117,8 +137,8 @@ for _, protocol in ipairs({ "openai", "anthropic" }) do
         op(main, "close")
         f.exit(0)
         local saved = assert(sessions.load(data, item.id))
-        assert(saved.state == "answered" and #saved.messages == 4)
-        assert(saved.messages[2].truncated and saved.messages[3].role == "user")
+        assert(saved.state == "answered" and #saved.messages == 7)
+        assert(saved.messages[2].truncated and saved.messages[5].truncated and saved.messages[6].role == "user")
         assert(not native.fs_stat(root .. "\\truncated.txt"))
     end)
 end

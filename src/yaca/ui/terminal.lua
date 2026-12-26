@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-25
+Date: 2026-12-26
 File: terminal.lua
 Description: Manual, local line terminal with one persistent process per selected Windows interpreter. No commands or output are added to a model session or saved to disk.
 ]]
@@ -10,6 +10,7 @@ local kit = require("yaca.ui.kit")
 local sched = require("yaca.sched")
 local util = require("yaca.util")
 local codec = require("yaca.text")
+local tools = require("yaca.agent.tools")
 local ink = require("yaca.ui.ink")
 local t = require("yaca.i18n").t
 local M = {}
@@ -243,7 +244,7 @@ function M.create(owner, form, app, names, installed)
         row.marker = row.name == "cmd" and ("_yaca_" .. util.hex(native.random_bytes(8)) .. "_") or nil
         local options = row.marker and (' /D /Q /K "prompt ' .. row.marker .. '"') or " -NoLogo -NoProfile -NoExit -Command -"
         row.cwd = app.workspace
-        local id, reason = native.proc_start('"' .. path .. '"' .. options, row.cwd, nil, true)
+        local id, reason = native.proc_start('"' .. tools.system_path(path) .. '"' .. options, row.cwd, nil, true)
         if not id then append(row, tostring(reason) .. "\n", ink.red) return false end
         row.id = id
         -- Deliver process notifications only while this session owns the same numeric id.

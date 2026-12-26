@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-12
+Date: 2026-12-26
 File: permission.lua
 Description: Apply the original five-capability matrix to direct file operations and full Windows command execution. A confirmation authorizes one action.
 ]]
@@ -20,7 +20,7 @@ local profiles = {
     yolo = { Read = "allow", Write = "allow", Delete = "allow", Shell = "allow", OutsideWorkspace = "allow" },
 }
 local prompts = {
-    standard = "Std: inspect first. Writes, commands, Lua and outside access receive an independent review. Deletion requires explicit user approval. A review is never a request to supply your own authorization.",
+    standard = "Std: reading is free. The program has every write, command, Lua script and access outside the workspace checked by a separate reviewer and asks the user about deletions. Issue the call when the task needs it; do not ask for permission in text.",
     readonly = "Readonly: only inspect files within the workspace. Report findings without changing the machine.",
     yolo = "Yolo: carry out the requested task autonomously within its scope and verify the result.",
     user = "User: follow the configured permission matrix and the user's additional instructions.",
@@ -28,6 +28,12 @@ local prompts = {
 M.REASONS = { unknown = "unknown capability", readonly = "read-only mode", denied = "blocked by the permission profile",
     read_outside = "read outside the workspace", outside = "outside the workspace", linked = "linked path",
     read = "read files", write = "change files", exec = "run a command", lua = "run a Lua script" }
+
+-- What the model is told when the independent review refuses a step. The user has not been asked, so the answer must
+-- tell them; the next review sees what they reply.
+M.REVIEW_DENIED = "Independent review denied this operation. Do not retry or route around the refusal. Finish what does not "
+    .. "depend on it. Then name the refused step in the answer, say what it is for, and tell the user that they can ask for it "
+    .. "in so many words if they want it."
 
 -- Map preset names and the previous GUI spelling to the internal mode key.
 --@param name string|nil Configured mode name.

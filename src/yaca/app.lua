@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-25
+Date: 2026-12-26
 File: app.lua
 Description: Application frame, independent conversation agents and embedded utility pages. Shared preferences propagate between turns while live permissions stay local to each chat.
 ]]
@@ -121,15 +121,16 @@ local function menu_state(app)
     native.ui_menu_enable(app.root, menu.rename, not not can_mark)
     local reference = can_mark and (chat.session.hash or sessions.hash(chat.session.id))
     native.ui_menu_check(app.root, menu.mark, not not (reference and app.settings.marked[reference]))
-    native.ui_menu_enable(app.root, menu.archive, not not can_mark)
+    native.ui_menu_enable(app.root, menu.archive, not not (can_mark and idle))
     native.ui_menu_check(app.root, menu.archive, not not (reference and app.settings.archived[reference]))
     local copyable = chat and chat.window.copyable
-    native.ui_menu_enable(app.root, menu.btw, chat ~= nil)
+    local open = not (reference and app.settings.archived[reference])
+    native.ui_menu_enable(app.root, menu.btw, chat ~= nil and open)
     native.ui_menu_enable(app.root, menu.copy, not not copyable)
     native.ui_menu_enable(app.root, menu.preview, not not copyable)
     native.ui_menu_enable(app.root, menu.stop, not not (chat and chat.agent.running))
-    native.ui_menu_enable(app.root, menu.resume, idle and not chat.session.unsaved and loop.can_resume(chat.agent))
-    native.ui_menu_enable(app.root, menu.compact, idle and compact.can_compact(chat.session.messages))
+    native.ui_menu_enable(app.root, menu.resume, idle and open and not chat.session.unsaved and loop.can_resume(chat.agent))
+    native.ui_menu_enable(app.root, menu.compact, idle and open and compact.can_compact(chat.session.messages))
     native.ui_menu_enable(app.root, menu.permissions, current(app) ~= nil)
 end
 
@@ -319,20 +320,37 @@ local function sync(chat)
     chat.window.effects = not chat.window.reduced
 end
 
--- Tell Windows whether logging off now would lose running work, a draft, a script or an unsaved reply.
+-- Tell whether a conversation is archived, which leaves it readable but closed to new work.
+--@param chat table Conversation page.
+--@return boolean True while the archive holds this conversation.
+local function archived(chat)
+    local session = chat.session
+    return session.hash ~= nil and chat.host.settings.archived[session.hash] ~= nil
+end
+
+-- Tell Windows whether logging off now would lose running work, a draft, a script or an unsaved reply, and keep the
+-- computer awake while a task makes progress by itself.
 --@param host table Outer application with all open pages.
 --@return nil No return value.
---@effect Records or withdraws the reason only when it changes. Nothing is stopped or saved here.
+--@effect Records or withdraws the reason and the power request only when they change. Nothing is stopped or saved here.
 local function protect(host)
     if host.quitting then return end
-    local busy, kept = {}, {}
+    local busy, kept, working = {}, {}, false
     for _, tab in ipairs(host.tabs.items) do
         local chat = tab.chat
         if chat and chat.agent and not chat.closed then
             local name = chat.session.title ~= "" and chat.session.title or chat.start_title
+            -- A question to the user may wait for hours, so it does not hold the computer.
+            working = working or chat.agent.running and not (chat.deferred or chat.pending_approval)
             if chat.agent.running then busy[#busy + 1] = name
             elseif chat.session.unsaved or chat.window.images or native.ui_text(chat.window.input) ~= "" then kept[#kept + 1] = name end
-        elseif tab.key == "zip" and tab.running then busy[#busy + 1] = tab.title end
+        elseif tab.key == "zip" and tab.running then
+            busy[#busy + 1], working = tab.title, true
+        end
+    end
+    if host.awake ~= working then
+        host.awake = working
+        native.power_hold(working)
     end
     local script = preferences.find(host, "lua")
     if script and script.running then busy[#busy + 1] = t("lua_title")
@@ -374,8 +392,10 @@ local function refresh(app, state)
         app.window.retry_save = pending
         native.ui_text(app.window.resume, t(pending and "retry_save" or "resume"))
     end
-    window.set_context(app.window, session, pending or loop.can_resume(app.agent), last_reply(session.facts or session.messages) ~= nil,
-        session.hash ~= nil and app.host.settings.archived[session.hash] ~= nil)
+    local locked = archived(app)
+    window.set_context(app.window, session, pending or not locked and loop.can_resume(app.agent),
+        last_reply(session.facts or session.messages) ~= nil, locked)
+    if locked then tab.focus = app.window.send elseif tab.focus == app.window.send then tab.focus = app.window.input end
     if app.reviewing then state = t("status_review")
     elseif app.deferred or app.pending_approval then state = t("waiting_approval")
     elseif #app.agent.guides + #app.agent.queue > 0 then state = t("waiting_input", #app.agent.guides, #app.agent.queue) end
@@ -562,8 +582,6 @@ local function agent_ui(app)
             window.user_message(view, text, delivery, pictures, item)
             log.write(app.host.settings, "submitted", app.session)
             navigation.committed(app.host, app.session)
-            -- A conversation in use belongs in the everyday lists again.
-            if app.host.settings.archived[app.session.hash] then app.host.archive(app.session, false) end
         end,
         -- Restore any unsent guidance and queued tasks to the draft after a stop or failed turn.
         --@param guides table Unconsumed guidance in arrival order.
@@ -616,6 +634,19 @@ local function agent_ui(app)
         on_reasoning = function(text)
             window.stream_delta(view, "reasoning", text)
         end,
+        -- Drop the shown part of a failed reply and tell when it is asked for again. One notice covers a series of
+        -- attempts, whose progress appears in the status bar.
+        --@param seconds integer|nil Wait before the next attempt, or nil once that attempt starts.
+        --@param attempt integer Number of the attempt, starting at 1.
+        --@param err string|nil Failure that caused the wait.
+        --@return nil No return value.
+        --@effect Rewrites the end of the transcript and updates the status bar.
+        on_retry = function(seconds, attempt, err)
+            if not seconds then refresh(app, t("thinking")) return end
+            window.discard_reply(view)
+            if attempt == 1 then window.notice(view, t("retrying", seconds, tostring(err))) end
+            refresh(app, t("retry_wait", attempt, seconds))
+        end,
         -- Render the completed reply.
         --@param reply table Final reply.
         --@return nil No return value.
@@ -664,6 +695,8 @@ local function agent_ui(app)
         --@return nil No return value.
         on_error = function(text)
             app.failed = true
+            text = tostring(text)
+            app.failure = math.tointeger(tonumber(text:match("^HTTP (%d%d%d)") or text:match("error (%d+)%)")))
             motion.react(view, 0, 1)
             window.notice(view, t("error", i18n.failure(text)), true)
         end,
@@ -673,7 +706,7 @@ local function agent_ui(app)
         on_busy = function(busy)
             if app.closed or app.host.quitting then return end
             if busy then
-                app.failed, app.replied = nil, nil
+                app.failed, app.failure, app.replied = nil, nil, nil
                 app.choice = app.choice or app.connections[app.choice_index]
             else
                 retire_approval(app)
@@ -710,7 +743,7 @@ local function agent_ui(app)
                 local elapsed = app.stop_tick and ((native.now_ms() - app.stop_tick) & 0xffffffff)
                 log.write(app.host.settings, app.failed and "failed" or app.agent.cancelled and "stopped"
                     or app.agent.limited and app.session.state or "completed",
-                    app.session, elapsed)
+                    app.session, elapsed, nil, app.failed and app.failure or nil)
                 app.stop_tick = nil
                 if not app.session.unsaved and app.host.settings.backup and app.host.backups then
                     for _, item in ipairs(app.host.catalog) do
@@ -849,6 +882,13 @@ local function use_session(app, session, listed)
         submit = function(text, priority)
             return tab.selected and app.submit(chat, text, priority)
         end,
+        -- Restore an archived conversation from its own page, so it can continue.
+        --@param none Uses the originating conversation.
+        --@return nil No return value.
+        --@effect Returns the conversation to the everyday lists and unlocks its editor.
+        unarchive = function()
+            if tab.selected then app.archive(chat.session, false) end
+        end,
     })
     tab.focus = chat.window.input
     -- Resolve context menus against the originating tab or welcome list.
@@ -887,6 +927,8 @@ local function use_session(app, session, listed)
     if #session.messages == 0 then
         window.welcome(chat.window, config.missing(chat.settings) ~= nil)
     else
+        tabs.fit(tab)
+        window.layout(chat.window)
         window.render_conversation(chat.window, session.facts or session.messages)
         if session.state == "error" or session.state == "stopped" then
             window.notice(chat.window, t("previous_" .. session.state), session.state == "error")
@@ -1477,7 +1519,7 @@ local function on_menu(app, id)
     elseif id == menu.focus then
         if not chat then navigate("new") return end
         tabs.select(chat.tab)
-        native.ui_focus(chat.window.input)
+        window.focus(chat.window)
     elseif id == menu.data then
         if not media.attached(app.settings.data_dir) then native.ui_message(owner, t("app_title"), media.error(), "error") return end
         local ok, err = native.ui_file(owner, app.settings.data_dir, "folder")
@@ -1756,7 +1798,7 @@ local function on_menu(app, id)
             return
         end
         if not loop.available(chat.agent) then native.ui_message(owner, t("app_title"), media.error(), "error") return end
-        if not ready(chat) then return end
+        if not ready(chat) or archived(chat) then return end
         if id ~= menu.btw and chat.agent.running then native.ui_message(owner, t("app_title"), t("busy"), "info") return end
         -- Keep authenticated actions bound to the selected conversation.
         --@param none Uses the active command and tab.
@@ -1826,6 +1868,10 @@ end
 --@effect Sends only to this conversation, or opens a connection page without clearing its draft.
 local function on_submit(app, chat, text, priority)
     if app.quitting then return false end
+    if archived(chat) then
+        native.ui_text(chat.window.status, t("archived_locked"))
+        return false
+    end
     local command, body = commands.parse(text, chat.settings.prefix)
     local pictures = chat.window.images
     if pictures and command == "ask" then
@@ -2555,10 +2601,14 @@ function M.start(argv)
     --@param item table Catalog entry or open conversation.
     --@param state boolean True to archive, false to restore.
     --@return nil No return value.
-    --@effect Archiving closes the conversation's idle tab. Work in progress or a draft must be settled first.
+    --@effect Archiving closes the conversation's idle tab. A running task must end and a draft be settled first.
     app.archive = function(item, state)
         local chat = opened(app, item.id)
-        if state and chat and (chat.agent.running or chat.session.unsaved or chat.question or chat.window.images
+        if state and chat and chat.agent.running then
+            native.ui_message(app.root, t("archive"), t("archive_running"), "info")
+            return
+        end
+        if state and chat and (chat.session.unsaved or chat.question or chat.window.images
             or native.ui_text(chat.window.input) ~= "") then
             native.ui_message(app.root, t("archive"), t("archive_in_use"), "info")
             return
@@ -2567,7 +2617,10 @@ function M.start(argv)
         if state and chat then
             discard(chat)
             navigation.paint(app)
-        elseif chat then refresh(chat) end
+        elseif chat then
+            refresh(chat)
+            if chat.tab.selected then window.focus(chat.window) end
+        end
     end
     navigation.initialize(app)
     app.nav = navigation.dock(app, window.MENU)
@@ -2646,7 +2699,7 @@ function M.start(argv)
                 native.ui_text(chat.window.input, "")
                 chat.window.suggest(true)
             end
-            native.ui_focus(chat.window.input)
+            window.focus(chat.window)
         end
         require("yaca.ui.recovery").show(app, kind, path, begin)
     end
@@ -2659,7 +2712,7 @@ function M.start(argv)
     end
     if not app.tabs.active then use_session(app, sessions.new(app.workspace)) end
     native.ui_show(app.root, true)
-    native.ui_focus(app.tabs.active.chat.window.input)
+    window.focus(app.tabs.active.chat.window)
     if argv[1] == "--page" and settings.control_mode == "control" then
         local target = control.pages[argv[2]]
         if target then app.menu(window.MENU[target]) end
