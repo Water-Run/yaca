@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-25
+Date: 2026-12-26
 File: protocol_cases.lua
 Description: Exercise provider completion boundaries and error handling with deterministic response bytes. No secrets, files or external services are used.
 ]]
@@ -421,6 +421,104 @@ test("private request effort and pending input", function()
         { role = "tool", tool_call_id = "x", name = "read", content = ("x"):rep(900) } } }
     assert(not compact.needed({ last_input = 700, messages = { table.unpack(session.messages, 1, 3) } }, 1200, 0))
     assert(compact.needed(session, 1200, 0), "a result after the last request was not counted")
+end)
+
+-- Send a changing conversation again and again and compare each body with one made for fresh copies of its messages.
+--@param none Uses both protocols, kept reasoning and a reply that was cut off.
+--@return nil No return value.
+--@error Rejects a remembered message that no longer matches the conversation.
+test("remembered messages match the conversation", function()
+    local catalog = require("yaca.providers.catalog")
+    local definitions = { { name = "read", description = "Read", parameters = { type = "object" } } }
+    -- Copy a value together with everything in it.
+    --@param value any Plain value.
+    --@return any Copy without a shared table.
+    local function fresh(value)
+        if type(value) ~= "table" then return value end
+        local out = {}
+        for key, item in pairs(value) do out[key] = fresh(item) end
+        return out
+    end
+    local page = "File: a.txt  (UTF-8, CRLF)\n"
+    for line = 1, 40 do page = page .. ("%6d  text \"%d\"\n"):format(line, line) end
+    for _, options in ipairs({
+        { name = "deepseek-flash", endpoint = "https://api.deepseek.com/chat/completions", effort = "high", protocol = "openai" },
+        { name = "test", endpoint = "http://127.0.0.1:1/mock", protocol = "anthropic" },
+    }) do
+        local adapter, last, scope = model.PROTOCOLS[options.protocol], nil, nil
+        local messages = { { role = "user", content = "第一问" },
+            { role = "assistant", content = "", tool_calls = { { id = "a", name = "read", arguments = '{"path":"a.txt"}' },
+                { id = "b", name = "list", arguments = "{}" } } },
+            { role = "tool", tool_call_id = "a", name = "read", content = page },
+            { role = "tool", tool_call_id = "b", name = "list", content = "" },
+            { role = "assistant", content = "half", truncated = true } }
+        for step = 1, 11 do
+            if step == 2 then messages[4].content = "b.txt" end
+            if step == 3 then messages[3].content = page .. "[end of file, 40 lines]" end
+            if step == 4 then messages[2].tool_calls[1].arguments = '{"path":"b.txt"}' end
+            if step == 5 then messages[2].tool_calls[2].id, messages[4].tool_call_id = "c", "c" end
+            if step == 6 then messages[6] = { role = "user", content = "next" } end
+            if step == 7 then messages[1].content = "changed" end
+            if step == 8 and options.protocol == "openai" then
+                messages[2].continuation, messages[2].continuation_key = "thought", assert(catalog.continuation_key(options))
+            elseif step == 8 then
+                messages[2].continuation_key = scope
+                messages[2].continuation = { size = 9, blocks = { { type = "thinking", thinking = "thought", signature = "s" },
+                    { type = "tool_use", id = "a", name = "read", input = { path = "b.txt" } },
+                    { type = "tool_use", id = "c", name = "list", input = json.object({}) } } }
+            end
+            if step == 9 then table.remove(messages, 5) end
+            if step == 10 then messages[6] = { role = "assistant", content = "I check the file:" } end
+            if step == 11 then
+                -- The model sees why its turn goes on, as a message between its two replies.
+                assert(last:find("I check the file:", 1, true) and last:find("looks unfinished", 1, true))
+                messages[7] = { role = "assistant", content = "", tool_calls = { { id = "d", name = "read", arguments = "{}" } } }
+                messages[8] = { role = "tool", tool_call_id = "d", name = "read", content = "" }
+            end
+            local request = adapter.build(options, "fixture", messages, definitions)
+            equal(request.body, adapter.build(options, "fixture", fresh(messages), definitions).body, "body of step " .. step)
+            assert(request.body ~= last, "step " .. step .. " changed nothing")
+            if step >= 8 then assert(request.body:find('"thought"', 1, true)) end
+            if step == 11 then assert(request.body:find("looks unfinished", 1, true)) end
+            last, scope = request.body, request.continuation_key
+        end
+    end
+end)
+
+-- Make the wire form of a message once and again only after a change.
+--@param none Uses a counting maker.
+--@return nil No return value.
+--@error Raises when a form is made needlessly or kept too long.
+test("wire form is made once", function()
+    local wire = require("yaca.providers.wire")
+    local made = 0
+    -- Count the forms.
+    --@param message table Message to convert.
+    --@param variant integer Requested form.
+    --@return table List with one wire table.
+    --@effect Advances the counter.
+    local function make(message, variant)
+        made = made + 1
+        return { { text = message.content, form = variant } }
+    end
+    local message = { role = "assistant", content = "a" }
+    local list = wire.form(message, 1, make)
+    assert(wire.form(message, 1, make) == list and made == 1)
+    equal(json.encode({ list[1] }), '[{"form":1,"text":"a"}]')
+    equal(wire.form(message, 2, make)[1].form, 2)
+    message.content = "b"
+    equal(wire.form(message, 2, make)[1].text, "b")
+    message.tool_calls = { { id = "x", name = "list", arguments = "{}" } }
+    wire.form(message, 2, make)
+    wire.form(message, 2, make)
+    equal(made, 4)
+    wire.forget({ message })
+    wire.form(message, 2, make)
+    equal(made, 5)
+    message.images = {}
+    wire.form(message, 2, make)
+    wire.form(message, 2, make)
+    equal(made, 7)
 end)
 
 http.request = transport

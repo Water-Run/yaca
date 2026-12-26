@@ -84,6 +84,30 @@ local function missing(text, old)
     return message .. " Line " .. line + 1 .. " begins alike. The file has:\n" .. (util.truncate(text:sub(start, stop - 1), 800))
 end
 
+-- Name the places of a text that was expected only once, so that the next call can choose without another look.
+--@param text string LF source text.
+--@param old string LF text that occurs several times.
+--@return string Diagnostic for the model with the lines of the first five places.
+local function repeated(text, old)
+    local places, total, alone, line, counted, from = {}, 0, 0, 1, 1, 1
+    while total < 1000 do
+        local at = text:find(old, from, true)
+        if not at then break end
+        local _, passed = text:sub(counted, at - 1):gsub("\n", "")
+        total, line, counted, from = total + 1, line + passed, at, at + #old
+        if not embedded(text, at, from) then alone = alone + 1 end
+        if total <= 5 then
+            local start = at
+            while start > 1 and text:byte(start - 1) ~= 10 and (at - start < 60 or text:byte(start) & 0xC0 == 0x80) do start = start - 1 end
+            local shown = util.valid_utf8(text:sub(start, start + 160)):match("^[^\n]*")
+            places[total] = "\n" .. line .. "  " .. util.truncate(util.trim(shown), 120)
+        end
+    end
+    return "old text occurs " .. (total < 1000 and total or "1000 or more") .. " times. Add surrounding lines to choose one place"
+        .. (alone == 1 and not old:find("\n", 1, true) and ", set whole to true for the one that is not part of a longer word" or "")
+        .. ", or set all to true for every place:" .. table.concat(places) .. (total > 5 and "\n..." or "")
+end
+
 -- Match with normalized newlines, then map boundaries back to original byte positions in increasing order.
 --@param text string Complete decoded source with its original CR and LF characters.
 --@param args table Exact old and new text and optional all and whole flags.
@@ -121,7 +145,7 @@ local function replace(text, args, cancelled)
             goto continue
         end
         if count > 0 and not args.all then
-            return nil, "old text occurs more than once. Add surrounding lines or set all to true."
+            return nil, repeated(normalized, old)
         end
         local first, after = original(at), original(at + #old)
         local replacement = new

@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-14
+Date: 2026-12-26
 File: sched.lua
 Description: Cooperative scheduler joining Lua coroutines with native events. Long work (an agent turn) runs in a coroutine and waits on keys; event sinks route HTTP, process and timer events and wake the waiting coroutine.
 ]]
@@ -75,18 +75,40 @@ function M.is_waiting(key)
     return waiting[key] ~= nil
 end
 
--- Let the message loop run once, then continue the running coroutine.
+-- Let the message loop catch up, then continue the running coroutine.
 --@param none No arguments.
 --@return nil No return value.
---@effect Yields until a Win32 timer lets the message loop process pending input and painting.
+--@effect Yields until pending input, painting and timers have been served. Without anything pending the work goes
+-- on at once.
 function M.tick()
-    tick_serial = tick_serial + 1
+    tick_serial = tick_serial % 0x7fffffff + 1
     local key = "tick:" .. tick_serial
-    -- Resume only after returning to Win32; a directly queued event can run in the same dispatch.
-    --@param none No arguments.
-    --@return nil No return value.
-    M.after(1, function() M.wake(key) end)
+    if not native.events_idle(tick_serial) then
+        -- Resume only after returning to Win32; a directly queued event can run in the same dispatch.
+        --@param none No arguments.
+        --@return nil No return value.
+        M.after(1, function() M.wake(key) end)
+    end
     M.wait(key)
+end
+
+-- Longest piece of cooperative work in milliseconds. The clock moves in steps of about 16 ms.
+local SLICE = 10
+
+-- Make the function that long work calls between its small pieces.
+--@param none No arguments.
+--@return function Gives way to the window once the current slice is used up. Outside a coroutine it does nothing.
+function M.slices()
+    local start = native.now_ms()
+    -- Compare the clock with the start of the slice.
+    --@param none Uses the captured start.
+    --@return nil No return value.
+    --@effect May suspend the caller until pending input, painting and timers have been served.
+    return function()
+        if ((native.now_ms() - start) & 0xffffffff) < SLICE or not coroutine.isyieldable() then return end
+        M.tick()
+        start = native.now_ms()
+    end
 end
 
 local timer_serial = 1000

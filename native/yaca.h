@@ -51,6 +51,14 @@ WCHAR *yaca_wide(const char *text, size_t length);
  */
 char *yaca_utf8(const WCHAR *wide, int length, size_t *out_length);
 
+/* Tells whether bytes form valid UTF-8 as PCRE2 and utf8.len define it, without overlong forms, surrogates or values
+ * above U+10FFFF.
+ * @param text const_char* Bytes to check.
+ * @param size size_t Number of bytes.
+ * @return int result Non-zero for valid text.
+ */
+int yaca_valid_utf8(const char *text, size_t size);
+
 /* Pushes a UTF-16 string onto the Lua stack as UTF-8.
  * @param L lua_State* Lua state receiving the value.
  * @param wide const_WCHAR* UTF-16 input.
@@ -138,6 +146,19 @@ void yaca_events_dispatch(void);
  * @return size_t result Payload bytes of all queued events.
  */
 size_t yaca_events_backlog(void);
+
+/* Tells whether cooperative work waits for a moment without window messages.
+ * @param none No arguments.
+ * @return int result Nonzero while at least one ticket of events_idle is waiting.
+ */
+int yaca_events_waiting(void);
+
+/* Delivers the oldest ticket of events_idle. The message loop calls it once it has nothing else to do.
+ * @param none No arguments.
+ * @return void result Does nothing without a ticket or inside an event handler.
+ * @effect Calls into Lua on the UI thread.
+ */
+void yaca_events_idle(void);
 
 /* Removes queued UI events for handles retired by ui_destroy.
  * @param retired const_unsigned_char* Borrowed map with a nonzero entry for each retired id.

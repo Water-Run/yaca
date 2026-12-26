@@ -2,7 +2,7 @@
 Author: WaterRun
 Date: 2026-12-26
 File: fsx.lua
-Description: File system conveniences over yaca.native: recursive directory creation, text reads with encoding repair and cooperative recursive walks for search.
+Description: File system conveniences over yaca.native: recursive directory creation, text reads with encoding repair, reads of large files in pieces, sizes of whole folders and cooperative recursive walks for search.
 ]]
 
 local native = require("yaca.native")
@@ -10,6 +10,11 @@ local util = require("yaca.util")
 local codec = require("yaca.text")
 
 local M = {}
+
+-- Bytes of a large file examined at a time. A slow computer needs about ten milliseconds for them.
+M.PIECE = 256 * 1024
+-- Longest line kept in one piece.
+M.LONGEST_LINE = 16 * 1024 * 1024
 
 -- Directories that searches and listings skip because they are large and rarely relevant.
 M.SKIP_DIRECTORIES = {
@@ -122,6 +127,109 @@ local function foreign(block, first, last)
     return last or #block - at > 2 or not block:find("^[\194-\244][\128-\191]*$", at)
 end
 
+-- Convert the next block of UTF-16 text, leaving a character that goes on in the following block.
+--@param block string Bytes that were not converted yet.
+--@param format string "UTF-16 LE" or "UTF-16 BE".
+--@param last boolean True when nothing follows.
+--@return string|nil UTF-8 text, nil when the bytes are not valid.
+--@return string Bytes to put before the next block, or an error message.
+local function wide_block(block, format, last)
+    local length = #block - #block % 2
+    local big = format == "UTF-16 BE"
+    if length >= 2 then
+        local high = block:byte(big and length - 1 or length)
+        if high >= 0xD8 and high <= 0xDB then length = length - 2 end
+    end
+    if last and length < #block then return nil, "Incomplete " .. format .. " character at EOF." end
+    local text = native.text_utf16(block:sub(1, length), false, big)
+    if not text then return nil, "Invalid " .. format .. " text." end
+    return text, block:sub(length + 1)
+end
+
+-- Take long runs of zero bytes out of a block. A power failure or a crash often leaves them in a log or a settings file,
+-- where the last writes should be.
+--@param block string Bytes with at least one zero byte.
+--@return string|nil Text around the runs, nil when the block looks like binary data or unsigned UTF-16.
+local function without_gaps(block)
+    -- A run at either end may go on in the next block, so its length says nothing.
+    local first, stop = block:find("[^\0]"), block:match("^.*[^\0]()")
+    if not first then return "" end
+    local text = block:sub(first, stop - 1):gsub("\0\0\0\0\0\0\0\0+", "")
+    return not text:find("[\0-\8\14-\26\28-\31]") and text or nil
+end
+
+-- Visit a text file of any size in pieces that end where a line ends.
+--@param path string Absolute UTF-8 path.
+--@param size integer Byte length at the start of the operation; ignore subsequent appends.
+--@param visit function Receives the bytes of a piece, the number of its first line and a function that converts whole
+-- lines of it to UTF-8, given these and true for a single line. Line ends are as in the file. Returning false ends the
+-- visit.
+--@param checkpoint function Returns false on cancellation and may yield between pieces.
+--@param encoding string|nil Optional encoding hint for an unsigned file. A file signature takes precedence.
+--@return integer|nil Bytes examined; nil on failure.
+--@return string|nil Error message on failure.
+--@effect Reads the file in blocks. Only a line beyond M.LONGEST_LINE is divided between two pieces.
+function M.read_pieces(path, size, visit, checkpoint, encoding)
+    local hint, unsupported = codec.name(encoding)
+    if unsupported then return nil, unsupported end
+    local file <close>, err = native.fs_open_read(path)
+    if not file then return nil, err end
+    local remaining, number, signed, wide, odd = size, 1, nil, false, ""
+    local parts, held, piece, fits = {}, 0, nil, nil
+    -- Convert whole lines. A piece that does not fit the hint is taken as without one, although some of its lines may look
+    -- right in the wrong encoding.
+    --@param bytes string Lines of the current piece.
+    --@param single boolean|nil True for one line without its end.
+    --@return string The same lines in UTF-8.
+    --@effect Remembers whether the current piece fits the hint.
+    local function convert(bytes, single)
+        if wide then return bytes end
+        if hint and fits == nil then fits = codec.decode(piece, hint) or false end
+        local text = fits and (bytes == piece and fits or codec.decode(bytes, hint))
+        if text or utf8.len(bytes) then return text or bytes end
+        if signed then return util.valid_utf8(bytes) end
+        -- Each line is taken for itself, as on a page of M.read_lines.
+        return single and decode(bytes, false) or native.text_lines(bytes)
+    end
+    while remaining > 0 do
+        if not checkpoint() then return nil, "cancelled" end
+        local block, reason = file:read(math.min(M.PIECE, remaining))
+        if reason then return nil, util.valid_utf8(reason) end
+        if not block or #block == 0 then return nil, "File changed while it was being read." end
+        local first = remaining == size
+        remaining = remaining - #block
+        if first then
+            local skip
+            signed, skip = codec.signature(block)
+            if signed then hint, block = nil, block:sub(skip + 1) end
+            wide = (signed or hint or ""):find("^UTF%-16") ~= nil
+        end
+        if wide then
+            block, odd = wide_block(odd .. block, signed or hint, remaining == 0)
+            if not block then return nil, odd end
+        elseif block:find("\0", 1, true) then
+            block = without_gaps(block)
+            if not block then return nil, "looks like a binary file" end
+        end
+        local _, stop = native.text_breaks(block)
+        if remaining == 0 then stop = #block
+        elseif stop == 0 and held + #block > M.LONGEST_LINE then
+            -- These characters are never the second byte of another one.
+            stop = block:match("^.*()[\1-\63]") or #block
+        end
+        if stop == 0 and remaining > 0 then
+            parts[#parts + 1], held = block, held + #block
+        else
+            parts[#parts + 1] = block:sub(1, stop)
+            local text = table.concat(parts)
+            parts, held, piece, fits = { block:sub(stop + 1) }, #block - stop, text, nil
+            if text ~= "" and visit(text, number, convert) == false then return size - remaining end
+            number = number + native.text_breaks(text)
+        end
+    end
+    return size
+end
+
 -- Visit a page of lines without retaining skipped text or a long unterminated line.
 --@param path string Absolute UTF-8 path.
 --@param size integer Byte length at the start of the operation; ignore subsequent appends.
@@ -134,6 +242,7 @@ end
 --@return string|nil Encoding of the file as far as it was read, "ANSI" for unsigned text that is not UTF-8. A page
 -- without any special character says nothing about the encoding, so skipped lines and the rest of the block count.
 --@return string|nil First line ending found: CRLF, LF or CR; nil for a single line without one.
+--@return integer|nil Zero bytes left out of the part that was read.
 --@effect Reads a single file handle in bounded blocks and closes it on every exit.
 --@error Propagates callback failures after closing the reader.
 function M.read_lines(path, size, offset, visit, checkpoint, encoding)
@@ -143,7 +252,7 @@ function M.read_lines(path, size, offset, visit, checkpoint, encoding)
     if not file then return nil, err end
     local remaining, number, prefix = size, 0, ""
     local after_cr, pending, carry, wide, failure = false, false, "", false, nil
-    local legacy, newline = false, nil
+    local legacy, newline, zeros = false, nil, 0
     -- Complete one logical line, keeping its preview in the result only if space remains.
     --@param none Uses the current prefix and line counter.
     --@return boolean True when scanning should continue.
@@ -168,6 +277,17 @@ function M.read_lines(path, size, offset, visit, checkpoint, encoding)
         number, prefix, pending = next_line, "", false
         return true
     end
+    -- Say how far the file was read.
+    --@param more boolean True when lines follow.
+    --@return integer|nil Last line number, or nil after a line in another encoding.
+    --@return boolean|string The argument, or the error message.
+    --@return string|nil Encoding.
+    --@return string|nil Line ending.
+    --@return integer|nil Zero bytes left out.
+    local function result(more)
+        if failure then return nil, failure end
+        return number, more, preferred or legacy and "ANSI" or "UTF-8", newline, zeros
+    end
     while remaining > 0 do
         if remaining < size and not checkpoint() then return nil, "cancelled" end
         local block, reason = file:read(math.min(65536, remaining))
@@ -182,20 +302,20 @@ function M.read_lines(path, size, offset, visit, checkpoint, encoding)
             block = block:sub(skip + 1)
         end
         if wide then
-            block, carry = carry .. block, ""
-            local length = #block - #block % 2
-            local big = preferred == "UTF-16 BE"
-            if length >= 2 then
-                local high = block:byte(big and length - 1 or length)
-                if high >= 0xD8 and high <= 0xDB then length = length - 2 end
-            end
-            carry = block:sub(length + 1)
-            if remaining == 0 and carry ~= "" then return nil, "Incomplete " .. preferred .. " character at EOF." end
-            block = native.text_utf16(block:sub(1, length), false, big)
-            if not block then return nil, "Invalid " .. preferred .. " text." end
-        elseif block:find("\0", 1, true) then return nil, "looks like a binary file"
-        elseif not preferred then legacy = legacy or foreign(block, first, remaining == 0) end
-        local pos = 1
+            block, carry = wide_block(carry .. block, preferred, remaining == 0)
+            if not block then return nil, carry end
+        elseif block:find("\0", 1, true) then
+            local text = without_gaps(block)
+            if not text then return nil, "looks like a binary file" end
+            zeros, block = zeros + #block - #text, text
+        end
+        local pos, breaks, _, high = 1, native.text_breaks(block, after_cr)
+        if high and not preferred then legacy = legacy or foreign(block, first, remaining == 0) end
+        if newline and block ~= "" and number + breaks + 1 < offset then
+            -- The page begins later. Counting the whole block is far quicker than going through its lines.
+            local final = block:byte(-1)
+            number, pending, after_cr, pos = number + breaks, final ~= 10 and final ~= 13, final == 13, #block + 1
+        end
         while pos <= #block do
             if after_cr and block:byte(pos) == 10 then pos = pos + 1 end
             after_cr = false
@@ -210,23 +330,16 @@ function M.read_lines(path, size, offset, visit, checkpoint, encoding)
                 prefix = prefix .. block:sub(pos, math.min(last, pos + 2003 - #prefix))
             end
             if not stop then break end
-            if not finish() then
-                if failure then return nil, failure end
-                return number, true, preferred or legacy and "ANSI" or "UTF-8", newline
-            end
+            if not finish() then return result(true) end
             after_cr, pos = block:byte(stop) == 13, stop + 1
         end
     end
-    if pending or number == 0 then
-        if not finish() then
-            if failure then return nil, failure end
-            return number, true, preferred or legacy and "ANSI" or "UTF-8", newline
-        end
-    end
-    return number, false, preferred or legacy and "ANSI" or "UTF-8", newline
+    if (pending or number == 0) and not finish() then return result(true) end
+    return result(false)
 end
 
--- Walk readable directories depth-first, skipping configured directory names and reparse points.
+-- Walk readable directories depth-first, skipping configured directory names and reparse points. The files of a directory
+-- come in order of their names, then its subdirectories.
 --@param root string Absolute directory to start from.
 --@param visit function Called as visit(path, entry); returning false stops the walk.
 --@param yield function|nil Called periodically. Returning false cancels the remaining walk.
@@ -243,8 +356,8 @@ function M.walk(root, visit, yield, excluded)
         local entries = native.fs_list(directory)
         if not entries then entries, skipped = {}, skipped + 1 end
         table.sort(entries, M.by_name)
-        for index = #entries, 1, -1 do
-            local entry = entries[index]
+        local below = {}
+        for _, entry in ipairs(entries) do
             local path = util.join(directory, entry.name)
             seen = seen + 1
             if yield and seen % 256 == 0 and yield() == false then return count, skipped, omitted end
@@ -254,14 +367,99 @@ function M.walk(root, visit, yield, excluded)
             if reason then
                 omitted[reason] = (omitted[reason] or 0) + 1
             elseif entry.dir then
-                stack[#stack + 1] = path
+                below[#below + 1] = path
             else
                 count = count + 1
                 if visit(path, entry) == false then return count, skipped, omitted end
             end
         end
+        for index = #below, 1, -1 do stack[#stack + 1] = below[index] end
     end
     return count, skipped, omitted
+end
+
+-- Find the way to the real system folder. 64-bit Windows shows a 32-bit program SysWOW64 in the place of System32.
+--@param none No arguments.
+--@return function Takes a folder and returns the name under which its real content can be listed.
+--@effect Reads the version of Windows and file attributes.
+function M.unredirected()
+    local windows = util.normalize(native.env_get("SystemRoot") or "C:\\Windows")
+    local seen, real = (windows .. "\\System32"):lower(), windows .. "\\Sysnative"
+    local needed = native.sys_info().wow64 and native.fs_stat(real .. "\\ntdll.dll") ~= nil
+    -- Rename the system folder and everything below it.
+    --@param folder string Absolute path.
+    --@return string Path to list.
+    return function(folder)
+        if not needed or folder:sub(1, #seen):lower() ~= seen or folder:find("^[^\\]", #seen + 1) then return folder end
+        return real .. folder:sub(#seen + 1)
+    end
+end
+
+-- Add up what every entry of a folder takes, for the question of what fills a disk.
+--@param root string Absolute path of the folder.
+--@param late function|nil Tells that the time for the count is over.
+--@return table|nil Directory entries, largest first. The size of a folder is that of all files below it. Every entry, and
+-- the list for all of them, also has files, their number, and unreadable, the number of folders that cannot be listed. The
+-- list has gaps, a remark on what the count could not see, if there is such a thing.
+--@return string|nil Message when the folder itself cannot be listed, or a remark that names the folders not counted in time.
+--@effect Lists all folders below it. Links are not followed, and a file with several names counts under each of them.
+function M.usage(root, late)
+    local real = M.unredirected()
+    local entries, message = native.fs_list(real(root))
+    if not entries then return nil, message end
+    local size, files, unreadable, rest, closed = 0, 0, 0, {}, {}
+    for _, entry in ipairs(entries) do
+        entry.files, entry.unreadable = entry.dir and 0 or 1, 0
+        if entry.dir then entry.size = 0 end
+        local stack = entry.dir and not entry.reparse and { util.join(root, entry.name) } or {}
+        while #stack > 0 do
+            if late and late() then
+                rest[#rest + 1] = entry.name
+                break
+            end
+            local folder = table.remove(stack)
+            local below = native.fs_list(real(folder))
+            if not below then
+                entry.unreadable = entry.unreadable + 1
+                if #closed < 3 then closed[#closed + 1] = folder end
+            end
+            for _, item in ipairs(below or {}) do
+                if not item.dir then entry.size, entry.files = entry.size + item.size, entry.files + 1
+                elseif not item.reparse then stack[#stack + 1] = folder .. "\\" .. item.name end
+            end
+        end
+        size, files, unreadable = size + entry.size, files + entry.files, unreadable + entry.unreadable
+    end
+    -- Put the largest entry first and equal ones in the order of their names.
+    --@param left table Entry.
+    --@param right table Entry.
+    --@return boolean True when the first one comes first.
+    table.sort(entries, function(left, right)
+        if left.size ~= right.size then return left.size > right.size end
+        return left.name < right.name
+    end)
+    entries.size, entries.files, entries.unreadable = size, files, unreadable
+    if #rest == 0 then
+        local gaps = {}
+        if #closed > 0 then
+            gaps[1] = "could not read " .. table.concat(closed, ", ") .. (unreadable > #closed and " and " .. unreadable - #closed
+                .. " more folders" or "")
+        end
+        -- On a whole drive the sum can be compared with what the drive reports.
+        local letter = root:match("^(%a):[\\/]*$")
+        local drive = letter and native.script_drives(letter:upper())[1]
+        local used = drive and drive.total and drive.total - drive.free or size
+        if math.abs(used - size) > math.max(1 << 30, used // 20) then
+            gaps[#gaps + 1] = (used > size and "%.1f GB of this drive are in use, but only %.1f GB were found. Folders closed to this account, restore points and shadow copies are not counted"
+                or "only %.1f GB of this drive are in use, although the files add up to %.1f GB. Compressed and sparse files and files with several names count in full")
+                :format(used / (1 << 30), size / (1 << 30))
+        end
+        entries.gaps = #gaps > 0 and table.concat(gaps, ". ") or nil
+        return entries
+    end
+    return entries, "the time limit of this script ended the count. Not or only in part counted: "
+        .. table.concat(rest, ", ", 1, math.min(12, #rest)) .. (#rest > 12 and " and " .. #rest - 12 .. " more" or "")
+        .. ". Give the lua tool a larger timeout, or count these one by one"
 end
 
 return M

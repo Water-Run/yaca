@@ -1,6 +1,6 @@
 /*
 Author: WaterRun
-Date: 2026-12-25
+Date: 2026-12-26
 File: proc.c
 Description: Starts child processes without a console window, streams their merged stdout/stderr to Lua as events and terminates whole process trees through job objects.
 */
@@ -18,6 +18,9 @@ Description: Starts child processes without a console window, streams their merg
 #define PROC_TAIL (2u * 1024 * 1024)
 /* Longest time a partly filled block waits for more output, in milliseconds. */
 #define PROC_LATENCY 30u
+/* Size in characters of the console that a command has without a window. */
+#define CONSOLE_COLUMNS 200
+#define CONSOLE_ROWS 300
 #ifndef FILE_FLAG_FIRST_PIPE_INSTANCE
 #define FILE_FLAG_FIRST_PIPE_INSTANCE 0x00080000
 #endif
@@ -338,6 +341,13 @@ static int l_proc_start(lua_State *L)
   startup.hStdInput = null_input;
   startup.hStdOutput = write_end;
   startup.hStdError = write_end;
+  if (!interactive) {
+    /* A console program still measures the console that nobody sees. PowerShell cuts tables to its width, and before
+     * version 3.0 it breaks every line there, in the middle of words and numbers. */
+    startup.dwFlags |= STARTF_USECOUNTCHARS;
+    startup.dwXCountChars = CONSOLE_COLUMNS;
+    startup.dwYCountChars = CONSOLE_ROWS;
+  }
   memset(&info, 0, sizeof(info));
   if (!CreateProcessW(NULL, command, NULL, NULL, TRUE,
                       CREATE_NO_WINDOW | CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT,

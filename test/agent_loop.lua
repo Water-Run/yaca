@@ -25,6 +25,12 @@ assert(fsx.mkdirs(util.join(data, "CONTEXT")))
 local function ignore(...)
 end
 
+local slices = sched.slices
+-- These turns run without a message loop, where a tool that gives way to the window would never go on.
+--@param none No arguments.
+--@return function Does nothing.
+sched.slices = function() return ignore end
+
 -- Make an agent with real storage and visible approval, error, notice and busy events.
 --@param session table|nil Existing session to resume; a new conversation when omitted.
 --@return table Agent with recorded events on its ui field.
@@ -104,6 +110,11 @@ test("tool schema validation", function()
     equal(assert(tools.arguments(tools.write, '{"path":"a","content":""}')).content, "")
     equal(assert(tools.arguments(tools.edit, '{"path":"a","old":"b","new":"","all":false}')).all, false)
     equal(assert(tools.arguments(tools.list, '{"path":null}')).path, nil)
+    -- A parameter that the tool does not have is dropped only when it says nothing.
+    local args = assert(tools.arguments(tools.lua, '{"code":"return 1","command":"","path":null}'))
+    assert(args.code == "return 1" and args.command == nil and args.path == nil)
+    assert(not tools.arguments(tools.lua, '{"code":"return 1","command":"ver"}'))
+    assert(not tools.arguments(tools.lua, '{"code":"return 1","command":false}'))
 end)
 
 local original = model.complete
@@ -384,6 +395,109 @@ test("large search batch preserves facts and leaves reply space", function()
     end
 end)
 
+-- Everything before an action that can change something is on disk first. Steps that only look at something wait for a
+-- later save, but not for long.
+--@param none Uses two listings, a write between two others and a disk that is full before a second write.
+--@return nil No return value.
+--@effect Writes two small files and a conversation in the disposable workspace.
+--@error Fails on an action ahead of its record, a missing result, a needless save or an action after a failed one.
+test("actions start from a saved conversation", function()
+    local agent, save, write, complete, delay = fixture(), sessions.save, tools.write.run, model.complete, loop.SAVE_DELAY
+    agent.settings.permission = "yolo"
+    local saves, marks, found, full = 0, {}, nil, nil
+    -- Count generations, or refuse one like a full disk.
+    --@param ... any Arguments of the save.
+    --@return boolean|nil True after publishing the generation.
+    --@return string|nil Diagnostic.
+    --@effect Advances the counter.
+    sessions.save = function(...)
+        saves = saves + 1
+        if full == saves then return nil, "disk full" end
+        return save(...)
+    end
+    -- Look at the file on disk before the real action.
+    --@param context table Tool context.
+    --@param args table Call arguments.
+    --@return string Result text.
+    --@return boolean|nil True when the call failed.
+    --@effect Records the durable conversation.
+    tools.write.run = function(context, args)
+        found = assert(sessions.load(data, agent.session.id))
+        return write(context, args)
+    end
+    -- Note how many generations exist at each request.
+    --@param ... any Arguments of the request.
+    --@return table|nil Scripted reply.
+    --@effect Extends the list of marks.
+    model.complete = function(...)
+        marks[#marks + 1] = saves
+        return complete(...)
+    end
+    local first, second = reply(call("a", "list", "{}"), call("b", "list", '{"depth":2}')),
+        reply(call("c", "list", "{}"), call("d", "write", '{"path":"ordered.txt","content":"x"}'), call("e", "list", '{"depth":3}'))
+    decisions, requests = { first, second, reply() }, {}
+    -- Run the scenarios while the recording functions are installed.
+    --@param none Uses the captured agent.
+    --@return nil No return value.
+    --@effect Runs two turns.
+    --@error Propagates a failed check.
+    local ok, why = pcall(function()
+        assert(loop.submit(agent, "look, then write"))
+        assert(not agent.running and #requests == 3 and #agent.ui.errors == 0, agent.ui.errors[1])
+        equal(marks[1], 1)
+        equal(marks[2] - marks[1], 0, "saves of a step that only reads")
+        equal(marks[3] - marks[2], 3, "saves of a step with a write")
+        equal(saves, 5, "saves of the turn")
+        equal(#found.messages, 8)
+        for index = 3, 6 do
+            local message = agent.session.messages[index]
+            equal(found.messages[index].content, message.content)
+            assert(message.role == "assistant" or found.messages[index].content:find("proof.txt", 1, true), "listing is missing")
+        end
+        assert(found.messages[7].is_error and found.messages[7].content:find("Interrupted", 1, true))
+        equal(native.fs_read(util.join(root, "ordered.txt")), "x")
+        -- Without a recent save, reading steps are saved as well. A turn that ends at the step limit is complete on disk.
+        loop.SAVE_DELAY, agent.settings.max_steps, marks, saves = 0, 2, {}, 0
+        decisions, requests = { reply(call("a", "list", "{}")), reply(call("b", "list", '{"depth":2}')) }, {}
+        assert(loop.submit(agent, "look again"))
+        equal(saves, 3)
+        loop.SAVE_DELAY, saves = 60000, 0
+        decisions, requests = { reply(call("a", "list", "{}")), reply(call("b", "list", '{"depth":2}')) }, {}
+        assert(loop.submit(agent, "and once more"))
+        equal(saves, 2)
+        equal(#assert(sessions.load(data, agent.session.id)).messages, #agent.session.messages)
+        assert(not agent.behind and #agent.ui.errors == 0, agent.ui.errors[1])
+        agent.settings.max_steps = 8
+        -- The reply is on disk, the listing before the write cannot be saved.
+        found, full = nil, saves + 3
+        decisions, requests = { reply(call("f", "list", "{}"), call("g", "write", '{"path":"unsaved.txt","content":"x"}')) }, {}
+        assert(loop.submit(agent, "write once more"))
+    end)
+    sessions.save, tools.write.run, model.complete, loop.SAVE_DELAY = save, write, complete, delay
+    assert(ok, why)
+    assert(not agent.running and not found and #requests == 1 and agent.ui.errors[1]:find("disk full", 1, true))
+    assert(not native.fs_stat(util.join(root, "unsaved.txt")), "write without a record")
+end)
+
+-- A question to the user can stay open for hours, so the step that led to it is saved before.
+--@param none Reads a file outside the workspace in the standard mode.
+--@return nil No return value.
+--@effect Writes one file beside the workspace and a conversation.
+--@error Fails when the pending call is missing on disk while the question is open.
+test("a question follows a saved conversation", function()
+    local agent = fixture()
+    assert(native.fs_write(util.join(scratch, "beside.txt"), "beside"))
+    decisions, requests = { reply(call("a", "list", "{}"), call("b", "read", '{"path":"../beside.txt"}')), reply() }, {}
+    assert(loop.submit(agent, "read the file next door"))
+    equal(#agent.ui.approvals, 1)
+    local found = assert(sessions.load(data, agent.session.id))
+    equal(#found.messages, 4)
+    equal(found.messages[2].tool_calls[2].id, "b")
+    equal(found.messages[3].content, agent.session.messages[3].content)
+    loop.answer(agent, agent.ui.approvals[1].key, "allow")
+    assert(not agent.running and #agent.ui.errors == 0 and agent.session.messages[4].content:find("beside", 1, true))
+end)
+
 -- Preserve the editor's ownership of text rejected before the first asynchronous wait.
 --@param none Uses a saved conversation and an intentionally absent mirror root.
 --@return nil No return value.
@@ -602,7 +716,7 @@ test("agent continues after the output limit", function()
     equal(#saved.messages, 7)
     assert(saved.messages[2].truncated and saved.messages[3].truncated and saved.messages[3].content ~= "")
     local history = require("yaca.agent.history")
-    assert(history.resumes(saved.messages, 2) and not history.resumes(saved.messages, 4))
+    assert(history.follow_up(saved.messages, 2) == history.CONTINUE and not history.follow_up(saved.messages, 4))
     agent = fixture()
     decisions, requests = {}, {}
     for index = 1, loop.CONTINUATIONS + 1 do decisions[index] = part("again") end
@@ -611,6 +725,115 @@ test("agent continues after the output limit", function()
     equal(agent.session.state, "truncated")
     equal(agent.ui.notices[#agent.ui.notices], "max_tokens")
     assert(loop.can_resume(agent))
+end)
+
+-- Some models end their turn with a remark although the task is only half done. One request to go on repairs that.
+--@param none Replaces the results of three tools and scripts the model.
+--@return nil No return value.
+--@effect Runs several short turns and restores the tools.
+--@error Raises when an unfinished task ends, a finished one goes on or the request repeats.
+test("agent goes on with an unfinished task", function()
+    local history = require("yaca.agent.history")
+    local exec, write, search = tools.exec.run, tools.write.run, tools.search.run
+    -- Take the outcome from the arguments.
+    --@param _ table Unused context.
+    --@param args table Arguments whose command says ok or bad.
+    --@return string Output.
+    --@return boolean True for a failure.
+    tools.exec.run = function(_, args) return "output", args.command == "bad" end
+    -- Accept a change without a file.
+    --@param none The context and the arguments are not needed.
+    --@return string Confirmation.
+    --@return boolean Always false.
+    tools.write.run = function() return "Wrote it.", false end
+    -- Accept a search without files.
+    --@param none The context and the arguments are not needed.
+    --@return string Match.
+    --@return boolean Always false.
+    tools.search.run = function() return "a.txt:1: x", false end
+    local bad, good = call("a", "exec", '{"command":"bad"}'), call("b", "exec", '{"command":"ok"}')
+    local change, look = call("c", "write", '{"path":"a.txt","content":"x"}'), call("d", "search", '{"query":"x"}')
+    -- Play one turn.
+    --@param text string First final reply of the model.
+    --@param ... table Tool calls before it, one step each.
+    --@return integer Requests made.
+    --@return table Agent after the turn.
+    --@error Propagates an unexpected request.
+    local function play(text, ...)
+        local agent = fixture()
+        agent.settings.permission = "yolo"
+        decisions, requests = {}, {}
+        for _, item in ipairs({ ... }) do decisions[#decisions + 1] = reply(item) end
+        local remark = reply()
+        remark.text = text
+        decisions[#decisions + 1], decisions[#decisions + 2] = remark, remark
+        assert(loop.submit(agent, "repair it"))
+        assert(#agent.ui.errors == 0 and not agent.running, agent.ui.errors[1])
+        return #requests, agent
+    end
+    -- Play the cases one after another.
+    --@param none Uses the captured calls and helpers.
+    --@return nil No return value.
+    --@effect Saves the conversations of the cases.
+    --@error Raises on a failed check. The caller puts the real tools back first.
+    local ok, why = pcall(function()
+        -- The failed check was not repeated after the change.
+        local count, agent = play("Fixed.", bad, change)
+        equal(count, 4)
+        equal(table.concat(agent.ui.notices, " "), "unfinished")
+        equal(#agent.session.messages, 7)
+        equal(history.follow_up(agent.session.messages, 6), history.UNFINISHED)
+        equal(history.follow_up(agent.session.messages, 2), nil)
+        assert(agent.session.finished and #assert(sessions.load(data, agent.session.id)).messages == 7)
+        -- An announcement without the action, also after markup and in Chinese.
+        equal(play("Now I check the file:"), 2)
+        equal(play("**接下来检查配置：**\n", good), 3)
+        equal(play('Next.\n<tool_call>\n{"name": "read"}\n</tool_call>\n'), 2)
+        -- Everything here is finished, or at least reported.
+        for _, calls in ipairs({ { bad, change, good }, { bad, change, look }, { bad }, { change }, { good, change }, { bad, look }, {} }) do
+            count, agent = play("Port: 8080", table.unpack(calls))
+            equal(count, #calls + 1)
+            equal(#agent.ui.notices, 0)
+        end
+        -- Removing a temporary file is no check, and a refused command no failure.
+        equal(play("Fixed.", bad, change, call("e", "delete", '{"path":"none.txt"}')), 5)
+        agent = fixture()
+        agent.settings.permission = "yolo"
+        agent.session.messages = { { role = "user", content = "x" },
+            { role = "assistant", content = "", tool_calls = { bad, change } },
+            { role = "tool", tool_call_id = "a", name = "exec", content = "denied", is_error = true, decision = "deny" },
+            { role = "tool", tool_call_id = "c", name = "write", content = "Wrote it." },
+            { role = "assistant", content = "Fixed." } }
+        assert(not history.unfinished(agent.session.messages))
+        agent.session.messages[3].decision = "allow"
+        assert(history.unfinished(agent.session.messages))
+        -- When the request to go on fails or is stopped, the task stays open, also after the program was started again.
+        for _, case in ipairs({ { "error", { fail = "HTTP 400" } }, { "stopped", { wait = "goes-on" } } }) do
+            agent = fixture()
+            agent.settings.permission = "yolo"
+            local remark = reply()
+            remark.text = "Now I check the file:"
+            decisions, requests = { remark, case[2] }, {}
+            assert(loop.submit(agent, "repair it"))
+            if case[1] == "stopped" then
+                loop.cancel(agent)
+                sched.wake("goes-on")
+            end
+            equal(#requests, 2)
+            equal(agent.session.state, case[1])
+            assert(not agent.running and agent.session.finished and loop.can_resume(agent))
+            local reopened = fixture(assert(sessions.load(data, agent.session.id)))
+            equal(reopened.session.state, case[1])
+            decisions, requests = { reply() }, {}
+            assert(loop.can_resume(reopened) and loop.resume(reopened))
+            equal(#requests, 1)
+            equal(reopened.session.state, "answered")
+            equal(history.follow_up(reopened.session.messages, 2), history.UNFINISHED)
+            assert(#reopened.session.messages == 3 and not loop.can_resume(reopened))
+        end
+    end)
+    tools.exec.run, tools.write.run, tools.search.run = exec, write, search
+    assert(ok, why)
 end)
 
 -- A service may have a smaller window than the connection setting says, or count tokens differently.
@@ -909,4 +1132,4 @@ test("separate text answers from successful tool use", function()
     equal(#requests, 5)
 end)
 
-model.complete = original
+model.complete, sched.slices = original, slices

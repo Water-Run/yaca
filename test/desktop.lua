@@ -1198,10 +1198,26 @@ test("tool-aware Windows prompt", function()
     local active = prompt.guidance({ definitions = { { name = "powershell" }, { name = "lua" } } }, legacy)
     assert(active:find(native.lua_release, 1, true) and active:find("Windows PowerShell 1.0", 1, true))
     assert(active:find("fs.read", 1, true) and active:find("Get-WmiObject", 1, true))
+    -- Cmdlets that came later are named together with a way that works here and is offered.
+    assert(active:find("Get-FileHash (hash.file in lua), Test-NetConnection (net.tcp in lua), Get-PnpDevice (", 1, true), active)
+    -- The first version lacks parts of the language that every newer one has.
+    for _, word in ipairs({ "no try and catch", "[string]::Join", "[double]", "-Newest", "Get-WinEvent (win.events in lua", "Test-Connection (ping)" }) do
+        assert(active:find(word, 1, true), word)
+    end
+    legacy.powershell = "2.0"
+    local second = prompt.guidance({ definitions = { { name = "powershell" }, { name = "lua" } } }, legacy)
+    assert(second:find("Get-ChildItem -File", 1, true) and second:find("Get-FileHash", 1, true), second)
+    assert(not second:find("no try", 1, true) and not second:find("Get-WinEvent", 1, true), second)
+    local plain = prompt.guidance({ definitions = { { name = "powershell" } } },
+        { major = 6, minor = 3, powershell = "4.0", acp = 936 })
+    assert(plain:find("Missing here: Get-PnpDevice (", 1, true) and not plain:find("in lua", 1, true), plain)
+    -- A column that does not exist yields an empty table, which looks like an answer.
+    for _, text in ipairs({ active, second, plain }) do assert(text:find("StartMode of Win32_Service", 1, true), text) end
     -- Restrictions of an old PowerShell are not sent where a current one is installed.
     legacy.powershell, legacy.major = "5.1.22621.1", 10
     local modern = prompt.guidance({ definitions = { { name = "pwsh" }, { name = "powershell" } } }, legacy)
-    assert(not modern:find("Get-WmiObject", 1, true) and not modern:find("Legacy Windows", 1, true))
+    assert(not modern:find("Get-WmiObject", 1, true) and not modern:find("Legacy Windows", 1, true)
+        and not modern:find("Missing here", 1, true))
     assert(modern:find("5.1", 1, true) and modern:find("-Encoding 936", 1, true))
     -- A rule about a tool is left out together with that tool.
     local context = { workspace = "C:\\work", data_dir = "C:\\none", permission = "readonly", definitions = { { name = "read" } } }

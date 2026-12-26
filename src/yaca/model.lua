@@ -65,6 +65,17 @@ local function diagnostic(model, text)
     return (util.truncate(util.trim(message), 600))
 end
 
+-- Encode a conversation ahead of its next request.
+--@param model table Model settings with a protocol.
+--@param messages table yaca conversation messages.
+--@param progress function Called after every message. It may suspend the caller or end the work with an error.
+--@return nil No return value.
+--@effect Keeps the encoded messages. Nothing is sent.
+function M.prepare(model, messages, progress)
+    local adapter = M.PROTOCOLS[model.protocol]
+    if adapter then adapter.prepare(model, messages, progress) end
+end
+
 -- Perform one streamed completion from inside a scheduled coroutine.
 --@param model table Model settings: protocol, endpoint, name, api_key, max_tokens, proxy, timeout_ms.
 --@param system string System prompt.

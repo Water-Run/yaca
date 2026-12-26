@@ -31,11 +31,11 @@ end
 
 -- Report or convert line endings.
 --@param text string Text to inspect or convert.
---@param style string|nil "lf", "crlf" or "cr" to convert; nil to detect.
+--@param style string|nil "lf", "crlf" or "cr" to convert; nil to detect, like the count that gsub returns after a text.
 --@return string Converted text, or "crlf", "lf", "cr", "mixed" or "none" when detecting.
 --@error Raises for an unknown style.
 local function text_eol(text, style)
-    if style == nil then
+    if type(style) ~= "string" then
         local _, crlf = text:gsub("\r\n", "")
         local _, lf = text:gsub("\n", "")
         local _, cr = text:gsub("\r", "")
@@ -265,15 +265,15 @@ end
 -- CSV ----------------------------------------------------------------------
 
 -- Read the separator and header options shared by csv.parse and csv.format.
---@param options string|table|nil Separator, or a table with sep and header fields.
+--@param options any Separator, a table with sep and header fields, or a list of column names. Other values mean nothing,
+-- because the second result of another function often ends up here.
 --@return string One-byte separator.
 --@return any The header option, nil when absent.
 --@error Rejects a separator that is not one byte, or is a quote or line break.
 local function csv_options(options)
     local sep, header = ",", nil
     if type(options) == "string" then sep = options
-    elseif type(options) == "table" then sep, header = options.sep or ",", options.header
-    elseif options ~= nil then error("csv options must be a separator or a table", 3) end
+    elseif type(options) == "table" then sep, header = options.sep or ",", options.header or options[1] and options end
     if type(sep) ~= "string" or #sep ~= 1 or sep:find('[\r\n"]') then
         error("csv separator must be one byte other than a quote or line break", 3)
     end
@@ -282,9 +282,10 @@ end
 
 -- Parse RFC 4180 text. Quoted fields may hold separators, quotes and line breaks. Blank lines are skipped.
 --@param text string CSV bytes, with an optional UTF-8 signature.
---@param options string|table|nil Separator, or {sep = ",", header = true} to key rows by the first row.
+--@param options string|table|nil Separator, or {sep = ",", header = true} to key rows by the first row. A list of names as
+-- header keys all rows by these.
 --@return table Rows as arrays of strings, or records keyed by header name.
---@return table|nil Header names when header is true.
+--@return table|nil Header names in order when header is set.
 --@error Raises on a non-string input or an unterminated quoted field.
 local function csv_parse(text, options)
     if type(text) ~= "string" then error("csv.parse expects a string", 2) end
@@ -325,8 +326,8 @@ local function csv_parse(text, options)
             end
         end
     end
-    if header ~= true then return rows end
-    local names = table.remove(rows, 1) or {}
+    if not header then return rows end
+    local names = type(header) == "table" and header or table.remove(rows, 1) or {}
     for index, values in ipairs(rows) do
         local record = {}
         for column, name in ipairs(names) do record[name] = values[column] end
@@ -336,7 +337,7 @@ local function csv_parse(text, options)
 end
 
 -- Format rows as CSV with CRLF line ends, quoting fields that contain a separator, quote or line break.
---@param rows table Arrays of values, or records when options.header lists the field names.
+--@param rows table Arrays of values, single values, or records when options.header lists the field names.
 --@param options string|table|nil Separator, or {sep = ",", header = {"name", ...}} to write a header row.
 --@return string CSV text, empty for no rows.
 --@error Raises on invalid options.
@@ -357,15 +358,20 @@ local function csv_format(rows, options)
         end
         lines[#lines + 1] = table.concat(cells, sep)
     end
-    if type(header) == "table" then
-        line(header, #header)
-        for _, record in ipairs(rows) do
+    local names = type(header) == "table" and header or {}
+    if #names > 0 then line(names, #names) end
+    for _, row in ipairs(rows) do
+        if type(row) ~= "table" then row = { row } end
+        if type((next(row))) == "string" then
+            if #names == 0 then
+                error('csv.format needs the order of the columns for rows with names: {header = {"name", ...}}', 2)
+            end
             local values = {}
-            for column, name in ipairs(header) do values[column] = record[name] end
-            line(values, #header)
+            for column, name in ipairs(names) do values[column] = row[name] end
+            line(values, #names)
+        else
+            line(row, math.max(#row, #names))
         end
-    else
-        for _, values in ipairs(rows) do line(values, #values) end
     end
     return #lines > 0 and table.concat(lines, "\r\n") .. "\r\n" or ""
 end
@@ -399,12 +405,13 @@ local function zone_offset(zone)
     return sign == "-" and -seconds or seconds
 end
 
--- Parse a common timestamp into seconds since 1970-01-01 UTC. A timestamp without a zone is read as UTC.
+-- Read a common timestamp as seconds since 1970-01-01 UTC. A timestamp without a zone is read as UTC.
 --@param text string ISO 8601 or SQL style (2026-12-14 08:30:00, slashes allowed), Common Log Format
 -- (14/Dec/2026:08:30:00 +0800) or RFC 1123 (Mon, 14 Dec 2026 08:30:00 GMT), with optional fraction and zone.
 --@return number|nil Integer seconds, or a float when a fraction is present; nil when unrecognized.
 --@return string|nil Message when the text is not a valid timestamp.
-local function date_parse(text)
+--@return boolean|nil True when the text names its zone.
+local function read_time(text)
     if type(text) ~= "string" then return nil, "date.parse expects a string" end
     local value = text:match("^%s*%[?(.-)%]?%s*$")
     local year, month, day, rest = value:match("^(%d%d%d%d)[-/](%d%d?)[-/](%d%d?)(.*)$")
@@ -437,8 +444,17 @@ local function date_parse(text)
     if not offset then return nil, "unknown time zone: " .. zone end
     local seconds = days_from_civil(year, month, day) * 86400 + hour * 3600 + minute * 60 + second - offset
     local digits = fraction:sub(2)
-    if digits ~= "" then return seconds + tonumber("0." .. digits) end
-    return seconds
+    return digits ~= "" and seconds + tonumber("0." .. digits) or seconds, nil, zone ~= ""
+end
+
+-- Parse a common timestamp into seconds since 1970-01-01 UTC. A timestamp without a zone is read as UTC.
+--@param text string Timestamp in one of the forms that read_time knows.
+--@return number|nil Seconds, nil when unrecognized.
+--@return string|nil Message when the text is not a valid timestamp.
+local function date_parse(text)
+    local seconds, message = read_time(text)
+    if seconds then return seconds end
+    return nil, message
 end
 
 -- Turn a timestamp argument into epoch seconds.
@@ -450,6 +466,76 @@ local function seconds_of(value)
     local seconds, message = date_parse(value)
     if not seconds then error(message, 3) end
     return seconds
+end
+
+-- Event logs ------------------------------------------------------------
+
+-- Find a moment in an event log. The logs show the time of this computer, so a time without a zone means that one.
+--@param value number|string|nil Epoch seconds or a timestamp.
+--@return integer Epoch seconds, zero without a value.
+--@error Raises when the text cannot be parsed.
+local function log_time(value)
+    if value == nil then return 0 end
+    if type(value) == "number" then return math.floor(value) end
+    local seconds, message, zoned = read_time(value)
+    if not seconds then error(message, 3) end
+    if zoned then return math.floor(seconds) end
+    local fields = os.date("!*t", math.floor(seconds))
+    fields.isdst = nil
+    return os.time(fields)
+end
+
+-- Names of the event levels and the other words and numbers in use for them.
+local LEVELS = { critical = "critical", error = "error", warning = "warning", information = "information", verbose = "verbose",
+    audit_success = "audit_success", audit_failure = "audit_failure", fatal = "critical", errors = "error", warn = "warning",
+    warnings = "warning", info = "information", ["1"] = "critical", ["2"] = "error", ["3"] = "warning", ["4"] = "information",
+    ["5"] = "verbose" }
+
+-- Options of win.events. A misspelt one must not pass unnoticed, because the result would look complete.
+local EVENT_OPTIONS = { log = "log", max = "max", limit = "max", count = "max", since = "since", before = "before", level = "level",
+    type = "level", source = "source", provider = "source", id = "id", ids = "id", scan = "scan", classic = "classic" }
+
+-- Read an event log, newest first.
+--@param log string Log name or path of a saved log.
+--@param file boolean True for a path.
+--@param given table max (default 50), since and before (epoch seconds or a time of this computer), level (name, number or
+-- a list, where error includes critical), source, id (number or a list), scan (default 20000, for systems before Vista).
+--@param left number|nil Milliseconds until the script is stopped, nil without a limit.
+--@param note function|nil Learns that the default number of events was reached, so that nobody takes it for the total.
+--@return table|nil Records {time, date, level, type, source, id, message, strings, category, computer, record}, where date is
+-- the time of this computer as text. Without a text from Windows the message consists of the bare values.
+--@return string|nil Message when the log cannot be read, or a remark when time ran out before its end.
+--@error Raises for an unknown option and for a time or level that cannot be understood.
+local function read_events(log, file, given, left, note)
+    local options, levels, ids = {}, {}, {}
+    for name, value in pairs(given) do
+        options[EVENT_OPTIONS[name] or error("win.events: unknown option '" .. tostring(name)
+            .. "' (use max, since, before, level, source or id)", 3)] = value
+    end
+    for _, item in ipairs(type(options.level) == "table" and options.level or { options.level }) do
+        for word in tostring(item):lower():gmatch("[^,;|%s]+") do
+            levels[#levels + 1] = LEVELS[word] or error("win.events: unknown level '" .. word
+                .. "' (use critical, error, warning, information, verbose, audit_success or audit_failure)", 3)
+        end
+    end
+    for _, item in ipairs(type(options.id) == "table" and options.id or { options.id }) do
+        ids[#ids + 1] = math.tointeger(tonumber(item)) or error("win.events: id must be a number or a list of numbers", 3)
+    end
+    if #ids > 64 then error("win.events: at most 64 ids", 3) end
+    local list, message = native.script_events(log, { max = options.max, scan = options.scan, since = log_time(options.since),
+        before = log_time(options.before), levels = #levels > 0 and table.concat(levels, ",") or nil, source = options.source,
+        ids = ids, file = file, classic = options.classic, limit = left and math.max(0, math.floor(left - 1500)) })
+    for _, event in ipairs(list or {}) do
+        event.type, event.date = event.level, os.date("%Y-%m-%d %H:%M:%S", event.time)
+        if not event.message then event.message = table.concat(event.strings, " | ") end
+    end
+    if list and message then
+        message = "the time limit of this script ended the search. Older events" .. (message > 0
+            and " than " .. os.date("%Y-%m-%d %H:%M:%S", message) or "") .. " were not looked at"
+    elseif list and note and not options.max and #list == 50 then
+        note("win.events", list, "without max these are the newest 50 only, there may be more")
+    end
+    return list, message
 end
 
 -- Lua -------------------------------------------------------------------
@@ -570,12 +656,37 @@ local function xml_all(node, name)
     return found
 end
 
+-- Functions that return nil and a message, so that a script can overlook the reason.
+local REPORTING = { archive = { "list", "read", "zip" }, diff = { "apply" }, hash = { "file" }, json = { "decode" },
+    net = { "resolve", "tcp" }, pe = { "read" }, sqlite = { "open" }, text = { "decode", "encode" },
+    win = { "reg", "services", "events" } }
+
+-- Copy a module so that its functions tell why they return nothing.
+--@param name string Module name.
+--@param module table Module, which other scripts of this process may use as well.
+--@param note function Receives the name of a function and its results, and returns the results.
+--@return table Module for one script.
+local function reporting(name, module, note)
+    local copy = {}
+    for key, item in pairs(module) do copy[key] = item end
+    for _, key in ipairs(REPORTING[name]) do
+        local operation = assert(module[key], key)
+        -- Call the function and pass on what it returns.
+        --@param ... any Arguments.
+        --@return ... any Results.
+        copy[key] = function(...) return note(name .. "." .. key, operation(...)) end
+    end
+    return copy
+end
+
 -- Describe the same factories for private execution and settings without opening any library.
 --@param resolve function|nil Path resolver for a script, absent during enumeration.
 --@param print function|nil Script output for re debugging, absent during enumeration.
+--@param note function|nil Learns the reason when a function returns nil, absent during enumeration.
+--@param remaining function|nil Returns the milliseconds until the script is stopped, or nil without a limit.
 --@return function Loader returning a bundled module by name.
 --@return table Factories that the loader actually accepts.
-local function registry(resolve, print)
+local function registry(resolve, print, note, remaining)
     local loaded, factories = {}, {}
     -- Return a bundled module, creating it once per run.
     --@param name string Public module name.
@@ -584,7 +695,10 @@ local function registry(resolve, print)
     local function load_module(name)
         local make = type(name) == "string" and rawget(factories, name)
         if not make then error("Unknown built-in module: " .. tostring(name), 2) end
-        if loaded[name] == nil then loaded[name] = make() end
+        if loaded[name] == nil then
+            local module = make()
+            loaded[name] = note and REPORTING[name] and reporting(name, module, note) or module
+        end
         return loaded[name]
     end
     factories = {
@@ -597,7 +711,8 @@ local function registry(resolve, print)
         -- Encoding detection and conversion: UTF-8, UTF-16 with or without BOM, GBK, Big5, ANSI and any
         -- installed Windows code page, plus line-ending conversion.
         --@param none No arguments.
-        --@return table A copy of the shared text module with decode, encode and eol extended for scripts.
+        --@return table A copy of the shared text module with decode, detect, encode and eol for scripts. Each returns a
+        -- single value, which can go straight into table.insert or csv.parse.
         text = function()
             local shared = require("yaca.text")
             local module = {}
@@ -607,40 +722,61 @@ local function registry(resolve, print)
             -- Decode bytes to UTF-8. Without an encoding a BOM decides, then UTF-8, ANSI, GBK and Big5 are tried
             -- and only exact round trips are accepted. A code page number or name decodes leniently.
             --@param bytes string Encoded bytes.
-            --@param encoding string|integer|nil UTF-8, UTF-8 BOM, UTF-16 LE, UTF-16 BE, ANSI, GBK, Big5, a code page
-            -- number, or a name such as cp932, shift_jis, windows-1252, iso-8859-2 or koi8-r.
-            --@return string|nil UTF-8 text, nil when no encoding was given and none fits.
-            --@return string|nil Encoding used.
-            --@return boolean|nil True when some bytes did not fit the given encoding and were replaced.
+            --@param encoding string|integer|boolean|nil UTF-8, UTF-8 BOM, UTF-16 LE, UTF-16 BE, ANSI, GBK, Big5, a code
+            -- page number, or a name such as cp932, shift_jis, windows-1252, iso-8859-2 or koi8-r. True, which a limited
+            -- fs.read returns after the bytes, says that they may end inside a character.
+            --@return string|nil UTF-8 text, nil when no encoding was given and none fits. Bytes that do not fit a given
+            -- encoding and an incomplete last character become U+FFFD.
+            --@return string|nil Message without a text.
             --@error Raises for an unknown encoding name.
             module.decode = function(bytes, encoding)
-                if encoding == nil then return shared.decode(bytes) end
+                if encoding == nil or type(encoding) == "boolean" then
+                    local value = shared.decode(bytes)
+                    -- A download or a piece of a file is often cut inside a character.
+                    for less = 1, value and 0 or math.min(3, #bytes - 1) do
+                        value = shared.decode(bytes:sub(1, -less - 1))
+                        if value then return encoding and value or value .. "\u{FFFD}" end
+                    end
+                    if value then return value end
+                    return nil, "text: the encoding is not recognized; give its name"
+                end
                 local name = shared.name(encoding)
                 if name then
-                    local value, used = shared.decode(bytes, name)
-                    if value then return value, used end
-                    -- A download or a piece of a log is often cut inside a character.
-                    if name:find("^UTF%-16") then return shared.decode(bytes:sub(1, #bytes - #bytes % 2), name) end
-                    if name:find("^UTF%-8") then return util.valid_utf8(bytes), name, true end
-                    return util.valid_utf8(native.text_decode(bytes, ({ GBK = 936, Big5 = 950 })[name] or "ansi")), name, true
+                    local value = shared.decode(bytes, name)
+                    if value then return value end
+                    if name:find("^UTF%-16") then
+                        value = shared.decode(bytes:sub(1, #bytes - #bytes % 2), name)
+                        if value then return value end
+                        return nil, "text: not valid " .. name
+                    end
+                    if name:find("^UTF%-8") then return util.valid_utf8(bytes) end
+                    return util.valid_utf8(native.text_decode(bytes, ({ GBK = 936, Big5 = 950 })[name] or "ansi"))
                 end
                 local page = codepage(encoding)
                 if not page then error("text: unknown encoding " .. tostring(encoding), 2) end
-                return native.text_decode(bytes, page), "CP" .. page
+                return (native.text_decode(bytes, page))
             end
-            -- Encode UTF-8 text. Named Unicode and editor encodings are exact; a code page may substitute characters.
+            -- Name the encoding that decode would choose.
+            --@param bytes string Encoded bytes.
+            --@return string|nil Encoding name for decode and encode, nil when none fits.
+            module.detect = function(bytes) return (select(2, shared.decode(bytes))) end
+            -- Encode UTF-8 text. A character is never replaced by a similar one or by a question mark.
             --@param value string UTF-8 text.
             --@param encoding string|integer Encoding as for decode.
-            --@return string|nil Encoded bytes, nil when a named encoding cannot represent the text.
-            --@return boolean|nil For code pages, true when the bytes decode back to the same text.
+            --@return string|nil Encoded bytes, nil when the encoding lacks a character of the text.
+            --@return string|nil Message without bytes.
             --@error Raises for an unknown encoding name or invalid UTF-8.
             module.encode = function(value, encoding)
-                local name = shared.name(encoding)
-                if name then return shared.encode(value, name) end
-                local page = codepage(encoding)
-                if not page then error("text: unknown encoding " .. tostring(encoding), 2) end
-                local bytes = native.text_ansi(value, page)
-                return bytes, bytes ~= nil and native.text_decode(bytes, page) == value
+                local name, bytes = shared.name(encoding), nil
+                if name then bytes = shared.encode(value, name)
+                else
+                    local page = codepage(encoding)
+                    if not page then error("text: unknown encoding " .. tostring(encoding), 2) end
+                    bytes = native.text_ansi(value, page)
+                    if bytes and native.text_decode(bytes, page) ~= value then bytes = nil end
+                end
+                if bytes then return bytes end
+                return nil, "text: " .. tostring(encoding) .. " lacks a character of this text"
             end
             return module
         end,
@@ -650,8 +786,17 @@ local function registry(resolve, print)
         ini = function() return require("yaca.ini") end,
         -- JSON decoding and encoding.
         --@param none No arguments.
-        --@return table The shared JSON module.
-        json = function() return require("yaca.json") end,
+        --@return table The shared JSON functions, with an encoder that accepts numbers as names.
+        json = function()
+            local shared, module = require("yaca.json"), {}
+            for name, item in pairs(shared) do module[name] = item end
+            -- Encode a value, naming the numbers in a table that is no plain list.
+            --@param value any Value to encode.
+            --@return string JSON text.
+            --@error Raises for functions, other keys, invalid numbers and very deep tables.
+            module.encode = function(value) return shared.encode(value, true) end
+            return module
+        end,
         -- Deflate compression in zlib, gzip and raw formats.
         --@param none No arguments.
         --@return table compress, decompress, gzip, gunzip, deflate and inflate.
@@ -725,13 +870,13 @@ local function registry(resolve, print)
                 --@param path string File path.
                 --@param name string|nil md5, sha1, sha224, sha256 (default), sha384, sha512 or crc32.
                 --@return string|integer|nil Hexadecimal digest, or the CRC-32 integer; nil when the file cannot be read.
-                --@return integer|string File size in bytes, or the message on failure.
+                --@return string|nil Message on failure.
                 --@effect Reads the file.
                 --@error Raises for an unknown algorithm.
                 file = function(path, name)
                     local value, size = native.script_digest_file(name or "sha256", resolve(path))
                     if value == nil then return nil, size end
-                    return type(value) == "string" and util.hex(value) or value, size
+                    return type(value) == "string" and util.hex(value) or value
                 end,
             }
         end,
@@ -784,26 +929,39 @@ local function registry(resolve, print)
         uuid = function() return uuid end,
         -- Read-only Windows inspection.
         --@param none No arguments.
-        --@return table reg, processes, services, events, info and drives.
+        --@return table reg, processes, services, events, info, drives and battery.
         win = function()
             return {
                 reg = native.script_reg,
                 processes = native.script_processes,
                 services = native.script_services,
                 drives = native.script_drives,
-                -- Read a classic event log, newest first.
-                --@param log string|nil Application, System (default), Security or another classic log.
-                --@param options table|nil max (default 50), since (epoch seconds or timestamp text), level
-                -- ("error", "warning", "information", "audit_success", "audit_failure" or a list), source, id, scan (default 20000).
-                --@return table|nil Records {record, time, type, source, id, category, computer, message, strings}.
-                --@return string|nil Message when the log cannot be read.
-                --@error Raises for an unparsable since value.
+                battery = native.script_battery,
+                -- Read an event log, newest first.
+                --@param log string|table|nil Name such as System (default), Application, Security or
+                -- Microsoft-Windows-WLAN-AutoConfig/Operational, or the path of a saved .evtx or .evt file.
+                --@param options table|nil See read_events. A single table may hold the log as well.
+                --@return table|nil Records, see read_events.
+                --@return string|nil Message when the log cannot be read or was not read to its end.
+                --@error Raises for a time, level or id that cannot be understood.
                 events = function(log, options)
-                    local o = type(options) == "table" and options or {}
-                    local level = type(o.level) == "table" and table.concat(o.level, ",") or o.level
-                    local since = o.since ~= nil and math.floor(seconds_of(o.since)) or 0
-                    return native.script_events(log or "System", o.max or 50, o.scan or 20000, since, level,
-                        o.source, o.id)
+                    if type(log) == "table" and options == nil and not log.path then log, options = log.log, log end
+                    local file = type(log) == "table" or tostring(log):lower():find("%.evtx?$") ~= nil
+                    return read_events(file and resolve(log) or log or "System", file, type(options) == "table" and options or {},
+                        remaining and remaining(), note)
+                end,
+                -- List what starts with Windows or at sign-in.
+                --@param all boolean|table|nil True, or a table with all = true, to include what belongs to Windows itself.
+                --@return table Entries, see startup.lua.
+                startup = function(all)
+                    -- Take the paths of the list as they are.
+                    --@param path string Absolute path.
+                    --@return string The same path.
+                    local function same(path) return path end
+                    if type(all) == "table" then all = all.all end
+                    local list = require("yaca.agent.scriptlib.startup").list(require("yaca.agent.scriptlib.pe").new(same), all == true)
+                    if note and list.gaps then note("win.startup", list, list.gaps) end
+                    return list
                 end,
                 -- Describe the system.
                 --@param none No arguments.
@@ -822,9 +980,9 @@ local function registry(resolve, print)
         net = function() return { resolve = native.script_resolve, tcp = native.script_tcp } end,
         -- Web pages and downloads.
         --@param none No arguments.
-        --@return table get, text, links and join.
+        --@return table get, get_all, text, links and join.
         http = function()
-            return require("yaca.agent.scriptlib.http").new(resolve, print, load_module("text").decode)
+            return require("yaca.agent.scriptlib.http").new(resolve, print, load_module("text").decode, note, remaining)
         end,
         -- Base64 text for binary data.
         --@param none No arguments.
@@ -848,10 +1006,11 @@ local function registry(resolve, print)
         csv = function() return { parse = csv_parse, format = csv_format } end,
         -- Timestamp parsing, differences and formatting in UTC.
         --@param none No arguments.
-        --@return table parse, diff and format.
+        --@return table parse, now, diff and format.
         date = function()
             return {
                 parse = date_parse,
+                now = os.time,
                 -- Subtract two timestamps.
                 --@param a number|string Later time.
                 --@param b number|string Earlier time.
@@ -947,9 +1106,16 @@ end
 -- Create an isolated require function with no access to the private factory map.
 --@param resolve function Resolves paths against this script's workspace.
 --@param print function Captures output from the script.
+--@param note function|nil Receives the name of a function and its results, and returns the results.
+--@param remaining function|nil Returns the milliseconds until the script is stopped, or nil without a limit.
 --@return function Loader with a per-run cache.
-function M.loader(resolve, print)
-    return (registry(resolve, print))
+--@return function Tells whether a name belongs to a bundled module.
+function M.loader(resolve, print, note, remaining)
+    local load_module, factories = registry(resolve, print, note, remaining)
+    -- Look a name up without loading anything.
+    --@param name any Name used by the script.
+    --@return boolean True for a bundled module.
+    return load_module, function(name) return factories[name] ~= nil end
 end
 
 -- List every supported require name in a stable order without initializing the modules.

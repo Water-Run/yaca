@@ -46,21 +46,15 @@ local function escape_character(character)
     return ESCAPES[character] or string.format("\\u%04x", character:byte())
 end
 
---@metatable memory Escaped long strings of the last encoding made for an owner, such as the first message of a conversation.
---@field __mode string Fixed "k": the strings are released together with their owner.
-local memory = setmetatable({}, { __mode = "k" })
--- Strings escaped for the owner's previous encoding, and those used so far in the current one.
-local earlier, current
+--@metatable frozen JSON text of tables that will not change any more, made once and repeated in every encoding.
+--@field __mode string Fixed "k": the text is released together with its table.
+local frozen = setmetatable({}, { __mode = "k" })
 
 -- Encode a Lua string as a JSON string literal.
 --@param value string UTF-8 text.
 --@return string Quoted and escaped JSON string.
---@effect Remembers a long string while an encoding for an owner is under way.
 local function encode_string(value)
-    if not current or #value < 128 then return '"' .. value:gsub('[%c"\\]', escape_character) .. '"' end
-    local text = current[value] or earlier[value] or '"' .. value:gsub('[%c"\\]', escape_character) .. '"'
-    current[value] = text
-    return text
+    return '"' .. value:gsub('[%c"\\]', escape_character) .. '"'
 end
 
 -- Decide whether a table encodes as an array.
@@ -91,19 +85,25 @@ local encode_value
 --@param value table Table to encode.
 --@param out table Output buffer receiving string fragments.
 --@param depth integer Current nesting depth.
+--@param loose boolean|nil Write numbers used as keys as text instead of rejecting them.
 --@return nil No return value.
 --@effect Appends encoded fragments to out.
 --@error Raises for excessive nesting, non-string object keys or unsupported nested values.
-local function encode_table(value, out, depth)
+local function encode_table(value, out, depth, loose)
     if depth > 200 then error("json: nesting too deep") end
     if is_array(value) then
         out[#out + 1] = "["
         for index = 1, #value do
             if index > 1 then out[#out + 1] = "," end
-            encode_value(value[index], out, depth + 1)
+            encode_value(value[index], out, depth + 1, loose)
         end
         out[#out + 1] = "]"
         return
+    end
+    if loose then
+        local named = {}
+        for key, item in pairs(value) do named[type(key) == "number" and tostring(key) or key] = item end
+        value = named
     end
     local keys = {}
     for key in pairs(value) do
@@ -116,7 +116,7 @@ local function encode_table(value, out, depth)
         if index > 1 then out[#out + 1] = "," end
         out[#out + 1] = encode_string(key)
         out[#out + 1] = ":"
-        encode_value(value[key], out, depth + 1)
+        encode_value(value[key], out, depth + 1, loose)
     end
     out[#out + 1] = "}"
 end
@@ -125,10 +125,11 @@ end
 --@param value any nil, boolean, number, string, table or json.null.
 --@param out table Output buffer receiving string fragments.
 --@param depth integer Current nesting depth.
+--@param loose boolean|nil Accept numbers as keys of objects.
 --@return nil No return value.
 --@effect Appends encoded fragments to out.
 --@error Raises for unsupported types, non-finite numbers, invalid keys or excessive nesting.
-encode_value = function(value, out, depth)
+encode_value = function(value, out, depth, loose)
     local kind = type(value)
     if value == nil or value == M.null then
         out[#out + 1] = "null"
@@ -140,7 +141,8 @@ encode_value = function(value, out, depth)
     elseif kind == "string" then
         out[#out + 1] = encode_string(value)
     elseif kind == "table" then
-        encode_table(value, out, depth)
+        local text = frozen[value]
+        if text then out[#out + 1] = text else encode_table(value, out, depth, loose) end
     else
         error("json: cannot encode " .. kind)
     end
@@ -148,17 +150,24 @@ end
 
 -- Encode a Lua value as compact JSON text.
 --@param value any Value to encode.
---@param owner table|nil Long-lived table that stands for a series of similar encodings, such as the first message
--- of a conversation. The escaped form of long strings is kept until the owner's next encoding.
+--@param loose boolean|nil True for the tables of a user's script: a list with gaps, or with names beside its numbers,
+-- becomes an object as in other languages. The program itself treats such a table as a mistake.
 --@return string JSON text.
 --@error Raises an error for unsupported values.
-function M.encode(value, owner)
+function M.encode(value, loose)
     local out = {}
-    earlier, current = owner and (memory[owner] or {}), owner and {}
-    encode_value(value, out, 0)
-    if owner then memory[owner] = current end
-    earlier, current = nil, nil
+    encode_value(value, out, 0, loose)
     return table.concat(out)
+end
+
+-- Encode a table now and repeat that text whenever it is part of a larger value.
+--@param value table Array or object that nobody changes afterwards.
+--@return table The same table.
+--@effect Keeps the text as long as the table is in use.
+--@error Raises an error for unsupported values.
+function M.freeze(value)
+    frozen[value] = M.encode(value)
+    return value
 end
 
 -- Encode a code point as UTF-8.

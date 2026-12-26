@@ -8,6 +8,7 @@ Description: Keeps long conversations inside the model's context window: estimat
 local model = require("yaca.model")
 local history = require("yaca.agent.history")
 local images = require("yaca.images")
+local wire = require("yaca.providers.wire")
 local util = require("yaca.util")
 
 local M = {}
@@ -26,13 +27,19 @@ Keep exact identifiers the user needs later. Link each finding to its actual sou
 --@return integer Rough token estimate (about 3 bytes per token, which errs high for English).
 function M.estimate(messages)
     local bytes, pictures = 0, images.window(messages)
+    -- Several estimates are made for every request, so the common message must not cost a table.
     for index, message in ipairs(messages) do
-        local kept = message.continuation or ""
-        bytes = bytes + #history.model_text(message) + (type(kept) == "table" and kept.size or #kept) + 16
-        for _, image in ipairs(index >= pictures and message.images or {}) do
-            bytes = bytes + 3 * (128 + ((image.width + 511) // 512) * ((image.height + 511) // 512) * 170)
+        local kept, calls = message.continuation, message.tool_calls
+        bytes = bytes + #history.model_text(message) + 16
+        if kept then bytes = bytes + (type(kept) == "table" and kept.size or #kept) end
+        if message.images and index >= pictures then
+            for _, image in ipairs(message.images) do
+                bytes = bytes + 3 * (128 + ((image.width + 511) // 512) * ((image.height + 511) // 512) * 170)
+            end
         end
-        for _, call in ipairs(message.tool_calls or {}) do bytes = bytes + #call.arguments + #call.name + 16 end
+        if calls then
+            for _, call in ipairs(calls) do bytes = bytes + #call.arguments + #call.name + 16 end
+        end
     end
     return math.floor(bytes / 3)
 end
@@ -297,6 +304,7 @@ function M.run(session, model_settings, context_window, hooks, trigger)
     session.facts = session.facts or messages
     -- Release old, memory-only provider state once the summary has replaced its prefix.
     for _, old in ipairs(older) do old.continuation, old.continuation_key = nil, nil end
+    wire.forget(older)
     -- Signed thinking is valid only after the history it was written for, so the kept exchange loses it too.
     for _, kept in ipairs(tail) do
         if type(kept.continuation) == "table" then kept.continuation, kept.continuation_key = nil, nil end

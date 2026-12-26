@@ -42,6 +42,12 @@ static int g_dispatching;
 /* Non-zero while a script worker collects its events. It has no user to show a message box to. */
 static int g_worker_wait;
 static HWND g_notify_window;
+/* Tickets of cooperative work waiting for a moment without window messages, oldest first. Lua's own timers count
+ * up from 1001, so the timer that backs the tickets cannot meet one of them. */
+#define IDLE_SLOTS 64
+#define IDLE_TIMER 1
+static int g_idle[IDLE_SLOTS];
+static unsigned g_idle_first, g_idle_count;
 static lua_State *g_main_state;
 static int g_handler_ref = LUA_NOREF;
 
@@ -105,6 +111,28 @@ char *yaca_utf8(const WCHAR *wide, int length, size_t *out_length)
   return text;
 }
 
+/* Tells whether bytes form valid UTF-8 as PCRE2 and utf8.len define it, without overlong forms, surrogates or values
+ * above U+10FFFF.
+ * @param text const_char* Bytes to check.
+ * @param size size_t Number of bytes.
+ * @return int result Non-zero for valid text.
+ */
+int yaca_valid_utf8(const char *text, size_t size)
+{
+  const unsigned char *p = (const unsigned char *)text, *end = p + size;
+  while (p < end) {
+    unsigned char lead = *p;
+    if (lead < 0x80) { ++p; continue; }
+    int extra = lead >= 0xC2 && lead <= 0xDF ? 1 : lead >= 0xE0 && lead <= 0xEF ? 2 : lead >= 0xF0 && lead <= 0xF4 ? 3 : 0;
+    if (!extra || end - p <= extra) return 0;
+    if ((lead == 0xE0 && p[1] < 0xA0) || (lead == 0xED && p[1] > 0x9F) || (lead == 0xF0 && p[1] < 0x90)
+        || (lead == 0xF4 && p[1] > 0x8F)) return 0;
+    for (int i = 1; i <= extra; ++i) if ((p[i] & 0xC0) != 0x80) return 0;
+    p += extra + 1;
+  }
+  return 1;
+}
+
 /* Pushes a UTF-16 string onto the Lua stack as UTF-8.
  * @param L lua_State* Lua state receiving the value.
  * @param wide const_WCHAR* UTF-16 input.
@@ -114,7 +142,16 @@ char *yaca_utf8(const WCHAR *wide, int length, size_t *out_length)
 void yaca_push_wide(lua_State *L, const WCHAR *wide, int length)
 {
   size_t size = 0;
-  char *text = yaca_utf8(wide, length, &size);
+  char *text, line[1536];
+  if (length > 0 && length <= 512) {
+    /* A unit needs three bytes at most, so one call is enough for a name or a line of text. */
+    int bytes = WideCharToMultiByte(CP_UTF8, 0, wide, length, line, sizeof(line), NULL, NULL);
+    if (bytes > 0) {
+      lua_pushlstring(L, line, (size_t)bytes);
+      return;
+    }
+  }
+  text = yaca_utf8(wide, length, &size);
   if (text == NULL) {
     lua_pushliteral(L, "");
     return;
@@ -216,6 +253,10 @@ static LRESULT CALLBACK notify_proc(HWND window, UINT message, WPARAM wparam, LP
 {
   if (message == YACA_WM_WAKE) {
     yaca_events_dispatch();
+    return 0;
+  }
+  if (message == WM_TIMER && wparam == IDLE_TIMER) {
+    yaca_events_idle();
     return 0;
   }
   if (message == WM_TIMER) {
@@ -453,6 +494,45 @@ void yaca_events_dispatch(void)
   g_dispatching = 0;
 }
 
+/* Tells whether cooperative work waits for a moment without window messages.
+ * @param none No arguments.
+ * @return int result Nonzero while at least one ticket is waiting.
+ */
+int yaca_events_waiting(void)
+{
+  return g_idle_count != 0;
+}
+
+/* Delivers the oldest ticket, one per call, so that input and painting come first again.
+ * @param none No arguments.
+ * @return void result Does nothing without a ticket or inside an event handler.
+ * @effect Releases the timer with the last ticket and calls into Lua on the UI thread.
+ */
+void yaca_events_idle(void)
+{
+  if (!g_idle_count || g_dispatching) return;
+  int id = g_idle[g_idle_first];
+  g_idle_first = (g_idle_first + 1) % IDLE_SLOTS;
+  if (!--g_idle_count) KillTimer(g_notify_window, IDLE_TIMER);
+  yaca_event_push("tick", id, "idle", 0, NULL, 0);
+  yaca_events_dispatch();
+}
+
+/* Lua: events_idle(id) asks for one "tick" event as soon as this thread has no window message left.
+ * Win32 timers fire about every 16 ms at best, which would leave long work waiting most of the time.
+ * @param L lua_State* Lua state holding the ticket number returned with the event.
+ * @return int result 1 value: true, or false when no ticket can be taken.
+ * @effect Arms a slow timer too: message boxes, menus and window moves run loops of their own.
+ */
+static int l_events_idle(lua_State *L)
+{
+  int id = (int)luaL_checkinteger(L, 1);
+  int taken = g_notify_window != NULL && g_idle_count < IDLE_SLOTS && SetTimer(g_notify_window, IDLE_TIMER, 10, NULL) != 0;
+  if (taken) g_idle[(g_idle_first + g_idle_count++) % IDLE_SLOTS] = id;
+  lua_pushboolean(L, taken);
+  return 1;
+}
+
 /* Lua: events_set_handler(fn) registers the single function receiving every event table.
  * @param L lua_State* Lua state; argument 1 is the handler function.
  * @return int result 0 values.
@@ -546,11 +626,17 @@ static int l_text_decode(lua_State *L)
   const char *bytes = luaL_checklstring(L, 1, &length);
   UINT codepage = CP_OEMCP;
   int units;
-  WCHAR *wide;
+  WCHAR *wide, line[512];
   if (lua_type(L, 2) == LUA_TNUMBER) codepage = (UINT)lua_tointeger(L, 2);
   else if (lua_type(L, 2) == LUA_TSTRING && strcmp(lua_tostring(L, 2), "ansi") == 0) codepage = CP_ACP;
   if (length == 0 || length > 0x3fffffff) {
     lua_pushvalue(L, 1);
+    return 1;
+  }
+  /* Logs are converted line by line. A line this short never has more units than bytes. */
+  units = length <= 512 ? MultiByteToWideChar(codepage, 0, bytes, (int)length, line, 512) : 0;
+  if (units > 0) {
+    yaca_push_wide(L, line, units);
     return 1;
   }
   units = MultiByteToWideChar(codepage, 0, bytes, (int)length, NULL, 0);
@@ -794,15 +880,205 @@ static int l_power_hold(lua_State *L)
   return 1;
 }
 
+/* Lua: text_breaks(bytes[, after_cr]) counts the line ends in a block of text: LF, CR, or both together as one.
+ * @param L lua_State* Lua state; argument 2 is true when the byte before the block was a CR.
+ * @return int result 3 values: the number of line ends, the length of the block up to the last complete one, and whether
+ * the block has any byte above ASCII. A CR in the last place is counted, but its LF may follow in the next block, so the
+ * length leaves it out.
+ */
+static int l_text_breaks(lua_State *L)
+{
+  size_t length, last = 0;
+  const unsigned char *bytes = (const unsigned char *)luaL_checklstring(L, 1, &length);
+  int after_cr = lua_toboolean(L, 2);
+  unsigned char bits = 0;
+  lua_Integer count = 0;
+  for (size_t i = 0; i < length; ++i) {
+    unsigned char c = bytes[i];
+    bits |= c;
+    if (c > '\r') { after_cr = 0; continue; }
+    if (c == '\n') { count += !after_cr; last = i + 1; }
+    else if (c == '\r') { ++count; if (i + 1 < length) last = i + 1; }
+    after_cr = c == '\r';
+  }
+  lua_pushinteger(L, count);
+  lua_pushinteger(L, (lua_Integer)last);
+  lua_pushboolean(L, bits > 127);
+  return 3;
+}
+
+/* Lua: text_lf(bytes) makes every line end a single LF. A replacement by a Lua pattern looks at each byte on its own and
+ * takes several times as long.
+ * @param L lua_State* Lua state holding the text.
+ * @return int result 1 value: the same string when it has no CR, otherwise a converted copy.
+ */
+static int l_text_lf(lua_State *L)
+{
+  size_t length;
+  const char *from = luaL_checklstring(L, 1, &length), *end = from + length;
+  const char *cr = memchr(from, '\r', length);
+  if (!cr) {
+    lua_settop(L, 1);
+    return 1;
+  }
+  luaL_Buffer buffer;
+  char *start = luaL_buffinitsize(L, &buffer, length), *to = start;
+  while (cr) {
+    memcpy(to, from, (size_t)(cr - from));
+    to += cr - from;
+    *to++ = '\n';
+    from = cr + 1;
+    if (from < end && *from == '\n') ++from;
+    cr = memchr(from, '\r', (size_t)(end - from));
+  }
+  memcpy(to, from, (size_t)(end - from));
+  luaL_pushresultsize(&buffer, (size_t)(to - start) + (size_t)(end - from));
+  return 1;
+}
+
+/* Measures the character that begins with a byte above ASCII.
+ * @param p const_unsigned_char* First byte.
+ * @param end const_unsigned_char* End of the text.
+ * @param need int* Receives the length announced by the first byte, or 1 when it cannot begin a character.
+ * @return int have Bytes present of a well-formed character, at least 1.
+ */
+static int utf8_piece(const unsigned char *p, const unsigned char *end, int *need)
+{
+  unsigned char lead = *p;
+  int have = 1;
+  *need = lead >= 0xC2 && lead <= 0xDF ? 2 : lead >= 0xE0 && lead <= 0xEF ? 3 : lead >= 0xF0 && lead <= 0xF4 ? 4 : 1;
+  while (have < *need && p + have < end && (p[have] & 0xC0) == 0x80) ++have;
+  if (have > 1 && ((lead == 0xE0 && p[1] < 0xA0) || (lead == 0xED && p[1] > 0x9F) || (lead == 0xF0 && p[1] < 0x90)
+      || (lead == 0xF4 && p[1] > 0x8F))) have = 1;
+  return have;
+}
+
+/* Writes a line of UTF-8 in which single characters were cut, as by a program that shortens text by its bytes. Text in a
+ * code page takes this form only by a rare accident: what is left of a cut character is the beginning or the end of one,
+ * whole characters stand on both sides of it, and there are at least two of them for each cut. One is enough when the line
+ * is no text of a double-byte page either, because a character of that page would be cut as well.
+ * @param text const_char* Line that is not valid UTF-8.
+ * @param size size_t Number of bytes.
+ * @param page UINT Code page the line would otherwise be read with. A double-byte page often forms two-byte characters
+ * of UTF-8 by chance, so these count only beside a single-byte page.
+ * @param out char* Receives the line with U+FFFD for each cut. Holds at least three times as many bytes.
+ * @return size_t length Bytes written, or 0 when the line has another form.
+ */
+static size_t write_cut(const char *text, size_t size, UINT page, char *out)
+{
+  const unsigned char *p = (const unsigned char *)text, *end = p + size;
+  size_t whole = 0, cuts = 0, length = 0;
+  CPINFO info;
+  int narrow = GetCPInfo(page, &info) && info.MaxCharSize == 1, cut = 0;
+  while (p < end) {
+    int need, have;
+    if (*p < 0x80) {
+      out[length++] = (char)*p++;
+      cut = 0;
+      continue;
+    }
+    have = utf8_piece(p, end, &need);
+    if (need > 1 && have == need) {
+      memcpy(out + length, p, (size_t)need);
+      length += (size_t)need;
+      p += need;
+      cut = 0;
+      if (need > 2 || narrow) ++whole;
+      continue;
+    }
+    if (cut || (need == 1 && *p > 0xBF) || (need == 2 && !narrow)) return 0;
+    if (need == 1) while (have < 3 && p + have < end && (p[have] & 0xC0) == 0x80) ++have;
+    memcpy(out + length, "\xEF\xBF\xBD", 3);
+    length += 3;
+    p += have;
+    ++cuts;
+    cut = 1;
+  }
+  if (whole >= 2 && whole >= 2 * cuts) return length;
+  return !narrow && whole >= 1 && whole >= cuts && MultiByteToWideChar(page, MB_ERR_INVALID_CHARS, text, (int)size, NULL, 0) == 0
+      ? length : 0;
+}
+
+/* Lua: text_cut(line) repairs a line of console output that is UTF-8 with single characters cut by their bytes.
+ * @param L lua_State* Lua state holding a line that is not valid UTF-8.
+ * @return int result 1 value: the line with U+FFFD for each cut, or nil when it is more likely text in the console page.
+ * @error Raises when memory runs out.
+ */
+static int l_text_cut(lua_State *L)
+{
+  size_t size;
+  const char *bytes = luaL_checklstring(L, 1, &size);
+  luaL_Buffer out;
+  char *room = luaL_buffinitsize(L, &out, size * 3);
+  size_t length = write_cut(bytes, size, GetOEMCP(), room);
+  luaL_pushresultsize(&out, length);
+  if (length == 0) lua_pushnil(L);
+  return 1;
+}
+
+/* Lua: text_lines(bytes) converts the lines that are not valid UTF-8 from the ANSI code page to UTF-8. Programs that write
+ * to one log do not always agree on its encoding, so each line is taken for itself. A line of UTF-8 with cut characters
+ * keeps its text.
+ * @param L lua_State* Lua state holding whole lines with any line ends.
+ * @return int result 1 value: the same string when every line was UTF-8, otherwise a converted copy.
+ * @ownership Releases the UTF-16 form of a long line before the next call into Lua.
+ * @error Raises when memory runs out.
+ */
+static int l_text_lines(lua_State *L)
+{
+  size_t size, at = 0, copied = 0;
+  const char *bytes = luaL_checklstring(L, 1, &size);
+  luaL_Buffer out;
+  luaL_buffinit(L, &out);
+  while (at < size) {
+    size_t stop = at;
+    int bits = 0;
+    for (; stop < size && bytes[stop] != '\n' && bytes[stop] != '\r'; ++stop) bits |= (unsigned char)bytes[stop];
+    if (bits > 127 && !yaca_valid_utf8(bytes + at, stop - at)) {
+      /* A line has at most as many units as bytes, and a unit at most three bytes of UTF-8. */
+      size_t length = stop - at;
+      WCHAR line[512], *wide = line;
+      if (length > 0x20000000) return luaL_error(L, "line too long");
+      luaL_addlstring(&out, bytes + copied, at - copied);
+      char *room = luaL_prepbuffsize(&out, length * 3);
+      size_t repaired = write_cut(bytes + at, length, GetACP(), room);
+      copied = stop;
+      if (repaired > 0) {
+        luaL_addsize(&out, repaired);
+        at = stop + 1;
+        continue;
+      }
+      if (length > 512) wide = (WCHAR *)malloc(length * sizeof(WCHAR));
+      int units = wide != NULL ? MultiByteToWideChar(CP_ACP, 0, bytes + at, (int)length, wide, (int)length) : 0;
+      int written = units > 0 ? WideCharToMultiByte(CP_UTF8, 0, wide, units, room, (int)length * 3, NULL, NULL) : 0;
+      if (wide != line) free(wide);
+      if (written <= 0) return luaL_error(L, "text conversion failed");
+      luaL_addsize(&out, (size_t)written);
+    }
+    at = stop + 1;
+  }
+  if (copied == 0) lua_settop(L, 1);
+  else {
+    luaL_addlstring(&out, bytes + copied, size - copied);
+    luaL_pushresult(&out);
+  }
+  return 1;
+}
+
 static const luaL_Reg core_functions[] = {
   {"events_set_handler", l_events_set_handler},
   {"events_post", l_events_post},
   {"events_wait", l_events_wait},
+  {"events_idle", l_events_idle},
   {"timer_start", l_timer_start},
   {"timer_stop", l_timer_stop},
   {"text_decode", l_text_decode},
   {"text_ansi", l_text_ansi},
   {"text_utf16", l_text_utf16},
+  {"text_breaks", l_text_breaks},
+  {"text_lf", l_text_lf},
+  {"text_lines", l_text_lines},
+  {"text_cut", l_text_cut},
   {"inflate", l_inflate},
   {"deflate", l_deflate},
   {"zip_member", l_zip_member},

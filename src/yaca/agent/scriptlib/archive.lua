@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-22
+Date: 2026-12-26
 File: archive.lua
 Description: The lua tool's archive module: lists and reads members of ZIP, RAR, RAR5, TAR (plain or gzip), CAB and ISO 9660 archives and single .gz files by streaming from disk, and writes ZIP files from workspace files with UTF-8 names.
 ]]
@@ -69,9 +69,9 @@ function M.new(resolve)
     -- Read one member of an archive into memory.
     --@param path string Archive file.
     --@param name string|nil Member path (case and slash direction ignored); nil reads the only member of a .gz file.
-    --@param limit integer|nil Largest accepted size in bytes, default 32 MiB, at most 256 MiB.
+    --@param limit integer|nil Number of bytes wanted from the beginning, at most 256 MiB. Without it a member may have 32 MiB.
     --@return string|nil Member bytes, or the link target for a link.
-    --@return string|nil Message when the archive or member cannot be read.
+    --@return boolean|string|nil True when the member goes on after the limit, or the message without bytes.
     --@effect Opens and reads the archive file.
     function module.read(path, name, limit)
         local reader <close>, message = native.script_archive_open(resolve(path))
@@ -86,7 +86,7 @@ function M.new(resolve)
             if wanted == nil or key(member) == wanted then
                 if target then return target end
                 if kind ~= "file" then return nil, "archive: " .. member .. " is a " .. kind end
-                return native.script_archive_data(reader, limit or MEMBER_LIMIT)
+                return native.script_archive_data(reader, limit or MEMBER_LIMIT, limit ~= nil)
             end
         end
     end

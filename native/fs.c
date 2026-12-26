@@ -1629,11 +1629,12 @@ static int l_sys_info(lua_State *L)
   lua_setfield(L, -2, "user");
   lua_pushinteger(L, (lua_Integer)GetUserDefaultUILanguage());
   lua_setfield(L, -2, "ui_language");
-  /* Present since Windows 2000: physical memory in MiB (capped by this 32-bit view), ANSI code page and CPUs. */
-  MEMORYSTATUS memory;
+  /* Present since Windows 2000: physical memory in MiB, ANSI code page and CPUs. The older GlobalMemoryStatus stops at 4 GB. */
+  MEMORYSTATUSEX memory;
+  memset(&memory, 0, sizeof(memory));
   memory.dwLength = sizeof(memory);
-  GlobalMemoryStatus(&memory);
-  lua_pushinteger(L, (lua_Integer)(memory.dwTotalPhys / (1024 * 1024)));
+  GlobalMemoryStatusEx(&memory);
+  lua_pushinteger(L, (lua_Integer)(memory.ullTotalPhys / (1024 * 1024)));
   lua_setfield(L, -2, "memory_mb");
   lua_pushinteger(L, (lua_Integer)GetACP());
   lua_setfield(L, -2, "acp");

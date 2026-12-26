@@ -10,46 +10,74 @@ local tokens = require("yaca.util").token_count
 local history = require("yaca.agent.history")
 local images = require("yaca.images")
 local catalog = require("yaca.providers.catalog")
+local wire = require("yaca.providers.wire")
 
 local M = {}
+
+-- What shapes the wire form of a message besides its own fields, added up to one number.
+local REASONING, SIGNED, OPEN, HIDDEN = 1, 2, 4, 8
+
+-- Convert one yaca message to Chat Completions messages.
+--@param message table User, assistant or tool message.
+--@param variant integer Sum of the parts that apply: reasoning goes along, call signatures go along, the reply did not
+-- end its turn, pictures are left out.
+--@return table List of one or two wire messages.
+local function wire_message(message, variant)
+    if message.role == "user" then
+        return { { role = "user", content = message.images and
+            images.parts(message, false, variant & HIDDEN ~= 0) or message.content } }
+    elseif message.role == "tool" then
+        return { { role = "tool", tool_call_id = message.tool_call_id, content = history.model_text(message) } }
+    end
+    local item = { role = "assistant", content = message.content ~= "" and message.content or json.null }
+    if variant & REASONING ~= 0 then item.reasoning_content = message.continuation end
+    if message.tool_calls and #message.tool_calls > 0 then
+        item.tool_calls = json.array()
+        for _, call in ipairs(message.tool_calls) do
+            item.tool_calls[#item.tool_calls + 1] = {
+                id = call.id,
+                type = "function",
+                extra_content = variant & SIGNED ~= 0 and call.signature
+                    and { google = { thought_signature = call.signature } } or nil,
+                ["function"] = { name = call.name, arguments = call.arguments },
+            }
+        end
+    end
+    local more = variant & OPEN ~= 0 and history.follow_up({ message }, 1)
+    return { item, more and { role = "user", content = more } or nil }
+end
 
 -- Convert yaca conversation messages to Chat Completions messages.
 --@param system string System prompt.
 --@param messages table yaca messages (user, assistant with tool_calls, tool).
 --@param provider table|nil Official dialect selected by the endpoint.
 --@param scope string|nil In-memory fingerprint for this exact tool connection.
+--@param progress function|nil Called after every message, may suspend a caller that only prepares a request.
 --@return table Wire messages.
-local function wire_messages(system, messages, provider, scope)
+local function wire_messages(system, messages, provider, scope, progress)
     local out = { { role = "system", content = system } }
     local pictures = images.window(messages)
+    local signed = provider and provider.signed and SIGNED or 0
     for index, message in ipairs(messages) do
-        if message.role == "user" then
-            out[#out + 1] = { role = "user", content = message.images and
-                images.parts(message, false, index < pictures) or message.content }
-        elseif message.role == "assistant" then
-            local item = { role = "assistant", content = message.content ~= "" and message.content or json.null }
-            if scope and scope == message.continuation_key and message.continuation then
-                item.reasoning_content = message.continuation
-            end
-            if message.tool_calls and #message.tool_calls > 0 then
-                item.tool_calls = json.array()
-                for _, call in ipairs(message.tool_calls) do
-                    item.tool_calls[#item.tool_calls + 1] = {
-                        id = call.id,
-                        type = "function",
-                        extra_content = provider and provider.signed and call.signature
-                            and { google = { thought_signature = call.signature } } or nil,
-                        ["function"] = { name = call.name, arguments = call.arguments },
-                    }
-                end
-            end
-            out[#out + 1] = item
-            if history.resumes(messages, index) then out[#out + 1] = { role = "user", content = history.CONTINUE } end
-        elseif message.role == "tool" then
-            out[#out + 1] = { role = "tool", tool_call_id = message.tool_call_id, content = history.model_text(message) }
-        end
+        local variant = 0
+        if message.role == "assistant" then
+            variant = signed + (scope and scope == message.continuation_key and message.continuation and REASONING or 0)
+                + (history.follow_up(messages, index) and OPEN or 0)
+        elseif message.images and index < pictures then variant = HIDDEN end
+        for _, item in ipairs(wire.form(message, variant, wire_message)) do out[#out + 1] = item end
+        if progress then progress() end
     end
     return out
+end
+
+-- Make the wire form of a conversation ahead of its next request.
+--@param model table Model settings.
+--@param messages table yaca messages.
+--@param progress function Called after every message, may suspend the caller.
+--@return nil No return value.
+--@effect Keeps the encoded messages for the request.
+function M.prepare(model, messages, progress)
+    wire_messages("", messages, catalog.rows[catalog.index(model)], catalog.continuation_key(model), progress)
 end
 
 -- Build the HTTP request for one streamed completion.
@@ -79,7 +107,7 @@ function M.build(model, system, messages, tools)
     catalog.adapt(body, model)
     local headers = { { "Content-Type", "application/json" }, { "Accept", "text/event-stream" } }
     if model.api_key and model.api_key ~= "" then headers[#headers + 1] = { "Authorization", "Bearer " .. model.api_key } end
-    return { url = model.endpoint, headers = headers, body = json.encode(body, messages[1]) }
+    return { url = model.endpoint, headers = headers, body = json.encode(body) }
 end
 
 -- Tell whether a delta carries nothing that belongs to the reply.

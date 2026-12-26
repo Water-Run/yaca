@@ -10,6 +10,7 @@ local native = require("yaca.native")
 local tokens = require("yaca.util").token_count
 local history = require("yaca.agent.history")
 local images = require("yaca.images")
+local wire = require("yaca.providers.wire")
 
 local M = {}
 
@@ -53,12 +54,49 @@ local function replayable(messages, scope)
     return chosen, count
 end
 
+-- What shapes the wire form of a message besides its own fields. The numbers differ from those of the other protocol,
+-- because both keep their forms in one place.
+local PLAIN, ORIGINAL, HIDDEN = 16, 17, 18
+
+-- Convert one yaca message to content blocks.
+--@param message table User, assistant or tool message.
+--@param variant integer PLAIN, ORIGINAL for a reply sent from its signed blocks, or HIDDEN for a user message whose
+-- pictures are left out.
+--@return table List of blocks.
+local function wire_blocks(message, variant)
+    if message.role == "user" then return images.parts(message, true, variant == HIDDEN) end
+    if message.role == "tool" then
+        return { {
+            type = "tool_result",
+            tool_use_id = message.tool_call_id,
+            content = message.content ~= "" and history.model_text(message) or "(no output)",
+            is_error = message.is_error or nil,
+        } }
+    end
+    if variant == ORIGINAL then return message.continuation.blocks end
+    local blocks = {}
+    -- The service rejects text blocks without a visible character.
+    if message.content and message.content:find("%S") then blocks[#blocks + 1] = { type = "text", text = message.content } end
+    for _, call in ipairs(message.tool_calls or {}) do
+        local input = json.decode(call.arguments ~= "" and call.arguments or "{}")
+        if not json.is_object(input) then input = {} end
+        blocks[#blocks + 1] = { type = "tool_use", id = call.id, name = call.name, input = json.object(input) }
+    end
+    if #blocks == 0 then blocks[1] = { type = "text", text = "(no reply)" } end
+    return blocks
+end
+
+-- What follows a reply that did not end its turn, by its text.
+local FOLLOW_UPS = { [history.CONTINUE] = json.freeze({ type = "text", text = history.CONTINUE }),
+    [history.UNFINISHED] = json.freeze({ type = "text", text = history.UNFINISHED }) }
+
 -- Convert yaca conversation messages to alternating Messages API turns.
 --@param messages table yaca messages.
 --@param scope string|nil Fingerprint of this request, nil when signed thinking must stay out.
---@return table Wire messages whose content is always an array of blocks.
+--@param progress function|nil Called after every message, may suspend a caller that only prepares a request.
+--@return table Wire messages whose content is always an array of blocks, which must not be changed.
 --@return integer Number of replies sent from their original signed blocks.
-local function wire_messages(messages, scope)
+local function wire_messages(messages, scope, progress)
     local out = {}
     local chosen, replayed = replayable(messages, scope)
     local pictures = images.window(messages)
@@ -77,32 +115,23 @@ local function wire_messages(messages, scope)
         end
     end
     for index, message in ipairs(messages) do
-        if message.role == "user" then
-            push("user", images.parts(message, true, index < pictures))
-        elseif message.role == "assistant" and chosen[message] then
-            push("assistant", message.continuation.blocks)
-        elseif message.role == "assistant" then
-            local blocks = {}
-            -- The service rejects text blocks without a visible character.
-            if message.content and message.content:find("%S") then blocks[#blocks + 1] = { type = "text", text = message.content } end
-            for _, call in ipairs(message.tool_calls or {}) do
-                local input = json.decode(call.arguments ~= "" and call.arguments or "{}")
-                if not json.is_object(input) then input = {} end
-                blocks[#blocks + 1] = { type = "tool_use", id = call.id, name = call.name, input = json.object(input) }
-            end
-            if #blocks == 0 then blocks[1] = { type = "text", text = "(no reply)" } end
-            push("assistant", blocks)
-            if history.resumes(messages, index) then push("user", { { type = "text", text = history.CONTINUE } }) end
-        elseif message.role == "tool" then
-            push("user", { {
-                type = "tool_result",
-                tool_use_id = message.tool_call_id,
-                content = message.content ~= "" and history.model_text(message) or "(no output)",
-                is_error = message.is_error or nil,
-            } })
-        end
+        local more = history.follow_up(messages, index)
+        local variant = chosen[message] and ORIGINAL or message.images and index < pictures and HIDDEN or PLAIN
+        push(message.role == "assistant" and "assistant" or "user", wire.form(message, variant, wire_blocks))
+        if more then push("user", { FOLLOW_UPS[more] }) end
+        if progress then progress() end
     end
     return out, replayed
+end
+
+-- Make the wire form of a conversation ahead of its next request.
+--@param model table Model settings, not needed here.
+--@param messages table yaca messages.
+--@param progress function Called after every message, may suspend the caller.
+--@return nil No return value.
+--@effect Keeps the encoded messages for the request.
+function M.prepare(model, messages, progress)
+    wire_messages(messages, nil, progress)
 end
 
 -- Build the HTTP request for one streamed message.
@@ -144,7 +173,11 @@ function M.build(model, system, messages, tools)
         -- block so that the service reads the unchanged part from its cache.
         body.system = json.array({ { type = "text", text = system, cache_control = { type = "ephemeral" } } })
         local last = body.messages[#body.messages]
-        if last and last.role == "user" then last.content[#last.content].cache_control = { type = "ephemeral" } end
+        if last and last.role == "user" then
+            local marked = { cache_control = { type = "ephemeral" } }
+            for key, value in pairs(last.content[#last.content]) do marked[key] = value end
+            last.content[#last.content] = marked
+        end
     end
     local headers = {
         { "Content-Type", "application/json" },
@@ -152,7 +185,7 @@ function M.build(model, system, messages, tools)
         { "anthropic-version", M.API_VERSION },
     }
     if model.api_key and model.api_key ~= "" then headers[#headers + 1] = { "x-api-key", model.api_key } end
-    return { url = model.endpoint, headers = headers, body = json.encode(body, messages[1]), continuation_key = scope, replayed = replayed }
+    return { url = model.endpoint, headers = headers, body = json.encode(body), continuation_key = scope, replayed = replayed }
 end
 
 -- Create the accumulation state for one streamed reply.

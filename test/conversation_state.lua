@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-23
+Date: 2026-12-26
 File: conversation_state.lua
 Description: Verify model selection, shared bookmarks and pending images during real controller state changes.
 ]]
@@ -51,6 +51,19 @@ local function exercise(dir, data)
         return {text = "OK", tool_calls = {}, stop_reason = "end"}
     end
 
+    -- Look again a little later without keeping the processor busy.
+    --@param none Called from a scheduled coroutine.
+    --@return nil No return value.
+    --@effect Suspends the caller for one timer period.
+    local function pause()
+        -- Continue the waiting check.
+        --@param none No arguments.
+        --@return nil No return value.
+        --@effect Resumes the caller.
+        sched.after(15, function() sched.wake("pause") end)
+        sched.wait("pause")
+    end
+
     -- Wait for the real background commit and all callbacks for the current turn.
     --@param none Uses the active chat.
     --@return nil Returns when the chat becomes idle.
@@ -60,7 +73,7 @@ local function exercise(dir, data)
         local start = n.now_ms()
         while agent.running do
             assert(util.elapsed_ms(start, n.now_ms())<15000, "timeout")
-            sched.tick()
+            pause()
         end
     end
 
@@ -101,7 +114,7 @@ local function exercise(dir, data)
         local tick = n.now_ms()
         while not app.settings.source:find("; local note", 1, true) do
             assert(util.elapsed_ms(tick, n.now_ms())<7000)
-            sched.tick()
+            pause()
         end
         print("selection after comment", chat.choice_index)
         assert(app.submit(chat, "continue", 1))
@@ -266,7 +279,7 @@ local function exercise(dir, data)
         local start = n.now_ms()
         while not app.profiles[2].endpoint:find(":3/v1/", 1, true) do
             assert(util.elapsed_ms(start, n.now_ms()) < 7000)
-            sched.tick()
+            pause()
         end
         require("yaca.ui.kit").dispatch({ id = companion.input, type = "submit" })
         assert(requests == 0 and companion.shown and n.ui_text(companion.input) == "do not forward")

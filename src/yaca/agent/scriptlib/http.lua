@@ -20,6 +20,13 @@ local MEMORY = 16 * 1024 * 1024
 local BLOCK = 256 * 1024
 -- Seconds before each further attempt while no new data arrives.
 local WAITS = { 1, 2, 5, 10 }
+-- Seconds without data after which a page or a download is given up, and seconds for reaching the service. A script has
+-- 30 seconds as a rule, so a site that never answers must not use them up.
+local SILENCE, SILENCE_FILE, OPENING = 20, 60, 10
+-- Milliseconds before the script's own end at which a request is given up, so that the script can still report.
+local RESERVE = 1500
+-- Pages requested at the same time.
+local TOGETHER = 6
 local KNOWN = { headers = true, method = true, body = true, file = true, timeout = true, limit = true, proxy = true }
 
 -- Run network work to its end inside a script, which has no message loop of its own.
@@ -47,15 +54,64 @@ end
 
 -- Suspend network work for a moment.
 --@param seconds number Delay.
+--@param guard table State of the call, see watch.
 --@return nil No return value.
---@effect Yields to the event loop.
-local function pause(seconds)
+--@effect Yields to the event loop until the delay is over or the script's time ends.
+local function pause(seconds, guard)
+    local key = {}
     -- Continue the waiting work.
-    --@param none A script performs one request at a time, so the key is fixed.
+    --@param none Uses the enclosing key.
     --@return nil No return value.
-    local function resume() sched.wake("script-pause") end
-    sched.after(math.floor(seconds * 1000), resume)
-    sched.wait("script-pause")
+    local function resume() sched.wake(key) end
+    local stop = sched.after(math.floor(seconds * 1000), resume)
+    guard.pauses[key] = true
+    sched.wait(key)
+    guard.pauses[key] = nil
+    stop()
+end
+
+-- End the requests of one call shortly before the script itself is stopped, which would lose all it has found.
+--@param left number|nil Milliseconds until the script is stopped, nil without a limit.
+--@return table State with expired, the running requests and the pauses.
+--@return function Releases the timer.
+--@effect Arms a timer that cancels the requests and ends the pauses.
+local function watch(left)
+    local guard = { expired = left ~= nil and left <= RESERVE, requests = {}, pauses = {} }
+    -- Do nothing where no timer runs.
+    --@param none No arguments.
+    --@return nil No return value.
+    local function nothing() end
+    if not left or guard.expired then return guard, nothing end
+    -- Give everything up that still runs.
+    --@param none Uses the enclosing state.
+    --@return nil No return value.
+    --@effect Cancels requests, whose callers go on from the event loop.
+    local function expire()
+        guard.expired = true
+        local pauses = {}
+        for id in pairs(guard.requests) do client.cancel(id) end
+        for key in pairs(guard.pauses) do pauses[#pauses + 1] = key end
+        for _, key in ipairs(pauses) do sched.wake(key) end
+    end
+    return guard, sched.after(math.floor(left - RESERVE), expire)
+end
+
+-- Say which service failed and how long it was waited for.
+--@param host string Host name of the request.
+--@param failure string Message of the client.
+--@param seconds number Limit without data.
+--@return string Message for the script.
+--@return string|nil "unreached" or "silent" when the wait used up its limit, so that another attempt is no use.
+local function explain(host, failure, seconds)
+    if failure:find("socket error 10060", 1, true) or failure:find("during the TLS handshake", 1, true) then
+        return string.format("no connection to %s within %g s, so it is down or blocked on this network. Use another site",
+            host, math.min(seconds, OPENING)), "unreached"
+    elseif failure:find("^timed out") then
+        return string.format("%s sent nothing for %g s. The option timeout waits longer", host, seconds), "silent"
+    elseif failure == "response exceeds size limit" then
+        return host .. " sent more than " .. util.format_size(MEMORY) .. ". The option file downloads it"
+    end
+    return failure:find(host, 1, true) and failure or host .. ": " .. failure
 end
 
 -- Percent-encode one byte.
@@ -117,13 +173,14 @@ end
 -- Follow redirects until a service answers.
 --@param url string Absolute address.
 --@param options table method, headers, body, timeout, limit and proxy of the script.
+--@param guard table State of the call, see watch.
 --@param extra table|nil Additional headers as {name, value} pairs, and the on_head, on_data and on_start callbacks.
 --@return table|nil Response with status, headers, body and the final url.
 --@return string|nil Failure description.
---@return table|nil Partial response of a failed connection.
+--@return table|nil Partial response of a failed connection. Its expired field tells that the wait used up its limit.
 --@effect Sends one request for each address in turn.
 --@error Raises for a malformed proxy.
-local function exchange(url, options, extra)
+local function exchange(url, options, guard, extra)
     local method, body = (options.method or (options.body and "POST" or "GET")):upper(), options.body
     local origin
     url = url:gsub("[^\33-\126]", percent)
@@ -144,11 +201,24 @@ local function exchange(url, options, extra)
         if not agent then headers[#headers + 1] = { "User-Agent", "Mozilla/5.0 (compatible; " .. client.USER_AGENT .. ")" } end
         table.move(extra or {}, 1, #(extra or {}), #headers + 1, headers)
         local proxy = proxy_for(parts, options.proxy)
+        local started
+        -- Remember the request while it runs.
+        --@param id integer Worker identifier.
+        --@return nil No return value.
+        local function begin(id)
+            started, guard.requests[id] = id, true
+            if extra and extra.on_start then extra.on_start(id) end
+        end
         local response, failure, partial = client.request({ url = url, method = method, headers = headers, body = body,
-            proxy = proxy, timeout_ms = math.floor(1000 * (tonumber(options.timeout) or 60)), max_bytes = options.limit,
-            on_start = extra and extra.on_start, on_head = extra and extra.on_head, on_data = extra and extra.on_data })
+            proxy = proxy, timeout_ms = math.floor(1000 * options.timeout), connect_ms = OPENING * 1000,
+            max_bytes = options.limit, truncate = options.beginning, on_start = begin,
+            on_head = extra and extra.on_head, on_data = extra and extra.on_data })
+        if started then guard.requests[started] = nil end
         if not response then
-            if proxy and partial and partial.unsent then
+            local wait
+            failure, wait = explain(parts.host, failure, options.timeout)
+            if partial then partial.expired = wait ~= nil end
+            if proxy and (wait == "unreached" or partial and partial.unsent) then
                 failure = failure .. " (through the proxy " .. proxy.host .. ":" .. proxy.port .. "; proxy=false connects directly)"
             end
             return nil, failure, partial
@@ -168,14 +238,15 @@ end
 --@param url string Absolute address.
 --@param path string Resolved target file.
 --@param options table Options of the script.
+--@param guard table State of the call, see watch.
 --@param print function Script output, used for a progress line about every 30 seconds.
 --@return table|nil Response with status, headers, url, file and size.
 --@return string|nil Failure description. The partial file remains when the service had begun to send it.
 --@effect Creates path.part and a note with its origin, and replaces the target only with a complete file.
 --@error Raises for a malformed proxy.
-local function download(url, path, options, print)
+local function download(url, path, options, guard, print)
     local part, note = path .. ".part", path .. ".part.txt"
-    local stalled, best, reported = 0, 0, native.now_ms()
+    local stalled, best, reported, progress = 0, 0, native.now_ms(), false
     local old = native.fs_stat(path)
     if old and old.dir then return nil, path .. " is a folder" end
     local ready, reason = fsx.mkdirs(util.dirname(path))
@@ -228,6 +299,7 @@ local function download(url, path, options, print)
         --@effect Writes full blocks, reports progress and ends the request after a failed write.
         extra.on_data = function(bytes)
             if broken then return end
+            progress = true
             blocks[#blocks + 1], held = bytes, held + #bytes
             if held >= BLOCK then flush() end
             if ((native.now_ms() - reported) & 0xffffffff) >= 30000 then
@@ -237,7 +309,7 @@ local function download(url, path, options, print)
             end
             if broken and request then client.cancel(request) end
         end
-        local response, failure, partial = exchange(url, options, extra)
+        local response, failure, partial = exchange(url, options, guard, extra)
         flush()
         if broken then return nil, broken end
         if response and response.status == 416 and offset > 0 then
@@ -258,12 +330,16 @@ local function download(url, path, options, print)
             stalled = written > best and 1 or stalled + 1
             best = math.max(best, written)
             failure = failure or "the connection closed early"
-            if not (response or partial and (partial.lost or partial.unsent)) or not WAITS[stalled] then
+            -- A site that has sent nothing in all this time will not do so a moment later. One that has may be back soon.
+            local again = (response or partial and (partial.lost or partial.unsent) and (progress or not partial.expired))
+                and not guard.expired and WAITS[stalled]
+            if again then pause(again, guard) end
+            if not again or guard.expired then
                 local kept = native.fs_stat(part)
+                if guard.expired then failure = "the time limit of this script ended the download. Give the lua tool a larger timeout" end
                 return nil, failure .. (kept and kept.size > 0 and ". " .. util.format_size(kept.size) .. (total and " of "
                     .. util.format_size(total) or "") .. " are kept in " .. part .. "; the same call continues from there" or "")
             end
-            pause(WAITS[stalled])
         end
     end
 end
@@ -271,21 +347,26 @@ end
 -- Request a page into memory, repeating a request that the network lost.
 --@param url string Absolute address.
 --@param options table Options of the script.
+--@param guard table State of the call, see watch.
 --@return table|nil Response with status, headers, body and url. An HTTP error status is still a response.
 --@return string|nil Failure description.
---@effect Sends the request up to three times when that cannot repeat an action.
+--@effect Sends the request up to three times when that cannot repeat an action and the service did not just stay silent.
 --@error Raises for a malformed proxy.
-local function fetch(url, options)
+local function fetch(url, options, guard)
     local attempt = 0
-    while true do
-        local response, failure, partial = exchange(url, options)
+    while not guard.expired do
+        local response, failure, partial = exchange(url, options, guard)
         if response then return response end
+        if guard.expired then break end
         attempt = attempt + 1
         local method = (options.method or (options.body and "POST" or "GET")):upper()
-        local repeatable = partial and (partial.unsent or partial.lost and (method == "GET" or method == "HEAD"))
+        local repeatable = partial and not partial.expired
+            and (partial.unsent or partial.lost and (method == "GET" or method == "HEAD"))
         if not repeatable or attempt > 2 then return nil, failure end
-        pause(WAITS[attempt])
+        pause(WAITS[attempt], guard)
     end
+    return nil, "the time limit of this script ended the request to " .. (url:match("^%a+://([^/?#]+)") or url)
+        .. ". Give the lua tool a larger timeout"
 end
 
 local entities = { amp = "&", lt = "<", gt = ">", quot = '"', apos = "'", nbsp = " ", copy = "©", reg = "®", hellip = "…",
@@ -319,7 +400,10 @@ local function readers(decode)
     --@error Raises for another argument type.
     local function decoded(source)
         local body = type(source) == "table" and source.body or source
-        if type(body) ~= "string" then error("http: expected a response with a body, or page source", 3) end
+        if type(body) ~= "string" then
+            error("http: expected a response with a body, or page source" .. (type(source) == "table" and source.error
+                and ", but this request failed: " .. tostring(source.error) or ""), 3)
+        end
         local kind = type(source) == "table" and source.headers and source.headers["content-type"] or ""
         local charset = kind:match("[Cc]harset%s*=%s*[\"']?([%w_%-]+)")
             or body:sub(1, 4096):match("[Cc][Hh][Aa][Rr][Ss][Ee][Tt]%s*=%s*[\"']?([%w_%-]+)")
@@ -367,14 +451,89 @@ local function readers(decode)
     return text, links
 end
 
+-- Check the options of a request.
+--@param name string Function that received them.
+--@param options any Options of the script, nil for none.
+--@return table A copy with the limits in place.
+--@error Raises for an unknown option or a malformed proxy.
+local function checked(name, options)
+    local copy = {}
+    if options ~= nil and type(options) ~= "table" then error(name .. ": the options must be a table", 3) end
+    for key, value in pairs(options or {}) do
+        if not KNOWN[key] then error(name .. ": unknown option " .. tostring(key), 3) end
+        copy[key] = value
+    end
+    if copy.proxy and not client.parse_proxy(tostring(copy.proxy)) then error("http: proxy must be \"host:port\" or false", 3) end
+    copy.timeout = tonumber(copy.timeout) or copy.file and SILENCE_FILE or SILENCE
+    -- A script that names a limit wants the beginning of a page. Without one, too long a page is a failure.
+    copy.beginning = copy.limit ~= nil
+    copy.limit = not copy.file and math.max(0, tonumber(copy.limit) or MEMORY) // 1 or nil
+    return copy
+end
+
+-- Request several pages, a few at a time.
+--@param urls table Absolute addresses.
+--@param options table Checked options.
+--@param guard table State of the call, see watch.
+--@return table Responses in the order of the addresses, {url, error} for a request that failed.
+--@effect Uses the network and yields until the last request has ended.
+--@error Raises the failure of a request that could not be made at all.
+local function fetch_all(urls, options, guard)
+    local results, key, running, at, broken = {}, {}, math.min(TOGETHER, #urls), 0, nil
+    -- Let the caller go on after the last request.
+    --@param none Uses the enclosing counter.
+    --@return nil No return value.
+    local function finish()
+        running = running - 1
+        if running == 0 then sched.wake(key) end
+    end
+    -- Take one address after the other.
+    --@param none Uses the enclosing list.
+    --@return nil No return value.
+    --@effect Fills the results.
+    local function work()
+        while at < #urls do
+            at = at + 1
+            local index = at
+            local response, failure = fetch(urls[index], options, guard)
+            results[index] = response or { url = urls[index], error = failure }
+        end
+        finish()
+    end
+    -- Remember a defect and release the caller.
+    --@param message string Traceback.
+    --@return nil No return value.
+    local function failed(message)
+        broken = message
+        finish()
+    end
+    for _ = 1, running do sched.spawn(work, failed) end
+    if running > 0 then sched.wait(key) end
+    if broken then error(broken, 0) end
+    return results
+end
+
 -- Create the module for one script.
 --@param resolve function|nil Resolves paths against the workspace.
 --@param print function|nil Script output.
 --@param decode function|nil Decoder of the text module.
---@return table get, text, links and join.
-function M.new(resolve, print, decode)
+--@param note function Receives the name of a function and its results, and returns the results. A message beside a
+-- response is a remark on it.
+--@param remaining function|nil Returns the milliseconds until the script is stopped, or nil without a limit.
+--@return table get, get_all, text, links and join.
+function M.new(resolve, print, decode, note, remaining)
     local api = { join = join }
     api.text, api.links = readers(decode)
+    -- Let the result of the script name a page that it has received only in part.
+    --@param response table|nil Response of a request.
+    --@param limit integer|nil Limit in bytes.
+    --@return table|nil The same response.
+    local function whole(response, limit)
+        if response and response.truncated then
+            note("http.get", response, "a page went on after the limit of " .. util.format_size(limit) .. " and was cut there")
+        end
+        return response
+    end
     -- Request an address with the GET method unless the options say otherwise.
     --@param url string Absolute http or https address.
     --@param options table|nil headers, method, body, file, timeout in seconds without data, limit in bytes and proxy.
@@ -383,25 +542,54 @@ function M.new(resolve, print, decode)
     --@effect Opens network connections, and writes the file named by the options.
     --@error Raises for an unknown option, an invalid path or a malformed proxy.
     api.get = function(url, options)
-        options = options or {}
-        if type(url) ~= "string" or type(options) ~= "table" then error("http.get expects an address and an options table", 2) end
-        for name in pairs(options) do
-            if not KNOWN[name] then error("http.get: unknown option " .. tostring(name), 2) end
-        end
-        local path = options.file and resolve(options.file)
-        local copy = {}
-        for name, value in pairs(options) do copy[name] = value end
-        copy.limit = not path and (options.limit or MEMORY) or nil
+        if type(url) ~= "string" then error("http.get expects an address, http.get_all a list of them", 2) end
+        local chosen = checked("http.get", options)
+        local path = chosen.file and resolve(chosen.file)
         -- Perform the request inside the scheduler.
         --@param none Uses the enclosing arguments.
         --@return table|nil Response.
         --@return string|nil Failure description.
         --@effect Uses the network and the file system.
         local function work()
-            if path then return download(url, path, copy, print) end
-            return fetch(url, copy)
+            local guard, release = watch(remaining and remaining())
+            local response, failure
+            if path then response, failure = download(url, path, chosen, guard, print)
+            else response, failure = fetch(url, chosen, guard) end
+            release()
+            return response, failure
         end
-        return await(work)
+        local response, failure = await(work)
+        if not response then return note("http.get", nil, failure) end
+        return whole(response, chosen.limit)
+    end
+    -- Request several addresses at the same time, which takes about as long as the slowest of them.
+    --@param urls table List of absolute http or https addresses.
+    --@param options table|nil Options as for get, except file.
+    --@return table List in the same order: responses as from get, and {url, error} for each request that failed.
+    --@effect Opens a few network connections at a time.
+    --@error Raises for anything but a list of addresses, an unknown option or a malformed proxy.
+    api.get_all = function(urls, options)
+        if type(urls) ~= "table" then error("http.get_all expects a list of addresses", 2) end
+        for index = 1, #urls do
+            if type(urls[index]) ~= "string" then error("http.get_all: entry " .. index .. " is not an address", 2) end
+        end
+        if type(options) == "table" and options.file then error("http.get_all reads pages only; use http.get for a file", 2) end
+        local chosen = checked("http.get_all", options)
+        -- Perform the requests inside the scheduler.
+        --@param none Uses the enclosing arguments.
+        --@return table Responses and failures.
+        --@effect Uses the network.
+        local function work()
+            local guard, release = watch(remaining and remaining())
+            local list = fetch_all(urls, chosen, guard)
+            release()
+            return list
+        end
+        local list = await(work)
+        for _, entry in ipairs(list) do
+            if entry.error then note("http.get", nil, entry.error) else whole(entry, chosen.limit) end
+        end
+        return list
     end
     return api
 end

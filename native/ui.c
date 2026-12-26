@@ -3443,6 +3443,106 @@ static void scroll_form(ui_handle *page, int bar, int code, int delta)
   SetWindowPos(page->form, NULL, form.left, form.top, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
 }
 
+/* @struct gesture_info Touch gesture as Windows 7 and later describe it.
+ * @field size UINT Bytes of this structure.
+ * @field flags DWORD 1 for the first message of a gesture, 2 while it coasts, 4 for the last one.
+ * @field kind DWORD Kind of gesture, 4 for a pan.
+ * @field target HWND Window under the finger.
+ * @field at POINTS Screen position.
+ * @field instance DWORD Number of the gesture.
+ * @field sequence DWORD Number of the message in it.
+ * @field arguments ULONGLONG Details that depend on the kind.
+ * @field extra UINT Bytes of further details.
+ */
+typedef struct gesture_info {
+  UINT size;
+  DWORD flags, kind;
+  HWND target;
+  POINTS at;
+  DWORD instance, sequence;
+  ULONGLONG arguments;
+  UINT extra;
+} gesture_info;
+
+/* Read a gesture. Available since Windows 7.
+ * @param gesture HANDLE Value from WM_GESTURE.
+ * @param info gesture_info* Receives the description, with size set before.
+ * @return BOOL result Nonzero on success.
+ */
+typedef BOOL (WINAPI *gesture_read_fn)(HANDLE gesture, gesture_info *info);
+
+/* Release a gesture that was handled. Available since Windows 7.
+ * @param gesture HANDLE Value from WM_GESTURE.
+ * @return BOOL result Nonzero on success.
+ */
+typedef BOOL (WINAPI *gesture_close_fn)(HANDLE gesture);
+
+/* Choose the gestures of a window. Available since Windows 7.
+ * @param target HWND Window under the finger.
+ * @param reserved DWORD Zero.
+ * @param count UINT Number of choices.
+ * @param choices const DWORD* Kind of gesture, wanted parts and unwanted parts for each choice.
+ * @param size UINT Bytes of one choice.
+ * @return BOOL result Nonzero on success.
+ */
+typedef BOOL (WINAPI *gesture_choose_fn)(HWND target, DWORD reserved, UINT count, const DWORD *choices, UINT size);
+
+/* @struct gesture_notice Announcement of a touch, before Windows decides between a gesture and the mouse.
+ * @field size UINT Bytes of this structure.
+ * @field flags DWORD Reserved.
+ * @field target HWND Window under the finger.
+ * @field at POINTS Screen position.
+ * @field instance DWORD Number of the gesture.
+ */
+typedef struct gesture_notice {
+  UINT size;
+  DWORD flags;
+  HWND target;
+  POINTS at;
+  DWORD instance;
+} gesture_notice;
+
+/* Ask for pans over the controls of a page that is longer than its window. Windows offers them only to a window with a
+ * scroll bar of its own and treats a finger on any other as the mouse.
+ * @param page ui_handle* Page holding the form.
+ * @param notice const gesture_notice* Announcement of a touch on the page.
+ * @return void result No return value.
+ * @effect Lets a finger pan up and down with inertia. A movement across stays with the mouse, for sliders and text.
+ */
+static void offer_pan(ui_handle *page, const gesture_notice *notice)
+{
+  static const DWORD choice[3] = {4, 1 | 2 | 8 | 16, 4};
+  gesture_choose_fn choose = (gesture_choose_fn)(void *)GetProcAddress(GetModuleHandleW(L"user32.dll"), "SetGestureConfig");
+  wchar_t name[16] = L"";
+  GetClassNameW(notice->target, name, 16);
+  int scrolls = (GetWindowLongPtrW(notice->target, GWL_STYLE) & (WS_VSCROLL | WS_HSCROLL)) && lstrcmpiW(name, L"ComboBox");
+  if (choose && !scrolls && GetWindowLongPtrW(page->window, GWL_STYLE) & WS_VSCROLL)
+    choose(notice->target, 0, 1, choice, sizeof(choice));
+}
+
+/* Let a finger move a page by its controls, which pass a pan on to their parents.
+ * @param page ui_handle* Page holding the form.
+ * @param gesture HANDLE Value from WM_GESTURE.
+ * @return int result Nonzero after a pan, whose handle is released then.
+ * @effect Moves the form together with the finger, and further while the pan coasts to a stop.
+ */
+static int pan_form(ui_handle *page, HANDLE gesture)
+{
+  static POINTS last;
+  HMODULE user = GetModuleHandleW(L"user32.dll");
+  gesture_read_fn read = (gesture_read_fn)(void *)GetProcAddress(user, "GetGestureInfo");
+  gesture_close_fn finish = (gesture_close_fn)(void *)GetProcAddress(user, "CloseGestureInfoHandle");
+  gesture_info info = {.size = sizeof(info)};
+  if (!read || !finish || !read(gesture, &info) || info.kind != 4) return 0;
+  if (!(info.flags & 1)) {
+    scroll_form(page, SB_HORZ, -1, last.x - info.at.x);
+    scroll_form(page, SB_VERT, -1, last.y - info.at.y);
+  }
+  last = info.at;
+  finish(gesture);
+  return 1;
+}
+
 /* Keep keyboard navigation within a scrolled settings page visible.
  * @param form HWND Immediate parent of the newly focused field.
  * @param field HWND Child receiving focus.
@@ -4382,6 +4482,12 @@ static LRESULT CALLBACK top_proc(HWND window, UINT message, WPARAM wparam, LPARA
       scroll_form(&g_handles[id], axis, -1, -MulDiv((short)HIWORD(wparam), scale(52), WHEEL_DELTA));
       return 0;
     }
+    break;
+  case 0x011a: /* WM_GESTURENOTIFY */
+    if (id && g_handles[id].form && lparam) offer_pan(&g_handles[id], (const gesture_notice *)lparam);
+    break;
+  case 0x0119: /* WM_GESTURE */
+    if (id && g_handles[id].form && pan_form(&g_handles[id], (HANDLE)lparam)) return 0;
     break;
   case WM_DPICHANGED:
     if (id && lparam && (g_handles[id].kind == UI_WINDOW || g_handles[id].kind == UI_DIALOG)) {
@@ -9341,14 +9447,20 @@ static int l_ui_run(lua_State *L)
 {
   MSG message;
   BOOL received;
+  int scanned = 0;
   yaca_set_main_state(L);
   yaca_events_dispatch();
   for (;;) {
-    if (catalog_idle && !PeekMessageW(&message, NULL, 0, 0, PM_NOREMOVE)) {
-      int target = catalog_idle;
-      catalog_idle = 0;
-      yaca_event_push("catalog", target, "scan", 0, NULL, 0);
-      yaca_events_dispatch();
+    int waiting = yaca_events_waiting();
+    if ((waiting || catalog_idle) && !PeekMessageW(&message, NULL, 0, 0, PM_NOREMOVE)) {
+      /* Tasks and the history scan take turns, one short piece at a time. */
+      scanned = catalog_idle && !(waiting && scanned);
+      if (scanned) {
+        int target = catalog_idle;
+        catalog_idle = 0;
+        yaca_event_push("catalog", target, "scan", 0, NULL, 0);
+        yaca_events_dispatch();
+      } else yaca_events_idle();
       continue;
     }
     received = GetMessageW(&message, NULL, 0, 0);

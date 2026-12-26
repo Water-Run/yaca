@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-22
+Date: 2026-12-26
 File: credits.lua
 Description: Bilingual, offline project credits separating linked libraries, design references, provider marks and the original notices shipped in this executable.
 ]]
@@ -18,7 +18,7 @@ function M.text()
     local parts = {
         zh and "感谢以下项目的作者、维护者和贡献者。" or "With thanks to the authors, maintainers and contributors of these projects.",
         zh and "## 程序与构建" or "## Runtime and build",
-        "- Lua 5.5.1 · LuaInstaller 1.9.1 · MinGW-w64\n- Mbed TLS · Mozilla CA\n- Expat · MD4C · zlib · libarchive · stb_image\n- SQLite · LPeg · PCRE2 · libyaml",
+        "- Lua 5.5.1 · LuaInstaller 1.9.2 · MinGW-w64\n- Mbed TLS · Mozilla CA\n- Expat · MD4C · zlib · libarchive · stb_image\n- SQLite · LPeg · PCRE2 · libyaml",
         "![Lua](yaca:lua)   " .. (zh and "Lua 标志 © 1998 Lua.org，图形设计 Alexandre Nakonechnyj。"
             or "Lua logo © 1998 Lua.org. Graphic design by Alexandre Nakonechnyj."),
         "![MinGW-w64](yaca:mingw)   " .. (zh and "MinGW-w64 标志由 Dave Gauer 设计，依 CC BY-SA 4.0 使用。"

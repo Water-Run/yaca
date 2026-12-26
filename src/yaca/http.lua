@@ -114,9 +114,11 @@ function M.cancel(id)
 end
 
 -- Perform a request from inside a scheduled coroutine.
---@param options table url, method, headers, body, timeout_ms, optional max_bytes, proxy, on_start(id), on_head(status, headers) and on_data(chunk).
--- With keep, a request to the same service within a short time reuses the open connection.
---@return table|nil Response with status, headers and body; successful streamed bodies stay empty.
+--@param options table url, method, headers, body, timeout_ms, optional connect_ms, max_bytes, proxy, on_start(id), on_head(status, headers) and on_data(chunk).
+-- With keep, a request to the same service within a short time reuses the open connection. With truncate, a body beyond
+-- max_bytes ends there instead of failing.
+--@return table|nil Response with status, headers and body; successful streamed bodies stay empty. Its truncated field is
+-- true when the body goes on.
 --@return string|nil Error description on failure, "cancelled" after a cancel.
 --@return table|nil Partial response on worker failure, including any buffered error body. Its unsent field is true
 -- when the network failed quickly, before any part of the request was sent. Its lost field is true when the
@@ -134,6 +136,7 @@ function M.request(options)
         request = build_request(parts, options.method or "GET", options.headers, options.body, proxy, options.keep),
         keep = options.keep,
         timeout_ms = options.timeout_ms or 300000,
+        connect_ms = options.connect_ms,
         proxy_host = proxy and proxy.host or nil,
         proxy_port = proxy and proxy.port or nil,
     })
@@ -173,6 +176,7 @@ function M.request(options)
             received = received + #event.data
             if options.max_bytes and received > options.max_bytes then
                 overflow = true
+                chunks[#chunks + 1] = event.data:sub(1, options.max_bytes - received - 1)
                 native.http_cancel(id)
             elseif options.on_data and response.status >= 200 and response.status < 300 then
                 options.on_data(event.data)
@@ -192,9 +196,9 @@ function M.request(options)
         end
     end)
     local ok, failure = sched.wait(key)
-    if overflow then return nil, "response exceeds size limit" end
-    response.body = table.concat(chunks)
-    if not ok then return nil, failure, response end
+    if overflow and not options.truncate then return nil, "response exceeds size limit" end
+    response.body, response.truncated = table.concat(chunks), overflow or nil
+    if not ok and not overflow then return nil, failure, response end
     return response
 end
 

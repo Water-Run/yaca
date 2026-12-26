@@ -1,6 +1,6 @@
 /*
 Author: WaterRun
-Date: 2026-12-25
+Date: 2026-12-26
 File: driver.c
 Description: Test-host-only Win32 bridge for disposable yaca builds. Drives only the child started here and listens only on an ephemeral IPv4 loopback address. Not linked into the GUI.
 */
@@ -12,6 +12,7 @@ Description: Test-host-only Win32 bridge for disposable yaca builds. Drives only
 #include <zlib.h>
 #include <richedit.h>
 #include <commctrl.h>
+#include <tlhelp32.h>
 
 static HANDLE child;
 static DWORD pid;
@@ -1060,15 +1061,44 @@ static int sound_wave(lua_State *L)
   return 1;
 }
 
+/* End the text service program of the private desktop. Windows before 10 starts one for each desktop with an input window,
+ * and it would stay in the session of the user together with that desktop.
+ * @param window HWND Window on the private desktop.
+ * @param unused LPARAM Not used.
+ * @return BOOL result TRUE to go on with the next window.
+ * @effect Terminates ctfmon.exe when it owns the window, no other program.
+ */
+static BOOL CALLBACK retire_text_service(HWND window, LPARAM unused)
+{
+  (void)unused;
+  DWORD owner = 0;
+  GetWindowThreadProcessId(window, &owner);
+  HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+  PROCESSENTRY32W entry;
+  entry.dwSize = sizeof(entry);
+  for (BOOL more = snapshot != INVALID_HANDLE_VALUE && Process32FirstW(snapshot, &entry); more;
+       more = Process32NextW(snapshot, &entry)) {
+    if (entry.th32ProcessID != owner || lstrcmpiW(entry.szExeFile, L"ctfmon.exe")) continue;
+    HANDLE process = OpenProcess(PROCESS_TERMINATE, FALSE, owner);
+    if (process) {
+      TerminateProcess(process, 0);
+      CloseHandle(process);
+    }
+  }
+  if (snapshot != INVALID_HANDLE_VALUE) CloseHandle(snapshot);
+  return TRUE;
+}
+
 /* Retire test-owned sockets and the fixture child after normal completion or a failed assertion.
  * @param L lua_State* Unused Lua stack.
  * @return int result No values.
- * @effect Waits for child termination and releases Winsock resources.
+ * @effect Waits for child termination, ends the text service of the private desktop and releases Winsock resources.
  */
 static int finish(lua_State *L)
 {
   (void)L;
   release_child();
+  if (private_desktop) EnumDesktopWindows(private_desktop, retire_text_service, 0);
   if (sockets_ready) {
     for (int i = 0; i < 8; ++i) if (peers[i] != INVALID_SOCKET) closesocket(peers[i]);
     if (listener != INVALID_SOCKET) closesocket(listener);

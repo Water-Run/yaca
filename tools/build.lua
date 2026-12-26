@@ -40,12 +40,21 @@ local GCC = MINGW .. "/gcc.exe"
 local AR = MINGW .. "/ar.exe"
 local OBJDUMP = MINGW .. "/objdump.exe"
 local STRIP = MINGW .. "/strip.exe"
+local NM = MINGW .. "/nm.exe"
 
 local CFLAGS = {
     "-std=gnu11", "-Os", "-DNDEBUG", "-march=i686", "-mtune=generic",
     "-D_WIN32_WINNT=0x0501", "-DWINVER=0x0501", "-fno-ident",
     "-ffunction-sections", "-fdata-sections", "-fno-asynchronous-unwind-tables", "-fno-unwind-tables",
 }
+
+-- Nearly all of the program runs in the interpreter. Built for speed it takes about 50 KB more and saves ten to twenty
+-- percent of the time.
+local LUA_FLAGS = { "-O2" }
+-- Packing is a quarter faster and checksums a third, for 15 KB. Built with -Os, crc32_z together with the messages of zlib
+-- and MinGW also matches a generic signature of Microsoft Defender, which then refuses to start the program. See BUILD.md.
+-- The other libraries gain nothing that can be measured.
+local ZLIB_FLAGS = { "-O2" }
 
 -- Only the console test host uses the preload hook. LuaInstaller registers the static GUI module.
 local SYSTEM_LIBRARIES = { "ws2_32", "ole32", "uuid", "gdi32", "comctl32", "z" }
@@ -239,6 +248,22 @@ local function fetch(entry)
     return path
 end
 
+-- Unpack one archive with the tar.exe that comes with Windows 10 and later, or with the one on PATH.
+--@param archive string Verified archive.
+--@param directory string Existing directory that receives the members.
+--@param description string What the command does, for the failure message.
+--@return nil No return value.
+--@effect Writes files below the directory.
+--@error Stops the build if the archive cannot be unpacked.
+local function unpack_archive(archive, directory, description)
+    local system_tar = (os.getenv("SystemRoot") or "C:/Windows"):gsub("\\", "/") .. "/System32/tar.exe"
+    if exists(system_tar) then
+        run({ system_tar, "-xf", archive, "-C", directory }, description)
+    else
+        run({ "tar", "--force-local", "-xf", archive, "-C", directory }, description)
+    end
+end
+
 -- Use the exact committed launcher sources, ignoring worktree edits in the dependency cache.
 --@param checkout string LuaInstaller release checkout or explicit preview repository.
 --@param entry table Directory identity and verified commit.
@@ -251,8 +276,7 @@ local function generator(checkout, entry)
     mkdir(OBJ)
     mkdir(root)
     run({ "git", "-C", checkout, "archive", "--format=tar", "-o", archive, entry.commit }, "export LuaInstaller")
-    run({ (os.getenv("SystemRoot") or "C:/Windows") .. "/System32/tar.exe", "-xf", archive, "-C", root },
-        "unpack verified LuaInstaller")
+    unpack_archive(archive, root, "unpack verified LuaInstaller")
     return root
 end
 
@@ -296,12 +320,7 @@ local function extract(entry, archive)
     rmtree(directory)
     mkdir(SRC)
     say("extract", entry.file)
-    local system_tar = (os.getenv("SystemRoot") or "C:/Windows"):gsub("\\", "/") .. "/System32/tar.exe"
-    if exists(system_tar) then
-        run({ system_tar, "-xf", archive, "-C", SRC }, "extract " .. entry.file)
-    else
-        run({ "tar", "--force-local", "-xf", archive, "-C", SRC }, "extract " .. entry.file)
-    end
+    unpack_archive(archive, SRC, "extract " .. entry.file)
     if patch then
         local bundled = capture("git --exec-path"):gsub("%s+$", "") .. "/../../../usr/bin/patch.exe"
         local patch_tool = exists(bundled) and bundled or "patch"
@@ -563,6 +582,22 @@ local function archive(name, objects)
     say("static library", library, tostring(#objects) .. " objects")
 end
 
+-- Compare the system functions that our own code links with those known from Windows 2000 SP4 and XP SP3. The check of
+-- the finished program decides. This one names a new function before anything is packaged.
+--@param objects table Object files.
+--@return nil No return value.
+--@effect Runs nm.
+--@error Stops the build at a function without evidence. Such a function is looked up at run time.
+local function check_functions(objects)
+    local known, parts = {}, {}
+    for name in read_file(ROOT .. "/tools/nt5-imports.txt"):gmatch("%.dll ([%w_]+)") do known[name] = true end
+    for index, object in ipairs(objects) do parts[index] = quote(object) end
+    for symbol in capture(quote(NM) .. " -u " .. table.concat(parts, " ")):gmatch(" U _([%w_]+)@%d+") do
+        local name = symbol:gsub("^_imp__", "")
+        if not known[name] then die("unverified Windows 2000/XP function " .. name) end
+    end
+end
+
 -- Build stock Lua and the static yaca.native module with its TLS implementation, CA bundle and script libraries.
 --@param lua_dir string Extracted Lua source directory.
 --@param tls_dir string Extracted and patched Mbed TLS directory.
@@ -583,7 +618,8 @@ local function build_library(lua_dir, tls_dir, pem, markdown, expat, sqlite, lpe
     local identity = table.concat({ deps.lua.sha256, deps.mbedtls.sha256, deps.mbedtls.patch_sha256,
         deps.mingw_crt.sha256, deps.zlib.sha256, read_file(ROOT .. "/native/clock64.h"),
         read_file(ROOT .. "/native/clock64.c"),
-        GCC, capture(quote(GCC) .. " -dumpfullversion -dumpversion"), table.concat(CFLAGS, " ") }, "\n")
+        GCC, capture(quote(GCC) .. " -dumpfullversion -dumpversion"), table.concat(CFLAGS, " "), table.concat(LUA_FLAGS, " "),
+        table.concat(ZLIB_FLAGS, " ") }, "\n")
     if not exists(stamp) or read_file(stamp) ~= identity then
         rmtree(OBJ .. "/lua")
         rmtree(OBJ .. "/mbedtls")
@@ -617,7 +653,7 @@ local function build_library(lua_dir, tls_dir, pem, markdown, expat, sqlite, lpe
     local compression = {}
     for _, unit in ipairs({ "adler32", "compress", "crc32", "deflate", "inffast", "inflate", "inftrees",
         "trees", "uncompr", "zutil" }) do compression[#compression + 1] = zlib .. "/" .. unit .. ".c" end
-    archive("libz.a", compile(compression, OBJ .. "/zlib", { zlib }, {}))
+    archive("libz.a", compile(compression, OBJ .. "/zlib", { zlib }, ZLIB_FLAGS))
     for _, header in ipairs({ "zlib.h", "zconf.h" }) do
         write_file(PREFIX .. "/include/" .. header, read_file(zlib .. "/" .. header))
     end
@@ -627,7 +663,7 @@ local function build_library(lua_dir, tls_dir, pem, markdown, expat, sqlite, lpe
     end
     -- Keep the OS module self-contained for the audit host and standalone relinking.
     lua_sources[#lua_sources + 1] = ROOT .. "/native/clock64.c"
-    archive("liblua.a", compile(lua_sources, OBJ .. "/lua", { lua_dir .. "/src" }, {}))
+    archive("liblua.a", compile(lua_sources, OBJ .. "/lua", { lua_dir .. "/src" }, LUA_FLAGS))
     -- Cache a byte-exact dependency snapshot. Include generated geometry and all local headers.
     local fingerprint = { identity, deps.expat.sha256, deps.md4c.sha256, deps.stb.sha256,
         deps.sqlite.sha256, deps.lpeg.sha256, deps.pcre2.sha256, deps.libyaml.sha256 }
@@ -649,6 +685,7 @@ local function build_library(lua_dir, tls_dir, pem, markdown, expat, sqlite, lpe
         regex_include, yaml .. "/include" }
     local flags = { "-Wall", "-Wextra", "-Wno-unused-parameter", "-DXML_STATIC" }
     local objects = compile(native_sources, OBJ .. "/native", includes, flags)
+    check_functions(objects)
     local tls_clock = { "-include", ROOT .. "/native/clock64.h" }
     for _, object in ipairs(compile(tls_sources, OBJ .. "/mbedtls", { tls_dir .. "/include", tls_dir .. "/library" }, tls_clock)) do
         objects[#objects + 1] = object

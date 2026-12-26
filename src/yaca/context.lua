@@ -76,30 +76,31 @@ end
 
 local outcomes = { allow = true, deny = true, review_allow = true, review_deny = true }
 
--- Compare the tool calls of a message with those an earlier record was made from.
---@param calls table|nil Tool calls of the message.
---@param kept table Flat list of id, name, arguments and signature of each earlier call.
+-- Compare a message with the fields its earlier record was made from.
+--@param message table Message about to be written.
+--@param kept table Cached record. Measurements are replaced as a whole and never changed in place.
 --@return boolean True when the record would come out the same.
-local function same_calls(calls, kept)
-    calls = calls or {}
-    if #calls * 4 ~= #kept then return false end
-    for index, call in ipairs(calls) do
-        local at = index * 4
-        if call.id ~= kept[at - 3] or call.name ~= kept[at - 2] or call.arguments ~= kept[at - 1]
-            or (call.signature or false) ~= kept[at] then return false end
-    end
-    return true
+local function unchanged(message, kept)
+    return kept.content == (message.content or "") and kept.role == message.role and kept.at == message.at
+        and kept.delivery == message.delivery and kept.truncated == message.truncated
+        and kept.decision == message.decision and kept.elapsed == message.elapsed
+        and kept.id == message.tool_call_id and kept.name == message.name and kept.failed == message.is_error
+        and kept.model == message.model and kept.metrics == message.metrics
+        and history.same_calls(message.tool_calls, kept.calls)
 end
 
 -- Encode one complete message and its tool relationships as explicit XML fields.
 --@param message table User, assistant or tool message.
 --@param seq integer One-based position in the full transcript.
---@param cache table|nil Per-turn encoded records indexed by sequence for unchanged messages.
+--@param cache table|nil Records of earlier generations by sequence.
 --@return string Message element, with no connection credentials or reusable permission grants.
+--@return integer Number of XML elements in it.
 --@effect Refreshes the optional cache. A record is reused only when every field it was made from is the same.
 -- Messages with pictures always take the full validation path.
 --@error Propagates XML conversion errors.
 local function message_xml(message, seq, cache)
+    local previous = cache and not message.images and cache[seq]
+    if previous and unchanged(message, previous) then return previous.xml, previous.nodes end
     local delivery = message.delivery and (' delivery="' .. message.delivery .. '"') or ""
     if message.role == "assistant" and message.truncated then delivery = ' truncated="true"' end
     if message.role == "tool" and outcomes[message.decision] then
@@ -120,16 +121,8 @@ local function message_xml(message, seq, cache)
             if value then delivery = delivery .. string.format(' %s="%d"', key, value) end
         end
     end
-    local head = string.format('    <Message seq="%d" role="%s"%s>', seq, message.role, delivery)
     local content = message.content or ""
-    local reuse = cache and (#content >= 256 or message.tool_calls) and not message.images
-    local previous = reuse and cache[seq]
-    if previous and previous.head == head and previous.content == content
-        and previous.id == message.tool_call_id and previous.name == message.name and previous.failed == message.is_error
-        and same_calls(message.tool_calls, previous.calls) then
-        return previous.xml
-    end
-    local out = {head, leaf("Content", content)}
+    local out = { string.format('    <Message seq="%d" role="%s"%s>', seq, message.role, delivery), leaf("Content", content) }
     if message.images then assert(images.check(message.images)) end
     for _, picture in ipairs(message.images or {}) do
         assert(message.role == "user", "only user messages may include images")
@@ -145,15 +138,28 @@ local function message_xml(message, seq, cache)
     end
     out[#out + 1] = "</Message>"
     local record = table.concat(out)
-    if reuse then
-        local calls = {}
-        for _, call in ipairs(message.tool_calls or {}) do
-            table.move({ call.id, call.name, call.arguments, call.signature or false }, 1, 4, #calls + 1, calls)
-        end
-        cache[seq] = {head=head, content=content, id=message.tool_call_id, name=message.name,
-            failed=message.is_error, calls=calls, xml=record}
+    local _, nodes = native.xml_fits(record)
+    if cache and not message.images then
+        cache[seq] = { xml = record, nodes = nodes, content = content, role = message.role, at = message.at,
+            delivery = message.delivery, truncated = message.truncated, decision = message.decision, elapsed = message.elapsed,
+            id = message.tool_call_id, name = message.name, failed = message.is_error, model = message.model,
+            metrics = message.metrics, calls = history.flat_calls(message.tool_calls) }
     end
-    return record
+    return record, nodes
+end
+
+-- Make the records of a conversation ahead of its next save.
+--@param session table Conversation with a checkpoint_cache.
+--@param progress function Called after every message. It may suspend the caller or end the work with an error.
+--@return nil No return value.
+--@effect Fills the cache. Records that were made before are only compared.
+--@error Propagates XML conversion errors, which the save reports as well.
+function M.prepare(session, progress)
+    local cache = session.checkpoint_cache
+    for seq, message in ipairs(session.facts or session.messages) do
+        message_xml(message, seq, cache)
+        progress()
+    end
 end
 
 -- Classify the last durable message in the original history, independently of any model summary.
@@ -162,17 +168,17 @@ end
 function M.status(session)
     local history = session.facts or session.messages
     local last = history[#history]
-    if last and last.role == "assistant" then
-        if last.truncated then return "truncated" end
-        for i = #history - 1, 1, -1 do
-            local entry = history[i]
-            if entry.role == "user" and entry.delivery ~= "guide" then break end
-            if entry.role == "tool" and not entry.is_error then return "done" end
-        end
-        return "answered"
-    end
+    local replied = last and last.role == "assistant"
+    if replied and last.truncated then return "truncated" end
+    -- This also holds for a reply after which the model was asked to go on and the request did not succeed.
     if session.state == "error" or session.state == "stopped" then return session.state end
-    return "paused"
+    if not replied then return "paused" end
+    for i = #history - 1, 1, -1 do
+        local entry = history[i]
+        if entry.role == "user" and entry.delivery ~= "guide" then break end
+        if entry.role == "tool" and not entry.is_error then return "done" end
+    end
+    return "answered"
 end
 
 -- Serialize a complete generation, storing a compact view as references rather than duplicating facts.
@@ -206,39 +212,42 @@ function M.encode(session, name, generation, updated, progress, lines)
             (session.last_input and (' lastInput="' .. session.last_input .. '"') or "")
             .. ((session.compactions or 0) > 0 and (' compactions="' .. session.compactions .. '"') or "")),
         "  <Facts>" }
-    local indices = {}
-    local fact_bytes, next_block = 0, 262144
+    local tail = { "  </Facts>" }
+    local _, nodes = native.xml_fits(out)
+    local indices, cache = {}, session.checkpoint_cache
+    local size, next_block = 0, 65536
+    for _, line in ipairs(out) do size = size + #line + 2 end
     for seq, message in ipairs(facts) do
         assert(message.role == "assistant" or message.role == "tool" or message.role == "user", "invalid role")
         if session.facts then indices[message] = seq end
-        local record = message_xml(message, seq, lines and session.checkpoint_cache)
-        fact_bytes = fact_bytes + #record + 2
-        assert(fact_bytes <= xml.LIMIT, "Context exceeds 32 MiB")
+        local record, count = message_xml(message, seq, cache)
+        size, nodes = size + #record + 2, nodes + count
+        assert(size <= xml.LIMIT, "Context exceeds 32 MiB")
         out[#out + 1] = record
-        if progress and (fact_bytes >= next_block or seq % 128 == 0) then
-            next_block = fact_bytes + 262144
+        if progress and (size >= next_block or seq % 16 == 0) then
+            next_block = size + 65536
             progress()
         end
     end
-    out[#out + 1] = "  </Facts>"
+    if cache then cache.size = size end
     if session.facts then
         assert(view[1].summary and view[2].role == "assistant", "missing summary")
-        out[#out + 1] = "  <ModelView>" .. leaf("Summary", view[1].content) .. leaf("Reply", view[2].content)
+        tail[2] = "  <ModelView>" .. leaf("Summary", view[1].content) .. leaf("Reply", view[2].content)
         for i = 3, #view do
-            out[#out + 1] = string.format('    <Ref seq="%d"/>', assert(indices[view[i]], "detached message"))
+            tail[#tail + 1] = string.format('    <Ref seq="%d"/>', assert(indices[view[i]], "detached message"))
             if progress and i % 512 == 0 then progress() end
         end
-        out[#out + 1] = "  </ModelView>"
+        tail[#tail + 1] = "  </ModelView>"
     else
-        out[#out + 1] = "  <ModelView/>"
+        tail[2] = "  <ModelView/>"
     end
-    out[#out + 1] = "</YacaContext>\r\n"
-    local size = 2 * (#out - 1)
-    for _, line in ipairs(out) do size = size + #line end
-    assert(size <= xml.LIMIT, "Context exceeds 32 MiB")
-    local bytes = lines and out or table.concat(out, "\r\n")
-    assert(native.xml_fits(bytes), "Context exceeds the XML element limit")
-    return bytes
+    tail[#tail + 1] = "</YacaContext>\r\n"
+    for _, line in ipairs(tail) do size = size + #line + 2 end
+    assert(size - 2 <= xml.LIMIT, "Context exceeds 32 MiB")
+    local _, rest = native.xml_fits(tail)
+    assert(nodes + rest <= native.xml_nodes, "Context exceeds the XML element limit")
+    table.move(tail, 1, #tail, #out + 1, out)
+    return lines and out or table.concat(out, "\r\n")
 end
 
 -- Read one message and reconstruct typed tool calls without invoking tools.

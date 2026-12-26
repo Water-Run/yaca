@@ -1,8 +1,8 @@
 --[[
 Author: WaterRun
-Date: 2026-12-23
+Date: 2026-12-26
 File: checkpoints.lua
-Description: Exercise cooperative XML encoding, worker commits, stale revisions, inserts and cancellation on the real scheduler.
+Description: Exercise cooperative XML encoding, worker commits, stale revisions, inserts, cancellation and preparation while typing on the real scheduler.
 ]]
 
 package.path = "src/?.lua;" .. package.path
@@ -17,6 +17,60 @@ local f = require("test.fixture")
 --@param ... any Snapshot data ignored by the headless UI.
 --@return nil No return value.
 local function ignore(...)
+end
+
+-- Type into a loaded conversation, then send at different moments of its preparation.
+--@param data string Private data folder.
+--@param id string Address of a saved conversation of several hundred messages.
+--@param callbacks table UI callbacks of the agent, which wake "turn-finished".
+--@return nil No return value.
+--@effect Loads the conversation twice, encodes it in the background and saves two more turns.
+--@error Fails on a record that is missing, stale or made twice, a blocked loop or a turn disturbed by the preparation.
+local function typing(data, id, callbacks)
+    local context, wire = require("yaca.context"), require("yaca.providers.wire")
+    local calls = 0
+    -- Answer at once.
+    --@param none Arguments are ignored.
+    --@return table Final synthetic reply.
+    --@effect Counts requests.
+    model.complete = function()
+        calls = calls + 1
+        return { text = "finished", tool_calls = {} }
+    end
+    for _, early in ipairs({ false, true }) do
+        local session = assert(sessions.load(data, id))
+        local agent = loop.new({ data_dir = data, permission = "readonly", context_window = 128000,
+            max_steps = 8, timeout = 10, proxy = "", protocol = "openai" }, session, callbacks)
+        loop.prepare(agent)
+        if not early then
+            local start, last, longest = native.now_ms(), native.now_ms(), 0
+            while #session.checkpoint_cache < #session.facts or not pcall(wire.form, session.messages[#session.messages], 0) do
+                assert((native.now_ms() - start) & 0xffffffff < 30000, "preparation did not finish")
+                -- Look again after the next timer.
+                --@param none No arguments.
+                --@return nil No return value.
+                --@effect Resumes the check.
+                sched.after(1, function() sched.wake("prepared") end)
+                sched.wait("prepared")
+                longest, last = math.max(longest, (native.now_ms() - last) & 0xffffffff), native.now_ms()
+            end
+            print("prepared ms", (native.now_ms() - start) & 0xffffffff, "max gap ms", longest)
+            assert(longest < 250, "the window waited for the preparation")
+            local records = session.checkpoint_cache
+            local text = context.encode(session, session.title, 9, session.updated)
+            session.checkpoint_cache = nil
+            assert(text == context.encode(session, session.title, 9, session.updated), "prepared records differ")
+            session.checkpoint_cache = records
+            -- A second draft finds everything in place.
+            loop.prepare(agent)
+            assert(records == session.checkpoint_cache and #records == #session.facts)
+        end
+        local before = #session.facts
+        assert(loop.submit(agent, "next message"))
+        sched.wait("turn-finished")
+        assert(not agent.running and #session.facts == before + 2 and calls == (early and 2 or 1))
+        assert(#assert(sessions.load(data, id)).facts == before + 2)
+    end
 end
 
 -- Keep a short UI timer running while a full history is committed.
@@ -121,6 +175,9 @@ local function exercise(root, data)
     local saved = assert(sessions.load(data, session.id))
     assert(calls == 1 and #errors == 0 and saved.state == "stopped" and #saved.facts == 404, errors[1])
     assert(saved.facts[402].delivery == "insert" and saved.facts[403].content == "finished")
+    typing(data, session.id, { yield_batch = true, on_busy = busy, on_notice = ignore, on_assistant_end = ignore,
+        on_usage = ignore, on_error = failed })
+    assert(#errors == 0, errors[1])
 end
 
 -- Run the complete storage scenario inside the native event loop.

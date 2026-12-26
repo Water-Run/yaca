@@ -129,13 +129,17 @@ function M.plain(text)
     end
     text = text:gsub("\r+\n", "\n")
     if not text:find("\r", 1, true) then return text end
-    -- Shorten one progress line.
+    -- Shorten one progress line. The pattern takes each line as a whole: one that names the CR would start again at every
+    -- character of a line without it, which takes minutes for a long one.
     --@param line string Line without its LF.
     --@return string|nil Replacement, or nil to keep a line with few redraws.
-    return (text:gsub("[^\n]*\r[^\n]*", function(line)
+    return (text:gsub("[^\n]+", function(line)
+        if not line:find("\r", 1, true) then return nil end
         local _, count = line:gsub("\r", "")
-        local last = count > 4 and line:match("([^\r]*[^%s][^\r]*)[\r%s]*$")
-        return last and "[" .. count .. " earlier states of this line omitted]\n" .. last or nil
+        local stop = #line
+        while stop > 0 and line:find("^%s", stop) do stop = stop - 1 end
+        if count <= 4 or stop == 0 then return nil end
+        return "[" .. count .. " earlier states of this line omitted]\n" .. line:sub(line:sub(1, stop):match("^.*\r()") or 1, stop)
     end))
 end
 
@@ -174,11 +178,15 @@ function M.console(bytes)
     local mixed = false
     -- A single legacy line must not turn the UTF-8 around it into garbage, so decide line by line. Two-byte
     -- UTF-8 is too weak a sign against a double-byte code page: require one longer sequence.
-    --@param line string One line with bytes above ASCII.
+    --@param line string One complete line.
     --@return string|nil Decoded line, or nil to keep the bytes.
     --@effect Notes a line written in two encodings.
-    local text = bytes:gsub("[^\n]*[\128-\255][^\n]*", function(line)
+    local text = bytes:gsub("[^\n]+", function(line)
+        if not line:find("[\128-\255]") then return nil end
         if utf8.len(line) then return not line:find("[\224-\244]") and native.text_decode(line, "oem") or nil end
+        -- A script that takes the first bytes of a text may cut its last character. The rest of the line is still UTF-8.
+        local repaired = native.text_cut(line)
+        if repaired then return repaired end
         local decoded, both = legacy_line(line)
         mixed = mixed or both
         return decoded

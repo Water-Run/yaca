@@ -19,7 +19,8 @@
 2. 运行 `lua55 tools/build.lua dist`。脚本用锁定版本的 LuaInstaller 打包，检查各处版本和 PE 头，暂存
    `build/release/v1.0/yaca.exe` 和目录外的 `build/release/v1.0.md`。
    发行说明可补充已核实的改动与已知限制。不得包含测试账号、机器名或连接凭据。
-3. 按 [BUILD.md](BUILD.md) 对这份文件检查导入表、资源、自检、注释、手册和实机。
+3. 按 [BUILD.md](BUILD.md) 对这份文件检查导入表、资源、自检、注释、手册和实机，
+   并在病毒定义为当天版本的 Windows 10 或 11 上确认 Defender 不拦截。
    在 [STATUS.md](STATUS.md) 记录 SHA-256。重编译后重新核对最终文件。
 4. 获得发布指令后，先建立草稿，指向已核对的提交。上传唯一程序附件，下载并校验
    文件名、字节数、SHA-256 和启动行为。确认测试结果、源码链接和文档状态后发布。

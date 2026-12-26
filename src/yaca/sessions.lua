@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-25
+Date: 2026-12-26
 File: sessions.lua
 Description: Private XML contexts in a mirror of the workspace under __yaca__\CONTEXT. A logical path is the address, not a persistent session id. No separate index or credentials are stored.
 ]]
@@ -471,18 +471,8 @@ local function checkpoint(directory, session, name, generation, now, ref)
     local document = {}
     for k, v in pairs(session) do document[k] = v end
     document.title, document.hash = name, ref
-    local tick = native.now_ms()
-    -- Allow repaint and cancellation between blocks of the immutable history.
-    --@param none Uses the time of the previous yield.
-    --@return nil No return value.
-    --@effect May suspend the current turn, before acquiring any writer lock.
-    local function progress()
-        if ((native.now_ms() - tick) & 0xffffffff) >= 10 then
-            sched.tick()
-            tick = native.now_ms()
-        end
-    end
-    local ok, bytes = pcall(context.encode, document, name, generation, now, progress, true)
+    -- The window repaints and takes a Stop between blocks of the immutable history, before any writer lock.
+    local ok, bytes = pcall(context.encode, document, name, generation, now, sched.slices(), true)
     if not ok then return nil, tostring(bytes) end
     local path
     -- Resolve again after any yields and secure the per-file lock before releasing the mirror.
@@ -669,17 +659,15 @@ end
 --@return string|nil Diagnostic from the reader, including a cancelled operation.
 --@effect Borrows a file handle during parsing and yields between complete blocks without a writer lock.
 function M.load_scheduled(directory, id, cancelled)
-    local start = native.now_ms()
+    local rest = sched.slices()
     -- Give control back to the message pump only when a time slice has elapsed.
-    --@param none Uses the current owner and time of the last dispatch.
+    --@param none Uses the current owner and time slice.
     --@return nil No value.
     --@effect May yield to the scheduler.
     --@error Stops the reader when its owner has gone away, closing its input and parser.
     local function progress()
-        if util.elapsed_ms(start, native.now_ms()) < 10 then return end
-        sched.tick()
+        rest()
         if cancelled() then error("cancelled", 0) end
-        start = native.now_ms()
     end
     return M.load(directory, id, progress)
 end

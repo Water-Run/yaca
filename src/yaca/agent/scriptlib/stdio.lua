@@ -17,7 +17,8 @@ local function ansi(command)
 end
 
 -- Build both tables for one script.
---@param resolve function Turns a relative or absolute UTF-8 path into an absolute one.
+--@param resolve function Turns a relative or absolute UTF-8 path, or an entry of fs.list, into an absolute path and the
+-- path as given. Raises for anything else, so that a missing name never stands for the workspace.
 --@return table Replacement for io.
 --@return table Replacement for os.
 function M.new(resolve)
@@ -26,22 +27,22 @@ function M.new(resolve)
     for name, value in pairs(os) do system[name] = value end
 
     -- Open a file by its UTF-8 name.
-    --@param path string Relative or absolute path.
+    --@param path string|table Relative or absolute path, or an entry of fs.list.
     --@param mode string|nil Mode as for the standard function; default "r".
     --@return file*|nil Open file.
     --@return string|nil Reason, beginning with the path.
     --@return integer|nil Error number.
     --@effect Creates or empties the file when the mode says so.
-    --@error Raises for a value that is no text or an unknown mode.
+    --@error Raises for a value that names no file or an unknown mode.
     function input.open(path, mode)
-        assert(type(path) == "string", "bad argument #1 to 'open' (string expected)")
-        local file, reason, code = native.fs_open(resolve(path), mode or "r")
-        if not file then return nil, path .. ": " .. tostring(reason), code end
+        local full, given = resolve(path)
+        local file, reason, code = native.fs_open(full, mode or "r")
+        if not file then return nil, given .. ": " .. tostring(reason), code end
         return file
     end
 
     -- Iterate over the lines of a named file, or of the current input.
-    --@param path string|nil File name.
+    --@param path string|table|nil File name or an entry of fs.list.
     --@param ... any Formats as for file:read.
     --@return function Iterator.
     --@return nil Unused state.
@@ -70,17 +71,17 @@ function M.new(resolve)
     for name, mode in pairs({ input = "r", output = "w" }) do
         local standard = io[name]
         -- Select the default input or output by name or file.
-        --@param target string|file*|nil File name, open file, or nil to ask for the current one.
+        --@param target string|table|file*|nil File name, entry of fs.list, open file, or nil to ask for the current one.
         --@return file* Current default file.
         --@effect May open a file and change the default.
         --@error Raises when a named file cannot be opened.
         input[name] = function(target)
-            if type(target) == "string" then
+            if target == nil then return standard() end
+            if not io.type(target) then
                 local file, reason = input.open(target, mode)
                 if not file then error(reason, 2) end
                 target = file
             end
-            if target == nil then return standard() end
             return standard(target)
         end
     end
@@ -100,25 +101,29 @@ function M.new(resolve)
     function system.execute(command) return os.execute(ansi(command)) end
 
     -- Delete a file or an empty folder.
-    --@param path string Relative or absolute path.
+    --@param path string|table Relative or absolute path, or an entry of fs.list.
     --@return boolean|nil True on success.
     --@return string|nil Failure reason, beginning with the path.
-    --@effect Removes the entry.
+    --@effect Removes the file or folder.
+    --@error Raises for a value that names no file.
     function system.remove(path)
-        local ok, reason = native.fs_remove(resolve(path))
-        if not ok then return nil, tostring(path) .. ": " .. tostring(reason) end
+        local full, given = resolve(path)
+        local ok, reason = native.fs_remove(full)
+        if not ok then return nil, given .. ": " .. tostring(reason) end
         return true
     end
 
     -- Rename or move a file or folder. An existing target is kept, as with the standard function on Windows.
-    --@param from string Present path.
+    --@param from string|table Present path, or an entry of fs.list.
     --@param to string New path.
     --@return boolean|nil True on success.
     --@return string|nil Failure reason, beginning with the present path.
-    --@effect Moves the entry.
+    --@effect Moves the file or folder.
+    --@error Raises for a value that names no file.
     function system.rename(from, to)
-        local ok, reason = native.fs_rename(resolve(from), resolve(to))
-        if not ok then return nil, tostring(from) .. ": " .. tostring(reason) end
+        local full, given = resolve(from)
+        local ok, reason = native.fs_rename(full, (resolve(to)))
+        if not ok then return nil, given .. ": " .. tostring(reason) end
         return true
     end
 

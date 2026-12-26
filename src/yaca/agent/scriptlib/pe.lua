@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-14
+Date: 2026-12-26
 File: pe.lua
 Description: The lua tool's pe module: reads Windows executables and DLLs without loading them. Reports machine, subsystem and required Windows version, imports (including delay-loaded DLLs), exports, version resource strings, sections, and whether the file is .NET or carries a signature. Reads only the parts it needs, so large files are fine.
 ]]
@@ -35,6 +35,7 @@ local function utf16(bytes)
     end
     return table.concat(out)
 end
+M.utf16 = utf16
 
 -- Parse the version resource: fixed file information and the first string table.
 --@param data string VS_VERSIONINFO bytes.
@@ -102,7 +103,7 @@ function M.new(resolve)
     --@effect Opens and reads the file.
     local function read(path)
         local file, message = native.fs_open_read(resolve(path))
-        if not file then return nil, message end
+        if not file then return nil, tostring(path) .. ": " .. tostring(message) end
         -- Parse the open file; an error becomes the message returned to the caller.
         --@param none Uses the enclosing file handle.
         --@return table Description of the file.

@@ -10,7 +10,7 @@ yaca 1.0
 
 :Status:    In development. Target qualification pending.
 :Platforms: Windows 2000 through Windows 11, one 32-bit executable
-:Size:      About 6.9 MB
+:Size:      About 7.1 MB
 :License:   GNU General Public License v3.0 (GPL-3.0)
 :Copyright: © 2026 WaterRun
 
@@ -35,7 +35,7 @@ Windows machine needs attention.
 That's what yaca is for. As befits a program with a name like Yet
 Another Coding Agent, it's designed to run on versions of Windows
 going all the way back to Windows 2000. Everything fits in a single
-6.9 MB executable, down to the TLS library and root certificates for
+7.1 MB executable, down to the TLS library and root certificates for
 HTTPS. Double-click ``yaca.exe``, set up a model and you're ready to
 go. You can easily carry a copy on a USB drive.
 
@@ -55,7 +55,7 @@ Then there's **Readonly**, **Yolo** (in practice, probably the one
 you'll use most, at your own risk) and **User**, where you set the rules
 yourself.
 
-There's still room in those 6.9 MB for a full Markdown renderer, a
+There's still room in those 7.1 MB for a full Markdown renderer, a
 workspace tree, an archive extractor, a Git repository viewer, side
 questions (``/btw``), animation, notification sounds and even an illustrated
 manual.
@@ -629,8 +629,8 @@ Just say what you want done. The agent chooses the tools.
 Tool                         Purpose
 ===========================  ===============================================
 ``list``                     List names, sizes and modification times.
-``read``                     Read text by line. Large files can be read
-                             from a given line.
+``read``                     Read text by line, from a given line or
+                             counted from the end of the file.
 ``search``                   Find files by name or content, with regular
                              expressions if needed. Content searches in a
                              folder skip files over 2 MiB.
@@ -649,10 +649,12 @@ be represented in the original encoding, yaca refuses to write it.
 Existing files can be edited or overwritten up to 32 MiB.
 
 The second is file size. When ``search`` looks through a folder, it skips
-files over 2 MiB. Given the name of one file, it accepts up to 16 MiB. For
-a larger log, have the agent read it in sections or write a Lua script.
-Consecutive identical lines are combined before they go to the model, with
-the line numbers and count. The chat still keeps every line.
+files over 2 MiB and names them in the result. A single file can be of any
+size, and the first and the last 150 matches are listed. A log cut short
+by a power failure can still be read; the zero bytes left in it are
+skipped and counted. Consecutive identical lines are combined before they
+go to the model, with the line numbers and count. The chat still keeps
+every line.
 
 6.2 Command Prompt and PowerShell
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -699,11 +701,12 @@ it.
 
 The extension libraries include SQLite, PCRE2 and LPeg, along with
 libraries for CSV, JSON, XML and INI. Others query the registry,
-services, processes and event logs, or check DNS and TCP ports. The
-``http`` library opens web pages and downloads files through the TLS in
-yaca, so it also works where the TLS of Windows is too old. Load the
-libraries with ``require``. Point to **Enable extension libraries** for
-the full list.
+services, processes, startup entries, event logs and the battery, add
+up the size of folders, or check DNS and TCP ports. The ``http``
+library opens web pages and downloads files through the TLS in yaca, so
+it also works where the TLS of Windows is too old. Scripts use the
+libraries by name or load them with ``require``. Point to **Enable
+extension libraries** for the full list.
 
 Lua shares one permission with commands. It can also be turned off for
 the model alone. The extension library switch applies both to scripts
@@ -1338,7 +1341,7 @@ unpacked at run time.
 
 On Windows you'll need Git for Windows, Lua 5.5 and the MSYS2 packages
 ``mingw-w64-i686-gcc`` and ``mingw-w64-i686-binutils``. The build script
-downloads and verifies LuaInstaller 1.9.1 and the library sources,
+downloads and verifies LuaInstaller 1.9.2 and the library sources,
 including the MinGW-w64 runtime sources used for older processors.
 
 Run these two commands in the repository root.

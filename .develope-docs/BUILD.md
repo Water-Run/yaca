@@ -38,7 +38,10 @@ lua55 tools/build.lua clean    # 清理构建产物，保留下载缓存和便�
 2. 解压并校验 `third_party/patches/` 中的 Mbed TLS 兼容补丁和 PCRE2 行首匹配补丁。
    归档或补丁摘要改变时重新解压。依赖对象缓存同时核对编译器路径、版本及编译选项。
 3. 编译 Lua（去掉 `lua.c`、`luac.c`），保留原版初始化代码，生成
-   `build/prefix/lib/liblua.a`。原生模块、Mbed TLS、Expat、MD4C、libarchive 读取模块、SQLite、
+   `build/prefix/lib/liblua.a`。Lua 用 `-O2` 编译：程序几乎全在解释器里运行，
+   在 Atom 平板上快 10% 至 20%，体积增加约 50 KB。zlib 也用 `-O2`，在 Server 2008 上压缩快 24%，
+   解压快 11% 至 16%，校验快三分之一，体积增加 15 KB，并避开下文所述的误报。其余代码用 `-Os`，
+   改用 `-O2` 没有可测的收益。原生模块、Mbed TLS、Expat、MD4C、libarchive 读取模块、SQLite、
    LPeg、PCRE2（8 位解释器，不编译 JIT、DFA 等单元）、libyaml 和 CA 证书单独归档为
    `build/prefix/lib/libyaca.a`。LPeg 的 `re.lua` 在构建时从校验过的归档嵌入。
 4. 用这两个静态库和 `tools/preload.c` 链接 32 位控制台解释器 `build/host/lua.exe`。
@@ -51,6 +54,24 @@ Lua 的 `loslib.c` 单独使用 `_TIME_BITS=64`，通过编译参数包含 `nati
 `native/clock64.c` 以 FILETIME 实现 UTC 秒数和日期转换，并由 Mbed TLS 的平台时间接口复用。
 系统时区转换接口在运行时查找。静态 Lua 库也带有这份代码，使注释宿主和重链接检查
 都能使用同一个时钟。没有改动 LuaInstaller。更新时钟后须重建两个静态库再验证。
+
+## 在 macOS 或 Linux 上交叉编译
+
+改动原生代码后要尽快验证，或 Windows 构建机正忙时，可以在别的系统上编译测试用的解释器：
+
+```sh
+brew install mingw-w64               # 或发行版自带的 i686 MinGW-w64，GCC 14 起
+lua5.5 tools/cross.lua host          # build/host/lua.exe
+lua5.5 tools/cross.lua display       # build/host/display.exe
+lua5.5 tools/cross.lua audit         # build/host/comments.exe
+```
+
+`tools/cross.lua` 直接运行 `tools/build.lua`，只翻译其中的 `cmd.exe` 命令，源码校验、补丁和编译选项
+都相同。编译器前缀用环境变量 `YACA_CROSS` 指定。这些工具链默认链接通用 CRT，脚本改用
+`msvcrt.dll`。把仓库文件连同 `build/host` 复制到任意一台 Windows，即可运行 `test/run.lua`。
+
+最终程序仍在 Windows 上打包：LuaInstaller 只为所在的系统生成程序。没有打包好的 `yaca.exe` 时，
+启动脚本进程的测试会失败。桌面回归和发行使用 Windows 上构建的文件。
 
 ## 用 LuaInstaller 打包
 
@@ -82,7 +103,7 @@ luai -b --file --file-mode no-extract --lua-prefix build/prefix --max-deps 200
 
 ## LuaInstaller 1.9 联调
 
-常规构建和 `dist` 以已核对的正式版 1.9.1 为基线。每次构建核对 GitHub 最新正式标签，发现新版本先验证来源，再同步依赖锁和第三方声明。离线沿用已验证的缓存。要验证本地检出，单独运行下列命令。
+常规构建和 `dist` 以已核对的正式版 1.9.2 为基线。每次构建核对 GitHub 最新正式标签，发现新版本先验证来源，再同步依赖锁和第三方声明。离线沿用已验证的缓存。要验证本地检出，单独运行下列命令。
 
 ```sh
 lua55 tools/build.lua preview D:/Coding/luainstaller
@@ -121,6 +142,29 @@ lua55 tools/build.lua dist
 `DOCUTILS` 可指定 docutils 命令行程序的位置。
 `build/manual/Manual/` 包含相互链接的 HTML、本地配图、CRLF 文本和许可证。
 这份阅读副本与程序分开，单独复制 exe 即可运行。
+
+## 杀毒软件误报
+
+程序没有代码签名，静态链接的 MinGW 程序又常被通用特征命中，所以每个准备交付的 `yaca.exe`
+都要在开着 Microsoft Defender、病毒定义为当天版本的 Windows 10 或 11 上扫描并实际启动一次：
+
+```powershell
+$mp = (Get-ChildItem "$env:ProgramData\Microsoft\Windows Defender\Platform" -Directory -Filter '4.*' |
+  Sort-Object Name | Select-Object -Last 1).FullName + '\MpCmdRun.exe'
+& $mp -Scan -ScanType 3 -File D:\yaca-test\yaca.exe -DisableRemediation
+```
+
+不要为测试关闭防护、添加排除或恢复隔离文件，那样看不到用户会遇到的情况。
+
+2026-12-27，病毒定义 1.467.176.0 把当时的成品、两种工具链编译的测试宿主都报成
+`Trojan:Win32/Tedy.F!MTB`，程序不能启动。把宿主的各部分依次清零后扫描，确定触发需要两处同时存在：
+zlib 的 `crc32_z` 经 GCC 16.2 以 `-Os` 生成的代码，以及 zlib 和 MinGW 运行库自带的提示文字。
+两者都是公开库的原样代码，和 yaca 的功能无关。zlib 改用 `-O2` 后不再命中。
+定位时把各个变体放进同一个 zip 只扫描一次，测试机上就只有一条告警。
+
+特征会更新，以后仍可能误报。再次遇到时先用同样的办法确认命中的是哪一部分。属于公开库或运行库的，
+优先换用正常的编译选项或版本，并向
+[Microsoft](https://www.microsoft.com/wdsi/filesubmission) 提交误报。不加壳、不混淆，也不为躲避扫描改写功能。
 
 ## 测试
 
@@ -359,6 +403,8 @@ PE 检查不能替代系统实测。对要交付的同一份 `yaca.exe` 核对�
   `tools/nt5-imports.txt` 只列出逐项对照过的 DLL 与导出名。增加名称须先核对
   [XP SP3 导出表](https://xpdll.nirsoft.net/)和签名有效的 Windows 2000 SP4 x86
   系统文件，包括转发目标。不可从未验证的新程序直接覆盖清单。
+  `tools/build.lua` 编译完自有代码就用 `nm` 按同一清单预查函数名，交叉编译时也一样，
+  不必等到打包才发现新名称。清单外的函数用 `GetProcAddress` 在运行时查找。
 - 执行 `build/host/lua.exe test/run.lua` 和完整桌面入口。后者自动核对配套成品的导入、
   核心自检、图文界面、非便携脚本和本地模型协议。公网 HTTPS 另测，记录目标地址和状态。
 

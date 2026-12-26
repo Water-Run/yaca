@@ -120,11 +120,11 @@ return {
         license = "MPL-2.0",
     },
     luainstaller = {
-        version = "1.9.1",
+        version = "1.9.2",
         url = "https://github.com/Water-Run/luainstaller.git",
-        tag = "v1.9.1",
-        commit = "97452437f1fda01aec2b13190be686f3e4bfd101",
-        directory = "luainstaller-1.9.1",
+        tag = "v1.9.2",
+        commit = "8f4ab1d9e932721bc32aedf2c371642e9a31e4df",
+        directory = "luainstaller-1.9.2",
         license = "LGPL-3.0",
     },
 }

@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-26
+Date: 2026-12-27
 File: run.lua
 Description: Unit tests for the pure-Lua parts of yaca and the file-system native functions. Run with the 32-bit interpreter the build produces: build\host\lua.exe test\run.lua
 ]]
@@ -68,27 +68,28 @@ test("desktop regression verdicts", function()
     equal(classify(0, true, "finished PASS", "finished PASS"), "TIMEOUT")
 end)
 
--- Compare repeated encodings of a growing conversation with encodings made from nothing.
---@param none Uses strings around the length from which escaped text is kept.
+-- Repeat the text of tables that no longer change inside larger values.
+--@param none Uses values with escaped text, arrays and nested objects.
 --@return nil No return value.
 --@effect Encodes values in memory only.
---@error Raises when a kept string is stale, belongs to other text or changes an ordinary encoding.
-test("json repeated encoding", function()
-    local owner, list = {}, {}
-    for turn = 1, 6 do
-        list[#list + 1] = { role = "user", content = ("第 " .. turn .. ' 轮 "x"\\\r\n\1'):rep(turn * 9) }
-        if turn == 4 then list[2] = { role = "user", content = list[2].content:sub(1, -2) .. "Z" } end
-        if turn == 5 then table.remove(list, 1) end
-        local text = json.encode({ messages = list, [list[1].content] = 1 }, owner)
-        local back = json.decode(text)
-        equal(#back.messages, #list)
-        for index, item in ipairs(list) do equal(back.messages[index].content, item.content) end
-        equal(back[list[1].content], 1)
-        for index, item in ipairs(list) do equal(json.encode(item, owner), json.encode(item)) end
-    end
-    -- A value that cannot be encoded leaves nothing behind.
-    assert(not pcall(json.encode, { ("a"):rep(200), print }, owner))
-    equal(json.encode(("b\n"):rep(100)), '"' .. ("b\\n"):rep(100) .. '"')
+--@error Raises when frozen text differs from an ordinary encoding or a failed one leaves something behind.
+test("json frozen text", function()
+    local item = { role = "user", content = '第 1 轮 "x"\\\r\n\1', list = json.array({ 1, { k = json.array() } }) }
+    local text = json.encode(item)
+    equal(json.freeze(item), item)
+    equal(json.encode(item), text)
+    equal(json.encode({ a = { item, item }, b = item }), '{"a":[' .. text .. "," .. text .. '],"b":' .. text .. "}")
+    -- For a script, numbers beside names or with gaps become names. The program's own tables have to be clean.
+    equal(json.encode({ 7, 8, year = 9 }, true), '{"1":7,"2":8,"year":9}')
+    equal(json.encode({ { [2025] = { [1.5] = "a" }, [2026] = json.array() } }, true), '[{"2025":{"1.5":"a"},"2026":[]}]')
+    assert(not pcall(json.encode, { [true] = 1 }, true))
+    assert(not pcall(json.encode, { 7, 8, year = 9 }))
+    -- A copy is an ordinary table again.
+    equal(json.encode({ role = item.role, content = "changed" }), '{"content":"changed","role":"user"}')
+    local broken = { ("a"):rep(200), print }
+    assert(not pcall(json.freeze, broken))
+    broken[2] = nil
+    equal(json.encode(broken), '["' .. ("a"):rep(200) .. '"]')
 end)
 
 -- JSON round trip, escapes and explicit empty containers.
@@ -149,6 +150,8 @@ test("text", function()
         assert(#clipped <= limit and utf8.len(clipped), "UTF-8 clip exceeds budget")
     end
     equal(util.valid_utf8("a\255b"), "a\239\191\189b", "repair")
+    equal(util.valid_utf8("中\228\184\228\184\173\255"), "中" .. ("\239\191\189"):rep(2) .. "中\239\191\189", "cut character")
+    equal(util.valid_utf8("\128"), "\239\191\189", "only a broken byte")
     equal(#util.lines("a\nb\n"), 2, "lines")
 end)
 
@@ -730,14 +733,12 @@ test("scheduler yields to Windows", function()
     --@param none No arguments.
     --@return nil No return value.
     local cancel = sched.after(1, function() timer_ran = true end)
-    -- Yield between batches until Win32 delivers the separate timer.
+    -- Yield without a pause until Win32 delivers the separate timer.
     --@param none No arguments.
     --@return nil No return value.
     local function work()
-        for _ = 1, 20 do
-            sched.tick()
-            if timer_ran then break end
-        end
+        local start = native.now_ms()
+        while not timer_ran and util.elapsed_ms(start, native.now_ms()) < 2000 do sched.tick() end
         native.ui_quit(0)
     end
     -- Leave the message loop so a coroutine failure is reported by the test runner.
@@ -751,6 +752,62 @@ test("scheduler yields to Windows", function()
     native.ui_run()
     cancel()
     assert(not failure and timer_ran, failure or "the timer was starved")
+end)
+
+-- Long work must not wait for a Windows timer at every yield. Such a timer needs about 16 ms.
+--@param none No arguments.
+--@return nil No return value.
+--@effect Runs two bounded tasks through the native message loop.
+--@error Raises if yielding takes time of its own, an event has to wait for more than one yield or a task is left out.
+test("yielding costs no time", function()
+    local sched = require("yaca.sched")
+    native.events_set_handler(sched.dispatch)
+    local spent, seen, others, running, failure = nil, 0, 0, true, nil
+    -- Count events posted by the measured task.
+    --@param none The event carries nothing of interest.
+    --@return nil No return value.
+    --@effect Advances the counter.
+    sched.on("probe", 1, function() seen = seen + 1 end)
+    -- Leave the message loop so a coroutine failure is reported by the test runner.
+    --@param err string Traceback from a scheduled task.
+    --@return nil No return value.
+    --@effect Ends the native loop.
+    local function failed(err)
+        failure = err
+        native.ui_quit(1)
+    end
+    -- Yield a hundred times, each time with an event of its own on the way.
+    --@param none No arguments.
+    --@return nil No return value.
+    --@effect Records the time and ends the native loop.
+    --@error Raises when the event of a round has not arrived by the next one.
+    local function measured()
+        local start = native.now_ms()
+        for round = 1, 100 do
+            native.events_post("probe", 1, "round")
+            sched.tick()
+            equal(seen, round)
+        end
+        spent, running = util.elapsed_ms(start, native.now_ms()), false
+        native.ui_quit(0)
+    end
+    -- Compete for the same moments.
+    --@param none No arguments.
+    --@return nil No return value.
+    --@effect Counts its turns.
+    local function competing()
+        while running do
+            others = others + 1
+            sched.tick()
+        end
+    end
+    sched.spawn(measured, failed)
+    sched.spawn(competing, failed)
+    native.ui_run()
+    sched.off("probe", 1)
+    assert(not failure, failure)
+    assert(spent < 500, "one hundred yields took " .. spent .. " ms")
+    assert(others >= 99, "the second task had only " .. others .. " turns")
 end)
 
 -- File tools against a real scratch folder.
@@ -800,12 +857,21 @@ test("paged log reader", function()
     local page = string.rep("long log line\r\n", 45000)
     assert(native.fs_write(path, prefix .. split .. page .. "目标\n\nlast"))
     local rows, failed = tools.read.run(context, { path = name, offset = 3, limit = 1 })
-    assert(not failed and rows:find("     3  xy中\n[lines 3-3; continue with offset 4]", 1, true), rows)
+    local size = util.format_size(native.fs_stat(path).size)
+    assert(not failed and rows:find("     3  xy中\n[lines 3-3 of a file of " .. size .. "; continue with offset 4]", 1, true), rows)
     rows, failed = tools.read.run(context, { path = name, offset = 45004 })
     assert(not failed, rows)
     equal(rows, "File: 大日志.txt  (UTF-8 BOM, CRLF)\n 45004  目标\n 45005  \n 45006  last\n[end of file, 45006 lines]")
     rows, failed = tools.read.run(context, { path = name, offset = 45007 })
     assert(failed and rows:find("past the end"))
+    -- Counted from the end: the last lines, a page before them, and more lines than there are.
+    equal(tools.read.run(context, { path = name, offset = -3 }),
+        "File: 大日志.txt  (UTF-8 BOM, CRLF)\n 45004  目标\n 45005  \n 45006  last\n[end of file, 45006 lines]")
+    rows = tools.read.run(context, { path = name, offset = -4, limit = 2 })
+    assert(rows:find("\n 45003  long log line\n 45004  目标\n[lines 45003-45004 of a file of " .. size .. "; continue with offset 45005]",
+        1, true), rows)
+    rows, failed = tools.read.run(context, { path = name, offset = -99999, limit = 1 })
+    assert(not failed and rows:find("\n     1  xxx", 1, true) and rows:find("continue with offset 2", 1, true), rows)
     -- Cancel before reading the second block.
     --@param none No arguments.
     --@return boolean Always true.
@@ -824,7 +890,79 @@ test("paged log reader", function()
     assert(native.fs_write(path, "x\0binary"))
     rows, failed = tools.read.run(context, { path = name })
     assert(failed and rows:find("binary"))
+    -- Read several blocks again.
+    --@param none No arguments.
+    --@return boolean Always false.
+    context.cancelled = function() return false end
+    -- What a power failure leaves: a log with a gap over a block boundary, and a settings file of zero bytes only.
+    local gap = ("\0"):rep(70000)
+    assert(native.fs_write(path, "stopped here" .. gap .. "\r\n启动\r\n"))
+    rows, failed = tools.read.run(context, { path = name })
+    assert(not failed and rows:find("     1  stopped here\n     2  启动\n[end of file, 2 lines]\n[70000 zero bytes are left out", 1, true), rows)
+    rows = tools.search.run(context, { path = name, query = "启动" })
+    equal(rows, name .. ":2: 启动")
+    assert(native.fs_write(path, gap))
+    rows, failed = tools.read.run(context, { path = name })
+    assert(not failed and rows:find("[70000 zero bytes are left out", 1, true), rows)
+    assert(native.fs_write(path, assert(native.text_utf16("unsigned", true, false)):rep(9)))
+    rows, failed = tools.read.run(context, { path = name })
+    assert(failed and rows:find("binary"), rows)
+    rows, failed = tools.read.run(context, { path = native.fs_exe_path() })
+    assert(failed and rows:find("binary"), "accepted a program")
     assert(native.fs_remove(path))
+end)
+
+-- Pages far into a file come from the same lines as a plain reading of the whole text, whatever ends the lines.
+--@param none Uses generated text with a fixed seed.
+--@return nil No return value.
+--@effect Writes a file of several blocks to the scratch folder and reads pages around its block boundaries.
+--@error Raises for a shifted line number, a lost or additional line, or a wrong count of line ends.
+test("pages far into a file", function()
+    -- List what is known about a block.
+    --@param block string Bytes.
+    --@param after boolean|nil True when a CR came before them.
+    --@return string Number of line ends, length up to the last one, and whether there is a byte above ASCII.
+    local function breaks(block, after)
+        local count, last, high = native.text_breaks(block, after)
+        return count .. " " .. last .. " " .. tostring(high)
+    end
+    equal(breaks("a\r\nb\nc\rd"), "3 7 false")
+    equal(breaks("\n\r\n\r", true), "2 3 false")
+    equal(breaks("中\n文"), "1 4 true")
+    equal(breaks(""), "0 0 false")
+    math.randomseed(20261226)
+    local parts, ends = {}, { "\n", "\r\n", "\r", "\n\n" }
+    for index = 1, 30000 do parts[index] = ("x"):rep(math.random(0, 12)) .. index .. ends[math.random(#ends)] end
+    local name = "mixed-ends.log"
+    for _, final in ipairs({ "last", "\r\n", "\r" }) do
+        local text = table.concat(parts) .. final
+        assert(native.fs_write(util.join(scratch, name), text))
+        local lines, number = util.lines(util.lf(text)), 0
+        -- Let every page finish.
+        --@param none No arguments.
+        --@return boolean Always false.
+        local function cancelled() return false end
+        -- Look at a page beginning at a line and compare it with the plain reading.
+        --@param offset integer First line, or a negative count from the end.
+        --@param first integer The same line counted from the beginning.
+        --@return nil No return value.
+        --@error Raises on any difference.
+        local function check(offset, first)
+            local page = tools.read.run({ workspace = scratch, cancelled = cancelled },
+                { path = name, offset = offset, limit = 3 })
+            local rows = {}
+            for at = first, math.min(first + 2, #lines) do rows[#rows + 1] = ("%6d  %s"):format(at, lines[at]) end
+            assert(page:find(")\n" .. table.concat(rows, "\n") .. "\n[", 1, true), offset .. ": " .. page)
+        end
+        for at = 1, #text, 65536 do
+            number = native.text_breaks(util.lf(text:sub(1, at)))
+            for offset = math.max(1, number - 2), math.min(number + 2, #lines) do check(offset, offset) end
+        end
+        check(-1, #lines)
+        check(-2, #lines - 1)
+        check(#lines, #lines)
+    end
+    assert(native.fs_remove(util.join(scratch, name)))
 end)
 
 -- Embedded Lua file helpers use the selected workspace while preserving native return values.
@@ -856,6 +994,292 @@ test("lua workspace file helpers", function()
     ]] })
     assert(not failed, text)
     equal(native.fs_read(util.join(directory, "副本.txt")), "pay")
+end)
+
+-- Scripts pass the result of one function straight to the next. A second result must never pass for an option there,
+-- and a forgotten require or an unchecked failure must not cost the model another attempt.
+--@param none No arguments.
+--@return nil No return value.
+--@effect Creates small files in a test workspace.
+--@error Raises when a natural combination fails, changes data silently or hides the reason of a failure.
+test("lua results in further calls", function()
+    local directory = util.join(scratch, "Lua 组合")
+    assert(fsx.mkdirs(directory))
+    -- Run a script in this workspace.
+    --@param code string Lua source.
+    --@return string Output or diagnostic.
+    --@return boolean True on failure.
+    local function run(code) return tools.lua.run({ workspace = directory }, { code = code }) end
+    local out, failed = run([==[
+        fs.write("城市.csv", text.encode("编号,城市\r\n1,北京\r\n2,上海\r\n", "GBK"))
+        assert(select("#", fs.read("城市.csv")) == 1 and select("#", text.decode(fs.read("城市.csv"))) == 1)
+        assert(csv.parse(text.decode(fs.read("城市.csv")))[3][2] == "上海")
+        assert(csv.parse(fs.read("城市.csv"))[2][1] == "1")
+        local records, names = csv.parse(text.decode(fs.read("城市.csv")), { header = true })
+        assert(records[1]["城市"] == "北京" and names[1] == "编号")
+        assert(csv.format(csv.parse("b,a\r\n1,2\r\n", { header = true })) == "b,a\r\n1,2\r\n")
+        assert(csv.format(records, names) == "编号,城市\r\n1,北京\r\n2,上海\r\n")
+        assert(csv.format({ "x", "y" }) == "x\r\ny\r\n" and not pcall(csv.format, records))
+        assert(csv.format({ { 1, "北京" }, { 2 } }, { header = names }) == "编号,城市\r\n1,北京\r\n2,\r\n")
+        records, names = csv.parse("1,x\n2,y", { header = { "id", "kind" } })
+        assert(#records == 2 and records[2].kind == "y" and names[1] == "id")
+        assert(csv.parse(("a;b"):gsub(";", ","))[1][2] == "b")
+        local lines = {}
+        for line in io.lines("城市.csv") do table.insert(lines, text.decode(line)) end
+        assert(#lines == 3 and lines[2]:find("北京", 1, true))
+
+        -- A limit gives the beginning and says that there is more, also inside a character.
+        local head, more = fs.read("城市.csv", 6)
+        assert(#head == 6 and more == true and text.decode(fs.read("城市.csv", 6)) == "编号,")
+        assert(text.decode(head) == "编号,\u{FFFD}" and text.eol(text.decode(fs.read("城市.csv"))) == "crlf")
+        assert(text.detect(fs.read("城市.csv")) == text.detect(text.encode("中文", "GBK")) and text.detect("abc") == "UTF-8")
+
+        -- gsub also returns a count, which must not turn into a request for a new file.
+        assert(fs.write("note.txt", "one two one"))
+        assert(fs.write("note.txt", fs.read("note.txt"):gsub("one", "1")) and fs.read("note.txt") == "1 two 1")
+        assert(fs.write("page.txt", text.encode("é", "cp1252")) and fs.write("page.txt", text.encode("à", "cp1252")))
+        assert(fs.read("page.txt") == "\224")
+        local none, why = text.encode("中", "cp1252")
+        assert(none == nil and why:find("cp1252", 1, true) and select(2, text.encode("é", "Big5")) ~= nil)
+        assert(json.decode(fs.write("a.json", json.encode({ x = 1 })) and fs.read("a.json")).x == 1)
+        local digests = {}
+        table.insert(digests, hash.file("note.txt"))
+        assert(digests[1] == hash.sha256("1 two 1"))
+        assert(archive.zip("a.zip", { "note.txt" }) == 1)
+        head, more = archive.read("a.zip", "note.txt", 5)
+        assert(head == "1 two" and more == true and select("#", archive.read("a.zip", "note.txt", 7)) == 1)
+
+        -- An entry serves as its name, and the list as an iterator.
+        local seen = {}
+        for name, entry in fs.list(".") do seen[#seen + 1] = name .. "=" .. entry.size end
+        table.sort(seen)
+        assert(#seen == 5 and table.concat(seen, " "):find("note.txt=7", 1, true), table.concat(seen, " "))
+        for entry in fs.list(".") do assert(entry.name and entry.size > 0) end
+        for _, file in ipairs(fs.list(".")) do
+            if file:match("%.csv$") then assert(fs.read(file) == fs.read("./" .. file) and tostring(file) == "城市.csv") end
+        end
+        local one = fs.stat("note.txt")
+        assert(one.name == "note.txt" and one.size == 7 and not one.dir and one.stamp == nil and fs.list(".")[1].stamp == nil)
+        assert(json.decode(json.encode(fs.list(".")))[1].name)
+        -- An entry leads to its file from any folder, and never to one of the same name elsewhere.
+        assert(fs.write("子目录/note.txt", "inner"))
+        for name, entry in fs.list("子目录/") do
+            assert(fs.read(name) == "inner" and entry.path == "子目录\\note.txt" and fs.read(entry.path) == "inner")
+            assert(fs.stat(entry).size == 5 and hash.file(entry) == hash.sha256("inner") and "子目录/" .. entry == "子目录/note.txt")
+        end
+        assert(fs.write("子目录/深/层.txt", "x") and fs.stat("子目录/深").dir and not fs.write("note.txt/x.txt", "x"))
+        -- io and os take entries too. Anything that names no file is an error and never stands for the workspace.
+        for _, entry in ipairs(fs.list("子目录/深")) do
+            local file = assert(io.open(entry))
+            assert(file:read("a") == "x" and file:close())
+            for line in io.lines(entry) do assert(line == "x") end
+            assert(os.rename(entry, "子目录/深/新.txt") and not fs.stat("子目录/深/层.txt"))
+        end
+        for _, entry in ipairs(fs.list("子目录/深")) do assert(os.remove(entry) and #fs.list("子目录/深") == 0) end
+        for _, wrong in ipairs({ {}, "", 5, false }) do
+            assert(not pcall(os.remove, wrong) and not pcall(os.rename, wrong, "x") and not pcall(os.rename, "note.txt", wrong))
+            assert(not pcall(io.open, wrong) and not pcall(fs.write, wrong, "x") and not pcall(hash.file, wrong))
+        end
+        assert(not pcall(os.remove) and not pcall(os.rename, "note.txt") and not pcall(io.open))
+        assert(one.path == "note.txt" and fs.list(".")[1].path == fs.list(".")[1].name and fs.stat("子目录").dir)
+        local sorted = fs.list(".")
+        table.sort(sorted)
+        assert(sorted[1].name < sorted[2].name)
+        -- Everything below a folder counts for it, and the largest entry comes first.
+        assert(fs.write("子目录/深/更深/大.bin", ("x"):rep(5000)) and fs.write("子目录/深/小.txt", "abc"))
+        local used = fs.usage(".")
+        local top = used[1]
+        assert(top.name == "子目录" and top.dir and top.size == 5008 and top.files == 3 and top.unreadable == 0, top.size)
+        assert(used[2].size >= used[3].size and used[2].files == 1 and used.unreadable == 0)
+        for key, entry in pairs(used) do assert(math.type(key) == "integer" and entry.path, key) end
+        local sum = 0
+        for _, entry in ipairs(used) do sum = sum + entry.size end
+        assert(sum == used.size and #used == #fs.list(".") and fs.usage(top)[1].path == "子目录\\深" and fs.usage(top).files == 3)
+        local missing, reason = fs.usage("nowhere")
+        assert(missing == nil and reason:find("^nowhere: "), reason)
+
+        -- Code can be loaded and checked, with the names of the script itself.
+        shared = 5
+        assert(load("return shared + 1")() == 6 and _G.shared == 5)
+        assert(fs.write("bad.lua", "local x = = 1") and fs.write("good.lua", "\239\187\191local a = ... return a, shared"))
+        local chunk, problem = loadfile("bad.lua")
+        assert(chunk == nil and problem:find("bad.lua:1:", 1, true), problem)
+        assert(loadfile("good.lua")(7) == 7 and select(2, dofile("good.lua")) == 5)
+        assert(not pcall(dofile, "bad.lua") and unknown_name == nil)
+
+        print(fmt.table(csv.parse("b,a\r\n1,x\r\n", { header = true })))
+        print(fmt.table({ { size = 5, name = "n" } }))
+        print(fmt.table({ "one", "two" }))
+    ]==])
+    assert(not failed, out)
+    equal(out, "b  a\n-  -\n1  x\nname  size\n----  ----\nn        5\none\ntwo")
+    -- What a function reported before the script went on without a value.
+    for code, reason in pairs({
+        ['local s = fs.read("missing.txt")\nprint(#s)'] = "[fs.read returned nil: missing.txt: ",
+        ['for _, e in ipairs(fs.list("nowhere")) do print(e.name) end'] = "[fs.list returned nil: nowhere: ",
+        ['local s = archive.read("a.zip", "none.txt")\nprint(s:len())'] = "[archive.read returned nil: archive: no member named none.txt]",
+        ['fs.write("x.txt", text.encode("中", "cp1252"))'] = "[text.encode returned nil: ",
+        ['local t = json.decode("{oops")\nprint(t.a)'] = "[json.decode returned nil: ",
+    }) do
+        out, failed = run(code)
+        assert(failed and out:find(reason, 1, true), out)
+    end
+    -- The reason appears once, and only where it explains the error.
+    out, failed = run('assert(fs.read("missing.txt"))')
+    assert(failed and out:find("missing.txt: open failed", 1, true) and not out:find("returned nil", 1, true), out)
+    out, failed = run('fs.stat("missing.txt")\nerror("other")')
+    assert(failed and not out:find("returned nil", 1, true), out)
+    out, failed = tools.lua.run({ workspace = directory, lua_libraries = false }, { code = "return text, load ~= nil, fs.read('note.txt')" })
+    assert(not failed and out == "=> nil, true, 1 two 1", out)
+end)
+
+-- The sizes of folders are those on the disk, and a count that takes too long still gives what it has.
+--@param none No arguments.
+--@return nil No return value.
+--@error Raises when the folder that a 32-bit program sees counts for System32, or when an unfinished count says nothing.
+test("folder sizes", function()
+    local windows = native.env_get("SystemRoot") or "C:\\Windows"
+    if native.sys_info().wow64 and native.fs_stat(windows .. "\\Sysnative\\ntdll.dll") then
+        local seen = assert(fsx.usage(windows .. "\\system32\\drivers"))
+        equal(seen.files, assert(fsx.usage(windows .. "\\Sysnative\\drivers")).files)
+        assert(seen.files > assert(fsx.usage(windows .. "\\SysWOW64\\drivers")).files)
+    end
+    local directory = util.join(scratch, "sizes")
+    for _, name in ipairs({ "a", "b", "c" }) do
+        assert(fsx.mkdirs(util.join(directory, name .. "\\deep")))
+        assert(native.fs_write(util.join(directory, name .. "\\deep\\x.bin"), ("x"):rep(100)))
+    end
+    local asked = 0
+    -- Allow the first folder and the beginning of the second one.
+    --@param none Counts the questions.
+    --@return boolean True from the fourth question on.
+    local function late()
+        asked = asked + 1
+        return asked > 3
+    end
+    local entries, remark = fsx.usage(directory, late)
+    equal(entries[1].name .. entries[1].size .. " " .. entries.size, "a100 100")
+    assert(remark:find("counted: b, c. Give", 1, true), remark)
+    assert(select("#", fsx.usage(directory)) == 1)
+    local out, failed = tools.lua.run({ workspace = directory, lua_seconds = 1 }, { code = "print(#fs.usage('.'))" })
+    assert(not failed and out:find("^3\n%[fs%.usage: the time limit") and out:find("a, b, c", 1, true), out)
+    out = tools.lua.run({ workspace = directory, lua_seconds = 30 }, { code = "print(fs.usage('.').size)" })
+    equal(out, "300")
+    -- A folder closed to this account is named, without a second result that a script could take for a failure.
+    if native.sys_info().major >= 6 then
+        local shut = util.join(directory, "c\\deep")
+        assert(os.execute('icacls "' .. shut .. '" /deny *S-1-1-0:(RX) >nul 2>nul'))
+        -- A service with the backup privilege, such as an SSH server, may read it all the same.
+        local open = native.fs_list(shut) ~= nil
+        out, failed = tools.lua.run({ workspace = directory, lua_seconds = 30 }, { code = "print(fs.usage('.').size, select('#', fs.usage('.')))" })
+        os.execute('icacls "' .. shut .. '" /remove:d *S-1-1-0 >nul 2>nul')
+        assert(not failed and (open and out == "300\t1" or out:find("^200\t1\n%[fs%.usage: could not read ")
+            and out:find("c\\deep]", 1, true)), out)
+    end
+    -- So is a drive that holds much more than its folders, usually in restore points.
+    local list, drives = native.fs_list, native.script_drives
+    -- Show a drive with one file.
+    --@param path string Folder of the made-up drive.
+    --@return table Entries.
+    native.fs_list = function(path)
+        return path == "Q:\\" and { { name = "a", dir = true, size = 0 } } or { { name = "x.bin", size = 2 << 30 } }
+    end
+    for used, expected in pairs({ [2] = false, [9] = "9.0 GB of this drive are in use, but only 2.0 GB were found",
+        [0] = "only 0.0 GB of this drive are in use, although the files add up to 2.0 GB" }) do
+        -- Describe the made-up drive.
+        --@param letter string Drive letter.
+        --@return table One drive.
+        native.script_drives = function(letter) return { { root = letter .. ":\\", total = 20 << 30, free = (20 - used) << 30 } } end
+        local ok, seen = pcall(fsx.usage, "q:\\")
+        if not ok then native.fs_list, native.script_drives = list, drives end
+        assert(ok, seen)
+        equal(expected and seen.gaps:sub(1, #expected) or seen.gaps or false, expected)
+    end
+    native.fs_list, native.script_drives = list, drives
+    equal(#native.script_drives("C"), 1)
+end)
+
+-- An error that begins inside a library function names the line of the script, and the function as the script calls it.
+--@param none No arguments.
+--@return nil No return value.
+--@error Raises when a message names a line of the library or when an error of the script itself is altered.
+test("lua errors name the script line", function()
+    local directory = util.join(scratch, "script-lines")
+    assert(fsx.mkdirs(directory))
+    assert(native.fs_write(util.join(directory, "part.lua"), "local M = {}\nfunction M.save()\n  fs.write('a.txt')\nend\nreturn M\n"))
+    local budget = "local n = 0\nwhile true do n = n + 1 end"
+    for code, expected in pairs({
+        ['\nprint(net.tcp({ host = "a", port = 1 }))'] = "lua:2: bad argument #1 to 'tcp' (string expected, got table)",
+        ['\nfs.write("a.txt")'] = "lua:2: bad argument #2 to 'write' (string expected, got nil)",
+        ['\n\nlocal t = json.decode(nil)'] = "lua:3: in decode: attempt to index a nil value",
+        ['\ntext.decode("a", "utf-99")'] = "lua:2: text: unknown encoding utf-99",
+        ['\ntoml.decode("a = 1\\nb")'] = "lua:2: toml: line 2: ",
+        ['\nlocal save = fs.write\nlocal function f() save("a.txt") end\nf()'] = "lua:3: bad argument #2 to 'save'",
+        ['local part = dofile("part.lua")\npart.save()'] = "part.lua:3: bad argument #2 to 'write'",
+        ['error({ code = 5 })'] = "Error: table: ",
+        ['\nerror("mine", 0)'] = "Error: mine",
+        ['\nerror("mine")'] = "Error: lua:2: mine",
+        ['\n("x"):rep("a")'] = "lua:2: bad argument #1 to 'rep'",
+        ['\nlocal list = { 1, "a" }\ntable.sort(list, function(a, b)\n  return a < b end)'] = "lua:4: attempt to compare",
+        [budget] = "lua:2: stopped: the code used its instruction budget",
+    }) do
+        local out, failed = tools.lua.run({ workspace = directory, lua_budget = 1 }, { code = code })
+        assert(failed and out:find(expected, 1, true), code .. "\n" .. out)
+    end
+    -- A script that catches the error sees the same.
+    local out, failed = tools.lua.run({ workspace = directory }, { code = [==[
+        local function fail() fs.write("a.txt") end
+        print(select(2, pcall(fail)))
+        print(select(2, pcall(fs.write, "a.txt")))
+        print(select(2, xpcall(fail, function(problem) return "<" .. problem .. ">" end)))
+        print(select(2, pcall(error, "own", 0)), (select(2, pcall(error, { 7 })))[1], (select(2, xpcall(error, function(p) return p end, "own", 0))))
+        print(pcall(function() error("deep") end))
+        print(pcall(5))
+    ]==] })
+    local lines = {}
+    for line in out:gmatch("[^\n]+") do lines[#lines + 1] = line end
+    assert(not failed, out)
+    equal(lines[1], "lua:1: bad argument #2 to 'write' (string expected, got nil)")
+    equal(lines[2], "lua:3: bad argument #2 to 'fs_write' (string expected, got nil)")
+    equal(lines[3], "<lua:1: bad argument #2 to 'write' (string expected, got nil)>")
+    equal(lines[4], "own\t7\town")
+    equal(lines[5], "false\tlua:6: deep")
+    assert(lines[6]:find("^false\tattempt to call a number value"), lines[6])
+end)
+
+-- Many scripts change the variable of a loop, which earlier versions of Lua allowed. They run as they were meant.
+--@param none No arguments.
+--@return nil No return value.
+--@error Raises when such a script does not run, when its loops count differently, when a string of it is altered, or when
+-- the line of an error moves.
+test("lua scripts that change a loop variable", function()
+    -- Run a script in the test workspace.
+    --@param code string Lua source.
+    --@return string Output or diagnostic.
+    --@return boolean True on failure.
+    local function run(code) return tools.lua.run({ workspace = scratch }, { code = code }) end
+    local out, failed = run([==[
+        local rows = {}
+        for line in ("  a\n b \n\nc"):gmatch("[^\n]+") do
+            line = line:gsub("%s", "") -- as in: for line in x do
+            rows[#rows + 1] = line
+        end
+        for i = 1, 4 do i = i * 2 if i > 100 then break end rows[#rows + 1] = i end
+        for k, line in pairs((function() for line = 1, 1 do line = line + 1 end if rows then return { x = "v" } end end)()) do
+            while line == "v" do line = "for line in x do" end
+            k = k .. "!" rows[#rows + 1] = k .. line
+        end
+        rows[#rows + 1] = [[for line in x do]] .. 'for line in \'x\' do' --[=[ for line in x do ]] ' ]=]
+        repeat local line = 1 until line
+        return table.concat(rows, "|")
+    ]==])
+    equal(out, "=> a|b|c|2|4|6|8|x!for line in x do|for line in x dofor line in 'x' do")
+    assert(not failed)
+    out, failed = run("for line in ('x'):gmatch('.') do\n  line = line .. 'y'\n  error(line)\nend")
+    assert(failed and out:find("lua:3: xy", 1, true), out)
+    -- What the script itself has declared constant stays so.
+    out, failed = run("local limit <const> = 1\nfor limit = 1, 2 do limit = 3 end\nlimit = 2")
+    assert(failed and out:find("Syntax error: lua:3: attempt to assign to const variable 'limit'", 1, true), out)
 end)
 
 -- The SQLite module creates, fills and queries a workspace database, and a default connection never writes.
@@ -954,6 +1378,7 @@ test("lua pattern and data libraries", function()
         assert(date.diff("2026-12-15 00:00:00", "2026-12-14 23:59:30") == 30)
         assert(date.diff("2024-03-01", "2024-02-28") == 2 * 86400)
         assert(date.format(t) == "2026-12-14 08:30:00" and date.format(t, "%d/%m/%Y") == "14/12/2026")
+        assert(math.abs(date.now() - os.time()) <= 1 and date.diff(date.now(), t) > 0)
         assert(date.parse("2026-02-30") == nil and date.parse("yesterday") == nil)
         assert(not pcall(date.diff, "nope", 0))
 
@@ -1148,6 +1573,7 @@ folded: >
 ]])
         assert(doc.development.adapter == "postgres" and doc.development.port == 5433 and doc.development.database == "dev")
         assert(doc.defaults.port == 5432 and doc.empty == nil and doc["quoted key"] == "it's" and doc["1"] == "one")
+        assert(json.encode({ 5, 6, year = 7 }) == '{"1":5,"2":6,"year":7}' and json.encode({ json.null }) == "[null]")
         local l = doc.list
         assert(l[1] == 1 and math.type(l[1]) == "integer" and l[2] == -2.5 and l[3] == 31 and l[4] == 15)
         assert(l[5] == math.huge and l[6] == yaml.null and l[7] == true and l[8] == "true" and l[9] == "x" and l[10] == 10 and l[11] == 1000.0)
@@ -1262,8 +1688,7 @@ test("lua hash, zlib, text and archive libraries", function()
             == "f7bc83f430538424b13298e6aa6fb143ef4d59a14946175997479dbc2d1a3cd8")
         local big = string.rep("0123456789abcdef", 300000)
         assert(fs.write("big.bin", big))
-        local digest, size = hash.file("big.bin")
-        assert(digest == hash.sha256(big) and size == #big and hash.file("big.bin", "md5") == hash.md5(big))
+        assert(hash.file("big.bin") == hash.sha256(big) and hash.file("big.bin", "md5") == hash.md5(big))
         assert(hash.file("big.bin", "crc32") == hash.crc32(big) and hash.file("missing.bin") == nil)
         assert(not pcall(hash.file, "big.bin", "sha3"))
 
@@ -1279,11 +1704,10 @@ test("lua hash, zlib, text and archive libraries", function()
         local text = require("text")
         assert(text.eol("a\r\nb\r\n") == "crlf" and text.eol("a\nb") == "lf" and text.eol("a\r\nb\n") == "mixed" and text.eol("x") == "none")
         assert(text.eol("a\r\nb\rc\n", "crlf") == "a\r\nb\r\nc\r\n" and text.eol("a\r\nb", "lf") == "a\nb")
-        assert(text.decode("\255\254A\0\45\78") == "A中" and select(2, text.decode("\255\254A\0")) == "UTF-16 LE")
+        assert(text.decode("\255\254A\0\45\78") == "A中" and text.detect("\255\254A\0") == "UTF-16 LE")
         assert(text.decode("\130\160", "shift_jis") == "あ" and text.decode("\233", "windows-1252") == "é" and text.decode("\200", 1251) == "И")
-        local bytes, exact = text.encode("é", "cp1252")
-        assert(bytes == "\233" and exact == true and text.encode("中文", "GBK") == "\214\208\206\196")
-        assert(select(2, text.encode("中", "cp1252")) == false and not pcall(text.decode, "x", "klingon"))
+        assert(text.encode("é", "cp1252") == "\233" and text.encode("中文", "GBK") == "\214\208\206\196")
+        assert(text.encode("中", "cp1252") == nil and not pcall(text.decode, "x", "klingon"))
         assert(text.encode("A", "UTF-16 LE") == "\255\254A\0")
 
         local archive = require("archive")
@@ -1295,7 +1719,7 @@ test("lua hash, zlib, text and archive libraries", function()
         assert(archive.read("out.zip", "DATA\\SUB\\B 文件.TXT") == string.rep("beta ", 400) and archive.read("out.zip", "data/a.txt") == "alpha\n")
         local nothing, why = archive.read("out.zip", "data/none.txt")
         assert(nothing == nil and why:find("no member", 1, true))
-        assert(select(2, archive.read("out.zip", "data/sub/b 文件.txt", 100)):find("limit", 1, true))
+        assert(archive.read("out.zip", "data/sub/b 文件.txt", 100) == string.rep("beta ", 20))
         assert(archive.zip("flat.zip", { "data/a.txt", workspace .. "/big.bin" }, { base = "data", level = 0 }) == 2)
         assert(archive.list("flat.zip")[1].name == "a.txt" and archive.read("flat.zip", "big.bin") == big)
         -- Build a ustar header block for the hand-made tarball.
@@ -1356,16 +1780,35 @@ test("lua windows, pe and network libraries", function()
         local services = win.services()
         assert(#services > 10 and services[1].name and services[1].display and services[1].state and services[1].kind == "service")
         assert(#win.services(true) > #services)
+        local needed = false
+        for _, service in ipairs(services) do
+            for _, name in ipairs(service.depends or {}) do if name:lower() == "rpcss" then needed = true end end
+        end
+        assert(needed, "no service depends on RpcSs")
         local events, problem = win.events("System", { max = 3 })
         assert(events and #events <= 3, problem)
         for _, event in ipairs(events) do assert(event.time > 0 and event.source and event.type and event.id and type(event.strings) == "table") end
         local recent = win.events("Application", { max = 5, since = "2000-01-01", level = { "error", "warning" } })
-        for _, event in ipairs(recent or {}) do assert(event.type == "error" or event.type == "warning") end
+        for _, event in ipairs(recent or {}) do assert(event.type == "error" or event.type == "warning" or event.type == "critical") end
         local info = win.info()
         assert(info.major >= 5 and info.uptime > 0 and info.memory.total > 0 and info.windows and info.system and info.temp)
+        assert(info.memory_mb == info.memory.total // 1048576, "a 32-bit view of the memory: " .. info.memory_mb)
         local fixed = false
         for _, drive in ipairs(win.drives()) do if drive.kind == "fixed" and drive.total and drive.free then fixed = true end end
         assert(fixed)
+        -- A computer without a battery has an empty list. Values the battery does not know are left out.
+        local power = win.battery()
+        assert(type(power.batteries) == "table" and (power.ac == nil or type(power.ac) == "boolean"))
+        for _, battery in ipairs(power.batteries) do
+            assert(battery.state == "charging" or battery.state == "discharging" or battery.state == "idle", battery.state)
+            assert(battery.voltage_mv == nil or battery.voltage_mv > 1000, battery.voltage_mv)
+            assert(battery.percent == nil or battery.percent >= 0 and battery.percent <= 110, battery.percent)
+        end
+        local fields = {}
+        for _, list in ipairs({ win.processes(), services, events, win.drives(), { info, info.memory, power, key }, power.batteries }) do
+            for _, item in ipairs(list) do for name in pairs(item) do fields[name] = true end end
+        end
+        for name in pairs(fields) do print("field " .. name) end
 
         local pe = require("pe")
         local exe = assert(pe.read(HOST))
@@ -1395,6 +1838,277 @@ test("lua windows, pe and network libraries", function()
     ]==]):gsub("HOST", string.format("%q", native.fs_exe_path())):gsub("PORT", tostring(port)) })
     driver.finish()
     assert(not failed and text:find("system OK", 1, true), text)
+    -- The help names every field, so that no script has to print a sample first.
+    local notes, count = require("yaca.agent.scriptlib.manual").win, 0
+    for name in text:gmatch("field (%S+)") do
+        count = count + 1
+        assert(notes:find("%f[%w_]" .. name .. "%f[^%w_]"), "the help does not mention " .. name)
+    end
+    assert(count > 40, count)
+end)
+
+-- Event logs give the message of every source, take times as the logs show them, and refuse what they do not know.
+--@param none No arguments.
+--@return nil No return value.
+--@effect Reads the System log and saves a part of it in the test folder where Windows has wevtutil.
+--@error Raises for a missing message, a shifted time, a filter that is ignored or a silent empty answer.
+test("lua event logs", function()
+    if native.sys_info().major >= 6 then
+        native.fs_mkdir(scratch)
+        os.execute('wevtutil epl System "' .. util.join(scratch, "saved.evtx") .. '" "/q:*[System[(Level=4 or Level=0) and TimeCreated[timediff(@SystemTime) <= 864000000]]]" /ow:true >nul 2>nul')
+    end
+    for _, classic in ipairs({ "false", "true" }) do
+        local text, failed = tools.lua.run({ workspace = scratch }, { code = ([==[
+            local classic = CLASSIC
+            local function events(options, log) options.classic = classic return assert(win.events(log or "System", options)) end
+            local list = events({ max = 40 })
+            assert(#list > 5)
+            for index, event in ipairs(list) do
+                assert(type(event.message) == "string" and event.level == event.type, event.source)
+                assert(index == 1 or event.record < list[index - 1].record)
+            end
+            local services, texts = events({ source = "service control manager", max = 20 }), 0
+            for _, event in ipairs(services) do
+                assert(event.source == "Service Control Manager")
+                if event.message ~= table.concat(event.strings, " | ") then texts = texts + 1 end
+            end
+            -- The older interface finds no text for sources that came with Vista.
+            assert(classic or texts == #services, texts .. " of " .. #services)
+            local middle = list[5]
+            local shown = os.date("%Y-%m-%d %H:%M:%S", middle.time)
+            local later = events({ since = shown, max = 1000 })
+            assert(later[#later].time == middle.time and later[1].time >= list[1].time, #later)
+            for _, event in ipairs(events({ before = shown, max = 5 })) do assert(event.time < middle.time) end
+            assert(events({ since = os.date("!%Y-%m-%dT%H:%M:%SZ", middle.time), max = 1000 })[1].time >= list[1].time)
+            local other
+            for _, event in ipairs(list) do if event.id ~= middle.id then other = event.id end end
+            for _, event in ipairs(events({ id = { middle.id, other }, max = 30 })) do assert(event.id == middle.id or event.id == other) end
+            for _, event in ipairs(events({ id = middle.id, max = 5 })) do assert(event.id == middle.id) end
+            for _, event in ipairs(events({ level = "Error, WARN", max = 20 })) do assert(event.level ~= "information") end
+            for _, event in ipairs(events({ level = 3, max = 5 })) do assert(event.level == "warning") end
+            assert(middle.date == shown, middle.date)
+            local single = assert(win.events({ log = "System", limit = 7, level = { 1, 2, 3, 4 }, classic = classic }))
+            assert(#single == 7 and single[1].level ~= "verbose", #single)
+            local known, wrong = pcall(win.events, "System", { from = 1 })
+            assert(not known and wrong:find("unknown option 'from'", 1, true), wrong)
+            local ok, why = pcall(win.events, "System", { level = "bad" })
+            assert(not ok and why:find("unknown level 'bad'", 1, true), why)
+            assert(not pcall(win.events, "System", { id = "x" }) and not pcall(win.events, "System", { since = "soon" }))
+            local absent, unknown = win.events("No such log", { classic = classic })
+            assert(absent == nil and unknown:find("(Windows error", 1, true), unknown)
+            if not classic and win.info().major >= 6 then
+                local none, reason = win.events("No such log")
+                assert(none == nil and reason:find("15007", 1, true), reason)
+                assert(win.events("Microsoft-Windows-TaskScheduler/Operational", { max = 1 }))
+                if fs.stat("saved.evtx") then
+                    local saved = assert(win.events("saved.evtx", { max = 3 }))
+                    assert(#saved == 3 and saved[1].level == "information" and saved[1].message ~= "", #saved)
+                end
+            end
+            print("events OK", #services, texts)
+        ]==]):gsub("CLASSIC", classic) })
+        assert(not failed and text:find("events OK", 1, true) and not text:find("[win.events:", 1, true), text)
+        text = tools.lua.run({ workspace = scratch }, { code = "local list, more = win.events('System', { classic = " .. classic
+            .. " }) print(#list, more)" })
+        assert(text:find("50\tnil", 1, true) and text:find("[win.events: without max these are the newest 50 only", 1, true), text)
+        -- Without time left the search ends at once and says so.
+        for _, limit in ipairs({ 0, 60000 }) do
+            local list, reached = native.script_events("System", { source = "no such source", scan = 1000, limit = limit, classic = classic == "true" })
+            assert(#list == 0 and (reached ~= nil) == (limit == 0), tostring(reached))
+        end
+    end
+    -- Critical events count as errors, and a long list of ids or levels does not go beyond what Windows accepts.
+    local many = {}
+    for id = 1, 64 do many[id] = id end
+    for _, count in ipairs({ 10, 11, 64 }) do
+        assert(native.script_events("System", { ids = table.move(many, 1, count, 1, {}), since = 1, before = 4000000000, max = 3,
+            levels = "critical,error,warning,information,verbose" }))
+    end
+end)
+
+-- The startup list finds every place with its state and program, against a made-up system in the test folder.
+--@param none No arguments.
+--@return nil No return value.
+--@effect Replaces functions of the native module during the check and writes the files of the made-up system.
+--@error Raises for a missing, wrong or superfluous entry.
+test("lua startup list", function()
+    local startup = require("yaca.agent.scriptlib.startup")
+    local root = util.join(scratch, "startup")
+    local windows, programs = root .. "\\Windows", root .. "\\Program Files"
+    -- Write a file of the made-up system.
+    --@param path string Absolute path.
+    --@param bytes string|nil Content.
+    --@return nil No return value.
+    --@effect Creates its folder.
+    local function put(path, bytes)
+        assert(fsx.mkdirs(util.dirname(path)))
+        assert(native.fs_write(path, bytes or "x"))
+    end
+    for _, name in ipairs({ windows .. "\\System32\\svchost.exe", windows .. "\\System32\\userinit.exe", windows .. "\\explorer.exe",
+        windows .. "\\System32\\own.dll", windows .. "\\System32\\tool.exe", windows .. "\\System32\\rundll32.exe", programs .. "\\Some Tool\\tool.exe",
+        programs .. "\\Other\\other.dll", programs .. "\\nssm.exe", root .. "\\user\\desktop.ini", root .. "\\user\\note.cmd" }) do put(name) end
+    -- Build a shortcut with a target in Unicode and arguments.
+    --@param target string Path in ASCII.
+    --@param arguments string Arguments in ASCII.
+    --@return string Bytes of the .lnk file.
+    local function link(target, arguments)
+        local info = string.pack("<I4I4I4I4I4I4I4I4", 36, 1, 0, 36, 0, 36, 36 + #target + 1, 0) .. target .. "\0" .. target:gsub(".", "%0\0") .. "\0\0"
+        info = string.pack("<I4", #info + 4) .. info
+        return string.pack("<I4c16I4", 76, "", 1 | 2 | 4 | 32 | 128) .. ("\0"):rep(52) .. string.pack("<I2", 3) .. "abc" .. info
+            .. string.pack("<I2", 2) .. "h\0i\0" .. string.pack("<I2", #arguments) .. arguments:gsub(".", "%0\0")
+    end
+    put(root .. "\\common\\Tool.lnk", link(programs .. "\\Some Tool\\tool.exe", "-tray"))
+    put(root .. "\\common\\Broken.lnk", "L\0\0\0")
+    -- Shortcuts without a stored path name the target with variables or from their own folder.
+    local head = ("\0"):rep(16)
+    put(root .. "\\common\\Env.lnk", string.pack("<I4c16I4", 76, head, 128) .. ("\0"):rep(52) .. string.pack("<I4I4c260", 788, 0xA0000001, "x")
+        .. ("%ProgramFiles%\\nssm.exe"):gsub(".", "%0\0") .. ("\0"):rep(520 - 2 * #"%ProgramFiles%\\nssm.exe") .. "\0\0\0\0")
+    local near = "..\\Program Files\\nssm.exe"
+    put(root .. "\\common\\Near.lnk", string.pack("<I4c16I4", 76, head, 8 | 128) .. ("\0"):rep(52) .. string.pack("<I2", #near) .. near:gsub(".", "%0\0") .. "\0\0\0\0")
+    -- Write a scheduled task.
+    --@param name string Path below the task folder.
+    --@param trigger string Trigger element.
+    --@param command string Program.
+    --@param enabled string|nil Text of the setting.
+    --@return nil No return value.
+    local function task(name, trigger, command, enabled)
+        local text = '<?xml version="1.0" encoding="UTF-16"?><Task xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task"><Triggers><' .. trigger
+            .. "><Enabled>true</Enabled></" .. trigger .. "></Triggers><Settings><Enabled>" .. (enabled or "true")
+            .. "</Enabled></Settings><Actions><Exec><Command>" .. command .. "</Command><Arguments>/a</Arguments></Exec></Actions></Task>"
+        put(windows .. "\\System32\\Tasks\\" .. name, "\xff\xfe" .. text:gsub(".", "%0\0"))
+    end
+    task("Vendor\\Update", "LogonTrigger", programs .. "\\Some Tool\\tool.exe", "false")
+    task("Daily", "CalendarTrigger", programs .. "\\Some Tool\\tool.exe")
+    task("Microsoft\\Windows\\Own", "BootTrigger", "%SystemRoot%\\System32\\tool.exe")
+    local run, folders = "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run", "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Explorer\\"
+    local node, services = "HKLM\\SOFTWARE\\Wow6432Node\\Microsoft\\Windows\\CurrentVersion\\Run", "HKLM\\SYSTEM\\CurrentControlSet\\Services\\"
+    local store = "HKCU\\Software\\Classes\\Local Settings\\Software\\Microsoft\\Windows\\CurrentVersion\\AppModel\\SystemAppData"
+    local keys = {
+        ["HKLM\\" .. run] = { A = programs .. "\\Some Tool\\tool.exe /x", B = "rundll32.exe \"" .. programs .. "\\Other\\other.dll\",Start", C = "gone.exe", D = 5, E = "other.dll /s" },
+        ["HKCU\\" .. run] = { U = "gone.exe" },
+        ["HKCU\\SOFTWARE\\Wow6432Node\\Microsoft\\Windows\\CurrentVersion\\Run"] = { U = "gone.exe", V = "gone2.exe" },
+        [node] = { A = '"%ProgramFiles%\\Some Tool\\tool" -m' },
+        ["HKLM\\" .. folders .. "StartupApproved\\Run"] = { A = "\3\0\0\0", B = "\2\0\0\0" },
+        ["HKLM\\" .. folders .. "StartupApproved\\Run32"] = { A = "\2\0\0\0" },
+        ["HKLM\\" .. folders .. "StartupApproved\\StartupFolder"] = { ["Tool.lnk"] = "\3\0\0\0" },
+        ["HKLM\\" .. folders .. "User Shell Folders"] = { ["Common Startup"] = "%Made%\\common" },
+        ["HKCU\\" .. folders .. "User Shell Folders"] = { Startup = root .. "\\user" },
+        ["HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon"] = { Shell = "explorer.exe, extra.exe", Userinit = windows .. "\\system32\\userinit.exe," },
+        ["HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Windows"] = { AppInit_DLLs = " " },
+        [store] = {}, [store .. "\\Vendor.App_8wekyb3d8bbwe"] = {}, [store .. "\\Vendor.App_8wekyb3d8bbwe\\Start"] = { State = 1 }, [store .. "\\Vendor.App_8wekyb3d8bbwe\\Other"] = {},
+        [services .. "Own\\Parameters"] = { ServiceDll = "%SystemRoot%\\System32\\own.dll" },
+        [services .. "Guest\\Parameters"] = { ServiceDll = programs .. "\\Other\\other.dll" },
+        [services .. "Guest"] = { DelayedAutoStart = 1 },
+        [services .. "Wrapped\\Parameters"] = { Application = "C:\\app\\server.exe", AppParameters = "--port 1" },
+    }
+    local below = { [store] = { "Vendor.App_8wekyb3d8bbwe" }, [store .. "\\Vendor.App_8wekyb3d8bbwe"] = { "Start", "Other" } }
+    local kept = {}
+    local fake = {
+        -- Answer from the made-up registry.
+        --@param path string Key.
+        --@param name string|nil Value name.
+        --@return any Value, or the key without a name, nil when missing.
+        --@return string|nil Message for a missing key.
+        script_reg = function(path, name)
+            local values = keys[path]
+            if name then return values and values[name] end
+            if not values then return nil, "missing" end
+            local types = {}
+            for key, value in pairs(values) do types[key] = type(value) == "string" and "REG_SZ" or "REG_DWORD" end
+            return { keys = below[path] or {}, values = values, types = types }
+        end,
+        -- Name the made-up services.
+        --@param none No arguments.
+        --@return table Services.
+        script_services = function()
+            local host = windows .. "\\system32\\svchost.exe -k netsvcs"
+            return { { name = "Own", display = "Own service", start = "auto", state = "running", path = host }, { name = "Guest", start = "auto", state = "stopped", path = host },
+                { name = "Wrapped", start = "auto", state = "running", pid = 40, path = programs .. "\\nssm.exe" }, { name = "Manual", start = "demand", state = "stopped", path = host } }
+        end,
+        -- Name the made-up processes.
+        --@param none No arguments.
+        --@return table Processes.
+        script_processes = function()
+            return { { path = programs:upper() .. "\\SOME TOOL\\TOOL.EXE", memory = 100 }, { path = programs .. "\\Some Tool\\tool.exe", memory = 20 }, { name = "closed" },
+                { pid = 40, ppid = 4, path = programs .. "\\nssm.exe", memory = 1, start = 10 }, { pid = 41, ppid = 40, memory = 7, start = 11 }, { pid = 42, ppid = 41, memory = 9 },
+                { pid = 43, ppid = 40, memory = 500, start = 9 }, { pid = 50, ppid = 4, path = programs .. "\\nssm.exe", memory = 300 } }
+        end,
+        -- Describe a 64-bit Windows 10.
+        --@param none No arguments.
+        --@return table Version.
+        sys_info = function() return { major = 10, minor = 0, wow64 = true } end,
+        -- Answer the variables of the made-up system.
+        --@param name string Variable.
+        --@return string|nil Value.
+        env_get = function(name) return ({ systemroot = windows, programw6432 = programs, made = root, path = "relative;" .. programs .. "\\Other" })[name:lower()] end,
+    }
+    for name, replacement in pairs(fake) do kept[name], native[name] = native[name], replacement end
+    local pe = {
+        -- Name the maker by the folder.
+        --@param path string Program.
+        --@return table Description.
+        read = function(path) return { version = { CompanyName = path:find("\\Windows\\", 1, true) and "Microsoft Corporation" or "Maker", FileDescription = "About" } } end,
+    }
+    local ok, list = pcall(startup.list, pe, false)
+    local whole, every = pcall(startup.list, pe, true)
+    fake.sys_info = native.sys_info
+    -- Describe Windows XP, which has no such task files.
+    --@param none No arguments.
+    --@return table Version.
+    native.sys_info = function() return { major = 5, minor = 1 } end
+    local early, old = pcall(startup.list, pe, false)
+    for name, original in pairs(kept) do native[name] = original end
+    assert(ok, list)
+    assert(whole, every)
+    assert(early, old)
+    local lines = {}
+    for _, entry in ipairs(list) do
+        lines[#lines + 1] = table.concat({ entry.kind, entry.name, tostring(entry.enabled), entry.missing and "missing" or util.basename(entry.path or "-"), entry.maker or "-",
+            tostring(entry.memory), entry.runs or (entry.delayed and "delayed") or "" }, " ")
+    end
+    equal(table.concat(lines, "\n"), table.concat({
+        "run A false tool.exe Maker 120 ", "run B true other.dll Maker nil ", "run C true missing - nil ", "run E true other.dll Maker nil ", "run A true tool.exe Maker 120 ",
+        "folder Broken.lnk true - - nil ", "folder Env.lnk true nssm.exe Maker 301 ", "folder Near.lnk true nssm.exe Maker 301 ", "folder Tool.lnk false tool.exe Maker 120 ", "logon Shell true explorer.exe Microsoft Corporation nil ",
+        "run U true missing - nil ", "run V true missing - nil ",
+        "folder note.cmd true note.cmd Maker nil ", "app Vendor.App false - - nil ", "service Guest true other.dll Maker nil delayed",
+        "service Wrapped true nssm.exe Maker 17 C:\\app\\server.exe --port 1", "task \\Vendor\\Update false tool.exe Maker 120 " }, "\n"))
+    equal(list[9].command, '"' .. programs .. '\\Some Tool\\tool.exe" -tray')
+    equal(list.windows .. " " .. #every - #list .. " " .. every.windows .. " " .. tostring(list.gaps), "2 2 0 nil")
+    assert(old.gaps:find("scheduled tasks are not read", 1, true) and #old < #list, old.gaps)
+    for key in pairs(list) do assert(math.type(key) == "integer", key) end
+    -- On the real system the list is complete enough to be useful, and the help names every field.
+    local text, failed = tools.lua.run({ workspace = scratch }, { code = [==[
+        local list, more = win.startup(true)
+        assert(more == nil and list.windows == 0)
+        local kinds, fields = {}, {}
+        for _, entry in ipairs(list) do
+            kinds[entry.kind] = (kinds[entry.kind] or 0) + 1
+            assert(type(entry.name) == "string" and type(entry.enabled) == "boolean" and type(entry.where) == "string", entry.name)
+            for field in pairs(entry) do fields[field] = true end
+        end
+        assert(kinds.service > 5, kinds.service)
+        local own = win.startup()
+        assert(own.windows > 0 and #own + own.windows == #list, #own .. " " .. own.windows .. " " .. #list)
+        for field in pairs(fields) do print("field " .. field) end
+    ]==] })
+    assert(not failed and text:find("field command", 1, true), text)
+    -- Without the rights of an administrator a remark on closed task folders follows.
+    for field in text:gmatch("field ([%w_]+)") do
+        assert(require("yaca.agent.scriptlib.manual").win:find("%f[%w_]" .. field .. "%f[^%w_]"), "the help does not mention " .. field)
+    end
+    -- The 32-bit part of the registry has its own programs. Asked for by its name it must not answer with the 64-bit part.
+    if native.sys_info().wow64 then
+        local tail = "Microsoft\\Windows\\CurrentVersion\\Uninstall"
+        -- Name the keys below a key.
+        --@param ... string Arguments of script_reg.
+        --@return string Names, one per line.
+        local function names(...) return table.concat(assert(native.script_reg(...)).keys, "\n") end
+        local narrow = names("HKLM\\SOFTWARE\\" .. tail, nil, "32")
+        equal(names("HKLM\\SOFTWARE\\Wow6432Node\\" .. tail), narrow)
+        equal(names("HKLM/software/wow6432node/" .. tail:gsub("\\", "/")), narrow)
+        assert(narrow ~= names("HKLM\\SOFTWARE\\" .. tail))
+        assert(native.script_reg("HKLM\\SOFTWARE\\Wow6432Node") and native.script_reg("HKCR\\Wow6432Node\\CLSID"))
+    end
 end)
 
 -- Sessions round-trip through the XML mirror, and list() reads titles from the head.
@@ -2050,6 +2764,17 @@ test("four permission modes", function()
     equal(#tools.definitions("readonly", nil, tools.shells(true)), 3)
     equal(#tools.definitions("standard", nil, tools.shells(false)), 9)
     equal(#tools.definitions("standard", nil, { pwsh = "pwsh", powershell = "powershell" }), 11)
+    -- Return what the model reads about the command line tool.
+    --@param shells table Shells found on this computer.
+    --@return string|nil Description sent with a request, or nil when the tool is not offered.
+    local function command_line(shells)
+        for _, definition in ipairs(tools.definitions("standard", nil, shells)) do
+            if definition.name == "exec" then return definition.description end
+        end
+    end
+    assert(command_line({ powershell = "powershell" }):find("to the powershell tool", 1, true))
+    assert(command_line({ pwsh = "pwsh" }):find("to the pwsh tool", 1, true))
+    assert(not command_line({}):find("PowerShell", 1, true), "mentions a tool that is not offered")
     local data = util.join(scratch, "modes-" .. util.hex(native.random_bytes(4)))
     local settings = assert(config.load(data))
     settings.user_rules, settings.user_prompt, settings.default_mode = rules, "a%0A\nb", "user"

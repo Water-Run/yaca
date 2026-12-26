@@ -1,6 +1,6 @@
 /*
 Author: WaterRun
-Date: 2026-12-25
+Date: 2026-12-26
 File: scriptlib_sys.c
 Description: Read-only system inspection for the lua tool: registry values, processes, services, classic event logs, memory and drives, plus DNS lookup, a TCP reachability check and a streaming archive reader over the bundled libarchive. Only Windows 2000 era APIs are imported; newer ones are looked up at run time.
 */
@@ -8,7 +8,11 @@ Description: Read-only system inspection for the lua tool: registry values, proc
 #include "yaca.h"
 #include <tlhelp32.h>
 #include <psapi.h>
+#include <winioctl.h>
+#include <setupapi.h>
+#include <poclass.h>
 #include <errno.h>
+#include <inttypes.h>
 #include <stdio.h>
 #include <string.h>
 #define LIBARCHIVE_STATIC
@@ -19,6 +23,8 @@ Description: Read-only system inspection for the lua tool: registry values, proc
 #define ARCHIVE_BLOCK 65536
 #define EVENT_INSERTS 200
 #define MODULE_CACHE 16
+#define PUBLISHER_CACHE 64
+#define EVENT_IDS 64
 
 #ifndef PROCESS_QUERY_LIMITED_INFORMATION
 #define PROCESS_QUERY_LIMITED_INFORMATION 0x1000
@@ -80,6 +86,208 @@ typedef BOOL (WINAPI *memory_info_fn)(HANDLE process, PPROCESS_MEMORY_COUNTERS c
  * @return ULONGLONG result Milliseconds since the system started.
  */
 typedef ULONGLONG (WINAPI *tick64_fn)(void);
+
+/* Signature of SetupDiGetClassDevsW from setupapi.dll, which is loaded only when it is needed.
+ * @param kind const_GUID* Device interface class.
+ * @param enumerator PCWSTR NULL for every enumerator.
+ * @param parent HWND NULL, since nothing is shown.
+ * @param flags DWORD Which devices to list.
+ * @return HDEVINFO result Device list, or INVALID_HANDLE_VALUE.
+ */
+typedef HDEVINFO (WINAPI *device_list_fn)(const GUID *kind, PCWSTR enumerator, HWND parent, DWORD flags);
+
+/* Signature of SetupDiEnumDeviceInterfaces.
+ * @param list HDEVINFO Device list.
+ * @param device PSP_DEVINFO_DATA NULL for every device.
+ * @param kind const_GUID* Device interface class.
+ * @param index DWORD Zero-based position.
+ * @param item PSP_DEVICE_INTERFACE_DATA Receives the interface.
+ * @return BOOL result Zero after the last interface.
+ */
+typedef BOOL (WINAPI *device_next_fn)(HDEVINFO list, PSP_DEVINFO_DATA device, const GUID *kind, DWORD index,
+                                      PSP_DEVICE_INTERFACE_DATA item);
+
+/* Signature of SetupDiGetDeviceInterfaceDetailW.
+ * @param list HDEVINFO Device list.
+ * @param item PSP_DEVICE_INTERFACE_DATA Interface from the list.
+ * @param detail PSP_DEVICE_INTERFACE_DETAIL_DATA_W Receives the path to open.
+ * @param size DWORD Size of the buffer in bytes.
+ * @param needed PDWORD NULL, or receives the size of the answer.
+ * @param device PSP_DEVINFO_DATA NULL, or receives the device.
+ * @return BOOL result Nonzero on success.
+ */
+typedef BOOL (WINAPI *device_path_fn)(HDEVINFO list, PSP_DEVICE_INTERFACE_DATA item, PSP_DEVICE_INTERFACE_DETAIL_DATA_W detail,
+                                      DWORD size, PDWORD needed, PSP_DEVINFO_DATA device);
+
+/* Signature of SetupDiDestroyDeviceInfoList.
+ * @param list HDEVINFO Device list.
+ * @return BOOL result Nonzero on success.
+ */
+typedef BOOL (WINAPI *device_close_fn)(HDEVINFO list);
+
+/* @struct event_data Content of an event value, a number or a pointer into the same buffer.
+ * @field number ULONGLONG Unsigned number, flags or a FILETIME.
+ * @field integer LONGLONG Signed number.
+ * @field real double Number of double precision.
+ * @field single float Number of single precision.
+ * @field truth BOOL Truth value.
+ * @field text const_WCHAR* Text.
+ * @field guid const_GUID* Identifier.
+ */
+typedef union event_data {
+  ULONGLONG number;
+  LONGLONG integer;
+  double real;
+  float single;
+  BOOL truth;
+  const WCHAR *text;
+  const GUID *guid;
+} event_data;
+
+/* @struct event_value Value of an event as Windows Vista and later return it (EVT_VARIANT).
+ * @field data event_data The value itself, or a pointer into the same buffer.
+ * @field count DWORD Number of elements of an array.
+ * @field type DWORD Type of the value, with bit 7 set for an array.
+ */
+typedef struct event_value {
+  event_data data;
+  DWORD count;
+  DWORD type;
+} event_value;
+
+/* Signature of EvtQuery from wevtapi.dll (Vista and later), like all functions that follow here.
+ * @param session HANDLE NULL for this computer.
+ * @param path LPCWSTR Name of a log or path of a file.
+ * @param query LPCWSTR Filter in XPath.
+ * @param flags DWORD Kind of the path and the direction.
+ * @return HANDLE result Result set, or NULL.
+ */
+typedef HANDLE (WINAPI *event_query_fn)(HANDLE session, LPCWSTR path, LPCWSTR query, DWORD flags);
+
+/* Signature of EvtNext.
+ * @param result HANDLE Result set.
+ * @param size DWORD Number of places for events.
+ * @param events HANDLE* Receives the events.
+ * @param timeout DWORD Time limit in milliseconds.
+ * @param flags DWORD Zero.
+ * @param returned DWORD* Receives the number of events.
+ * @return BOOL result Zero at the end or on failure.
+ */
+typedef BOOL (WINAPI *event_next_fn)(HANDLE result, DWORD size, HANDLE *events, DWORD timeout, DWORD flags, DWORD *returned);
+
+/* Signature of EvtClose.
+ * @param object HANDLE Any object of this interface.
+ * @return BOOL result Nonzero on success.
+ */
+typedef BOOL (WINAPI *event_close_fn)(HANDLE object);
+
+/* Signature of EvtCreateRenderContext.
+ * @param count DWORD Number of paths.
+ * @param paths LPCWSTR* Values to read, NULL for all values of the program.
+ * @param flags DWORD Zero for the given paths, 2 for all values of the program.
+ * @return HANDLE result Context, or NULL.
+ */
+typedef HANDLE (WINAPI *event_context_fn)(DWORD count, LPCWSTR *paths, DWORD flags);
+
+/* Signature of EvtRender.
+ * @param context HANDLE Selects the values.
+ * @param event HANDLE Event.
+ * @param flags DWORD Zero for values.
+ * @param size DWORD Size of the buffer in bytes.
+ * @param buffer PVOID Receives the values and what they point to.
+ * @param used DWORD* Receives the bytes used or needed.
+ * @param count DWORD* Receives the number of values.
+ * @return BOOL result Nonzero on success.
+ */
+typedef BOOL (WINAPI *event_render_fn)(HANDLE context, HANDLE event, DWORD flags, DWORD size, PVOID buffer, DWORD *used,
+                                       DWORD *count);
+
+/* Signature of EvtOpenPublisherMetadata.
+ * @param session HANDLE NULL for this computer.
+ * @param name LPCWSTR Name of the source.
+ * @param file LPCWSTR NULL to use this computer's description of the source.
+ * @param locale LCID Zero for the language of the user.
+ * @param flags DWORD Zero.
+ * @return HANDLE result Description of the source, or NULL.
+ */
+typedef HANDLE (WINAPI *event_publisher_fn)(HANDLE session, LPCWSTR name, LPCWSTR file, LCID locale, DWORD flags);
+
+/* Signature of EvtFormatMessage.
+ * @param publisher HANDLE Description of the source.
+ * @param event HANDLE Event.
+ * @param id DWORD Zero, since the event names its message.
+ * @param count DWORD Zero.
+ * @param values PVOID NULL, since the event has its values.
+ * @param flags DWORD 1 for the message of the event.
+ * @param size DWORD Size of the buffer in characters.
+ * @param buffer LPWSTR Receives the text.
+ * @param used DWORD* Receives the characters used or needed.
+ * @return BOOL result Nonzero on success.
+ */
+typedef BOOL (WINAPI *event_format_fn)(HANDLE publisher, HANDLE event, DWORD id, DWORD count, PVOID values, DWORD flags,
+                                       DWORD size, LPWSTR buffer, DWORD *used);
+
+/* Signature of OpenBackupEventLogW from advapi32.dll, looked up because only a saved log needs it.
+ * @param server LPCWSTR NULL for this computer.
+ * @param path LPCWSTR Path of the file.
+ * @return HANDLE result Open log, or NULL.
+ */
+typedef HANDLE (WINAPI *backup_log_fn)(LPCWSTR server, LPCWSTR path);
+
+/* @struct event_api Functions of wevtapi.dll.
+ * @field query event_query_fn EvtQuery, or NULL before Vista.
+ * @field next event_next_fn EvtNext.
+ * @field close event_close_fn EvtClose.
+ * @field context event_context_fn EvtCreateRenderContext.
+ * @field render event_render_fn EvtRender.
+ * @field publisher event_publisher_fn EvtOpenPublisherMetadata.
+ * @field format event_format_fn EvtFormatMessage.
+ */
+typedef struct event_api {
+  event_query_fn query;
+  event_next_fn next;
+  event_close_fn close;
+  event_context_fn context;
+  event_render_fn render;
+  event_publisher_fn publisher;
+  event_format_fn format;
+} event_api;
+
+/* @struct event_publisher Description of an event source, kept during one call.
+ * @field name WCHAR[256] Name of the source.
+ * @field handle HANDLE Description, or NULL when Windows has none.
+ */
+typedef struct event_publisher {
+  WCHAR name[256];
+  HANDLE handle;
+} event_publisher;
+
+/* @struct event_filter What a script wants to see of a log.
+ * @field log WCHAR* Name of a log or path of a saved one, owned by the caller.
+ * @field file int Nonzero for a path.
+ * @field source WCHAR* Source name, or NULL for all.
+ * @field levels const_char* Comma-separated level names, or NULL for all.
+ * @field max lua_Integer Largest number of events returned.
+ * @field scan lua_Integer Largest number of events looked at through the older interface.
+ * @field since lua_Integer First second, or zero.
+ * @field before lua_Integer Second at which the period ends, or zero.
+ * @field limit DWORD Milliseconds after which the search ends, INFINITE for none.
+ * @field ids lua_Integer[EVENT_IDS] Event ids.
+ * @field id_count int Number of ids, zero for all.
+ */
+typedef struct event_filter {
+  WCHAR *log;
+  int file;
+  WCHAR *source;
+  const char *levels;
+  lua_Integer max;
+  lua_Integer scan;
+  lua_Integer since;
+  lua_Integer before;
+  DWORD limit;
+  lua_Integer ids[EVENT_IDS];
+  int id_count;
+} event_filter;
 
 /* @struct script_archive One archive file opened for streaming reads.
  * @field archive struct_archive* libarchive reader, or NULL after close.
@@ -236,9 +444,35 @@ static const char *registry_type(DWORD type)
   return type < sizeof(names) / sizeof(names[0]) ? names[type] : "REG_UNKNOWN";
 }
 
+/* Take the name of the 32-bit part out of a key path. Windows before 7 ignores that name when a 32-bit process asks for the
+ * 64-bit view, and answers with the 64-bit key.
+ * @param path WCHAR* Path below the root, shortened in place.
+ * @return int result Nonzero when the path named the 32-bit part.
+ */
+static int strip_wow_node(WCHAR *path)
+{
+  static const WCHAR node[] = L"Wow6432Node";
+  const size_t length = sizeof(node) / sizeof(node[0]) - 1;
+  for (WCHAR *part = path; part; part = wcschr(part, L'\\')) {
+    if (*part == L'\\') ++part;
+    WCHAR *end = wcschr(part, L'\\');
+    if (!end) end = part + wcslen(part);
+    WCHAR kept = *end;
+    *end = 0;
+    int found = (size_t)(end - part) == length && !lstrcmpiW(part, node);
+    *end = kept;
+    if (!found) continue;
+    if (kept) memmove(part, end + 1, (wcslen(end + 1) + 1) * sizeof(WCHAR));
+    else part[part > path ? -1 : 0] = 0;
+    return 1;
+  }
+  return 0;
+}
+
 /* Lua: script_reg(path, name, view) reads one value, or lists a key.
  * @param L lua_State* Key path, optional value name ("" is the default value) and view: nil or "64"
- *          for the native view (64-bit keys on 64-bit Windows), "32" for the 32-bit view.
+ *          for the native view (64-bit keys on 64-bit Windows), "32" for the 32-bit view. A path through
+ *          Wow6432Node means the 32-bit view as well.
  * @return int result With a name, 2: value and type name. Without, 1: {keys = {...}, values = {name = value},
  *         types = {name = type}}. On failure, 2: nil and a message.
  * @error Raises for an unknown root, view or invalid text.
@@ -251,7 +485,6 @@ static int l_registry(lua_State *L)
   const char *view = luaL_optstring(L, 3, "64");
   luaL_argcheck(L, !strcmp(view, "64") || !strcmp(view, "32"), 3, "view must be \"64\" or \"32\"");
   REGSAM sam = KEY_QUERY_VALUE | (has_name ? 0 : KEY_ENUMERATE_SUB_KEYS);
-  if (under_wow64()) sam |= view[0] == '6' ? KEY_WOW64_64KEY : KEY_WOW64_32KEY;
   size_t name_size = 0;
   const char *name_text = has_name ? luaL_checklstring(L, 2, &name_size) : NULL;
   WCHAR *name = has_name ? yaca_wide(name_text, name_size) : NULL;
@@ -262,6 +495,7 @@ static int l_registry(lua_State *L)
     return luaL_error(L, "registry: invalid key or value name text");
   }
   for (WCHAR *c = subkey; *c; ++c) if (*c == L'/') *c = L'\\';
+  if (under_wow64()) sam |= strip_wow_node(subkey) || view[0] == '3' ? KEY_WOW64_32KEY : KEY_WOW64_64KEY;
   HKEY key;
   LONG status = RegOpenKeyExW(root, subkey, 0, sam, &key);
   free(subkey);
@@ -428,7 +662,7 @@ static const char *service_state(DWORD state)
   return state < sizeof(names) / sizeof(names[0]) ? names[state] : "unknown";
 }
 
-/* Add start type, executable path and account of one service to the table on top of the stack.
+/* Add start type, executable path, account and dependencies of one service to the table on top of the stack.
  * @param L lua_State* Lua state with the service table on top.
  * @param manager SC_HANDLE Open service control manager.
  * @param name const_WCHAR* Service name.
@@ -453,6 +687,13 @@ static void service_config(lua_State *L, SC_HANDLE manager, const WCHAR *name)
       yaca_push_wide(L, config->lpServiceStartName, -1);
       lua_setfield(L, -2, "account");
     }
+    lua_newtable(L);
+    lua_Integer count = 0;
+    for (const WCHAR *other = config->lpDependencies; other && *other; other += wcslen(other) + 1) {
+      yaca_push_wide(L, other, -1);
+      lua_rawseti(L, -2, ++count);
+    }
+    lua_setfield(L, -2, "depends");
   }
   free(config);
   CloseServiceHandle(service);
@@ -460,7 +701,8 @@ static void service_config(lua_State *L, SC_HANDLE manager, const WCHAR *name)
 
 /* Lua: script_services(drivers) lists Win32 services, optionally with drivers.
  * @param L lua_State* Optional flag that also lists kernel and file system drivers.
- * @return int result 1: array of {name, display, state, pid, kind, start, path, account}, or 2: nil and a message.
+ * @return int result 1: array of {name, display, state, pid, kind, start, path, account, depends}, where depends lists
+ *         the names of services, and of groups with a plus sign, that have to run first; or 2: nil and a message.
  */
 static int l_services(lua_State *L)
 {
@@ -482,7 +724,7 @@ static int l_services(lua_State *L)
     }
     ENUM_SERVICE_STATUS_PROCESSW *items = (ENUM_SERVICE_STATUS_PROCESSW *)buffer;
     for (DWORD i = 0; buffer && i < returned; ++i) {
-      lua_createtable(L, 0, 8);
+      lua_createtable(L, 0, 9);
       yaca_push_wide(L, items[i].lpServiceName, -1);
       lua_setfield(L, -2, "name");
       yaca_push_wide(L, items[i].lpDisplayName, -1);
@@ -657,42 +899,56 @@ static const char *event_type(WORD type)
   case EVENTLOG_INFORMATION_TYPE: return "information";
   case EVENTLOG_AUDIT_SUCCESS: return "audit_success";
   case EVENTLOG_AUDIT_FAILURE: return "audit_failure";
-  default: return "success";
+  default: return "information";
   }
 }
 
-/* Lua: script_events(log, max, scan, since, types, source, id) reads a classic event log, newest first.
- * @param L lua_State* Log name (Application, System, Security or another classic log), maximum records
- *          returned, maximum records examined, earliest epoch second (0 for none), comma-separated type
- *          names or nil, source name or nil (case-insensitive) and event id or nil.
- * @return int result 1: array of {record, time, type, source, id, category, computer, message, strings},
- *         or 2: nil and a message.
- * @effect Loads the sources' message files as data while formatting.
- * @error Raises for invalid text.
+/* Tell whether a script asked for an event id.
+ * @param filter const_event_filter* Request.
+ * @param id lua_Integer Id of the event.
+ * @return int result Nonzero for a listed id, or without a list.
  */
-static int l_events(lua_State *L)
+static int event_id_listed(const event_filter *filter, lua_Integer id)
 {
-  size_t log_size = 0, source_size = 0;
-  const char *log_text = luaL_checklstring(L, 1, &log_size);
-  lua_Integer max = luaL_optinteger(L, 2, 50), scan = luaL_optinteger(L, 3, 20000);
-  lua_Integer since = luaL_optinteger(L, 4, 0);
-  const char *types = luaL_optstring(L, 5, NULL);
-  const char *source_text = luaL_optlstring(L, 6, NULL, &source_size);
-  lua_Integer id = luaL_optinteger(L, 7, -1);
-  WCHAR *log = yaca_wide(log_text, log_size);
-  WCHAR *source = source_text ? yaca_wide(source_text, source_size) : NULL;
-  if (!log || (source_text && !source) || strlen(log_text) != log_size) {
-    free(log);
-    free(source);
-    return luaL_error(L, "events: invalid log or source name text");
+  for (int i = 0; i < filter->id_count; ++i) if (filter->ids[i] == id) return 1;
+  return filter->id_count == 0;
+}
+
+/* Tell whether the registry knows a classic log. Windows opens the Application log in place of an unknown one.
+ * @param name const_WCHAR* Name of the log.
+ * @return int result Nonzero for a known log.
+ */
+static int classic_log_known(const WCHAR *name)
+{
+  WCHAR path[320];
+  HKEY key;
+  if (wcslen(name) > 255) return 0;
+  wsprintfW(path, L"SYSTEM\\CurrentControlSet\\Services\\EventLog\\%s", name);
+  if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, path, 0, KEY_QUERY_VALUE, &key) != ERROR_SUCCESS) return 0;
+  RegCloseKey(key);
+  return 1;
+}
+
+/* Read events through the interface that every Windows has. It knows the classic logs only.
+ * @param L lua_State* Lua state.
+ * @param filter const_event_filter* Request.
+ * @return int result 1: array of events, 2: such an array and the second reached when time ran out, or nil and a message.
+ * @effect Loads the sources' message files as data while formatting.
+ */
+static int classic_events(lua_State *L, const event_filter *filter)
+{
+  HANDLE handle;
+  DWORD begun = GetTickCount(), reached = 0;
+  int late = 0;
+  if (!filter->file && !classic_log_known(filter->log)) return yaca_push_win_error(L, "OpenEventLog", ERROR_FILE_NOT_FOUND);
+  if (filter->file) {
+    backup_log_fn open_file = (backup_log_fn)(void *)GetProcAddress(GetModuleHandleW(L"advapi32.dll"), "OpenBackupEventLogW");
+    handle = open_file ? open_file(NULL, filter->log) : NULL;
+  } else {
+    handle = OpenEventLogW(NULL, filter->log);
   }
-  HANDLE handle = OpenEventLogW(NULL, log);
-  if (!handle) {
-    DWORD error = GetLastError();
-    free(log);
-    free(source);
-    return yaca_push_win_error(L, "OpenEventLog", error);
-  }
+  if (!handle) return yaca_push_win_error(L, "OpenEventLog", GetLastError());
+  const WCHAR *home = filter->file ? L"System" : filter->log;
   DWORD capacity = 65536, read = 0, needed = 0;
   BYTE *buffer = malloc(capacity);
   message_module *cache = calloc(MODULE_CACHE, sizeof(*cache));
@@ -704,6 +960,10 @@ static int l_events(lua_State *L)
   int finished = !buffer || !cache;
   if (finished) error = ERROR_NOT_ENOUGH_MEMORY;
   while (!finished) {
+    if (filter->limit != INFINITE && GetTickCount() - begun >= filter->limit) {
+      late = 1;
+      break;
+    }
     if (!ReadEventLogW(handle, EVENTLOG_SEQUENTIAL_READ | EVENTLOG_BACKWARDS_READ, 0, buffer, capacity, &read, &needed)) {
       error = GetLastError();
       if (error == ERROR_INSUFFICIENT_BUFFER && needed > capacity) {
@@ -723,20 +983,25 @@ static int l_events(lua_State *L)
       EVENTLOGRECORD *record = (EVENTLOGRECORD *)(buffer + offset);
       if (record->Length < sizeof(EVENTLOGRECORD) || offset + record->Length > read) { finished = 1; break; }
       offset += record->Length;
-      if (++examined > scan || (since > 0 && (lua_Integer)record->TimeGenerated < since)) { finished = 1; break; }
+      reached = record->TimeGenerated;
+      if (++examined > filter->scan || (filter->since > 0 && (lua_Integer)record->TimeGenerated < filter->since)) {
+        finished = 1;
+        break;
+      }
       const WCHAR *name = (const WCHAR *)(record + 1);
       const char *kind = event_type(record->EventType);
-      if (types && !event_type_listed(types, kind)) continue;
-      if (id >= 0 && (lua_Integer)(record->EventID & 0xffff) != id) continue;
-      if (source && lstrcmpiW(name, source)) continue;
+      if (filter->before > 0 && (lua_Integer)record->TimeGenerated >= filter->before) continue;
+      if (filter->levels && !event_type_listed(filter->levels, kind)) continue;
+      if (!event_id_listed(filter, (lua_Integer)(record->EventID & 0xffff))) continue;
+      if (filter->source && lstrcmpiW(name, filter->source)) continue;
       const WCHAR *computer = name + wcslen(name) + 1;
-      lua_createtable(L, 0, 9);
+      lua_createtable(L, 0, 10);
       lua_pushinteger(L, (lua_Integer)record->RecordNumber);
       lua_setfield(L, -2, "record");
       lua_pushinteger(L, (lua_Integer)record->TimeGenerated);
       lua_setfield(L, -2, "time");
       lua_pushstring(L, kind);
-      lua_setfield(L, -2, "type");
+      lua_setfield(L, -2, "level");
       yaca_push_wide(L, name, -1);
       lua_setfield(L, -2, "source");
       lua_pushinteger(L, (lua_Integer)(record->EventID & 0xffff));
@@ -756,10 +1021,10 @@ static int l_events(lua_State *L)
         text += wcslen(text) + 1;
       }
       lua_setfield(L, -2, "strings");
-      push_event_message(L, message_modules(cache, &used, log, name), record->EventID, inserts);
+      push_event_message(L, message_modules(cache, &used, home, name), record->EventID, inserts);
       lua_setfield(L, -2, "message");
       lua_rawseti(L, -2, ++count);
-      if (count >= max) finished = 1;
+      if (count >= filter->max) finished = 1;
     }
   }
   CloseEventLog(handle);
@@ -767,13 +1032,386 @@ static int l_events(lua_State *L)
     for (int j = 0; j < 4; ++j) if (cache[i].modules[j]) FreeLibrary(cache[i].modules[j]);
   free(cache);
   free(buffer);
-  free(log);
-  free(source);
   if (error != ERROR_SUCCESS && count == 0) {
     lua_pop(L, 1);
     return yaca_push_win_error(L, "ReadEventLog", error);
   }
-  return 1;
+  if (late) lua_pushinteger(L, (lua_Integer)reached);
+  return late ? 2 : 1;
+}
+
+/* Load the event interface of Vista and later.
+ * @param none No arguments.
+ * @return const_event_api* result Functions, or NULL on older systems.
+ * @effect Loads wevtapi.dll on first use and keeps it.
+ */
+static const event_api *newer_events(void)
+{
+  static event_api api;
+  static int state = 0;
+  if (!state) {
+    HMODULE module = system_module(L"wevtapi.dll");
+    state = -1;
+    if (module) {
+      api.query = (event_query_fn)(void *)GetProcAddress(module, "EvtQuery");
+      api.next = (event_next_fn)(void *)GetProcAddress(module, "EvtNext");
+      api.close = (event_close_fn)(void *)GetProcAddress(module, "EvtClose");
+      api.context = (event_context_fn)(void *)GetProcAddress(module, "EvtCreateRenderContext");
+      api.render = (event_render_fn)(void *)GetProcAddress(module, "EvtRender");
+      api.publisher = (event_publisher_fn)(void *)GetProcAddress(module, "EvtOpenPublisherMetadata");
+      api.format = (event_format_fn)(void *)GetProcAddress(module, "EvtFormatMessage");
+      if (api.query && api.next && api.close && api.context && api.render && api.publisher && api.format) state = 1;
+    }
+  }
+  return state > 0 ? &api : NULL;
+}
+
+/* Read values of an event into a buffer that grows as needed.
+ * @param api const_event_api* Event interface.
+ * @param context HANDLE Selects the values.
+ * @param event HANDLE Event.
+ * @param buffer event_value** Buffer from malloc, replaced when it is too small. The caller frees it.
+ * @param size DWORD* Size of the buffer in bytes, updated with it.
+ * @return DWORD result Number of values, zero on failure.
+ */
+static DWORD event_values(const event_api *api, HANDLE context, HANDLE event, event_value **buffer, DWORD *size)
+{
+  DWORD used = 0, count = 0;
+  if (api->render(context, event, 0, *size, *buffer, &used, &count)) return count;
+  if (GetLastError() != ERROR_INSUFFICIENT_BUFFER || used <= *size) return 0;
+  event_value *larger = realloc(*buffer, used);
+  if (!larger) return 0;
+  *buffer = larger;
+  *size = used;
+  return api->render(context, event, 0, *size, *buffer, &used, &count) ? count : 0;
+}
+
+/* Push a value of an event as text.
+ * @param L lua_State* Lua state receiving a string.
+ * @param value const_event_value* Value.
+ * @return void result Pushes the text, empty for binary data, arrays and missing values.
+ */
+static void push_event_value(lua_State *L, const event_value *value)
+{
+  char text[64];
+  text[0] = 0;
+  switch (value->type) {
+  case 1:
+    if (value->data.text) { yaca_push_wide(L, value->data.text, -1); return; }
+    break;
+  case 3: snprintf(text, sizeof(text), "%d", (int)(signed char)value->data.number); break;
+  case 4: snprintf(text, sizeof(text), "%u", (unsigned)(BYTE)value->data.number); break;
+  case 5: snprintf(text, sizeof(text), "%d", (int)(SHORT)value->data.number); break;
+  case 6: snprintf(text, sizeof(text), "%u", (unsigned)(WORD)value->data.number); break;
+  case 7: snprintf(text, sizeof(text), "%ld", (long)(LONG)value->data.number); break;
+  case 8: case 16: snprintf(text, sizeof(text), "%lu", (unsigned long)(DWORD)value->data.number); break;
+  case 9: snprintf(text, sizeof(text), "%" PRId64, (int64_t)value->data.integer); break;
+  case 10: snprintf(text, sizeof(text), "%" PRIu64, (uint64_t)value->data.number); break;
+  case 11: snprintf(text, sizeof(text), "%g", (double)value->data.single); break;
+  case 12: snprintf(text, sizeof(text), "%g", value->data.real); break;
+  case 13: snprintf(text, sizeof(text), "%s", value->data.truth ? "true" : "false"); break;
+  case 15:
+    if (value->data.guid) {
+      const GUID *g = value->data.guid;
+      snprintf(text, sizeof(text), "{%08lx-%04x-%04x-%02x%02x-%02x%02x%02x%02x%02x%02x}", (unsigned long)g->Data1,
+               g->Data2, g->Data3, g->Data4[0], g->Data4[1], g->Data4[2], g->Data4[3], g->Data4[4], g->Data4[5],
+               g->Data4[6], g->Data4[7]);
+    }
+    break;
+  case 17: {
+    FILETIME time = { (DWORD)value->data.number, (DWORD)(value->data.number >> 32) };
+    SYSTEMTIME parts;
+    if (FileTimeToSystemTime(&time, &parts))
+      snprintf(text, sizeof(text), "%04u-%02u-%02uT%02u:%02u:%02uZ", parts.wYear, parts.wMonth, parts.wDay, parts.wHour,
+               parts.wMinute, parts.wSecond);
+    break;
+  }
+  case 20: snprintf(text, sizeof(text), "0x%lx", (unsigned long)(DWORD)value->data.number); break;
+  case 21: snprintf(text, sizeof(text), "0x%" PRIx64, (uint64_t)value->data.number); break;
+  default: break;
+  }
+  lua_pushstring(L, text);
+}
+
+/* Name the level of an event.
+ * @param level const_event_value* Level number.
+ * @param keywords const_event_value* Keywords, which tell the result of an audit.
+ * @return const_char* result "critical", "error", "warning", "information", "verbose", "audit_success" or "audit_failure".
+ */
+static const char *event_level(const event_value *level, const event_value *keywords)
+{
+  ULONGLONG marks = keywords->type ? keywords->data.number : 0;
+  if (marks & 0x0010000000000000ULL) return "audit_failure";
+  if (marks & 0x0020000000000000ULL) return "audit_success";
+  switch (level->type ? (BYTE)level->data.number : 0) {
+  case 1: return "critical";
+  case 2: return "error";
+  case 3: return "warning";
+  case 5: return "verbose";
+  default: return "information";
+  }
+}
+
+/* Add a point in time to a query.
+ * @param query WCHAR* Query so far.
+ * @param size int Size of the buffer in characters.
+ * @param relation const_WCHAR* Comparison as XPath writes it.
+ * @param seconds lua_Integer Seconds since 1970-01-01 UTC, or zero for no condition.
+ * @return void result Appends one condition with " and " before it.
+ */
+static void add_event_time(WCHAR *query, int size, const WCHAR *relation, lua_Integer seconds)
+{
+  ULARGE_INTEGER ticks;
+  FILETIME time;
+  SYSTEMTIME parts;
+  int length = (int)wcslen(query);
+  if (seconds <= 0 || seconds > 32503680000LL || length + 128 > size) return;
+  ticks.QuadPart = ((ULONGLONG)seconds + 11644473600ULL) * 10000000ULL;
+  time.dwLowDateTime = ticks.LowPart;
+  time.dwHighDateTime = ticks.HighPart;
+  if (!FileTimeToSystemTime(&time, &parts)) return;
+  wsprintfW(query + length, L" and TimeCreated[@SystemTime%s'%04u-%02u-%02uT%02u:%02u:%02u.000Z']", relation, parts.wYear,
+            parts.wMonth, parts.wDay, parts.wHour, parts.wMinute, parts.wSecond);
+}
+
+/* Write the query for a request. Windows finds the events much faster than this process, which checks them again.
+ * @param filter const_event_filter* Request.
+ * @param plain int Nonzero to select by time only, because Windows accepts a limited number of conditions.
+ * @param query WCHAR[1024] Receives the query.
+ * @return void result Replaces the buffer.
+ */
+static void write_event_query(const event_filter *filter, int plain, WCHAR *query)
+{
+  static const char *const names[] = { "critical", "error", "warning", "information", "verbose" };
+  static const WCHAR *const numbers[] = { L"Level=1", L"Level=1 or Level=2", L"Level=3", L"Level=0 or Level=4", L"Level=5" };
+  int started = 0;
+  lstrcpyW(query, L"*[System[EventID>=0");
+  add_event_time(query, 1024, L">=", filter->since);
+  add_event_time(query, 1024, L"<", filter->before);
+  if (!plain && filter->id_count > 0 && filter->id_count <= 10) {
+    for (int i = 0; i < filter->id_count; ++i)
+      wsprintfW(query + wcslen(query), L"%sEventID=%u", i ? L" or " : L" and (", (unsigned)(WORD)filter->ids[i]);
+    lstrcatW(query, L")");
+  }
+  /* The result of an audit is not a level. */
+  if (!plain && filter->levels && !strstr(filter->levels, "audit")) {
+    for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); ++i) {
+      if (!event_type_listed(filter->levels, names[i])) continue;
+      lstrcatW(query, started ? L" or " : L" and (");
+      lstrcatW(query, numbers[i]);
+      started = 1;
+    }
+    if (started) lstrcatW(query, L")");
+  }
+  lstrcatW(query, L"]]");
+}
+
+/* Find or open the description of an event source.
+ * @param api const_event_api* Event interface.
+ * @param cache event_publisher* PUBLISHER_CACHE places, zeroed before the first call.
+ * @param used int* Number of sources opened so far, updated. The oldest one gives way when the cache is full.
+ * @param name const_WCHAR* Name of the source.
+ * @return HANDLE result Description, or NULL when Windows has none.
+ * @effect Opens the description. The caller closes what the cache holds.
+ */
+static HANDLE event_source(const event_api *api, event_publisher *cache, int *used, const WCHAR *name)
+{
+  int filled = *used < PUBLISHER_CACHE ? *used : PUBLISHER_CACHE;
+  for (int i = 0; i < filled; ++i) if (!wcsncmp(cache[i].name, name, 255)) return cache[i].handle;
+  event_publisher *slot = &cache[(*used)++ % PUBLISHER_CACHE];
+  if (slot->handle) api->close(slot->handle);
+  lstrcpynW(slot->name, name, 256);
+  slot->handle = api->publisher(NULL, name, NULL, 0, 0);
+  return slot->handle;
+}
+
+/* Read events through the interface of Vista and later, which knows every log and the message of every source.
+ * @param L lua_State* Lua state.
+ * @param filter const_event_filter* Request.
+ * @param api const_event_api* Event interface.
+ * @return int result 1: array of events, 2: such an array and the second reached when time ran out, or nil and a message.
+ */
+static int modern_events(lua_State *L, const event_filter *filter, const event_api *api)
+{
+  static LPCWSTR paths[] = { L"Event/System/Provider/@Name", L"Event/System/Provider/@EventSourceName", L"Event/System/EventID",
+                             L"Event/System/Level", L"Event/System/Task", L"Event/System/Keywords",
+                             L"Event/System/TimeCreated/@SystemTime", L"Event/System/EventRecordID", L"Event/System/Computer" };
+  WCHAR query[1024];
+  HANDLE result = NULL;
+  DWORD begun = GetTickCount();
+  lua_Integer reached = 0;
+  int late = 0;
+  for (int plain = 0; plain < 2 && !result && (!plain || GetLastError() == 15001); ++plain) {
+    write_event_query(filter, plain, query);
+    result = api->query(NULL, filter->log, query, (filter->file ? 2u : 1u) | 0x200u);
+  }
+  if (!result) return yaca_push_win_error(L, "EvtQuery", GetLastError());
+  HANDLE head = api->context(sizeof(paths) / sizeof(paths[0]), paths, 0), body = api->context(0, NULL, 2);
+  event_publisher *cache = calloc(PUBLISHER_CACHE, sizeof(*cache));
+  DWORD head_size = 4096, body_size = 8192, text_size = 4096, error = ERROR_SUCCESS;
+  event_value *system = malloc(head_size), *values = malloc(body_size);
+  WCHAR *text = malloc(text_size * sizeof(WCHAR));
+  int used = 0;
+  lua_Integer count = 0;
+  lua_newtable(L);
+  if (!head || !body || !cache || !system || !values || !text) error = ERROR_NOT_ENOUGH_MEMORY;
+  while (error == ERROR_SUCCESS && count < filter->max) {
+    HANDLE events[32];
+    DWORD returned = 0, spent = GetTickCount() - begun;
+    if (filter->limit != INFINITE && spent >= filter->limit) {
+      late = 1;
+      break;
+    }
+    if (!api->next(result, 32, events, filter->limit == INFINITE ? INFINITE : filter->limit - spent, 0, &returned)) {
+      error = GetLastError();
+      if (error == ERROR_TIMEOUT) {
+        error = ERROR_SUCCESS;
+        late = 1;
+      }
+      break;
+    }
+    for (DWORD i = 0; i < returned; ++i) {
+      HANDLE event = events[i];
+      if (count < filter->max && event_values(api, head, event, &system, &head_size) == 9 && system[0].type == 1) {
+        const WCHAR *name = system[0].data.text;
+        const WCHAR *alias = system[1].type == 1 ? system[1].data.text : NULL;
+        const char *level = event_level(&system[3], &system[5]);
+        lua_Integer id = system[2].type ? (WORD)system[2].data.number : 0;
+        int wanted = event_id_listed(filter, id);
+        reached = (lua_Integer)(system[6].data.number / 10000000ULL) - 11644473600LL;
+        if (wanted && filter->levels)
+          wanted = event_type_listed(filter->levels, level) || (!strcmp(level, "critical") && event_type_listed(filter->levels, "error"));
+        if (wanted && filter->source)
+          wanted = !lstrcmpiW(name, filter->source) || (alias && !lstrcmpiW(alias, filter->source));
+        if (wanted) {
+          lua_createtable(L, 0, 10);
+          lua_pushinteger(L, (lua_Integer)system[7].data.integer);
+          lua_setfield(L, -2, "record");
+          FILETIME time = { (DWORD)system[6].data.number, (DWORD)(system[6].data.number >> 32) };
+          push_filetime(L, &time);
+          lua_setfield(L, -2, "time");
+          lua_pushstring(L, level);
+          lua_setfield(L, -2, "level");
+          yaca_push_wide(L, name, -1);
+          lua_setfield(L, -2, "source");
+          lua_pushinteger(L, id);
+          lua_setfield(L, -2, "id");
+          lua_pushinteger(L, system[4].type ? (lua_Integer)(WORD)system[4].data.number : 0);
+          lua_setfield(L, -2, "category");
+          push_event_value(L, &system[8]);
+          lua_setfield(L, -2, "computer");
+          HANDLE source = event_source(api, cache, &used, name);
+          DWORD strings = event_values(api, body, event, &values, &body_size);
+          lua_createtable(L, (int)strings, 0);
+          for (DWORD j = 0; j < strings; ++j) {
+            push_event_value(L, &values[j]);
+            lua_rawseti(L, -2, (lua_Integer)j + 1);
+          }
+          lua_setfield(L, -2, "strings");
+          DWORD length = 0;
+          BOOL ok = source && api->format(source, event, 0, 0, NULL, 1, text_size, text, &length);
+          DWORD problem = ok ? ERROR_SUCCESS : GetLastError();
+          if (source && !ok && length > text_size) {
+            WCHAR *larger = realloc(text, (size_t)length * sizeof(WCHAR));
+            if (larger) {
+              text = larger;
+              text_size = length;
+              ok = api->format(source, event, 0, 0, NULL, 1, text_size, text, &length);
+              problem = ok ? ERROR_SUCCESS : GetLastError();
+            }
+          }
+          /* The text is there although a value or parameter in it could not be resolved. */
+          if (source && (ok || (problem >= 15029 && problem <= 15031)) && length > 1 && length <= text_size) {
+            while (length > 0 && (!text[length - 1] || text[length - 1] == L'\r' || text[length - 1] == L'\n' || text[length - 1] == L' '))
+              --length;
+            yaca_push_wide(L, text, (int)length);
+            lua_setfield(L, -2, "message");
+          }
+          lua_rawseti(L, -2, ++count);
+        }
+      }
+      api->close(event);
+    }
+  }
+  for (int i = 0; cache && i < PUBLISHER_CACHE; ++i) if (cache[i].handle) api->close(cache[i].handle);
+  if (head) api->close(head);
+  if (body) api->close(body);
+  api->close(result);
+  free(cache);
+  free(system);
+  free(values);
+  free(text);
+  if (error != ERROR_SUCCESS && error != ERROR_NO_MORE_ITEMS && count == 0) {
+    lua_pop(L, 1);
+    return yaca_push_win_error(L, "EvtNext", error);
+  }
+  if (late) lua_pushinteger(L, reached);
+  return late ? 2 : 1;
+}
+
+/* Read a whole number from a table of options.
+ * @param L lua_State* Lua state.
+ * @param index int Position of the table.
+ * @param name const_char* Field.
+ * @param fallback lua_Integer Value of a missing field.
+ * @return lua_Integer result The number.
+ */
+static lua_Integer option_integer(lua_State *L, int index, const char *name, lua_Integer fallback)
+{
+  int known = 0;
+  lua_getfield(L, index, name);
+  lua_Integer value = lua_tointegerx(L, -1, &known);
+  lua_pop(L, 1);
+  return known ? value : fallback;
+}
+
+/* Lua: script_events(log, options) reads an event log, newest first.
+ * @param L lua_State* Name of a log or path of a saved one, and a table with max (50), scan (20000), since and before in
+ *          epoch seconds, levels (comma-separated names), source, ids (list), limit (milliseconds), file (true for a path) and
+ *          classic (true to use the older interface on any system).
+ * @return int result 1: array of {record, time, level, source, id, category, computer, strings, message}, where message is
+ *         missing if Windows has no text; 2: such an array and the second reached when the limit ended the search, zero if
+ *         unknown; or 2: nil and a message.
+ * @error Raises for invalid text or a missing table.
+ */
+static int l_events(lua_State *L)
+{
+  size_t log_size = 0, source_size = 0;
+  const char *log = luaL_checklstring(L, 1, &log_size);
+  luaL_checktype(L, 2, LUA_TTABLE);
+  lua_settop(L, 2);
+  event_filter filter;
+  memset(&filter, 0, sizeof(filter));
+  filter.max = option_integer(L, 2, "max", 50);
+  filter.scan = option_integer(L, 2, "scan", 20000);
+  filter.since = option_integer(L, 2, "since", 0);
+  filter.before = option_integer(L, 2, "before", 0);
+  lua_Integer limit = option_integer(L, 2, "limit", -1);
+  filter.limit = limit < 0 || limit >= 0x7fffffff ? INFINITE : (DWORD)limit;
+  lua_getfield(L, 2, "ids");
+  for (int i = 1; lua_istable(L, -1) && filter.id_count < EVENT_IDS; ++i) {
+    if (lua_rawgeti(L, -1, i) == LUA_TNIL) { lua_pop(L, 1); break; }
+    filter.ids[filter.id_count++] = lua_tointeger(L, -1);
+    lua_pop(L, 1);
+  }
+  lua_getfield(L, 2, "file");
+  filter.file = lua_toboolean(L, -1);
+  lua_getfield(L, 2, "classic");
+  int classic = lua_toboolean(L, -1);
+  lua_getfield(L, 2, "levels");
+  filter.levels = lua_tostring(L, -1);
+  lua_getfield(L, 2, "source");
+  const char *source = lua_tolstring(L, -1, &source_size);
+  filter.log = yaca_wide(log, log_size);
+  filter.source = source ? yaca_wide(source, source_size) : NULL;
+  int results = 0;
+  if (filter.log && (!source || filter.source) && strlen(log) == log_size) {
+    const event_api *api = classic ? NULL : newer_events();
+    results = api ? modern_events(L, &filter, api) : classic_events(L, &filter);
+  }
+  free(filter.log);
+  free(filter.source);
+  return results ? results : luaL_error(L, "events: invalid log or source name text");
 }
 
 /* System ---------------------------------------------------------------------------------------------- */
@@ -847,20 +1485,198 @@ static int l_win_info(lua_State *L)
   return 1;
 }
 
-/* Lua: script_drives() describes each logical drive without waiting for missing media.
+/* Signature of DeviceIoControl from kernel32.dll.
+ * @param device HANDLE Open device.
+ * @param code DWORD Request.
+ * @param question void* Input of the request.
+ * @param question_size DWORD Size of the input in bytes.
+ * @param answer void* Receives the output.
+ * @param answer_size DWORD Size of the output in bytes.
+ * @param length DWORD* Receives the number of bytes written.
+ * @param later OVERLAPPED* NULL to wait for the end.
+ * @return BOOL result Nonzero on success.
+ */
+typedef BOOL (WINAPI *device_control_fn)(HANDLE device, DWORD code, void *question, DWORD question_size, void *answer,
+                                         DWORD answer_size, DWORD *length, OVERLAPPED *later);
+
+/* Signature of GetSystemPowerStatus from kernel32.dll.
+ * @param status SYSTEM_POWER_STATUS* Receives the state of the power supply.
+ * @return BOOL result Nonzero on success.
+ */
+typedef BOOL (WINAPI *power_status_fn)(SYSTEM_POWER_STATUS *status);
+
+/* Send a request to the driver of a device and wait for its answer.
+ * @param device HANDLE Open device.
+ * @param code DWORD Request.
+ * @param question void* Input of the request.
+ * @param question_size DWORD Size of the input in bytes.
+ * @param answer void* Receives the output.
+ * @param answer_size DWORD Size of the output in bytes.
+ * @return DWORD length Bytes written, or 0 on failure.
+ */
+static DWORD device_ask(HANDLE device, DWORD code, void *question, DWORD question_size, void *answer, DWORD answer_size)
+{
+  DWORD length = 0;
+  device_control_fn control = (device_control_fn)(void *)GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "DeviceIoControl");
+  if (!control || !control(device, code, question, question_size, answer, answer_size, &length, NULL)) return 0;
+  return length;
+}
+
+/* Ask a battery for one part of its description.
+ * @param device HANDLE Open battery device.
+ * @param tag ULONG Number of the battery that is in the device now.
+ * @param level BATTERY_QUERY_INFORMATION_LEVEL Part wanted.
+ * @param answer void* Receives the answer after it was cleared.
+ * @param size DWORD Size of the answer in bytes.
+ * @return int result Nonzero when the battery has an answer.
+ */
+static int battery_ask(HANDLE device, ULONG tag, BATTERY_QUERY_INFORMATION_LEVEL level, void *answer, DWORD size)
+{
+  BATTERY_QUERY_INFORMATION question;
+  memset(&question, 0, sizeof(question));
+  memset(answer, 0, size);
+  question.BatteryTag = tag;
+  question.InformationLevel = level;
+  return device_ask(device, IOCTL_BATTERY_QUERY_INFORMATION, &question, sizeof(question), answer, size) > 0;
+}
+
+/* Set a field to a value that the battery may not know.
+ * @param L lua_State* Lua state with the table on top.
+ * @param name const_char* Field name.
+ * @param value ULONG Value, BATTERY_UNKNOWN_CAPACITY for an unknown one.
+ * @return void result Leaves an unknown value out.
+ */
+static void battery_field(lua_State *L, const char *name, ULONG value)
+{
+  if (value == BATTERY_UNKNOWN_CAPACITY) return;
+  lua_pushinteger(L, (lua_Integer)value);
+  lua_setfield(L, -2, name);
+}
+
+/* Describe one battery.
+ * @param L lua_State* Receives a table with what the battery tells about itself.
+ * @param device HANDLE Open battery device.
+ * @return int result Zero without a battery in the device, when nothing is pushed.
+ */
+static int push_battery(lua_State *L, HANDLE device)
+{
+  ULONG wait = 0, tag = 0;
+  WCHAR text[128];
+  BATTERY_INFORMATION facts;
+  BATTERY_WAIT_STATUS question;
+  BATTERY_STATUS status;
+  if (!device_ask(device, IOCTL_BATTERY_QUERY_TAG, &wait, sizeof(wait), &tag, sizeof(tag)) || !tag) return 0;
+  lua_createtable(L, 0, 12);
+  if (battery_ask(device, tag, BatteryDeviceName, text, sizeof(text) - sizeof(WCHAR))) {
+    yaca_push_wide(L, text, -1);
+    lua_setfield(L, -2, "name");
+  }
+  if (battery_ask(device, tag, BatteryManufactureName, text, sizeof(text) - sizeof(WCHAR))) {
+    yaca_push_wide(L, text, -1);
+    lua_setfield(L, -2, "maker");
+  }
+  /* Some batteries count in units of their own, which say nothing without the full charge. */
+  int known = battery_ask(device, tag, BatteryInformation, &facts, sizeof(facts)), absolute = 0;
+  if (known) {
+    int letters = 0;
+    while (letters < 4 && facts.Chemistry[letters] > ' ' && facts.Chemistry[letters] < 127) letters++;
+    lua_pushlstring(L, (const char *)facts.Chemistry, (size_t)letters);
+    lua_setfield(L, -2, "chemistry");
+    if (facts.CycleCount) battery_field(L, "cycles", facts.CycleCount);
+    absolute = !(facts.Capabilities & BATTERY_CAPACITY_RELATIVE);
+    if (absolute) {
+      battery_field(L, "designed_mwh", facts.DesignedCapacity);
+      battery_field(L, "full_mwh", facts.FullChargedCapacity);
+    }
+  }
+  memset(&question, 0, sizeof(question));
+  question.BatteryTag = tag;
+  if (!device_ask(device, IOCTL_BATTERY_QUERY_STATUS, &question, sizeof(question), &status, sizeof(status))) return 1;
+  lua_pushstring(L, status.PowerState & BATTERY_CHARGING ? "charging" : status.PowerState & BATTERY_DISCHARGING ? "discharging" : "idle");
+  lua_setfield(L, -2, "state");
+  battery_field(L, "voltage_mv", status.Voltage);
+  if (absolute) {
+    battery_field(L, "remaining_mwh", status.Capacity);
+    if ((ULONG)status.Rate != BATTERY_UNKNOWN_RATE) {
+      lua_pushinteger(L, (lua_Integer)status.Rate);
+      lua_setfield(L, -2, "rate_mw");
+    }
+  }
+  if (known && facts.FullChargedCapacity && facts.FullChargedCapacity != BATTERY_UNKNOWN_CAPACITY
+      && status.Capacity != BATTERY_UNKNOWN_CAPACITY) {
+    lua_pushinteger(L, (lua_Integer)status.Capacity * 100 / facts.FullChargedCapacity);
+    lua_setfield(L, -2, "percent");
+  }
+  return 1;
+}
+
+/* Lua: script_battery() reports the power supply and every battery, which takes WMI classes with little-known names otherwise.
  * @param L lua_State* No arguments.
+ * @return int result 1: {ac, percent, batteries}. A battery has name, maker, chemistry, state ("charging", "discharging" or
+ *         "idle"), percent, rate_mw (negative while discharging), voltage_mv, remaining_mwh, full_mwh, designed_mwh and cycles
+ *         as far as it knows them.
+ * @effect Loads setupapi.dll and opens the battery devices for reading.
+ */
+static int l_battery(lua_State *L)
+{
+  static const GUID kind = { 0x72631e54, 0x78a4, 0x11d0, { 0xbc, 0xf7, 0x00, 0xaa, 0x00, 0xb7, 0xb3, 0x2a } };
+  SYSTEM_POWER_STATUS power;
+  power_status_fn supply = (power_status_fn)(void *)GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "GetSystemPowerStatus");
+  lua_createtable(L, 0, 3);
+  if (supply && supply(&power)) {
+    if (power.ACLineStatus <= 1) {
+      lua_pushboolean(L, power.ACLineStatus);
+      lua_setfield(L, -2, "ac");
+    }
+    if (power.BatteryLifePercent <= 100) {
+      lua_pushinteger(L, power.BatteryLifePercent);
+      lua_setfield(L, -2, "percent");
+    }
+  }
+  lua_newtable(L);
+  HMODULE module = system_module(L"setupapi.dll");
+  device_list_fn open = module ? (device_list_fn)(void *)GetProcAddress(module, "SetupDiGetClassDevsW") : NULL;
+  device_next_fn next = module ? (device_next_fn)(void *)GetProcAddress(module, "SetupDiEnumDeviceInterfaces") : NULL;
+  device_path_fn detail = module ? (device_path_fn)(void *)GetProcAddress(module, "SetupDiGetDeviceInterfaceDetailW") : NULL;
+  device_close_fn close = module ? (device_close_fn)(void *)GetProcAddress(module, "SetupDiDestroyDeviceInfoList") : NULL;
+  HDEVINFO list = open && next && detail && close ? open(&kind, NULL, NULL, DIGCF_PRESENT | DIGCF_DEVICEINTERFACE)
+      : INVALID_HANDLE_VALUE;
+  if (list != INVALID_HANDLE_VALUE) {
+    lua_Integer count = 0;
+    SP_DEVICE_INTERFACE_DATA item;
+    item.cbSize = sizeof(item);
+    for (DWORD index = 0; index < 32 && next(list, NULL, &kind, index, &item); index++) {
+      DWORD space[300];
+      SP_DEVICE_INTERFACE_DETAIL_DATA_W *path = (SP_DEVICE_INTERFACE_DETAIL_DATA_W *)space;
+      path->cbSize = sizeof(*path);
+      if (!detail(list, &item, path, sizeof(space), NULL, NULL)) continue;
+      HANDLE device = CreateFileW(path->DevicePath, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+      if (device == INVALID_HANDLE_VALUE) continue;
+      if (push_battery(L, device)) lua_rawseti(L, -2, ++count);
+      CloseHandle(device);
+    }
+    close(list);
+  }
+  lua_setfield(L, -2, "batteries");
+  return 1;
+}
+
+/* Lua: script_drives([letter]) describes each logical drive, or a single one, without waiting for missing media.
+ * @param L lua_State* Optional drive letter in upper case.
  * @return int result 1: array of {root, kind, label, fs, serial, total, free}; volume fields appear only
  *         for drives that answered. Floppy drives A: and B: are never probed.
  */
 static int l_drives(lua_State *L)
 {
   WCHAR roots[512];
+  const char *only = luaL_optstring(L, 1, NULL);
   DWORD length = GetLogicalDriveStringsW(511, roots);
   lua_newtable(L);
   if (length == 0 || length > 511) return 1;
   lua_Integer count = 0;
   UINT mode = SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOOPENFILEERRORBOX);
   for (const WCHAR *root = roots; *root; root += wcslen(root) + 1) {
+    if (only && (WCHAR)*only != (WCHAR)(root[0] & ~0x20)) continue;
     UINT type = GetDriveTypeW(root);
     const char *kind = type == DRIVE_FIXED ? "fixed" : type == DRIVE_REMOVABLE ? "removable" : type == DRIVE_REMOTE
         ? "remote" : type == DRIVE_CDROM ? "cdrom" : type == DRIVE_RAMDISK ? "ramdisk" : "unknown";
@@ -1247,9 +2063,10 @@ static int l_archive_next(lua_State *L)
   return 6;
 }
 
-/* Lua: script_archive_data(reader, limit) reads the contents of the current member.
- * @param L lua_State* Reader and the largest accepted size in bytes (default 32 MiB, at most 256 MiB).
- * @return int result 1: the bytes, or 2: nil and a message for an encrypted, oversized or damaged member.
+/* Lua: script_archive_data(reader, limit, part) reads the contents of the current member.
+ * @param L lua_State* Reader, a size in bytes (default 32 MiB, at most 256 MiB), and true to accept a larger member in part.
+ * @return int result 1: the bytes. 2: the first bytes and true when more follow, or nil and a message for an encrypted,
+ * oversized or damaged member.
  * @error Raises for a closed reader, a reader without a current member or an invalid limit.
  */
 static int l_archive_data(lua_State *L)
@@ -1258,6 +2075,7 @@ static int l_archive_data(lua_State *L)
   luaL_argcheck(L, s->archive != NULL && s->entry != NULL, 1, "no current archive member");
   lua_Integer limit = luaL_optinteger(L, 2, 33554432);
   luaL_argcheck(L, limit >= 0 && limit <= 268435456, 2, "limit must be 0..268435456");
+  int part = lua_toboolean(L, 3);
   struct archive *a = s->archive;
   struct archive_entry *entry = s->entry;
   s->entry = NULL;
@@ -1266,9 +2084,9 @@ static int l_archive_data(lua_State *L)
     lua_pushliteral(L, "archive: member is encrypted");
     return 2;
   }
-  if (archive_entry_size_is_set(entry) && archive_entry_size(entry) > limit) {
+  if (!part && archive_entry_size_is_set(entry) && archive_entry_size(entry) > limit) {
     lua_pushnil(L);
-    lua_pushfstring(L, "archive: member is larger than the limit of %I bytes", limit);
+    lua_pushfstring(L, "archive: member is larger than %I bytes; ask for up to 268435456 bytes as the limit", limit);
     return 2;
   }
   luaL_Buffer buffer;
@@ -1283,12 +2101,18 @@ static int l_archive_data(lua_State *L)
       lua_pushfstring(L, "archive: %s", archive_error_string(a) ? archive_error_string(a) : "read error");
       return 2;
     }
-    total += (size_t)n;
-    if (total > (size_t)limit) {
+    if (total + (size_t)n > (size_t)limit) {
+      if (part) {
+        luaL_addsize(&buffer, (size_t)limit - total);
+        luaL_pushresult(&buffer);
+        lua_pushboolean(L, 1);
+        return 2;
+      }
       lua_pushnil(L);
-      lua_pushfstring(L, "archive: member is larger than the limit of %I bytes", limit);
+      lua_pushfstring(L, "archive: member is larger than %I bytes; ask for up to 268435456 bytes as the limit", limit);
       return 2;
     }
+    total += (size_t)n;
     luaL_addsize(&buffer, (size_t)n);
   }
   luaL_pushresult(&buffer);
@@ -1302,6 +2126,7 @@ static const luaL_Reg sys_functions[] = {
   {"script_events", l_events},
   {"script_win_info", l_win_info},
   {"script_drives", l_drives},
+  {"script_battery", l_battery},
   {"script_resolve", l_resolve},
   {"script_tcp", l_tcp},
   {"script_archive_open", l_archive_open},

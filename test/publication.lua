@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-25
+Date: 2026-12-26
 File: publication.lua
 Description: Exercise conflicting file saves, exact encoded byte limits, extraction rollback and ZIP naming with disposable data.
 ]]
@@ -252,11 +252,36 @@ test("worker lines preserve every updated field", function()
         if generation == 4 then call.id, result.tool_call_id, call.name, result.name = "b", "b", "list", "list" end
         if generation == 5 then session.messages[1].content = "short" end
         local parts = context.encode(session, "worker", generation, session.updated, nil, true)
-        local xml = context.encode(session, "worker", generation, session.updated)
+        local plain = {}
+        for key, value in pairs(session) do plain[key] = value end
+        plain.checkpoint_cache = nil
+        local xml = context.encode(plain, "worker", generation, session.updated)
         equal(table.concat(parts, "\r\n"), xml)
         equal(context.decode(xml).messages[3].content, result.content)
     end
     assert(not native.xml_fits({("<N/>"):rep(300000), "<N/>"}))
+    -- The elements of the parts add up to those of the document, with and without kept records.
+    local limit = native.xml_nodes
+    local _, nodes = native.xml_fits(context.encode(session, "worker", 8, session.updated))
+    for round = 1, 2 do
+        native.xml_nodes = nodes
+        local fits = pcall(context.encode, session, "worker", 8, session.updated, nil, true)
+        native.xml_nodes = nodes - 1
+        local tight = pcall(context.encode, session, "worker", 8, session.updated, nil, true)
+        native.xml_nodes = limit
+        assert(fits and not tight, "element count differs in round " .. round)
+        session.checkpoint_cache = {}
+    end
+    -- Records made ahead are those of the save itself.
+    local steps, before = 0, context.encode(session, "worker", 9, session.updated)
+    session.checkpoint_cache = {}
+    -- Count the messages.
+    --@param none Called after each message.
+    --@return nil No return value.
+    --@effect Advances the counter.
+    context.prepare(session, function() steps = steps + 1 end)
+    equal(steps, 3)
+    equal(context.encode(session, "worker", 9, session.updated), before)
 end)
 
 -- Check batch boundaries independently of native RichEdit text or display language.

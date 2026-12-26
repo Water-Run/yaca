@@ -11,6 +11,7 @@ local sched = require("yaca.sched")
 local tools = require("yaca.agent.tools")
 local util = require("yaca.util")
 local fsx = require("yaca.fsx")
+local codec = require("yaca.text")
 local model = require("yaca.model")
 local folder = util.join(scratch, "process")
 assert(fsx.mkdirs(folder))
@@ -56,6 +57,268 @@ local function drive(body)
     native.ui_run()
     if failure then error(failure, 0) end
 end
+
+-- A log of any size can be searched. Both ways of reading a file find the same lines in every encoding.
+--@param none Uses generated files in the test folder.
+--@return nil No return value.
+--@effect Creates files in several encodings and two above the size limit of a folder search, and changes the size of the
+-- pieces for a moment.
+--@error Raises on a match lost or counted twice at a piece boundary, a wrong line number or a silent omission.
+test("search of large files", function()
+    local place = util.join(folder, "pieces")
+    assert(fsx.mkdirs(place))
+    local here = { workspace = place, cancelled = running, set_canceller = ignore }
+    local rows = {}
+    for index = 1, 400 do
+        rows[index] = index % 7 == 0 and "" or index % 11 == 0 and ("长行" .. index .. " "):rep(40) .. "目标 needle"
+            or index % 5 == 0 and "第 " .. index .. " 行 NEEDLE 目标" or "line " .. index
+    end
+    -- Search one file with pieces of a given size.
+    --@param size integer Bytes in a piece.
+    --@param args table Search arguments.
+    --@return string Result.
+    --@return boolean True when the call failed.
+    --@effect Replaces the piece size during the call.
+    local function search(size, args)
+        local usual = fsx.PIECE
+        fsx.PIECE = size
+        local ok, text, failed = pcall(tools.search.run, here, args)
+        fsx.PIECE = usual
+        assert(ok, text)
+        return text, failed
+    end
+    -- Compare both ways of reading, then look at the limits.
+    --@param none Uses the captured rows.
+    --@return nil No return value.
+    --@effect Writes the generated files.
+    --@error Raises on a difference or a missing note.
+    drive(function()
+        for _, format in ipairs({ "UTF-8", "UTF-8 BOM", "UTF-16 LE", "UTF-16 BE", "GBK" }) do
+            for ending, separator in pairs({ LF = "\n", CRLF = "\r\n", CR = "\r", mixed = false }) do
+                local parts = {}
+                for index, value in ipairs(rows) do
+                    parts[index] = value .. (separator or ({ "\n", "\r\n", "\r" })[index % 3 + 1])
+                end
+                assert(native.fs_write(util.join(place, "a.log"), assert(codec.encode(table.concat(parts), format))))
+                for _, query in ipairs({ { "needle" }, { "目标" }, { "(?i)needle$", true }, { "^第 \\d+0 行", true } }) do
+                    local args = { path = "a.log", query = query[1], regex = query[2], encoding = format == "GBK" and format or nil }
+                    local whole = search(1 << 24, args)
+                    assert(whole:find("a.log:%d+: "), format .. ending .. whole)
+                    for _, size in ipairs({ 37, 256, 5000 }) do
+                        equal(search(size, args), whole, table.concat({ format, ending, query[1], size }, " "))
+                    end
+                end
+            end
+        end
+        -- Two programs write to one log, each in its own encoding.
+        local legacy = native.text_ansi("第二行 目标")
+        if legacy and native.text_decode(legacy, "ansi") == "第二行 目标" then
+            assert(native.fs_write(util.join(place, "a.log"), "第一行 目标\r\n" .. legacy .. "\r\nneedle\r\n"))
+            equal(search(1 << 18, { path = "a.log", query = "目标" }), "a.log:1: 第一行 目标\na.log:2: 第二行 目标")
+        end
+        -- The first and the last matches of a long log, with their line numbers.
+        local lines = {}
+        for index = 1, 1000 do lines[index] = "needle " .. index end
+        assert(native.fs_write(util.join(place, "a.log"), table.concat(lines, "\r\n") .. "\r\n"))
+        local text = search(4096, { path = "a.log", query = "needle" })
+        assert(text:find("a.log:150: needle 150\n[700 more matches are left out here. The last 150 follow.]\na.log:851: needle 851\n", 1, true)
+            and text:find("a.log:1000: needle 1000$"), text)
+        text = search(4096, { path = ".", query = "needle" })
+        assert(text:find("a.log:300: needle 300\n[stopped after 300 matches; narrow the search]", 1, true), text)
+        assert(native.fs_write(util.join(place, "a.log"), table.concat(lines, "\n", 1, 151)))
+        text = search(4096, { path = "a.log", query = "needle" })
+        assert(text:find("a.log:150: needle 150\na.log:151: needle 151$"), text)
+        -- Below a folder a large text is named, a large binary file is only counted.
+        assert(native.fs_write(util.join(place, "big.log"), ("x"):rep(tools.SEARCH_BYTES) .. "\nneedle at the end"))
+        assert(native.fs_write(util.join(place, "big.bin"), ("\0x"):rep(tools.SEARCH_BYTES)))
+        text = search(4096, { query = "needle at" })
+        assert(text:find("No matches.\n[partial search: skipped because of their size: big.log (2.0 MB). Give such a file", 1, true)
+            and text:find("skipped 1 binary or unreadable files", 1, true), text)
+        text = search(1 << 18, { path = "big.log", query = "needle at" })
+        equal(text, "big.log:2: needle at the end")
+        local failed
+        text, failed = search(1 << 18, { path = "big.bin", query = "needle at" })
+        assert(failed and text:find("looks like a binary file", 1, true), text)
+        assert(native.fs_remove(util.join(place, "big.log")) and native.fs_remove(util.join(place, "big.bin")))
+    end)
+end)
+
+-- A search looks for the bytes of its text first and converts only the lines that have them. The result must be the same as
+-- after reading every line, whatever the encodings, the line ends and the size of the pieces are.
+--@param none Uses generated files with a fixed seed.
+--@return nil No return value.
+--@effect Writes a small log many times, replaces the piece size for each search and counts the bytes that are converted.
+--@error Raises on a lost, additional or misnumbered line and when a file without a match is converted.
+test("search looks for bytes first", function()
+    local place = util.join(folder, "bytes")
+    assert(fsx.mkdirs(place))
+    local here = { workspace = place, cancelled = running, set_canceller = ignore }
+    local words = { "ERROR", "error", "Warn", "磁盘", "断电", "服务", "x", "端口 80", "80", "-", "ERRO", "é", " ",
+        "長門" }
+    local queries = { { "error" }, { "磁盘" }, { "盘断" }, { "x-ERROR" }, { "é" }, { "80" }, { "务ERRO" }, { "absent" },
+        -- In the simplified Chinese code page the second bytes of these two are the letters L and T.
+        { "長" }, { "x門" }, { "門|長x", true }, { "(?i)x長門", true },
+        { "ERROR|磁盘", true }, { "(?i)error|warn", true }, { "(?i)é|断", true }, { "^ERROR", true }, { "磁盘$", true },
+        { "断电.*80", true }, { "服务?x", true }, { "ERR*O", true }, { "(?<!x)error", true }, { "^$", true },
+        { "error||80", true }, { "\\d\\d", true }, { "(?i)^warn+|务|ab.ent", true } }
+    math.randomseed(20261226)
+    -- Write one log and compare the searches with a reading of its lines.
+    --@param none Uses the captured words and queries.
+    --@return nil No return value.
+    --@effect Replaces the log and, for the time of a search, the piece size.
+    --@error Raises on any difference.
+    local function compare()
+        local bytes, lines, ends = {}, {}, { "\n", "\r\n", "\r" }
+        for index = 1, 60 do
+            local parts = {}
+            for at = 1, math.random(0, 6) do parts[at] = words[math.random(#words)] end
+            local line = table.concat(parts)
+            local legacy = math.random(2) == 1 and native.text_ansi(line)
+            if legacy and native.text_decode(legacy, "ansi") ~= line then legacy = nil end
+            bytes[index] = (legacy or line) .. (index == 60 and "" or ends[math.random(3)])
+        end
+        local whole = table.concat(bytes)
+        assert(native.fs_write(util.join(place, "a.log"), whole))
+        whole = whole:gsub("\r\n?", "\n")
+        for line in (whole:sub(-1) == "\n" and whole or whole .. "\n"):gmatch("([^\n]*)\n") do
+            lines[#lines + 1] = utf8.len(line) and line or native.text_decode(line, "ansi")
+        end
+        for _, query in ipairs(queries) do
+            local pattern, rows = query[2] and native.script_regex(query[1], "v"), {}
+            for number, line in ipairs(lines) do
+                local found = pattern and pattern:scan(line, 1, 1000) or not pattern and line:lower():find(query[1]:lower(), 1, true)
+                if found then rows[#rows + 1] = "a.log:" .. number .. ": " .. util.trim(line) end
+            end
+            local usual, expected = fsx.PIECE, #rows > 0 and table.concat(rows, "\n") or "No matches."
+            local describe, system = native.sys_info, native.sys_info()
+            -- A search for Chinese text must read all lines on a system with one of two other code pages, here in the last run.
+            system.acp = 950
+            for index, size in ipairs({ 23, 300, usual, 90 }) do
+                fsx.PIECE = size
+                if index == 4 then
+                    -- Pretend to run on another system.
+                    --@param none No arguments.
+                    --@return table System information with the replaced code page.
+                    native.sys_info = function() return system end
+                end
+                local ok, text = pcall(tools.search.run, here, { path = "a.log", query = query[1], regex = query[2] })
+                fsx.PIECE, native.sys_info = usual, describe
+                assert(ok, text)
+                equal(text, expected, query[1] .. " in pieces of " .. size)
+            end
+        end
+    end
+    -- Compare many logs, then look at the amount of work.
+    --@param none Uses the captured folder.
+    --@return nil No return value.
+    --@effect Counts the bytes that are converted during two searches.
+    --@error Raises on a difference or on needless work.
+    drive(function()
+        for _ = 1, 25 do compare() end
+        local legacy = native.text_ansi("普通的一行\r\n")
+        if not legacy or native.text_decode(legacy, "ansi") ~= "普通的一行\r\n" then return end
+        assert(native.fs_write(util.join(place, "a.log"), legacy:rep(40000) .. native.text_ansi("昨晚断电")))
+        local decode, converted = native.text_decode, 0
+        -- Count the input of every conversion.
+        --@param text string Bytes to convert.
+        --@param page any Code page.
+        --@return string Converted text.
+        native.text_decode = function(text, page)
+            converted = converted + #text
+            return decode(text, page)
+        end
+        -- Search for literal text and for one of two words.
+        --@param none Uses the captured folder.
+        --@return string Result of the first search.
+        --@return string Result of the second search.
+        --@error Propagates a failure of the tool.
+        local ok, text, absent = pcall(function()
+            return tools.search.run(here, { path = "a.log", query = "断电" }), (tools.search.run(here, { path = "a.log", query = "ERROR|停电", regex = true }))
+        end)
+        native.text_decode = decode
+        assert(ok, text)
+        equal(text, "a.log:40001: 昨晚断电")
+        equal(absent, "No matches.")
+        assert(converted < 1000, converted .. " bytes were converted")
+        -- An encoding in the call holds for a file that fits it as a whole. Single lines of UTF-8 often look like GBK.
+        --@param content string|nil File content.
+        --@param format string Encoding given in the call.
+        --@param query string Text to look for, once literally and once as a regular expression.
+        --@param expected string Result of both searches.
+        --@return nil No return value.
+        --@effect Replaces the log.
+        --@error Raises on a missing or garbled line.
+        local function hinted(content, format, query, expected)
+            assert(native.fs_write(util.join(place, "a.log"), assert(content)))
+            for _, regex in ipairs({ query, query .. "|absent", "[" .. query:sub(1, utf8.offset(query, 2) - 1) .. "]" .. query:sub(utf8.offset(query, 2)) }) do
+                equal(tools.search.run(here, { path = "a.log", query = regex, regex = regex ~= query, encoding = format }), expected, regex .. " in " .. format)
+            end
+        end
+        hinted("断电\r\n断电了\r\n服务", "GBK", "断电", "a.log:1: 断电\na.log:2: 断电了")
+        hinted(codec.encode("error 通\r\n通\r\n", "GBK"), "GBK", "error", "a.log:1: error 通")
+        hinted(codec.encode("服務\r\n斷電 error\r\n", "Big5"), "Big5", "斷電", "a.log:2: 斷電 error")
+        hinted(codec.encode("服務\r\n斷電 error\r\n", "Big5"), "Big5", "error", "a.log:2: 斷電 error")
+        -- A piece of a log in several encodings is converted line by line, whatever the length and the end of a line.
+        local mixed = { "普通", native.text_ansi("断电") .. "\r", "服务\r\n", native.text_ansi(("磁盘"):rep(700)), "\n\n", "plain\n",
+            native.text_ansi("断"):sub(1, 1), "\n", native.text_ansi("末行") }
+        local broken = native.text_decode(mixed[7], "ansi")
+        equal(native.text_lines(mixed[1] .. "\n" .. table.concat(mixed, "", 2)),
+            "普通\n断电\r服务\r\n" .. ("磁盘"):rep(700) .. "\n\nplain\n" .. broken .. "\n末行")
+        equal(native.text_lines("普通\r\nplain"), "普通\r\nplain")
+        equal(native.text_lines(""), "")
+        -- A line of UTF-8 stays readable when a program has cut it within a character. A line with less evidence, and
+        -- words of the code page beside UTF-8, are converted as before.
+        local sentence, mark = "处理器要求：支持 SSE3", "\239\191\189"
+        for _, case in ipairs({ { sentence:sub(3), mark .. sentence:sub(4) }, { sentence:sub(2, 17), mark .. sentence:sub(4, 15) .. mark },
+            { "x " .. sentence:sub(1, 20) .. " y", "x " .. sentence:sub(1, 18) .. mark .. " y" },
+            { "<b>" .. sentence:sub(1, 5), "<b>" .. sentence:sub(1, 3) .. mark }, { sentence:sub(1, 4) },
+            { sentence:sub(2, 14), mark .. sentence:sub(4, 12) .. mark }, { native.text_ansi(sentence):sub(1, 9) },
+            { native.text_ansi(sentence), sentence }, { "完成 " .. native.text_ansi("文件") } }) do
+            local line = case[1]
+            equal(native.text_lines("a\n" .. line .. "\nb"), "a\n" .. (case[2] or native.text_decode(line, "ansi")) .. "\nb")
+            if case[2] then equal(codec.console(line .. "\n"), case[2] .. "\n") end
+        end
+        -- Of many matches the last ones are converted at the end, long lines before.
+        local lines = {}
+        for index = 1, 400 do lines[index] = "n=" .. index .. (index % 7 == 0 and (" 断电"):rep(500) or " 断电") end
+        assert(native.fs_write(util.join(place, "a.log"), native.text_ansi(table.concat(lines, "\r\n"))))
+        text = tools.search.run(here, { path = "a.log", query = "N=" })
+        assert(utf8.len(text) and text:find("\na.log:150: n=150 断电\n[100 more matches are left out here. The last 150 follow.]\na.log:251: n=251 断电\n", 1, true)
+            and text:find("\na.log:400: n=400 断电$") and text:find("\na.log:399: n=399 断电 断电[断电 ]+ …\n"), text:sub(-900))
+        -- Whether the encoding in the call fits is a matter of the piece a line comes from, not of the last piece.
+        for index = 1, 400 do lines[index] = "n=" .. index .. " 斷電" end
+        assert(native.fs_write(util.join(place, "a.log"), codec.encode(table.concat(lines, "\r\n") .. "\r\n", "Big5") .. ("了\r\n"):rep(200)))
+        local usual = fsx.PIECE
+        fsx.PIECE = 300
+        text = tools.search.run(here, { path = "a.log", query = "N=", encoding = "Big5" })
+        fsx.PIECE = usual
+        assert(text:find("\na.log:150: n=150 斷電\n", 1, true) and text:find("\na.log:251: n=251 斷電\n", 1, true), text:sub(-300))
+    end)
+end)
+
+-- Results are listed the way a folder is: files by name, then what lies in its subfolders.
+--@param none Uses a small tree in the test folder.
+--@return nil No return value.
+--@effect Creates seven files.
+--@error Raises when matches come in another order.
+test("search results in name order", function()
+    local tree = util.join(folder, "order")
+    for _, name in ipairs({ "b.txt", "a.txt", "C.txt", "sub\\z.txt", "sub\\y.txt", "early\\x.txt", "early\\deep\\w.txt" }) do
+        assert(fsx.mkdirs(util.dirname(util.join(tree, name))))
+        assert(native.fs_write(util.join(tree, name), "needle\n"))
+    end
+    -- Search the tree by content and by name.
+    --@param none Uses the captured tree.
+    --@return nil No return value.
+    --@error Raises on a wrong order.
+    drive(function()
+        local place = { workspace = tree, cancelled = running, set_canceller = ignore }
+        local text = tools.search.run(place, { query = "needle" })
+        equal(text:gsub(":1: needle", ""), "a.txt\nb.txt\nC.txt\nearly\\x.txt\nearly\\deep\\w.txt\nsub\\y.txt\nsub\\z.txt")
+        text = tools.search.run(place, { query = "*.txt", mode = "name" })
+        equal(text:gsub("    7 B", ""), "a.txt\nb.txt\nC.txt\nearly\\x.txt\nearly\\deep\\w.txt\nsub\\y.txt\nsub\\z.txt")
+    end)
+end)
 
 -- Find what a troubleshooting session looks for: alternatives, repeated groups, one file and exact line numbers.
 --@param none Uses three small logs.
@@ -119,6 +382,22 @@ test("regular expression library handles long text", function()
     equal(count(("中"):rep(700) .. "\255a", "[^中]"), 1)
     -- The search tool splits a line into steps. An expression bound to the start of a search must not match at each of them.
     equal(native.script_regex("\\Ga", "v"):scan(("b"):rep(700) .. "a"), nil)
+    -- It passes over lines without a match in one go. Each of them is a text of its own, and a long or costly one is returned.
+    local lines, pattern = "aa\nab\n\n" .. ("c"):rep(600) .. "\nd", native.script_regex("b$|^$|^a+(?!a)$", "v")
+    for from, expected in pairs({ [1] = "1 0", [4] = "4 0", [7] = "7 0", [8] = "8 0", [609] = "610 1", [610] = "610 0" }) do
+        equal(table.concat({ pattern:skip(lines, from) }, " "), expected, "line at " .. from)
+    end
+    equal(table.concat({ native.script_regex("b\\s|(?<=\\s)a|d", "v"):skip(lines) }, " "), "8 3")
+    -- A long text takes several slices of time.
+    local long, at, passed = ("a\n"):rep(40000), 1, 0
+    while at <= #long do
+        local start, count = native.script_regex("d", "v"):skip(long, at, 1)
+        assert(start == at + 2 * count and count > 0, "no progress at " .. at)
+        at, passed = start, passed + count
+    end
+    equal(passed, 40000)
+    equal(table.concat({ native.script_regex("(a+)+$", "v"):skip("b\n" .. ("a"):rep(60) .. "b\nc") }, " "), "3 1")
+    assert(not pcall(pattern.skip, pattern, lines, 611) and not pcall(pattern.skip, native.script_regex("a"), lines))
 end)
 
 -- A minified file is one very long line. Neither its length nor a costly expression may stop the window.
@@ -160,15 +439,16 @@ test("costly expression keeps the event loop running", function()
     -- Search lines that must be finished, then one that must be given up.
     --@param none Uses the test folder.
     --@return nil No return value.
-    --@effect Shortens the time limit for the last line.
+    --@effect Extends the time limit for a slow computer, then shortens it for the last line.
     --@error Raises on an unfinished search, a missing notice or a blocked loop.
     local ok, why = pcall(drive, function()
+        tools.SEARCH_FILE_MS = 60000
         equal(search(40000, "a+b"), "No matches.")
         -- Looking for a possible start must not read the rest of the line again at every step.
         equal(search(15000000, "error|fail"), "No matches.")
         tools.SEARCH_FILE_MS = 600
         local text = search(1900000, "a+b")
-        assert(text:find("gave up on 1 files", 1, true), text)
+        assert(text:find("ended it at line 1; use a simpler expression", 1, true), text)
     end)
     tools.SEARCH_FILE_MS = limit
     assert(ok, why)
@@ -224,11 +504,16 @@ end)
 --@effect Starts two short processes in the test folder.
 --@error Rejects a 32-bit shell on 64-bit Windows, escape sequences, or progress lines kept or dropped silently.
 test("native shell and plain output", function()
-    local codec = require("yaca.text")
     equal(codec.plain("\27[31;1mError\27[0m: \27]0;title\7done\27(B\r\nnext"), "Error: done\nnext")
     equal(codec.plain("\27]8;;http://x\27\\link\27]8;;\27\\"), "link")
     equal(codec.plain("1%\r2%\r3%\r4%\r5%\r100% done\r\nok"), "[5 earlier states of this line omitted]\n100% done\nok")
     equal(codec.plain("old\rnew\r\n"), "old\rnew\n")
+    equal(codec.plain("1\r2\r3\r4\r5\rlast one  \r \r\nok\n\r\r\r\r\r\r"), "[6 earlier states of this line omitted]\nlast one\nok\n\r\r\r\r\r\r")
+    -- One long line beside a redrawn or a Chinese one: compressed JSON after a progress display, for example.
+    local long, begun = ("{\"a\":1},"):rep(20000), native.now_ms()
+    equal(codec.plain("1\r2\r3\n" .. long .. "\n"), "1\r2\r3\n" .. long .. "\n")
+    assert(codec.console("\178\226\202\212\n" .. long .. "\n"):find(long, 1, true))
+    assert(native.now_ms() - begun < 2000, "decoding took " .. native.now_ms() - begun .. " ms")
     local path = (native.env_get("SystemRoot") or "C:\\Windows") .. "\\System32\\cmd.exe"
     local wide = native.sys_info().wow64 and native.sys_info().major >= 6
     assert((tools.system_path(path) ~= path) == wide)
@@ -244,7 +529,76 @@ test("native shell and plain output", function()
         assert(native.fs_write(util.join(folder, "colors.txt"), "\27[32mgreen\27[0m\r\n"))
         text = tools.exec.run(context, { command = "type colors.txt" })
         assert(text:find("green", 1, true) == 1 and not text:find("\27", 1, true), text)
+        -- PowerShell code inside a cmd.exe command: name the tool that needs no second quoting.
+        local hint = "[There is a tool named powershell."
+        local wrapped = 'powershell.exe -NoProfile -Command "1+1"'
+        assert(not tools.exec.run(context, { command = wrapped }):find(hint, 1, true), "hint for a missing tool")
+        context.shells = { powershell = "powershell" }
+        text = tools.exec.run(context, { command = wrapped })
+        assert(text:find("]\n" .. hint, 1, true), text)
+        assert(not tools.exec.run(context, { command = "echo powershell -Command" }):find(hint, 1, true))
+        -- The console that nobody sees is wide, because PowerShell 1.0 and 2.0 break every line at its width.
+        text = tools.exec.run(context, { command = "mode con" })
+        assert(text:find("%f[%d]200%f[%D]"), text)
+        context.shells = tools.shells(true)
+        if context.shells.powershell then
+            local line = ("word "):rep(36) .. "end"
+            equal(tools.powershell.run(context, { command = "'" .. line .. "'" }), line .. "\n\n[exit code 0]")
+        end
+        context.shells = nil
     end)
+end)
+
+-- PowerShell spreads a table over the whole console. The blanks go, the columns stay below each other.
+--@param none No arguments.
+--@return nil No return value.
+--@error Raises when text is lost, when columns no longer line up or when other text changes.
+test("powershell tables without padding", function()
+    -- Build a line from cells at fixed columns, where a wide character takes two.
+    --@param ... any Pairs of a column and the text that begins there.
+    --@return string Line.
+    local function line(...)
+        local cells, text, used = { ... }, "", 0
+        for index = 1, #cells, 2 do
+            text = text .. (" "):rep(cells[index] - 1 - used) .. cells[index + 1]
+            used = cells[index] - 1 + require("yaca.agent.scriptlib.fmt").width(cells[index + 1])
+        end
+        return text
+    end
+    local wide = table.concat({ "Services:", "",
+        line(1, "Name", 68, "DisplayName", 135, "Id"), line(1, "----", 68, "-----------", 135, "--"),
+        line(1, "Dhcp", 68, "DHCP Client", 134, "712") .. (" "):rep(60),
+        line(1, "打印", 68, "后台打印程序", 133, "2748"), line(1, "Winmgmt", 134, "980"), "",
+        "a      b", "-- done      --", "x      y" }, "\n")
+    local narrow = table.concat({ "Services:", "",
+        line(1, "Name", 10, "DisplayName", 26, "Id"), line(1, "----", 10, "-----------", 26, "--"),
+        line(1, "Dhcp", 10, "DHCP Client", 25, "712"),
+        line(1, "打印", 10, "后台打印程序", 24, "2748"), line(1, "Winmgmt", 25, "980"), "",
+        "a      b", "-- done      --", "x      y" }, "\n")
+    equal(tools.unpadded(wide), narrow)
+    -- Neither a list nor a table without a wide gap changes, and lines of a file keep up to three blanks.
+    for _, text in ipairs({ "Name      : a\nValue     : b\n", "A  B\n-  -\n1  2", "x   \ny   \n", "----\na      b", "", "\n- -" }) do
+        equal(tools.unpadded(text), text)
+    end
+    -- A long table takes no noticeable time.
+    local rows = { line(1, "Name", 101, "Path"), line(1, "----", 101, "----") }
+    for index = 3, 2000 do rows[index] = line(1, "服务" .. index, 101, "C:\\数据\\" .. index) end
+    local began = native.now_ms()
+    local out = tools.unpadded(table.concat(rows, "\n"))
+    assert(out:find("\n服务2000  C:\\数据\\2000$"), out:sub(-80))
+    assert(native.now_ms() - began < 2000, native.now_ms() - began)
+    context.shells = tools.shells(true)
+    if not context.shells.powershell then return end
+    -- Show some processes as a table.
+    --@param none Uses the PowerShell of this computer.
+    --@return nil No return value.
+    --@effect Starts one command.
+    --@error Raises when the padding is still there.
+    drive(function()
+        local text = tools.powershell.run(context, { command = "Get-Process | Sort-Object Id | Select-Object -First 5 Id, ProcessName, HandleCount" })
+        assert(text:find("ProcessName", 1, true) and not text:find((" "):rep(30), 1, true), text)
+    end)
+    context.shells = nil
 end)
 
 -- The model learns how a bundled module works on request, or from the failure of its script.
@@ -259,7 +613,8 @@ test("script module notes", function()
     for name in pairs(manual) do assert(known[name], "note for a missing module: " .. name) end
     local text, failed = tools.lua.run(context, { code = 'help("csv") help()' })
     assert(not failed and text:find("csv: parse", 1, true) and text:find("sqlite", 1, true), text)
-    text, failed = tools.lua.run(context, { code = 'for _, f in ipairs(fs.list(".")) do print(f:match("x")) end' })
+    equal(tools.lua.run(context, { code = "print(require('fs') == fs, pcall(require, 'io.x'))" }):match("^true\tfalse") ~= nil, true)
+    text, failed = tools.lua.run(context, { code = 'for _, f in ipairs(fs.list(".")) do print(f.title:match("x")) end' })
     assert(failed and text:find("[usage] fs:", 1, true) and text:find("not of strings", 1, true), text)
     text, failed = tools.lua.run(context, { code = 'require("csv").read("a")' })
     assert(failed and text:find("[usage] csv:", 1, true) and not text:find("[usage] fs:", 1, true), text)

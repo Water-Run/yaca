@@ -1,10 +1,11 @@
 --[[
 Author: WaterRun
-Date: 2026-12-25
+Date: 2026-12-26
 File: util.lua
 Description: Pure string and Windows path helpers shared by the agent, tools and user interface. No I/O.
 ]]
 
+local native = require("yaca.native")
 local M = {}
 
 -- Normalize a single optional token counter before arithmetic or persistence.
@@ -38,28 +39,23 @@ end
 --@param text string Input text.
 --@return string Text with LF line ends only.
 function M.lf(text)
-    -- Most text has no carriage return. A plain search costs far less than a replacement pass.
-    if not text:find("\r", 1, true) then return text end
-    return (text:gsub("\r\n?", "\n"))
+    return native.text_lf(text)
 end
 
 -- Replace invalid UTF-8 sequences with U+FFFD so text is safe for JSON and the UI.
 --@param text string Possibly invalid byte string.
 --@return string Valid UTF-8 text.
 function M.valid_utf8(text)
-    if utf8.len(text) then return text end
+    local valid, stop = utf8.len(text)
+    if valid then return text end
     local out, position = {}, 1
-    while position <= #text do
-        local ok, stop = pcall(utf8.offset, text, 2, position)
-        local piece = ok and stop and text:sub(position, stop - 1) or nil
-        if piece and piece ~= "" and utf8.len(piece) then
-            out[#out + 1] = piece
-            position = stop
-        else
-            out[#out + 1] = "\239\191\189"
-            position = position + 1
-        end
+    while not valid do
+        out[#out + 1] = text:sub(position, stop - 1)
+        out[#out + 1] = "\239\191\189"
+        position = stop + 1
+        valid, stop = utf8.len(text, position)
     end
+    out[#out + 1] = text:sub(position)
     return table.concat(out)
 end
 
@@ -270,6 +266,20 @@ end
 --@return string Lower-case hexadecimal text, two digits per byte.
 function M.hex(bytes)
     return (bytes:gsub(".", hex_byte))
+end
+
+-- Take the named fields out of a list, for use as the __index of its metatable. They can still be read by name, but a script
+-- that walks the list with pairs sees nothing but entries.
+--@param list table List with entries and named fields such as a total.
+--@return table The named fields.
+--@effect Removes the named fields from the list.
+function M.aside(list)
+    local named = {}
+    for key, value in pairs(list) do
+        if type(key) == "string" then named[key] = value end
+    end
+    for key in pairs(named) do list[key] = nil end
+    return named
 end
 
 return M

@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-25
+Date: 2026-12-26
 File: fmt.lua
 Description: The lua tool's fmt module: aligned text tables that count East Asian wide characters as two columns, byte sizes, durations, grouped numbers and hex dumps for compact reports.
 ]]
@@ -62,17 +62,41 @@ local function cell(value)
     return (text:gsub("[\r\n\t]", " "))
 end
 
+-- Collect the column names of records that came without them.
+--@param rows table Rows of any kind.
+--@return table|nil Names in alphabetical order after "name", nil when the first row is no record.
+local function columns_of(rows)
+    local first = rows[1]
+    if type(first) ~= "table" or first[1] ~= nil or next(first) == nil then return nil end
+    local seen, names = {}, {}
+    for _, row in ipairs(rows) do
+        for name in pairs(type(row) == "table" and row or {}) do
+            if type(name) == "string" and not seen[name] then seen[name], names[#names + 1] = true, name end
+        end
+    end
+    -- Put the name first.
+    --@param left string Column name.
+    --@param right string Column name.
+    --@return boolean True when the first one comes first.
+    table.sort(names, function(left, right)
+        if (left == "name") ~= (right == "name") then return left == "name" end
+        return left < right
+    end)
+    return names
+end
+
 -- Format rows as an aligned text table.
---@param rows table Arrays of values, or records when options.header names the fields.
+--@param rows table Arrays of values, records, or single values. Without options.header all fields of records are shown.
 --@param options table|nil header (column names; for records also the keys), align (string of l, r or c per
 -- column; numbers align right by default), max (column width limit, default 60), sep (default two spaces).
 --@return string Table text without trailing spaces; a dashed rule separates the header.
 function M.table(rows, options)
     local o = type(options) == "table" and options or {}
-    local header, limit, sep = o.header, math.tointeger(o.max) or 60, o.sep or "  "
+    local header, limit, sep = o.header or o[1] and o or columns_of(rows), math.tointeger(o.max) or 60, o.sep or "  "
     local grid, numeric, columns = {}, {}, header and #header or 0
     for index, row in ipairs(rows) do
         local line = {}
+        if type(row) ~= "table" then row = { row } end
         if header and row[1] == nil and next(row) ~= nil then
             for column, name in ipairs(header) do line[column] = row[name] end
         else

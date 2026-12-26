@@ -1,6 +1,6 @@
 /*
 Author: WaterRun
-Date: 2026-12-23
+Date: 2026-12-26
 File: xml.c
 Description: Bounded YacaContext text encoder and streaming Expat reader. Computes SHA-256 while reading and rejects DTDs, processing instructions and mixed content. A general mode for the lua tool accepts mixed content, processing instructions and Expat's built-in encodings.
 */
@@ -422,7 +422,8 @@ static int l_xml_text(lua_State *L)
 
 /* Bound the exact element count of a generated Context before any file replacement.
  * @param L lua_State* Complete UTF-8 document or dense array of complete lines with escaped leaves.
- * @return int result One boolean, true when the strict reader can retain this number of elements.
+ * @return int result True when the strict reader can retain this number of elements, and the number counted. Counting
+ *         ends one above the limit.
  * @error Raises on a non-string leaf.
  */
 static int l_xml_fits(lua_State *L)
@@ -441,7 +442,8 @@ static int l_xml_fits(lua_State *L)
     if (array) lua_pop(L, 1);
   }
   lua_pushboolean(L, count <= CONTEXT_NODES);
-  return 1;
+  lua_pushinteger(L, (lua_Integer)count);
+  return 2;
 }
 
 /* Register the Expat reader and XML text encoder in the portable native library.
@@ -453,6 +455,8 @@ void yaca_open_xml(lua_State *L)
 {
   lua_pushinteger(L, ARGUMENT_NODES);
   lua_setfield(L, -2, "xml_argument_nodes");
+  lua_pushinteger(L, CONTEXT_NODES);
+  lua_setfield(L, -2, "xml_nodes");
   lua_pushcfunction(L, l_xml_fits);
   lua_setfield(L, -2, "xml_fits");
   lua_pushcfunction(L, l_xml_parse);

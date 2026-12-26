@@ -24,6 +24,8 @@ Description: HTTP/1.1 client over Winsock and statically linked Mbed TLS. Each r
 
 #define NET_BUFFER 65536
 #define NET_SLICE_MS 200
+/* Time for reaching a service unless the caller sets another limit. An answer may take much longer. */
+#define NET_CONNECT_MS 60000
 /* How long and how many idle connections wait for another request to the same service. */
 #define NET_KEEP_MS 30000
 #define NET_KEEP_MAX 4
@@ -52,7 +54,8 @@ extern const size_t yaca_ca_bundle_size;
  * @field proxy_port int HTTP proxy port.
  * @field request char* Complete request bytes (line, headers and body) built by Lua.
  * @field request_size size_t Byte length of request.
- * @field timeout_ms int Connect and idle-read timeout in milliseconds.
+ * @field timeout_ms int Milliseconds without data after which an open connection is given up.
+ * @field connect_ms int Milliseconds for reaching the service: all its addresses together, then each wait of a handshake.
  * @field keep int Non-zero when the connection may serve a later request to the same service.
  * @field cancelled LONG Set to 1 when Lua cancels the request.
  * @field next struct_http_job* Next job in the active list.
@@ -67,6 +70,7 @@ typedef struct http_job {
   char *request;
   size_t request_size;
   int timeout_ms;
+  int connect_ms;
   int keep;
   volatile LONG cancelled;
   struct http_job *next;
@@ -84,6 +88,7 @@ typedef struct http_job {
  * @field buffer char[NET_BUFFER] Received bytes not yet consumed.
  * @field start size_t Offset of the first unconsumed byte.
  * @field end size_t Offset after the last received byte.
+ * @field patience int Milliseconds that one wait may take in the present phase of the request.
  * @field answered int Non-zero once the current request received a byte.
  * @field lost int Non-zero when the peer closed or reset the connection, or stopped responding.
  * @field transient int NET_UNSENT or NET_LOST after a network failure worth another attempt, otherwise 0.
@@ -106,6 +111,7 @@ typedef struct http_conn {
   char buffer[NET_BUFFER];
   size_t start;
   size_t end;
+  int patience;
   int answered;
   int lost;
   int transient;
@@ -206,12 +212,12 @@ static int conn_expire(http_conn *conn, const char *what)
 /* Waits until the socket is readable or writable, honouring cancellation and a millisecond budget.
  * @param conn http_conn* Connection whose socket is polled.
  * @param write int Non-zero to wait for writability instead of readability.
- * @param limit_ms int Maximum milliseconds to wait; non-positive uses conn->job->timeout_ms.
+ * @param limit_ms int Maximum milliseconds to wait; non-positive uses conn->patience.
  * @return int result 1 when ready, 0 on timeout or cancellation, -1 on a select failure.
  */
 static int conn_wait_budget(http_conn *conn, int write, int limit_ms)
 {
-  int budget = limit_ms > 0 ? limit_ms : conn->job->timeout_ms;
+  int budget = limit_ms > 0 ? limit_ms : conn->patience;
   int waited = 0;
   while (!conn->job->cancelled) {
     fd_set set, exceptions;
@@ -233,7 +239,7 @@ static int conn_wait_budget(http_conn *conn, int write, int limit_ms)
   return 0;
 }
 
-/* Waits until the socket is readable or writable, honouring cancellation and the idle timeout.
+/* Waits until the socket is readable or writable, honouring cancellation and the limit of the present phase.
  * @param conn http_conn* Connection whose socket is polled.
  * @param write int Non-zero to wait for writability instead of readability.
  * @return int result 1 when ready, 0 on timeout or cancellation, -1 on a select failure.
@@ -396,7 +402,8 @@ static void conn_probe(SOCKET handle)
   if (control) control(handle, SIO_KEEPALIVE_VALS, &probe, sizeof(probe), NULL, 0, &written, NULL, NULL);
 }
 
-/* Resolves a host synchronously, then tries each address with a bounded socket wait.
+/* Resolves a host synchronously, then tries each address with a bounded socket wait. An address leaves half of the
+ * remaining time to those that follow, so that a silent one does not hide a working one.
  * @param conn http_conn* Connection receiving the socket.
  * @param host const_char* Host name or address literal.
  * @param port int TCP port.
@@ -411,7 +418,7 @@ static int conn_connect(http_conn *conn, const char *host, int port)
   struct sockaddr_in addresses[16];
   struct addrinfo records[16];
   char service[16];
-  int status, last_error = 0;
+  int status, last_error = 0, left = 0;
   memset(&hints, 0, sizeof(hints));
   hints.ai_family = AF_UNSPEC;
   hints.ai_socktype = SOCK_STREAM;
@@ -448,13 +455,16 @@ static int conn_connect(http_conn *conn, const char *host, int port)
     return -1;
   }
   DWORD began = GetTickCount();
+  for (item = list; item != NULL; item = item->ai_next) ++left;
   for (item = list; item != NULL && !conn->job->cancelled; item = item->ai_next) {
     DWORD elapsed = GetTickCount() - began;
-    int remaining = conn->job->timeout_ms - (int)elapsed;
+    int remaining = conn->job->connect_ms - (int)elapsed;
     if (remaining <= 0) {
       last_error = WSAETIMEDOUT;
       break;
     }
+    /* Windows repeats a lost connection request after three seconds. Leave time for that repetition. */
+    if (--left > 0 && remaining > 4000) remaining = remaining / 2 > 4000 ? remaining / 2 : 4000;
     u_long nonblocking = 1;
     SOCKET handle = socket(item->ai_family, item->ai_socktype, item->ai_protocol);
     if (handle == INVALID_SOCKET) {
@@ -830,7 +840,8 @@ static int conn_secure(http_conn *conn)
 /* Opens the route of the current request: socket, optional proxy tunnel and optional TLS.
  * @param conn http_conn* Closed connection with a job.
  * @return int result 0 when a request can be written, -1 with conn->error set otherwise.
- * @effect Sets conn->transient to NET_UNSENT for a quick network failure and to NET_LOST for a slow one.
+ * @effect Sets conn->transient to NET_UNSENT for a quick network failure and to NET_LOST for a slow one. Limits each wait
+ * for a proxy or a handshake to what the connection left of connect_ms.
  */
 static int conn_open(http_conn *conn)
 {
@@ -838,8 +849,11 @@ static int conn_open(http_conn *conn)
   DWORD began = GetTickCount();
   int proxied = job->proxy_host != NULL;
   conn->transient = 0;
-  if (conn_connect(conn, proxied ? job->proxy_host : job->host, proxied ? job->proxy_port : job->port) == 0
-      && (!proxied || !job->tls || conn_tunnel(conn) == 0) && (!job->tls || conn_secure(conn) == 0)) return 0;
+  if (conn_connect(conn, proxied ? job->proxy_host : job->host, proxied ? job->proxy_port : job->port) == 0) {
+    conn->patience = job->connect_ms - (int)(GetTickCount() - began);
+    if (conn->patience < 1000) conn->patience = 1000;
+    if ((!proxied || !job->tls || conn_tunnel(conn) == 0) && (!job->tls || conn_secure(conn) == 0)) return 0;
+  }
   if (job->cancelled) conn->transient = 0;
   else if (conn->transient && GetTickCount() - began > NET_RETRY_MS) conn->transient = NET_LOST;
   return -1;
@@ -876,6 +890,7 @@ static int conn_exchange(http_conn *conn)
   for (;;) {
     DWORD began;
     if (!kept && conn_open(conn) != 0) return -1;
+    conn->patience = job->timeout_ms;
     conn->answered = conn->lost = conn->persistent = 0;
     began = GetTickCount();
     if (conn_write(conn, job->request, job->request_size) == 0 && read_response(conn) == 0) return 0;
@@ -1098,6 +1113,7 @@ static int l_http_start(lua_State *L)
   job->port = integer_field(L, "port", 443);
   job->proxy_port = integer_field(L, "proxy_port", 8080);
   job->timeout_ms = integer_field(L, "timeout_ms", 300000);
+  job->connect_ms = integer_field(L, "connect_ms", NET_CONNECT_MS);
   lua_getfield(L, 1, "tls");
   job->tls = lua_toboolean(L, -1);
   lua_getfield(L, 1, "keep");
@@ -1109,6 +1125,8 @@ static int l_http_start(lua_State *L)
     return luaL_error(L, "http_start needs host, port and request");
   }
   if (job->timeout_ms < 1000) job->timeout_ms = 1000;
+  if (job->connect_ms > job->timeout_ms) job->connect_ms = job->timeout_ms;
+  if (job->connect_ms < 1000) job->connect_ms = 1000;
   job->id = g_next_http_id++;
   lua_pushinteger(L, job->id);
   if (job->keep && hand_over(job)) return 1;

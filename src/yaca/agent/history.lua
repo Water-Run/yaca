@@ -48,6 +48,33 @@ local function fold_page(text)
     return #view < #text and view or text
 end
 
+-- List the fields of tool calls for a later comparison.
+--@param calls table|nil Tool calls of a message.
+--@return table|nil Flat list of id, name, arguments and signature of each call, nil without calls.
+function M.flat_calls(calls)
+    if not calls or #calls == 0 then return nil end
+    local flat = {}
+    for _, call in ipairs(calls) do
+        table.move({ call.id, call.name, call.arguments, call.signature or false }, 1, 4, #flat + 1, flat)
+    end
+    return flat
+end
+
+-- Compare the tool calls of a message with those listed earlier.
+--@param calls table|nil Tool calls of the message.
+--@param flat table|nil Result of flat_calls for the earlier state.
+--@return boolean True when nothing about the calls has changed.
+function M.same_calls(calls, flat)
+    if not flat then return not calls or #calls == 0 end
+    if not calls or #calls * 4 ~= #flat then return false end
+    for index, call in ipairs(calls) do
+        local at = index * 4
+        if call.id ~= flat[at - 3] or call.name ~= flat[at - 2] or call.arguments ~= flat[at - 1]
+            or (call.signature or false) ~= flat[at] then return false end
+    end
+    return true
+end
+
 -- Use one representation for model inputs, their token estimate and the summary transcript.
 --@param message table A historical fact or an active model message.
 --@return string Model-visible content. Stored facts and the local transcript keep every original row.
@@ -63,19 +90,47 @@ function M.model_text(message)
     return page.view
 end
 
--- What the model is told after a reply that reached the output limit. Sent with the request, never saved.
+-- What the model is told after a reply that does not end its turn. Sent with the request, never saved.
 M.CONTINUE = "[yaca] Your last reply reached the output limit and was cut off. Continue exactly where it stopped, "
     .. "without repeating what is already there. A tool call that was being written did not run: issue it again with less "
     .. "content, for example write the first part of a long file and add the rest with append=true."
+M.UNFINISHED = "[yaca] Your turn ended without a tool call, but the task looks unfinished: your text announces a step that was "
+    .. "not carried out, or the last program run failed and nothing has checked the change made since then. Go on now with "
+    .. "real tool calls. If the task is finished, give the user the final answer. If you need something from the user, ask "
+    .. "for it."
 
--- Tell whether a cut-off reply continues without a new message from the user.
+-- Find what the model is told between two of its replies, where no message from the user separates them.
 --@param messages table Ordered model messages.
 --@param index integer Position of the message to examine.
---@return boolean True when the wire form needs M.CONTINUE after this message.
-function M.resumes(messages, index)
+--@return string|nil Text that the wire form needs after this message, nil when the conversation goes on by itself.
+function M.follow_up(messages, index)
     local message, following = messages[index], messages[index + 1]
-    return message.role == "assistant" and message.truncated == true and #(message.tool_calls or {}) == 0
-        and (following == nil or following.role ~= "user")
+    if message.role ~= "assistant" or #(message.tool_calls or {}) > 0 or following and following.role == "user" then return nil end
+    return message.truncated and M.CONTINUE or M.UNFINISHED
+end
+
+local runs, changes = { exec = true, lua = true, powershell = true, pwsh = true }, { edit = true, write = true }
+
+-- Recognize a reply that ends a task in the middle. Some models stop after a remark instead of making the next call, and
+-- some services pass on a call that they could not read as plain text.
+--@param messages table Model messages ending with a reply without tool calls.
+--@return boolean True when the reply announces a step or ends with a call in words, or when a change after a failed run was
+-- not checked by any call.
+function M.unfinished(messages)
+    local text = messages[#messages].content:gsub("[%s*_]+$", "")
+    if text:sub(-1) == ":" or text:sub(-3) == "：" or text:sub(-12) == "</tool_call>" then return true end
+    local changed = false
+    for index = #messages - 1, 1, -1 do
+        local message = messages[index]
+        if message.role == "user" then return false end
+        if message.role == "tool" then
+            if changed and runs[message.name] then
+                return message.is_error == true and message.decision ~= "deny" and message.decision ~= "review_deny"
+            elseif changes[message.name] and not message.is_error then changed = true
+            elseif not changed and message.name ~= "delete" then return false end
+        end
+    end
+    return false
 end
 
 -- Validate the identity of every call before any part of this batch can run.
@@ -83,14 +138,17 @@ end
 --@return boolean|nil True for distinct nonempty ids and usable names and argument strings.
 --@return string|nil Explanation of an ambiguous or malformed call.
 local function validate(calls)
-    local seen = {}
+    -- Every save checks the whole history, where most replies hold a single call.
+    local seen = #calls > 1 and {}
     for index, call in ipairs(calls) do
         if type(call) ~= "table" or type(call.id) ~= "string" or not call.id:find("%S")
             or type(call.name) ~= "string" or not call.name:find("%S") or type(call.arguments) ~= "string" then
             return nil, "invalid tool call " .. index
         end
-        if seen[call.id] then return nil, "duplicate tool call id: " .. call.id end
-        seen[call.id] = true
+        if seen then
+            if seen[call.id] then return nil, "duplicate tool call id: " .. call.id end
+            seen[call.id] = true
+        end
     end
     return true
 end

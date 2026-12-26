@@ -12,6 +12,7 @@ local json = require("yaca.json")
 local util = require("yaca.util")
 local sched = require("yaca.sched")
 local model = require("yaca.model")
+local context = require("yaca.context")
 local config = require("yaca.config")
 local sessions = require("yaca.sessions")
 local history = require("yaca.agent.history")
@@ -26,6 +27,10 @@ local M = {}
 
 -- Replies in a row that may continue by themselves after reaching the output limit.
 M.CONTINUATIONS = 3
+-- Encoded records of a conversation up to this size stay in memory between its turns.
+M.KEPT_RECORDS = 16 * 1024 * 1024
+-- Milliseconds since the last save during which steps that only read go on without another one.
+M.SAVE_DELAY = 10000
 
 -- Create an agent bound to settings, a session and user interface callbacks.
 --@param settings table Loaded settings.
@@ -114,12 +119,41 @@ local function tool_context(agent)
     }
 end
 
+-- Publish a complete generation before the next action.
+--@param agent table Agent state.
+--@param reversible boolean|nil True for a newly appended user message rolled back on failure.
+--@return boolean True when it is safe to proceed.
+--@effect Waits for scheduled UI checkpoints. Reports failures before allowing another tool.
+local function save(agent, reversible)
+    if agent.turn_tick then
+        agent.session.elapsed = (native.now_ms() - agent.turn_tick) & 0xffffffff
+    end
+    local started = native.now_ms()
+    agent.saving = true
+    local called, ok, err = pcall(sessions.save, agent.settings.data_dir, agent.session, nil,
+        agent.ui.yield_batch and agent.running)
+    agent.saving = false
+    agent.last_save_ms = (native.now_ms() - started) & 0xffffffff
+    if not called then ok, err = nil, ok end
+    if ok then agent.behind, agent.saved_at = nil, native.now_ms() end
+    if not ok then
+        agent.save_failed = true
+        if not reversible then agent.session.unsaved = tostring(err) end
+        if agent.running then agent.cancelled = true end
+        agent.ui.on_error("Could not save the conversation: " .. tostring(err))
+    end
+    return not not ok
+end
+
 -- Ask the user to approve a tool call and wait for the answer.
 --@param agent table Agent state.
 --@param request table Approval request with tool, kind, description, reason and workspace.
 --@return string Single-action allow or deny, optionally prefixed with review_ for an independent verdict.
 --@effect Shows the approval prompt through the UI and yields until answered.
 local function ask(agent, request)
+    -- The answer may take hours. What led to the question has to be on disk by then.
+    if agent.behind and not save(agent) then return "deny" end
+    if agent.cancelled or agent.steered then return "deny" end
     agent.question = agent.question + 1
     request.key = "permission:" .. tostring(agent) .. ":" .. agent.question
     agent.pending_question = request.key
@@ -243,38 +277,34 @@ local function run_call(agent, call, context, result)
     return tool.run(context, args)
 end
 
--- Publish a complete generation before the next action.
---@param agent table Agent state.
---@param reversible boolean|nil True for a newly appended user message rolled back on failure.
---@return boolean True when it is safe to proceed.
---@effect Waits for scheduled UI checkpoints. Reports failures before allowing another tool.
-local function save(agent, reversible)
-    if agent.turn_tick then
-        agent.session.elapsed = (native.now_ms() - agent.turn_tick) & 0xffffffff
-    end
-    local started = native.now_ms()
-    agent.saving = true
-    local called, ok, err = pcall(sessions.save, agent.settings.data_dir, agent.session, nil,
-        agent.ui.yield_batch and agent.running)
-    agent.saving = false
-    agent.last_save_ms = (native.now_ms() - started) & 0xffffffff
-    if not called then ok, err = nil, ok end
-    if not ok then
-        agent.save_failed = true
-        if not reversible then agent.session.unsaved = tostring(err) end
-        if agent.running then agent.cancelled = true end
-        agent.ui.on_error("Could not save the conversation: " .. tostring(err))
-    end
-    return not not ok
+-- Tell whether a call can only look at something. If the program ends unexpectedly, the model simply asks for it
+-- again, so its record may wait for a later save.
+--@param call table Tool call with a name.
+--@return boolean True for the reading tools.
+local function harmless(call)
+    local tool = tools.get(call.name)
+    return tool ~= nil and tool.kind == "read"
 end
 
--- Execute a validated batch in order, updating its on-disk outcomes before the next action.
+-- Note that the conversation is ahead of its file, unless the file is due.
+--@param agent table Agent of a running turn whose last step only read something.
+--@return boolean False when a save was due and failed.
+--@effect Every action, question, message and end of a turn saves first. In between, a series of reading steps saves
+-- about every ten seconds instead of writing a long conversation again for each of them.
+local function defer(agent)
+    agent.behind = true
+    local recent = agent.saved_at and ((native.now_ms() - agent.saved_at) & 0xffffffff) < M.SAVE_DELAY
+    return recent or save(agent)
+end
+
+-- Execute a validated batch in order. Everything before an action that can change something is on disk first.
 --@param agent table Agent owning the runnable turn.
 --@param context table Workspace and cancellation hooks.
 --@param calls table Ordered model tool calls.
 --@param results table Matching result records already attached to the session.
 --@return nil No return value.
---@effect Runs tools, updates results, saves each outcome and reports it to the UI.
+--@effect Runs tools, updates results and reports each outcome to the UI. Saves before and after every action that can
+-- change something.
 local function dispatch(agent, context, calls, results)
     local reads, remaining = 0
     for _, call in ipairs(calls) do
@@ -291,6 +321,7 @@ local function dispatch(agent, context, calls, results)
         -- Let queued Stop and mode changes reach the executor between synchronous file operations.
         if index > 1 and not agent.cancelled and not agent.steered and agent.ui.yield_batch then sched.tick() end
         local result = results[index]
+        if agent.behind and not harmless(call) and not agent.cancelled and not agent.steered and not save(agent) then return end
         if agent.cancelled or agent.steered then
             for i = index, #calls do results[i].content = "Skipped before execution because the user interrupted the turn." end
             break
@@ -309,7 +340,9 @@ local function dispatch(agent, context, calls, results)
         result.content = util.clip_middle(text, tools.RESULT_LIMIT)
         if reads > 0 then remaining = math.max(0, remaining - #result.content) end
         result.is_error = failed or nil
-        if not save(agent) then return end
+        local stored
+        if harmless(call) then stored = defer(agent) else stored = save(agent) end
+        if not stored then return end
         agent.ui.on_tool_result(call, result.content, failed, result.decision, result)
     end
     if agent.cancelled or agent.steered then save(agent) end
@@ -565,7 +598,7 @@ local function turn(agent, hooks)
     local session, settings = agent.session, agent.settings
     local context = tool_context(agent)
     local model_settings = config.model(settings)
-    local compact_failed, overflowed, continued = false, false, 0
+    local compact_failed, overflowed, reminded, continued = false, false, false, 0
     for step = 1, settings.max_steps do
         if hooks.cancelled() or not connected(agent) or not guide(agent) or hooks.cancelled() then return end
         if settings.pending_permission then
@@ -619,18 +652,27 @@ local function turn(agent, hooks)
         -- A reply cut off by the output limit continues by itself unless the model makes no headway.
         local cut = #reply.tool_calls == 0 and reply.stop_reason == "max_tokens"
         continued = cut and continued + 1 or 0
-        local proceed = cut and continued <= M.CONTINUATIONS and step < settings.max_steps
+        local proceed = cut and continued <= M.CONTINUATIONS and step < settings.max_steps and "continuing"
+        if #reply.tool_calls == 0 and not cut and not reminded and step < settings.max_steps
+            and history.unfinished(session.messages) then
+            reminded, proceed = true, "unfinished"
+        end
         if #reply.tool_calls == 0 and not proceed then session.finished = os.time() end
+        -- Until the next reply arrives, this one does not end the task.
+        agent.open = not not proceed
         if reply.usage then
             session.last_input = reply.usage.input or session.last_input
             session.usage.input = session.usage.input + (reply.usage.input or 0)
             session.usage.output = session.usage.output + (reply.usage.output or 0)
             agent.ui.on_usage(session)
         end
-        if not save(agent) then return end
+        local reading = #reply.tool_calls > 0
+        for _, call in ipairs(reply.tool_calls) do reading = reading and harmless(call) end
+        -- The calls follow at once and decide about the save.
+        if reading then agent.behind = true elseif not save(agent) then return end
         agent.ui.on_assistant_end(reply)
         if proceed then
-            agent.ui.on_notice("continuing")
+            agent.ui.on_notice(proceed)
         elseif #reply.tool_calls == 0 then
             if cut then
                 agent.session.state, agent.limited = "truncated", true
@@ -679,7 +721,8 @@ local function start(agent, operation, initial)
     local handed_off, rejected = false, false
     local prior_state, prior_finish, prior_elapsed = agent.session.state, agent.session.finished, agent.session.elapsed
     agent.running, agent.cancelled, agent.steered = true, false, false
-    if agent.ui.yield_batch then agent.session.checkpoint_cache = {} end
+    if agent.ui.yield_batch then agent.session.checkpoint_cache = agent.session.checkpoint_cache or {} end
+    agent.prepared = true
     agent.failed, agent.limited, agent.save_failed, agent.progressed = false, false, false, false
     if operation == turn then
         agent.session.state, agent.session.finished = nil, nil
@@ -738,15 +781,21 @@ local function start(agent, operation, initial)
     local function finish(message)
         agent.accepts_input = false
         local last = agent.session.messages[#agent.session.messages]
-        if operation == turn and not agent.save_failed and last and last.role ~= "assistant"
+        if operation == turn and last and (last.role ~= "assistant" or agent.open)
             and (message or agent.failed or agent.cancelled) then
             -- Retain only the outcome class. A provider's diagnostics never enter the saved transcript.
-            agent.session.state = agent.cancelled and "stopped" or "error"
-            agent.session.finished = os.time()
-            save(agent)
+            if not agent.save_failed then
+                agent.session.state = agent.cancelled and "stopped" or "error"
+                agent.session.finished = os.time()
+            end
+            agent.behind = true
         end
-        agent.running, agent.initial = false, nil
-        agent.session.checkpoint_cache = nil
+        if agent.behind and not agent.save_failed then save(agent) end
+        agent.running, agent.initial, agent.behind = false, nil, nil
+        local records = agent.session.checkpoint_cache
+        if records and (records.size or 0) > M.KEPT_RECORDS then
+            agent.session.checkpoint_cache, agent.prepared = nil, nil
+        end
         if agent.offered and #agent.inserts > 0 then
             -- The editor still holds the message being handed over. Refuse it instead of returning a second copy.
             agent.inserts[#agent.inserts], agent.offered = nil, false
@@ -815,6 +864,43 @@ local function start(agent, operation, initial)
     return not rejected
 end
 
+-- Encode a long conversation while its next message is being typed, so that sending it takes no time.
+--@param agent table Agent of an idle, saved conversation.
+--@return nil No return value.
+--@effect Works in short slices and keeps the records for the next save and request. Stops when a turn starts, which
+-- uses what is there and does the rest itself.
+function M.prepare(agent)
+    local session = agent.session
+    if agent.prepared or agent.running or not session.revision or not agent.ui.yield_batch then return end
+    agent.prepared = true
+    session.checkpoint_cache = session.checkpoint_cache or {}
+    local rest = sched.slices()
+    -- Give way to the window, and to a turn.
+    --@param none Uses the captured time slice.
+    --@return nil No return value.
+    --@effect May suspend the work.
+    --@error Ends the work once a turn has started.
+    local function progress()
+        rest()
+        if agent.running then error("overtaken", 0) end
+    end
+    -- Make the saved form and the form sent to the current connection.
+    --@param none Uses the captured conversation.
+    --@return nil No return value.
+    --@effect Fills the caches.
+    --@error Raises when a turn starts, a message cannot be encoded or the connection is not usable yet.
+    local function work()
+        sched.tick()
+        context.prepare(session, progress)
+        model.prepare(config.model(agent.settings), session.messages, progress)
+    end
+    -- Any problem is reported when the message is saved or sent.
+    --@param none Runs the prepared work.
+    --@return nil No return value.
+    --@effect Ignores a failure.
+    sched.spawn(function() pcall(work) end)
+end
+
 -- Tell whether a new user message can redirect the turn at the next tool boundary.
 --@param agent table Agent controlling the conversation.
 --@return boolean False for idle, stopping, manual compaction or a pending approval.
@@ -854,12 +940,14 @@ end
 
 -- Check whether the saved conversation is waiting for another model decision.
 --@param agent table Agent controlling the selected session.
---@return boolean True after user input, a tool result or a length-limited text reply in an idle chat.
+--@return boolean True after user input, a tool result, a length-limited text reply or an interrupted request to go on
+-- with an unfinished task in an idle chat.
 function M.can_resume(agent)
-    local messages = agent.session.messages
+    local messages, state = agent.session.messages, agent.session.state
     local last = messages[#messages]
     return not agent.running and last ~= nil and (last.role == "user" or last.role == "tool"
-        or last.role == "assistant" and last.truncated == true and #(last.tool_calls or {}) == 0)
+        or last.role == "assistant" and #(last.tool_calls or {}) == 0
+            and (last.truncated == true or state == "stopped" or state == "error"))
 end
 
 -- Request a fresh decision without replaying saved calls or duplicating the user's message.
@@ -869,10 +957,13 @@ end
 --@effect Starts a normal turn. Only a truncated answer requires a new user instruction on the wire.
 function M.resume(agent, continuation)
     if not M.can_resume(agent) or agent.session.unsaved or not M.available(agent) then return false end
-    if agent.session.messages[#agent.session.messages].truncated then
+    local last = agent.session.messages[#agent.session.messages]
+    if last.truncated then
         if not continuation or not continuation:find("%S") then return false end
         return M.submit(agent, continuation)
     end
+    -- The request says again that the task is unfinished, because a reply without calls is the last message.
+    agent.open = last.role == "assistant"
     start(agent, turn)
     return true
 end

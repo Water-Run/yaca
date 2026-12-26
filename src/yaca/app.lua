@@ -832,9 +832,11 @@ local function use_session(app, session, listed)
         -- Update only cached labels when a draft starts or clears, including a local command from another page.
         --@param none Reads the owning chat's persisted identity.
         --@return nil No return value.
-        --@effect Refreshes the lists, the existing tree and the logoff answer without rescanning the workspace.
+        --@effect Refreshes the lists, the existing tree and the logoff answer without rescanning the workspace. Prepares
+        -- a saved conversation for its next message.
         draft = function()
             if not chat.closed then protect(app) end
+            if not chat.closed and chat.agent and native.ui_text(chat.window.input) ~= "" then loop.prepare(chat.agent) end
             if not chat.closed and chat.agent and #session.messages > 0 and not chat.agent.running then
                 navigation.paint(app)
             end
@@ -2068,13 +2070,17 @@ function M.quit(app, confirmed)
             if chat.agent.running then loop.cancel(chat.agent) end
         end
     end
+    local rounds = 0
     -- Keep dispatching worker completions until already accepted generations have been published.
     --@param none Examines the closing application's live conversations.
     --@return nil No return value.
-    --@effect Defers exit while a checkpoint owns its file, without initiating another model request.
+    --@effect Defers exit while a checkpoint owns its file, without initiating another model request. A stopped search gets
+    -- some time to end and save the step it belongs to.
     local function exit_when_saved()
+        rounds = rounds + 1
         for _, tab in ipairs(app.tabs.items) do
-            if tab.chat and tab.chat.agent.saving then
+            local agent = tab.chat and tab.chat.agent
+            if agent and (agent.saving or agent.running and agent.behind and rounds < 100) then
                 sched.after(30, exit_when_saved)
                 return
             end

@@ -66,7 +66,8 @@ if argv[1] == "--lua-stdio" then
         end
     end
     local ok, output, failed = pcall(require("yaca.agent.tools").lua.run,
-        { workspace = native.fs_cwd(), lua_budget = budget, lua_libraries = argv[3] == "extended", on_print = on_print },
+        { workspace = native.fs_cwd(), lua_budget = budget, lua_libraries = argv[3] == "extended",
+            lua_seconds = math.tointeger(tonumber(argv[4])), on_print = on_print },
         { code = source })
     io.stdout:write(tostring(output))
     io.stdout:flush()

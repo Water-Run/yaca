@@ -49,8 +49,10 @@ function M.arguments(tool, encoded)
     end
     for name, value in pairs(args) do
         local field = parameters.properties[name]
-        if not field then return nil, "Unknown argument: " .. name end
-        if value == json.null then
+        -- A small model at times adds a parameter of another tool and leaves it empty. That asks for nothing.
+        local empty = value == json.null or not field and value == ""
+        if not field and not empty then return nil, "Unknown argument: " .. name end
+        if empty then
             args[name] = nil
         elseif field.type == "integer" then
             if type(value) ~= "number" or not math.tointeger(value) then return nil, name .. " must be an integer." end
@@ -161,6 +163,69 @@ local function run_process(context, command_line, directory, timeout_seconds, so
     end
     local reason = timed_out and "timeout" or (note == "cancelled" and "cancelled" or nil)
     return text, code, reason
+end
+
+-- Find the blank stretches of a table row, counted in columns of the console.
+--@param row string Line without blanks at its end.
+--@return table Stretches of two and more blanks as {first column, last column, position of the first blank}. The last one
+-- stands for the empty rest of the line.
+local function stretches(row)
+    local width = require("yaca.agent.scriptlib.fmt").width
+    local list, column, from = {}, 1, 1
+    for first, after in row:gmatch("()  +()") do
+        column = column + width(row:sub(from, first - 1))
+        list[#list + 1] = { column, column + after - first - 1, first }
+        column, from = column + after - first, after
+    end
+    list[#list + 1] = { column + width(row:sub(from)), math.huge, #row + 1 }
+    return list
+end
+
+-- Take the padding out of PowerShell output. It spreads the columns of a table over the whole console and fills lines
+-- with blanks, which counts towards the limit of a result.
+--@param text string Output with LF line ends.
+--@return string Output whose tables have at most two blanks between columns that still stand below each other.
+function M.unpadded(text)
+    text = text:gsub("%f[ ]    +\n", "\n")
+    if #text > 262144 or not text:find("%-  +%-") then return text end
+    local lines, at = {}, 2
+    for line in (text .. "\n"):gmatch("([^\n]*)\n") do lines[#lines + 1] = line end
+    while at <= #lines do
+        -- A line of dashes in groups stands between the names of the columns and the rows.
+        if lines[at]:find("^ *%-[ %-]*%- *$") and lines[at]:find("%-  *%-") and lines[at - 1]:find("%S") then
+            local first, last, gaps, rows = at - 1, at, nil, {}
+            while lines[last + 1] and lines[last + 1]:find("%S") do last = last + 1 end
+            for index = first, last do
+                lines[index] = lines[index]:gsub(" +$", "")
+                rows[index] = stretches(lines[index])
+                -- Keep what is blank in all rows so far and wider than two columns.
+                local shared, left, right = {}, 1, 1
+                while gaps and gaps[left] and rows[index][right] do
+                    local one, other = gaps[left], rows[index][right]
+                    local from, to = math.max(one[1], other[1]), math.min(one[2], other[2])
+                    if to - from >= 2 then shared[#shared + 1] = { from, to } end
+                    if one[2] < other[2] then left = left + 1 else right = right + 1 end
+                end
+                gaps = gaps and shared or rows[index]
+            end
+            for index = first, last do
+                local line, right = lines[index], #rows[index]
+                for number = #gaps, 1, -1 do
+                    local gap = gaps[number]
+                    while rows[index][right][1] > gap[1] do right = right - 1 end
+                    local stretch = rows[index][right]
+                    if gap[2] < math.huge then
+                        local cut = stretch[3] - stretch[1]
+                        line = line:sub(1, cut + gap[1] + 1) .. line:sub(cut + gap[2] + 1)
+                    end
+                end
+                lines[index] = line
+            end
+            at = last
+        end
+        at = at + 1
+    end
+    return table.concat(lines, "\n")
 end
 
 -- Name a system program in the native folder. A 32-bit process that starts C:\Windows\System32\cmd.exe on 64-bit
@@ -326,7 +391,7 @@ M.list = {
     run = function(context, args)
         local root = resolve(context, args.path)
         local depth = math.max(1, math.min(3, math.tointeger(args.depth) or 1))
-        local lines, count, tick = {}, 0, native.now_ms()
+        local lines, count, rest = {}, 0, sched.slices()
         -- Append one directory level, recursing while depth remains.
         --@param directory string Absolute directory.
         --@param prefix string Indentation for this level.
@@ -338,10 +403,7 @@ M.list = {
             if not entries then return false, err end
             table.sort(entries, fsx.by_name)
             for _, entry in ipairs(entries) do
-                if coroutine.isyieldable() and ((native.now_ms() - tick) & 0xffffffff) >= 24 then
-                    sched.tick()
-                    tick = native.now_ms()
-                end
+                rest()
                 if context.cancelled and context.cancelled() then return false, "cancelled" end
                 count = count + 1
                 if count > 1500 then
@@ -380,7 +442,7 @@ M.read = {
     parameters = schema({
         encoding = encoding_field,
         path = { type = "string", description = "File, relative to the workspace or absolute." },
-        offset = { type = "integer", description = "First line to return, 1-based. Default 1." },
+        offset = { type = "integer", description = "First line to return, 1-based. Default 1. A negative number counts from the end: -40 returns the last 40 lines, e.g. of a log." },
         limit = { type = "integer", description = "Maximum number of lines. Default 400." },
     }, { "path" }),
     -- Report the file a read call reads.
@@ -398,7 +460,7 @@ M.read = {
         return "read " .. display(context, resolve(context, args.path))
     end,
     -- Read a named page of numbered lines, leaving space for other reads and the model reply.
-    --@effect Reads the file in blocks and yields during long scans.
+    --@effect Reads the file in blocks and yields during long scans. Goes through it twice to count from its end.
     --@param context table Tool context with an optional read_bytes share of the current request budget.
     --@param args table Call arguments.
     --@return string Source, numbered lines and pagination footer, or an error.
@@ -408,7 +470,7 @@ M.read = {
         local stat = fsx.stat(path)
         if not stat then return "File not found: " .. path, true end
         if stat.dir then return path .. " is a directory; use list.", true end
-        local offset = math.max(1, math.tointeger(args.offset) or 1)
+        local offset = math.tointeger(args.offset) or 1
         local limit = math.max(1, math.min(2000, math.tointeger(args.limit) or M.READ_LINES))
         local budget = math.min(M.RESULT_LIMIT, context.read_bytes or M.RESULT_LIMIT)
         if budget < 256 then return "Not enough context to read a page. Compact before continuing.", true end
@@ -430,35 +492,52 @@ M.read = {
             used = used + #row + 1
             return true
         end
-        local last_tick = native.now_ms()
+        local rest = sched.slices()
         -- Yield periodically when scanning far into a log.
-        --@param none Uses the current tool context and last yield time.
+        --@param none Uses the current tool context and time slice.
         --@return boolean False when the user has stopped the operation.
         --@effect May suspend the scheduled tool until the next message loop iteration.
         local function checkpoint()
-            if coroutine.isyieldable() and ((native.now_ms() - last_tick) & 0xffffffff) >= 30 then
-                sched.tick()
-                last_tick = native.now_ms()
-            end
+            rest()
             return not context.cancelled()
         end
-        local last, more, encoding, newline = fsx.read_lines(path, stat.size, offset, collect, checkpoint, args.encoding)
+        local last, more, encoding, newline, zeros = 0
+        if offset < 0 then
+            -- Only count the lines this time.
+            last, more = fsx.read_lines(path, stat.size, math.maxinteger, collect, checkpoint, args.encoding)
+            offset = last and last + 1 + offset
+        end
+        if last then
+            offset = math.max(1, offset)
+            last, more, encoding, newline, zeros = fsx.read_lines(path, stat.size, offset, collect, checkpoint, args.encoding)
+        end
         if not last then return "Cannot read " .. path .. ": " .. util.valid_utf8(more), true end
         if #out == 0 then return string.format("%s has %d lines; offset %d is past the end.", path, last, offset), true end
-        local footer = more and string.format("\n[lines %d-%d; continue with offset %d]", offset, last, last + 1)
+        local footer = more and string.format("\n[lines %d-%d of a file of %s; continue with offset %d]", offset, last,
+                util.format_size(stat.size), last + 1)
             or string.format("\n[end of file, %d lines]", last)
         if encoding:find("^UTF") and table.concat(out, "\n"):find("\239\191\189", 1, true) then
             footer = footer .. "\n[The file itself contains U+FFFD characters. Usually a program read it in the wrong encoding and saved it"
                 .. " again; the lost text must then come from a copy.]"
+        end
+        if zeros > 0 then
+            footer = footer .. "\n[" .. zeros .. " zero bytes are left out here. A power failure or a crash often leaves them where the last"
+                .. " writes should be, so the file is probably damaged.]"
         end
         source = source:gsub("\n$", "  (" .. codec.label(encoding) .. (newline and ", " .. newline or "") .. ")\n")
         return source .. table.concat(out, "\n") .. footer, false
     end,
 }
 
+-- Largest file read during the search of a folder. Larger ones are named in the result.
 M.SEARCH_BYTES = 2 * 1024 * 1024
-M.SEARCH_FILE_BYTES = 16 * 1024 * 1024
+-- Matches listed: the first ones below a folder, or the first and the last ones of a single file.
+M.SEARCH_MATCHES = 300
+-- Milliseconds for the regular expression in each 16 MiB of a file, and for everything done with one file.
 M.SEARCH_FILE_MS = 10000
+M.SEARCH_MS = 120000
+-- Largest file that an edit below a folder looks through.
+M.EDIT_BYTES = 16 * 1024 * 1024
 
 -- Format one matching line around the match.
 --@param line string Complete source line in UTF-8.
@@ -471,33 +550,93 @@ local function excerpt_line(line, found)
     return (first > 1 and "… " or "") .. util.trim(excerpt) .. after
 end
 
--- Find literal text in a whole document, so files without a match are never split into lines.
---@param text string LF text.
---@param needle string Lowercase literal text without a line break.
---@param report function Receives the line number, the line and the match position; returns false to stop.
---@return nil No return value.
-local function find_text(text, needle, report)
-    local folded, from, number, counted = text:lower(), 1, 1, 1
-    while true do
-        local found = folded:find(needle, from, true)
-        if not found then return end
-        local newline = text:find("\n", counted, true)
-        local start = counted
-        while newline and newline < found do
-            number, start = number + 1, newline + 1
-            newline = text:find("\n", start, true)
+-- Work out what a match looks like in the file, so that text without a match needs no conversion.
+--@param query string Literal text or regular expression in UTF-8.
+--@param regex boolean True for a regular expression. Only alternatives that begin with literal text can be used.
+--@param encoding string|nil Encoding given for the file.
+--@return table|nil Byte strings of which every line with a match has at least one, nil when all lines have to be read. The
+-- first one is UTF-8.
+--@return boolean True to compare them with the text in lower case.
+local function raw_forms(query, regex, encoding)
+    local parts, fold = { query }, not regex and query:find("%a") ~= nil
+    if regex then
+        local body, caseless = query:gsub("^%(%?i%)", "")
+        if body:find("[()%[%]{}\\]") then return nil, false end
+        parts, fold = {}, caseless == 1
+        for part in (body .. "|"):gmatch("([^|]*)|") do
+            local literal, sign = part:match("^%^?([^%^%$%.%*%+%?]*)(.?)")
+            -- The character before one of these signs may be missing.
+            if sign == "*" or sign == "?" then literal = literal:sub(1, (utf8.offset(literal, -1) or 1) - 1) end
+            parts[#parts + 1] = literal
         end
-        counted = start
-        local stop = newline or #text + 1
-        if report(number, text:sub(start, stop - 1), found - start + 1) == false or not newline then return end
-        number, counted, from = number + 1, newline + 1, newline + 1
+    end
+    local forms, seen, page = {}, {}, native.sys_info().acp
+    for _, part in ipairs(parts) do
+        -- U+FFFD stands for bytes without a meaning.
+        if part == "" or not utf8.len(part) or part:find("\u{FFFD}", 1, true) then return nil, false end
+        if part:find("[\128-\255]") then
+            -- The Japanese and the traditional Chinese code page have two codes for some characters.
+            if page == 932 or page == 950 then return nil, false end
+            -- Letters outside ASCII have two cases for a regular expression as well. Chinese, Japanese and Korean have none.
+            for _, code in utf8.codes(regex and fold and part or "") do
+                if code > 127 and (code < 0x2E80 or code > 0xFAFF) then return nil, false end
+            end
+        end
+        for _, name in ipairs({ "UTF-8", "ANSI", encoding }) do
+            local bytes = codec.encode(part, name)
+            bytes = bytes and fold and bytes:lower() or bytes
+            if bytes and not seen[bytes] then seen[bytes], forms[#forms + 1] = true, bytes end
+        end
+    end
+    return forms, fold
+end
+
+-- Find the lines that hold one of several byte strings, without looking at the other lines one by one.
+--@param text string Bytes of whole lines with any line ends.
+--@param forms table Byte strings from raw_forms.
+--@param fold boolean True to compare them with the text in lower case.
+--@param number integer Number of the first line.
+--@param report function Receives the number of a line, its bytes and the position of the first byte string if that one was
+-- found. Returning false ends the search.
+--@return boolean False when report ended the search.
+local function find_lines(text, forms, fold, number, report)
+    local folded, from, ahead = fold and text:lower() or text, 1, {}
+    local size, cr, lf = #text + 1, 0, 0
+    -- Find the end of a line. The next CR and the next LF are remembered, since one of them may be far away.
+    --@param at integer Position in the line, never before an earlier one.
+    --@return integer Position of the CR or LF, or one after the text.
+    local function line_end(at)
+        if cr < at then cr = text:find("\r", at, true) or size end
+        if lf < at then lf = text:find("\n", at, true) or size end
+        return cr < lf and cr or lf
+    end
+    while true do
+        local found
+        for index, form in ipairs(forms) do
+            local at = ahead[index]
+            if at == nil or at and at < from then
+                at = folded:find(form, from, true) or false
+                ahead[index] = at
+            end
+            if at and at < (found or at + 1) then found = at end
+        end
+        if not found then return true end
+        local start, stop = from, line_end(from)
+        if stop < found then
+            local breaks, last = native.text_breaks(text:sub(from, found - 1))
+            start = text:byte(found - 1) == 13 and found or from + last
+            number, stop = number + breaks, line_end(found)
+        end
+        if not report(number, text:sub(start, stop - 1), ahead[1] == found and found - start + 1) then return false end
+        if stop == size then return true end
+        number, from = number + 1, stop + (lf == stop + 1 and cr == stop and 2 or 1)
     end
 end
 
 M.search = {
     name = "search",
     kind = "read",
-    description = "Search text files below a folder for a line of text, or find files with mode=name and a wildcard such as *.log. Any common encoding is recognized. The query is literal and ignores ASCII case unless regex is true. Files over 2 MiB are skipped and counted; give such a file as path to search up to 16 MiB of it.",
+    description = "Search text files below a folder for a line of text, or find files with mode=name and a wildcard such as *.log. Any common encoding is recognized. The query is literal and ignores ASCII case unless regex is true. Below a folder, files over 2 MiB are only named; give such a file as path to search it, whatever its size. Of a single file, the first and the last 150 matches are listed.",
     parameters = schema({
         encoding = encoding_field,
         query = { type = "string", description = "Text, wildcard (name mode) or regular expression to look for." },
@@ -543,18 +682,19 @@ M.search = {
         elseif not name_mode and query:find("[\r\n]") then
             return "query must be a single line. Matches never span lines.", true
         end
-        local needle = query:lower()
-        local results, skipped, slow, interrupted = {}, 0, 0, false
-        local tick = native.now_ms()
+        local needle, single = query:lower(), not stat.dir
+        local forms, folded
+        if not name_mode then forms, folded = raw_forms(query, pattern ~= nil, codec.name(args.encoding)) end
+        local place, half = display(context, root), M.SEARCH_MATCHES // 2
+        local results, late, places, numbers, pending, large, total = {}, {}, {}, {}, {}, {}, 0
+        local skipped, slow, interrupted, refused, reached = 0, 0, false, nil, nil
+        local rest = sched.slices()
         -- Yield on wall time, including during a long single file or a tree of empty directories.
-        --@param none Uses the current tool cancellation callback and captured tick.
+        --@param none Uses the current tool cancellation callback and time slice.
         --@return boolean False when the parent task stopped during enumeration or matching.
         --@effect Suspends only the owning coroutine and records cancellation for the final report.
         local function checkpoint()
-            if coroutine.isyieldable() and ((native.now_ms() - tick) & 0xffffffff) >= 24 then
-                sched.tick()
-                tick = native.now_ms()
-            end
+            rest()
             interrupted = context.cancelled and context.cancelled() or false
             return not interrupted
         end
@@ -574,6 +714,15 @@ M.search = {
                 if not checkpoint() or ((native.now_ms() - deadline) & 0xffffffff) < 0x80000000 then return nil, true end
             end
         end
+        -- Format one match.
+        --@param path string File as the result names it.
+        --@param number integer Line number.
+        --@param line string Complete line.
+        --@param found integer Byte position of the match.
+        --@return string Row of the result.
+        local function row(path, number, line, found)
+            return string.format("%s:%d: %s", path, number, excerpt_line(line, found))
+        end
         -- Check one file against the search and stop after enough matches.
         --@param path string Absolute file path.
         --@param entry table Directory entry with name and size.
@@ -583,49 +732,111 @@ M.search = {
             if not checkpoint() then return false end
             local name = entry.name:lower()
             if filter and not util.glob_match(name, filter) then return true end
-            local deadline = native.now_ms() + M.SEARCH_FILE_MS
-            -- Record one matching line.
-            --@param number integer Line number.
-            --@param line string Complete line.
-            --@param found integer Byte position of the match.
-            --@return boolean False once enough matches were collected.
-            --@effect Appends to the shared result list.
-            local function report(number, line, found)
-                results[#results + 1] = string.format("%s:%d: %s", display(context, path), number, excerpt_line(line, found))
-                return #results < 300
-            end
+            local started = native.now_ms()
+            local deadline = started + math.min(M.SEARCH_MS, M.SEARCH_FILE_MS * (1 + entry.size // 0x1000000))
             if name_mode then
                 local hit
                 if pattern then hit = match(entry.name, deadline) else hit = util.glob_match(name, needle) end
                 if hit then
                     results[#results + 1] = string.format("%s    %s", display(context, path), util.format_size(entry.size))
                 end
-                return #results < 300
+                return #results < M.SEARCH_MATCHES
             end
-            local limit = stat.dir and M.SEARCH_BYTES or M.SEARCH_FILE_BYTES
-            local text, truncated, binary
-            if entry.size <= limit then text, truncated, binary = fsx.read_text(path, limit, args.encoding) end
-            if not text or binary or truncated then
-                skipped = skipped + 1
-            elseif not pattern then
-                find_text(text, needle, report)
-            else
-                if not utf8.len(text) then text = util.valid_utf8(text) end
-                -- Reading a large file takes a while. Serve the window before the search itself.
-                if not checkpoint() then return false end
-                local number, from = 0, 1
-                while from <= #text + 1 do
-                    local stop = text:find("\n", from, true) or #text + 1
-                    local line = text:sub(from, stop - 1)
-                    number, from = number + 1, stop + 1
-                    if number % 512 == 0 and not checkpoint() then return false end
-                    local found, expired = match(line, deadline)
-                    if interrupted then return false end
-                    if expired then slow = slow + 1 break end
-                    if found and not report(number, line, found) then return false end
+            if not single and entry.size > M.SEARCH_BYTES then
+                large[#large + 1] = { path = path, size = entry.size }
+                return true
+            end
+            local file = single and place or display(context, path)
+            -- Record one matching line. The end of a log matters as much as its beginning, so the last matches of a single
+            -- file are kept as well.
+            --@param number integer Line number.
+            --@param line string Complete line.
+            --@param found integer Byte position of the match.
+            --@param convert function|nil Turns the line into UTF-8 when that is still to be done.
+            --@return boolean False once enough matches were collected below a folder.
+            --@effect Appends to the lists of this search.
+            local function report(number, line, found, convert)
+                total = total + 1
+                -- Most of the later matches are replaced by others, so only a long line is made ready for the result now. With an
+                -- encoding in the call the conversion depends on the piece as well and cannot wait.
+                if convert and (not single or total <= half or #line > 2000 or args.encoding) then
+                    line, convert = convert(line, true), nil
                 end
+                if not single then
+                    results[#results + 1] = row(file, number, line, found)
+                    return #results < M.SEARCH_MATCHES
+                elseif total <= half then results[total] = row(file, number, line, found)
+                else
+                    local slot, long = (total - half - 1) % half + 1, #line > 2000
+                    late[slot], places[slot] = long and row(file, number, line, found) or line, not long and found
+                    numbers[slot], pending[slot] = number, convert or false
+                end
+                return true
             end
-            return #results < 300
+            local looked, ascii = 0, not needle:find("[\128-\255]")
+            -- Check one line.
+            --@param number integer Line number.
+            --@param line string Complete line in UTF-8.
+            --@param found integer|nil Position of the match when it is known.
+            --@param convert function|nil Turns the line into UTF-8 when that is still to be done.
+            --@return boolean False to end the search of this file.
+            --@effect Yields now and then, reports a match and notes where the time for the expression was used up.
+            --@error Raises for a pattern beyond the backtracking limit.
+            local function examine(number, line, found, convert)
+                looked = looked + 1
+                if looked % 256 == 0 and not checkpoint() then return false end
+                if not found then
+                    local expired
+                    if pattern then found, expired = match(line, deadline) else found = line:lower():find(needle, 1, true) end
+                    if interrupted then return false end
+                    if expired then slow, reached = slow + 1, number return false end
+                end
+                return not found or report(number, line, found, convert)
+            end
+            -- Look through whole lines of the file.
+            --@param bytes string Lines as they are in the file.
+            --@param number integer Number of the first line.
+            --@param convert function Turns whole lines into UTF-8, given these and true for a single one.
+            --@return boolean False to end the search of this file.
+            --@effect Yields during long pieces and notes where the time for the file was used up.
+            --@error Raises for a pattern beyond the backtracking limit.
+            local function scan(bytes, number, convert)
+                if forms then
+                    -- Check a line that has the bytes. In a double-byte code page they can also be halves of other
+                    -- characters. In UTF-8 and after nothing but ASCII they are the match itself.
+                    --@param at integer Line number.
+                    --@param line string Bytes of the line.
+                    --@param found integer|boolean Position of the query in UTF-8, false for another byte string.
+                    --@return boolean False to end the search of this file.
+                    --@error Raises for a pattern beyond the backtracking limit.
+                    local function candidate(at, line, found)
+                        if found and not pattern then
+                            if not args.encoding and utf8.len(line) then return examine(at, line, found) end
+                            if ascii and (line:find("[\128-\255]") or #line + 1) > found then return examine(at, line, found, convert) end
+                        end
+                        return examine(at, convert(line, true))
+                    end
+                    if not find_lines(bytes, forms, folded, number, candidate) then return false end
+                else
+                    local text, from, passed = util.lf(convert(bytes)), 1, 0
+                    -- Converting took a while. Serve the window before the search itself.
+                    if not checkpoint() or not pattern and not find_lines(text, { needle }, true, number, examine) then return false end
+                    while pattern and from <= #text do
+                        from, passed = pattern:skip(text, from, 10)
+                        if not checkpoint() then return false end
+                        if from > #text then break end
+                        local stop = text:find("\n", from, true) or #text + 1
+                        if not examine(number + passed, text:sub(from, stop - 1)) then return false end
+                        number, from = number + passed + 1, stop + 1
+                    end
+                end
+                if ((native.now_ms() - started) & 0xffffffff) < M.SEARCH_MS then return true end
+                slow, reached = slow + 1, number + (forms and native.text_breaks(bytes) or 0)
+                return false
+            end
+            local read, why = fsx.read_pieces(path, entry.size, scan, checkpoint, args.encoding)
+            if single then refused = not read and why elseif not read and not interrupted then skipped = skipped + 1 end
+            return not interrupted and #results < M.SEARCH_MATCHES
         end
         if not checkpoint() then return "Search cancelled.", true end
         local directories, omitted, ok, result = 0, {}, true, nil
@@ -639,14 +850,41 @@ M.search = {
             return "The regular expression needs too much backtracking (" .. result .. "). Use a simpler expression.", true
         end
         if interrupted then return "Search cancelled.", true end
+        if single and refused and total == 0 then return "Cannot search " .. place .. ": " .. util.valid_utf8(refused), true end
+        local after = single and total - half or 0
+        if after > half then
+            results[#results + 1] = string.format("[%d more matches are left out here. The last %d follow.]", after - half, half)
+        end
+        for index = math.max(1, after - half + 1), after do
+            local slot = (index - 1) % half + 1
+            local line = pending[slot] and pending[slot](late[slot], true) or late[slot]
+            results[#results + 1] = places[slot] and row(place, numbers[slot], line, places[slot]) or line
+        end
         local text = #results > 0 and table.concat(results, "\n") or "No matches."
+        local named, more = {}, 0
+        for index, file in ipairs(large) do
+            -- Photos, archives and the like are not worth a search of their own.
+            local probe = #named < 5 and index <= 40
+            local head = probe and native.fs_read(file.path, 4096)
+            if head and (codec.signature(head) or not head:find("\0", 1, true)) then
+                named[#named + 1] = display(context, file.path) .. " (" .. util.format_size(file.size) .. ")"
+            elseif probe then skipped = skipped + 1
+            else more = more + 1 end
+        end
+        if more > 0 then named[#named + 1] = more .. " others" end
+        if #named > 0 then
+            text = text .. "\n[partial search: skipped because of their size: " .. table.concat(named, ", ")
+                .. ". Give such a file as path to search it.]"
+        end
+        if single and refused then text = text .. "\n[partial search: " .. util.valid_utf8(refused) .. "]" end
         if skipped > 0 or directories > 0 then
-            text = text .. string.format("\n[partial search: skipped %d large, binary or unreadable files and %d unreadable directories]",
+            text = text .. string.format("\n[partial search: skipped %d binary or unreadable files and %d unreadable directories]",
                 skipped, directories)
         end
         if slow > 0 then
-            text = text .. string.format("\n[partial search: gave up on %d files after %d s each; use a simpler expression]",
-                slow, M.SEARCH_FILE_MS // 1000)
+            text = text .. (single and "\n[partial search: the time limit ended it at line " .. reached
+                or string.format("\n[partial search: gave up on %d files after %d s each", slow, M.SEARCH_FILE_MS // 1000))
+                .. (pattern and "; use a simpler expression or literal text]" or "]")
         end
         if next(omitted) then
             local reasons = {}
@@ -655,7 +893,9 @@ M.search = {
             text = text .. "\n[partial search: excluded " .. table.concat(reasons, ", ") ..
                 ". Name an allowed subdirectory explicitly to search it.]"
         end
-        if #results >= 300 then text = text .. "\n[stopped after 300 matches; narrow the search]" end
+        if not single and #results >= M.SEARCH_MATCHES then
+            text = text .. "\n[stopped after " .. M.SEARCH_MATCHES .. " matches; narrow the search]"
+        end
         return text, false
     end,
 }
@@ -721,16 +961,13 @@ local EDIT_FILES = 500
 --@effect Replaces files one at a time, keeping copies as the user's rules ask. Yields while searching.
 local function edit_files(context, args, root)
     local filter = args.glob and args.glob ~= "" and args.glob:lower() or "*"
-    local wanted, found, skipped, tick = util.lf(args.old), {}, 0, native.now_ms()
+    local wanted, found, skipped, rest = util.lf(args.old), {}, 0, sched.slices()
     -- Serve the window during a long search.
-    --@param none Uses the captured tick.
+    --@param none Uses the captured time slice.
     --@return boolean False once the user has stopped the task.
     --@effect Suspends the tool for one message loop iteration.
     local function checkpoint()
-        if coroutine.isyieldable() and ((native.now_ms() - tick) & 0xffffffff) >= 24 then
-            sched.tick()
-            tick = native.now_ms()
-        end
+        rest()
         return not (context.cancelled and context.cancelled())
     end
     -- Collect one file that contains the text.
@@ -742,7 +979,7 @@ local function edit_files(context, args, root)
         if not checkpoint() then return false end
         if not util.glob_match(entry.name:lower(), filter) then return true end
         local text, truncated, binary
-        if entry.size <= M.SEARCH_FILE_BYTES then
+        if entry.size <= M.EDIT_BYTES then
             text, truncated, binary = fsx.read_text(path, nil, args.encoding)
             -- One encoding seldom fits a whole folder. A file in another one must not pass for a file without the text.
             if args.encoding and not (text and text:find(wanted, 1, true)) then text, truncated, binary = fsx.read_text(path) end
@@ -776,7 +1013,8 @@ local function edit_files(context, args, root)
         end
         if not checkpoint() then lines[#lines + 1] = "[stopped by the user; later files were not changed]" failed = failed + 1 break end
     end
-    local text = string.format("%d replacement%s in %d file%s.\n", total, total == 1 and "" or "s", changed, changed == 1 and "" or "s")
+    local text = string.format("%d replacement%s in %d file%s. Encodings and line endings are unchanged.\n", total,
+        total == 1 and "" or "s", changed, changed == 1 and "" or "s")
         .. table.concat(lines, "\n")
     if next(inside) then
         text = text .. (args.whole and "\nLeft alone inside longer words: " or "\nAlso changed inside longer words, check that this was intended: ")
@@ -1019,11 +1257,17 @@ M.exec = {
         end
         local output, code, reason = run_process(context, line, cwd, timeout)
         if not code then return "Cannot start the command: " .. tostring(reason), true end
-        output = util.clip_middle(output, M.RESULT_LIMIT)
+        output = util.clip_middle(context.shell and M.unpadded(output) or output, M.RESULT_LIMIT)
         local status
         if reason == "timeout" then status = "[stopped after " .. timeout .. " s time limit]"
         elseif reason == "cancelled" then status = "[stopped by the user]"
         else status = "[exit code " .. code .. "]" end
+        -- Code quoted for cmd.exe and for PowerShell at once goes wrong easily, sometimes without an error.
+        local lower = command:lower()
+        local inner = lower:match("^%s*(powershell)[%.ex]*%s+%-") or lower:match("^%s*(pwsh)[%.ex]*%s+%-")
+        if not context.shell and inner and context.shells and context.shells[inner] and lower:find("%s%-c") then
+            status = status .. "\n[There is a tool named " .. inner .. ". It takes this code as it is, without quoting it for cmd.exe.]"
+        end
         if output == "" then output = "(no output)" end
         return output .. "\n" .. status, code ~= 0 or reason ~= nil
     end,
@@ -1059,21 +1303,129 @@ end
 
 M.pwsh, M.powershell = shell_tool("pwsh"), shell_tool("powershell")
 
--- Bind a native file operation to the workspace of an approved Lua call.
+-- Look up a field that a directory entry does not have.
+--@param entry table Entry of fs.list or fs.stat.
+--@param key any Field name.
+--@return any The path to pass on for "path", a string function that receives the name, or nil.
+local function entry_field(entry, key)
+    if key == "path" then
+        local kind = getmetatable(entry)
+        return kind.path or (kind.folder == "." and entry.name or util.join(kind.folder, entry.name))
+    end
+    local method = string[key]
+    -- Pass the name on.
+    --@param self table The entry.
+    --@param ... any Further arguments.
+    --@return ... any Results of the string function.
+    return method and function(self, ...) return method(tostring(self), ...) end
+end
+
+-- Name an entry.
+--@param entry table Directory entry.
+--@return string File name.
+local function entry_name(entry) return entry.name end
+
+-- Join the name of an entry with text.
+--@param left any Entry or text.
+--@param right any Entry or text.
+--@return string Both as one text.
+local function entry_join(left, right) return tostring(left) .. tostring(right) end
+
+-- Order two entries.
+--@param left any Entry or name.
+--@param right any Entry or name.
+--@return boolean True when the first name comes first.
+local function entry_before(left, right) return tostring(left) < tostring(right) end
+
+-- Make the metatable of directory entries. Lists of names are more usual than lists of tables, so scripts use an entry
+-- like the file it stands for.
+--@param folder string|nil Folder of the entries as the script named it.
+--@param path string|nil Path of a single entry as the script gave it.
+--@return table Metatable for the entries.
+local function entry_type(folder, path)
+    --@metatable kind Behaviour of the entries of one folder.
+    --@field folder string|nil Folder of the entries.
+    --@field path string|nil Path of a single entry.
+    --@field entry boolean Tells the file functions that such a table names a file.
+    --@field __index function Offers the path and the string functions, as in entry:match("%.ini$").
+    --@field __tostring function Returns the name.
+    --@field __concat function Joins the name with text, as in "conf/" .. entry.
+    --@field __lt function Orders entries by name.
+    return { folder = folder, path = path, entry = true, __index = entry_field, __tostring = entry_name, __concat = entry_join,
+        __lt = entry_before }
+end
+
+-- Make the result of fs.list usable in the ways in which scripts try to use it.
+--@param folder string Folder as the script named it.
+--@param entries table|nil Directory entries, or nil on failure.
+--@param ... any Message of a failure, or a remark on the list.
+--@return table|nil The same list. In a for loop it also serves as the iterator, returning each entry twice, as its name
+-- and as the entry.
+--@return ... any The message or the remark.
+local function listed(folder, entries, ...)
+    if not entries then return entries, ... end
+    local kind, at = entry_type(folder), 0
+    for _, entry in ipairs(entries) do
+        entry.stamp = nil
+        --@metatable entry Behaviour shared by the entries of this folder, see entry_type.
+        setmetatable(entry, kind)
+    end
+    -- Return the next entry and start again after the last one.
+    --@param none Uses the captured list and position.
+    --@return table|nil Entry, or nil at the end.
+    --@return table|nil The same entry.
+    local function step()
+        at = at + 1
+        local entry = entries[at]
+        if entry then return entry, entry end
+        at = 0
+    end
+    --@metatable list A list of entries that a for loop can call directly.
+    --@field __call function Iterator over the entries.
+    --@field __index table Totals of fs.usage.
+    return setmetatable(entries, { __call = step, __index = util.aside(entries) }), ...
+end
+
+-- Resolve a path that a script passes to a helper or module.
 --@param context table Tool context with the selected workspace.
---@param operation function One of fs_read, fs_write, fs_list or fs_stat.
+--@param path any Relative or absolute UTF-8 path, or an entry of fs.list or fs.stat.
+--@return string Canonical absolute path.
+--@return string Path as the script gave it.
+--@error Raises for anything else, an empty path or one containing NUL.
+local function script_path(context, path)
+    local kind = type(path) == "table" and getmetatable(path)
+    if kind and kind.entry then path = path.path end
+    assert(type(path) == "string" and path ~= "", "expected a nonempty file path")
+    return resolve(context, path), path
+end
+
+-- Put the path before the message of a failed file operation. Windows does not say which file it means.
+--@param path string Path as the script gave it.
+--@param ... any Results of the operation.
+--@return any First result.
+--@return ... any Further results, with the path in the message of a failure.
+local function with_path(path, ...)
+    local value, message = ...
+    if value == nil and type(message) == "string" then return nil, path .. ": " .. message end
+    return ...
+end
+
+-- Bind a file operation to the workspace of an approved Lua call.
+--@param context table Tool context with the selected workspace.
+--@param note function Receives the name of the function and its results, and returns the results.
+--@param name string Function name in the fs table.
+--@param operation function Receives the absolute path, the path as given and the remaining arguments.
 --@return function File operation accepting a relative or absolute UTF-8 path.
-local function workspace_fs(context, operation)
-    -- Forward the resolved path, all remaining arguments and the native results.
-    --@param path string File or directory path.
+local function workspace_fs(context, note, name, operation)
+    -- Forward the resolved path, all remaining arguments and the results.
+    --@param path string|table File or directory path, or an entry of fs.list.
     --@param ... any Optional read limit or required write content, depending on the operation.
-    --@return string|table|boolean|nil Bytes, directory entries, attributes or write success.
-    --@return boolean|string|nil Truncation flag for reads, or a message on failure.
+    --@return ... any Results of the operation, or nil and a message.
     --@effect Accesses the requested file or directory and replaces its contents for fs.write.
     --@error Raises on invalid arguments.
     return function(path, ...)
-        assert(type(path) == "string" and path ~= "", "expected a nonempty file path")
-        return operation(resolve(context, path), ...)
+        local full, given = script_path(context, path)
+        return note("fs." .. name, with_path(given, operation(full, given, ...)))
     end
 end
 
@@ -1088,11 +1440,93 @@ function M.script(context, source, timeout)
     local budget = math.min(1000, math.max(1, math.tointeger(context.lua_budget) or 200))
     local timeout = math.min(1800, math.max(1, math.tointeger(timeout) or math.tointeger(context.lua_timeout) or 30))
     local command = '"' .. assert(native.fs_exe_path()) .. '" --lua-stdio ' .. budget ..
-        (context.lua_libraries == false and " standard" or " extended")
+        (context.lua_libraries == false and " standard " or " extended ") .. timeout
     local text, code, reason = run_process(context, command, context.workspace, timeout, source)
     if reason == "timeout" then return text .. "\n[stopped after " .. timeout .. " s time limit]", true end
     if reason then return text .. "\n[" .. reason .. "]", true end
     return text, code ~= 0
+end
+
+-- Give the loops of a script a copy of their variable. Many scripts change it, as earlier versions of Lua allowed, but
+-- Lua 5.5 does not compile them. No line number changes.
+--@param source string Lua source.
+--@param name string Name of the variable that the script assigns to.
+--@return string Source in which each loop over this name begins with a local of the same name.
+local function with_loop_copies(source, name)
+    -- The open blocks. A loop waits for its own "do", not for one within a function in its header.
+    local open, naming, pieces, copied, at = {}, false, {}, 1, 1
+    while at <= #source do
+        local word = source:match("^[%a_][%w_]*", at)
+        local last, block = word and at + #word - 1 or at, open[#open]
+        if word == "in" or source:find("^=", at) then
+            naming = false
+        elseif word and naming then
+            block.named = block.named or word == name
+        elseif word == "for" or word == "while" then
+            open[#open + 1] = { waiting = true }
+            naming = word == "for"
+        elseif word == "do" and block and block.waiting then
+            block.waiting = false
+            if block.named then
+                pieces[#pieces + 1] = source:sub(copied, last) .. " local " .. name .. " = " .. name
+                copied = last + 1
+            end
+        elseif word == "do" or word == "function" or word == "if" or word == "repeat" then
+            open[#open + 1] = {}
+        elseif word == "end" or word == "until" then
+            open[#open] = nil
+        elseif not word then
+            local level = source:match("^%-%-%[(=*)%[", at) or source:match("^%[(=*)%[", at)
+            if level then
+                last = select(2, source:find("]" .. level .. "]", at, true)) or #source
+            elseif source:find("^%-%-", at) then
+                last = source:find("\n", at, true) or #source
+            elseif source:find("^[\"']", at) then
+                local stop = "[\\" .. source:sub(at, at) .. "]"
+                local escaped
+                repeat
+                    last = source:find(stop, last + 1) or #source
+                    escaped = source:find("^\\", last)
+                    if escaped then last = last + 1 end
+                until not escaped
+            end
+        end
+        at = last + 1
+    end
+    pieces[#pieces + 1] = source:sub(copied)
+    return table.concat(pieces)
+end
+
+-- Beginning of the names that the interpreter gives to the sources of this program.
+local HOME = debug.getinfo(1, "S").source:match("^(.*[/\\])agent[/\\]tools%.lua$")
+
+-- Name the line of the script that led to an error inside a library function. By itself such an error names a line of
+-- the library, which says nothing about the script.
+--@param problem any Error value.
+--@param thread thread|nil Coroutine that ended with the error, nil while the error is still being handled.
+--@param first integer|nil Stack level to begin with, instead of the function that raised the error.
+--@return any Message with the line of the script and the name that it uses for the function, or the value as it is.
+local function at_script(problem, thread, first)
+    if type(problem) ~= "string" then return problem end
+    local text, inside, name = problem, false, nil
+    for level = first or thread and 0 or 2, 200 do
+        local info
+        if thread then info = debug.getinfo(thread, level, "nSl") else info = debug.getinfo(level, "nSl") end
+        if not info then return problem end
+        if info.what ~= "C" then
+            local place = info.short_src .. ":" .. info.currentline .. ": "
+            local named = problem:sub(1, #place) == place
+            if info.source:sub(1, #HOME) ~= HOME and info.source ~= "=re" then
+                if named or not inside then return problem end
+                if name then text = text:gsub("^(bad argument #%d+ to )'[^']*'", "%1'" .. name .. "'") end
+                return place .. (text:find("^attempt to ") and "in " .. (name or "a library function") .. ": " or "") .. text
+            end
+            if named then text = problem:sub(#place + 1) end
+            -- The guards that a script puts around its own code are no library functions.
+            if info.name ~= "pcall" and info.name ~= "xpcall" then inside, name = true, info.name end
+        end
+    end
+    return problem
 end
 
 -- Collect the usage notes of what a failed script used, so the next attempt need not guess.
@@ -1101,9 +1535,7 @@ end
 --@return string Notes for at most three entries, each on its own line, or an empty string.
 function M.reference(code, problem)
     local manual, seen, notes = require("yaca.agent.scriptlib.manual"), {}, ""
-    if problem and problem:find("assign to const variable", 1, true) then
-        notes = "\n[hint] Loop variables are read-only in Lua 5.5. Copy the value into a local first."
-    elseif problem and problem:find("invalid escape sequence", 1, true) then
+    if problem and problem:find("invalid escape sequence", 1, true) then
         notes = "\n[hint] In a quoted Lua string a backslash is written \\\\, or use [[...]]. Lua patterns use % and not a backslash."
     end
     -- Add one entry unless it is unknown, repeated or beyond the limit.
@@ -1122,7 +1554,7 @@ end
 M.lua = {
     name = "lua",
     kind = "lua",
-    description = "Run one Lua 5.5 script for counting, parsing, log statistics, comparing files and structured data. Print a compact result. fs.read(path[, limit]) returns bytes, fs.write(path, bytes), fs.list(path) returns entries {name, size, mtime, dir}, fs.stat(path); paths are relative to the workspace or absolute. When extension libraries are enabled, require(name) loads bundled modules and help(name) prints how one is used: sqlite (query or change SQLite databases; read-only unless opened with \"rw\"), regex (PCRE2), lpeg and re (PEG parsing), csv, json, xml, yaml, toml, ini, date (parse timestamps, differences), diff (unified diffs, apply patches), glob (recursive file search), archive (read zip, rar, tar, cab, iso, gz; write zip), pe (EXE and DLL imports, exports, versions), win (read-only registry, processes, services, event logs, drives), http (web pages and downloads that resume, with its own TLS 1.3), net (DNS lookup, TCP port check), fmt (text tables, sizes), dump (readable nested tables), text (encodings, line endings), hash (md5, sha1, sha256, file digests), zlib (gzip), url, version, uuid, path and base64.",
+    description = "Run one Lua 5.5 script for counting, parsing, log statistics, comparing files and structured data. Print a compact result. fs.read(path[, limit]) returns bytes, fs.write(path, bytes), fs.list(path) returns entries {name, path, size, mtime, dir}, fs.stat(path), fs.usage(path) returns the entries with the size of everything below them, largest first, to see what fills a disk, and its own size field is the total; paths are relative to the workspace or absolute. When extension libraries are enabled, the bundled modules can be used by name, with or without require(name), and help(name) prints how one works: sqlite (query or change SQLite databases; read-only unless opened with \"rw\"), regex (PCRE2), lpeg and re (PEG parsing), csv, json, xml, yaml, toml, ini, date (parse timestamps, differences), diff (unified diffs, apply patches), glob (recursive file search), archive (read zip, rar, tar, cab, iso, gz; write zip), pe (EXE and DLL imports, exports, versions), win (read-only: win.events(log, {since=, level=, id=}) for event logs, with more filters than Get-EventLog, win.startup() for what starts with Windows, with maker and memory, registry, processes, services, drives, battery and charging), http (web pages and downloads that resume, with its own TLS 1.3), net (DNS lookup, TCP port check), fmt (text tables, sizes), dump (readable nested tables), text (encodings, line endings), hash (md5, sha1, sha256, file digests), zlib (gzip), url, version, uuid, path and base64.",
     parameters = schema({
         code = { type = "string", description = "Lua source code." },
         timeout = { type = "integer", description = "Seconds before the script is stopped, up to 1800. Raise it for downloads and large files." },
@@ -1158,28 +1590,143 @@ M.lua = {
         environment.string, environment.table, environment.math = string, table, math
         environment.utf8 = utf8
         -- Resolve a name given to io or os like the fs helpers do.
-        --@param path string Relative or absolute UTF-8 path.
+        --@param path string|table Relative or absolute UTF-8 path, or an entry of fs.list.
         --@return string Canonical absolute path.
+        --@return string Path as the script gave it.
+        --@error Raises for anything else, an empty path or one containing NUL.
         environment.io, environment.os = require("yaca.agent.scriptlib.stdio").new(function(path)
-            return resolve(context, path)
+            return script_path(context, path)
         end)
         environment.workspace = context.workspace
-        environment._VERSION = _VERSION
+        environment._VERSION, environment._G = _VERSION, environment
+        local failure, unseen = nil, {}
+        -- Remember why a function returned nothing. A script that goes on without a check fails later, where the reason
+        -- does not show. For the web the reason matters in any case: whether a site is blocked, gone or slow. So does a
+        -- remark beside a result that is not complete.
+        --@param name string Function as the script calls it.
+        --@param ... any Its results.
+        --@return ... any The same results.
+        --@effect Keeps the last message of a failure, and the first few messages of the web module and of incomplete results.
+        local function note(name, ...)
+            local value, message = ...
+            if type(message) ~= "string" then return ... end
+            if value == nil then failure = { name = name, message = message } end
+            if name == "http.get" or (name == "fs.usage" or name == "win.events" or name == "win.startup") and value ~= nil then
+                for _, earlier in ipairs(unseen) do
+                    if earlier.message == message then return ... end
+                end
+                if #unseen < 6 then unseen[#unseen + 1] = { name = name, message = message } end
+            end
+            return ...
+        end
+        -- Name what went wrong with web requests or was left out, as far as the script has not printed it.
+        --@param text string Result of the script.
+        --@return string Result with a line for each of them.
+        local function with_failures(text)
+            for _, item in ipairs(unseen) do
+                if not text:find(item.message, 1, true) then
+                    text = text .. (text ~= "" and "\n" or "") .. "[" .. item.name .. ": " .. item.message .. "]"
+                end
+            end
+            return text
+        end
+        local started = native.now_ms()
+        -- Tell how long the script may still run.
+        --@param none Uses the start of the worker.
+        --@return number|nil Milliseconds, nil when nobody stops the script.
+        local function remaining()
+            return context.lua_seconds and context.lua_seconds * 1000 - ((native.now_ms() - started) & 0xffffffff)
+        end
+        -- Tell a long count when to stop, so that the script can still print what it has.
+        --@param none Uses the time that is left.
+        --@return boolean True shortly before the script is stopped.
+        local function late()
+            local left = remaining()
+            return left ~= nil and left < 1500
+        end
         environment.fs = {
-            read = workspace_fs(context, native.fs_read),
-            -- Replace a file like the write tool does, keeping its permissions and attributes.
+            -- Read a file. Only a file that goes on after the limit yields a second result, because scripts pass the
+            -- result straight on, as in text.decode(fs.read(path)).
             --@param path string Resolved path.
+            --@param _ string Path as given, not needed.
+            --@param limit integer|nil Largest number of bytes to return.
+            --@return string|nil Content, nil on failure.
+            --@return boolean|string|nil True when there is more, or the message on failure.
+            read = workspace_fs(context, note, "read", function(path, _, limit)
+                local bytes, more = native.fs_read(path, limit)
+                if more then return bytes, more end
+                return bytes
+            end),
+            -- Replace a file like the write tool does, keeping its permissions and attributes and creating missing folders.
+            -- Further arguments, such as the count that gsub returns after the text, mean nothing.
+            --@param path string Resolved path.
+            --@param _ string Path as given, not needed.
             --@param bytes string New content.
-            --@param exclusive boolean|nil True to require an unused name.
             --@return boolean|nil True on success.
             --@return string|nil Diagnostic on failure.
             --@effect Creates or replaces the file.
-            write = workspace_fs(context, function(path, bytes, exclusive)
-                return native.fs_write(path, bytes, exclusive, nil, nil, true)
+            write = workspace_fs(context, note, "write", function(path, _, bytes)
+                local ok, reason = native.fs_write(path, bytes, nil, nil, nil, true)
+                local folder = util.dirname(path)
+                if not ok and not native.fs_stat(folder) and fsx.mkdirs(folder) then
+                    ok, reason = native.fs_write(path, bytes, nil, nil, nil, true)
+                end
+                return ok, reason
             end),
-            list = workspace_fs(context, native.fs_list),
-            stat = workspace_fs(context, native.fs_stat),
+            -- List a folder.
+            --@param path string Resolved path.
+            --@param given string Path as the script gave it.
+            --@return table|nil Entries, nil on failure.
+            --@return string|nil Diagnostic on failure.
+            list = workspace_fs(context, note, "list", function(path, given) return listed(given, native.fs_list(path)) end),
+            -- List a folder with the size of everything below each entry.
+            --@param path string Resolved path.
+            --@param given string Path as the script gave it.
+            --@return table|nil Entries, largest first, nil on failure.
+            --@return string|nil Diagnostic on failure, or a remark that names the folders not counted in time.
+            usage = workspace_fs(context, note, "usage", function(path, given)
+                local entries, remark = fsx.usage(path, late)
+                if entries and entries.gaps then note("fs.usage", entries, entries.gaps) end
+                if remark then return listed(given, entries, remark) end
+                return listed(given, entries)
+            end),
+            -- Describe one file or folder like an entry of a list.
+            --@param path string Resolved path.
+            --@param given string Path as the script gave it.
+            --@return table|nil Entry, nil on failure.
+            --@return string|nil Diagnostic on failure.
+            stat = workspace_fs(context, note, "stat", function(path, given)
+                local entry, reason = native.fs_stat(path)
+                if not entry then return nil, reason end
+                entry.name, entry.stamp = util.basename(path), nil
+                --@metatable entry Behaviour of a single entry, see entry_type.
+                return setmetatable(entry, entry_type(nil, given))
+            end),
         }
+        -- Load Lua code that sees the same names as the script. Compiled code is not accepted.
+        --@param source string|function Source text or a function that returns pieces of it.
+        --@param name string|nil Name for messages.
+        --@param mode string|nil Ignored.
+        --@param names table|nil Other global table for the code.
+        --@return function|nil Compiled code, nil on failure.
+        --@return string|nil Message with the line of the error.
+        environment.load = function(source, name, mode, names) return load(source, name, "t", names or environment) end
+        -- Load a Lua file, for example to check its syntax.
+        --@param path string Relative or absolute UTF-8 path.
+        --@return function|nil Compiled code, nil on failure.
+        --@return string|nil Message with the line of the error.
+        --@effect Reads the file.
+        environment.loadfile = function(path)
+            local bytes, reason = environment.fs.read(path)
+            if not bytes then return nil, reason end
+            return load(bytes:gsub("^\239\187\191", ""):gsub("^#[^\n]*", ""), "@" .. tostring(path), "t", environment)
+        end
+        -- Run a Lua file.
+        --@param path string Relative or absolute UTF-8 path.
+        --@return ... any Results of the file.
+        --@effect Runs the code with the names of this script.
+        --@error Raises when the file cannot be read, has a syntax error or fails.
+        environment.dofile = function(path) return assert(environment.loadfile(path))() end
         -- Capture print output instead of writing to the (absent) console.
         --@param ... any Values to print.
         --@return nil No return value.
@@ -1188,6 +1735,9 @@ M.lua = {
             local parts = {}
             for index = 1, select("#", ...) do parts[index] = tostring((select(index, ...))) end
             local line = table.concat(parts, "\t")
+            for index = #unseen, 1, -1 do
+                if line:find(unseen[index].message, 1, true) then table.remove(unseen, index) end
+            end
             -- A script worker writes at once, so that a script stopped by its time limit still shows how far it came.
             if context.on_print then context.on_print(line) written = true else output[#output + 1] = line end
         end
@@ -1204,13 +1754,25 @@ M.lua = {
         end
         if context.lua_libraries ~= false then
             -- Resolve library paths exactly like the fs helpers. Only bundled modules load; no search path is used.
-            --@param path string Relative or absolute UTF-8 path.
+            --@param path string|table Relative or absolute UTF-8 path, or an entry of fs.list.
             --@return string Canonical absolute path.
             --@error Raises on an empty path or one containing NUL.
-            environment.require = scriptlib.loader(function(path)
-                assert(type(path) == "string" and path ~= "", "expected a nonempty file path")
-                return resolve(context, path)
-            end, environment.print)
+            local load_module, bundled = scriptlib.loader(function(path) return (script_path(context, path)) end,
+                environment.print, note, remaining)
+            -- Return a bundled module, or the file functions, which need no loading.
+            --@param name string Module name.
+            --@return any Module.
+            --@error Raises for a name that belongs to no module.
+            environment.require = function(name) return name == "fs" and environment.fs or load_module(name) end
+            --@metatable names Names that the script did not define itself.
+            --@field __index function Returns a bundled module, so that a forgotten require does no harm.
+            setmetatable(environment, {
+                -- Load a bundled module by its name.
+                --@param _ table The global names.
+                --@param name any Name without a value.
+                --@return any Module, or nil for any other name.
+                __index = function(_, name) return bundled(name) and environment.require(name) or nil end,
+            })
         end
         local millions = math.min(1000, math.max(1, math.tointeger(context.lua_budget) or 200))
         local exhausted = false
@@ -1222,7 +1784,7 @@ M.lua = {
         --@return ... any Return values or error object.
         --@error Re-raises budget exhaustion immediately if the hook already tripped.
         environment.pcall = function(fn, ...)
-            local res = table.pack(pcall(fn, ...))
+            local res = table.pack(xpcall(fn, at_script, ...))
             if exhausted then error(budget_message, 0) end
             return table.unpack(res, 1, res.n)
         end
@@ -1234,11 +1796,22 @@ M.lua = {
         --@return ... any Return values or handled error object.
         --@error Re-raises budget exhaustion immediately if the hook already tripped.
         environment.xpcall = function(fn, msgh, ...)
-            local res = table.pack(xpcall(fn, msgh, ...))
+            -- Hand the error to the handler of the script.
+            --@param problem any Error value.
+            --@return ... any Results of the handler.
+            local function handle(problem) return msgh(at_script(problem, nil, 3)) end
+            local res = table.pack(xpcall(fn, type(msgh) == "function" and handle or msgh, ...))
             if exhausted then error(budget_message, 0) end
             return table.unpack(res, 1, res.n)
         end
-        local chunk, err = load(tostring(args.code or ""), "=lua", "t", environment)
+        local source, copied = tostring(args.code or ""), {}
+        local chunk, err = load(source, "=lua", "t", environment)
+        while not chunk do
+            local name = tostring(err):match("assign to const variable '([%a_][%w_]*)'")
+            if not name or copied[name] then break end
+            source, copied[name] = with_loop_copies(source, name), true
+            chunk, err = load(source, "=lua", "t", environment)
+        end
         if not chunk then return "Syntax error: " .. tostring(err) .. M.reference("", tostring(err)), true end
         local thread = coroutine.create(chunk)
         local abort_hook
@@ -1255,14 +1828,19 @@ M.lua = {
         local results = table.pack(coroutine.resume(thread))
         local text = table.concat(output, "\n")
         if not results[1] then
-            return util.clip_middle(text .. (text ~= "" and "\n" or "") .. "Error: " .. tostring(results[2])
-                .. M.reference(tostring(args.code or ""), tostring(results[2])), M.RESULT_LIMIT), true
+            local problem = tostring(at_script(results[2], thread))
+            if failure and problem:find("nil", 1, true) and not problem:find(failure.message, 1, true) then
+                problem = problem .. "\n[" .. failure.name .. " returned nil: " .. failure.message .. "]"
+            end
+            return util.clip_middle(with_failures(text .. (text ~= "" and "\n" or "") .. "Error: " .. problem)
+                .. M.reference(tostring(args.code or ""), problem), M.RESULT_LIMIT), true
         end
         if results.n > 1 then
             local values = {}
             for index = 2, results.n do values[#values + 1] = tostring(results[index]) end
             text = text .. (text ~= "" and "\n" or "") .. "=> " .. table.concat(values, ", ")
         end
+        text = with_failures(text)
         return util.clip_middle(text == "" and not written and "(no output)" or text, M.RESULT_LIMIT), false
     end,
 }
@@ -1323,7 +1901,12 @@ function M.definitions(mode, user, shells, settings)
                         value = { type = "string" } }, { "action" }) }
             end
         elseif available and permission.rule(matrix, tool.kind, name) ~= "deny" then
-            result[#result + 1] = { name = tool.name, description = tool.description, parameters = tool.parameters }
+            local description = tool.description
+            if name == "exec" and shells and (shells.powershell or shells.pwsh) then
+                description = description .. " Give PowerShell code to the " .. (shells.powershell and "powershell" or "pwsh")
+                    .. " tool, not to this one."
+            end
+            result[#result + 1] = { name = tool.name, description = description, parameters = tool.parameters }
         end
     end
     -- The registry is shared. Keep every constraint, dropping only descriptive material on small connections.

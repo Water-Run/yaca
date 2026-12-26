@@ -265,13 +265,15 @@ end)
 --@param folder string Workspace of the script.
 --@param code string Script source.
 --@param timeout integer|nil Seconds before the worker is stopped.
+--@param seconds number|nil Time limit that the script knows of.
 --@return table Record receiving text, failed and ended when the worker has finished.
 --@effect Writes a small launcher into the folder and starts a process.
-local function worker(port, folder, code, timeout)
+local function worker(port, folder, code, timeout, seconds)
     local tools, root = require("yaca.agent.tools"), native.fs_cwd()
     local launcher = "package.path = [[" .. root .. "\\src\\?.lua;]] .. package.path\n"
         .. "local tools = require('yaca.agent.tools')\nlocal function out(line) io.write(line, '\\n') io.flush() end\n"
-        .. "local text, failed = tools.lua.run({ workspace = [[" .. folder .. "]], on_print = out }, { code = [==[local PORT = "
+        .. "local text, failed = tools.lua.run({ workspace = [[" .. folder .. "]], on_print = out, lua_seconds = "
+        .. tostring(seconds) .. " }, { code = [==[local PORT = "
         .. port .. "\n" .. code .. "]==] })\nio.write(text) os.exit(failed and 1 or 0)\n"
     assert(native.fs_write(folder .. "\\worker.lua", launcher))
     local record = {}
@@ -386,5 +388,99 @@ test("script web pages and downloads", function()
         assert(driver.request(15000))
         finish(record)
         assert(record.failed and record.text:find("step one", 1, true) and record.text:find("3 s time limit", 1, true), record.text)
+    end)
+end)
+
+-- A script has to learn in time that a site does not answer, and why. It may ask several sites at once.
+--@param none Uses a private listener and a disposable folder.
+--@return nil No return value.
+--@effect Starts five short worker processes that contact only the loopback listener.
+--@error Rejects a repeated request to a silent site, a hidden reason, a lost result at the time limit, answers that are
+-- out of order, and a page that was cut without a word.
+test("script web requests that fail or run together", function()
+    local folder = native.fs_full_path("build") .. "\\web-" .. native.now_ms()
+    assert(native.fs_mkdir(folder))
+    -- Play the silent, the slow and the working site in turn.
+    --@param port integer Loopback port.
+    --@return nil No return value.
+    --@effect Yields while each worker finishes.
+    --@error Raises for an unexpected request or result.
+    drive(function(port)
+        local start = 'local http, base = require("http"), "http://127.0.0.1:" .. PORT\n'
+        local silence = "127.0.0.1 sent nothing for 1 s"
+        -- One request for each call: the first reason is printed by the script, the second one is added.
+        local record = worker(port, folder, start .. [[
+            local t = os.clock()
+            print(http.get(base .. "/silent", { timeout = 1 }))
+            local r = http.get(base .. "/silent", { timeout = 1 })
+            print(r and r.status or "none", os.clock() - t < 5)]])
+        local first, second = assert(driver.request(15000)), assert(driver.request(15000))
+        finish(record)
+        assert(not driver.request(100), "a silent site was asked again")
+        driver.respond(first, "")
+        driver.respond(second, "")
+        local text = record.text
+        assert(not record.failed and text:find("nil\t" .. silence, 1, true) and text:find("none\ttrue", 1, true), text)
+        assert(text:find("%[http%.get: " .. silence) and select(2, text:gsub("sent nothing", "")) == 2, text)
+
+        -- Shortly before its time limit the script goes on without the answer. A download names what it has kept.
+        record = worker(port, folder, start .. [[
+            print(http.get(base .. "/file", { file = "part.bin" }))
+            print(http.get(base .. "/late"))
+            print("reached the end")]], 40, 3)
+        first = assert(driver.request(15000))
+        driver.respond(first, "HTTP/1.1 200 OK\r\nETag: \"v\"\r\nContent-Length: 5000\r\n\r\n" .. ("x"):rep(2048), true)
+        finish(record)
+        driver.respond(first, "")
+        assert(not record.failed and record.text:find("the time limit of this script ended the download.", 1, true)
+            and record.text:find("2.0 KB of 4.9 KB are kept in ", 1, true)
+            and record.text:find("ended the request to 127.0.0.1", 1, true) and record.text:find("reached the end", 1, true), record.text)
+        assert(not driver.request(100), "a request was sent although no time was left")
+
+        -- All requests are under way before the first answer. A connection that breaks is tried again.
+        record = worker(port, folder, start .. [[
+            for index, r in ipairs(http.get_all({ base .. "/a", "ftp://127.0.0.1/", base .. "/b", base .. "/c" })) do
+                print(index, r.status or r.error, r.body, r.url)
+            end
+            print(pcall(http.get_all, "http://127.0.0.1/"))
+            print(pcall(http.get_all, { "http://127.0.0.1/" }, { file = "x" }))]])
+        local peers = {}
+        for _ = 1, 3 do
+            local peer, head = driver.request(15000)
+            peers[assert(head:match("GET /(%a) "), head)] = peer
+        end
+        driver.respond(peers.c, "HTTP/1.1 404 Not Found\r\nContent-Length: 4\r\n\r\ngone")
+        driver.respond(peers.b, "HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\ntwo")
+        driver.respond(peers.a, "")
+        local peer, head = driver.request(15000)
+        assert(peer and head:find("GET /a ", 1, true), head)
+        driver.respond(peer, "HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\none")
+        finish(record)
+        text = record.text
+        assert(not record.failed and text:find("1\t200\tone\t", 1, true) and text:find("3\t200\ttwo\t", 1, true)
+            and text:find("4\t404\tgone\t", 1, true) and text:find("2\t[^\n]+\tnil\tftp://127.0.0.1/"), text)
+        assert(text:find("expects a list of addresses", 1, true) and text:find("use http.get for a file", 1, true), text)
+
+        -- A limit gives the beginning of a page, and the result says once that there was more.
+        record = worker(port, folder, start .. [[
+            for _, name in ipairs({ "/long", "/longer", "/short" }) do
+                local r = http.get(base .. name, { limit = 5 })
+                print(r.status, r.body, r.truncated)
+            end]])
+        for _, body in ipairs({ "abcdefghi", ("abcde"):rep(20000), "short" }) do
+            driver.respond(assert(driver.request(15000)), "HTTP/1.1 200 OK\r\nContent-Length: " .. #body .. "\r\n\r\n" .. body)
+        end
+        finish(record)
+        text = record.text
+        assert(not record.failed and select(2, text:gsub("200\tabcde\ttrue\n", "")) == 2 and text:find("200\tshort\tnil", 1, true), text)
+        assert(select(2, text:gsub("a page went on after the limit of 5", "")) == 1, text)
+
+        -- A site that accepts the connection and then says nothing counts as one that cannot be reached.
+        record = worker(port, folder, start .. [[
+            local t = os.clock()
+            print(http.get("https://127.0.0.1:" .. PORT .. "/", { timeout = 1 }))
+            print(os.clock() - t < 3)]])
+        finish(record)
+        assert(record.text:find("no connection to 127.0.0.1 within 1 s", 1, true) and record.text:find("\ntrue", 1, true), record.text)
     end)
 end)

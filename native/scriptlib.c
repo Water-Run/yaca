@@ -1,6 +1,6 @@
 /*
 Author: WaterRun
-Date: 2026-12-25
+Date: 2026-12-26
 File: scriptlib.c
 Description: Native libraries for the lua tool: a compact SQLite binding that opens databases read-only unless asked, LPeg registration, the embedded source of the LPeg re module, PCRE2 regular expressions with match limits, a libyaml document reader, Mbed TLS digests and zlib streams.
 */
@@ -30,6 +30,9 @@ Description: Native libraries for the lua tool: a compact SQLite binding that op
 #define REGEX_SCAN_LIMIT 1000000u
 /* Remaining text in bytes up to which the scan may use PCRE2's search for a possible start. */
 #define REGEX_SCAN_SHORT 4096u
+/* Longest line in bytes that is passed over as a whole, and the backtracking steps one start position may use there. */
+#define REGEX_SKIP_LINE 512u
+#define REGEX_SKIP_LIMIT 1000u
 /* Texts from this size are checked for valid UTF-8 once instead of before every match. */
 #define REGEX_LONG 1024u
 /* Largest buffer the zlib helpers accept or produce. */
@@ -703,28 +706,6 @@ static int l_regex_compile(lua_State *L)
   return 1;
 }
 
-/* Tell whether bytes form valid UTF-8 as PCRE2 defines it, without overlong forms, surrogates or values above
- * U+10FFFF.
- * @param text const_char* Bytes to check.
- * @param size size_t Number of bytes.
- * @return int result Non-zero for valid text.
- */
-static int valid_utf8(const char *text, size_t size)
-{
-  const unsigned char *p = (const unsigned char *)text, *end = p + size;
-  while (p < end) {
-    unsigned char lead = *p;
-    if (lead < 0x80) { ++p; continue; }
-    int extra = lead >= 0xC2 && lead <= 0xDF ? 1 : lead >= 0xE0 && lead <= 0xEF ? 2 : lead >= 0xF0 && lead <= 0xF4 ? 3 : 0;
-    if (!extra || end - p <= extra) return 0;
-    if ((lead == 0xE0 && p[1] < 0xA0) || (lead == 0xED && p[1] > 0x9F) || (lead == 0xF0 && p[1] < 0x90)
-        || (lead == 0xF4 && p[1] > 0x8F)) return 0;
-    for (int i = 1; i <= extra; ++i) if ((p[i] & 0xC0) != 0x80) return 0;
-    p += extra + 1;
-  }
-  return 1;
-}
-
 /* Choose the compiled form for a subject, so that a long text is checked once and not before every match.
  * @param L lua_State* Pattern at index one and subject at index two.
  * @param r script_regex* Live pattern.
@@ -742,7 +723,7 @@ static const pcre2_code *regex_form(lua_State *L, script_regex *r, const char *s
   if (!r->plain || size < REGEX_LONG) return r->code;
   /* The remembered text is still referenced, so an equal address means the same string. Lua would compare all bytes. */
   if (lua_getiuservalue(L, 1, 1) != LUA_TSTRING || lua_tostring(L, -1) != subject) {
-    r->valid = valid_utf8(subject, size);
+    r->valid = yaca_valid_utf8(subject, size);
     lua_pushvalue(L, 2);
     lua_setiuservalue(L, 1, 1);
   }
@@ -860,6 +841,48 @@ static int regex_scan(lua_State *L)
   PCRE2_SIZE *ovector = pcre2_get_ovector_pointer(r->data);
   lua_pushinteger(L, (lua_Integer)ovector[0] + 1);
   lua_pushinteger(L, (lua_Integer)ovector[1]);
+  return 2;
+}
+
+/* Lua: regex:skip(text, from, milliseconds) passes over the lines of a longer text that have no match. Every line is
+ * matched for itself, as if it were the whole text. A long line and one that needs much backtracking are left to the
+ * caller, who looks at the returned line with regex:scan in any case.
+ * @param L lua_State* Pattern, UTF-8 text with LF after each line, 1-based position of the start of a line and the slice
+ *          length.
+ * @return int result 2: start of the line to look at, one after the text when no line is left, and the number of lines
+ *         passed over. When the slice is used up, the line to look at is simply the next one.
+ * @error Raises for a position outside the text and for a pattern compiled without the v flag.
+ */
+static int regex_skip(lua_State *L)
+{
+  script_regex *r = check_regex(L, 1);
+  size_t size;
+  const char *text = luaL_checklstring(L, 2, &size);
+  lua_Integer from = luaL_optinteger(L, 3, 1), slice = luaL_optinteger(L, 4, 10), lines = 0;
+  luaL_argcheck(L, from >= 1 && (lua_Unsigned)(from - 1) <= (lua_Unsigned)size, 3, "position outside the text");
+  luaL_argcheck(L, slice >= 1 && slice <= 1000, 4, "slice must be 1..1000 ms");
+  luaL_argcheck(L, r->steady != NULL, 1, "skip needs a pattern compiled with the v flag");
+  size_t at = (size_t)(from - 1), timed = at;
+  LARGE_INTEGER rate, began, now;
+  QueryPerformanceFrequency(&rate);
+  QueryPerformanceCounter(&began);
+  pcre2_set_match_limit(r->context, REGEX_SKIP_LIMIT);
+  while (at < size) {
+    const char *end = memchr(text + at, '\n', size - at);
+    size_t length = end != NULL ? (size_t)(end - text) - at : size - at;
+    if (length > REGEX_SKIP_LINE
+        || pcre2_match(r->code, (PCRE2_SPTR)(text + at), length, 0, 0, r->data, r->context) != PCRE2_ERROR_NOMATCH) break;
+    ++lines;
+    at += length + 1;
+    if (at - timed >= REGEX_SKIP_LINE) {
+      QueryPerformanceCounter(&now);
+      if ((now.QuadPart - began.QuadPart) * 1000 >= slice * rate.QuadPart) break;
+      timed = at;
+    }
+  }
+  pcre2_set_match_limit(r->context, REGEX_MATCH_LIMIT);
+  lua_pushinteger(L, (lua_Integer)(at < size ? at : size) + 1);
+  lua_pushinteger(L, lines);
   return 2;
 }
 
@@ -1420,6 +1443,7 @@ static const luaL_Reg stmt_methods[] = {
 static const luaL_Reg regex_methods[] = {
   {"exec", regex_exec},
   {"scan", regex_scan},
+  {"skip", regex_skip},
   {"names", regex_names},
   {"close", regex_close},
   {NULL, NULL}
