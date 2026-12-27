@@ -1133,6 +1133,62 @@ test("lua results in further calls", function()
     assert(not failed and out == "=> nil, true, 1 two 1", out)
 end)
 
+-- A long web search is asked to come to an end, at some distance and not for other scripts.
+--@param none No arguments.
+--@return nil No return value.
+--@error Raises when the remark comes at another count, for downloads or for scripts without web pages.
+test("remark on long web searches", function()
+    local context, seen = {}, {}
+    for index = 1, 52 do
+        equal(tools.lookups(context, "print(fs.usage('.').size)"), "")
+        equal(tools.lookups(context, "http.get(url, { file = 'setup.exe' })"), "")
+        local text = tools.lookups(context, "local http = require('http')\nprint(http.get_all(urls))")
+        if text ~= "" then
+            seen[#seen + 1] = index
+            assert(text:find("^\n%[" .. index .. " scripts"), text)
+        end
+    end
+    equal(table.concat(seen, " "), "20 35 50")
+end)
+
+-- A script that looks for Chinese words in the bytes of a GBK file finds none. The result says so.
+--@param none No arguments.
+--@return nil No return value.
+--@effect Creates files in the disposable test directory.
+--@error Raises when the remark is missing, or shown for a script that converts the text or has no such words.
+test("lua words and file encoding", function()
+    local directory = util.join(scratch, "lua-words")
+    assert(fsx.mkdirs(directory))
+    local text = ("2026-12-26 INFO start\r\n"):rep(300) .. "2026-12-26 \u{9519}\u{8BEF} 112\r\n"
+    assert(native.fs_write(util.join(directory, "gbk.log"), assert(require("yaca.text").encode(text, "GBK"))))
+    assert(native.fs_write(util.join(directory, "wide.log"), assert(require("yaca.text").encode(text, "UTF-16 LE"))))
+    assert(native.fs_write(util.join(directory, "utf8.log"), text .. ("\u{9519}"):rep(3000)))
+    assert(native.fs_write(util.join(directory, "data.bin"), "MZ\0\0\255\0\1\0\200\0"))
+    -- Run a script and tell whether its result has the remark.
+    --@param code string Lua source code.
+    --@return boolean True with the remark.
+    --@return string Result of the script.
+    --@error Raises when the script fails.
+    local function remark(code)
+        local out, failed = tools.lua.run({ workspace = directory }, { code = code })
+        assert(not failed, out)
+        return out:find("[fs.read: ", 1, true) ~= nil, out
+    end
+    local count = "local _, n = %s:gsub('\u{9519}\u{8BEF}', '') print(n)"
+    local shown, out = remark(count:format("fs.read('gbk.log')"))
+    assert(shown and out:find("^0\n%[fs.read: gbk.log is not in UTF%-8"), out)
+    assert(remark("print(fs.read('wide.log'):find('\u{9519}', 1, true))"))
+    shown, out = remark(count:format("text.decode(fs.read('gbk.log'))"))
+    assert(not shown and out:find("^1"), out)
+    shown, out = remark(count:format("fs.read('utf8.log')"))
+    assert(not shown and out:find("^1"), out)
+    for _, code in ipairs({ "print(fs.read('data.bin'):find('\u{9519}', 1, true))", "print(select(2, fs.read('gbk.log'):gsub('INFO', '')))",
+        "-- \u{9519}\nprint(fs.read('gbk.log'):find('INFO'))", "print('\u{9519}', #fs.read('gbk.log'))" }) do
+        shown, out = remark(code)
+        assert(not shown, code .. ": " .. out)
+    end
+end)
+
 -- The sizes of folders are those on the disk, and a count that takes too long still gives what it has.
 --@param none No arguments.
 --@return nil No return value.
@@ -1780,6 +1836,16 @@ test("lua windows, pe and network libraries", function()
         local services = win.services()
         assert(#services > 10 and services[1].name and services[1].display and services[1].state and services[1].kind == "service")
         assert(#win.services(true) > #services)
+        -- The path of a driver opens as it is given.
+        local files, opened = 0, 0
+        for _, entry in ipairs(win.services(true)) do
+            if entry.kind ~= "service" and entry.path and entry.path ~= "" then
+                assert(entry.path:find("^%a:\\"), entry.name .. ": " .. entry.path)
+                files = files + 1
+                if fs.stat(entry.path) then opened = opened + 1 end
+            end
+        end
+        assert(files > 20 and opened > files * 0.8, opened .. " of " .. files .. " drivers")
         local needed = false
         for _, service in ipairs(services) do
             for _, name in ipairs(service.depends or {}) do if name:lower() == "rpcss" then needed = true end end

@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-26
+Date: 2026-12-27
 File: tool_process.lua
 Description: Exercise regular expression search, command validation, bounded process output, metadata of edited files and the independent review request on a real event loop, in a disposable directory without network access.
 ]]
@@ -537,6 +537,19 @@ test("native shell and plain output", function()
         text = tools.exec.run(context, { command = wrapped })
         assert(text:find("]\n" .. hint, 1, true), text)
         assert(not tools.exec.run(context, { command = "echo powershell -Command" }):find(hint, 1, true))
+        -- findstr itself loses words outside ASCII, unless one of two options is given.
+        local lost = "[findstr loses matches"
+        for _, words in ipairs({ '/C:"\u{9519}\u{8BEF}" /C:"error" none.log', '/n /C:"error" /C:"\u{9519}\u{8BEF}" none.log',
+            '"\u{9519}\u{8BEF} \u{8B66}\u{544A}" none.log', '/s /l "a.b \u{8B66}\u{544A}" none.log', '/offline "\u{9519} \u{8B66}" none.log' }) do
+            text = tools.exec.run(context, { command = "findstr " .. words })
+            assert(text:find(lost, 1, true), words .. ": " .. text)
+        end
+        for _, words in ipairs({ '/C:"\u{9519}\u{8BEF}" none.log', '/i /C:"\u{9519}\u{8BEF}" /C:"error" none.log',
+            '/C:"\u{9519}\u{8BEF}" /C:"error" /R none.log', '/nir "\u{9519} \u{8B66}" none.log', '"\u{9519}.* \u{8B66}" none.log',
+            '"error fail" \u{65E5}\u{5FD7}.log', '/C:"error" /C:"fail" \u{65E5}\u{5FD7}.log' }) do
+            text = tools.exec.run(context, { command = "findstr " .. words })
+            assert(not text:find(lost, 1, true), words .. ": " .. text)
+        end
         -- The console that nobody sees is wide, because PowerShell 1.0 and 2.0 break every line at its width.
         text = tools.exec.run(context, { command = "mode con" })
         assert(text:find("%f[%d]200%f[%D]"), text)
@@ -544,6 +557,17 @@ test("native shell and plain output", function()
         if context.shells.powershell then
             local line = ("word "):rep(36) .. "end"
             equal(tools.powershell.run(context, { command = "'" .. line .. "'" }), line .. "\n\n[exit code 0]")
+            -- Text on its way to another program keeps its characters, and code that must come first stays first.
+            local sign = native.text_decode("\180\237\206\243", "oem")
+            if sign ~= "\u{9519}\u{8BEF}" then sign = native.text_decode("\130", "oem") end
+            text = tools.powershell.run(context, { command = "'" .. sign .. " 12', 'b 34' | findstr 12" })
+            equal(text, sign .. " 12\n\n[exit code 0]")
+            -- PowerShell 1.0 knows no parameters outside a script file.
+            local old = (require("yaca.agent.prompt").powershell_version() or "1"):match("^1%f[%D]")
+            for _, begin in ipairs(old and {} or { "", "# Note\n", "[CmdletBinding()] " }) do
+                text = tools.powershell.run(context, { command = begin .. "param($a = 'x 12') $a | findstr 12" })
+                equal(text, "x 12\n\n[exit code 0]")
+            end
         end
         context.shells = nil
     end)

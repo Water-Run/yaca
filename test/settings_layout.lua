@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-21
+Date: 2026-12-27
 File: settings_layout.lua
 Description: Measure settings viewports and optionally capture the ten categories and nested editors in a fresh private host. Uses synthetic connections and never connects to a service.
 ]]

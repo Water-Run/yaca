@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-26
+Date: 2026-12-27
 File: tools.lua
 Description: The agent's tools (list, read, search, write, edit, rename, delete, exec, lua): JSON schemas sent to the model, the paths each call touches for permission checks, a human description for approval prompts, and the implementations.
 ]]
@@ -1206,6 +1206,51 @@ local function quote_script(text)
     return '"' .. text .. '"'
 end
 
+-- Let Windows PowerShell pass text to another program as that program reads it. It sends ASCII otherwise, so every
+-- Chinese character reaches findstr as a question mark. The line stands alone, which keeps the code quoted in errors.
+--@param command string PowerShell source code.
+--@return string The code, after one more line when it has a pipe and need not begin the script itself.
+local function piped(command)
+    if not command:find("|", 1, true) or command:find("OutputEncoding", 1, true) then return command end
+    local start, comments = command:lower(), nil
+    repeat start, comments = start:gsub("^%s*#[^\r\n]*[\r\n]+", "") until comments == 0
+    start = start:gsub("^%s*%b[]%s*param%f[%A]", "param")
+    if start:find("^%s*param%f[%A]") or start:find("^%s*using%s") then return command end
+    return "if([Console]::OutputEncoding.CodePage -ne 65001){$OutputEncoding=[Console]::OutputEncoding}\n" .. command
+end
+
+-- Tell whether a findstr call in a command loses matches. In every version of Windows it finds nothing for a word
+-- outside ASCII when it looks for several literal words at once, and reports no error. With /i or /r it finds them.
+--@param command string Source command.
+--@return boolean True when such a call is in the command.
+local function loses_words(command)
+    for options in command:gmatch("%f[%w][Ff][Ii][Nn][Dd][Ss][Tt][Rr][%.EXex]*(%s[^|&\r\n]*)") do
+        local words, safe, plain = {}, false, false
+        -- Collect one word given with /c.
+        --@param word string Text between quotes or up to the next blank.
+        --@return string A blank in place of the option.
+        local function take(word)
+            words[#words + 1] = word
+            return " "
+        end
+        local rest = options:gsub("%s/[Cc]:\"([^\"]*)\"", take):gsub("%s/[Cc]:'([^']*)'", take):gsub("%s/[Cc]:(%S+)", take)
+        for flag in rest:gsub("\"[^\"]*\"", " "):gsub("'[^']*'", " "):lower():gmatch("%s(/[^%s:]+)%f[%s\0]") do
+            safe = safe or (flag:find("[ir]") ~= nil and not flag:find("^/off"))
+            plain = plain or flag == "/l"
+        end
+        if #words == 0 then
+            local count
+            repeat rest, count = rest:gsub("^%s*/%S*", "") until count == 0
+            local list = rest:match("^%s*\"([^\"]*)\"") or rest:match("^%s*'([^']*)'") or rest:match("^%s*(%S+)") or ""
+            for word in list:gmatch("%S+") do words[#words + 1] = word end
+        end
+        -- Without /l the first word decides: a sign of a regular expression in it has the effect of /r.
+        safe = safe or (not plain and words[1] ~= nil and words[1]:find("[%.%*%[%]%^%$\\]") ~= nil)
+        if #words > 1 and not safe and table.concat(words):find("[\128-\255]") then return true end
+    end
+    return false
+end
+
 M.exec = {
     name = "exec",
     kind = "exec",
@@ -1253,7 +1298,8 @@ M.exec = {
         local shell = native.env_get("ComSpec") or "cmd.exe"
         local line = '"' .. M.system_path(shell) .. '" /d /s /c "' .. command .. '"'
         if context.shell then
-            line = '"' .. M.system_path(context.shell) .. '" -NoProfile -NonInteractive -Command ' .. quote_script(command)
+            line = '"' .. M.system_path(context.shell) .. '" -NoProfile -NonInteractive -Command '
+                .. quote_script(context.recode and piped(command) or command)
         end
         local output, code, reason = run_process(context, line, cwd, timeout)
         if not code then return "Cannot start the command: " .. tostring(reason), true end
@@ -1267,6 +1313,10 @@ M.exec = {
         local inner = lower:match("^%s*(powershell)[%.ex]*%s+%-") or lower:match("^%s*(pwsh)[%.ex]*%s+%-")
         if not context.shell and inner and context.shells and context.shells[inner] and lower:find("%s%-c") then
             status = status .. "\n[There is a tool named " .. inner .. ". It takes this code as it is, without quoting it for cmd.exe.]"
+        end
+        if loses_words(command) then
+            status = status .. "\n[findstr loses matches when it looks for several words at once and one of them is not ASCII."
+                .. " The result is incomplete: repeat it with /i or /r.]"
         end
         if output == "" then output = "(no output)" end
         return output .. "\n" .. status, code ~= 0 or reason ~= nil
@@ -1295,7 +1345,7 @@ local function shell_tool(name)
             if not shell then return name .. " is unavailable", true end
             local run = {}
             for key, value in pairs(context) do run[key] = value end
-            run.shell = shell
+            run.shell, run.recode = shell, name == "powershell"
             return M.exec.run(run, args)
         end,
     }
@@ -1396,7 +1446,10 @@ local function script_path(context, path)
     local kind = type(path) == "table" and getmetatable(path)
     if kind and kind.entry then path = path.path end
     assert(type(path) == "string" and path ~= "", "expected a nonempty file path")
-    return resolve(context, path), path
+    local full = resolve(context, path)
+    -- Drivers and many programs of 64-bit Windows are missing in the folder that a 32-bit process is led to.
+    if full:lower():find("\\system32\\", 1, true) and not native.fs_stat(full) then full = M.system_path(full) end
+    return full, path
 end
 
 -- Put the path before the message of a failed file operation. Windows does not say which file it means.
@@ -1551,6 +1604,41 @@ function M.reference(code, problem)
     return notes
 end
 
+-- Count the scripts of a task that read web pages and suggest an answer when there are many. Some models go on checking
+-- details for a quarter of an hour after the question is settled.
+--@param context table Tool context of the task, which keeps the count.
+--@param code string Lua source code that ran.
+--@return string Remark after the 20th such script and after every 15 more, or an empty string.
+--@effect Advances the count for a script that reads pages, not for one that downloads files only.
+function M.lookups(context, code)
+    if not code:find("http%s*%.%s*get") or code:find("[{,%s]file%s*=") then return "" end
+    context.pages = (context.pages or 0) + 1
+    if context.pages < 20 or (context.pages - 20) % 15 ~= 0 then return "" end
+    return "\n[" .. context.pages .. " scripts of this task have read web pages. If the main points are settled, answer now and name what"
+        .. " could not be confirmed. Go on only for a point that the answer depends on.]"
+end
+
+-- Tell whether a script looks for words outside ASCII without converting any text.
+--@param code string Lua source code.
+--@return boolean True when such words can only match in UTF-8.
+local function seeks_words(code)
+    code = code:gsub("%-%-[^\r\n]*", "")
+    return code:find("[\128-\255]") ~= nil and not code:find("%f[%w]decode%f[%W]")
+        and (code:find("%f[%w]g?match%f[%W]") or code:find("%f[%w]find%f[%W]") or code:find("%f[%w]gsub%f[%W]")) ~= nil
+end
+
+-- Tell whether bytes are text in another encoding than UTF-8, judged by the start of the first part outside ASCII.
+--@param bytes string Content of a file.
+--@return boolean True for a code page or UTF-16 with a signature, false for ASCII, UTF-8 and binary data.
+local function foreign_text(bytes)
+    if bytes:find("^\255\254") or bytes:find("^\254\255") then return true end
+    local first = bytes:find("[\128-\255]")
+    if not first then return false end
+    local part = bytes:sub(first, first + 4095)
+    local count, wrong = utf8.len(part)
+    return not count and wrong <= math.max(1, #part - 3) and not part:find("%z")
+end
+
 M.lua = {
     name = "lua",
     kind = "lua",
@@ -1580,7 +1668,10 @@ M.lua = {
     --@return boolean True when the code failed.
     --@effect Runs the approved code with file and process access under the current account.
     run = function(context, args)
-        if context.isolated_lua then return M.script(context, args.code, args.timeout) end
+        if context.isolated_lua then
+            local text, failed = M.script(context, args.code, args.timeout)
+            return text .. M.lookups(context, args.code), failed
+        end
         local output, written = {}, false
         local environment = {}
         for _, name in ipairs({ "assert", "error", "ipairs", "next", "pairs", "pcall", "select", "tonumber",
@@ -1599,7 +1690,7 @@ M.lua = {
         end)
         environment.workspace = context.workspace
         environment._VERSION, environment._G = _VERSION, environment
-        local failure, unseen = nil, {}
+        local failure, unseen, seeks = nil, {}, nil
         -- Remember why a function returned nothing. A script that goes on without a check fails later, where the reason
         -- does not show. For the web the reason matters in any case: whether a site is blocked, gone or slow. So does a
         -- remark beside a result that is not complete.
@@ -1654,6 +1745,12 @@ M.lua = {
             --@return boolean|string|nil True when there is more, or the message on failure.
             read = workspace_fs(context, note, "read", function(path, _, limit)
                 local bytes, more = native.fs_read(path, limit)
+                if seeks == nil then seeks = seeks_words(args.code) end
+                if seeks and bytes and foreign_text(bytes) then
+                    seeks = false
+                    unseen[#unseen + 1] = { name = "fs.read", message = util.basename(path) .. " is not in UTF-8, so no word of this"
+                        .. " script that is outside ASCII matches in it. Convert it first: text.decode(fs.read(path))." }
+                end
                 if more then return bytes, more end
                 return bytes
             end),

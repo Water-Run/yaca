@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-25
+Date: 2026-12-27
 File: regression.lua
 Description: Run isolated Win32 checks serially against a matched package and display host. Publish per-case logs, replay commands and a machine-readable verdict even if another case fails.
 ]]
@@ -85,6 +85,7 @@ add("long-chat", "长对话连续上滚与加载更多，原文、草稿与请�
 add("retry-guide", "重试前接收引导", "desktop", "retry_guide", "", "anthropic retry guide PASS")
 add("proxy-invalid", "无效代理阻止直连", "desktop", "proxy_guard", "", "Invalid proxy PASS")
 add("settings-tablet", "平板横屏设置与连接编辑器", "display", "settings_layout", "zh light 1366x720x96", "exceptions\t0")
+add("settings-scaled", "放大到 150% 时的设置与下拉选项", "display", "settings_layout", "zh light 1100x740x144", "exceptions\t0")
 for _, case in ipairs({"watch", "marks", "inserts", "removed", "spelling", "trial"}) do
     add("state-" .. case, "外部配置、标记和等待保存的附图", "desktop", "conversation_state", case,
         "Controller " .. case .. " PASS")

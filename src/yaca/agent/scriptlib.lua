@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-26
+Date: 2026-12-27
 File: scriptlib.lua
 Description: Bundled libraries behind the lua tool's private require: workspace-bound SQLite, LPeg and re, PCRE2 regex, CSV, timestamps, bounded dumps, XML, YAML, TOML, diff, glob, fmt, archives, PE files, URLs, versions, UUIDs, read-only Windows inspection, web pages and downloads, DNS and TCP checks, Base64 and the text, INI, JSON, path, hash and zlib helpers. Larger modules live in yaca.agent.scriptlib.* and load on first use. No search path or DLL is involved.
 ]]
@@ -934,7 +934,23 @@ local function registry(resolve, print, note, remaining)
             return {
                 reg = native.script_reg,
                 processes = native.script_processes,
-                services = native.script_services,
+                -- List services, and drivers on request. Windows stores the path of a driver as its kernel writes it, which
+                -- no program can open, so it becomes an ordinary one.
+                --@param drivers boolean|nil True to include drivers.
+                --@return table|nil Entries, see the manual, nil on failure.
+                --@return string|nil Diagnostic on failure.
+                services = function(drivers)
+                    local list, message = native.script_services(drivers)
+                    if not list then return nil, message end
+                    local windows = util.normalize(native.env_get("SystemRoot") or "C:\\Windows"):gsub("%%", "%%%%")
+                    for _, entry in ipairs(list) do
+                        if entry.path and entry.kind ~= "service" then
+                            entry.path = entry.path:gsub("^\\%?%?\\", ""):gsub("^\\[Ss][Yy][Ss][Tt][Ee][Mm][Rr][Oo][Oo][Tt]\\", windows .. "\\")
+                                :gsub("^[Ss][Yy][Ss][Tt][Ee][Mm]32\\", windows .. "\\%0")
+                        end
+                    end
+                    return list
+                end,
                 drives = native.script_drives,
                 battery = native.script_battery,
                 -- Read an event log, newest first.

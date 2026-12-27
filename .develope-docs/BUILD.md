@@ -286,7 +286,7 @@ build/host/lua.exe test/shells.lua
 | `test/drafts.lua` | 用下述私有桌面宿主，传 `zh light 192` 等语言、配色、DPI。核对 INI 修复草稿、软换行、空行、精细滚轮、末尾回填、随问和临时对话 |
 | `test/symbols.lua` | 同一类宿主，六档 DPI 下核对按钮中图标的绘制边界和对比度 |
 | `test/console.lua` | 私有桌面宿主，本地 CMD 连续输出、受保护提示符、延迟输出、历史位置和解释器切换。传 `zh light shots` 或 `en dark shots` 检查终端配色 |
-| `test/settings_layout.lua` | 使用同样的私有桌面和全新 `build/display-<十六进制编号>/lua.exe`。传入 `zh light 790x620x96` 等语言、主题和窗口尺寸，检查十类设置、编辑连接和选择渠道。检查同级控件重叠和整页横向滚动，客户区达到 774 × 564 逻辑像素时另检整页纵向滚动。第四参数 `shots` 可选，仅使用离线示例，截图可能含测试机路径与地址，不纳入发行包。 |
+| `test/settings_layout.lua` | 使用同样的私有桌面和全新 `build/display-<十六进制编号>/lua.exe`。传入 `zh light 790x620x96` 等语言、主题和窗口尺寸，检查十类设置、编辑连接和选择渠道。检查同级控件重叠、被截短的文字（下拉框逐项检查，不只看当前选项）和整页横向滚动，客户区达到 774 × 564 逻辑像素时另检整页纵向滚动。第四参数 `shots` 可选，仅使用离线示例，截图可能含测试机路径与地址，不纳入发行包。 |
 | `test/workflow.lua` | 悬浮标记、分隔条、命令、快捷键、致谢、备份和运行中改名 |
 | `test/live.lua` | 仅明确授权实测时设置 `YACA_LIVE_PROFILE` 指向本机使用 Windows 保护的 DeepSeek 配置。第一参数为 exe 路径，第二参数留空验证五轮及随问，传 `review` 验证独立审批和中文多工具任务，传 `manage` 验证真实模型控制程序。使用独立工作目录和临时配置，产生 API 费用，未配置时跳过 |
 | `test/tasks.lua` | 多标签并行、后台审批、XML、历史、溢出和两种协议下随问的取消与隔离 |

@@ -1,6 +1,6 @@
 /*
 Author: WaterRun
-Date: 2026-12-26
+Date: 2026-12-27
 File: ui.c
 Description: Win32 UI binding, including DPI-scaled drawing for native buttons and history rows, keyboard navigation, Unicode clipboard access and RichEdit rendering.
 */
@@ -331,6 +331,11 @@ static layout_scope *g_arranging;
 static int g_lookup[256];
 static int g_ui_ready;
 static int g_dpi = 96;
+
+/* Logical width of a closed drop-down that is not text: the margin before it, and the arrow behind it. */
+#define COMBO_TEXT_LEFT 10
+#define COMBO_TEXT_RIGHT 29
+#define COMBO_FRAME (COMBO_TEXT_LEFT + COMBO_TEXT_RIGHT)
 static int g_system_dpi = 96, prefer_sans = 1, prefer_mono = 1;
 static HICON provider_icons[24];
 
@@ -784,7 +789,7 @@ static int draw_caption(HDC dc, LPCWSTR text, int length, RECT *rect, UINT forma
     if (format & DT_SINGLELINE) {
       SIZE size;
       int count = length < 0 ? lstrlenW(text) : length;
-      if (GetTextExtentPoint32W(dc, text, count, &size) && size.cx > rect->right - rect->left + 1) g_painting->clipped = 1;
+      if (GetTextExtentPoint32W(dc, text, count, &size) && size.cx > rect->right - rect->left) g_painting->clipped = 1;
     } else {
       /* Wrapped text is shortened only when its lines need more height than the box. */
       RECT need = *rect;
@@ -2903,8 +2908,8 @@ static void paint_choice(HWND window, HDC dc)
   } else {
     paint_field(dc, rect, yaca_fx_value(window, YACA_FOCUS, focus ? 256 : 0), CANVAS);
     draw_symbol(dc, "down", rect.right - scale(23), (rect.bottom - scale(16)) / 2, enabled ? BLUE : GRAY50);
-    rect.left += scale(10);
-    rect.right -= scale(29);
+    rect.left += scale(COMBO_TEXT_LEFT);
+    rect.right -= scale(COMBO_TEXT_RIGHT);
     LRESULT slot = SendMessageW(window, CB_GETCURSEL, 0, 0);
     if (slot >= 0) provider_icon(dc, (int)SendMessageW(window, CB_GETITEMDATA, slot, 0) & 0xffff, &rect);
   }
@@ -8678,6 +8683,33 @@ static void audit_report(audit_scan *scan, HWND window, const char *kind)
   lua_rawseti(scan->L, -2, ++scan->count);
 }
 
+/* Report the entries of a drop-down that do not fit into its closed field, whichever is selected now.
+ * Entries with an icon are names of models and services. They may be of any length and are left out.
+ * @param scan audit_scan* Active scan.
+ * @param window HWND Drop-down control.
+ * @param width int Client width in pixels.
+ * @return void result No return value.
+ * @effect Reports the control once when a fixed choice would lose words.
+ */
+static void audit_options(audit_scan *scan, HWND window, int width)
+{
+  HDC dc = GetDC(window);
+  if (!dc) return;
+  HGDIOBJ previous = SelectObject(dc, g_font_ui);
+  int count = (int)SendMessageW(window, CB_GETCOUNT, 0, 0), lost = 0;
+  for (int i = 0; i < count && !lost; ++i) {
+    WCHAR text[512];
+    SIZE size;
+    LRESULT length = SendMessageW(window, CB_GETLBTEXTLEN, i, 0);
+    if (length < 0 || length >= 512 || (SendMessageW(window, CB_GETITEMDATA, i, 0) & 0xffff)) continue;
+    SendMessageW(window, CB_GETLBTEXT, i, (LPARAM)text);
+    lost = GetTextExtentPoint32W(dc, text, (int)length, &size) && size.cx > width - scale(COMBO_TEXT_LEFT) - scale(COMBO_TEXT_RIGHT);
+  }
+  SelectObject(dc, previous);
+  ReleaseDC(window, dc);
+  if (lost) audit_report(scan, window, "option");
+}
+
 /* Check one visible control for a shortened caption, a cut-off label or a horizontal overflow.
  * @param window HWND Descendant of the audited frame.
  * @param data LPARAM Pointer to the active audit_scan.
@@ -8693,6 +8725,7 @@ static BOOL CALLBACK audit_control(HWND window, LPARAM data)
   RECT box, parent_box;
   GetClientRect(window, &box);
   if (h->clipped) { audit_report(scan, window, "caption"); return TRUE; }
+  if (h->kind == UI_COMBO) audit_options(scan, window, box.right);
   LONG style = GetWindowLongW(window, GWL_STYLE);
   if (h->kind == UI_LABEL && !(style & (SS_ENDELLIPSIS | SS_PATHELLIPSIS | SS_WORDELLIPSIS)) && box.right > 0) {
     WCHAR text[1024];
@@ -8719,8 +8752,8 @@ static BOOL CALLBACK audit_control(HWND window, LPARAM data)
 
 /* Lua: ui_audit(frame) reports visible controls whose text or position does not fit.
  * @param L lua_State* Application frame or form handle.
- * @return int result One array of {kind, text, owner}: caption (a shortened command or choice),
- *                    label (wrapped text cut off) or outside (beyond the right edge of its parent).
+ * @return int result One array of {kind, text, owner}: caption (a shortened command or choice), option (a choice of a
+ *                    drop-down that would be shortened), label (wrapped text cut off) or outside (beyond the right edge of its parent).
  * @effect Repaints the frame synchronously so every caption is measured with its current size.
  * @error Raises for an invalid handle.
  */
@@ -8731,6 +8764,38 @@ static int l_ui_audit(lua_State *L)
   audit_scan scan = {L, 0};
   lua_newtable(L);
   EnumChildWindows(root, audit_control, (LPARAM)&scan);
+  return 1;
+}
+
+/* Lua: ui_natural(id) measures the width at which a label, a check or option button or a drop-down shows all of its text.
+ * @param L lua_State* Handle of the control.
+ * @return int result Width in 96-DPI units: the text of a label, that of a button with its mark, or the longest entry
+ *                    of a drop-down with its frame.
+ * @effect Reads text and font only.
+ * @error Raises for an invalid handle.
+ */
+static int l_ui_natural(lua_State *L)
+{
+  ui_handle *handle = check_handle(L, 1);
+  HWND window = handle->window;
+  int combo = handle->kind == UI_COMBO, widest = 0;
+  int count = combo ? (int)SendMessageW(window, CB_GETCOUNT, 0, 0) : 1;
+  HFONT font = combo ? g_font_ui : (HFONT)SendMessageW(window, WM_GETFONT, 0, 0);
+  HDC dc = GetDC(window);
+  HGDIOBJ previous = dc ? SelectObject(dc, font) : NULL;
+  for (int i = 0; dc && i < count; ++i) {
+    WCHAR text[512];
+    SIZE size;
+    LRESULT length = combo ? SendMessageW(window, CB_GETLBTEXTLEN, i, 0) : GetWindowTextW(window, text, 512);
+    if (length < 0 || length >= 512) continue;
+    if (combo) SendMessageW(window, CB_GETLBTEXT, i, (LPARAM)text);
+    if (GetTextExtentPoint32W(dc, text, (int)length, &size)) widest = max(widest, size.cx);
+  }
+  if (dc) {
+    SelectObject(dc, previous);
+    ReleaseDC(window, dc);
+  }
+  lua_pushinteger(L, (widest * 96 + g_dpi - 1) / g_dpi + 1 + (combo ? COMBO_FRAME : handle->kind == UI_LABEL ? 0 : 28));
   return 1;
 }
 
@@ -9686,6 +9751,7 @@ static const luaL_Reg ui_functions[] = {
   {"ui_code_button", l_ui_code_button},
   {"ui_code_hot", l_ui_code_hot},
   {"ui_audit", l_ui_audit},
+  {"ui_natural", l_ui_natural},
   {"ui_painting", l_ui_painting},
   {"ui_capture", l_ui_capture},
   {"ui_run", l_ui_run},

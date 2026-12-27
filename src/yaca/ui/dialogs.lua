@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-25
+Date: 2026-12-27
 File: dialogs.lua
 Description: Application property pages, model and connection settings with a live connection test, the searchable conversation picker and standalone settings dialogs.
 ]]
@@ -1519,7 +1519,7 @@ function M.options(owner, settings, saved, navigate, restart_check)
     local date_label = kit.create("label", form, { text = t("date_format") })
     local date = kit.create("combo", form)
     kit.items(date, { "yyyy-MM-dd", "yyyy/MM/dd", "dd/MM/yyyy", "MM/dd/yyyy" }, settings.date_style)
-    local sample = kit.create("label", form, { muted = true })
+    local sample = kit.create("label", form, { muted = true, text = appearance.stamp(settings, os.time()) })
     local restart = kit.create("label", form, { text = "*  " .. t("restart_saved"), small = true, muted = true })
     local icon = kit.create("check", form, { text = t("system_tray"), tip = t("tray_tip") })
     native.ui_checked(icon, settings.tray)
@@ -1654,9 +1654,17 @@ function M.options(owner, settings, saved, navigate, restart_check)
         native.ui_show(restart, not not (pending or second))
         native.ui_text(restart, pending and "*  " .. t("restart_saved") or t("language_notice"))
         kit.place(restart, x, y + 31, span, second and 34 or 24)
-        x, y, span = kit.group(form, 2, t("dates"), second or 12, dates_top, column, 91)
-        local col = zh and 64 or tight and 0 or 91
-        local clock_w = zh and 96 or tight and 138 or 122
+        -- The fonts differ between versions of Windows and scales, so the text itself decides about the widths.
+        local col = tight and 0 or math.max(native.ui_natural(clock_label), native.ui_natural(date_label))
+        local hours, noon = native.ui_natural(clock[1]), native.ui_natural(clock[2])
+        local gap = math.max(2, math.min(10, (column - 24 - col - hours - noon) // 2))
+        if not tight then col = col + gap end
+        local format = native.ui_natural(date) + 10
+        local shown = native.ui_natural(sample) + 6
+        local below = col + format + 12 + shown > column - 24
+        local dates_h = below and 110 or 91
+        x, y, span = kit.group(form, 2, t("dates"), second or 12, dates_top, column, dates_h)
+        local clock_w = hours + gap
         native.ui_show(clock_label, not tight)
         native.ui_show(date_label, not tight)
         if not tight then
@@ -1665,11 +1673,11 @@ function M.options(owner, settings, saved, navigate, restart_check)
         end
         kit.place(clock[1], x + col, y, clock_w, 25)
         kit.place(clock[2], x + col + clock_w, y, span - col - clock_w, 25)
-        local format = zh and 120 or 129
         kit.place(date, x + col, y + 29, format, 180)
-        kit.place(sample, x + col + format + 8, y + 35, span - col - format - 8, 23)
+        if below then kit.place(sample, x + col, y + 65, span - col, 20)
+        else kit.place(sample, x + col + format + 12, y + 35, span - col - format - 12, 23) end
 
-        local startup_top = dates_top + 100
+        local startup_top = dates_top + dates_h + 9
         local startup_h = (settings.tray or second) and 119 or 89
         x, y, span = kit.group(form, 3, t("window_options"), 12, startup_top, column, startup_h)
         kit.place(icon, x, y, span, 25)
@@ -1732,7 +1740,7 @@ function M.options(owner, settings, saved, navigate, restart_check)
     --@return nil No return value.
     --@effect Updates navigation visibility and tray behavior without changing the active chat.
     local function apply(event)
-        local before, language = settings.tray, settings.language
+        local before, language, clock12 = settings.tray, settings.language, settings.clock12
         local n = config.number("recent_limit", native.ui_text(count))
         local ok, err = config.change(settings, { recent_limit = n, language = LANGUAGES[kit.radio_index(languages)],
             control_mode = app_modes[kit.radio_index(access)],
@@ -1745,7 +1753,7 @@ function M.options(owner, settings, saved, navigate, restart_check)
         owner.invalid = not ok or not n
         native.ui_text(note, ok and t(n and "recent_hint" or "bad_count") or tostring(err))
         if not ok then native.ui_checked(icon, settings.tray) end
-        if before ~= settings.tray or language ~= settings.language then
+        if before ~= settings.tray or language ~= settings.language or clock12 ~= settings.clock12 then
             local w, h = native.ui_size(form)
             local dpi = native.ui_scale(96)
             native.ui_layout(form, arrange, w * 96 // dpi, h * 96 // dpi)
