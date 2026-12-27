@@ -11,6 +11,7 @@
 
 | 文档 | 内容 |
 |---|---|
+| [HANDOVER.md](HANDOVER.md) | 接手说明：现状、没做完的事、待使用者决定的事项 |
 | [CONVERSATION-REVIEW.md](CONVERSATION-REVIEW.md) | 前期需求、修复与验收快照，以状态页为准 |
 | [FUNCTIONS-20261215.md](FUNCTIONS-20261215.md) | 按 52 条功能分支整理的操作入口、检查点和验收记录 |
 | [CAPABILITIES.md](CAPABILITIES.md) | 现场排障流程、功能与权限对照、可供取舍的扩展 |
