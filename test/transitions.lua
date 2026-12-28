@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-26
+Date: 2026-12-29
 File: transitions.lua
 Description: Stress the shared effect clock under pointer movement. Run on an isolated desktop in the interactive station so Windows reports visible controls.
 ]]
@@ -161,6 +161,8 @@ local function visit()
     local full = stripe(first, true)
     app.menu(menu.new)
     local second = deck.active
+    -- A chat without any text closes when another one is opened.
+    for _, tab in ipairs({ first, second }) do native.ui_text(tab.chat.window.input, "draft") end
     wait(250)
     tabs.select(first)
     assert(stripe(first, false) < full, "expected an active tab transition")

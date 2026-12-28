@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-26
+Date: 2026-12-29
 File: http.lua
 Description: The lua tool's http module: web pages and downloads over yaca's own TLS, which does not depend on what this version of Windows supports. Downloads go to a partial file and continue after an interruption. Pages can be reduced to readable text or a list of links.
 ]]
@@ -455,13 +455,19 @@ end
 --@param name string Function that received them.
 --@param options any Options of the script, nil for none.
 --@return table A copy with the limits in place.
---@error Raises for an unknown option or a malformed proxy.
+--@error Raises for an unknown option, a value of the wrong type or a malformed proxy.
 local function checked(name, options)
     local copy = {}
     if options ~= nil and type(options) ~= "table" then error(name .. ": the options must be a table", 3) end
     for key, value in pairs(options or {}) do
         if not KNOWN[key] then error(name .. ": unknown option " .. tostring(key), 3) end
         copy[key] = value
+    end
+    for key, kind in pairs({ headers = "table", method = "string", body = "string" }) do
+        if copy[key] ~= nil and type(copy[key]) ~= kind then
+            error(name .. ": " .. key .. " must be a " .. kind .. ", got a " .. type(copy[key])
+                .. (key == "body" and ". json.encode(value) makes a string of a table" or ""), 3)
+        end
     end
     if copy.proxy and not client.parse_proxy(tostring(copy.proxy)) then error("http: proxy must be \"host:port\" or false", 3) end
     copy.timeout = tonumber(copy.timeout) or copy.file and SILENCE_FILE or SILENCE

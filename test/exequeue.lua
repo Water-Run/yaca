@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-22
+Date: 2026-12-29
 File: exequeue.lua
 Description: Check the selected next model on the packaged GUI using two local model names.
 ]]
@@ -30,7 +30,7 @@ f.case("queued route", function(root, data)
     local box = f.control(nil, "#32770", "Model connections")
     local seen = false
     for _, child in ipairs(f.op(box, "children")) do
-        if f.op(child, "class") == "Static" and f.op(child, "text"):find("next task", 1, true) then seen = true end
+        if f.op(child, "class") == "Static" and f.op(child, "text"):find("alternate is used from the next message on", 1, true) then seen = true end
     end
     assert(seen and f.op(box, "menu", 1) == 1)
     f.wait(200)

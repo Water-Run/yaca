@@ -26,7 +26,11 @@
 build\host\lua.exe test/regression.lua build/out/yaca.exe
 build\host\lua.exe test/regression.lua build/candidate/yaca.exe
 build\host\lua.exe test/regression.lua build/out/yaca.exe checks-zh
+build\host\lua.exe test/regression.lua build/out/yaca.exe extended
 ```
+
+`extended` 是第二组，包含较费时或不常用功能的检查，与完整组分开执行，两组都通过才算整体验收。每个 `test/*.lua` 都必须
+属于其中一组或单元测试，例外列在 `test/run.lua` 的“every check belongs to a suite”中。
 
 每次生成新的 `build/regression/<编号>/`。控制台逐项显示结果。
 `summary.txt` 供人阅读，`report.json` 保存目标摘要、系统版本、Service Pack、

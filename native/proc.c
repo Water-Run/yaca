@@ -1,6 +1,6 @@
 /*
 Author: WaterRun
-Date: 2026-12-26
+Date: 2026-12-29
 File: proc.c
 Description: Starts child processes without a console window, streams their merged stdout/stderr to Lua as events and terminates whole process trees through job objects.
 */
@@ -166,6 +166,57 @@ static void deliver_tail(proc_stream *stream)
   free(stream->ring);
 }
 
+/* Choose what happens to the processes of a job when its last handle closes.
+ * @param job HANDLE Job object or NULL.
+ * @param end int Nonzero to end them, which also covers a forced end of yaca. Zero to let them run on, as a window opened
+ *        by a finished command must.
+ * @return void result No return value.
+ * @effect Replaces the limits of the job. Windows 2000 does not know this limit and keeps the processes.
+ */
+static void job_ends_children(HANDLE job, int end)
+{
+  JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits;
+  if (!job) return;
+  memset(&limits, 0, sizeof(limits));
+  limits.BasicLimitInformation.LimitFlags = end ? JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE : 0;
+  SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limits, sizeof(limits));
+}
+
+/* Start a suspended child inside a job of its own.
+ * @param command WCHAR* Writable command line.
+ * @param directory const_WCHAR* Working directory or NULL.
+ * @param startup STARTUPINFOW* Handles and window state of the child.
+ * @param info PROCESS_INFORMATION* Receives the handles of the child.
+ * @param job HANDLE* Receives the job, or NULL when Windows allows none.
+ * @return BOOL result Zero with GetLastError() set when the child cannot be started.
+ * @effect Before Windows 8 a process that already belongs to a job, such as one started by the task scheduler, cannot join
+ *         another. The child, which has not run yet, is then replaced by one that leaves the outer job, if that job permits it.
+ * @ownership The caller closes both process handles and the job.
+ */
+static BOOL start_in_job(WCHAR *command, const WCHAR *directory, STARTUPINFOW *startup, PROCESS_INFORMATION *info, HANDLE *job)
+{
+  static LONG leave; /* 0 join directly, 1 leave the outer job first, 2 no job possible */
+  const DWORD flags = CREATE_NO_WINDOW | CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT;
+  *job = NULL;
+  for (LONG mode = leave;; mode++) {
+    if (!CreateProcessW(NULL, command, NULL, NULL, TRUE, flags | (mode == 1 ? CREATE_BREAKAWAY_FROM_JOB : 0),
+                        NULL, directory, startup, info)) {
+      if (mode != 1 || GetLastError() != ERROR_ACCESS_DENIED) return FALSE;
+      continue;
+    }
+    HANDLE own = mode == 2 ? NULL : CreateJobObjectW(NULL, NULL);
+    if (mode == 2 || (own && AssignProcessToJobObject(own, info->hProcess))) {
+      *job = own;
+      InterlockedExchange(&leave, mode);
+      return TRUE;
+    }
+    if (own) CloseHandle(own);
+    TerminateProcess(info->hProcess, 1);
+    CloseHandle(info->hThread);
+    CloseHandle(info->hProcess);
+  }
+}
+
 /* Drain the direct child's output. An inherited writer in another process must not hold Stop open.
  * @param parameter LPVOID Pointer to the proc_slot owned by this thread.
  * @return DWORD result Always 0.
@@ -247,6 +298,7 @@ static DWORD WINAPI proc_reader(LPVOID parameter)
   CloseHandle(slot->ready);
   if (slot->input) CloseHandle(slot->input);
   CloseHandle(slot->process);
+  job_ends_children(slot->job, 0);
   if (slot->job != NULL) CloseHandle(slot->job);
   memset(slot, 0, sizeof(*slot));
   LeaveCriticalSection(&g_proc_lock);
@@ -349,9 +401,7 @@ static int l_proc_start(lua_State *L)
     startup.dwYCountChars = CONSOLE_ROWS;
   }
   memset(&info, 0, sizeof(info));
-  if (!CreateProcessW(NULL, command, NULL, NULL, TRUE,
-                      CREATE_NO_WINDOW | CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT,
-                      NULL, directory[0] ? directory : NULL, &startup, &info)) {
+  if (!start_in_job(command, directory[0] ? directory : NULL, &startup, &info, &job)) {
     code = GetLastError();
     CloseHandle(ready);
     CloseHandle(read_end);
@@ -384,15 +434,13 @@ static int l_proc_start(lua_State *L)
       TerminateProcess(info.hProcess, 1);
       CloseHandle(info.hThread);
       CloseHandle(info.hProcess);
+      if (job != NULL) CloseHandle(job);
       return yaca_push_win_error(L, "script input", code);
     }
     CloseHandle(writer);
   }
-  job = CreateJobObjectW(NULL, NULL);
-  if (job != NULL && !AssignProcessToJobObject(job, info.hProcess)) {
-    CloseHandle(job);
-    job = NULL; /* Old Windows cannot nest jobs. Stop will check the live descendants. */
-  }
+  /* Without a job Stop checks the live descendants. */
+  job_ends_children(job, 1);
   EnterCriticalSection(&g_proc_lock);
   for (index = 0; index < PROC_SLOTS; index++) {
     if (!g_slots[index].used) {

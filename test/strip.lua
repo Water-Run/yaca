@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-21
+Date: 2026-12-29
 File: strip.lua
 Description: Exercise navigation, settings return, tab closure and package time refresh in a private host without network access.
 ]]
@@ -163,6 +163,8 @@ local function visit()
     app.menu(menu.new)
     local second = deck.active
     assert(second ~= first and second.chat)
+    -- A chat without any text closes when another one is opened.
+    for _, tab in ipairs({ first, second }) do native.ui_text(tab.chat.window.input, "draft") end
     for _, key in ipairs({ "open", "marked", "workspace", "help", "shortcuts", "credits", "notices", "permissions" }) do
         app.menu(menu[key])
         wait(120)
@@ -199,9 +201,11 @@ local function visit()
     wait(270)
     navigation(true, true)
     app.menu(menu.about)
+    native.ui_text(first.chat.window.input, "")
     deck.close(first)
     assert(app.last == second.chat)
     app.menu(menu.options)
+    native.ui_text(second.chat.window.input, "")
     deck.close(second)
     wait(180)
     assert(not app.last)

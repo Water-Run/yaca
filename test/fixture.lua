@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-26
+Date: 2026-12-29
 File: fixture.lua
 Description: Shared Lua test client for private Win32 instances, real controls, temporary Context data and synthetic local HTTP streams. No existing settings or external model is used.
 ]]
@@ -125,6 +125,21 @@ end
 function M.exit(code)
     local result = driver.wait(30000)
     assert(result == code, "exit " .. tostring(result) .. ", expected " .. code)
+end
+
+-- Wait for the program to end and for the copy it has started in its place.
+--@param root string Directory containing yaca.exe.
+--@return integer Main window of the new instance.
+--@effect Makes the new process the test child.
+--@error Raises when the first instance fails or no new one opens a window within half a minute.
+function M.follow(root)
+    M.exit(0)
+    local start = native.now_ms()
+    while not driver.follow(util.join(root, "yaca.exe")) do
+        assert((native.now_ms() - start) & 0xffffffff < 30000, "the program did not start again")
+        driver.wait(50)
+    end
+    return M.control()
 end
 
 -- Poll a child state instead of relying on the speed of the host display driver.
@@ -295,6 +310,14 @@ function M.finished(parent, marker)
         return not driver.find(parent, "Button", "Stop") and not driver.find(parent, "Button", "停止")
     end, "turn completion after " .. marker)
     return text
+end
+
+-- Read what the user said from a request, where the reminder of the working style follows it.
+--@param text string Text of a message in a request.
+--@return string Text without the reminder.
+--@error Raises when the reminder is missing.
+function M.said(text)
+    return assert(text:match("^(.-)\n\n%[yaca, not the user: working style [^\n]*%]$"), text)
 end
 
 -- Receive one test-only JSON request, without involving a real service.

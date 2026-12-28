@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-26
+Date: 2026-12-29
 File: util.lua
 Description: Pure string and Windows path helpers shared by the agent, tools and user interface. No I/O.
 ]]
@@ -205,14 +205,6 @@ end
 --@return string File or directory name.
 function M.basename(path)
     return M.normalize(path):match("([^\\]+)$") or path
-end
-
--- Convert a shell-style wildcard (* and ?) to an anchored, case-insensitive Lua pattern.
---@param glob string Wildcard such as "*.lua".
---@return string Lua pattern for lower-cased names.
-function M.glob_pattern(glob)
-    local pattern = M.escape_pattern(glob:lower()):gsub("%%%*", ".*"):gsub("%%%?", ".")
-    return "^" .. pattern .. "$"
 end
 
 -- Compare a lowercased file name to a lowercased wildcard, counting one scalar per question mark.

@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-26
+Date: 2026-12-29
 File: history.lua
 Description: Keeps each assistant tool batch paired with its results, including on disk during execution and after reopening an interrupted conversation.
 ]]
@@ -88,6 +88,84 @@ function M.model_text(message)
         pages[message] = page
     end
     return page.view
+end
+
+-- Calls of one turn after which the model is asked to look back, again and again after the same number.
+M.PACE = 25
+
+-- Ask a model that has worked for long to look back at the request. Some keep examining details for hours before the
+-- first version of what they were asked for exists.
+--@param steps integer Replies with calls since the message of the user.
+--@param began integer|nil Time of that message in epoch seconds.
+--@param now integer|nil Time of the last result.
+--@return string Text for the end of that result.
+local function pace(steps, began, now)
+    local minutes = began and now and (now - began) // 60 or 0
+    return string.format("\n\n[yaca: %d steps%s since the user's message. Compare what was asked with what exists by now. "
+        .. "If something was to be made and there is no version of it that runs yet, make a simple complete one next from what is known and "
+        .. "refine it afterwards. If the question can be answered, answer it. If one obstacle has taken many of these steps, leave it out or go around it "
+        .. "and name it in the answer. Otherwise go on. Keep writing in the language of the user.]", steps, minutes > 0 and " and " .. minutes .. " minutes" or "")
+end
+
+-- Add the reminders of a working style and of the steps already taken to a request. They depend on nothing but the messages before them, so earlier
+-- turns keep the text that the service has already cached.
+--@param messages table Ordered model messages, which stay as they are.
+--@param remark string Text for the end of each message of the user, summaries left out.
+--@param missing string|nil Text for the last result of calls that came without the text the style asks for.
+--@param wanted string|nil Lua pattern of that text, by default any word.
+--@param first boolean|nil True when only the first calls of a turn need it.
+--@return table Wire view that shares all other messages with the input.
+--@return integer Bytes added.
+function M.remark(messages, remark, missing, wanted, first)
+    local view, added = {}, 0
+    -- Replace one message by a copy with more text.
+    --@param index integer Position of the message.
+    --@param text string Text for its end.
+    --@return nil No return value.
+    --@effect Changes the view and counts the bytes.
+    local function extend(index, text)
+        local copy = {}
+        for key, value in pairs(messages[index]) do copy[key] = value end
+        copy.content, added = M.model_text(messages[index]) .. text, added + #text
+        view[index] = copy
+    end
+    local silent, fresh, steps, began = false, false, 0, nil
+    for index, message in ipairs(messages) do
+        view[index] = message
+        if message.role == "user" then
+            fresh, steps = true, 0
+            began = message.at
+            -- A summary of earlier turns is not something the user said.
+            if not message.summary then extend(index, remark) end
+        elseif message.role == "assistant" then
+            silent = missing and (fresh or not first) and #(message.tool_calls or {}) > 0 and not (message.content or ""):find(wanted or "%S")
+            fresh = false
+            if #(message.tool_calls or {}) > 0 then steps = steps + 1 end
+        elseif not messages[index + 1] or messages[index + 1].role ~= "tool" then
+            local text = (silent and missing or "") .. (steps > 0 and steps % M.PACE == 0 and pace(steps, began, message.at) or "")
+            silent = false
+            if text ~= "" then extend(index, text) end
+        end
+    end
+    return view, added
+end
+
+-- Tell the model that its turn is about to end, so that nothing is left half done.
+--@param messages table Wire view of a request.
+--@param index integer Position of the result that was the last one when the end came near.
+--@param left integer Replies that were left at that point.
+--@return table The view, with a longer copy of that result when it is still there.
+--@return integer Bytes added.
+function M.ending(messages, index, left)
+    local message = messages[index]
+    if not message or message.role ~= "tool" then return messages, 0 end
+    local text = "\n\n[yaca: " .. left .. " more replies fit into this turn. Use them to bring the work into a state that is complete in itself and "
+        .. "checked, then report what is done and what is still open. The user can let you go on afterwards.]"
+    local view, copy = table.move(messages, 1, #messages, 1, {}), {}
+    for key, value in pairs(message) do copy[key] = value end
+    copy.content = M.model_text(message) .. text
+    view[index] = copy
+    return view, #text
 end
 
 -- What the model is told after a reply that does not end its turn. Sent with the request, never saved.

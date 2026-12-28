@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-26
+Date: 2026-12-28
 File: settings_book.lua
 Description: Bilingual text of the guide topics about settings: the settings pages, key storage, the Prompts page, the data location, the workspace picker, and the yaca tool. Also holds the descriptions of the standing rules and the grouping of application actions that the handbook turns into lists.
 ]]
@@ -217,19 +217,20 @@ new computer before discarding the old copy.
 五种风格以各自参照的编程 Agent 命名，规定模型怎样安排工作和汇报结果，不改变
 任何权限。初始为 **Codewhale**。
 
-- **Codewhale**：先定简短的计划和检查点，修改前后检查工作区，结束时记录改动、
-  测试和遗留风险。
-- **DSH**（DeepSeek Harness）：保持稳定的任务目标，小批量取证，逐条解读工具
-  结果之后再决定下一步。
-- **OpenCode**：先读邻近的上下文，遵循项目已有的写法，小范围修改并运行最近的
-  检查。
-- **Pi**：目标明确时从最小的有效操作开始，核对结果后简短答复；目标不清时只问
+- **Codewhale**：先列出带编号的计划，完成一步报告一步，最后对照计划说明改动、
+  检查和遗留风险。
+- **DSH**（DeepSeek Harness）：每次最多查两项，先说明上一步的结果，再查下一步。
+  结论附上证据和出处，并写明已排除和仍未确定的部分。
+- **OpenCode**：先看项目说明和相邻文件，沿用已有的写法，只做小处修改，运行项目
+  自己的测试。答复是一份改动清单，每处写明文件和行号。
+- **Pi**：用最少的步骤查清问题，中途不作说明，用一到三句话答复；目标不清时只问
   一个问题。
-- **CodeX**（OpenAI Codex）：以验证为终点，复现问题或先定验收检查，修复原因，
-  保留无关的改动，最后复查全部改动并说明验证情况。
+- **CodeX**（OpenAI Codex）：先复现问题，修正原因，再测原来的情况和一个边界情况，
+  最后分原因、改动、验证三部分报告，并说明哪些没有验证。
 
-现场排障时，**DSH** 和 **Pi** 的步骤较为克制；开发和修复代码时，**CodeX** 和
-**OpenCode** 更重视测试与复查。
+需要快速得到答案时适合 **Pi**，想看清每一步依据时适合 **DSH**；开发和修复代码时，
+**CodeX** 查得最细，用时也较长。问候和一般知识问题不受风格影响，都直接简短回答。
+模型对风格的遵循程度不同，同一任务每次的步骤也会有差别。
 
 ## 常设规则
 常设规则写进每一次请求，对所有对话和模式都有效。它们约束模型的做法，但不是
@@ -278,25 +279,25 @@ The five styles are named after the coding agents whose approach they follow.
 A style governs how the model organizes its work and reports results; it
 changes no permission. The initial style is **Codewhale**.
 
-- **Codewhale**: sets a short plan with checkpoints, inspects the working tree
-  before and after edits, and closes with a record of changes, tests and
-  remaining risks.
-- **DSH** (DeepSeek Harness): keeps a stable objective, gathers evidence in
-  small batches and interprets every tool result before choosing the next
-  step.
-- **OpenCode**: reads the immediate context, follows the conventions of the
-  project, makes focused edits and runs the closest available checks.
-- **Pi**: for a clear request, starts with the smallest useful action, checks
-  the result and answers briefly; when the goal is unclear, asks a single
-  question.
-- **CodeX** (OpenAI Codex): works through to verification, reproducing the
-  problem or defining an acceptance check, fixing the cause, preserving
-  unrelated changes and reviewing the final changes with a note on what was
-  verified.
+- **Codewhale**: lists a numbered plan, reports each finished step and closes
+  against the plan with changes, checks and remaining risks.
+- **DSH** (DeepSeek Harness): checks at most two things at a time and explains
+  each result before the next step. The conclusion cites its evidence and
+  names what was ruled out and what is still open.
+- **OpenCode**: reads the project notes and a neighbouring file, follows the
+  conventions found there, makes small edits and runs the project's own test.
+  The answer is a list of changes with file and line.
+- **Pi**: takes the fewest steps, without remarks on the way, and answers in
+  one to three sentences; when the goal is unclear, asks a single question.
+- **CodeX** (OpenAI Codex): reproduces the problem, fixes the cause, tests the
+  original case and an edge case, and reports cause, change and verification,
+  including what was not verified.
 
-For on-site troubleshooting, **DSH** and **Pi** take measured steps; for
-development and code fixes, **CodeX** and **OpenCode** put more weight on
-tests and review.
+**Pi** suits a quick answer and **DSH** a case where the grounds of every step
+matter. **CodeX** checks the most when code is written or fixed, and takes
+longer. Greetings and general questions get a short direct answer in every
+style. Models follow a style more or less closely, and the steps of the same
+task vary from run to run.
 
 ## Standing rules
 Standing rules are included in every request and apply to all chats and modes.

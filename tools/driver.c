@@ -1,6 +1,6 @@
 /*
 Author: WaterRun
-Date: 2026-12-26
+Date: 2026-12-29
 File: driver.c
 Description: Test-host-only Win32 bridge for disposable yaca builds. Drives only the child started here and listens only on an ephemeral IPv4 loopback address. Not linked into the GUI.
 */
@@ -212,6 +212,50 @@ static int owned(HWND window)
   DWORD owner = 0;
   int running = child ? WaitForSingleObject(child, 0) == WAIT_TIMEOUT : private_desktop && pid == GetCurrentProcessId();
   return running && GetWindowThreadProcessId(window, &owner) && owner == pid;
+}
+
+/* Signature of GetModuleFileNameExW from psapi.dll.
+ * @param process HANDLE Process with query and read access.
+ * @param module HMODULE NULL for the program itself.
+ * @param name LPWSTR Receives the path.
+ * @param size DWORD Capacity in UTF-16 units.
+ * @return DWORD result Length, or 0 on failure.
+ */
+typedef DWORD(WINAPI *module_name_fn)(HANDLE process, HMODULE module, LPWSTR name, DWORD size);
+
+/* Take over the program that the ended test instance started in its place.
+ * @param L lua_State* Path of the staged yaca.exe.
+ * @return int result Process identifier, or nil while no window of a program with exactly this path exists.
+ * @effect Makes the new process the child, so it is observed and ended like the first one.
+ * @ownership Keeps the process handle until the child is released.
+ * @error Raises while another child is watched or without a private desktop.
+ */
+static int follow(lua_State *L)
+{
+  luaL_argcheck(L, !child && private_desktop, 1, "the first instance must have ended on a private desktop");
+  WCHAR *wanted = yaca_check_wide(L, 1);
+  HMODULE library = LoadLibraryW(L"psapi.dll");
+  module_name_fn module_name = library ?
+      (module_name_fn)(void *)GetProcAddress(library, "GetModuleFileNameExW") : NULL;
+  HWND window = NULL;
+  while (module_name && !child && (window = FindWindowExW(NULL, window, L"YacaWindow", NULL))) {
+    WCHAR path[1024];
+    DWORD owner = 0;
+    GetWindowThreadProcessId(window, &owner);
+    if (!owner || owner == GetCurrentProcessId()) continue;
+    HANDLE process = OpenProcess(SYNCHRONIZE | PROCESS_TERMINATE | PROCESS_QUERY_INFORMATION | PROCESS_VM_READ,
+        FALSE, owner);
+    if (!process) continue;
+    if (module_name(process, NULL, path, 1024) && !lstrcmpiW(path, wanted)) {
+      child = process;
+      pid = owner;
+    } else CloseHandle(process);
+  }
+  if (library) FreeLibrary(library);
+  free(wanted);
+  if (!child) return 0;
+  lua_pushinteger(L, pid);
+  return 1;
 }
 
 /* Find a visible control, skipping all hidden subtrees and unrelated applications.
@@ -442,6 +486,7 @@ typedef BOOL (WINAPI *query_reason_fn)(HWND window, LPWSTR buffer, DWORD *count)
  *   Replace enters Unicode text at the current selection through the ordinary edit message.
  *   End_session asks a window whether Windows may log off, passing the given reason flags. Zero refuses.
  *   End_reason returns the text that Windows would show for a refusal, or nil when none is registered.
+ *   Context right-clicks a list row.
  *   Choice_watch starts observation and returns caption writes, paints and any unpainted change.
  * @effect Exercises only the child frame and measures synchronized pointer, CPU and GDI work.
  * @ownership Releases temporary text buffers.
@@ -602,6 +647,14 @@ static int operate(lua_State *L)
   else if (!strcmp(action, "close")) result = PostMessageW(window, WM_CLOSE, 0, 0);
   else if (!strcmp(action, "end_session")) result = send_control(window, WM_QUERYENDSESSION, 0, (LPARAM)arg);
   else if (!strcmp(action, "menu")) result = PostMessageW(window, WM_COMMAND, arg, 0);
+  else if (!strcmp(action, "context")) {
+    /* Right-click a visible list row. The menu runs its own loop, so the message is posted. */
+    RECT row;
+    if (SendMessageW(window, LB_GETITEMRECT, arg - 1, (LPARAM)&row) == LB_ERR) return luaL_error(L, "missing list row");
+    POINT at = { row.left + 20, (row.top + row.bottom) / 2 };
+    ClientToScreen(window, &at);
+    result = PostMessageW(window, WM_CONTEXTMENU, (WPARAM)window, MAKELPARAM(at.x, at.y));
+  }
   else if (!strcmp(action, "enabled")) result = IsWindowEnabled(window);
   else if (!strcmp(action, "menu_state")) result = GetMenuState(GetMenu(window), arg, MF_BYCOMMAND);
   else if (!strcmp(action, "visible")) result = !!(GetWindowLongW(window, GWL_STYLE) & WS_VISIBLE);
@@ -811,6 +864,19 @@ static int listen_local(lua_State *L)
       getsockname(listener, (struct sockaddr *)&addr, &size)) return luaL_error(L, "loopback bind %d", WSAGetLastError());
   lua_pushinteger(L, ntohs(addr.sin_port));
   return 1;
+}
+
+/* Close the fixture listener, so that new connections are refused as after a lost network. Accepted peers stay open.
+ * @param L lua_State* Unused Lua stack.
+ * @return int result No values.
+ * @effect Frees the port, which listen can take again.
+ */
+static int unlisten(lua_State *L)
+{
+  (void)L;
+  if (listener != INVALID_SOCKET) closesocket(listener);
+  listener = INVALID_SOCKET;
+  return 0;
 }
 
 /* Accept one bounded HTTP request from a test child, or read the next one on a connection kept open.
@@ -1167,8 +1233,8 @@ int luaopen_yaca_test(lua_State *L)
     {"sound_wave", sound_wave},
     {"preview_writes", preview_writes},
     {"motion_policy", motion_policy},
-    {"start", start}, {"wait", wait_child}, {"find", find_control}, {"op", operate}, {"finish", finish},
-    {"listen", listen_local}, {"request", request}, {"respond", respond}, {"capture", capture},
+    {"start", start}, {"follow", follow}, {"wait", wait_child}, {"find", find_control}, {"op", operate}, {"finish", finish},
+    {"listen", listen_local}, {"unlisten", unlisten}, {"request", request}, {"respond", respond}, {"capture", capture},
     {"deflate", deflate_data}, {NULL, NULL}
   };
   luaL_newlib(L, methods);

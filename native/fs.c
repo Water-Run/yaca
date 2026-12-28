@@ -1,6 +1,6 @@
 /*
 Author: WaterRun
-Date: 2026-12-26
+Date: 2026-12-29
 File: fs.c
 Description: UTF-8 file system and system information functions built on wide-character Win32 APIs, so non-ASCII paths work on every supported Windows version.
 */
@@ -430,6 +430,20 @@ static int replace_keeping(const WCHAR *path, const WCHAR *temporary)
   return replace && replace(path, temporary, NULL, 0, NULL, NULL);
 }
 
+/* Tell a file that another program holds for a moment from one that cannot be replaced at all.
+ * @param code DWORD Failure of the replacement.
+ * @param path const_WCHAR* Destination.
+ * @return int result Nonzero when the same call may succeed once the other program has closed the file.
+ */
+static int held_elsewhere(DWORD code, const WCHAR *path)
+{
+  if (code == ERROR_SHARING_VIOLATION || code == ERROR_LOCK_VIOLATION || code == ERROR_USER_MAPPED_FILE) return 1;
+  if (code != ERROR_ACCESS_DENIED) return 0;
+  /* An open reader that does not share deletion is reported as a denied access, like a read-only file. */
+  DWORD attributes = GetFileAttributesW(path);
+  return attributes != INVALID_FILE_ATTRIBUTES && !(attributes & (FILE_ATTRIBUTE_READONLY | FILE_ATTRIBUTE_DIRECTORY));
+}
+
 /* Publish a full file on either the Lua thread or a checkpoint worker.
  * @param path const_WCHAR* Final file name.
  * @param data const_char* Immutable content for the duration of the call.
@@ -439,13 +453,15 @@ static int replace_keeping(const WCHAR *path, const WCHAR *temporary)
  * @param expected const_unsigned_char* Optional digest of the destination being replaced.
  * @param selection const_char* Optional file identity and write time for the expected version.
  * @param created DWORD* Optional output of five identity words for an exclusive creation.
+ * @param patience DWORD Milliseconds to wait for a scanner, an indexer or a backup that has the destination open.
  * @param stage const_char** Receives the failed operation for diagnostics.
  * @return DWORD result Zero if committed, otherwise a Windows error code.
  * @effect Flushes a new sibling file before renaming it into place.
  * @ownership Releases the temporary path and closes the output handle on all paths.
  */
 static DWORD publish_bytes(const WCHAR *path, const char *data, size_t size, int exclusive, int keep,
-                           const unsigned char *expected, const char *selection, DWORD *created, const char **stage)
+                           const unsigned char *expected, const char *selection, DWORD *created,
+                           DWORD patience, const char **stage)
 {
   size_t length = wcslen(path);
   WCHAR *temporary = (WCHAR *)malloc((length + 40) * sizeof(WCHAR));
@@ -486,7 +502,9 @@ static DWORD publish_bytes(const WCHAR *path, const char *data, size_t size, int
   }
   /* Do all lengthy work before opening the old version. Deny writes and renames
    * throughout verification. MoveFileEx requires releasing that handle first. */
-  DWORD code = ERROR_SUCCESS;
+  DWORD code, pause = 20, waited = 0;
+again:
+  code = ERROR_SUCCESS;
   if (expected) {
     *stage = "verify";
     HANDLE previous = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING,
@@ -501,6 +519,13 @@ static DWORD publish_bytes(const WCHAR *path, const char *data, size_t size, int
     DWORD flags = MOVEFILE_WRITE_THROUGH | (exclusive ? 0 : MOVEFILE_REPLACE_EXISTING);
     if ((exclusive || !keep || !replace_keeping(path, temporary)) && !MoveFileExW(temporary, path, flags))
       code = GetLastError();
+  }
+  if (code && waited < patience && held_elsewhere(code, path)) {
+    /* The new content stays complete beside the old one, and the revision is checked again after each pause. */
+    Sleep(pause);
+    waited += pause;
+    if (pause < 160) pause *= 2;
+    goto again;
   }
   if (code && same_output(temporary, &identity)) DeleteFileW(temporary);
   if (!code && created) {
@@ -536,7 +561,7 @@ static int l_fs_write(lua_State *L)
   luaL_argcheck(L, !selection || bytes == sizeof(created) + sizeof(FILETIME), 5, "invalid file selection");
   WCHAR *path = storage_path(yaca_check_wide(L, 1));
   DWORD code = publish_bytes(path, data, size, exclusive, lua_toboolean(L, 6), expected, selection,
-                             track ? created : NULL, &stage);
+                             track ? created : NULL, 400, &stage);
   free(path);
   if (code) return yaca_push_win_error(L, stage, code);
   lua_pushboolean(L, 1);
@@ -808,7 +833,7 @@ static DWORD WINAPI checkpoint_worker(LPVOID argument)
   const char *stage = "verify";
   DWORD code = ERROR_SUCCESS;
   if (mbedtls_sha256((const unsigned char *)job->bytes, job->size, digest, 0)) code = ERROR_INVALID_DATA;
-  if (!code) code = publish_bytes(job->path, job->bytes, job->size, 0, 0, job->expected, NULL, NULL, &stage);
+  if (!code) code = publish_bytes(job->path, job->bytes, job->size, 0, 0, job->expected, NULL, NULL, 4000, &stage);
   LONG id = job->id;
   CloseHandle(job->lock);
   free(job->path);

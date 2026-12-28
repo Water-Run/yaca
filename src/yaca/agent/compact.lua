@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-26
+Date: 2026-12-28
 File: compact.lua
 Description: Keeps long conversations inside the model's context window: estimates the size of the next request and, when it gets too large, replaces older history with a model-written summary while keeping the latest request and its most recent tool exchange.
 ]]
@@ -160,13 +160,11 @@ function M.can_compact(messages)
     return user > first or (user > 0 and newest > user + 1)
 end
 
--- Tell whether the conversation should be compacted before the next request.
+-- Estimate the size of the next request of a conversation.
 --@param session table Session with messages and the last reported input token count.
---@param context_window integer Model context window in tokens.
 --@param system_tokens integer Estimated size of the system prompt and tools.
---@param trigger number|nil Share of the window that starts compaction; M.TRIGGER when nil.
---@return boolean True when the estimated request exceeds the trigger share of the window.
-function M.needed(session, context_window, system_tokens, trigger)
+--@return integer Tokens.
+function M.load(session, system_tokens)
     local estimate = M.estimate(session.messages) + system_tokens
     if session.last_input then
         -- The reported count ends before the reply it belongs to. Add that reply and everything after it.
@@ -177,7 +175,17 @@ function M.needed(session, context_window, system_tokens, trigger)
         local recent = table.move(session.messages, first, #session.messages, 1, {})
         estimate = math.max(estimate, session.last_input + M.estimate(recent))
     end
-    return estimate > context_window * (trigger or M.TRIGGER) and M.can_compact(session.messages)
+    return estimate
+end
+
+-- Tell whether the conversation should be compacted before the next request.
+--@param session table Session with messages and the last reported input token count.
+--@param context_window integer Model context window in tokens.
+--@param system_tokens integer Estimated size of the system prompt and tools.
+--@param trigger number|nil Share of the window that starts compaction; M.TRIGGER when nil.
+--@return boolean True when the estimated request exceeds the trigger share of the window.
+function M.needed(session, context_window, system_tokens, trigger)
+    return M.load(session, system_tokens) > context_window * (trigger or M.TRIGGER) and M.can_compact(session.messages)
 end
 
 -- Recognize a request the service refused because it does not fit the model's context.
@@ -245,8 +253,8 @@ end
 --@param session table Session whose messages are replaced only after a successful summary.
 --@param model_settings table Model call settings.
 --@param context_window integer Model context window in tokens.
---@param hooks table Optional on_start(request_id), cancelled() and persist(send) callbacks. persist repeats a request
--- that failed for a passing reason.
+--@param hooks table Optional on_start(request_id), on_summary(delta), cancelled() and persist(send) callbacks.
+-- on_summary receives the summary as it arrives. persist repeats a request that failed for a passing reason.
 --@param trigger number|nil Share of the window that starts compaction; M.TRIGGER when nil.
 --@return boolean|nil True when the history was compacted, nil on failure or cancellation.
 --@return string|table Error message on failure, or {before, after} estimated tokens on success.
@@ -277,7 +285,8 @@ function M.run(session, model_settings, context_window, hooks, trigger)
     --@return table|nil Reply, followed by the error, delay and failure kind of model.complete.
     --@effect Contacts the model service.
     local function send()
-        return model.complete(M.fit(model_settings, free), M.SUMMARY_PROMPT, request, {}, { on_start = hooks.on_start })
+        return model.complete(M.fit(model_settings, free), M.SUMMARY_PROMPT, request, {},
+            { on_start = hooks.on_start, on_event = hooks.on_summary })
     end
     local reply, err
     if hooks.persist then reply, err = hooks.persist(send) else reply, err = send() end

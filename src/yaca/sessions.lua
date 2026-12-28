@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-26
+Date: 2026-12-29
 File: sessions.lua
 Description: Private XML contexts in a mirror of the workspace under __yaca__\CONTEXT. A logical path is the address, not a persistent session id. No separate index or credentials are stored.
 ]]
@@ -457,6 +457,14 @@ function M.relocate(directory, workspace, expected, destination)
     return retire_workspace(directory, workspace, expected, destination)
 end
 
+-- Tell a conversation file that another program has open for a moment from a lasting failure.
+--@param message any Diagnostic of a failed save.
+--@return boolean True when the same save may succeed a little later.
+function M.held(message)
+    local number = tonumber(tostring(message):match("Windows %a*%s*(%d+)"))
+    return number == 5 or number == 32 or number == 33 or number == 1224
+end
+
 -- Save a live turn to a known filename without blocking the event loop on file I/O.
 --@param directory string Private conversation root.
 --@param session table Single-writer conversation, stable until this coroutine resumes.
@@ -492,7 +500,9 @@ local function checkpoint(directory, session, name, generation, now, ref)
     if not job then return nil, err end
     bytes = nil
     local event = sched.wait("commit:" .. job)
-    if event.type == "verify" then return nil, "Context changed or was removed. Reopen it before continuing." end
+    if event.type == "verify" and not M.held(("Windows %d"):format(event.number)) then
+        return nil, "Context changed or was removed. Reopen it before continuing."
+    end
     if event.type ~= "saved" then return nil, ("Context %s failed (Windows %d)"):format(event.type, event.number) end
     session.updated, session.title, session.name, session.hash = now, name, name, ref
     session.generation, session.revision = generation, event.data
@@ -721,6 +731,29 @@ local function recover_renames(directory, parent)
     return (native.fs_locked(lock, restore))
 end
 
+-- Remove unfinished copies that a forced end or a power failure left between writing and renaming.
+--@param parent string Folder of conversations.
+--@param names string[] Files whose name has the form of such a copy.
+--@param now integer|nil Current time in epoch seconds, by default the clock.
+--@return integer Number of removed files.
+--@effect Deletes a copy only if it is older than ten minutes and the process named in it no longer runs. The conversation
+-- itself is a complete file at any time and is not touched.
+function M.sweep(parent, names, now)
+    local alive, removed = {}, 0
+    local running = native.script_processes()
+    if not running then return 0 end
+    for _, process in ipairs(running) do alive[process.pid] = true end
+    for _, name in ipairs(names) do
+        local pid = name:match("^~yaca%-(%x%x%x%x%x%x%x%x)%-%x%x%x%x%x%x%x%x%.tmp$")
+        local path = util.join(parent, name)
+        local info = pid and not alive[tonumber(pid, 16)] and native.fs_stat(path)
+        if info and not info.dir and not info.reparse and (now or os.time()) - info.mtime > 600 and native.fs_remove(path) then
+            removed = removed + 1
+        end
+    end
+    return removed
+end
+
 -- Build the disposable catalog from the mirror. Ignore locks, archive directories and links.
 --@param data_dir string Portable data folder.
 --@param limit integer|nil Maximum displayed rows.
@@ -728,6 +761,7 @@ end
 --@param cooperate function|nil Optional yield point for the startup reader. Never called while holding a file lock.
 --@return table Ordered summaries with the exact relative address of each XML.
 --@effect Reads up to 8192 bytes per ordinary XML. Checks interrupted rename stages before restoring them.
+-- Removes unfinished copies of earlier runs.
 function M.list(data_dir, limit, folders, cooperate)
     if not media.attached(data_dir) then return {} end
     local root = util.join(physical(data_dir), "CONTEXT")
@@ -752,6 +786,13 @@ function M.list(data_dir, limit, folders, cooperate)
             end
         end
         local key = workspace and workspace:lower()
+        local left = {}
+        for _, entry in ipairs(entries or {}) do
+            if not entry.dir and os.time() - (entry.mtime or 0) > 600 and entry.name:find("^~yaca%-%x+%-%x+%.tmp$") then
+                left[#left + 1] = entry.name
+            end
+        end
+        if #left > 0 then M.sweep(parent, left) end
         for i, entry in ipairs(entries or {}) do
             if cooperate and i % 8 == 0 then cooperate(#result) end
             if not entry.reparse then

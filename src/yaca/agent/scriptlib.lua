@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-27
+Date: 2026-12-28
 File: scriptlib.lua
 Description: Bundled libraries behind the lua tool's private require: workspace-bound SQLite, LPeg and re, PCRE2 regex, CSV, timestamps, bounded dumps, XML, YAML, TOML, diff, glob, fmt, archives, PE files, URLs, versions, UUIDs, read-only Windows inspection, web pages and downloads, DNS and TCP checks, Base64 and the text, INI, JSON, path, hash and zlib helpers. Larger modules live in yaca.agent.scriptlib.* and load on first use. No search path or DLL is involved.
 ]]
@@ -929,11 +929,12 @@ local function registry(resolve, print, note, remaining)
         uuid = function() return uuid end,
         -- Read-only Windows inspection.
         --@param none No arguments.
-        --@return table reg, processes, services, events, info, drives and battery.
+        --@return table reg, processes, windows, services, events, startup, info, drives and battery.
         win = function()
             return {
                 reg = native.script_reg,
                 processes = native.script_processes,
+                windows = native.script_windows,
                 -- List services, and drivers on request. Windows stores the path of a driver as its kernel writes it, which
                 -- no program can open, so it becomes an ordinary one.
                 --@param drivers boolean|nil True to include drivers.

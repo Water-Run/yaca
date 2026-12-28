@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-26
+Date: 2026-12-28
 File: gateways.lua
 Description: Verify that interrupted provider output cannot dispatch incomplete work, that pending input returns to its draft and that retry after reopening keeps one complete tool exchange.
 ]]
@@ -68,7 +68,7 @@ for _, protocol in ipairs({ "openai", "anthropic" }) do
         local resume = f.control(main, "Button", "Resume task")
         assert(op(resume, "point", 1) == 1)
         local retry, body = f.request()
-        assert(body.messages[#body.messages].content == "Gateway test" or protocol == "anthropic")
+        assert(protocol == "anthropic" or f.said(body.messages[#body.messages].content) == "Gateway test")
         f.answer(retry, response(protocol))
         local follow, history = f.request()
         local result = history.messages[#history.messages]

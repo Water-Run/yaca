@@ -1,6 +1,6 @@
 /*
 Author: WaterRun
-Date: 2026-12-27
+Date: 2026-12-29
 File: ui.c
 Description: Win32 UI binding, including DPI-scaled drawing for native buttons and history rows, keyboard navigation, Unicode clipboard access and RichEdit rendering.
 */
@@ -6959,6 +6959,9 @@ static int l_ui_show(lua_State *L)
 static int l_ui_focus(lua_State *L)
 {
   ui_handle *handle = check_handle(L, 1);
+  /* A window that waits for a message box or a file dialog must not take the keyboard from it. */
+  HWND root = GetAncestor(handle->window, GA_ROOT);
+  if (root && !IsWindowEnabled(root)) return 0;
   SetFocus(handle->window);
   if (handle->kind == UI_EDIT && lua_toboolean(L, 2)) {
     int end = GetWindowTextLengthW(handle->window);

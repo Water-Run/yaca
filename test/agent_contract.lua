@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-22
+Date: 2026-12-29
 File: agent_contract.lua
 Description: Verify the packaged first request, result masking and unsupported file claims against a disposable loopback connection in each protocol.
 ]]
@@ -32,6 +32,11 @@ for _, protocol in ipairs({ "openai", "anthropic" }) do
             f.click(main, "Send")
             local peer, body = f.request()
             local system = body.system or body.messages[1].content
+            if type(system) == "table" then
+                local parts = {}
+                for index, block in ipairs(system) do parts[index] = block.text end
+                system = table.concat(parts, "\n")
+            end
             assert(system:find("Std:") and system:find("OutsideWorkspace=review") and #body.tools >= 10)
             assert(not system:find("Prefer built-in Lua", 1, true))
             if size == 8192 then
@@ -52,14 +57,22 @@ for _, protocol in ipairs({ "openai", "anthropic" }) do
             assert(item.state == "done")
             f.op(f.control(main, "Edit"), "text", "Read the file again and check its status.")
             f.click(main, "Send")
-            local final = f.request()
+            local final, asked = f.request()
+            local summarized = #(asked.tools or {}) == 0
+            if summarized then
+                -- The smallest window has no room for a second round, so the conversation is summarized first.
+                assert(size == 4096, "summary in a window with enough room")
+                f.answer(final, f.stream(protocol, "The user asked for the status in example.ini. It is ok."))
+                final, asked = f.request()
+                assert(#asked.tools >= 10 and json.encode(asked.messages):find("Read the file again", 1, true))
+            end
             f.answer(final, f.stream(protocol, "UNSUPPORTED_CLAIM"))
             f.finished(main, "UNSUPPORTED_CLAIM")
             assert(not f.wire.request(200))
             f.op(main, "close")
             f.exit(0)
             local history = assert(sessions.load(data, item.id))
-            assert(history.state == "answered" and #history.messages == 6)
+            assert(history.state == "answered" and #history.messages == (summarized and 4 or 6))
             assert(sessions.list(data)[1].state == "answered")
             assert(not native.fs_read(assert(sessions.path(data, item.id))):find(marker, 1, true))
             assert(native.fs_read(root .. "\\example.ini") == raw)

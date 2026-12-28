@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-25
+Date: 2026-12-29
 File: operations.lua
 Description: Execute typed Yaca actions on live documents and settings without simulating user input, bypassing approvals or exporting credentials.
 ]]
@@ -134,7 +134,7 @@ local function current_view(host)
     rows[#rows + 1] = "errors=" .. #errors
     if #errors > 0 then
         local last = errors[#errors]
-        rows[#rows + 1] = "last_error=" .. os.date("%H:%M:%S", last.at) .. " " .. util.truncate((last.text:match("^[^\n]*") or ""), 300)
+        rows[#rows + 1] = "last_error=" .. os.date("%Y-%m-%d %H:%M:%S", last.at) .. " " .. util.truncate((last.text:match("^[^\n]*") or ""), 300)
     end
     return table.concat(rows, "\n")
 end

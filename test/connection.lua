@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-26
+Date: 2026-12-29
 File: connection.lua
 Description: Verify which requests share a connection, when a kept connection is given up, when a lost request may be sent again, which failures are reported as never sent, and the web module of the lua tool. Uses a private loopback listener only.
 ]]
@@ -334,7 +334,9 @@ test("script web pages and downloads", function()
             print(http.join("http://a/b/c/d?x#y", "../e/./f?g"), http.join("http://a/b/", "//h/i"), http.join("http://a", "?q"))
             local gone = http.get("http://127.0.0.1:" .. PORT .. "/gone")
             print(gone.status, gone.body)
-            print(pcall(http.get, "http://127.0.0.1/", { files = "x" }))]])
+            print(pcall(http.get, "http://127.0.0.1/", { files = "x" }))
+            print(pcall(http.get, "http://127.0.0.1/", { body = 40 }))
+            print(pcall(http.get, "http://127.0.0.1/", { headers = "x" }))]])
         local head = serve("GET /start?q=%E4%B8%AD%20%E6%96%87 ", "302 Found", "Location: /page/index.html\r\n", "moved")
         assert(head:find("Mozilla/5.0 (compatible; yaca/", 1, true) and head:find("Authorization: secret", 1, true), head)
         local page = "<html><head><meta charset=gb2312><title>\214\208\206\196</title><style>.x{}</style></head><body><!-- no -->"
@@ -351,6 +353,8 @@ test("script web pages and downloads", function()
         assert(record.text:find("Abs\t" .. base .. "/abs", 1, true) and not record.text:find("#top", 1, true), record.text)
         assert(record.text:find("http://a/b/e/f?g\thttp://h/i\thttp://a/?q", 1, true), record.text)
         assert(record.text:find("404\tnothing here", 1, true) and record.text:find("unknown option files", 1, true), record.text)
+        assert(record.text:find("body must be a string, got a number. json.encode(value)", 1, true)
+            and record.text:find("headers must be a table, got a string", 1, true), record.text)
 
         -- The connection breaks twice. The download goes on from the bytes already stored.
         local file = string.rep("0123456789abcdef", 40000)

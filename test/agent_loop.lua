@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-26
+Date: 2026-12-29
 File: agent_loop.lua
 Description: Drives the actual agent scheduler, permission checks and on-disk sessions against deterministic model decisions, including interrupted and redirected turns.
 ]]
@@ -26,15 +26,26 @@ local function ignore(...)
 end
 
 local slices = sched.slices
+
+-- Read what the user said from a request, where the reminder of the working style follows it.
+--@param message table Message of a request.
+--@return string Text without the reminder.
+--@error Raises when a message of the user has no reminder.
+local function spoken(message)
+    return assert(message.content:match("^(.-)\n\n%[yaca, not the user: working style "), message.content)
+end
 -- These turns run without a message loop, where a tool that gives way to the window would never go on.
 --@param none No arguments.
 --@return function Does nothing.
 sched.slices = function() return ignore end
 
+local serial = 0
+
 -- Make an agent with real storage and visible approval, error, notice and busy events.
 --@param session table|nil Existing session to resume; a new conversation when omitted.
 --@return table Agent with recorded events on its ui field.
 local function fixture(session)
+    serial = serial + 1
     local ui = {
         approvals = {}, notices = {}, delays = {}, errors = {}, busy = {},
         on_text = ignore, on_reasoning = ignore, on_usage = ignore,
@@ -61,17 +72,23 @@ local function fixture(session)
         end
     end
     -- Record a fatal error.
-    --@param text string Failure description.
+    --@param text string Failure description or its key.
+    --@param detail any Value for a localized message.
     --@return nil No return value.
-    --@effect Extends the error list.
-    ui.on_error = function(text) table.insert(ui.errors, text) end
+    --@effect Extends the error list and keeps the last value.
+    ui.on_error = function(text, detail)
+        table.insert(ui.errors, text)
+        ui.detail = detail
+    end
     -- Record a transition into or out of the running state.
     --@param busy boolean New running state.
     --@return nil No return value.
     --@effect Extends the transition list.
     ui.on_busy = function(busy) table.insert(ui.busy, busy) end
     return loop.new({ data_dir = data, permission = "standard", context_window = 128000,
-        max_steps = 8, timeout = 10, proxy = "", protocol = "openai" }, session or sessions.new(root), ui)
+        max_steps = 8, timeout = 10, proxy = "", protocol = "openai",
+        -- The program names the model like this. Each fixture has a connection of its own, which nobody has used yet.
+        model = "fixture", endpoint = "https://fixture-" .. serial .. ".invalid/v1" }, session or sessions.new(root), ui)
 end
 
 -- Construct one assistant decision for the scripted model.
@@ -115,6 +132,27 @@ test("tool schema validation", function()
     assert(args.code == "return 1" and args.command == nil and args.path == nil)
     assert(not tools.arguments(tools.lua, '{"code":"return 1","command":"ver"}'))
     assert(not tools.arguments(tools.lua, '{"code":"return 1","command":false}'))
+    -- The name another tool uses for the same thing is understood when nothing else is meant.
+    equal(assert(tools.arguments(tools.lua, '{"command":"return 1"}')).code, "return 1")
+    equal(assert(tools.arguments(tools.exec, '{"code":"ver","timeout":5}')).command, "ver")
+    equal(assert(tools.arguments(tools.read, '{"file_path":"a.txt"}')).path, "a.txt")
+    assert(not tools.arguments(tools.lua, '{"command":5}') and not tools.arguments(tools.lua, '{"text":"return 1"}'))
+    -- Many programs append with a mode. The text can be long, so it is not asked for again. A contradiction is.
+    local more = assert(tools.arguments(tools.write, '{"path":"a","content":"b","mode":"append"}'))
+    assert(more.append == true and more.mode == nil)
+    more = assert(tools.arguments(tools.write, '{"path":"a","content":"b","mode":"overwrite"}'))
+    assert(more.append == nil and more.mode == nil)
+    assert(not tools.arguments(tools.write, '{"path":"a","content":"b","mode":"append","append":false}'))
+    local _, reason = tools.arguments(tools.write, '{"path":"a","content":"b","mode":"x"}')
+    equal(reason, "Unknown argument: mode. write takes path, content, append, encoding.")
+    assert(tools.arguments(tools.search, '{"query":"a","mode":"name"}').mode == "name")
+    local mixed = { tool_calls = { call("a", "lua", '{"command":"return 1"}'), call("b", "exec", '{"command":"ver"}'),
+        call("c", "nothing", '{"command":"x"}'), call("d", "exec", '{"command":'), call("e", "write", '{"mode":"append"}') } }
+    tools.settle(mixed)
+    equal(mixed.tool_calls[5].arguments, '{"append":true}')
+    equal(mixed.tool_calls[1].arguments, '{"code":"return 1"}')
+    equal(mixed.tool_calls[2].arguments, '{"command":"ver"}')
+    equal(mixed.tool_calls[4].arguments, '{"command":')
 end)
 
 local original = model.complete
@@ -282,6 +320,32 @@ test("agent step limit keeps pending messages", function()
     local reopened = fixture(saved)
     assert(loop.resume(reopened) and #requests == 2)
     assert(requests[2].role == "tool" and #reopened.session.messages == 4)
+end)
+
+-- A turn that comes near its limit is asked to round the work off instead of stopping between two edits.
+--@param none Uses distinct harmless searches.
+--@return nil No return value.
+--@effect Runs one turn to its limit and resumes it.
+--@error Raises when the reminder is missing, repeated, sent in a short turn or saved with the conversation.
+test("agent is told before the step limit", function()
+    local agent = fixture()
+    local limit = 4 * loop.LAST_STEPS
+    agent.settings.max_steps = limit
+    decisions, requests = {}, {}
+    for step = 1, limit do decisions[step] = reply(call("s" .. step, "search", '{"query":"none ' .. step .. '"}')) end
+    assert(loop.submit(agent, "long work"))
+    equal(#requests, limit)
+    for index, request in ipairs(requests) do
+        local told = request.content:find(loop.LAST_STEPS .. " more replies fit into this turn", 1, true) ~= nil
+        equal(told, index == limit - loop.LAST_STEPS + 1, "request " .. index)
+    end
+    equal(agent.session.state, "paused")
+    for _, message in ipairs(assert(sessions.load(data, agent.session.id)).messages) do
+        assert(not message.content:find("[yaca:", 1, true), "a reminder was saved")
+    end
+    decisions, requests = { reply(call("last", "list", "{}")), reply() }, {}
+    assert(loop.resume(agent) and #requests == 2)
+    assert(not requests[1].content:find("more replies fit", 1, true) and not requests[2].content:find("more replies fit", 1, true))
 end)
 
 -- Equivalent arguments count across separate assistant steps.
@@ -475,7 +539,8 @@ test("actions start from a saved conversation", function()
     end)
     sessions.save, tools.write.run, model.complete, loop.SAVE_DELAY = save, write, complete, delay
     assert(ok, why)
-    assert(not agent.running and not found and #requests == 1 and agent.ui.errors[1]:find("disk full", 1, true))
+    assert(not agent.running and not found and #requests == 1 and agent.ui.errors[1] == "chat_not_saved"
+        and agent.ui.detail:find("disk full", 1, true))
     assert(not native.fs_stat(util.join(root, "unsaved.txt")), "write without a record")
 end)
 
@@ -524,6 +589,54 @@ test("agent immediate checkpoint failure keeps the original draft", function()
     equal(agent.session.elapsed, 250)
 end)
 
+-- Another program that reads the conversation file for a while delays a task, but does not end it.
+--@param none Uses a handle that does not share deletion, like the one of the command prompt.
+--@return nil No return value.
+--@effect Holds the saved XML open, lets several attempts fail and releases it.
+--@error Raises when the task ends, a step repeats, the notice is missing or a lasting failure is retried.
+test("agent waits for a held conversation file", function()
+    local agent = fixture()
+    decisions, requests = { reply(call("a", "list", "{}")), reply(call("b", "list", "{}")), reply() }, {}
+    local complete, hold = model.complete, nil
+    -- Take the file while the second reply is on its way.
+    --@param ... any Arguments of the request.
+    --@return table|nil Reply.
+    --@return any Failure details.
+    local function taken(...)
+        if #requests == 1 then
+            hold = assert(io.open(assert(sessions.path(data, agent.session.id)), "rb"))
+        end
+        return complete(...)
+    end
+    model.complete = taken
+    assert(loop.submit(agent, "keep going"))
+    model.complete = complete
+    assert(hold and agent.retry and agent.running and #agent.ui.errors == 0, agent.ui.errors[1])
+    agent.retry()
+    assert(agent.retry and #agent.ui.errors == 0)
+    hold:close()
+    agent.retry()
+    assert(not agent.retry and not agent.running and #agent.ui.errors == 0, agent.ui.errors[1])
+    equal(select(2, table.concat(agent.ui.notices, " "):gsub("save_held", "")), 1)
+    equal(#requests, 3)
+    equal(#assert(sessions.load(data, agent.session.id)).messages, 6)
+    -- A program that never lets go ends the task with its reason and without the word for a stop by the user.
+    agent = fixture()
+    decisions, requests = { reply(call("a", "list", "{}")), reply(call("b", "list", "{}")), reply() }, {}
+    model.complete = taken
+    assert(loop.submit(agent, "in vain"))
+    model.complete = complete
+    local waits = 0
+    while agent.retry do waits = waits + 1 agent.retry() end
+    hold:close()
+    equal(waits, 6)
+    equal(table.concat(agent.ui.errors, "|"), "chat_held")
+    assert(not agent.running and agent.save_failed and agent.session.unsaved)
+    assert(not table.concat(agent.ui.notices, " "):find("stopped", 1, true))
+    assert(sessions.held("Context replace failed (Windows 5)") and sessions.held("replace failed (Windows error 32): x"))
+    assert(not sessions.held("Context replace failed (Windows 112)") and not sessions.held(nil))
+end)
+
 -- A late tool-bearing reply must not run after the user redirected the request.
 --@param none No arguments.
 --@return nil No return value.
@@ -542,7 +655,7 @@ test("agent steering during model call", function()
     assert(sched.wake(stale.wait))
     equal(assert(sessions.load(data, agent.session.id)).messages[2].content, "instead")
     equal(#requests, 2)
-    equal(requests[2].content, "instead")
+    equal(spoken(requests[2]), "instead")
     equal(#agent.ui.approvals, 0)
     equal(#agent.ui.busy, 2)
     equal(#agent.ui.errors, 0)
@@ -629,7 +742,7 @@ test("retry consumes accepted guidance", function()
     assert(loop.submit(agent, "inspect") and agent.retry)
     assert(loop.steer(agent, "today only", "guide"))
     agent.retry()
-    equal(requests[2].content, "today only")
+    equal(spoken(requests[2]), "today only")
     equal(#requests, 2)
     local saved = assert(sessions.load(data, agent.session.id))
     equal(saved.messages[2].delivery, "guide")
@@ -657,7 +770,7 @@ test("agent retry budget", function()
     assert(loop.can_resume(agent) and not agent.retry and not agent.retry_due)
 end)
 
--- A task that has already made progress waits out an outage of about a minute and a half.
+-- A task that has already made progress waits out an outage of up to half an hour.
 --@param none Uses scripted failures of several kinds between two successful replies.
 --@return nil No return value.
 --@effect Lists the workspace and wakes each retry timer at once.
@@ -674,6 +787,57 @@ test("agent outlasts an interrupted connection", function()
     equal(#agent.ui.errors, 0)
     equal(#agent.session.messages, 4)
     equal(agent.session.state, "done")
+    -- A computer that sleeps while it waits goes on where it was.
+    agent = fixture()
+    decisions, requests = { reply(call("a", "list", "{}")), lost, lost, lost, reply() }, {}
+    local now, shift = native.now_ms, 0
+    -- Give a time that jumps ahead during the sleep.
+    --@param none No arguments.
+    --@return integer Milliseconds.
+    native.now_ms = function() return (now() + shift) & 0xffffffff end
+    assert(loop.submit(agent, "overnight"))
+    shift = 9 * 3600000
+    while agent.retry do agent.retry() end
+    native.now_ms = now
+    equal(#agent.ui.errors, 0)
+    equal(agent.session.state, "done")
+    -- Going on in a saved conversation, or asking something new over the same connection, is as patient as a running task.
+    -- The same holds when only the server in between answers.
+    local gone = { fail = "HTTP 502", delay = 0, kind = "gateway" }
+    local used = agent.settings.endpoint
+    for _, case in ipairs({ { "saved", lost }, { "used", lost }, { "used", gone } }) do
+        agent = fixture()
+        if case[1] == "used" then agent.settings.endpoint = used
+        else
+            agent.session.messages[1] = { role = "user", content = "q" }
+            agent.session.messages[2] = { role = "assistant", content = "a", model = "fixture" }
+        end
+        decisions, requests = {}, {}
+        for index = 1, 20 do decisions[index] = case[2] end
+        decisions[21] = reply()
+        assert(loop.submit(agent, "after the outage"))
+        while agent.retry do agent.retry() end
+        equal(#agent.ui.errors, 0, case[1])
+        equal(#requests, 21, case[1])
+    end
+    -- A network that stays away is tried for half an hour, with one remark. A service that refuses is not.
+    agent = fixture()
+    decisions, requests = { reply(call("a", "list", "{}")) }, {}
+    for index = 1, 20 do decisions[index + 1] = lost end
+    decisions[22] = reply()
+    assert(loop.submit(agent, "long outage"))
+    while agent.retry do agent.retry() end
+    equal(#agent.ui.errors, 0)
+    equal(agent.session.state, "done")
+    equal(agent.ui.delays[20], 30)
+    equal(select(2, table.concat(agent.ui.notices, " "):gsub("outage", "")), 1)
+    agent = fixture()
+    decisions, requests = { reply(call("a", "list", "{}")) }, {}
+    for index = 1, 80 do decisions[index + 1] = lost end
+    assert(loop.submit(agent, "no network at all"))
+    while agent.retry do agent.retry() end
+    equal(#requests, 1 + 1 + 7 + 60)
+    equal(#agent.ui.errors, 1)
     -- Before the first reply the same failure more likely means a wrong address.
     agent = fixture()
     decisions, requests = { lost, lost, lost }, {}
@@ -689,6 +853,116 @@ test("agent outlasts an interrupted connection", function()
     while agent.retry do agent.retry() end
     equal(table.concat(agent.ui.delays, " "), "1 60")
     equal(#agent.ui.errors, 0)
+end)
+
+-- A silent request is repeated once when the connection looks dead, but keeps its place while another task may be served.
+--@param none Uses conversations with known response times and a clock that is moved by hand.
+--@return nil No return value.
+--@effect Replaces the timer, the clock, the model call and the cancellation of a request while it runs.
+--@error Raises on a missing, early or repeated reconnection.
+test("agent reconnects a silent request", function()
+    local http = require("yaca.http")
+    local after, complete, cancel, now = sched.after, model.complete, http.cancel, native.now_ms
+    local shift, checks = 0, {}
+    -- Run a turn whose first request stays silent for a while.
+    --@param times integer[] Known response times in milliseconds.
+    --@param seconds integer Silence before the service answers, unless the program gives up first.
+    --@param begun boolean|nil Whether the reply had started before the silence.
+    --@param other table|nil Second agent with an open request on the same connection.
+    --@return integer Requests that were sent.
+    local function turn(times, seconds, begun, other)
+        local agent = fixture()
+        agent.settings.timeout = 300
+        if other then
+            agent.settings.endpoint = other.settings.endpoint
+            -- Answer the task that made the other conversation a user of this connection.
+            --@param none No arguments.
+            --@return table Reply.
+            model.complete = function() return reply() end
+            assert(loop.submit(other, "earlier"))
+            other.running, other.request = true, {}
+        end
+        for index, time in ipairs(times) do
+            agent.session.messages[2 * index - 1] = { role = "user", content = "q" }
+            agent.session.messages[2 * index] = { role = "assistant", content = "a", model = "fixture", metrics = { ttft = time } }
+        end
+        local calls, given_up, open = 0, false, true
+        checks = {}
+        -- End the held request as a cancelled one.
+        --@param id integer Request.
+        --@return nil No return value.
+        --@effect Wakes the scripted model call.
+        http.cancel = function(id)
+            equal(id, 7)
+            given_up = true
+            sched.wake("silent")
+        end
+        -- Hold the first request and answer the next one.
+        --@param ... any Arguments of the request.
+        --@return table|nil Reply.
+        --@return string|nil "cancelled" after the program has given up.
+        model.complete = function(...)
+            calls = calls + 1
+            local hooks = select(5, ...)
+            hooks.on_start(7)
+            if calls == 1 then
+                if begun then hooks.on_event({ type = "text", text = "half" }) end
+                sched.wait("silent")
+                open = false
+                if given_up then return nil, "cancelled" end
+            end
+            return reply()
+        end
+        assert(loop.submit(agent, "next"))
+        for _ = 1, seconds do
+            if not open then break end
+            shift = shift + 1000
+            local due = checks
+            checks = {}
+            for _, item in ipairs(due) do
+                if item.gone then goto next end
+                if now() + shift >= item.at then item.run() else checks[#checks + 1] = item end
+                ::next::
+            end
+        end
+        if open then sched.wake("silent") end
+        if agent.retry then agent.retry() end
+        assert(not agent.running and #agent.ui.errors == 0, agent.ui.errors[1])
+        if other then other.running, other.request = false, nil end
+        return calls
+    end
+    -- Move the clock by hand.
+    --@param none No arguments.
+    --@return integer Milliseconds.
+    native.now_ms = function() return (now() + shift) & 0xffffffff end
+    -- Keep the timers of the watch and leave the short ones to the program.
+    --@param ms integer Delay.
+    --@param callback function Action.
+    --@return function Cancels the timer.
+    sched.after = function(ms, callback)
+        if ms < 5000 then return after(ms, callback) end
+        local item = { at = now() + shift + ms, run = callback }
+        checks[#checks + 1] = item
+        -- Forget the timer.
+        --@param none Captures the timer.
+        --@return nil No return value.
+        return function() item.gone = true end
+    end
+    -- Check quick, slow, unknown, shared and interrupted requests.
+    --@param none Uses the replaced functions.
+    --@return nil No return value.
+    local ok, err = xpcall(function()
+        equal(turn({ 2000, 8000, 3000 }, 80), 1, "requests within the usual time")
+        equal(turn({ 2000, 8000, 3000 }, 100), 2, "requests after an unusual silence")
+        equal(turn({ 2000, 40000, 3000 }, 200), 1, "requests of a slow model")
+        equal(turn({ 2000, 40000, 3000 }, 260), 2, "requests after the silence of a slow model")
+        equal(turn({ 2000, 3000 }, 280), 1, "requests without known times")
+        equal(turn({}, 100, true), 1, "requests during a short pause of a reply")
+        equal(turn({}, 200, true), 2, "requests after a reply that stopped arriving")
+        equal(turn({ 2000, 8000, 3000 }, 200, false, fixture()), 1, "requests behind another task")
+    end, debug.traceback)
+    sched.after, model.complete, http.cancel, native.now_ms = after, complete, cancel, now
+    assert(ok, err)
 end)
 
 -- Continue a reply that was cut off by the output limit, without a message from the user.
@@ -904,7 +1178,7 @@ test("agent cancellable retry", function()
     assert(loop.resume(agent) and agent.retry)
     assert(loop.steer(agent, "new direction", "insert"))
     equal(#requests, 3)
-    equal(requests[3].content, "new direction")
+    equal(spoken(requests[3]), "new direction")
     assert(not agent.running and not agent.retry)
     equal(#agent.ui.errors, 0)
 end)
@@ -1009,8 +1283,8 @@ test("guide and queue", function()
     assert(not agent.steered and #requests == 1)
     assert(sched.wake(active.wait))
     equal(#requests, 3)
-    equal(requests[2].content, "second")
-    equal(requests[3].content, "third")
+    equal(spoken(requests[2]), "second")
+    equal(spoken(requests[3]), "third")
     local saved = assert(sessions.load(data, agent.session.id))
     equal(saved.messages[3].role, "tool")
     equal(saved.messages[4].content, "second")

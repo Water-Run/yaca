@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-26
+Date: 2026-12-29
 File: advanced.lua
 Description: Bilingual text of the guide topics about working with yaca: a routine for on-site work, older Windows releases, the course of a task, long conversations and their files, and copying from replies. The handbook module numbers and assembles the topics.
 ]]
@@ -168,9 +168,18 @@ the direction is clear.
   1 至 1000。达到上限时任务停下，对话状态显示 **可继续**。
 - 连接中断、服务暂时不可用（HTTP 408、429、500、502、503、504 或 529）或答复没有
   完整到达时，程序等待片刻后重新请求，已显示的半截答复会撤去。任务已有进展时
-  最多重试七次，前后约一分半钟；刚开始时次数较少，以便尽早发现地址填写错误。
+  最多重试七次，前后约一分半钟；若是完全连不上网络，或中转服务连不上模型
+  （HTTP 502、503、504），则每 30 秒再试一次，最多约 30 分钟。从未用通过的连接
+  次数较少，以便尽早发现地址填写错误。
   等待期间状态栏显示进度，也可以停止任务。操作只在答复完整到达后执行，所以重试
   不会重复执行操作。
+- 连接可能没有断开却不再有数据。已经开始的答复 120 秒没有新内容，或平时很快就答的
+  模型远远超过平时的时间，程序断开重新请求一次。有其他任务在用同一模型时，请求
+  可能在排队，此时继续等待，状态栏会说明。
+- 状态栏区分等待模型读取、思考、答复和准备操作，并显示已输出的令牌数。数字在增加，
+  说明模型还在工作，只是较慢。
+- 杀毒、索引或备份软件可能短暂占用对话文件。此时任务暂停，继续尝试保存约一分钟，
+  保存后接着做。
 - 答复达到输出上限时，模型自动接着写，连续最多三次，此后显示 **答复截断**。
 - 任务进行期间，程序不让电脑自动睡眠，显示器仍可关闭。等待你审批时不作此限制。
 
@@ -207,9 +216,22 @@ the model sees the error and can usually correct its arguments and try again.
   408, 429, 500, 502, 503, 504 or 529) or a reply arrives incomplete, yaca
   waits and asks again, removing the partial reply from the screen. Once a
   task has made progress it tries up to seven more times over about a minute
-  and a half; at the start it tries fewer times, so that a wrong address shows
-  soon. The status bar shows the wait, and you can stop the task. Operations
-  run only after a complete reply, so a retry never repeats one.
+  and a half. Without any network, or when a server in between cannot reach
+  the model (HTTP 502, 503 or 504), it then tries every 30 seconds for about 30
+  minutes at most. A connection that has never worked is tried fewer times, so
+  that a wrong address shows soon. The status bar shows the wait, and you can
+  stop the task. Operations run only after a complete reply, so a retry never
+  repeats one.
+- A connection may stay open and bring nothing any more. When a reply that has
+  begun brings nothing for 120 seconds, or a model that usually answers soon
+  takes far longer than usual, yaca disconnects and asks once more. While other
+  tasks use the same model, the request may be queued. yaca then keeps waiting,
+  and the status bar says so.
+- The status bar tells reading, thinking, replying and preparing a step apart
+  and shows the tokens written so far. While the number grows, the model is at
+  work, only slowly.
+- A virus scanner, an indexer or a backup may hold the conversation file for a
+  moment. The task then pauses, tries to save for about a minute and goes on.
 - When a reply reaches the output limit, the model continues by itself, up to
   three times in a row. After that the chat shows **Cut short**.
 - While a task runs, yaca keeps the computer from falling asleep by itself;
@@ -231,6 +253,10 @@ Stopping and resuming a task are described in Basics, sections 7.1 and 7.2.
 任务；也可以随时选择 **对话 > 压缩上下文**，或输入 `/compact`。摘要分为目标、
 已完成的工作、当前状态和关键事实四部分，最近一次请求及其最新的工具结果原样
 保留。原始消息仍完整地保存在对话文件中。
+
+压缩可能需要几分钟。状态栏依次显示正在读取的令牌数、已写出的字数和本次压缩的
+用时。可以随时停止，对话保持原样，下次发送时重新压缩。换用上下文窗口较小的
+模型后，若对话已经放不下，选择模型时就会提示。
 
 摘要难免省略细节。需要准确引用时，请模型重新读取原文件，并写明行号或时间。对话
 很长、工作告一段落时，不妨新建对话，在第一条消息中说明下一步和要查的资料。
@@ -274,6 +300,12 @@ also choose **Chat > Compact context**, or enter `/compact`, at any time. The
 summary has four parts: goal, work done, current state and key facts. The
 latest request and its most recent tool results are kept as they are, and the
 original messages remain in full in the conversation file.
+
+A summary can take minutes. The status bar shows the tokens being read, the
+characters written and the time taken. You can stop at any time. The
+conversation then stays as it was, and the next message starts a new summary.
+When you choose a model whose context window is too small for the
+conversation, yaca tells you at once.
 
 A summary may omit details. When accuracy matters, ask the model to read the
 source again and give the line number or time. When a long conversation

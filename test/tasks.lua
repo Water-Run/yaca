@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-22
+Date: 2026-12-28
 File: tasks.lua
 Description: Verify overlapping model requests, side questions, approval routing and independent editor state using a real private GUI, two protocols and synthetic loopback replies.
 ]]
@@ -35,7 +35,7 @@ end
 local function verify(request, subject, can_write)
     local count, write = 0, false
     for _, message in ipairs(request.messages) do
-        if message.role == "user" then count = count + 1 assert(message.content == subject) end
+        if message.role == "user" then count = count + 1 assert(f.said(message.content) == subject) end
     end
     for _, tool in ipairs(request.tools) do if tool["function"].name == "write" then write = true end end
     assert(count == 1 and write == can_write)
@@ -120,12 +120,17 @@ f.case("Concurrent tabs, deferred approval, XML, history, overflow", function(ro
     for i = 1, 8 do
         click(main, "New chat")
         active(main, i == 1 and "New chat" or "New chat " .. i)
+        -- A blank chat closes when another one comes to the front.
+        op(f.control(main, "Edit"), "text", "draft " .. i)
     end
     click(main, "Next tab")
     active(main, "FIRST")
     click(main, "Previous tab")
     active(main, "New chat 8")
-    for _ = 1, 8 do menu(main, 1006) end
+    for _ = 1, 8 do
+        op(f.control(main, "Edit"), "text", "")
+        menu(main, 1006)
+    end
     active(main, "SECOND")
     op(main, "close")
     f.exit(0)

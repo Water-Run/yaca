@@ -10,7 +10,7 @@ yaca 1.0
 
 :Status:    In development. Target qualification pending.
 :Platforms: Windows 2000 through Windows 11, one 32-bit executable
-:Size:      About 7.0 MB
+:Size:      About 7.1 MB
 :License:   GNU General Public License v3.0 (GPL-3.0)
 :Copyright: © 2026 WaterRun
 
@@ -35,7 +35,7 @@ Windows machine needs attention.
 That's what yaca is for. As befits a program with a name like Yet
 Another Coding Agent, it's designed to run on versions of Windows
 going all the way back to Windows 2000. Everything fits in a single
-7.0 MB executable, down to the TLS library and root certificates for
+7.1 MB executable, down to the TLS library and root certificates for
 HTTPS. Double-click ``yaca.exe``, set up a model and you're ready to
 go. You can easily carry a copy on a USB drive.
 
@@ -55,7 +55,7 @@ Then there's **Readonly**, **Yolo** (in practice, probably the one
 you'll use most, at your own risk) and **User**, where you set the rules
 yourself.
 
-There's still room in those 7.0 MB for a full Markdown renderer, a
+There's still room in those 7.1 MB for a full Markdown renderer, a
 workspace tree, an archive extractor, a Git repository viewer, side
 questions (``/btw``), animation, notification sounds and even an illustrated
 manual.
@@ -288,7 +288,9 @@ key, HTTP proxy and the options in section 3.5.
 New chats use the first connection in the list, whichever row is
 selected. Here the default is ``local-chat``. Drag the rows to change
 the order. To change the model for the current chat only, use the list
-beside **Send**.
+beside **Send**. A model chosen during a task is used from the next
+message on, and the status bar names the one at work. When a reply comes
+from another model than before, its name appears next to **yaca**.
 
    **Caution**  A running task keeps the connection it started with. If a
    connection fails, yaca doesn't switch to another one. If you change
@@ -584,16 +586,16 @@ prompts themselves were written for yaca.
 ==============  ============================================================
 Style           Approach
 ==============  ============================================================
-**Codewhale**   Make a short plan, check each point and report changes,
-                tests and outstanding risks.
-**DSH**         After DeepSeek Harness. Check a few things at a time and
-                look at the results before deciding what to do next.
-**OpenCode**    Read the relevant code, follow local conventions and run
-                the tests that cover the change.
-**Pi**          If one check will settle the question, try it first. Look
-                further if necessary.
-**CodeX**       After OpenAI Codex. Reproduce the problem or decide how to
-                test the fix, address the cause and review the changes.
+**Codewhale**   List a numbered plan, report each finished step and
+                close with changes, checks and remaining risks.
+**DSH**         After DeepSeek Harness. Check at most two things at a
+                time, explain each result and cite the evidence.
+**OpenCode**    Read the project notes and a neighbouring file, make small
+                edits and list the changed lines and the check.
+**Pi**          Take the fewest steps, without remarks on the way, and
+                answer in one to three sentences.
+**CodeX**       After OpenAI Codex. Reproduce the problem, fix it, test
+                edge cases and report cause, change and verification.
 ==============  ============================================================
 
 **Standing rules** apply to all chats, for example
@@ -814,12 +816,14 @@ running. The draft, saved conversation and model context are unchanged.
    :align: center
 
 When the connection breaks or the service is temporarily unavailable,
-yaca first retries by itself, and the status bar shows the wait. If that
-doesn't help, or the task reaches the step limit for one turn, the task
-stops. Choose **Chat > Resume task** to go on. When a reply reaches the
-output limit, the model continues it by itself. If it is still unfinished
-after a few times, the status is **Cut short**, and the same command
-continues it.
+yaca first retries by itself, and the status bar shows the wait. If a
+connection that has worked before loses the network, or a server in
+between cannot reach the model, yaca waits for about 30 minutes at most
+and goes on once it is back. If that doesn't help, or
+the task reaches the step limit for one turn, the task stops. Choose
+**Chat > Resume task** to go on. When a reply reaches the output limit,
+the model continues it by itself. If it is still unfinished after a few
+times, the status is **Cut short**, and the same command continues it.
 
 When a task resumes, yaca gives the saved conversation to the model.
 Earlier commands are not run again. If the power failed while a file was
@@ -877,7 +881,13 @@ In a long conversation, yaca summarizes the earlier part to stay within
 the model's context length. By default this happens when the next
 request is expected to take up 75% of the context window. You can set
 this to between 50% and 95% in **Settings > Prompts**, or choose
-**Chat > Compact context** to compact it yourself.
+**Chat > Compact context** to compact it yourself. After a change to a
+model with a smaller context window, the next message often starts with a
+summary. yaca tells you so when you choose the model.
+
+A summary can take minutes. The status bar shows how many tokens are being
+read, how many characters have been written and the time taken. You can
+stop at any time, which leaves the conversation as it was.
 
 Compaction costs one more model request and only changes what is sent to
 the model. The XML still holds the whole conversation, so the file
@@ -915,13 +925,15 @@ download anything.
 Tabs work much as they do in a browser. ``Ctrl+T`` opens one, ``Ctrl+W``
 closes it, and you can drag them into a different order. Each chat has
 its own workspace, model, reasoning level, permission mode and draft. A
-chat with no messages leaves no history when closed.
+chat with no messages leaves no history when closed. If nothing has been
+typed in it either, it closes by itself when you switch to another chat.
 
-The tree on the left lists chats by folder. A folder with a dot has
-chats of its own. While a task is running, the path from the folder up
-to the drive is highlighted. Amber means it's waiting for approval, red
-means it failed. On a small screen, press ``Ctrl+B`` to hide the
-navigation pane.
+The tree on the left lists chats by folder. Folders in between that hold
+nothing else share a row with the next one, for example
+``Desktop\Work\Tool``. A folder with a dot has chats of its own. While a
+task is running, the path from the folder up to the drive is highlighted.
+Amber means it's waiting for approval, red means it failed. On a small
+screen, press ``Ctrl+B`` to hide the navigation pane.
 
 Add files and pictures with the **+** below the editor or paste them
 with ``Ctrl+V``. A file copied in Explorer is pasted as a path, and the
@@ -1291,7 +1303,9 @@ Unable to change files        Check that the model supports tool calls, the
 PowerShell not found          Try both names in section 6.2. Otherwise use
                               Windows commands or the built-in Lua.
 Model did not change          Use the list beside **Send**. A running task
-                              keeps the model it started with.
+                              keeps the model it started with. To switch
+                              now, stop it and choose **Chat > Resume
+                              task**.
 Settings or chats not saved   Check write access, free space and XML size.
                               If another window changed the file, keep a
                               copy of your draft before reopening it.

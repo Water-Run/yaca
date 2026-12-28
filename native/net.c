@@ -1,6 +1,6 @@
 /*
 Author: WaterRun
-Date: 2026-12-26
+Date: 2026-12-29
 File: net.c
 Description: HTTP/1.1 client over Winsock and statically linked Mbed TLS. Each request runs on a worker thread and streams its response head and decoded body to Lua as events, so TLS 1.2/1.3 works on Windows XP without system TLS. A worker may keep its connection for the next request to the same service.
 */
@@ -526,6 +526,7 @@ static int conn_head(http_conn *conn, size_t *head_end)
 /* Establishes an HTTP CONNECT tunnel through the configured proxy.
  * @param conn http_conn* Connection already connected to the proxy.
  * @return int result 0 when the proxy answered 2xx, -1 with conn->error set otherwise.
+ * @effect Marks a proxy that restarts or has lost its own connection as worth another attempt. A refusal is final.
  */
 static int conn_tunnel(http_conn *conn)
 {
@@ -540,6 +541,7 @@ static int conn_tunnel(http_conn *conn)
   if (conn_write(conn, request, (size_t)length) != 0) return -1;
   {
     int got = conn_head(conn, &head_end);
+    if (got <= 0) conn->transient = NET_UNSENT;
     if (got < 0) return -1;
     if (got == 0) return conn_fail(conn, "proxy closed the connection", 0);
   }
@@ -549,6 +551,8 @@ static int conn_tunnel(http_conn *conn)
     size_t length = cr != NULL ? (size_t)(cr - line) : head_end - conn->start;
     snprintf(conn->error, sizeof(conn->error), "proxy refused the tunnel: %.*s",
              (int)(length < 180 ? length : 180), line);
+    if (length >= 12 && (!memcmp(line + 9, "502", 3) || !memcmp(line + 9, "503", 3) || !memcmp(line + 9, "504", 3)))
+      conn->transient = NET_UNSENT;
     return -1;
   }
   /* Reject any unencrypted bytes smuggled after the CONNECT response before TLS begins. */

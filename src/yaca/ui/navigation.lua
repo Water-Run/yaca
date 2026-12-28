@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-25
+Date: 2026-12-29
 File: navigation.lua
 Description: Docked and full-page workspace browsing. Native workers enumerate one selected level, with generation checks before any delayed result touches the controls.
 ]]
@@ -16,6 +16,7 @@ local backup = require("yaca.backup")
 local log = require("yaca.log")
 local appearance = require("yaca.ui.appearance")
 local motion = require("yaca.ui.motion")
+local timeline = require("yaca.ui.timeline")
 local t = require("yaca.i18n").t
 local M = {}
 
@@ -98,7 +99,7 @@ local function timed_status(app, item, state)
             end
         end
     end
-    return t("status_" .. state) .. (elapsed and state ~= "draft" and " " .. t("elapsed_seconds", elapsed // 1000) or "")
+    return t("status_" .. state) .. (elapsed and state ~= "draft" and " " .. timeline.length(elapsed) or "")
 end
 
 -- Format a conversation once per change of activity, stamp format or backup state.
@@ -468,7 +469,11 @@ end
 function M.context(app, item, event)
     if not item then return end
     if item.detached then app.relocate(item.workspace, item.id) return end
-    if item.transient then app.open(item.id) return end
+    if item.transient then
+        local choice = native.ui_popup(event.id, { t("open"), "", t("delete") }, event.data ~= "key")
+        if choice == 1 then app.open(item.id) elseif choice == 3 then app.remove(item) end
+        return
+    end
     local archived = app.settings.archived[item.hash] ~= nil
     local labels = { t("open"), t(app.settings.marked[item.hash] and "unmark" or "mark"),
         t(archived and "unarchive" or "archive"), "",
@@ -832,7 +837,8 @@ function M.open(tab, app, initial, pick, title)
     native.ui_focus(address)
 end
 
--- Shorten single-child directory chains in a narrow sidebar without merging unrelated names.
+-- Shorten single-child directory chains in a narrow sidebar without merging unrelated names. The skipped folders stay in
+-- the caption of the next row, so a folder never looks like a direct child of a distant ancestor.
 --@param groups table Ordered workspace groups, each retaining its original absolute path.
 --@param compact boolean|nil Keep only paths needed for branching, registration and identification.
 --@return table Per-group lists of visible components with absolute keys and optional collapsed prefixes.
@@ -848,14 +854,18 @@ function M.tree_paths(groups, compact)
         end
     end
     for index, chain in ipairs(rows) do
-        local visible = {}
+        local visible, skipped = {}, {}
         for i, part in ipairs(chain) do
             local key = part.path:lower()
             part.descendants = children[key] ~= nil
             if not compact or i == 1 or i == #chain or present[key] or children[key] == false
                 or children[chain[i - 1].path:lower()] == false then
+                -- Long chains keep the first folder and the last one. The tooltip has the full path.
+                if #skipped > 2 then skipped = { skipped[1], "…" } end
+                skipped[#skipped + 1] = part.label
+                part.label, skipped = table.concat(skipped, "\\"), {}
                 visible[#visible + 1] = part
-            end
+            else skipped[#skipped + 1] = part.label end
         end
         rows[index] = visible
     end

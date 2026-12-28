@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-21
+Date: 2026-12-29
 File: pictures.lua
 Description: Exercise image selection, draft isolation, preview, removal, model delivery and XML history through an isolated process. Both model protocols use loopback only.
 ]]
@@ -94,7 +94,10 @@ for _, protocol in ipairs({ "openai", "anthropic" }) do
         assert(not require("yaca.json").encode(blocks):find("MUST_NEVER_UPLOAD", 1, true))
         assert(blocks[#blocks].type == "text" and #blocks[#blocks].text > 0)
         if protocol == "openai" then
-            assert(#blocks == 3 and blocks[3].text == prompt and blocks[1].type == "image_url")
+            assert(#blocks == 3 and blocks[1].type == "image_url", #blocks .. " parts were sent")
+            -- A reminder of the working style may follow the user's own words, clearly marked.
+            local rest = blocks[3].text:sub(1, #prompt) == prompt and blocks[3].text:sub(#prompt + 1)
+            assert(rest == "" or rest and rest:find("^\n\n%[yaca, not the user: "), "received " .. blocks[3].text)
             assert(blocks[1].image_url.url == "data:image/png;base64," .. native.base64(bytes))
             assert(blocks[2].image_url.url == blocks[1].image_url.url)
         else

@@ -1,8 +1,8 @@
 /*
 Author: WaterRun
-Date: 2026-12-26
+Date: 2026-12-28
 File: scriptlib_sys.c
-Description: Read-only system inspection for the lua tool: registry values, processes, services, classic event logs, memory and drives, plus DNS lookup, a TCP reachability check and a streaming archive reader over the bundled libarchive. Only Windows 2000 era APIs are imported; newer ones are looked up at run time.
+Description: Read-only system inspection for the lua tool: registry values, processes, open windows, services, classic event logs, memory and drives, plus DNS lookup, a TCP reachability check and a streaming archive reader over the bundled libarchive. Only Windows 2000 era APIs are imported; newer ones are looked up at run time.
 */
 
 #include "yaca.h"
@@ -1610,6 +1610,128 @@ static int push_battery(lua_State *L, HANDLE device)
   return 1;
 }
 
+/* Windows ------------------------------------------------------------------------------------------- */
+
+#define WINDOW_LIMIT 256
+#define CONTROL_LIMIT 64
+
+/* Signature of GetForegroundWindow, looked up at run time.
+ * @param none No arguments.
+ * @return HWND result Window the user works with, or NULL.
+ */
+typedef HWND (WINAPI *front_window_fn)(void);
+
+/* Window handles collected before any Lua call, because a Lua error must not leave an enumeration.
+ * @struct window_set
+ * @field count int Handles stored.
+ * @field limit int Capacity in use.
+ * @field items HWND[] Handles from front to back.
+ */
+typedef struct {
+  int count;
+  int limit;
+  HWND items[WINDOW_LIMIT];
+} window_set;
+
+/* Collect one visible window.
+ * @param window HWND Candidate.
+ * @param data LPARAM window_set to extend.
+ * @return BOOL result FALSE once the set is full.
+ * @effect Adds the handle to the set.
+ */
+static BOOL CALLBACK collect_window(HWND window, LPARAM data)
+{
+  window_set *set = (window_set *)data;
+  if (IsWindowVisible(window) && set->count < set->limit) set->items[set->count++] = window;
+  return set->count < set->limit;
+}
+
+/* Append the texts of the controls of a window as the field texts.
+ * @param L lua_State* Stack with the window record on top.
+ * @param window HWND Window of any process.
+ * @param deadline DWORD Tick count after which nothing more is asked.
+ * @return void result No return value.
+ * @effect Asks the controls for their text and gives up on a program that does not answer. Password fields are left out.
+ */
+static void window_texts(lua_State *L, HWND window, DWORD deadline)
+{
+  window_set controls;
+  controls.count = 0;
+  controls.limit = CONTROL_LIMIT;
+  EnumChildWindows(window, collect_window, (LPARAM)&controls);
+  lua_newtable(L);
+  lua_Integer count = 0;
+  for (int i = 0; i < controls.count && (LONG)(GetTickCount() - deadline) < 0; i++) {
+    WCHAR text[512], kind[32];
+    DWORD_PTR length = 0;
+    if (!GetClassNameW(controls.items[i], kind, 32)) continue;
+    if (!lstrcmpiW(kind, L"Edit") && (GetWindowLongW(controls.items[i], GWL_STYLE) & ES_PASSWORD)) continue;
+    text[0] = 0;
+    if (!SendMessageTimeoutW(controls.items[i], WM_GETTEXT, 512, (LPARAM)text, SMTO_ABORTIFHUNG, 200, &length)) break;
+    text[511] = 0;
+    if (!text[0]) continue;
+    yaca_push_wide(L, text, -1);
+    lua_rawseti(L, -2, ++count);
+  }
+  if (count) lua_setfield(L, -2, "texts");
+  else lua_pop(L, 1);
+}
+
+/* Lua: script_windows([pid]) lists the open windows of the desktop from front to back.
+ * @param L lua_State* Optional process id, which selects its windows and reads the texts of all of them.
+ * @return int result 1: array of {title, class, pid, x, y, width, height, minimized, enabled, foreground, texts}. Without a
+ *         process id texts is read for message boxes only. Windows without a title are left out, message boxes excepted.
+ * @effect Reads the titles of all programs. Asks controls for their text for at most three seconds altogether.
+ * @error Raises on a process id that is no integer.
+ */
+static int l_windows(lua_State *L)
+{
+  DWORD wanted = (DWORD)luaL_optinteger(L, 1, 0), deadline = GetTickCount() + 3000;
+  window_set set;
+  set.count = 0;
+  set.limit = WINDOW_LIMIT;
+  EnumChildWindows(NULL, collect_window, (LPARAM)&set); /* Without a parent this lists the top-level windows. */
+  front_window_fn foreground = (front_window_fn)(void *)GetProcAddress(GetModuleHandleW(L"user32.dll"), "GetForegroundWindow");
+  HWND front = foreground ? foreground() : NULL;
+  lua_newtable(L);
+  lua_Integer count = 0;
+  for (int i = 0; i < set.count; i++) {
+    WCHAR title[512], kind[64];
+    DWORD pid = 0;
+    RECT place;
+    HWND window = set.items[i];
+    GetWindowThreadProcessId(window, &pid);
+    if (!pid || (wanted && pid != wanted) || !GetClassNameW(window, kind, 64) || !GetWindowRect(window, &place)) continue;
+    int box = !lstrcmpW(kind, L"#32770");
+    if (!GetWindowTextW(window, title, 512)) title[0] = 0;
+    if (!title[0] && !box) continue;
+    lua_createtable(L, 0, 11);
+    yaca_push_wide(L, title, -1);
+    lua_setfield(L, -2, "title");
+    yaca_push_wide(L, kind, -1);
+    lua_setfield(L, -2, "class");
+    lua_pushinteger(L, (lua_Integer)pid);
+    lua_setfield(L, -2, "pid");
+    lua_pushinteger(L, place.left);
+    lua_setfield(L, -2, "x");
+    lua_pushinteger(L, place.top);
+    lua_setfield(L, -2, "y");
+    lua_pushinteger(L, place.right - place.left);
+    lua_setfield(L, -2, "width");
+    lua_pushinteger(L, place.bottom - place.top);
+    lua_setfield(L, -2, "height");
+    lua_pushboolean(L, IsIconic(window));
+    lua_setfield(L, -2, "minimized");
+    lua_pushboolean(L, IsWindowEnabled(window));
+    lua_setfield(L, -2, "enabled");
+    lua_pushboolean(L, window == front);
+    lua_setfield(L, -2, "foreground");
+    if ((wanted || box) && pid != GetCurrentProcessId()) window_texts(L, window, deadline);
+    lua_rawseti(L, -2, ++count);
+  }
+  return 1;
+}
+
 /* Lua: script_battery() reports the power supply and every battery, which takes WMI classes with little-known names otherwise.
  * @param L lua_State* No arguments.
  * @return int result 1: {ac, percent, batteries}. A battery has name, maker, chemistry, state ("charging", "discharging" or
@@ -2122,6 +2244,7 @@ static int l_archive_data(lua_State *L)
 static const luaL_Reg sys_functions[] = {
   {"script_reg", l_registry},
   {"script_processes", l_processes},
+  {"script_windows", l_windows},
   {"script_services", l_services},
   {"script_events", l_events},
   {"script_win_info", l_win_info},

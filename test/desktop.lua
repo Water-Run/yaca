@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-26
+Date: 2026-12-29
 File: desktop.lua
 Description: Offline desktop preference, command, provider, release catalog, append-only log and background XML mirror tests, using only disposable folders and the Lua host.
 ]]
@@ -572,11 +572,19 @@ test("workspace ancestry and trusted guide images", function()
     }
     local compact = navigation.tree_paths(workspaces, true)
     equal(#compact[1], 2)
-    equal(compact[1][2].label, "src")
+    equal(compact[1][2].label, "long\\route\\src")
     equal(compact[1][2].descendants, true)
     equal(compact[2][3].label, "left")
     equal(compact[3][3].label, "right")
     equal(compact[3][4].path, workspaces[3].path)
+    equal(compact[3][4].label, "build\\demo")
+    -- A folder below a registered one must not look like its direct child.
+    local nested = navigation.tree_paths({ { path = "C:\\Users\\Demo" }, { path = "C:\\Users\\Demo\\Desktop\\Work\\Tool" },
+        { path = "D:\\a\\b\\c\\d\\e" } }, true)
+    equal(nested[1][2].label, "Users\\Demo")
+    equal(nested[2][3].label, "Desktop\\Work\\Tool")
+    equal(nested[2][3].path, "C:\\Users\\Demo\\Desktop\\Work\\Tool")
+    equal(nested[3][2].label, "a\\…\\e")
     equal(#navigation.tree_paths(workspaces)[2], 7)
     local md = require("yaca.ui.markdown")
     local runs = md.render("Before\n\n![Example](yaca:main)\n\nAfter", true, { ["yaca:main"] = 401 })
@@ -1438,7 +1446,7 @@ test("compact tree metadata and measurement", function()
     equal(#layout, 2)
     equal(layout[1].label, "D:")
     equal(layout[1].path, "D:\\")
-    equal(layout[2].label, "yaca")
+    equal(layout[2].label, "Coding\\yaca")
     equal(layout[2].path, "D:\\Coding\\yaca")
     local timeline = require("yaca.ui.timeline")
     assert(timeline.measure({ ttft = 350, output = 120, generation = 3000 }):find("40.0 tok/s", 1, true))

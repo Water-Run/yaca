@@ -1,13 +1,12 @@
 --[[
 Author: WaterRun
-Date: 2026-12-25
+Date: 2026-12-29
 File: kit.lua
 Description: Small layer over the native window functions: event handler registration per window handle, modal dialog bookkeeping and DPI-scaled layout helpers.
 ]]
 
 local native = require("yaca.native")
 
-local util = require("yaca.util")
 local t = require("yaca.i18n").t
 
 local M = {}
@@ -617,18 +616,6 @@ function M.enable(id, enabled, fallback, reveal)
         native.ui_enable(numbers[id].spin, enabled)
         native.ui_enable(numbers[id].reset, enabled)
     end
-end
-
--- Format a native list item with one title line and one time, XML size and workspace line.
---@param item table Session summary from sessions.list.
---@param compact boolean Use a short date and folder name for the sidebar.
---@return string Two UTF-8 lines bounded to the native list renderer's buffer.
-function M.session_row(item, compact)
-    local title = item.title ~= "" and item.title or t("untitled")
-    local folder = compact and util.basename(item.workspace) or item.workspace
-    local size = item.size and ("   " .. util.format_size(item.size)) or ""
-    local stamp = os.date(compact and "%m-%d %H:%M" or "%Y-%m-%d %H:%M", item.updated)
-    return util.truncate(title:gsub("%c", " "), 350) .. "\n" .. stamp .. size .. "   " .. util.truncate(folder:gsub("%c", " "), 515)
 end
 
 return M

@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-27
+Date: 2026-12-29
 File: run.lua
 Description: Unit tests for the pure-Lua parts of yaca and the file-system native functions. Run with the 32-bit interpreter the build produces: build\host\lua.exe test\run.lua
 ]]
@@ -133,7 +133,7 @@ test("paths", function()
     equal(util.basename("C:\\a\\b.txt"), "b.txt", "basename")
     equal(tools.read.describe({ workspace = "C:\\" }, { path = "file.txt" }),
         "read file.txt", "display path below drive root")
-    assert(("readme.md"):find(util.glob_pattern("*.MD")), "glob")
+    assert(util.glob_match("readme.md", "*.md") and not util.glob_match("readme.md", "*.txt"), "glob")
 end)
 
 -- Text helpers never split UTF-8 sequences.
@@ -446,11 +446,9 @@ end)
 --@return nil No return value.
 --@error Raises for a missing size or duplicate priority.
 test("conversation metadata and delivery order", function()
-    local kit = require("yaca.ui.kit")
     for i, unit in ipairs({ "B", "KB", "MB", "GB", "TB" }) do
-        local row = kit.session_row({ title = "chat", workspace = "C:\\long folder", updated = 1800000000,
-            size = 1024 ^ (i - 1) }, true)
-        assert(row:find(" " .. unit, 1, true), row)
+        local size = util.format_size(1024 ^ (i - 1))
+        assert(size:find(" " .. unit .. "$"), size)
     end
     equal(table.concat(config.order("insert,queue,guide"), ","), "insert,queue,guide")
     for _, value in ipairs({ "queue,queue,insert", "foo", ",", "insert,guide,queue,guide" }) do
@@ -641,6 +639,34 @@ test("settings save failure", function()
     assert(not saved and err)
     equal(ini.get(settings.document, "Connection.1", "Name"), "original")
     equal(config.load(directory).model, "original")
+end)
+
+-- A default that nobody chose must not outlive the version that wrote it.
+--@param none No arguments.
+--@return nil No return value.
+--@effect Creates test settings under the scratch directory.
+--@error Raises when the former default stays in force, a chosen limit is lost or a default is written into a new file.
+test("step limit of older settings", function()
+    local directory = util.join(scratch, "settings-steps")
+    assert(fsx.mkdirs(directory))
+    local path = util.join(directory, "config.ini")
+    -- Load a file with one line for the limit, save it and read the line again.
+    --@param line string Line of the Agent section, or an empty string.
+    --@return integer Limit in force.
+    --@return string|nil Value in the file after saving.
+    --@effect Replaces the test settings.
+    local function trip(line)
+        assert(native.fs_write(path, "[Yaca]\r\nFormat=1\r\n[Agent]\r\n" .. line .. "\r\n"))
+        local settings = assert(config.load(directory))
+        assert(config.save(settings))
+        return settings.max_steps, ini.get(assert(config.load(directory)).document, "Agent", "MaxSteps")
+    end
+    local limit, written = trip("MaxSteps=80")
+    assert(limit == config.MAX_STEPS and written == tostring(config.MAX_STEPS), limit .. " " .. tostring(written))
+    limit, written = trip("MaxSteps=120")
+    assert(limit == 120 and written == "120")
+    limit, written = trip("")
+    assert(limit == config.MAX_STEPS and written == nil, tostring(written))
 end)
 
 -- Compare literal text after streamed formatting, append, recolor, Unicode truncation and fallback.
@@ -1131,6 +1157,239 @@ test("lua results in further calls", function()
     assert(failed and not out:find("returned nil", 1, true), out)
     out, failed = tools.lua.run({ workspace = directory, lua_libraries = false }, { code = "return text, load ~= nil, fs.read('note.txt')" })
     assert(not failed and out == "=> nil, true, 1 two 1", out)
+end)
+
+-- Every working style has its own text, at the end of the system prompt, and its own reminder. The reminder goes out with
+-- each message of the user and leaves the conversation as it is.
+--@param none No arguments.
+--@return nil No return value.
+--@error Raises when two styles share a text, a style is missing or the history changes.
+test("working styles", function()
+    local prompt, history = require("yaca.agent.prompt"), require("yaca.agent.history")
+    local seen, cues = {}, {}
+    for _, style in ipairs(require("yaca.config").styles) do
+        local text = prompt.build({ workspace = scratch, data_dir = scratch, permission = "readonly", prompt_style = style })
+        local own = assert(text:match("\n# Working style: " .. style .. "\n.-\n(.+)$"), style)
+        assert(#own > 300 and not seen[own], style)
+        local cue, missing = prompt.cue(style)
+        assert(cue:find(style, 1, true) and not cues[cue] and (missing ~= nil) == (style == "DSH" or style == "Codewhale"), style)
+        seen[own], cues[cue] = true, true
+    end
+    equal((prompt.cue("no such style")), (prompt.cue("Codewhale")))
+    local messages = { { role = "user", content = "one" }, { role = "assistant", content = "two" }, { role = "user", content = "three" } }
+    local view, added = history.remark(messages, "!")
+    equal(added, 2)
+    assert(view[1].content == "one!" and view[2] == messages[2] and view[3].content == "three!")
+    assert(messages[1].content == "one" and messages[3].content == "three")
+    messages[1].summary = true
+    assert(history.remark(messages, "!")[1] == messages[1], "a summary is not what the user said")
+    -- Calls without a word are followed by a reminder, at the last result and as often as the style asks for it.
+    local call = { { id = "1", name = "list", arguments = "{}" } }
+    messages = { { role = "user", content = "go" }, { role = "assistant", content = "\n", tool_calls = call }, { role = "tool", content = "a" },
+        { role = "tool", content = "b" }, { role = "assistant", content = "", tool_calls = call }, { role = "tool", content = "c" },
+        { role = "assistant", content = "so", tool_calls = call }, { role = "tool", content = "d" } }
+    -- Join the contents of a request.
+    --@param first boolean True when only the first calls need a word.
+    --@return string Contents in order.
+    local function sent(first)
+        local parts = {}
+        for index, message in ipairs((history.remark(messages, "", "?", "%S", first))) do parts[index] = message.content end
+        return table.concat(parts, "|")
+    end
+    equal(sent(true), "go|\n|a|b?||c|so|d")
+    equal(sent(false), "go|\n|a|b?||c?|so|d")
+    -- A long turn is asked to look back, always at the same place, so that the text before it stays cached.
+    messages = { { role = "user", content = "build it", at = 1000 } }
+    for step = 1, 2 * history.PACE + 1 do
+        messages[#messages + 1] = { role = "assistant", content = "", tool_calls = call }
+        messages[#messages + 1] = { role = "tool", content = "r" .. step, at = 1000 + step * 60 }
+    end
+    view = history.remark(messages, "")
+    for index = 3, #view, 2 do
+        local step = (index - 1) // 2
+        local note = view[index].content:match("%[yaca: (%d+ steps and %d+ minutes) since")
+        equal(note, step % history.PACE == 0 and step .. " steps and " .. step .. " minutes" or nil, "step " .. step)
+    end
+    messages[#messages + 1] = { role = "user", content = "next" }
+    messages[#messages + 1] = { role = "assistant", content = "", tool_calls = call }
+    messages[#messages + 1] = { role = "tool", content = "last" }
+    equal(history.remark(messages, "")[#messages], messages[#messages], "a new message starts over")
+    local _, _, plan = prompt.cue("Codewhale")
+    assert(("计划：\n1. 看日志"):find(plan) and ("1、看日志"):find(plan) and not ("先看 21 行"):find(plan))
+end)
+
+-- Texts that no page shows any more stay behind when a page changes.
+--@param none Reads the sources of the program.
+--@return nil No return value.
+--@error Raises with the keys that neither appear in the sources nor begin or end like a key put together there.
+test("every text is used", function()
+    local parts, used, prefixes, endings, unused = {}, {}, {}, {}, {}
+    -- Collect the sources below one folder, without the texts themselves.
+    --@param folder string Relative folder.
+    --@return nil No return value.
+    --@effect Extends the list of source texts.
+    local function collect(folder)
+        for _, entry in ipairs(native.fs_list(folder)) do
+            local path = folder .. "/" .. entry.name
+            if entry.dir then collect(path)
+            elseif entry.name:find("%.lua$") and entry.name ~= "i18n.lua" then parts[#parts + 1] = assert(native.fs_read(path)) end
+        end
+    end
+    collect("src")
+    local source = table.concat(parts, "\n")
+    for word in source:gmatch("[%a_][%w_]*") do used[word] = true end
+    for prefix in source:gmatch('"([%a_][%w_]*_)"%s*%.%.') do prefixes[prefix] = true end
+    for ending in source:gmatch('%.%.%s*"(_%l+)"') do endings[ending] = true end
+    for key in assert(native.fs_read("src/yaca/i18n.lua")):gmatch('[\n ]([%a_][%w_]*) = "') do
+        local known = used[key]
+        for prefix in pairs(prefixes) do known = known or key:sub(1, #prefix) == prefix end
+        for ending in pairs(endings) do known = known or key:sub(-#ending) == ending end
+        if not known and key ~= "text" then unused[key] = true end
+    end
+    local names = {}
+    for key in pairs(unused) do names[#names + 1] = key end
+    table.sort(names)
+    equal(table.concat(names, " "), "", "texts without a use")
+end)
+
+-- A check that no suite starts is forgotten and stops working unnoticed.
+--@param none Reads the test folder and the two suites.
+--@return nil No return value.
+--@error Raises with the names of scripts that neither suite runs and that are not known to be started by hand.
+test("every check belongs to a suite", function()
+    local manual, forgotten = {}, {}
+    -- Helpers, recordings for the documents, and checks that need a real service, a spare drive letter or a second job.
+    for name in ("fixture regression_result gateways review live scenarios styles interactive manual_details manual_motion "
+        .. "manual_screens orbits form_bounds large_context shells stop_job unplug"):gmatch("%S+") do manual[name] = true end
+    local suites = assert(native.fs_read("test/regression.lua")) .. assert(native.fs_read("test/run.lua"))
+    for _, entry in ipairs(native.fs_list("test")) do
+        local name = entry.name:match("^([%w_]+)%.lua$")
+        if name and not manual[name] and not suites:find('"' .. name .. '"', 1, true) and not suites:find("test/" .. name, 1, true)
+            and not suites:find("test." .. name, 1, true) then forgotten[#forgotten + 1] = name end
+    end
+    equal(table.concat(forgotten, " "), "", "scripts without a suite")
+end)
+
+-- The status bar tells a working service from a silent one and follows a summary.
+--@param none No arguments.
+--@return nil No return value.
+--@effect Replaces the clock and the language while it runs.
+--@error Raises on a missing, early or wrong hint.
+test("silent service and summary progress", function()
+    local timeline, native, i18n = require("yaca.ui.timeline"), require("yaca.native"), require("yaca.i18n")
+    local now, language, clock = native.now_ms, i18n.language, 0xfffffff0
+    -- Give the replaced time, which passes the 32-bit limit.
+    --@param none No arguments.
+    --@return integer Milliseconds.
+    native.now_ms = function() return clock end
+    i18n.language = "en"
+    local request, progress = { tick = clock }, { tick = clock, last = 0, tokens = 24000, written = 0 }
+    local seen = {}
+    -- Read the status after a delay.
+    --@param after integer Milliseconds since the start.
+    --@param view table Page with a request or a summary.
+    --@param state string Status set by the controller.
+    --@return nil No return value.
+    --@effect Moves the clock and appends the text.
+    local function at(after, view, state)
+        clock = (request.tick + after) & 0xffffffff
+        seen[#seen + 1] = timeline.waiting(view, state)
+    end
+    -- Walk through a reply and a summary.
+    --@param none Uses the replaced clock.
+    --@return nil No return value.
+    local ok, err = pcall(function()
+        at(2000, { request = request }, i18n.t("thinking"))
+        at(29000, { request = request }, i18n.t("thinking"))
+        at(31000, { request = request, session = { last_input = 75298 } }, i18n.t("thinking"))
+        -- Two requests of other tasks may be served first.
+        --@param none No arguments.
+        --@return integer Requests.
+        request.peers = function() return 2 end
+        at(31000, { request = request }, i18n.t("thinking"))
+        request.first, request.last, request.kind, request.estimate = 30000, 30000, "reasoning", 640.4
+        at(31000, { request = request }, i18n.t("thinking"))
+        request.kind, request.estimate = "tool", 1300
+        at(61000, { request = request }, i18n.t("thinking"))
+        at(90000, { request = request }, "Running: exec")
+        request.done = true
+        at(90000, { request = request }, i18n.t("thinking"))
+        at(90000, { compacting = progress }, i18n.t("compacting"))
+        progress.last, progress.written = 91000, 330
+        at(92000, { compacting = progress }, i18n.t("compacting"))
+        at(131000, { compacting = progress }, i18n.t("compacting"))
+    end)
+    native.now_ms, i18n.language = now, language
+    assert(ok, err)
+    equal(table.concat(seen, "|"), "Thinking...|Waiting for the model|"
+        .. "Waiting while the model reads about 75.3k tokens, nothing received for 31 s|"
+        .. "Waiting for the model, nothing received for 31 s. 2 more on this model, so it may be queued|"
+        .. "Thinking, about 640 tokens so far|Preparing a step, about 1.3k tokens so far, nothing received for 31 s|"
+        .. "Running: exec|Thinking...|"
+        .. "Compacting: the model reads about 24k tokens|Compacting: 330 characters written|"
+        .. "Compacting: 330 characters written, nothing received for 40 s", "status")
+end)
+
+-- Three slow PowerShell calls in a turn bring one note about the start, quick ones none.
+--@param none No arguments.
+--@return nil No return value.
+--@effect Replaces the clock and the command tool while it runs.
+--@error Raises on a wrong or missing note.
+test("slow shell note", function()
+    local tools, native = require("yaca.agent.tools"), require("yaca.native")
+    local clock, now, run = 0, native.now_ms, tools.exec.run
+    -- Run calls of the given durations in one turn and join their results.
+    --@param durations integer[] Milliseconds of each call.
+    --@return string Results separated by a bar.
+    --@effect Moves the replaced clock.
+    local function turn(durations)
+        local context, results = { shells = { powershell = "ps" } }, {}
+        for index, duration in ipairs(durations) do
+            -- Stand in for a command that takes the given time.
+            --@param none No arguments.
+            --@return string Output of the command.
+            --@return boolean False, the command did not fail.
+            --@effect Moves the replaced clock.
+            tools.exec.run = function()
+                clock = clock + duration
+                return "out", false
+            end
+            results[index] = tools.powershell.run(context, { command = "x" })
+        end
+        return table.concat(results, "|")
+    end
+    -- Give the replaced time.
+    --@param none No arguments.
+    --@return integer Milliseconds.
+    native.now_ms = function() return clock end
+    local fine, slow = pcall(turn, { 9000, 6700, 8000, 9000 })
+    local good, quick = pcall(turn, { 9000, 900, 8000, 9000 })
+    native.now_ms, tools.exec.run = now, run
+    assert(fine and good, slow .. quick)
+    assert(slow:find("^out|out|out\n%[PowerShell is slow[^\n]* 6 s%.[^\n]*%]|out$"), slow)
+    equal(quick, "out|out|out|out")
+end)
+
+-- A search says how many lines it found, in all and by file, so nobody has to count the rows.
+--@param none No arguments.
+--@return nil No return value.
+--@effect Creates and removes a small folder.
+--@error Raises on a wrong or missing count.
+test("search totals", function()
+    local root = util.join(scratch, "totals")
+    assert(fsx.mkdirs(root))
+    assert(native.fs_write(util.join(root, "a.log"), ("ERROR\nINFO\n"):rep(19), true))
+    assert(native.fs_write(util.join(root, "b.log"), ("ERROR\nINFO\n"):rep(18), true))
+    local context = { workspace = root }
+    local text = tools.search.run(context, { query = "ERROR" })
+    assert(text:find("\n[37 matching lines in 2 files: a.log 19, b.log 18]", 1, true), text)
+    text = tools.search.run(context, { query = "ERROR", path = "a.log" })
+    assert(text:find("\n[19 matching lines]", 1, true), text)
+    assert(native.fs_write(util.join(root, "a.log"), ("ERROR\n"):rep(400)))
+    text = tools.search.run(context, { query = "ERROR", path = "a.log" })
+    assert(text:find("\n[400 matching lines]", 1, true), text)
+    for _, name in ipairs({ "a.log", "b.log" }) do assert(native.fs_remove(util.join(root, name))) end
+    assert(native.fs_remove(root))
 end)
 
 -- A long web search is asked to come to an end, at some distance and not for other scripts.
@@ -1833,6 +2092,11 @@ test("lua windows, pe and network libraries", function()
             if process.name:lower() == "lua.exe" and process.path and process.memory and process.start then self = true end
         end
         assert(self)
+        for _, window in ipairs(win.windows()) do
+            assert((window.title ~= "" or window.class == "#32770") and window.pid > 0 and type(window.enabled) == "boolean"
+                and window.width and window.minimized ~= nil and window.foreground ~= nil)
+        end
+        assert(#win.windows(4) == 0 and not pcall(win.windows, "x"))
         local services = win.services()
         assert(#services > 10 and services[1].name and services[1].display and services[1].state and services[1].kind == "service")
         assert(#win.services(true) > #services)
@@ -2522,8 +2786,6 @@ test("history search", function()
     equal(#sessions.filter(list, "  "), 2)
     equal(#sessions.filter(list, ".*"), 0)
     assert(sessions.newer(list[1], list[2]))
-    local row = require("yaca.ui.kit").session_row(list[1], false)
-    assert(row:find("磁盘 [1]", 1, true) and row:find(list[1].workspace, 1, true))
 end)
 
 -- Verify local clock boundaries, invalid input and schedules crossing midnight.
@@ -2582,6 +2844,13 @@ test("message time and calendar boundaries", function()
     timeline.prefs = { date_style = 1, message_date = 1 }
     local a, b = timeline.when(today, today), timeline.when(yesterday, today)
     local c, d = timeline.when(month, today), timeline.when(year, today)
+    local first = timeline.when(today, today, true)
+    local head = {}
+    for i, stamp in ipairs({ today, yesterday, month, year }) do head[i] = timeline.brief(stamp, today) end
+    local half = os.time({ year = 2026, month = 3, day = 11, hour = 23, min = 59, sec = 59 })
+    timeline.prefs = { date_style = 3, message_date = 1, clock12 = true }
+    local other = timeline.brief(half, today)
+    timeline.prefs = { date_style = 1, message_date = 1 }
     timeline.prefs.message_date = 2
     local full = timeline.when(today, today)
     timeline.prefs.message_date = 3
@@ -2590,6 +2859,9 @@ test("message time and calendar boundaries", function()
     equal(a, "12:34:56")
     assert(b:find("11", 1, true) and b:find("13:14:15", 1, true))
     equal(c, "02-15 08:09:10")
+    assert(first:find("12", 1, true) and first:find("12:34:56", 4, true), "the first message of a new day needs its date")
+    equal(table.concat(head, "|"), "12:34:56|03-11 13:14|02-15 08:09|2025-12-31")
+    equal(other, "11/03 11:59 PM")
     equal(d, "2025-12-31 08:09:10")
     equal(full, "2026-03-12 12:34:56")
     equal(time, "08:09:10")

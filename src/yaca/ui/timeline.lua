@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-25
+Date: 2026-12-29
 File: timeline.lua
 Description: Per-message actions, timestamps, response timing, the header's conversation facts and source-only copying. Measurements come from this conversation or the provider's own usage report; a rate marked ≈ is estimated from streamed text until the provider reports its count, or when it never does.
 ]]
@@ -24,8 +24,9 @@ end
 -- Format a message to the second, comparing local calendar fields across daylight-saving boundaries.
 --@param stamp integer|nil Saved epoch seconds.
 --@param reference integer|nil Optional comparison time for deterministic previews and tests.
+--@param other boolean|nil The message before it is from another day, so today is named as well.
 --@return string|nil Local timestamp or nil when the stored time is unavailable.
-function M.when(stamp, reference)
+function M.when(stamp, reference, other)
     if not stamp then return nil end
     local ok, parts = pcall(os.date, "*t", stamp)
     if not ok or not parts then return nil end
@@ -35,23 +36,32 @@ function M.when(stamp, reference)
     local now = os.date("*t", reference or os.time())
     if mode == 2 or parts.year ~= now.year then return M.date(stamp) end
     if parts.month == now.month then
-        if parts.day == now.day then return clock end
+        if parts.day == now.day and not other then return clock end
         return t("message_day", parts.day) .. " " .. clock
     end
     local pattern = ({ "%m-%d", "%m/%d", "%d/%m", "%m/%d" })[M.prefs.date_style or 1]
     return os.date(pattern, stamp) .. " " .. clock
 end
 
+-- Format the length of a task or conversation with its two largest units.
+--@param ms integer Milliseconds.
+--@return string Seconds, then minutes with seconds, hours with minutes, or days with hours.
+function M.length(ms)
+    local seconds = ms // 1000
+    if seconds < 60 then return t("elapsed_seconds", seconds) end
+    if seconds < 3600 then return t("duration_minutes", seconds // 60, seconds % 60) end
+    if seconds < 86400 then return t("duration_hours", seconds // 3600, seconds % 3600 // 60) end
+    return t("duration_days", seconds // 86400, seconds % 86400 // 3600)
+end
+
 -- Format a measured interval at the precision a reader can use.
 --@param ms integer|nil Milliseconds.
---@return string|nil Tenths below ten seconds, whole seconds below a minute, then minutes and seconds.
+--@return string|nil Tenths below ten seconds, then the two largest units.
 -- Nil for intervals too short to read as anything but zero.
 function M.span(ms)
     if not ms or ms < 50 then return nil end
     if ms < 9950 then return t("duration_tenths", ms / 1000) end
-    local seconds = (ms + 500) // 1000
-    if seconds < 60 then return t("elapsed_seconds", seconds) end
-    return t("duration_minutes", seconds // 60, seconds % 60)
+    return M.length(ms + 500)
 end
 
 -- Compute request latency and post-first-event output rate, excluding waits between tool calls.
@@ -80,17 +90,6 @@ local function amount(value)
     return tostring(value)
 end
 
--- Format the length of a task or conversation with its two largest units.
---@param ms integer Milliseconds.
---@return string Seconds, then minutes with seconds, hours with minutes, or days with hours.
-local function length(ms)
-    local seconds = ms // 1000
-    if seconds < 60 then return t("elapsed_seconds", seconds) end
-    if seconds < 3600 then return t("duration_minutes", seconds // 60, seconds % 60) end
-    if seconds < 86400 then return t("duration_hours", seconds // 3600, seconds % 3600 // 60) end
-    return t("duration_days", seconds // 86400, seconds % 86400 // 3600)
-end
-
 -- Count the tool steps of a conversation, caching the result per message count.
 --@param view table Chat page that owns the cache.
 --@param messages table Complete history.
@@ -104,14 +103,24 @@ local function steps(view, messages)
     return total
 end
 
--- Preserve seconds in a narrow header; the tooltip carries its complete calendar date.
+-- Fit a time into the narrow header. Today it has seconds, on other days of this year the date takes their place, and
+-- before that only the date is left. The tooltip always carries the complete time.
 --@param stamp integer|nil Time of the recorded event.
---@return string Local clock or a dash for an unavailable timestamp.
-local function header_time(stamp)
-    if not stamp then return "—" end
+--@param reference integer|nil Comparison time for tests, by default now.
+--@return string Local time or date, or a dash for an unavailable timestamp.
+--@return boolean True when the text has a date.
+function M.brief(stamp, reference)
+    if not stamp then return "—", false end
     local ok, fields = pcall(os.date, "*t", stamp)
-    if not ok or not fields then return "—" end
-    return appearance.clock(fields.hour * 60 + fields.min, M.prefs.clock12, fields.sec)
+    if not ok or not fields then return "—", false end
+    local now, style = os.date("*t", reference or os.time()), M.prefs.date_style or 1
+    if fields.year ~= now.year then
+        return os.date(({ "%Y-%m-%d", "%Y/%m/%d", "%d/%m/%Y", "%m/%d/%Y" })[style], stamp), true
+    end
+    local minutes = fields.hour * 60 + fields.min
+    if fields.yday == now.yday then return appearance.clock(minutes, M.prefs.clock12, fields.sec), false end
+    return os.date(({ "%m-%d ", "%m/%d ", "%d/%m ", "%m/%d " })[style], stamp)
+        .. appearance.clock(minutes, M.prefs.clock12), true
 end
 
 -- Fill the header columns: task time, conversation time, context, counts and totals.
@@ -130,22 +139,24 @@ local function facts(view, session, messages, elapsed)
     for i = #messages, 1, -1 do
         if messages[i].role == "assistant" and (messages[i].content or "") ~= "" then last = messages[i].at break end
     end
-    local values = {
-        { t("started_at"), header_time(first), t("started_at") .. "  " .. M.date(first) },
-    }
+    local began, dated = M.brief(first)
+    local values = { { t("started_at"), began, t("started_at") .. "  " .. M.date(first) } }
     if view.busy then
-        local text = elapsed and length(elapsed) or "—"
+        local text = elapsed and M.length(elapsed) or "—"
         values[2] = { t("status_running"), text, t("status_running") .. "  " .. text }
     elseif elapsed then
-        values[2] = { t("facts_duration"), length(elapsed), t("ended_at") .. "  " .. M.date(finished) }
+        values[2] = { t("facts_duration"), M.length(elapsed), t("ended_at") .. "  " .. M.date(finished) }
     else
         local label = session.finished and t("ended_at") or t("updated_at")
-        values[2] = { label, header_time(finished), label .. "  " .. M.date(finished) }
+        local text, other = M.brief(finished)
+        dated = dated or other
+        values[2] = { label, text, label .. "  " .. M.date(finished) }
     end
     -- The conversation lasts from its first message to its latest activity, or to now while a task runs.
     local newest = view.busy and os.time() or math.max(finished, messages[#messages].at or 0)
-    local lasted = length(math.max(0, newest - first) * 1000)
-    values[3] = { t("last_reply"), header_time(last), t("last_reply") .. "  " .. M.date(last) }
+    local lasted = M.length(math.max(0, newest - first) * 1000)
+    local replied, other = M.brief(last)
+    values[3] = { t("last_reply"), replied, t("last_reply") .. "  " .. M.date(last) }
     values[4] = { t("facts_span"), lasted, t("facts_span_tip", M.date(first), M.date(newest), lasted) }
     local trigger = view.compact_percent or math.floor(require("yaca.agent.compact").TRIGGER * 100 + 0.5)
     local compactions = session.compactions or 0
@@ -177,6 +188,12 @@ local function facts(view, session, messages, elapsed)
         native.ui_text(row.value, values[i][2])
         native.ui_tip(row.key, values[i][3])
         native.ui_tip(row.value, values[i][3])
+    end
+    -- Dates need more room than times. The columns change only when the first date appears or the last one goes.
+    dated = dated or other
+    if (view.fact_dates or false) ~= dated then
+        view.fact_dates = dated
+        if view.relayout then view.relayout() end
     end
 end
 
@@ -299,6 +316,48 @@ function M.mount(view)
     M.sync(view)
 end
 
+-- Milliseconds without anything from the service after which the status bar says so.
+local QUIET = 30000
+-- Milliseconds before the wait for the first output is named, so that a quick model does not make the status flicker.
+local SETTLE = 3000
+
+-- Describe what the running task waits for.
+--@param view table Chat page during a task.
+--@param state string Status set by the controller.
+--@return string Status with the progress of a summary and with the time since the service was last heard of.
+--@return integer|nil Milliseconds of the summary, which replace those of the task.
+function M.waiting(view, state)
+    local progress, request, now = view.compacting, view.request, native.now_ms()
+    if progress and state == t("compacting") then
+        local elapsed = (now - progress.tick) & 0xffffffff
+        if progress.written > 0 then state = t("compacting_written", progress.written)
+        elseif progress.last > 0 then state = t("compacting_thinks")
+        else state = t("compacting_waits", require("yaca.agent.compact").amount(progress.tokens)) end
+        local quiet = elapsed - progress.last
+        if progress.last > 0 and quiet >= QUIET then state = t("quiet", state, quiet // 1000) end
+        return state, elapsed
+    end
+    if request and not request.done and state == t("thinking") then
+        local waited = (now - request.tick) & 0xffffffff
+        local quiet = waited - (request.last or 0)
+        local amount = require("yaca.agent.compact").amount
+        -- A slow model must look different from a dead one: name what it does and let a number grow.
+        if request.first then
+            if (request.estimate or 0) >= 1 then
+                state = t("model_" .. (request.kind or "text"), amount(math.floor(request.estimate)))
+            end
+        elseif waited >= SETTLE then
+            local tokens = view.session and view.session.last_input
+            state = tokens and tokens > 0 and t("model_reads", amount(tokens)) or t("model_waits")
+        end
+        if quiet >= QUIET then
+            local others = not request.first and request.peers and request.peers() or 0
+            state = others > 0 and t("quiet_shared", state, quiet // 1000, others) or t("quiet", state, quiet // 1000)
+        end
+    end
+    return state
+end
+
 -- Paint measured task progress and cumulative usage without continually re-laying out the page.
 --@param view table Chat page with an attached session.
 --@return nil No return value.
@@ -320,10 +379,17 @@ function M.refresh(view)
         end
     end
     local elapsed = view.busy and view.started and ((native.now_ms() - view.started) & 0xffffffff) or session.elapsed
-    local time = elapsed and t("elapsed_seconds", elapsed // 1000) or ""
+    local time = elapsed and M.length(elapsed) or ""
     local status = view.busy and "running" or session.state or "done"
     if #messages > 0 then facts(view, session, messages, elapsed) end
     local state = view.state_text or ""
+    if view.busy then
+        local own
+        state, own = M.waiting(view, state)
+        if own then time = M.length(own) end
+        -- The selector already shows the model of the next message.
+        if view.later then time = time .. "  ·  " .. t("model_later", view.answering, view.later) end
+    end
     if #messages > 0 and time ~= "" then
         if not view.busy and state == t("ready") then state = t("status_" .. status) end
         state = state .. "  ·  " .. time

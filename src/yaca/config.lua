@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-26
+Date: 2026-12-29
 File: config.lua
 Description: Locates the portable data folder next to yaca.exe and loads or saves __yaca__/config.ini as a typed settings table.
 ]]
@@ -25,6 +25,8 @@ M.MAX_CONNECTIONS = 128
 M.REVIEW_SECONDS = 36
 -- Compaction starts when a request is estimated to fill this share of the context window, in percent.
 M.COMPACT_PERCENT = 75
+-- Model replies in one turn. Only a hand-written line in the file changes it.
+M.MAX_STEPS = 300
 M.LIMITS = { context_window = { 4096, 10000000 }, max_tokens = { 0, 1000000 }, timeout = { 10, 3600 },
     review_seconds = control.bounds.review_seconds, compact_percent = control.bounds.compact_percent,
     recent_limit = { 1, 100 }, log_size = { 1, 1024 }, lua_timeout = { 1, 1800 }, lua_budget = { 1, 1000 },
@@ -84,6 +86,15 @@ local function integer(document, section, key, default, minimum, maximum)
     local value = math.tointeger(tonumber(ini.get(document, section, key) or ""))
     if not value or value < minimum or value > maximum then return default end
     return value
+end
+
+-- Read the number of model replies that one turn may take.
+--@param document table INI document.
+--@return integer Limit chosen in the file, by default M.MAX_STEPS.
+local function max_steps(document)
+    local value = integer(document, "Agent", "MaxSteps", M.MAX_STEPS, 1, 1000)
+    -- 80 was the default at first and was written into every file, whether or not anybody had chosen it.
+    return value == 80 and M.MAX_STEPS or value
 end
 
 M.connection_fields = { protocol = "Protocol", endpoint = "Endpoint", model = "Name", api_key = "ApiKey", effort = "Effort",
@@ -324,7 +335,7 @@ local function read_settings(data_dir, document, source)
         alternatives = {},
         user_rules = profiles.matrix("user", rules),
         user_prompt = (ini.get(document, "Permission.User", "SystemPrompt") or ""):gsub("%%0A", "\n"):gsub("%%25", "%%"),
-        max_steps = integer(document, "Agent", "MaxSteps", 300, 1, 1000),
+        max_steps = max_steps(document),
         review_seconds = integer(document, "Agent", "ReviewSeconds", M.REVIEW_SECONDS, table.unpack(M.LIMITS.review_seconds)),
         compact_percent = integer(document, "Agent", "CompactPercent", M.COMPACT_PERCENT, table.unpack(M.LIMITS.compact_percent)),
         workspace = read_workspace(util.trim(ini.get(document, "Agent", "Workspace") or ""),
@@ -499,7 +510,9 @@ function M.save(settings, fill, preferences_only)
         ini.set(document, "Input", "Priority", table.concat(settings.order, ","))
         for _, key in ipairs(profiles.axes) do ini.set(document, "Permission.User", key, settings.user_rules[key]) end
         ini.set(document, "Permission.User", "SystemPrompt", (util.lf(settings.user_prompt):gsub("%%", "%%25"):gsub("\n", "%%0A")))
-        ini.set(document, "Agent", "MaxSteps", settings.max_steps)
+        if settings.max_steps ~= M.MAX_STEPS or ini.get(document, "Agent", "MaxSteps") then
+            ini.set(document, "Agent", "MaxSteps", settings.max_steps)
+        end
         ini.set(document, "Agent", "ReviewSeconds", settings.review_seconds or M.REVIEW_SECONDS)
         if (settings.compact_percent or M.COMPACT_PERCENT) ~= M.COMPACT_PERCENT or ini.get(document, "Agent", "CompactPercent") then
             ini.set(document, "Agent", "CompactPercent", settings.compact_percent or M.COMPACT_PERCENT)

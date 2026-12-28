@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-26
+Date: 2026-12-29
 File: model.lua
 Description: Runs one streamed model call for either protocol: builds the request, feeds the SSE stream to the protocol adapter, forwards live deltas and returns the final reply or a readable error.
 ]]
@@ -35,6 +35,13 @@ local function retry_delay(response)
     local seconds = tonumber(value:match("^%s*(%d+)%s*$"))
     if seconds and seconds <= M.RETRY_AFTER then return math.tointeger(seconds) end
     return nil
+end
+
+-- Tell a server that has lost the model behind it from a service that answers with an error itself.
+--@param status integer HTTP status of a failed request.
+--@return string "gateway" for 502, 503 and 504, otherwise "service".
+function M.failure_kind(status)
+    return status >= 502 and status <= 504 and "gateway" or "service"
 end
 
 -- Recognize an overloaded or failing service from the error it reports inside a successful stream.
@@ -85,7 +92,8 @@ end
 --@return table|nil Reply with text, tool_calls, stop_reason and usage.
 --@return string|nil Error message, or "cancelled".
 --@return integer|nil Minimum wait in seconds for a safe retry, otherwise nil. No tool of the failed reply has run.
---@return string|nil Kind of a retryable failure: "network", "service" or "reply" for an unusable answer.
+--@return string|nil Kind of a retryable failure: "network", "gateway" when a server in between cannot reach the service,
+-- "service" or "reply" for an unusable answer.
 --@effect Sends the conversation to the configured model service. Drops signed thinking the service refuses.
 function M.complete(model, system, messages, tools, hooks)
     local adapter = M.PROTOCOLS[model.protocol]
@@ -145,7 +153,7 @@ function M.complete(model, system, messages, tools, hooks)
         local status = partial and partial.status or 0
         if status ~= 0 and status ~= 200 then
             return nil, string.format("HTTP %d: %s", status, diagnostic(model, adapter.error_message(partial.body) or err)),
-                retry_delay(partial), "service"
+                retry_delay(partial), M.failure_kind(status)
         end
         -- Nothing of an unfinished reply is kept or run, so a broken connection may always be tried again.
         return nil, diagnostic(model, err), partial and (partial.unsent or partial.lost) and 0 or nil, "network"
@@ -180,7 +188,7 @@ function M.complete(model, system, messages, tools, hooks)
                 end
             end
         end
-        return nil, string.format("HTTP %d: %s", response.status, diagnostic(model, message)), retry_delay(response), "service"
+        return nil, string.format("HTTP %d: %s", response.status, diagnostic(model, message)), retry_delay(response), M.failure_kind(response.status)
     end
     if mode == "json" then
         local ok, issue = pcall(adapter.single, state, table.concat(chunks), emit)

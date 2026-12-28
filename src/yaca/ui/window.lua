@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-26
+Date: 2026-12-29
 File: window.lua
 Description: Outer window commands and independent chat pages with a welcome view, RichEdit transcript, workspace, mode buttons and a task editor.
 ]]
@@ -305,6 +305,11 @@ function M.create(tab, handlers)
     self.workspace_path = kit.create("label", root, { ellipsis = true, muted = true })
     -- Reserve two rows for each of five optional columns, in order of reading priority.
     self.facts = {}
+    -- Give the header columns new widths.
+    --@param none Captures this page.
+    --@return nil No return value.
+    --@effect Lays the page out again.
+    self.relayout = function() if not self.arranging then M.layout(self) end end
     for i = 1, 10 do
         self.facts[i] = { key = kit.create("label", root, { small = true, muted = true }),
             value = kit.create("label", root, { small = true, end_ellipsis = true }) }
@@ -507,10 +512,12 @@ end
 -- Measure the header columns for the current font and language. The samples cover the widest usual
 -- values, so the columns keep their places while a task runs.
 --@param facts table Ten caption and value label pairs, two per column.
+--@param dates boolean|nil Whether a time of another day is shown, which needs room for the date.
 --@return table Caption width of each column in logical units.
 --@return table Value width of each column in logical units.
-local function fact_widths(facts)
-    local clock = appearance.clock(720, timeline.prefs.clock12, 0)
+local function fact_widths(facts, dates)
+    local clock = dates and "00-00 " .. appearance.clock(720, timeline.prefs.clock12)
+        or appearance.clock(720, timeline.prefs.clock12, 0)
     local captions = {
         { "started_at", "facts_duration", "ended_at", "updated_at", "status_running" }, { "last_reply", "facts_span" },
         { "facts_context", "facts_compactions" }, { "facts_steps", "facts_messages" }, { "facts_tokens", "facts_xml" },
@@ -558,7 +565,7 @@ local function arrange(self)
     local key_width, value_width, columns, stamp_width, column_gap = {}, {}, 0, 0, 12
     if not self.welcome then
         local available = action_left - left - inset - 145
-        key_width, value_width = fact_widths(self.facts)
+        key_width, value_width = fact_widths(self.facts, self.fact_dates)
         for i, space in ipairs(value_width) do
             local total = stamp_width + key_width[i] + 7 + space + (i > 1 and column_gap or 0)
             if total > available then break end
@@ -718,7 +725,12 @@ end
 --@return nil No return value.
 --@effect Commits changed controls at the end of the synchronous calculation.
 function M.layout(self)
+    local dates = self.fact_dates
+    self.arranging = true
     native.ui_layout(self.page, arrange, self)
+    -- Filling in the header can reveal that a date needs more room than the time before it.
+    if self.fact_dates ~= dates then native.ui_layout(self.page, arrange, self) end
+    self.arranging = nil
 end
 
 -- Update this document's heading and resume action.
@@ -882,7 +894,7 @@ function M.truncate(self, position)
     self.pending_newlines = nil
     if position == 0 then
         self.speakers, self.thoughts, self.last_role, self.step, self.after_step, self.waiting_reply = {}, {}, nil, nil, nil, nil
-        self.shown_first = nil
+        self.shown_first, self.spoken_model, self.spoken_day = nil, nil, nil
     end
     local blocks = self.blocks
     if blocks then
@@ -1112,9 +1124,10 @@ end
 --@param who string "user" or "assistant".
 --@param delivery string|nil User delivery choice for a message submitted during another task.
 --@param item table Message record or temporary entry for a live response.
+--@param model string|nil Name of the model to add when another one wrote the replies before.
 --@return nil No return value.
 --@effect Changes the transcript.
-function M.speaker(self, who, delivery, item)
+function M.speaker(self, who, delivery, item, model)
     if self.replaying and #self.replaying > 0 or native.ui_rich_length(self.transcript) > 0 then M.append(self, "\n") end
     local name = t(who == "user" and "you" or "assistant")
     local rail = who == "user" and ink.rail or nil
@@ -1122,12 +1135,16 @@ function M.speaker(self, who, delivery, item)
     self.speakers[#self.speakers + 1] = item
     self.last_role = who
     if who == "user" then self.waiting_reply = nil end
-    local when = timeline.when(item.at)
+    -- A window can stay open past midnight. The first message of a new day names it.
+    local day = item.at and os.date("%Y-%m-%d", item.at)
+    local when = timeline.when(item.at, nil, day and self.spoken_day and day ~= self.spoken_day)
+    self.spoken_day = day or self.spoken_day
     -- With the right-aligned preference the time is painted at the end of the line, not inserted as text.
     local right = timeline.prefs.stamp_right == true
     local parts = { { name, { bold = true, color = M.COLORS[who], action = #self.speakers, rail = rail,
         stamp = right and when or nil } } }
     if when and not right then parts[#parts + 1] = { "   " .. when, { color = ink.muted, scale = 86, rail = rail } } end
+    if model then parts[#parts + 1] = { "   " .. model, { color = ink.muted, scale = 86 } } end
     if delivery then
         local colors = { guide = ink.sky, insert = ink.orange, queue = ink.purple }
         parts[#parts + 1] = { "   " .. t("input_" .. delivery), { bold = true, scale = 86, color = colors[delivery], rail = rail } }
@@ -1138,19 +1155,24 @@ function M.speaker(self, who, delivery, item)
 end
 
 -- Return the model's block at the end of the transcript, opening one unless the previous block is already its own.
--- Consecutive replies of one turn share a label, so text, steps and the final answer read as one response.
+-- Consecutive replies of one turn share a label, so text, steps and the final answer read as one response. A reply of
+-- another model than before opens a new block, whose label names it.
 --@param self table Chat view.
 --@param at integer|nil Time of the first reply in a new block.
+--@param model string|nil Model of a saved reply, by default the one that is answering.
 --@return table View-only block record holding the joined text, latest metrics and model.
 --@effect May add a speaker label.
-local function reply_block(self, at)
-    if self.last_role ~= "assistant" then
+local function reply_block(self, at, model)
+    model = model or self.waiting_reply and self.waiting_reply.model or not self.replaying and self.answering or nil
+    local other = model and self.spoken_model and model ~= self.spoken_model
+    self.spoken_model = model or self.spoken_model
+    if self.last_role ~= "assistant" or other then
         -- A reply made only of tool calls lends its time and metrics to the label its first step opens.
         local waiting = self.waiting_reply or {}
         local stamp = at or waiting.at
         if not stamp and not self.replaying then stamp = os.time() end
         M.speaker(self, "assistant", nil, { role = "assistant", content = "", at = stamp,
-            metrics = waiting.metrics, model = waiting.model })
+            metrics = waiting.metrics, model = waiting.model }, other and model or nil)
     end
     self.waiting_reply = nil
     return self.speakers[#self.speakers]
@@ -1323,7 +1345,7 @@ function M.end_reply(self, text, reply)
         if text == "" then
             -- A reply made only of tool calls opens its block with the first step, never as an empty label.
             if reply and reply.tool_calls and #reply.tool_calls > 0 then
-                if self.last_role == "assistant" then absorb(self.speakers[#self.speakers], "", reply.metrics, reply.model)
+                if self.last_role == "assistant" and (not reply.model or reply.model == self.spoken_model) then absorb(self.speakers[#self.speakers], "", reply.metrics, reply.model)
                 else self.waiting_reply = { at = reply.at, metrics = reply.metrics, model = reply.model } end
             end
             return
@@ -1594,6 +1616,10 @@ end
 --@effect Extends the transcript and its speakers, code blocks and pictures.
 local function replay(self, messages, first, stop)
     local proposed = {}
+    self.spoken_model = nil
+    for i = first - 1, 1, -1 do
+        if messages[i].model then self.spoken_model = messages[i].model break end
+    end
     for i = first, stop do
         local message = messages[i]
         if message.role == "user" then
@@ -1603,7 +1629,7 @@ local function replay(self, messages, first, stop)
                 if message.content ~= "" and self.last_role == "assistant" and self.after_step then
                     M.append(self, " \n", { scale = 45 })
                 end
-                absorb(reply_block(self, message.at), message.content, message.metrics, message.model)
+                absorb(reply_block(self, message.at, message.model), message.content, message.metrics, message.model)
             end
             if message.content ~= "" then
                 self.after_step = nil
@@ -1668,7 +1694,7 @@ function M.load_earlier(self)
     local messages, first, last = scrollback.earlier(self)
     if not messages or not self.blocks then return end
     local keys = { "speakers", "codes", "pictures", "blocks", "stream", "step", "last_role", "after_step",
-        "waiting_reply", "pending_newlines" }
+        "waiting_reply", "pending_newlines", "spoken_model", "spoken_day" }
     local below = {}
     for _, key in ipairs(keys) do below[key], self[key] = self[key], nil end
     self.speakers, self.codes, self.pictures, self.blocks = {}, {}, {}, {}

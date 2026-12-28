@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-22
+Date: 2026-12-28
 File: recovery.lua
 Description: Verify archival consent, untouched XML, local repair draft creation and an explicitly requested loopback conversation from a recovery window.
 ]]
@@ -116,7 +116,7 @@ f.case("Unreadable XML repair chat", function(root, data)
     local shown = op(f.control(dialog, "Edit"), "text")
     assert(op(f.control(dialog, "Button", "New chat and send"), "point", 1) == 1)
     local peer, request = f.request()
-    local value = request.messages[#request.messages].content
+    local value = f.said(request.messages[#request.messages].content)
     assert(value == require("yaca.util").lf(shown) and value:find("context.lua", 1, true))
     assert(not value:find("PRIVATE_RECOVERY_MARKER", 1, true))
     f.answer(peer, f.stream("openai", "CHECK_ONLY"))

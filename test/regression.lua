@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-27
+Date: 2026-12-29
 File: regression.lua
 Description: Run isolated Win32 checks serially against a matched package and display host. Publish per-case logs, replay commands and a machine-readable verdict even if another case fails.
 ]]
@@ -60,7 +60,7 @@ for _, lang in ipairs({ "zh light 790x620x96", "en dark 860x610x120" }) do
     add("settings-" .. lang:sub(1, 2), "全部设置分类及模型表单", "display",
         "settings_layout", lang, "exceptions\t0")
 end
-add("tabs", "拖动排序、切换、源码与预览返回", "private", "tabs", "", "View code/text pages through a large file PASS")
+add("tabs", "拖动排序、切换、源码与预览返回", "private", "tabs", "", "Blank new chats PASS")
 add("scroll", "流式答复和长文滚动定位", "private", "scroll", "", "Read notices during loading PASS")
 add("thinking", "展开思考、时间及消息操作", "private", "timeline", "", "Conversation timing and disclosure PASS")
 add("guide", "中英文导引看图、返回与滚动换页", "private", "illustration", "", "Illustration round trip en PASS")
@@ -81,7 +81,17 @@ add("transport", "旧系统 HTTP 和模型流式调用", "private", "transport",
 add("queued-model", "排队任务使用已确认的连接", "desktop", "exequeue", "", "queued route PASS")
 add("argument-budget", "两种协议的大参数保存后可重开", "desktop", "exebroad", "", "Both protocols reopened PASS", 150)
 add("guard-backup", "原件损坏时保留可读备份", "desktop", "backup_integrity", "", "Readable backup PASS")
+add("compacting", "换模型后的压缩提示、进度、停止与服务失败", "desktop", "compacting", "", "Stopped and failed compaction PASS", 120)
+-- Every case runs in a job of this runner. Before Windows 8 jobs do not nest, so the program under test gets none.
+local info = native.sys_info()
+add("crash", "压缩、答复、命令和保存中强制结束后的恢复", "desktop", "crash",
+    (info.major < 6 or info.major == 6 and info.minor < 2) and "outer" or "", "Forced end while saving PASS", 180)
 add("long-chat", "长对话连续上滚与加载更多，原文、草稿与请求视图一致", "desktop", "long_chat", "", "Long conversation scrolling PASS", 150)
+add("menus", "空白、进行中和已完成的对话中逐个执行菜单命令", "private", "menus", "", "Commands around a task PASS", 150)
+add("controls", "各页面上的每个按钮、选项、列表和输入框", "private", "controls", "", "Every control of the pages PASS", 420)
+add("features", "Git 记录、解压、起始页和复制的结果", "private", "features", "", "Start page and copying PASS", 120)
+add("restart", "重新启动后继续对话，数据文件夹来回迁移，恢复默认设置", "desktop", "relocate", "", "Defaults restored PASS", 150)
+add("outage", "断网、断流、代理或网关失去上游、对话文件被占用后自动继续", "desktop", "outage", "", "First message without a network PASS", 150)
 add("retry-guide", "重试前接收引导", "desktop", "retry_guide", "", "anthropic retry guide PASS")
 add("proxy-invalid", "无效代理阻止直连", "desktop", "proxy_guard", "", "Invalid proxy PASS")
 add("settings-tablet", "平板横屏设置与连接编辑器", "display", "settings_layout", "zh light 1366x720x96", "exceptions\t0")
@@ -93,6 +103,51 @@ end
 add("winpe-text", "缺少 RichEdit 时的纯文本会话", "desktop", "conversation_state", "plain", "Controller plain PASS")
 add("clipboard", "隔离剪贴板的位图粘贴与模型投递", "private", "clipboard", "", "private bitmap paste and delivery PASS")
 add("unit", "协议、权限、存储、提示音与报告判定", "unit", "run", "", "passed, 0 failed", 240)
+
+-- Scripts that need more time, or cover less common functions. They run with "extended" in place of a case, or by name.
+if only then
+    for _, row in ipairs({
+        { "cli", "重定向的命令行说明与三种访问级别", "desktop", "cli", "", "Redirected CLI discovery PASS" },
+        { "bookmarks", "标记对话的排序、筛选和原工作目录", "private", "bookmarks", "", "Bookmark layout and stable drag PASS", 90 },
+        { "code-copy", "代码块上的复制按钮", "private", "codecopy", "", "Code block copy action PASS" },
+        { "archives", "压缩包的读取与解压路径规则", "desktop", "codecs", "", "Static archive readers PASS", 90 },
+        { "app-actions", "模型调用程序自身功能", "desktop", "control", "", "Live application actions across tabs PASS", 120 },
+        { "app-targets", "审批期间切换页面后的操作对象", "desktop", "control_targets", "", "Application control rejects moved target PASS", 90 },
+        { "small-window", "小上下文模型的首次请求与结果裁剪", "desktop", "agent_contract", "", "anthropic small window 8192 PASS", 120 },
+        { "guards", "编辑器有改动时关闭和重启", "desktop", "guards", "", "Close and restart with a pending editor event PASS" },
+        { "numbers", "数字输入、步进按钮和滚轮", "private", "inputs", "", "Numeric input and wheel routing PASS", 90 },
+        { "stall", "连接已断但未关闭时，两分钟后重新请求", "desktop", "stall", "", "Silent connection PASS", 240 },
+        { "images", "图片选择、预览、移除与发送", "private", "pictures", "", "anthropic image message PASS", 120 },
+        { "key-guard", "密钥保护、密码错误、取消与重启后使用", "desktop", "protected", "", "Default Windows protection after restart PASS", 120 },
+        { "presets", "全部预设的模型表单", "private", "providers", "", "Kimi billing region and credential isolation PASS", 240 },
+        { "side-question", "随问窗口的键盘操作、历史与草稿", "private", "sideview", "", "Side answer history en PASS", 90 },
+        { "stop", "停止嵌套的 PowerShell", "desktop", "stop", "", "Stop during nested PowerShell PASS", 90 },
+        { "studio", "Lua 与命令行窗口、编辑器和解释器设置", "private", "studio", "", "Integrated Lua, editor and shell preferences PASS", 120 },
+        { "parallel", "多个对话同时进行、延后审批与随问", "private", "tasks", "", "anthropic /ask cancellation and isolation PASS", 120 },
+        { "commands", "输入框的命令补全", "private", "typing", "", "Pointer completion over welcome and transcript PASS", 90 },
+        { "workflow", "悬停操作、改名、选择备份与只读说明", "private", "workflow", "", "Hover actions, live rename, list selection and documentation PASS", 120 },
+        { "documents", "长文档与历史对话的加载、滚动和源码视图", "private", "reader", "", "Rich history replay PASS", 120 },
+        { "tables", "表格、中英混排与窄窗口", "display", "typography", "zh light", "right", 90 },
+        { "checkpoints", "后台保存、版本冲突、插入与停止", "private", "checkpoints", "", "Checkpoint conflict, insertion and stop PASS", 120 },
+        { "catalog", "大量对话的筛选与全选", "private", "catalog", "", "Large backup catalog PASS", 120 },
+        { "drawing", "缩放窗口、切换文档与流式滚动时的绘制", "private", "drawing", "", "Drawing and follow PASS", 120 },
+        { "interaction", "动画开启时的指针、换页与 GDI 数量", "private", "interaction", "", "Interactive paint and navigation PASS", 120 },
+        { "replay", "多轮对话重开与换色", "private", "replay", "", "Many-turn replay and palette PASS", 180 },
+        { "soak", "设置与文档反复开关", "private", "soak", "", "Document and property sheet endurance PASS", 240 },
+        { "roundtrip", "随机顺序的设置页与窗口尺寸", "private", "roundtrip", "", "Seeded property navigation PASS", 240 },
+    }) do
+        add(table.unpack(row))
+        cases[#cases].extended = true
+    end
+end
+
+-- Tell whether a case belongs to this run.
+--@param row table Registered case.
+--@return boolean True for the named case, or for one of the group that was asked for.
+local function selected(row)
+    if only == "extended" then return row.extended == true end
+    return not only or row.id == only
+end
 
 local results = json.array({})
 local report = { run = run, program = program, filter = only, results = results, total = #cases, passed = 0, failed = 0 }
@@ -117,12 +172,11 @@ end
 --@error Rejects ambiguous scripts, stale builds, missing files or unknown test names.
 local function preflight()
     assert(not arg[3] and (program == "build/out/yaca.exe" or program == "build/candidate/yaca.exe"),
-        "Usage: build/host/lua.exe test/regression.lua build/out/yaca.exe [case-id]")
+        "Usage: build/host/lua.exe test/regression.lua build/out/yaca.exe [case-id|extended]")
     if only then
-        local found
-        for _, row in ipairs(cases) do if row.id == only then found = true end end
-        assert(found, "Unknown case " .. only)
-        report.total = 1
+        report.total = 0
+        for _, row in ipairs(cases) do if selected(row) then report.total = report.total + 1 end end
+        assert(report.total > 0, "Unknown case " .. only)
     end
     local receipt = program:gsub("yaca%.exe$", "regression.sha256")
     local expected = {}
@@ -201,7 +255,7 @@ local function check(row, image, result)
 end
 
 -- Run the selected plan in order. Continue after a failure and make every unverified case visible.
---@param none Uses the fixed catalog, optional exact case id and a unique report directory.
+--@param none Uses the fixed catalog, an optional case id or group and a unique report directory.
 --@return nil No return value.
 --@effect Writes report.json, summary.txt and per-case logs, then exits with a failing code unless all pass.
 --@error Propagates preflight or report errors to the suite failure handler.
@@ -212,7 +266,7 @@ local function run_checks()
     print(system, "Report " .. folder .. "/report.json  SHA256 " .. report.sha256)
     local lines = { system, "SHA256 " .. report.sha256 }
     for _, row in ipairs(cases) do
-        if not only or only == row.id then
+        if selected(row) then
             local label = row.id .. "  " .. row.title .. "  " .. row.args
             local result = { id = row.id, title = row.title, args = row.args, script = row.script,
                 state = "RUNNING", log = folder .. "/" .. row.id .. ".log", replay = command .. " " .. row.id }

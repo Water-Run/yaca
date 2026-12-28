@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-27
+Date: 2026-12-29
 File: tool_process.lua
 Description: Exercise regular expression search, command validation, bounded process output, metadata of edited files and the independent review request on a real event loop, in a disposable directory without network access.
 ]]
@@ -122,12 +122,12 @@ test("search of large files", function()
         assert(native.fs_write(util.join(place, "a.log"), table.concat(lines, "\r\n") .. "\r\n"))
         local text = search(4096, { path = "a.log", query = "needle" })
         assert(text:find("a.log:150: needle 150\n[700 more matches are left out here. The last 150 follow.]\na.log:851: needle 851\n", 1, true)
-            and text:find("a.log:1000: needle 1000$"), text)
+            and text:find("a.log:1000: needle 1000\n[1000 matching lines]", 1, true), text)
         text = search(4096, { path = ".", query = "needle" })
         assert(text:find("a.log:300: needle 300\n[stopped after 300 matches; narrow the search]", 1, true), text)
         assert(native.fs_write(util.join(place, "a.log"), table.concat(lines, "\n", 1, 151)))
         text = search(4096, { path = "a.log", query = "needle" })
-        assert(text:find("a.log:150: needle 150\na.log:151: needle 151$"), text)
+        assert(text:find("a.log:150: needle 150\na.log:151: needle 151\n[151 matching lines]", 1, true), text)
         -- Below a folder a large text is named, a large binary file is only counted.
         assert(native.fs_write(util.join(place, "big.log"), ("x"):rep(tools.SEARCH_BYTES) .. "\nneedle at the end"))
         assert(native.fs_write(util.join(place, "big.bin"), ("\0x"):rep(tools.SEARCH_BYTES)))
@@ -190,6 +190,7 @@ test("search looks for bytes first", function()
                 if found then rows[#rows + 1] = "a.log:" .. number .. ": " .. util.trim(line) end
             end
             local usual, expected = fsx.PIECE, #rows > 0 and table.concat(rows, "\n") or "No matches."
+            if #rows > 5 then expected = expected .. "\n[" .. #rows .. " matching lines]" end
             local describe, system = native.sys_info, native.sys_info()
             -- A search for Chinese text must read all lines on a system with one of two other code pages, here in the last run.
             system.acp = 950
@@ -284,7 +285,7 @@ test("search looks for bytes first", function()
         assert(native.fs_write(util.join(place, "a.log"), native.text_ansi(table.concat(lines, "\r\n"))))
         text = tools.search.run(here, { path = "a.log", query = "N=" })
         assert(utf8.len(text) and text:find("\na.log:150: n=150 断电\n[100 more matches are left out here. The last 150 follow.]\na.log:251: n=251 断电\n", 1, true)
-            and text:find("\na.log:400: n=400 断电$") and text:find("\na.log:399: n=399 断电 断电[断电 ]+ …\n"), text:sub(-900))
+            and text:find("\na.log:400: n=400 断电\n[400 matching lines]", 1, true) and text:find("\na.log:399: n=399 断电 断电[断电 ]+ …\n"), text:sub(-900))
         -- Whether the encoding in the call fits is a matter of the piece a line comes from, not of the last piece.
         for index = 1, 400 do lines[index] = "n=" .. index .. " 斷電" end
         assert(native.fs_write(util.join(place, "a.log"), codec.encode(table.concat(lines, "\r\n") .. "\r\n", "Big5") .. ("了\r\n"):rep(200)))
@@ -314,7 +315,8 @@ test("search results in name order", function()
     drive(function()
         local place = { workspace = tree, cancelled = running, set_canceller = ignore }
         local text = tools.search.run(place, { query = "needle" })
-        equal(text:gsub(":1: needle", ""), "a.txt\nb.txt\nC.txt\nearly\\x.txt\nearly\\deep\\w.txt\nsub\\y.txt\nsub\\z.txt")
+        equal(text:gsub(":1: needle", ""), "a.txt\nb.txt\nC.txt\nearly\\x.txt\nearly\\deep\\w.txt\nsub\\y.txt\nsub\\z.txt\n"
+            .. "[7 matching lines in 7 files: a.txt 1, b.txt 1, C.txt 1, early\\x.txt 1, early\\deep\\w.txt 1, sub\\y.txt 1, sub\\z.txt 1]")
         text = tools.search.run(place, { query = "*.txt", mode = "name" })
         equal(text:gsub("    7 B", ""), "a.txt\nb.txt\nC.txt\nearly\\x.txt\nearly\\deep\\w.txt\nsub\\y.txt\nsub\\z.txt")
     end)
@@ -491,6 +493,11 @@ test("long and mixed process output", function()
         assert(not text:find("\239\191\189", 1, true), "damaged character at the cut")
         text = tools.exec.run(context, { command = "type mixed.txt" })
         assert(text:find("纯文本行", 1, true) and text:find("末行", 1, true), text)
+        -- A command that waits for a window says how to go on without it, one that printed something does not.
+        text, failed = tools.exec.run(context, { command = "ping -n 5 127.0.0.1 >nul", timeout = 1 })
+        assert(failed and text:find('start "" "program.exe"', 1, true), text)
+        text, failed = tools.exec.run(context, { command = "echo begun & ping -n 5 127.0.0.1 >nul", timeout = 1 })
+        assert(failed and not text:find("program.exe", 1, true), text)
         -- A process started by the command may keep the pipe open after the command ended.
         tick = native.now_ms()
         text = tools.exec.run(context, { command = "start /b ping -n 4 127.0.0.1 >nul & echo parent done", timeout = 30 })
@@ -640,6 +647,10 @@ test("script module notes", function()
     equal(tools.lua.run(context, { code = "print(require('fs') == fs, pcall(require, 'io.x'))" }):match("^true\tfalse") ~= nil, true)
     text, failed = tools.lua.run(context, { code = 'for _, f in ipairs(fs.list(".")) do print(f.title:match("x")) end' })
     assert(failed and text:find("[usage] fs:", 1, true) and text:find("not of strings", 1, true), text)
+    local tick = native.now_ms()
+    text, failed = tools.lua.run(context, { code = 'sleep(0.4) print("rested") print(pcall(sleep, "1"))' })
+    local waited = (native.now_ms() - tick) & 0xffffffff
+    assert(not failed and text:find("rested\nfalse", 1, true) and waited >= 380 and waited < 2000, text .. waited)
     text, failed = tools.lua.run(context, { code = 'require("csv").read("a")' })
     assert(failed and text:find("[usage] csv:", 1, true) and not text:find("[usage] fs:", 1, true), text)
 end)

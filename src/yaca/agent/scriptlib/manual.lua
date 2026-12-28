@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-26
+Date: 2026-12-28
 File: manual.lua
 Description: Short reference of the helpers and bundled modules offered to the model's Lua scripts. A script prints an entry with help(name), and a failed script receives the entries it used, so the system prompt need not carry them.
 ]]
@@ -43,7 +43,9 @@ read(path[, member[, limit]]) returns the bytes of a member, with a limit the fi
 version}, where imports is a list of {dll, functions, delay}, exports a list of names, and version holds FileVersion,
 ProductName, CompanyName and so on.]=],
     win = [=[Read-only, sizes in bytes, times in epoch seconds. processes() returns a list of {pid, ppid, name, threads, priority}
-with path, memory, private, cpu (seconds) and start where this account may look. services([drivers]) returns a list of
+with path, memory, private, cpu (seconds) and start where this account may look. windows([pid]) lists the open windows from front
+to back as {title, class, pid, x, y, width, height, minimized, enabled, foreground, texts}: texts holds what the controls of a message box say,
+buttons included, and with a pid those of every window of that process. services([drivers]) returns a list of
 {name, display, kind, state, start, pid, path, account, depends}: state is "running", "stopped" and so on, start is "auto", "demand",
 "disabled", "boot" or "system", depends lists the names of services that it needs. events(log[, {max=50, since=, before=,
 level="error,warning", source=, id=}]) returns the newest first as {time, date, level, type, source, id, message, strings, category, computer,

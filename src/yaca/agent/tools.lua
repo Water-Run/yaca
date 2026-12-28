@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-27
+Date: 2026-12-29
 File: tools.lua
 Description: The agent's tools (list, read, search, write, edit, rename, delete, exec, lua): JSON schemas sent to the model, the paths each call touches for permission checks, a human description for approval prompts, and the implementations.
 ]]
@@ -32,6 +32,64 @@ local function schema(properties, required)
         additionalProperties = false }
 end
 
+-- Values of a mode argument that other tools of this kind have in place of append: true adds, false replaces.
+local MODES = { append = true, a = true, overwrite = false, write = false, w = false, create = false, replace = false }
+
+-- Names that models give to a required argument when they mix up two tools or remember those of another program.
+local ALIASES = { code = { "command", "script" }, command = { "code", "cmd" }, path = { "file_path", "filename", "file" } }
+
+-- Put a value given under a common other name where the tool expects it.
+--@param parameters table Schema of the tool.
+--@param args table Decoded arguments.
+--@return boolean True when an argument has a new name.
+--@effect Renames an argument only when the required one is missing and the tool has no parameter of the other name.
+-- Turns a mode with a known meaning into append, unless both are given and disagree.
+local function rename_arguments(parameters, args)
+    local changed = false
+    for _, name in ipairs(parameters.required) do
+        for _, other in ipairs(json.value(args[name]) == nil and ALIASES[name] or {}) do
+            if type(args[other]) == "string" and not parameters.properties[other] then
+                args[name], args[other] = args[other], nil
+                changed = true
+                break
+            end
+        end
+    end
+    local mode
+    if type(args.mode) == "string" and parameters.properties.append and not parameters.properties.mode then mode = MODES[args.mode:lower()] end
+    if mode ~= nil and (json.value(args.append) == nil or args.append == mode) then
+        args.append, args.mode, changed = mode or nil, nil, true
+    end
+    return changed
+end
+
+-- Name the arguments of a tool, the required ones first.
+--@param parameters table Schema of the tool.
+--@return string Names separated by commas.
+local function accepted(parameters)
+    local names, known = {}, {}
+    for _, name in ipairs(parameters.required) do names[#names + 1], known[name] = name, true end
+    local optional = {}
+    for name in pairs(parameters.properties) do if not known[name] then optional[#optional + 1] = name end end
+    table.sort(optional)
+    return table.concat(table.move(optional, 1, #optional, #names + 1, names), ", ")
+end
+
+-- Correct the argument names of new calls before they are saved, so that the page shows what runs and the model sees
+-- the right names in its next request.
+--@param reply table Completed model reply with an ordered tool_calls list.
+--@return nil No return value.
+--@effect Rewrites the arguments of calls with a mixed-up name. Replies returned to their service from original blocks
+-- stay unchanged.
+function M.settle(reply)
+    if type(reply.continuation) == "table" then return end
+    for _, call in ipairs(reply.tool_calls) do
+        local tool = M[call.name]
+        local args = type(tool) == "table" and tool.parameters and json.decode(call.arguments)
+        if json.is_object(args) and rename_arguments(tool.parameters, args) then call.arguments = json.encode(args) end
+    end
+end
+
 -- Check arguments against the same schemas used to advertise the tools to the model.
 --@param tool table Registered tool with a parameters schema and an optional check(args) for rules a schema cannot state.
 --@param encoded string JSON arguments assembled from the complete stream.
@@ -41,6 +99,7 @@ function M.arguments(tool, encoded)
     local args = json.decode(encoded ~= "" and encoded or "{}")
     if not json.is_object(args) then return nil, "Tool arguments must be a JSON object." end
     local parameters = tool.parameters
+    rename_arguments(parameters, args)
     for _, name in ipairs(parameters.required) do
         if json.value(args[name]) == nil then return nil, "Missing required argument: " .. name end
         if (name == "path" or name == "from" or name == "to") and args[name] == "" then
@@ -51,7 +110,9 @@ function M.arguments(tool, encoded)
         local field = parameters.properties[name]
         -- A small model at times adds a parameter of another tool and leaves it empty. That asks for nothing.
         local empty = value == json.null or not field and value == ""
-        if not field and not empty then return nil, "Unknown argument: " .. name end
+        if not field and not empty then
+            return nil, "Unknown argument: " .. name .. ". " .. tool.name .. " takes " .. accepted(parameters) .. "."
+        end
         if empty then
             args[name] = nil
         elseif field.type == "integer" then
@@ -688,6 +749,7 @@ M.search = {
         local place, half = display(context, root), M.SEARCH_MATCHES // 2
         local results, late, places, numbers, pending, large, total = {}, {}, {}, {}, {}, {}, 0
         local skipped, slow, interrupted, refused, reached = 0, 0, false, nil, nil
+        local tally, tallied = {}, {}
         local rest = sched.slices()
         -- Yield on wall time, including during a long single file or a tree of empty directories.
         --@param none Uses the current tool cancellation callback and time slice.
@@ -757,6 +819,8 @@ M.search = {
             --@effect Appends to the lists of this search.
             local function report(number, line, found, convert)
                 total = total + 1
+                if not tally[file] then tally[file], tallied[#tallied + 1] = 0, file end
+                tally[file] = tally[file] + 1
                 -- Most of the later matches are replaced by others, so only a long line is made ready for the result now. With an
                 -- encoding in the call the conversion depends on the piece as well and cannot wait.
                 if convert and (not single or total <= half or #line > 2000 or args.encoding) then
@@ -861,6 +925,15 @@ M.search = {
             results[#results + 1] = places[slot] and row(place, numbers[slot], line, places[slot]) or line
         end
         local text = #results > 0 and table.concat(results, "\n") or "No matches."
+        -- Give the counts of more than a few rows, or a model adds them up by eye.
+        if total > 5 and (single or #results < M.SEARCH_MATCHES) then
+            local counts = {}
+            if #tallied > 1 and #tallied <= 20 then
+                for _, file in ipairs(tallied) do counts[#counts + 1] = file .. " " .. tally[file] end
+            end
+            text = text .. string.format("\n[%d matching lines%s%s]", total, #tallied > 1 and " in " .. #tallied .. " files" or "",
+                #counts > 0 and ": " .. table.concat(counts, ", ") or "")
+        end
         local named, more = {}, 0
         for index, file in ipairs(large) do
             -- Photos, archives and the like are not worth a search of their own.
@@ -1314,6 +1387,11 @@ M.exec = {
         if not context.shell and inner and context.shells and context.shells[inner] and lower:find("%s%-c") then
             status = status .. "\n[There is a tool named " .. inner .. ". It takes this code as it is, without quoting it for cmd.exe.]"
         end
+        -- Without a job of its own the command has printed nothing but the notice about it.
+        if reason == "timeout" and (output == "" or output:find("^%s*%[No private job")) then
+            status = status .. "\n[A program with a window keeps the command waiting until it is closed. Start it with"
+                .. " start \"\" \"program.exe\" and check it in the next step. Give a long job a larger timeout.]"
+        end
         if loses_words(command) then
             status = status .. "\n[findstr loses matches when it looks for several words at once and one of them is not ASCII."
                 .. " The result is incomplete: repeat it with /i or /r.]"
@@ -1322,6 +1400,24 @@ M.exec = {
         return output .. "\n" .. status, code ~= 0 or reason ~= nil
     end,
 }
+
+-- Milliseconds from which the fastest PowerShell call of a turn counts as a slow start.
+local SLOW_START = 4000
+
+-- Tell the model once per turn that PowerShell starts slowly, so that it puts several checks into one call.
+--@param context table Tool context of the turn, which keeps the number of calls and the shortest duration.
+--@param elapsed integer Milliseconds the call has taken.
+--@return string Note for the end of the result, empty when there is nothing to say.
+--@effect Updates the figures in the context.
+local function start_note(context, elapsed)
+    local pace = context.shell_pace or { calls = 0, fastest = elapsed }
+    context.shell_pace = pace
+    pace.calls, pace.fastest = pace.calls + 1, math.min(pace.fastest, elapsed)
+    if pace.told or pace.calls < 3 or pace.fastest < SLOW_START then return "" end
+    pace.told = true
+    return "\n[PowerShell is slow to start on this computer: no call has taken less than " .. pace.fastest // 1000
+        .. " s. Put the remaining checks into as few calls as possible.]"
+end
 
 -- Build the PowerShell variants of exec, sharing its timeout, output and cancellation rules.
 --@param name string Discovered shell name.
@@ -1346,7 +1442,9 @@ local function shell_tool(name)
             local run = {}
             for key, value in pairs(context) do run[key] = value end
             run.shell, run.recode = shell, name == "powershell"
-            return M.exec.run(run, args)
+            local tick = native.now_ms()
+            local output, failed = M.exec.run(run, args)
+            return output .. start_note(context, (native.now_ms() - tick) & 0xffffffff), failed
         end,
     }
 end
@@ -1642,7 +1740,7 @@ end
 M.lua = {
     name = "lua",
     kind = "lua",
-    description = "Run one Lua 5.5 script for counting, parsing, log statistics, comparing files and structured data. Print a compact result. fs.read(path[, limit]) returns bytes, fs.write(path, bytes), fs.list(path) returns entries {name, path, size, mtime, dir}, fs.stat(path), fs.usage(path) returns the entries with the size of everything below them, largest first, to see what fills a disk, and its own size field is the total; paths are relative to the workspace or absolute. When extension libraries are enabled, the bundled modules can be used by name, with or without require(name), and help(name) prints how one works: sqlite (query or change SQLite databases; read-only unless opened with \"rw\"), regex (PCRE2), lpeg and re (PEG parsing), csv, json, xml, yaml, toml, ini, date (parse timestamps, differences), diff (unified diffs, apply patches), glob (recursive file search), archive (read zip, rar, tar, cab, iso, gz; write zip), pe (EXE and DLL imports, exports, versions), win (read-only: win.events(log, {since=, level=, id=}) for event logs, with more filters than Get-EventLog, win.startup() for what starts with Windows, with maker and memory, registry, processes, services, drives, battery and charging), http (web pages and downloads that resume, with its own TLS 1.3), net (DNS lookup, TCP port check), fmt (text tables, sizes), dump (readable nested tables), text (encodings, line endings), hash (md5, sha1, sha256, file digests), zlib (gzip), url, version, uuid, path and base64.",
+    description = "Run one Lua 5.5 script for counting, parsing, log statistics, comparing files and structured data. Print a compact result. fs.read(path[, limit]) returns bytes, fs.write(path, bytes), fs.list(path) returns entries {name, path, size, mtime, dir}, fs.stat(path), fs.usage(path) returns the entries with the size of everything below them, largest first, to see what fills a disk, and its own size field is the total; sleep(seconds) waits; paths are relative to the workspace or absolute. When extension libraries are enabled, the bundled modules can be used by name, with or without require(name), and help(name) prints how one works: sqlite (query or change SQLite databases; read-only unless opened with \"rw\"), regex (PCRE2), lpeg and re (PEG parsing), csv, json, xml, yaml, toml, ini, date (parse timestamps, differences), diff (unified diffs, apply patches), glob (recursive file search), archive (read zip, rar, tar, cab, iso, gz; write zip), pe (EXE and DLL imports, exports, versions), win (read-only: win.events(log, {since=, level=, id=}) for event logs, with more filters than Get-EventLog, win.startup() for what starts with Windows, with maker and memory, registry, processes, win.windows() for the open windows and the text of message boxes, services, drives, battery and charging), http (web pages and downloads that resume, with its own TLS 1.3), net (DNS lookup, TCP port check), fmt (text tables, sizes), dump (readable nested tables), text (encodings, line endings), hash (md5, sha1, sha256, file digests), zlib (gzip), url, version, uuid, path and base64.",
     parameters = schema({
         code = { type = "string", description = "Lua source code." },
         timeout = { type = "integer", description = "Seconds before the script is stopped, up to 1800. Raise it for downloads and large files." },
@@ -1689,6 +1787,19 @@ M.lua = {
             return script_path(context, path)
         end)
         environment.workspace = context.workspace
+        -- Wait without using the processor. Scripts that wait for a service would otherwise count in a loop.
+        --@param seconds number Time to wait. The time limit of the script still applies.
+        --@return nil No return value.
+        --@error Raises for a negative value or anything but a number.
+        environment.sleep = function(seconds)
+            assert(type(seconds) == "number" and seconds >= 0, "sleep needs a number of seconds")
+            local began, wanted = native.now_ms(), math.min(seconds, 1800) * 1000
+            while true do
+                local left = wanted - ((native.now_ms() - began) & 0xffffffff)
+                if left <= 0 then return end
+                native.fs_retry_wait(math.min(150, math.ceil(left)))
+            end
+        end
         environment._VERSION, environment._G = _VERSION, environment
         local failure, unseen, seeks = nil, {}, nil
         -- Remember why a function returned nothing. A script that goes on without a check fails later, where the reason

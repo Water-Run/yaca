@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-26
+Date: 2026-12-29
 File: app.lua
 Description: Application frame, independent conversation agents and embedded utility pages. Shared preferences propagate between turns while live permissions stay local to each chat.
 ]]
@@ -234,6 +234,38 @@ local function ready(chat)
     return false
 end
 
+-- Remember which connection answers, so that the page can tell it from the one chosen for the next message.
+--@param chat table Conversation whose settings are in use from now on.
+--@return nil No return value.
+--@effect Changes the names used by the status bar and by the heading of a reply.
+local function answering(chat)
+    chat.window.answering, chat.answering_key = chat.settings.model, catalog.key(chat.settings, true)
+end
+
+-- Compare the selector with the connection of the running task.
+--@param chat table Conversation page.
+--@return nil No return value.
+--@effect Names the later model in the status bar and in the hint of the selector while they differ.
+local function compare(chat)
+    local row, view, later = chat.connections and chat.connections[chat.choice_index], chat.window, nil
+    if row and chat.agent.running and chat.answering_key and catalog.key(row, true) ~= chat.answering_key then
+        later = row.model ~= view.answering and row.model or (row.label or "") ~= "" and row.label or nil
+    end
+    if view.later == later and view.later_from == view.answering then return end
+    view.later, view.later_from = later, view.answering
+    native.ui_tip(view.model, later and t("model_later_tip", view.answering, later) or t("tip_model"))
+end
+
+-- Tell at once that the next message starts with a summary, instead of leaving the user to wonder about the wait.
+--@param chat table Idle conversation with a newly applied model.
+--@return nil No return value.
+--@effect May add a notice to the transcript.
+local function foretell(chat)
+    local room = chat.settings.context_window
+    if not compact.needed(chat.session, room, 0, compact.trigger(chat.settings)) then return end
+    window.notice(chat.window, t("model_compacts", chat.settings.model, compact.amount(room), compact.amount(compact.load(chat.session, 0))))
+end
+
 -- Assign a model to one chat without reordering the saved connection list.
 --@param chat table Originating chat.
 --@param index integer One-based combo selection.
@@ -247,18 +279,23 @@ local function choose_model(chat, index)
         return
     end
     if index == chat.choice_index then chat.choice = selected return end
-    if chat.agent.running and native.ui_message(chat.host.root, t("connections"), t("model_after"), "okcancel") ~= "ok" then
+    if chat.agent.running and catalog.key(selected, true) ~= chat.answering_key and native.ui_message(chat.host.root,
+        t("connections"), t("model_after", chat.window.answering or chat.settings.model, selected.model), "okcancel") ~= "ok" then
         native.ui_index(chat.window.model, chat.choice_index)
         return
     end
     if chat.testing then chat.cancel_probe() chat.testing = nil end
     chat.choice = selected
     models(chat)
-    if not chat.agent.running then
-        for key, value in pairs(config.connection(selected)) do chat.settings[key] = value end
-        chat.settings.effort = catalog.map_effort(selected, chat.session.effort)
-        native.ui_text(chat.window.status, t("changed_model", selected.model))
-    else native.ui_text(chat.window.status, t("queued_model", selected.model)) end
+    if chat.agent.running then
+        compare(chat)
+        require("yaca.ui.timeline").refresh(chat.window)
+        return
+    end
+    for key, value in pairs(config.connection(selected)) do chat.settings[key] = value end
+    chat.settings.effort = catalog.map_effort(selected, chat.session.effort)
+    foretell(chat)
+    native.ui_text(chat.window.status, t("changed_model", selected.model))
 end
 
 -- Probe the selected connection using only a synthetic ping, even during a separate conversation request.
@@ -642,10 +679,27 @@ local function agent_ui(app)
         --@return nil No return value.
         --@effect Rewrites the end of the transcript and updates the status bar.
         on_retry = function(seconds, attempt, err)
-            if not seconds then refresh(app, t("thinking")) return end
+            if not seconds then refresh(app, t(view.compacting and "compacting" or "thinking")) return end
             window.discard_reply(view)
             if attempt == 1 then window.notice(view, t("retrying", seconds, tostring(err))) end
             refresh(app, t("retry_wait", attempt, seconds))
+        end,
+        -- Follow one request, so that a silent service can be told from a working one.
+        --@param sample table Live request record.
+        --@return nil No return value.
+        on_request = function(sample)
+            view.request = sample
+            -- A queued message can bring its own connection.
+            answering(app)
+            compare(app)
+        end,
+        -- Follow the summary of earlier messages in the status bar.
+        --@param progress table|nil Start, size and progress, or nil at the end.
+        --@return nil No return value.
+        --@effect Replaces the status text.
+        on_compact = function(progress)
+            view.compacting = progress
+            refresh(app, t(progress and "compacting" or "thinking"))
         end,
         -- Render the completed reply.
         --@param reply table Final reply.
@@ -691,11 +745,12 @@ local function agent_ui(app)
             window.notice(view, t(text, ...))
         end,
         -- Show an error.
-        --@param text string Error message.
+        --@param text string Error message or the key of one.
+        --@param ... any Values for a localized message.
         --@return nil No return value.
-        on_error = function(text)
+        on_error = function(text, ...)
             app.failed = true
-            text = tostring(text)
+            text = t(tostring(text), ...)
             app.failure = math.tointeger(tonumber(text:match("^HTTP (%d%d%d)") or text:match("error (%d+)%)")))
             motion.react(view, 0, 1)
             window.notice(view, t("error", i18n.failure(text)), true)
@@ -708,6 +763,7 @@ local function agent_ui(app)
             if busy then
                 app.failed, app.failure, app.replied = nil, nil, nil
                 app.choice = app.choice or app.connections[app.choice_index]
+                answering(app)
             else
                 retire_approval(app)
                 if not app.tab.selected then
@@ -716,6 +772,8 @@ local function agent_ui(app)
                         or app.session.state == "answered" and "status_answered" or "tab_done"
                 end
                 sync(app)
+                compare(app)
+                if app.answering_key and catalog.key(app.settings, true) ~= app.answering_key then foretell(app) end
             end
             window.set_busy(view, busy, loop.can_steer(app.agent))
             if not busy and app.failed then motion.react(view, 0, 1) end
@@ -724,9 +782,10 @@ local function agent_ui(app)
                     or app.agent.limited and "truncated" or not app.tab.selected and "background" or "done")
             end
             refresh(app, busy and t("thinking") or t("ready"))
-            if not busy and app.tab.selected and not app.question then
-                native.ui_focus(view.input)
-            end
+            -- Return to the input from the controls of this page only. A dialog or another window keeps the keyboard.
+            local focus = native.ui_focus_id()
+            if not busy and app.tab.selected and not app.question and not kit.modal()
+                and (focus == 0 or kit.belongs(focus, app.tab.page)) then native.ui_focus(view.input) end
             if not busy then
                 if app.settings.pending_permission then
                     app.settings.permission = app.settings.pending_permission
@@ -932,7 +991,8 @@ local function use_session(app, session, listed)
         tabs.fit(tab)
         window.layout(chat.window)
         window.render_conversation(chat.window, session.facts or session.messages)
-        if session.state == "error" or session.state == "stopped" then
+        -- Paused also describes a task that ended with the program, such as after a power failure.
+        if session.state == "error" or session.state == "stopped" or session.state == "paused" then
             window.notice(chat.window, t("previous_" .. session.state), session.state == "error")
         end
     end
@@ -1275,6 +1335,23 @@ local function close_tab(tab)
     end
 end
 
+-- Close new chats that were left without any content, as soon as another chat is in front.
+--@param app table Outer application.
+--@return nil No return value.
+--@effect Removes only hidden pages that still show the start page, hold no draft and have nothing running.
+local function tidy(app)
+    local front = app.tabs.active
+    if app.quitting or not front or not front.chat then return end
+    local blank = {}
+    for _, tab in ipairs(app.tabs.items) do
+        local chat = tab.chat
+        if chat and tab ~= front and chat.window.welcome and not chat.session.generation and not chat.session.unsaved
+            and #chat.session.messages == 0 and not chat.agent.running and not chat.question
+            and not chat.window.images and native.ui_text(chat.window.input) == "" then blank[#blank + 1] = chat end
+    end
+    for _, chat in ipairs(blank) do discard(chat) end
+end
+
 -- Suspend only invisible animations. Keep the transcript, scroll position and in-flight work alive.
 --@param tab table Outgoing page.
 --@return nil No return value.
@@ -1305,6 +1382,11 @@ local function enter(app, tab)
         return
     end
     app.last = chat
+    -- Wait until the switch is complete, because closing a page changes the strip.
+    --@param none Captures the application.
+    --@return nil No return value.
+    --@effect Closes blank chats in the background.
+    sched.after(1, function() tidy(app) end)
     local view = chat.window
     view.shown, chat.unread = true, nil
     navigation.paint(app)
@@ -1857,6 +1939,8 @@ function M.change_workspace(app, workspace, tab)
     question.close(chat)
     chat.session = sessions.new(workspace)
     chat.agent = loop.new(chat.settings, chat.session, agent_ui(chat))
+    -- The lists hold the identity and folder of the conversation that was just replaced.
+    if chat.listed then navigation.drafts(app) end
     tabs.select(chat.tab)
     refresh(chat)
 end
@@ -2042,6 +2126,7 @@ function M.quit(app, confirmed)
     app.quitting = true
     if app.watch_config then app.watch_config() app.watch_config = nil end
     if app.activate_timer then app.activate_timer() app.activate_timer = nil end
+    if app.day_timer then app.day_timer() app.day_timer = nil end
     for _, trial in pairs(app.trials or {}) do trial.close() end
     local interpreter = preferences.find(app, "lua")
     if interpreter and interpreter.cancel then interpreter.cancel() end
@@ -2580,6 +2665,11 @@ function M.start(argv)
     --@effect Verifies pending work, requests confirmation and removes the selected file and mark only.
     app.remove = function(item)
         local chat = opened(app, item.id)
+        -- A chat without a file consists of its tab, which asks about a draft itself.
+        if item.transient then
+            if chat then close_tab(chat.tab) end
+            return
+        end
         if chat and (chat.agent.running or chat.session.unsaved or chat.question or chat.window.images or native.ui_text(chat.window.input) ~= "") then
             native.ui_message(app.root, t("delete"), t("in_use"), "info")
             return
@@ -2675,6 +2765,26 @@ function M.start(argv)
     kit.on(app.root, "motion_policy", function(event)
         if not app.quitting then appearance.apply(app) end
     end)
+    -- Times of today are shown without a date, so bring everything on screen up to date after midnight.
+    --@param none Captures the application and the day last shown.
+    --@return nil No return value.
+    --@effect Refreshes the lists and the headers of open chats once a day. Checks at least every ten minutes, because the
+    -- computer may sleep or its clock may change.
+    local function turn_day()
+        if app.quitting then return end
+        local now = os.date("*t")
+        if app.day ~= now.yday then
+            app.day = now.yday
+            navigation.paint(app)
+            for _, tab in ipairs(app.tabs.items) do
+                if tab.chat and not tab.chat.closed then require("yaca.ui.timeline").refresh(tab.chat.window) end
+            end
+        end
+        local left = 86400 - now.hour * 3600 - now.min * 60 - now.sec
+        app.day_timer = sched.after(math.min(left, 600) * 1000 + 500, turn_day)
+    end
+    app.day = os.date("*t").yday
+    turn_day()
     app.updates = { current = M.VERSION, settings = settings }
     -- Update idle pages only. A running job or approval retains ownership of its status.
     --@param none No arguments.

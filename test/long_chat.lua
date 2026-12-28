@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-25
+Date: 2026-12-28
 File: long_chat.lua
 Description: Scroll up through a long conversation with a compact model view, add earlier messages on request, measure the real UI and verify all original messages after a loopback turn.
 ]]
@@ -113,7 +113,7 @@ f.case("Long conversation scrolling", function(root, data)
         return position and position >= last - 2
     end, "return to the sent question")
     assert(#request.messages == 6 and request.messages[2].content == "COMPACT_VIEW")
-    assert(request.messages[6].content == draft and request.messages[5].content == chat.facts[2*turns].content)
+    assert(f.said(request.messages[6].content) == draft and request.messages[5].content == chat.facts[2*turns].content)
     -- Earlier messages can be added while a reply arrives. Stream first, then load, then finish.
     local head = 'data: {"choices":[{"delta":{"content":"FRESH_"}}]}\n\n'
     local tail = f.stream("openai", "FINAL_REPLY", nil, false)

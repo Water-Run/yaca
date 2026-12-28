@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-15
+Date: 2026-12-28
 File: clipboard.lua
 Description: Paste synthetic pixels from an entirely private Windows station into the actual editor and check the generated PNG in an isolated model request.
 ]]
@@ -37,7 +37,7 @@ f.case("private bitmap paste and delivery", function(root, data)
     local data_url = message.content[1].image_url.url
     local bytes = native.base64(assert(data_url:match("^data:image/png;base64,(.+)$")), true)
     local sample = assert(images.parse(bytes))
-    assert(sample.width == 91 and sample.height == 56 and message.content[2].text == "Check the sample")
+    assert(sample.width == 91 and sample.height == 56 and f.said(message.content[2].text) == "Check the sample")
     local length = string.unpack(">I4", bytes, 34)
     assert(bytes:sub(38, 41) == "IDAT" and length + 57 == #bytes)
     local stride = 1 + 3 * sample.width

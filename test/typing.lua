@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-15
+Date: 2026-12-28
 File: typing.lua
 Description: Drive local command completion and literal messages in an isolated editor, checking that typos and local navigation never cause model traffic.
 ]]
@@ -68,7 +68,7 @@ f.case("Command choices and literal delivery", function(root, data)
     type_keys("//model literal", 13)
     local peer, request = f.request()
     local messages = request.messages
-    assert(messages[#messages].content == "/model literal")
+    assert(f.said(messages[#messages].content) == "/model literal")
     f.answer(peer, f.stream("openai", "LITERAL_OK"))
     f.finished(main, "LITERAL_OK")
     assert(not f.wire.request(220))
