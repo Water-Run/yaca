@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-26
+Date: 2026-12-29
 File: protocol_cases.lua
 Description: Exercise provider completion boundaries and error handling with deterministic response bytes. No secrets, files or external services are used.
 ]]
@@ -369,6 +369,168 @@ test("pictures carried by one request", function()
     local refused, reason = attachments.prepare(view, sized(8001, 100))
     assert(not refused and reason == "image_large", reason)
     assert(images.add(nil, sized(8192, 100)))
+end)
+
+-- A model behind a compatible service sees its own reasoning again while it works on one request of the user.
+--@param none Uses a synthetic service that records every body and can refuse the field.
+--@return nil No return value.
+--@error Rejects reasoning that is lost, sent under another name, kept for the next request, given to another connection
+-- or sent again after a refusal.
+test("reasoning of the running turn", function()
+    local history, compact = require("yaca.agent.history"), require("yaca.agent.compact")
+    local catalog = require("yaca.providers.catalog")
+    local fixed, bodies, refuse, field = http.request, {}, nil, "reasoning_content"
+    -- Record the body and answer with one call after some reasoning, or refuse the returned reasoning.
+    --@param options table Adapter request.
+    --@return table HTTP response.
+    --@effect Extends the list of request bodies.
+    http.request = function(options)
+        bodies[#bodies + 1] = json.decode(options.body)
+        if refuse and options.body:find('"thought ', 1, true) then return { status = refuse, headers = {}, body = '{"error":"no"}' } end
+        return fixed(options)
+    end
+    local options = { name = "local", endpoint = "http://127.0.0.1:8080/v1/chat/completions", api_key = marker, protocol = "openai", max_tokens = 0,
+        effort = "default" }
+    local definitions = { { name = "list", description = "List", parameters = json.object({ type = "object" }) } }
+    local messages, serial = { { role = "user", content = "look" } }, 0
+    -- Request one decision, store it with a result and list the reasoning that went along.
+    --@param key string|nil Field to read, reasoning_content when omitted.
+    --@return string Reasoning of every assistant message of the last request, separated by commas, - for none.
+    --@effect Extends the conversation.
+    local function step(key)
+        serial = serial + 1
+        local id = "c" .. serial
+        body = "data: " .. json.encode({ choices = { { delta = { [field] = "thought " .. id } } } }) .. "\n\ndata: "
+            .. json.encode({ choices = { { delta = { tool_calls = { { index = 0, id = id, ["function"] = { name = "list", arguments = "{}" } } } },
+                finish_reason = "tool_calls" } } }) .. "\n\ndata: [DONE]\n\n"
+        status, stride = 200, 4096
+        local reply = assert(model.complete(options, "fixture", messages, definitions, {}))
+        for _, result in ipairs(assert(history.append(messages, reply))) do result.content = "ok" end
+        local seen = {}
+        for _, item in ipairs(bodies[#bodies].messages) do
+            if item.role == "assistant" then seen[#seen + 1] = item[key or "reasoning_content"] or "-" end
+        end
+        return table.concat(seen, ",")
+    end
+    -- Walk through the conversation while the recording transport is installed.
+    --@param none Uses the captured conversation and options.
+    --@return nil No return value.
+    --@effect Extends the conversation and the list of bodies.
+    --@error Raises on the first unexpected request, after which the transport is restored.
+    local ok, why = pcall(function()
+        equal(step(), "")
+        equal(step(), "thought c1")
+        equal(step(), "thought c1,thought c2")
+        -- The next message of the user ends the use of what was thought before.
+        messages[#messages + 1] = { role = "user", content = "next" }
+        equal(step(), "-,-,-")
+        equal(step(), "-,-,-,thought c4")
+        -- Another credential must not receive it.
+        options.api_key = "other"
+        equal(step(), "-,-,-,-,-")
+        options.api_key = marker
+        equal(step(), "-,-,-,thought c4,thought c5,-")
+        -- What has become too much is given up from the start, the newest always stays.
+        equal(history.hold(messages, 1000), 30, "reasoning of the earlier turn")
+        assert(history.hold(messages, 1000) == 0 and history.hold(messages, 20) > 0)
+        equal(step(), "-,-,-,-,-,-,thought c7")
+        assert(history.hold(messages, 0) > 0)
+        equal(step(), "-,-,-,-,-,-,-,thought c8")
+        -- Services that call the field differently get it back under their own name.
+        options.name, field, messages = "renamed", "reasoning", { { role = "user", content = "look" } }
+        equal(step("reasoning"), "")
+        equal(step("reasoning"), "thought c10")
+        equal(step(), "-,-")
+        -- A strict service refuses the unknown field. The same decision is asked for without it, then and later.
+        for index, code in ipairs({ 400, 422 }) do
+            options.name, field, messages = "strict" .. index, "reasoning_content", { { role = "user", content = "look" } }
+            refuse = code
+            equal(step(), "")
+            local count = #bodies
+            equal(step(), "-")
+            equal(#bodies, count + 2)
+            equal(step(), "-,-")
+            equal(#bodies, count + 3)
+        end
+        refuse = nil
+        -- A reply without text or call is followed by the reason to go on and the end of what was thought.
+        options.name = "silent"
+        local key = assert(catalog.turn_key(options))
+        messages = { { role = "user", content = "look" }, { role = "assistant", content = " ", continuation = "call it" , continuation_key = key } }
+        equal(step(), "-")
+        local list = bodies[#bodies].messages
+        equal(list[3].content, "(no reply)")
+        assert(list[4].role == "user" and list[4].content:find(history.EMPTY, 1, true) and list[4].content:find("<thinking>\ncall it\n", 1, true))
+        messages = { { role = "user", content = "look" }, { role = "assistant", content = "", continuation = ("想"):rep(20000),
+            continuation_key = key } }
+        step()
+        list = bodies[#bodies].messages
+        assert(#list[4].content < 25000 and utf8.len(list[4].content) and list[4].content:find("[...]想", 1, true))
+        -- Another connection learns only that the reply was empty.
+        options.api_key = "other"
+        step()
+        assert(not bodies[#bodies].messages[4].content:find("想", 1, true))
+        options.api_key = marker
+        -- Thinking that broke off is no answer, even when the server passes it on as one. A complete text stays.
+        local long, list_end = ("I read the file first. "):rep(12), "\n- one\n- two files"
+        for text, kept in pairs({ [long .. "Then I look at the\n"] = "", [("先读文件。"):rep(20) .. "再看一下配"] = "", [long] = long,
+            [("改好了。"):rep(30)] = ("改好了。"):rep(30), ["42"] = "42", ["C:\\work"] = "C:\\work", [long .. list_end] = long .. list_end,
+            [long .. "\n2. two files"] = long .. "\n2. two files" }) do
+            local state = require("yaca.providers.openai").new_state()
+            state.keep_continuation, state.continuation_key = true, key
+            state.text, state.continuation, state.stop_reason, state.done = { text }, { "\n" .. text }, "stop", true
+            equal(require("yaca.providers.openai").finish(state).text, kept, text)
+            state.continuation = { "Something else" }
+            equal(require("yaca.providers.openai").finish(state).text, text)
+        end
+        -- The official services keep their own rules.
+        for _, index in ipairs({ 1, 3, 6 }) do
+            local row = catalog.defaults(index)
+            row.effort = "default"
+            equal(catalog.turn_key(row), nil, catalog.rows[index].title)
+        end
+        for _, message in ipairs(messages) do assert(not message.continuation or #message.continuation > 0) end
+        assert(compact.estimate(messages) > 0)
+    end)
+    http.request = fixed
+    assert(ok, why)
+end)
+
+-- Tell the model why its turn goes on in both protocols. A request that ends with a reply is refused by many services.
+--@param none Builds requests without contacting a service.
+--@return nil No return value.
+--@error Rejects a request that ends with a message of the assistant or lacks the reason to go on.
+test("reasons to go on in every protocol", function()
+    local history = require("yaca.agent.history")
+    for protocol, adapter in pairs(model.PROTOCOLS) do
+        for name, reply in pairs({ CONTINUE = { content = "half", truncated = true }, UNFINISHED = { content = "Next:" }, EMPTY = { content = "" } }) do
+            reply.role = "assistant"
+            local request = adapter.build({ name = "test", endpoint = "http://127.0.0.1:1/mock", protocol = protocol, max_tokens = 0 }, "fixture",
+                { { role = "user", content = "look" }, reply }, {})
+            local list = json.decode(request.body).messages
+            local last = list[#list]
+            equal(last.role, "user", protocol .. " " .. name)
+            assert(json.encode(last):find(json.encode(history[name]):sub(2, -2), 1, true), protocol .. " " .. name)
+        end
+    end
+    -- Signed thinking alone is not a message. The replies before it keep theirs.
+    local options = { name = "claude-opus-5-6", endpoint = "https://api.anthropic.com/v1/messages", api_key = "k", protocol = "anthropic", max_tokens = 0 }
+    local adapter, definitions = model.PROTOCOLS.anthropic, { { name = "list", description = "List", parameters = json.object({ type = "object" }) } }
+    local scope = adapter.build(options, "fixture", { { role = "user", content = "look" } }, definitions).continuation_key
+    -- Make signed blocks as a reply keeps them.
+    --@param name string Text of the thinking.
+    --@return table Continuation of a reply.
+    local function signed(name) return { blocks = json.array({ { type = "thinking", thinking = name, signature = "s" } }) } end
+    local first = signed("one")
+    first.blocks[2] = { type = "tool_use", id = "a", name = "list", input = json.object() }
+    local request = adapter.build(options, "fixture", { { role = "user", content = "look" },
+        { role = "assistant", content = "", tool_calls = { { id = "a", name = "list", arguments = "{}" } }, continuation = first, continuation_key = scope },
+        { role = "tool", tool_call_id = "a", content = "ok" },
+        { role = "assistant", content = "", continuation = signed("two"), continuation_key = scope } }, definitions)
+    local list = json.decode(request.body).messages
+    assert(scope and request.replayed == 1 and list[2].content[1].type == "thinking")
+    equal(list[4].content[1].text, "(no reply)")
+    equal(list[5].role, "user")
 end)
 
 -- Give short private requests room to reason and count what follows the last reported input.

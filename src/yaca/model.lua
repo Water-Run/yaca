@@ -83,6 +83,23 @@ function M.prepare(model, messages, progress)
     if adapter then adapter.prepare(model, messages, progress) end
 end
 
+-- Recognize a request the service refused because it does not fit the model's context.
+--@param err any Error text of the failed request.
+--@return integer|nil Context limit in tokens named by the service, 0 when it named none, or nil for any other error.
+function M.overflow(err)
+    local text = tostring(err or ""):lower()
+    if not text:find("^http 4%d%d") then return nil end
+    local about = text:find("context", 1, true) and (text:find("length", 1, true) or text:find("window", 1, true)
+        or text:find("exceed", 1, true) or text:find("size", 1, true))
+        or text:find("prompt is too long", 1, true) or text:find("too many tokens", 1, true)
+        or text:find("maximum number of tokens", 1, true) or text:find("input is too long", 1, true)
+    if not about then return nil end
+    local limit = text:match("maximum context length[^%d]*(%d+)") or text:match("context length of[^%d]*(%d+)")
+        or text:match("context window[^%d]*(%d+)") or text:match("> (%d+) maximum") or text:match("limit[^%d]*(%d+)")
+    limit = math.tointeger(tonumber(limit))
+    return limit and limit >= 4096 and limit or 0
+end
+
 -- Perform one streamed completion from inside a scheduled coroutine.
 --@param model table Model settings: protocol, endpoint, name, api_key, max_tokens, proxy, timeout_ms.
 --@param system string System prompt.
@@ -94,14 +111,14 @@ end
 --@return integer|nil Minimum wait in seconds for a safe retry, otherwise nil. No tool of the failed reply has run.
 --@return string|nil Kind of a retryable failure: "network", "gateway" when a server in between cannot reach the service,
 -- "service" or "reply" for an unusable answer.
---@effect Sends the conversation to the configured model service. Drops signed thinking the service refuses.
+--@effect Sends the conversation to the configured model service. Drops thinking the service refuses.
 function M.complete(model, system, messages, tools, hooks)
     local adapter = M.PROTOCOLS[model.protocol]
     if not adapter then return nil, "unknown protocol: " .. tostring(model.protocol) end
     local request = adapter.build(model, system, messages, tools)
     local state = adapter.new_state()
     local catalog = require("yaca.providers.catalog")
-    state.continuation_key = request.continuation_key or tools and #tools > 0 and catalog.continuation_key(model) or nil
+    state.continuation_key = request.continuation_key or tools and #tools > 0 and catalog.reasoning_key(model) or nil
     state.keep_continuation = state.continuation_key ~= nil
     local stream_error
     local emit = hooks.on_event or ignore
@@ -169,6 +186,17 @@ function M.complete(model, system, messages, tools, hooks)
                 if type(item.continuation) == "table" then item.continuation, item.continuation_key = nil, nil end
             end
             return M.complete(model, system, messages, tools, hooks)
+        end
+        local turn = state.continuation_key
+        if (response.status == 400 or response.status == 422) and (request.replayed or 0) > 0 and turn and turn:sub(1, 5) == "turn:"
+            and not M.overflow("HTTP " .. response.status .. ": " .. tostring(message))
+            and not (hooks.cancelled and hooks.cancelled()) then
+            -- The reasoning may be a field this service does not know. Ask for the same decision without it, and go on
+            -- that way when it helps. Nothing was generated yet.
+            catalog.refuse(turn, true)
+            local reply, reason, delay, kind = M.complete(model, system, messages, tools, hooks)
+            if not reply then catalog.refuse(turn, false) end
+            return reply, reason, delay, kind
         end
         if response.status == 400 or response.status == 413 or response.status == 415 or response.status == 422 then
             local has_image = false

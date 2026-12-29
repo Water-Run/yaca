@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-26
+Date: 2026-12-29
 File: anthropic.lua
 Description: Anthropic Messages protocol adapter: maps yaca messages and tools to content blocks (merging consecutive same-role turns as the API requires), marks the cacheable prefix of a tool conversation, returns signed thinking to the service that wrote it and folds streamed events into text, thinking and tool calls.
 ]]
@@ -37,7 +37,8 @@ function M.output_limit(name)
 end
 
 -- Select the replies whose signed blocks may go back. A block is bound to the instructions, tools and turns
--- before it and to the block it followed, so only an unbroken run at the end of the conversation is valid.
+-- before it and to the block it followed, so only an unbroken run at the end of the conversation is valid. A reply that
+-- only thought is always sent as an empty one, because a message must not end with thinking.
 --@param messages table yaca messages.
 --@param scope string|nil Fingerprint of the connection, instructions and tools of this request.
 --@return table Set of assistant messages to send from their original blocks.
@@ -46,7 +47,7 @@ local function replayable(messages, scope)
     local chosen, count = {}, 0
     for index = scope and #messages or 0, 1, -1 do
         local message = messages[index]
-        if type(message.continuation) == "table" then
+        if type(message.continuation) == "table" and not history.blank(message) then
             if message.continuation_key ~= scope then break end
             chosen[message], count = true, count + 1
         end
@@ -87,8 +88,8 @@ local function wire_blocks(message, variant)
 end
 
 -- What follows a reply that did not end its turn, by its text.
-local FOLLOW_UPS = { [history.CONTINUE] = json.freeze({ type = "text", text = history.CONTINUE }),
-    [history.UNFINISHED] = json.freeze({ type = "text", text = history.UNFINISHED }) }
+local FOLLOW_UPS = {}
+for _, text in ipairs({ history.CONTINUE, history.UNFINISHED, history.EMPTY }) do FOLLOW_UPS[text] = json.freeze({ type = "text", text = text }) end
 
 -- Convert yaca conversation messages to alternating Messages API turns.
 --@param messages table yaca messages.

@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-21
+Date: 2026-12-29
 File: sliders.lua
 Description: Drive the real settings sliders on an isolated desktop, including hit testing, cancellation and deferred commits.
 ]]
@@ -127,6 +127,8 @@ local function exercise(kind, key, low, high, default)
     op(bar, "slide", w + 50, "up")
     assert(op(bar, "position") == high, "missed release at the right edge")
     wait(380)
+    -- A busy disk may need longer than the pause after which the value is written.
+    for _ = 1, 30 do if config.load(data, true)[key] == high then break end wait(100) end
     assert(config.load(data, true)[key] == high, "release not saved")
     snapshot(bar, kind .. "-right")
     check_focus(bar, w - pad, false)

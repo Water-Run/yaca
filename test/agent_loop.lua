@@ -348,6 +348,97 @@ test("agent is told before the step limit", function()
     assert(not requests[1].content:find("more replies fit", 1, true) and not requests[2].content:find("more replies fit", 1, true))
 end)
 
+-- A service that reads the whole conversation again for every step is named once, a fast or a caching one never.
+--@param none Uses replies with reported usage and a shifted clock.
+--@return nil No return value.
+--@effect Runs five short conversations and restores the clock and the model.
+--@error Raises when the explanation is missing, repeated or shown without a reason.
+test("agent explains a service without a cache", function()
+    local now, complete, shift, wait = native.now_ms, model.complete, 0, 0
+    -- Read the shifted clock.
+    --@param none No arguments.
+    --@return integer Milliseconds.
+    native.now_ms = function() return (now() + shift) & 0xffffffff end
+    -- Let the scripted time pass before the first output.
+    --@param settings table Selected model settings.
+    --@param system string System prompt.
+    --@param messages table Messages of this request.
+    --@param definitions table Available tool definitions.
+    --@param hooks table Stream callbacks.
+    --@return table|nil Scripted reply.
+    --@effect Advances the clock and reports one piece of text.
+    model.complete = function(settings, system, messages, definitions, hooks)
+        shift = shift + wait
+        hooks.on_event({ type = "text", text = "x" })
+        return complete(settings, system, messages, definitions, hooks)
+    end
+    -- Run one conversation of six steps and count the explanations.
+    --@param cached integer|nil Reused tokens reported with every reply.
+    --@param input integer Tokens of every request.
+    --@param seconds integer Time until the first output.
+    --@return integer Number of explanations.
+    --@error Raises when the conversation does not end.
+    local function explained(cached, input, seconds)
+        local agent, count = fixture(), 0
+        decisions, requests, wait = {}, {}, seconds * 1000
+        for step = 1, 6 do
+            decisions[step] = step < 6 and reply(call("r" .. step, "search", '{"query":"none ' .. step .. '"}')) or reply()
+            decisions[step].usage = { input = input + step, output = 5, cached = cached }
+        end
+        assert(loop.submit(agent, "long work") and not agent.running)
+        equal(#requests, 6)
+        for _, text in ipairs(agent.ui.notices) do if text == "no_cache" then count = count + 1 end end
+        return count
+    end
+    -- Try the cases while the clock is replaced.
+    --@param none Uses the local helper.
+    --@return nil No return value.
+    --@effect Runs the conversations.
+    --@error Propagates a failed check.
+    local ok, why = pcall(function()
+        equal(explained(0, 40000, 12), 1, "slow without a cache")
+        equal(explained(30000, 40000, 12), 0, "slow with a cache")
+        equal(explained(nil, 40000, 12), 0, "nothing reported")
+        equal(explained(0, 40000, 1), 0, "fast service")
+        equal(explained(0, 5000, 12), 0, "short conversation")
+    end)
+    native.now_ms, model.complete = now, complete
+    assert(ok, why)
+end)
+
+-- Reasoning that goes along with a turn gives way before the conversation itself is summarized.
+--@param none Uses replies with reasoning of a turn and a message that nearly fills the window.
+--@return nil No return value.
+--@effect Runs two conversations.
+--@error Raises when a summary is requested although giving up reasoning is enough, or when all of it is lost.
+test("agent gives up reasoning before a summary", function()
+    -- Run a turn of five steps, each after the same amount of reasoning.
+    --@param text integer Bytes of the message of the user.
+    --@param thought integer Bytes of reasoning in each reply.
+    --@return integer Bytes of reasoning left at the end.
+    --@error Raises for a failed or summarized conversation.
+    local function left(text, thought)
+        local agent, bytes = fixture(), 0
+        agent.settings.context_window = 60000
+        decisions, requests = {}, {}
+        for step = 1, 5 do
+            decisions[step] = step < 5 and reply(call("t" .. step, "search", '{"query":"none ' .. step .. '"}')) or reply()
+            decisions[step].continuation, decisions[step].continuation_key = ("t"):rep(thought), "turn:test"
+        end
+        assert(loop.submit(agent, ("work "):rep(text // 5)) and not agent.running)
+        equal(#requests, 5)
+        equal(#agent.ui.errors, 0, agent.ui.errors[1])
+        for _, message in ipairs(agent.session.messages) do
+            assert(not message.summary)
+            bytes = bytes + #(message.continuation or "")
+        end
+        return bytes
+    end
+    equal(left(1000, 5000), 25000, "short reasoning")
+    equal(left(1000, 14000), 28000, "a quarter of the window")
+    equal(left(100000, 11000), 22000, "a window that is nearly full")
+end)
+
 -- Equivalent arguments count across separate assistant steps.
 --@param none No arguments.
 --@return nil No return value.
@@ -1081,6 +1172,33 @@ test("agent goes on with an unfinished task", function()
         assert(not history.unfinished(agent.session.messages))
         agent.session.messages[3].decision = "allow"
         assert(history.unfinished(agent.session.messages))
+        -- Neither text nor a call: the model wrote its call while thinking. It is told so, a few times if needed.
+        equal(history.follow_up({ { role = "assistant", content = " \n" } }, 1), history.EMPTY)
+        agent = fixture()
+        decisions, requests = { reply(look), reply(), reply() }, {}
+        decisions[2].text = " \n"
+        assert(loop.submit(agent, "repair it"))
+        equal(#requests, 3)
+        equal(agent.session.state or "done", "done")
+        agent = fixture()
+        decisions, requests = {}, {}
+        for index = 1, loop.REMINDERS + 1 do decisions[index] = reply() decisions[index].text = "" end
+        assert(loop.submit(agent, "repair it"))
+        equal(#requests, loop.REMINDERS + 1)
+        equal(agent.ui.notices[#agent.ui.notices], "empty_reply")
+        equal(agent.session.state, "paused")
+        assert(loop.can_resume(agent) and loop.can_resume(fixture(assert(sessions.load(data, agent.session.id)))))
+        decisions, requests = { reply() }, {}
+        assert(loop.resume(agent) and #requests == 1 and agent.session.state ~= "paused")
+        -- After a real step the next remark counts anew, but a turn is not repaired without end.
+        agent = fixture()
+        decisions, requests = {}, {}
+        for index = 1, 2 * loop.REMINDERS + 2 do
+            decisions[index] = index % 2 == 0 and reply(call("s" .. index, "search", '{"query":"' .. index .. '"}')) or reply()
+            if index % 2 == 1 then decisions[index].text = "Next step:" end
+        end
+        assert(loop.submit(agent, "repair it"))
+        equal(#requests, 2 * loop.REMINDERS + 1)
         -- When the request to go on fails or is stopped, the task stays open, also after the program was started again.
         for _, case in ipairs({ { "error", { fail = "HTTP 400" } }, { "stopped", { wait = "goes-on" } } }) do
             agent = fixture()
@@ -1117,11 +1235,11 @@ end)
 --@error Raises when the task stops at the refusal, asks twice or forgets the reported limit.
 test("agent recovers from a context overflow", function()
     local refusal = "HTTP 400: This model's maximum context length is 32768 tokens. However, your messages resulted in 40012 tokens."
-    equal(compact.overflow(refusal), 32768)
-    equal(compact.overflow("HTTP 400: prompt is too long: 210000 tokens > 200000 maximum"), 200000)
-    equal(compact.overflow("HTTP 413: input is too long for this context window"), 0)
-    equal(compact.overflow("HTTP 400: Unsupported parameter: temperature"), nil)
-    equal(compact.overflow("HTTP 503: context length service unavailable"), nil)
+    equal(model.overflow(refusal), 32768)
+    equal(model.overflow("HTTP 400: prompt is too long: 210000 tokens > 200000 maximum"), 200000)
+    equal(model.overflow("HTTP 413: input is too long for this context window"), 0)
+    equal(model.overflow("HTTP 400: Unsupported parameter: temperature"), nil)
+    equal(model.overflow("HTTP 503: context length service unavailable"), nil)
     local session = sessions.new(root)
     for index = 1, 6 do
         session.messages[index * 2 - 1] = { role = "user", content = "question " .. index }

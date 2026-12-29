@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-28
+Date: 2026-12-29
 File: compact.lua
 Description: Keeps long conversations inside the model's context window: estimates the size of the next request and, when it gets too large, replaces older history with a model-written summary while keeping the latest request and its most recent tool exchange.
 ]]
@@ -186,23 +186,6 @@ end
 --@return boolean True when the estimated request exceeds the trigger share of the window.
 function M.needed(session, context_window, system_tokens, trigger)
     return M.load(session, system_tokens) > context_window * (trigger or M.TRIGGER) and M.can_compact(session.messages)
-end
-
--- Recognize a request the service refused because it does not fit the model's context.
---@param err any Error text of the failed request.
---@return integer|nil Context limit in tokens named by the service, 0 when it named none, or nil for any other error.
-function M.overflow(err)
-    local text = tostring(err or ""):lower()
-    if not text:find("^http 4%d%d") then return nil end
-    local about = text:find("context", 1, true) and (text:find("length", 1, true) or text:find("window", 1, true)
-        or text:find("exceed", 1, true) or text:find("size", 1, true))
-        or text:find("prompt is too long", 1, true) or text:find("too many tokens", 1, true)
-        or text:find("maximum number of tokens", 1, true) or text:find("input is too long", 1, true)
-    if not about then return nil end
-    local limit = text:match("maximum context length[^%d]*(%d+)") or text:match("context length of[^%d]*(%d+)")
-        or text:match("context window[^%d]*(%d+)") or text:match("> (%d+) maximum") or text:match("limit[^%d]*(%d+)")
-    limit = math.tointeger(tonumber(limit))
-    return limit and limit >= 4096 and limit or 0
 end
 
 -- Write a token count briefly, such as 950, 12.3k or 1.2M.

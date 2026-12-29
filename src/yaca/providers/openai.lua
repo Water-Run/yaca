@@ -1,12 +1,13 @@
 --[[
 Author: WaterRun
-Date: 2026-12-26
+Date: 2026-12-29
 File: openai.lua
 Description: OpenAI Chat Completions protocol adapter: maps yaca messages and tools to the wire format and folds streamed chunks into text, reasoning and tool calls. Works with most OpenAI-compatible services and local servers.
 ]]
 
 local json = require("yaca.json")
-local tokens = require("yaca.util").token_count
+local util = require("yaca.util")
+local tokens = util.token_count
 local history = require("yaca.agent.history")
 local images = require("yaca.images")
 local catalog = require("yaca.providers.catalog")
@@ -14,8 +15,22 @@ local wire = require("yaca.providers.wire")
 
 local M = {}
 
--- What shapes the wire form of a message besides its own fields, added up to one number.
-local REASONING, SIGNED, OPEN, HIDDEN = 1, 2, 4, 8
+-- What shapes the wire form of a message besides its own fields, added up to one number. PLAIN names the field for the
+-- reasoning "reasoning" instead of "reasoning_content", QUOTED puts its end into the text that follows an empty reply.
+local REASONING, SIGNED, OPEN, HIDDEN, PLAIN, QUOTED = 1, 2, 4, 8, 16, 32
+-- Connections that name the reasoning of a reply "reasoning", by turn key.
+local plain = {}
+
+-- Bytes of the reasoning that an empty reply is reminded of.
+M.QUOTE = 24000
+
+-- Give a model the end of what it thought before a reply that came out empty. It would have to think it all again.
+--@param thought string Complete reasoning of that reply.
+--@return string Text for the end of the message that asks it to go on.
+local function quote(thought)
+    if #thought > M.QUOTE then thought = "[...]" .. thought:sub(-M.QUOTE):gsub("^[\128-\191]+", "") end
+    return "\n\nThis is what you were thinking when the reply ended:\n<thinking>\n" .. thought .. "\n</thinking>"
+end
 
 -- Convert one yaca message to Chat Completions messages.
 --@param message table User, assistant or tool message.
@@ -30,7 +45,9 @@ local function wire_message(message, variant)
         return { { role = "tool", tool_call_id = message.tool_call_id, content = history.model_text(message) } }
     end
     local item = { role = "assistant", content = message.content ~= "" and message.content or json.null }
-    if variant & REASONING ~= 0 then item.reasoning_content = message.continuation end
+    -- Without calls an empty reply still needs a text, or the service refuses the conversation.
+    if history.blank(message) then item.content = "(no reply)" end
+    if variant & REASONING ~= 0 then item[variant & PLAIN ~= 0 and "reasoning" or "reasoning_content"] = message.continuation end
     if message.tool_calls and #message.tool_calls > 0 then
         item.tool_calls = json.array()
         for _, call in ipairs(message.tool_calls) do
@@ -44,6 +61,7 @@ local function wire_message(message, variant)
         end
     end
     local more = variant & OPEN ~= 0 and history.follow_up({ message }, 1)
+    if more and variant & QUOTED ~= 0 then more = more .. quote(message.continuation) end
     return { item, more and { role = "user", content = more } or nil }
 end
 
@@ -54,20 +72,25 @@ end
 --@param scope string|nil In-memory fingerprint for this exact tool connection.
 --@param progress function|nil Called after every message, may suspend a caller that only prepares a request.
 --@return table Wire messages.
+--@return integer Number of replies that go along with their reasoning.
 local function wire_messages(system, messages, provider, scope, progress)
     local out = { { role = "system", content = system } }
     local pictures = images.window(messages)
     local signed = provider and provider.signed and SIGNED or 0
+    local turn, thought = scope and scope:sub(1, 5) == "turn:" and history.turn(messages) or 0, 0
+    local reasoning = REASONING + (scope and plain[scope] and PLAIN or 0)
     for index, message in ipairs(messages) do
         local variant = 0
         if message.role == "assistant" then
-            variant = signed + (scope and scope == message.continuation_key and message.continuation and REASONING or 0)
-                + (history.follow_up(messages, index) and OPEN or 0)
+            local kept = scope and scope == message.continuation_key and message.continuation and index > turn
+            local open = history.follow_up(messages, index)
+            variant = signed + (kept and (open and history.blank(message) and QUOTED or reasoning) or 0) + (open and OPEN or 0)
+            if kept then thought = thought + 1 end
         elseif message.images and index < pictures then variant = HIDDEN end
         for _, item in ipairs(wire.form(message, variant, wire_message)) do out[#out + 1] = item end
         if progress then progress() end
     end
-    return out
+    return out, thought
 end
 
 -- Make the wire form of a conversation ahead of its next request.
@@ -77,7 +100,7 @@ end
 --@return nil No return value.
 --@effect Keeps the encoded messages for the request.
 function M.prepare(model, messages, progress)
-    wire_messages("", messages, catalog.rows[catalog.index(model)], catalog.continuation_key(model), progress)
+    wire_messages("", messages, catalog.rows[catalog.index(model)], catalog.reasoning_key(model), progress)
 end
 
 -- Build the HTTP request for one streamed completion.
@@ -85,12 +108,13 @@ end
 --@param system string System prompt.
 --@param messages table yaca messages.
 --@param tools table Tool definitions with name, description and parameters.
---@return table Request with url, headers and body.
+--@return table Request with url, headers, body and the number of replies replayed with their reasoning.
 function M.build(model, system, messages, tools)
+    local list, replayed = wire_messages(system, messages, catalog.rows[catalog.index(model)],
+        tools and #tools > 0 and catalog.reasoning_key(model) or nil)
     local body = {
         model = model.name,
-        messages = wire_messages(system, messages, catalog.rows[catalog.index(model)],
-            tools and #tools > 0 and catalog.continuation_key(model) or nil),
+        messages = list,
         stream = true,
         stream_options = { include_usage = true },
     }
@@ -107,7 +131,7 @@ function M.build(model, system, messages, tools)
     catalog.adapt(body, model)
     local headers = { { "Content-Type", "application/json" }, { "Accept", "text/event-stream" } }
     if model.api_key and model.api_key ~= "" then headers[#headers + 1] = { "Authorization", "Bearer " .. model.api_key } end
-    return { url = model.endpoint, headers = headers, body = json.encode(body) }
+    return { url = model.endpoint, headers = headers, body = json.encode(body), replayed = replayed }
 end
 
 -- Tell whether a delta carries nothing that belongs to the reply.
@@ -211,7 +235,12 @@ function M.feed(state, event_name, data, emit)
     local reasoning = (type(reasoning_content) == "string" and reasoning_content ~= "") and reasoning_content
         or json.value(delta.reasoning)
     if type(reasoning) == "string" and reasoning ~= "" then
-        if state.keep_continuation then state.continuation[#state.continuation + 1] = reasoning end
+        if state.keep_continuation then
+            if state.continuation_key and state.continuation_key:sub(1, 5) == "turn:" then
+                plain[state.continuation_key] = reasoning ~= reasoning_content or nil
+            end
+            state.continuation[#state.continuation + 1] = reasoning
+        end
         emit({ type = "reasoning", text = reasoning })
     end
     if type(delta.tool_calls) == "table" then
@@ -271,6 +300,23 @@ function M.single(state, body, emit)
     return problem
 end
 
+-- Recognize thinking that broke off and was passed on as the answer. Some servers send everything again as text when a
+-- model stops before the end of its thinking. A short text or one that ends with a list may well be the whole answer.
+--@param text string Text of a reply without calls.
+--@param thought string Reasoning of the same reply.
+--@return boolean True when both are the same and end in the middle of a sentence.
+local function broken_off(text, thought)
+    text = util.trim(text)
+    if #text < 200 or text ~= util.trim(thought) then return false end
+    local last = text:match("[^\n]*$")
+    if last:find("^%s*[-*+#>|]") or last:find("^%s*%d+[%.%)]") or last:find("^%s*•") then return false end
+    if text:find("[%.!%?:;%)%]}\"'`|%*_~%-]$") then return false end
+    for _, mark in ipairs({ "。", "！", "？", "：", "；", "）", "”", "’", "…", "》", "」", "】" }) do
+        if text:sub(-#mark) == mark then return false end
+    end
+    return true
+end
+
 -- Produce the final reply from the stream state.
 --@param state table Stream state after the last event.
 --@return table|nil Reply or nil on failure. Length truncation returns partial text, no calls and max_tokens, with
@@ -313,9 +359,11 @@ function M.finish(state)
     elseif reason == "tool_calls" or reason == "function_call" then reason = "tool_use"
     end
     if #calls > 0 then reason = "tool_use" end
-    return { text = table.concat(state.text), tool_calls = calls, stop_reason = reason or "end", usage = state.usage,
+    local text, thought = table.concat(state.text), table.concat(state.continuation)
+    if #calls == 0 and broken_off(text, thought) then text = "" end
+    return { text = text, tool_calls = calls, stop_reason = reason or "end", usage = state.usage,
         continuation_key = state.continuation_key,
-        continuation = state.keep_continuation and #state.continuation > 0 and table.concat(state.continuation) or nil }
+        continuation = state.keep_continuation and thought ~= "" and thought or nil }
 end
 
 -- Extract a readable message from an error response body.

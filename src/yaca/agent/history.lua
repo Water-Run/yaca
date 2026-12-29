@@ -90,6 +90,46 @@ function M.model_text(message)
     return page.view
 end
 
+-- Find the message of the user that the model is working on.
+--@param messages table Ordered model messages.
+--@return integer Position of the last message of the user, 0 without one.
+function M.turn(messages)
+    for index = #messages, 1, -1 do if messages[index].role == "user" then return index end end
+    return 0
+end
+
+-- Bound the reasoning that goes along with a running turn. It is worth most for the next steps, and a long task would
+-- otherwise fill its window with it. Half of it goes at once, so that a service seldom has to read the rest again.
+--@param messages table Ordered model messages.
+--@param limit integer Bytes that may go along.
+--@return integer Bytes given up, 0 when nothing had to go.
+--@effect Forgets the oldest reasoning of the turn and all of earlier turns. The newest always stays. Reasoning under the
+-- rules of a service is left alone.
+function M.hold(messages, limit)
+    local turn, total, freed, newest = M.turn(messages), 0, 0, true
+    -- Tell whether a message has reasoning of the kind that belongs to one turn.
+    --@param message table Model message.
+    --@return integer|nil Bytes of the reasoning.
+    local function size(message)
+        local key = message.continuation_key
+        return type(message.continuation) == "string" and key and key:sub(1, 5) == "turn:" and #message.continuation or nil
+    end
+    for index = turn + 1, #messages do total = total + (size(messages[index]) or 0) end
+    local room = total > limit and limit // 2 or math.maxinteger
+    for index = #messages, 1, -1 do
+        local message = messages[index]
+        local bytes = size(message)
+        if bytes then
+            room = room - bytes
+            if index < turn or room < 0 and not newest then
+                message.continuation, message.continuation_key, freed = nil, nil, freed + bytes
+            end
+            newest = false
+        end
+    end
+    return freed
+end
+
 -- Calls of one turn after which the model is asked to look back, again and again after the same number.
 M.PACE = 25
 
@@ -168,6 +208,31 @@ function M.ending(messages, index, left)
     return view, #text
 end
 
+-- Replies in a row that must have been slow without any reuse, the input from which that matters and the wait that is
+-- worth a word.
+local REREAD, REREAD_INPUT, REREAD_MS = 3, 16384, 8000
+
+-- Find out whether a service reads the whole conversation again for every step, which makes a long task slower and slower.
+-- Servers on the user's own computer often do, and can usually be told to keep what they have read.
+--@param messages table Ordered model messages with the metrics of their replies.
+--@param model string Model that is in use.
+--@return integer|nil Tokens of the last request when its last replies all came late and the service reported that it had
+-- reused nothing, otherwise nil.
+--@return integer|nil Milliseconds until the first output of the quickest of them.
+function M.reread(messages, model)
+    local count, input, wait = 0, nil, nil
+    for index = #messages, 1, -1 do
+        local message = messages[index]
+        if message.role == "assistant" then
+            local metrics = message.metrics
+            if message.model ~= model or not metrics or metrics.cached ~= 0 or (metrics.input or 0) < REREAD_INPUT
+                or (metrics.ttft or 0) < REREAD_MS then return nil end
+            count, input, wait = count + 1, input or metrics.input, math.min(wait or metrics.ttft, metrics.ttft)
+            if count == REREAD then return input, wait end
+        end
+    end
+end
+
 -- What the model is told after a reply that does not end its turn. Sent with the request, never saved.
 M.CONTINUE = "[yaca] Your last reply reached the output limit and was cut off. Continue exactly where it stopped, "
     .. "without repeating what is already there. A tool call that was being written did not run: issue it again with less "
@@ -176,6 +241,15 @@ M.UNFINISHED = "[yaca] Your turn ended without a tool call, but the task looks u
     .. "not carried out, or the last program run failed and nothing has checked the change made since then. Go on now with "
     .. "real tool calls. If the task is finished, give the user the final answer. If you need something from the user, ask "
     .. "for it."
+M.EMPTY = "[yaca] Your last reply had neither text nor a tool call, so nothing was done and the user has seen nothing. A call that "
+    .. "was written while thinking did not run: issue it now as a real tool call. If the task is finished, give the user the final answer."
+
+-- Tell whether a reply left nothing behind, neither text nor a call.
+--@param message table Model message.
+--@return boolean True for such a reply of the model.
+function M.blank(message)
+    return message.role == "assistant" and #(message.tool_calls or {}) == 0 and not (message.content or ""):find("%S")
+end
 
 -- Find what the model is told between two of its replies, where no message from the user separates them.
 --@param messages table Ordered model messages.
@@ -184,7 +258,7 @@ M.UNFINISHED = "[yaca] Your turn ended without a tool call, but the task looks u
 function M.follow_up(messages, index)
     local message, following = messages[index], messages[index + 1]
     if message.role ~= "assistant" or #(message.tool_calls or {}) > 0 or following and following.role == "user" then return nil end
-    return message.truncated and M.CONTINUE or M.UNFINISHED
+    return message.truncated and M.CONTINUE or M.blank(message) and M.EMPTY or M.UNFINISHED
 end
 
 local runs, changes = { exec = true, lua = true, powershell = true, pwsh = true }, { edit = true, write = true }
@@ -193,8 +267,9 @@ local runs, changes = { exec = true, lua = true, powershell = true, pwsh = true 
 -- some services pass on a call that they could not read as plain text.
 --@param messages table Model messages ending with a reply without tool calls.
 --@return boolean True when the reply announces a step or ends with a call in words, or when a change after a failed run was
--- not checked by any call.
+-- not checked by any call, or when the reply is empty.
 function M.unfinished(messages)
+    if M.blank(messages[#messages]) then return true end
     local text = messages[#messages].content:gsub("[%s*_]+$", "")
     if text:sub(-1) == ":" or text:sub(-3) == "：" or text:sub(-12) == "</tool_call>" then return true end
     local changed = false

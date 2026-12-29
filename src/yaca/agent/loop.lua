@@ -27,8 +27,12 @@ local M = {}
 
 -- Replies in a row that may continue by themselves after reaching the output limit.
 M.CONTINUATIONS = 3
+-- Times that a model is asked in one turn to go on with an unfinished task.
+M.REMINDERS = 3
 -- Encoded records of a conversation up to this size stay in memory between its turns.
 M.KEPT_RECORDS = 16 * 1024 * 1024
+-- Bytes of reasoning that go along to a service that reads the whole conversation again at each step.
+M.REREAD_THOUGHT = 48 * 1024
 -- Milliseconds since the last save during which steps that only read go on without another one.
 M.SAVE_DELAY = 10000
 
@@ -777,7 +781,9 @@ local function turn(agent, hooks)
     local session, settings = agent.session, agent.settings
     local context = tool_context(agent)
     local model_settings = config.model(settings)
-    local compact_failed, overflowed, reminded, continued = false, false, false, 0
+    local compact_failed, overflowed, continued = false, false, 0
+    -- Requests to go on so far, and whether the model has used a tool since the last one.
+    local reminders, moved = 0, true
     agent.ending = nil
     for step = 1, settings.max_steps do
         if hooks.cancelled() or not connected(agent) or not guide(agent) or hooks.cancelled() then return end
@@ -788,6 +794,10 @@ local function turn(agent, hooks)
         end
         contract(agent, context)
         local trigger = compact.trigger(settings)
+        -- Three bytes make about a token. A service that reads everything again at each step gets less to read.
+        history.hold(session.messages, math.min(window(agent) * 3 // 4, agent.reread == route(settings) and M.REREAD_THOUGHT or math.maxinteger))
+        if not compact_failed and compact.needed(session, window(agent), context.overhead, trigger)
+            and history.hold(session.messages, 0) > 0 then session.last_input = nil end
         if not compact_failed and compact.needed(session, window(agent), context.overhead, trigger) then
             local ok = shorten(agent, model_settings, hooks, trigger, context.overhead)
             if hooks.cancelled() or ok == false then return end
@@ -795,7 +805,7 @@ local function turn(agent, hooks)
         end
         -- A second instruction may have arrived while waiting for the summary.
         local reply, err = complete(agent, model_settings, context, hooks)
-        local limit = not reply and not overflowed and not hooks.cancelled() and compact.overflow(err)
+        local limit = not reply and not overflowed and not hooks.cancelled() and model.overflow(err)
         if limit then
             -- The service counts more tokens than the estimate or has a smaller window than configured.
             overflowed = true
@@ -833,11 +843,13 @@ local function turn(agent, hooks)
         local cut = #reply.tool_calls == 0 and reply.stop_reason == "max_tokens"
         continued = cut and continued + 1 or 0
         local proceed = cut and continued <= M.CONTINUATIONS and step < settings.max_steps and "continuing"
-        if #reply.tool_calls == 0 and not cut and not reminded and step < settings.max_steps
+        local blank = history.blank(session.messages[#session.messages])
+        if #reply.tool_calls > 0 then moved = true end
+        if #reply.tool_calls == 0 and not cut and (moved or blank) and reminders < M.REMINDERS and step < settings.max_steps
             and history.unfinished(session.messages) then
-            reminded, proceed = true, "unfinished"
+            reminders, moved, proceed = reminders + 1, false, "unfinished"
         end
-        if #reply.tool_calls == 0 and not proceed then session.finished = os.time() end
+        if #reply.tool_calls == 0 and not proceed and not blank then session.finished = os.time() end
         -- Until the next reply arrives, this one does not end the task.
         agent.open = not not proceed
         if reply.usage then
@@ -851,12 +863,22 @@ local function turn(agent, hooks)
         -- The calls follow at once and decide about the save.
         if reading then agent.behind = true elseif not save(agent) then return end
         agent.ui.on_assistant_end(reply)
+        if agent.reread ~= route(settings) and #reply.tool_calls > 0 then
+            local read, wait = history.reread(session.messages, settings.model)
+            if read then
+                agent.reread = route(settings)
+                agent.ui.on_notice("no_cache", compact.amount(read), wait // 1000)
+            end
+        end
         if proceed then
             agent.ui.on_notice(proceed)
         elseif #reply.tool_calls == 0 then
             if cut then
                 agent.session.state, agent.limited = "truncated", true
                 agent.ui.on_notice("max_tokens")
+            elseif blank then
+                agent.session.state, agent.limited = "paused", true
+                agent.ui.on_notice("empty_reply")
             end
             return
         else
@@ -1123,14 +1145,14 @@ end
 
 -- Check whether the saved conversation is waiting for another model decision.
 --@param agent table Agent controlling the selected session.
---@return boolean True after user input, a tool result, a length-limited text reply or an interrupted request to go on
--- with an unfinished task in an idle chat.
+--@return boolean True after user input, a tool result, an empty or length-limited reply or an interrupted request to go
+-- on with an unfinished task in an idle chat.
 function M.can_resume(agent)
     local messages, state = agent.session.messages, agent.session.state
     local last = messages[#messages]
     return not agent.running and last ~= nil and (last.role == "user" or last.role == "tool"
         or last.role == "assistant" and #(last.tool_calls or {}) == 0
-            and (last.truncated == true or state == "stopped" or state == "error"))
+            and (last.truncated == true or state == "stopped" or state == "error" or history.blank(last)))
 end
 
 -- Request a fresh decision without replaying saved calls or duplicating the user's message.

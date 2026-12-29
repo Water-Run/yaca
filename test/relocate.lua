@@ -20,13 +20,35 @@ local op = f.op
 --@effect Sends the text and serves one request.
 --@error Raises when the request or the reply does not arrive.
 local function talk(main, question, answer)
-    op(f.control(main, "Edit"), "text", question)
+    local field = f.control(main, "Edit")
+    op(field, "text", question)
     f.click(main, "Send")
+    -- Tell a message that was never sent from a request that did not arrive.
+    --@param none Uses the editor that holds the question.
+    --@return boolean True once the editor is empty.
+    f.until_ready(function() return op(field, "text") == "" end, "the message stays in the editor: " .. question, 10000)
     local peer, request = f.request()
     f.answer(peer, f.stream("openai", answer))
     f.finished(main, answer)
     f.wait(280)
     return request
+end
+
+-- Open a new chat and wait until its editor is the one in front. Right after a start this can take a moment.
+--@param main integer Main window.
+--@return nil No return value.
+--@effect Adds a tab.
+--@error Raises when the chat in front stays the same.
+local function another(main)
+    local before = f.control(main, "Edit")
+    f.menu(main, 1001)
+    -- Compare the visible editors.
+    --@param none Uses the editor seen before the command.
+    --@return boolean True once another one is visible.
+    f.until_ready(function()
+        local now = f.find(main, "Edit")
+        return now and now ~= before
+    end, "a new chat in front")
 end
 
 -- Confirm the message box in front.
@@ -118,7 +140,7 @@ f.case("Data folder moved and back", function(root, data)
     assert(assert(native.fs_read(util.join(root, "yaca-data.txt"))):find(target, 1, true), "the location was not recorded")
     assert(not native.fs_stat(data) and #named(root, "__yaca__.moved-") == 1, "the previous folder was not kept")
     holds(target, "First place")
-    f.menu(main, 1001)
+    another(main)
     talk(main, "Second place", "ANSWER_TWO")
     holds(target, "First place,Second place")
     assert(not native.fs_stat(data), "the program still writes beside itself")
@@ -129,7 +151,7 @@ f.case("Data folder moved and back", function(root, data)
     main = f.follow(root)
     assert(not native.fs_stat(util.join(root, "yaca-data.txt")), "the old location is still recorded")
     holds(data, "First place,Second place")
-    f.menu(main, 1001)
+    another(main)
     talk(main, "Third place", "ANSWER_THREE")
     op(main, "close")
     f.exit(0)

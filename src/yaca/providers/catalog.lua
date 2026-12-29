@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-25
+Date: 2026-12-29
 File: catalog.lua
 Description: Official model service templates, narrowly scoped base URL completion and the identity of an in-memory connection. No credentials are supplied by a template.
 ]]
@@ -359,6 +359,38 @@ function M.continuation_key(model)
     if not always and not ((provider.simple or provider.title == "Qwen") and effort ~= "off"
         and effort ~= "default") then return nil end
     return native.sha256(table.concat({ provider.title, model.endpoint, model.name or "", model.api_key or "" }, "\0"))
+end
+
+-- Connections that refused the reasoning of their own replies since the program started, by turn key.
+local refused = {}
+
+-- Scope the reasoning that a compatible service streams to the request of the user the model is working on. Templates of
+-- open models expect it between the calls of one turn and drop it with the next message. Without it such a model thinks
+-- the same thing again at every step.
+--@param model table A wire model from config.model.
+--@return string|nil Private fingerprint starting with "turn:", or nil for services with rules of their own and those
+-- that have refused the field.
+function M.turn_key(model)
+    local row = M.rows[M.index(model)]
+    if (model.protocol or "openai") ~= "openai" or row and row.title ~= "Qwen" and row.title ~= "Alibaba Cloud Bailian" then return nil end
+    local key = "turn:" .. native.sha256(table.concat({ model.endpoint or "", model.name or "", model.api_key or "" }, "\0"))
+    return not refused[key] and key or nil
+end
+
+-- Remember whether a connection takes the reasoning of a turn back.
+--@param key string Result of turn_key.
+--@param value boolean True after a refusal, false when something else was wrong with the request.
+--@return nil No return value.
+--@effect Changes what turn_key returns for this connection until the program ends.
+function M.refuse(key, value)
+    refused[key] = value or nil
+end
+
+-- Choose the scope of the reasoning that goes along with the next request.
+--@param model table A wire model from config.model.
+--@return string|nil Key of continuation_key where the service has a rule, otherwise that of turn_key.
+function M.reasoning_key(model)
+    return M.continuation_key(model) or M.turn_key(model)
 end
 
 -- Supply editable defaults for a provider without reusing another service's key.

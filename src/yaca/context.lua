@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-26
+Date: 2026-12-29
 File: context.lua
 Description: Versioned YacaContext XML. Original messages form the durable facts. The model view stores a summary and references to the retained messages.
 ]]
@@ -172,7 +172,7 @@ function M.status(session)
     if replied and last.truncated then return "truncated" end
     -- This also holds for a reply after which the model was asked to go on and the request did not succeed.
     if session.state == "error" or session.state == "stopped" then return session.state end
-    if not replied then return "paused" end
+    if not replied or #(last.tool_calls or {}) == 0 and not (last.content or ""):find("%S") then return "paused" end
     for i = #history - 1, 1, -1 do
         local entry = history[i]
         if entry.role == "user" and entry.delivery ~= "guide" then break end
