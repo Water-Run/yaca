@@ -40,14 +40,6 @@ HTTPS, so a freshly reinstalled old system needn't struggle to reach
 the modern network. Double-click ``yaca.exe``, set up a model and
 you're ready to go. You can easily carry a copy on a USB drive.
 
-A freshly reset Windows 8 tablet: an Atom Z2760 with no out-of-order
-execution, 2 GB of RAM and eMMC, and network components that could
-not reach modern sites. Started from a USB stick, ``yaca.exe`` first
-used its own TLS and root certificates to get web access and downloads
-working, then looked up what was needed and ran commands until the
-basic environment was configured, smoothly throughout. Hopefully
-just as helpful in other older environments too.
-
 Simplicity had a lot to do with the choice of tools, too. yaca is
 written in C and Lua and packaged with `LuaInstaller`_. It includes a
 complete Lua interpreter, if only to spare the agent the mental
@@ -68,6 +60,15 @@ There's still room in those 7.2 MB for a full Markdown renderer, a
 workspace tree, an archive extractor, a Git repository viewer, side
 questions (``/btw``), animation, notification sounds and even an illustrated
 manual.
+
+One real case was a freshly reset Windows 8 tablet, which had an Atom
+Z2760 without out-of-order execution, 2 GB of RAM and eMMC, and
+network components that could not reach modern sites. Started from a
+USB stick, ``yaca.exe`` first used its bundled TLS and root
+certificates to get web access and downloads working, then looked
+things up and ran commands, and finished the basic environment setup
+well and smoothly. Hopefully yaca proves just as helpful to you in
+other older environments too.
 
 .. _LuaInstaller: https://github.com/Water-Run/luainstaller
 
