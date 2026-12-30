@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-25
+Date: 2026-12-30
 File: audit.lua
 Description: Exercise portable session adoption, valid Git branch names, partial searches and pre-release security, storage, protocol and scriptlib regressions in disposable local directories.
 ]]
@@ -296,4 +296,32 @@ test("console output cut inside a character", function()
     text, mixed = codec.console(legacy .. ": " .. native.text_ansi("乗客", 936) .. "\n已添加\n")
     equal(text, "找不到文件: 乗客\n已添加\n")
     equal(mixed, false)
+end)
+
+-- Look up every text that the program names. An unknown name would be shown as it is, for example as the hint of a button.
+--@param none Reads the sources beside the tests.
+--@return nil No return value.
+--@error Raises with the names that are missing in one of the languages.
+test("interface texts exist in both languages", function()
+    local texts, missing, seen = assert(native.fs_read("src/yaca/i18n.lua")), {}, 0
+    -- Check the files of one folder and those below it.
+    --@param folder string Folder with Lua sources.
+    --@return nil No return value.
+    --@effect Collects missing names.
+    local function look(folder)
+        for _, item in ipairs(assert(native.fs_list(folder))) do
+            local path = folder .. "/" .. item.name
+            if item.dir then look(path)
+            elseif item.name:find("%.lua$") and item.name ~= "i18n.lua" then
+                for key in assert(native.fs_read(path)):gmatch("%f[%w_.]t%(%s*\"([%w_]+)\"%s*[,)]") do
+                    seen = seen + 1
+                    local _, count = texts:gsub("%f[%w_]" .. key .. " = \"", "")
+                    if count < 2 then missing[#missing + 1] = item.name .. ": " .. key end
+                end
+            end
+        end
+    end
+    look("src/yaca")
+    assert(seen > 500, "too few names were found: " .. seen)
+    equal(table.concat(missing, ", "), "")
 end)

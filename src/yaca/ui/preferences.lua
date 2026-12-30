@@ -56,8 +56,8 @@ local function create(tab, app, menu)
     local book = kit.create("book", form)
     local chooser = kit.create("combo", form)
     local category_label = kit.create("label", form, { text = t("category"), strong = true })
-    local previous = kit.create("button", form, { text = t("prev_tab"), tab = 3, symbol = "prev" })
-    local following = kit.create("button", form, { text = t("next_tab"), tab = 3, symbol = "next" })
+    local previous = kit.create("button", form, { text = t("prev_topic"), tab = 3, symbol = "prev" })
+    local following = kit.create("button", form, { text = t("next_topic"), tab = 3, symbol = "next" })
     local compact = t("category_short")
     local short = {}
     for name in compact:gmatch("[^|]+") do short[#short + 1] = name end
