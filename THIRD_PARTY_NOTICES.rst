@@ -8,7 +8,7 @@ yaca 1.0: Third-Party Notices
 
 **Yet Another Coding Agent**, a portable AI agent for Windows.
 
-:Status:    Released version.
+:Status:    Development version, not yet released.
 :Platforms: Windows 2000 through Windows 11 (design target), one x86 program
 :License:   GNU General Public License v3.0 for yaca.
             See `LICENSE <LICENSE>`__.

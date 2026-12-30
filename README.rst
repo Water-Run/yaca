@@ -8,7 +8,7 @@ yaca 1.0
 
 **Yet Another Coding Agent**, a portable AI agent for Windows.
 
-:Status:    Released.
+:Status:    In development.
 :Platforms: Windows 2000 through Windows 11, one 32-bit executable
 :Size:      About 7.2 MB
 :License:   GNU General Public License v3.0 (GPL-3.0)
