@@ -1,6 +1,67 @@
 # 当前状态
 
-更新日期：2026-12-30。版本 `1.0`（正式版未发布）。接续开发先读[接手说明](HANDOVER.md)。
+更新日期：2026-12-31。版本 `1.0`（正式版未发布）。接续开发先读[接手说明](HANDOVER.md)。
+
+## 2026-12-31　随包文档定稿、候选核对与平板实测装机
+
+### 用户文档定稿与提交
+
+按使用者在过程中逐条确认的修改，最终定稿在提交 **`bae5607469392459c330f98ad04fcd85ad927e22`**（已推送到 `origin/main`，其间推送过的 `157b6fa`、`d1007b4`、`e1e0df8`、`ee09b4b`、`7821b3c`、`ad01d37`、`6917f5c` 为文案打磨中间提交，程序代码从未改动）：
+
+- **状态字段整行删除。** `README.rst`、`README-zh.rst`、`THIRD_PARTY_NOTICES.rst` 顶部的 `:Status:` / `:状态:` 整行移除，不再出现“目标资格验证待完成”“正式版”“开发中”“未发布”等字样；字段表只剩平台、体积（README）、许可、版权。`AGENTS.md` 开头字段表格式和发布状态约定已同步更新（用户文档随包嵌入，不写有时效性的状态字段）。
+- **Linux Do 友链。** 两份 README 末尾、第 13 章之后用无编号短段落加友链（避免新增第 14 章破坏入门手册恰 13 章的断言）：中文为 ``友链：`Linux Do <https://linux.do>`__``，英文为 ``Friendly links: `Linux Do <https://linux.do>`__``。
+- **真实平板示例段。** 位置在第 1 章插图上方（第 5 段之后、`.. _LuaInstaller:` 目标之前），插图下方的原有两段保持一字不动（保住 `illustration.lua` 和 `tabs.lua` 滚到底部点正中的几何关系）。中文为使用者定稿原文；英文用 `One real case was a freshly reset Windows 8 tablet, which…` 开头（用 `case` 而非 `example`、句内绑定到 `tablet` 而非 `Here is` 指图），无 `I` 叙述主语，中英文句子对应。
+- **2.2 节 U 盘说明。** 按使用者在纯文案稿中新增的一句整理格式后放在 **2.2 启动程序**：`如果 ``yaca.exe`` 是从 U 盘里拷出来的，也可以直接在 U 盘中运行，配置和对话同样保存在 U 盘上，见第 9.1、9.2 节。`（英文对应段已同步。）使用者的两处措辞修改（“不少”→“大多”、内置 TLS 后补重装老系统联网句）也已合并进第 1 章前两段。
+- **校验。** 三份文档用 `docutils --writer=html4 --halt=warning --no-file-insertion --no-raw --syntax-highlight=none` 渲染均退出码 0 无警告；中英文章节号与插图路径序列一致（13 章、20 幅内置图）；英文每行不超过 78 列。二进制内嵌资源核对含新示例文本且不含状态字段。
+
+### 核对过的候选文件（手动测试用，未发布）
+
+`bae5607` 在 Server 2008 锁定工具链（MSYS2 i686 GCC 16.2.0）上用 LuaInstaller 1.9.2 通过 `pk8.cmd dist` **单次打包**产出（另一次更早的 `d55edc74`/`6386dad4` 为尚未定稿文字时打的包，均不作最终候选）：
+
+- `yaca.exe`（`build/release/v1.0/yaca.exe` 与 `build/out/yaca.exe` 同摘要）：**7,182,336 字节**，SHA-256 **`0826b2f38a9797b8119f65e5053020b4bf22bf2c1d46a1f4f3c7686023e890ce`**，PE 审计与 XP 导入槽核对（537 项）和体积上限检查在构建内通过。
+- 本次配套测试宿主（两台机器共用同一份）：`lua.exe` SHA-256 `c08efacabdc85da0b39715f4ba18893893eab6788805b42566c34e9a19900c40`、`display.exe` SHA-256 `606050b4898342ae0ae8f63c202fcbe100e75ee3fa9071b7495b0f50f9416511`，三值与 `regression.sha256` 一致。
+- `git diff 99ddb9a bae5607 -- src native test tools` **为空**：程序源码与测试脚本与 `c7c3d6f2`（曾在两台机器整套 63/63、31/31 全过）逐字节相同，唯一差别是 PE 资源里的手册文本。
+
+### 这份文件已通过的检查
+
+| 检查 | 结果 |
+| --- | --- |
+| 注释检查（交叉构建 `comments`，`cc.sh`） | `files=262 declarations=4357 violations=0 PASS` |
+| Defender（Windows 10，`MpCmdRun -SignatureUpdate` 更新到 `1.469.41.0`） | 实时防护开启（未关防护、未加排除项）；自定义扫描 `found no threats`（退出码 0）；全新目录 `--selftest-core` 退出码 0、`result=PASS` |
+| 完整组内已通过的子项（在 `0826b2f3` 的两台完整报告中均为 PASS） | `unit`（297 项单测，两台全过）、`guide`、`tabs`、`legacy-package`（含导入审计与图文自检）；Win10 另一轮 `extended` 整套 31/31 PASS |
+
+- 对应完整报告目录编号：Server 2008 `3de8520823f130c0`（62/63）、Windows 10 `59a16476e0a22fc8`（62/63），摘要字段均为 `0826b2f3…`。`extended` 在 Win10 整套通过的一轮报告编号是 `ac9e26c954616ddd`（31/31）。
+
+### 整套回归未一轮全绿（如实记录，未发布）
+
+按 `DESKTOP-REGRESSION.md` 要求，整轮验收需整套连跑 `state=PASS`、`passed==total`、无单项筛选，不能用单项重跑顶替。对 `0826b2f3` 连跑了两轮整套（一轮两台并行、一轮先 Server 2008 再 Windows 10 严格串行），均未整轮全绿：
+
+| 轮次 | 机器与组 | 结果 | 报告编号 | 失败项 |
+| --- | --- | --- | --- | --- |
+| 并行轮（`r76`） | Server 2008 完整 | 61/63 | `9fb3d742d5862b0d` | `temporary`、`compacting` |
+| 并行轮（`r76`） | Server 2008 `extended` | 29/31 | `4c8fa093acd2f97b` | `images`、`studio` |
+| 并行轮（`r76`） | Windows 10 完整 | 62/63 | `ece221ced6e4617e` | `instance` |
+| 并行轮（`r76`） | Windows 10 `extended` | 31/31 | `ac9e26c954616ddd` | 全过 |
+| 串行轮（`s77`） | Server 2008 完整 | 62/63 | `3de8520823f130c0` | `crash` |
+| 串行轮（`s77`） | Server 2008 `extended` | 28/31 | `732485a58da26f65` | `images`、`catalog`（120 秒超时）、`drawing` |
+| 串行轮（`s77`） | Windows 10 完整 | 62/63 | `59a16476e0a22fc8` | `instance` |
+| 串行轮（`s77`） | Windows 10 `extended` | 30/31 | `93188f9eecc45d18` | `interaction` |
+
+查到的具体原因与环境证据（源码与此前全过的版本一致）：
+
+- **文件对话框被系统“位置不可用”模态框阻塞**：Server 2008 `images` 连续三次失败日志的窗口栈都是 `YacaWindow disabled; #32770 "位置不可用"; #32770 "Insert file path" disabled`。原因是资源管理器记住的上次目录（ComDlg32 MRU）指向已被清理的旧测试文件夹，“打开文件”对话框打开时系统弹模态错误框并禁用了文件对话框。重跑前清掉 MRU（先备份）即可消除。
+- **测试消息固定 3000 ms 超时**：`tools/driver.c` 的 `send_control` 固定 `SendMessageTimeoutW(..., 3000)`，而 `fixture.until_ready` 里执行谓词不捕获异常，被测 UI 线程偶发停顿超过 3 秒就直接报 `text query failed`（`studio`、`compacting` 等报错属此类）。两台测试机本身有业务后台进程在活动（Server 2008 的 `rsync` 服务、`java`、`HWiNFO64`；Win10 的 `JdHostsafe`、`AlibabaProtect` 与大量 Defender 活动）。
+- **新开标签后固定等 300 ms**：Windows 10 `instance` 两轮都挂在 `test/instance.lua:107`（第一次本地请求通过；菜单 1001 新开对话后固定 `f.wait(300)` 再输入并发送，`f.request` 15 秒未收到模型 POST），与早前 `restart` 曾遇的新标签 0.13–0.17 秒切换计时竞争同类，在慢负载下偶发超过 300 ms。
+
+因此本次**没有发布 GitHub Release，没有建 `v1.0` 标签**，只将程序交给使用者在平板实测。
+
+### 平板装机状态（供使用者实测）
+
+- 桌面上的 `yaca.exe` 已由 `c7c3d6f2` 换成 **`0826b2f3`**（7,182,336 字节），替换后复核 SHA-256 一致，当前正在使用者的交互桌面运行。旧程序和 `config.ini` 先备份到 `桌面\__yaca__\Archive\before-update-20261231` 并逐字节核对（更早的 `dd1c6fcb` 备份在 `before-update-20261230` 未动）。
+- 替换前无任务运行（停止按钮禁用），后台输入框有此前保留的 4 个字符草稿。先记录文本与所属会话（按标题在 `sessions.list` 中匹配到唯一会话），正常退出（退出码 0），新版用 `--reopen` 打开该会话后以 `WM_SETTEXT` 写回并补 `EN_CHANGE`：复核长度 4、`exact_match=True`。退出确认中只点了“是否退出”对话框的“是”，未触碰其它确认。
+- 安装后复查：`sessions.list` 仍为 **13 段对话、1810 条消息**（与替换前一致）；主连接（`Qwen3.8-Flash-Next-oQ8e-mtp`）与 2 个备选连接配置不变；在这份桌面程序上跑 `--selftest-core` 退出码 0、报告 `result=PASS`。另在 Server 2008 / Windows 10 上过的是完整包自检 `legacy-package`。
+- 平板使用方式提示给使用者：按 `F1` 打开内置手册，**入门**第 1 章插图上方是新增的平板示例段，第 13 章末尾是 Linux Do 友链；内置手册与仓库 README 均无状态字段。
+- 临时部署脚本、草稿临时文件、`askpass.sh`（本机和 Mac 上的副本）以及桌面纯文案临时文件夹 `yaca-文案` 均已删除。平板上的 `LightProxy` 与系统代理保持原样运行。
 
 ## 2026-12-30　平板验收与当天杀毒核对
 
