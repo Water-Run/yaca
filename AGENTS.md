@@ -61,7 +61,7 @@ yaca 是 LuaInstaller 的模范项目，程序只用 LuaInstaller 打包。
 - 名称是 Yet Another Coding Agent 的缩写，在标题下的说明行和“简介”首句写出；
   GitHub 仓库简介以 “Yaca -- Yet Another Coding Agent” 开头。
 - 开头依次是：标题 `yaca x.y`（打包脚本从首行读版本）、右浮动的 Logo、
-  说明行、字段表（状态、平台、许可、版权）、语言切换链接、`contents` 目录
+  说明行、字段表（平台、许可、版权）、语言切换链接、`contents` 目录
   （`:local:`、`:depth: 1`）。
 - 章节标题手写编号（`1. About`），一级用 `-`、二级用 `~` 作下划线。
   参考数据用简单表格（`====` 边框），首列放不下时改写内容而不是换成网格表格。
@@ -97,10 +97,10 @@ yaca 是 LuaInstaller 的模范项目，程序只用 LuaInstaller 打包。
   `src/yaca/ui/` 下的 `advanced.lua` 和 `*_book.lua`。
 - README 第 11 章介绍内置手册。额外的界面示例放在 `docs/screens/<语言>/`，
   中英文按相同的顺序配图，不另占内置插图名额。
-- 发布状态：目标资格验证已于 2026-12-30 经使用者确认完成，README.rst、
-  THIRD_PARTY_NOTICES.rst 的“Status”字段和 README-zh.rst 的“状态”字段均去掉
-  “Target qualification pending / 目标资格验证待完成”，不再加回。是否正式发布
-  仍由使用者决定。
+- 发布状态：目标资格验证已于 2026-12-30 经使用者确认完成。用户文档编在程序里随包
+  发布，不写有时效性的状态字段：字段表只保留平台、（体积、）许可、版权，不加
+  “Status / 状态”字段，也不写开发中、正式版、未发布或资格待完成等字样。是否正式
+  发布仍由使用者决定。
 - 验收记录、资格证据、构建细节放 `.develope-docs/`（开发文档用 Markdown，中文）。
 - 只给机器看的说明留在这里，不进用户文档。
 
