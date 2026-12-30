@@ -61,6 +61,15 @@ workspace tree, an archive extractor, a Git repository viewer, side
 questions (``/btw``), animation, notification sounds and even an illustrated
 manual.
 
+Here is a real example. A freshly reset Windows 8 tablet came with an
+Atom Z2760 that lacks even out-of-order execution, 2 GB of RAM and
+eMMC, and its own network components could not reach modern sites.
+Started from a USB stick, ``yaca.exe`` first used its own TLS and
+root certificates to get web access and downloads working, then kept
+looking things up and running commands, completing the basic
+environment setup well and smoothly. I hope yaca can be just as
+helpful to you in other older environments too.
+
 .. _LuaInstaller: https://github.com/Water-Run/luainstaller
 
 .. image:: docs/motion/en/task.png
@@ -70,15 +79,6 @@ manual.
 In the example above, I asked yaca why a backup failed. The log is all
 of three lines long. To try it yourself, set up a model (chapter 3) and
 follow chapter 4 as far as section 4.2.
-
-Here is a real example. A freshly reset Windows 8 tablet came with an
-Atom Z2760 that lacks even out-of-order execution, 2 GB of RAM and
-eMMC, and its own network components could not reach modern sites.
-Started from a USB stick, ``yaca.exe`` first used its own TLS and
-root certificates to get web access and downloads working, then kept
-looking things up and running commands, completing the basic
-environment setup well and smoothly. I hope yaca can be just as
-helpful to you in other older environments too.
 
 The screenshots and recordings are from Windows Server 2008 SP2. The
 paths, connections and conversations are examples. A local test service
