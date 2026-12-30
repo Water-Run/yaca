@@ -8,7 +8,7 @@ yaca 1.0
 
 **Yet Another Coding Agent**，一个便携式 Windows AI Agent。
 
-:状态: 开发中。
+:状态: 正式版。
 :平台: Windows 2000 至 Windows 11，单个 32 位程序
 :体积: 约 7.2 MB
 :许可: GNU 通用公共许可证第 3 版（GPL-3.0）
@@ -24,9 +24,9 @@ yaca 1.0
 1. 简介
 -------
 
-yaca 是 Yet Another Coding Agent 的缩写，是一个面向老旧 Windows 的便携式图形 Coding Agent。市面上的 Agent 数不胜数，不过其中不少都要求 Windows 10 1809 及以上的版本。对于习惯了用自然语言指挥 Agent 的现代人来说，调试老 Windows 设备还得用古法，多少有些难受。
+yaca 是 Yet Another Coding Agent 的缩写，是一个面向老旧 Windows 的便携式图形 Coding Agent。市面上的 Agent 数不胜数，不过其中大多都要求 Windows 10 1809 及以上的版本。对于习惯了用自然语言指挥 Agent 的现代人来说，调试老 Windows 设备还得用古法，多少有些难受。
 
-yaca 就是为此设计的。和这个颇有年代感的命名方式一样，yaca 在设计上兼容到 Windows 2000。一个 7.2 MB 的二进制文件，开箱即用，连 HTTPS 所需的 TLS 实现和根证书也一并带上了。双击 ``yaca.exe``，配好模型即可使用，放在 U 盘里随身携带也很方便。
+yaca 就是为此设计的。和这个颇有年代感的命名方式一样，yaca 在设计上兼容到 Windows 2000。一个 7.2 MB 的二进制文件，开箱即用，连 HTTPS 所需的 TLS 实现和根证书也一并带上了，无需担心重装后干净的老系统连不上现代网络。双击 ``yaca.exe``，配好模型即可使用，放在 U 盘里随身携带也很方便。
 
 简洁是 yaca 的设计原则。技术栈也相应地选择了契合这一原则的 C + Lua，并用 `LuaInstaller`_ 打包。yaca 内置了完整的 Lua 解释器，以减轻 Agent 在连 PowerShell 都没有的环境中的命令行脑力负担。
 
@@ -41,6 +41,8 @@ yaca 就是为此设计的。和这个颇有年代感的命名方式一样，yac
    :align: center
 
 以上示例中，让 yaca 查了一下备份失败的原因。用到的日志只有三行，见第 4 章。想试一下的话，配好模型（第 3 章），做到第 4.2 节即可。
+
+一个真实的例子：一台刚重置的 Windows 8 平板，配的是连乱序执行都没有的 Atom Z2760 和 2 GB 内存与 eMMC，自带的网络组件连不上现代网络。从 U 盘启动 ``yaca.exe`` 后，它先靠自带的 TLS 和根证书打通网页访问与下载，再继续查资料、执行命令，yaca 出色且流畅地完成了基础环境配置工作。相信 yaca 在别的老旧环境中也能给予你很大帮助。
 
 本文的截图和录像取自 Windows Server 2008 SP2。路径、连接和对话均为示例，模型答复来自本机测试服务。
 
@@ -76,6 +78,8 @@ API Key 有三种保存方式。固定在一台电脑上使用，选 Windows 保
 把 ``yaca.exe`` 放在一个可写的目录下，例如 ``D:\yaca``，双击即可运行，无需安装。
 
 第一次运行时，yaca 在程序旁边建立 ``__yaca__`` 目录，配置和对话都保存在其中。程序所在的目录不可写时，改用当前 Windows 用户的本地应用数据目录。存储位置也可以自行指定，见第 9.1 节。启动时提示数据无法识别，见第 9.2 节。
+
+如果 ``yaca.exe`` 是从 U 盘里拷出来的，也可以直接在 U 盘中运行，配置和对话同样保存在 U 盘上，见第 9.1、9.2 节。
 
 2.3 第一次使用
 ~~~~~~~~~~~~~~
@@ -932,3 +936,5 @@ Lua 标志 © 1998 Lua.org，图形设计 Alexandre Nakonechnyj。MinGW-w64 标�
 yaca 是自由软件，依据 GNU 通用公共许可证第 3 版发布。许可全文见 `LICENSE <LICENSE>`__，第三方组件见 `THIRD_PARTY_NOTICES <THIRD_PARTY_NOTICES.rst>`__。
 
 `项目主页 <https://github.com/Water-Run/yaca>`__
+
+友链：`Linux Do <https://linux.do>`__

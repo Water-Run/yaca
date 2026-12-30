@@ -8,7 +8,7 @@ yaca 1.0
 
 **Yet Another Coding Agent**, a portable AI agent for Windows.
 
-:Status:    In development.
+:Status:    Released.
 :Platforms: Windows 2000 through Windows 11, one 32-bit executable
 :Size:      About 7.2 MB
 :License:   GNU General Public License v3.0 (GPL-3.0)
@@ -26,7 +26,7 @@ English | `简体中文 <README-zh.rst>`__
 
 yaca is short for Yet Another Coding Agent. It's a portable coding agent
 with a graphical interface for older versions of Windows. There's no
-shortage of coding agents. Quite a few, though, have that little line
+shortage of coding agents. Most of them, though, have that little line
 in the system requirements about "Windows 10, version 1809 or later."
 Once you've got used to telling an agent what to do in plain English,
 it's a nuisance to go back to doing things by hand every time an old
@@ -36,8 +36,9 @@ That's what yaca is for. As befits a program with a name like Yet
 Another Coding Agent, it's designed to run on versions of Windows
 going all the way back to Windows 2000. Everything fits in a single
 7.2 MB executable, down to the TLS library and root certificates for
-HTTPS. Double-click ``yaca.exe``, set up a model and you're ready to
-go. You can easily carry a copy on a USB drive.
+HTTPS, so a freshly reinstalled old system needn't struggle to reach
+the modern network. Double-click ``yaca.exe``, set up a model and
+you're ready to go. You can easily carry a copy on a USB drive.
 
 Simplicity had a lot to do with the choice of tools, too. yaca is
 written in C and Lua and packaged with `LuaInstaller`_. It includes a
@@ -69,6 +70,15 @@ manual.
 In the example above, I asked yaca why a backup failed. The log is all
 of three lines long. To try it yourself, set up a model (chapter 3) and
 follow chapter 4 as far as section 4.2.
+
+Here is a real example. A freshly reset Windows 8 tablet came with an
+Atom Z2760 that lacks even out-of-order execution, 2 GB of RAM and
+eMMC, and its own network components could not reach modern sites.
+Started from a USB stick, ``yaca.exe`` first used its own TLS and
+root certificates to get web access and downloads working, then kept
+looking things up and running commands, completing the basic
+environment setup well and smoothly. I hope yaca can be just as
+helpful to you in other older environments too.
 
 The screenshots and recordings are from Windows Server 2008 SP2. The
 paths, connections and conversations are examples. A local test service
@@ -126,6 +136,10 @@ for its settings and conversations. If the program folder isn't
 writable, it uses the local application data folder of the current
 Windows user. You can also choose a location yourself (section 9.1). If
 yaca reports data it doesn't recognize at startup, see section 9.2.
+
+If you copied ``yaca.exe`` from a USB stick, you can also run it right
+from the stick, with settings and conversations kept on the stick as
+well. See sections 9.1 and 9.2.
 
 2.3 First run
 ~~~~~~~~~~~~~
@@ -1428,3 +1442,5 @@ See `LICENSE <LICENSE>`__ for the full text and
 notices.
 
 `Project home <https://github.com/Water-Run/yaca>`__
+
+Friendly links: `Linux Do <https://linux.do>`__
