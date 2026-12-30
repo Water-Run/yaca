@@ -115,6 +115,7 @@ if only then
         { "app-targets", "审批期间切换页面后的操作对象", "desktop", "control_targets", "", "Application control rejects moved target PASS", 90 },
         { "small-window", "小上下文模型的首次请求与结果裁剪", "desktop", "agent_contract", "", "anthropic small window 8192 PASS", 120 },
         { "gateways", "答复中断、达到长度上限和重新打开后的继续", "desktop", "gateways", "", "Reflected credential and pending draft PASS", 180 },
+        { "large-chat", "25 MB 对话的打开、继续和到达大小上限", "desktop", "large_chat", "", "Conversation near its size limit PASS", 180 },
         { "review", "独立复核的允许、拒绝、超时与人工接管", "desktop", "review", "", "Permission review stop PASS", 240 },
         { "guards", "编辑器有改动时关闭和重启", "desktop", "guards", "", "Close and restart with a pending editor event PASS" },
         { "numbers", "数字输入、步进按钮和滚轮", "private", "inputs", "", "Numeric input and wheel routing PASS", 90 },
