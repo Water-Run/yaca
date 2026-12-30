@@ -2367,6 +2367,46 @@ test("lua windows, pe and network libraries", function()
     assert(count > 40, count)
 end)
 
+-- Windows 2000 and systems for one language lack code pages that files name. Their bytes must not pass for text.
+--@param none Takes the page of GB18030 away for a moment.
+--@return nil No return value.
+--@effect Replaces two native functions and restores them.
+--@error Raises when text of GB18030 is not read by way of GBK or a missing page goes unnoticed.
+test("encodings without a code page", function()
+    local decode, ansi = native.text_decode, native.text_ansi
+    -- Return the bytes as they are, like the real function does for a page that Windows lacks.
+    --@param bytes string Encoded text.
+    --@param page any Code page.
+    --@return string Text, or the bytes.
+    native.text_decode = function(bytes, page) return page == 54936 and bytes or decode(bytes, page) end
+    -- Refuse the page.
+    --@param text string UTF-8 text.
+    --@param page any Code page.
+    --@return string|nil Bytes, nil for the missing page.
+    native.text_ansi = function(text, page) return page ~= 54936 and ansi(text, page) or nil end
+    -- Use the libraries as a script does.
+    --@param none Uses the replaced functions.
+    --@return nil No return value.
+    --@error Raises on a wrong or missing text.
+    local ok, why = pcall(function()
+        -- Leave paths as they are; none is used here.
+        --@param path string Path.
+        --@return string The same path.
+        local load = require("yaca.agent.scriptlib").loader(function(path) return path end)
+        local text, xml = load("text"), load("xml")
+        equal(text.decode("\214\208\206\196", "gb18030"), "中文")
+        equal(text.encode("中文", "gb18030"), "\214\208\206\196")
+        equal(xml.parse('<?xml version="1.0" encoding="gb18030"?><a>\214\208</a>').value, "中")
+        local value, reason = text.decode("\214\208", 12345)
+        assert(value == nil and reason:find("12345", 1, true), tostring(value))
+        equal(text.decode("plain", 12345), "plain")
+        value, reason = text.encode("中", 12345)
+        assert(value == nil and reason:find("12345", 1, true))
+    end)
+    native.text_decode, native.text_ansi = decode, ansi
+    assert(ok, why)
+end)
+
 -- Event logs give the message of every source, take times as the logs show them, and refuse what they do not know.
 --@param none No arguments.
 --@return nil No return value.

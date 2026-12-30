@@ -1,6 +1,6 @@
 /*
 Author: WaterRun
-Date: 2026-12-13
+Date: 2026-12-30
 File: navigation.c
 Description: Asynchronous, non-recursive directory enumeration for the workspace tree. No shell extensions or blocking filesystem calls run on the window thread.
 */
@@ -64,7 +64,7 @@ static DWORD WINAPI scan_directory(LPVOID argument)
         bytes = larger;
         capacity *= 2;
       }
-      int n = WideCharToMultiByte(CP_UTF8, 0, data.cFileName, -1, bytes + used + 1, 1099, NULL, NULL);
+      int n = yaca_to_utf8(data.cFileName, -1, bytes + used + 1, 1099);
       if (n <= 0) continue;
       bytes[used] = data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY ? 'd' : 'f';
       used += (size_t)n + 1;

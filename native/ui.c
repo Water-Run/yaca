@@ -7681,7 +7681,7 @@ static int grid_widths(HWND window, const yaca_text_run *runs, size_t count, int
       width = 0;
       col = part->column;
     }
-    int units = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, part->text, part->bytes, wide, longest);
+    int units = yaca_from_utf8(part->text, part->bytes, wide, longest);
     SIZE extent;
     SelectObject(dc, part->mono ? g_font_mono : (part->effects & CFE_BOLD) ? g_font_strong : g_font_ui);
     if (!col || !units || !GetTextExtentPoint32W(dc, wide, units, &extent) || extent.cx > scale(2000)) {

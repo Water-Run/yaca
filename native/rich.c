@@ -1,6 +1,6 @@
 /*
 Author: WaterRun
-Date: 2026-12-13
+Date: 2026-12-30
 File: rich.c
 Description: Insert bounded batches of internal text styles through one RichEdit stream. Only fixed formatting directives are emitted. File and model text cannot supply rich text commands, links, pictures or objects.
 */
@@ -147,7 +147,7 @@ int yaca_insert_runs(lua_State *L, HWND window, yaca_text_run *runs, int count, 
       else luaL_addstring(&packet, "\\pard\\intbl\\sb40\\sa40");
       luaL_addstring(&packet, run->align == 3 ? "\\qr" : run->align == 2 ? "\\qc" : "\\ql");
     }
-    int units = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, run->text, run->bytes, wide, longest);
+    int units = yaca_from_utf8(run->text, run->bytes, wide, longest);
     if (!units) { valid = 0; break; }
     int leading = 0;
     while (leading < units && wide[leading] == L'\n') ++leading;

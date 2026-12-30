@@ -1,6 +1,6 @@
 /*
 Author: WaterRun
-Date: 2026-12-29
+Date: 2026-12-30
 File: yaca.h
 Description: Shared declarations for the yaca native layer: UTF-8/UTF-16 helpers, the cross-thread event queue and per-subsystem Lua registration.
 */
@@ -33,6 +33,25 @@ Description: Shared declarations for the yaca native layer: UTF-8/UTF-16 helpers
 
 /* Private window message posted to the hidden notify window whenever the event queue becomes non-empty. */
 #define YACA_WM_WAKE (WM_APP + 0x51)
+
+/* Converts UTF-8 to UTF-16 in the same way on every Windows. Older versions let damaged text pass.
+ * @param text const_char* UTF-8 input.
+ * @param bytes int Number of input bytes.
+ * @param out WCHAR* Receives the units without a terminator, or NULL to count them.
+ * @param room int Units that fit into out.
+ * @return int result Number of units, 0 for empty or invalid text or too little room.
+ */
+int yaca_from_utf8(const char *text, int bytes, WCHAR *out, int room);
+
+/* Converts UTF-16 to UTF-8 in the same way on every Windows. A surrogate without its partner becomes U+FFFD, since older
+ * versions make invalid UTF-8 of it.
+ * @param wide const_WCHAR* UTF-16 input.
+ * @param length int Number of units, or -1 for terminated input, whose terminator is converted and counted as well.
+ * @param out char* Receives the bytes, or NULL to count them.
+ * @param room int Bytes that fit into out.
+ * @return int result Number of bytes, 0 for empty input or too little room.
+ */
+int yaca_to_utf8(const WCHAR *wide, int length, char *out, int room);
 
 /* Converts UTF-8 bytes to a newly allocated NUL-terminated UTF-16 string.
  * @param text const_char* UTF-8 input bytes; Win32 string callers require NUL-free text.

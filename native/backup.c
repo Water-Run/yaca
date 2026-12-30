@@ -1,6 +1,6 @@
 /*
 Author: WaterRun
-Date: 2026-12-25
+Date: 2026-12-30
 File: backup.c
 Description: Background comparison and atomic publication of a single portable conversation XML. Never copies configuration, credentials or working files.
 */
@@ -342,7 +342,7 @@ static int l_backup(lua_State *L)
   lua_Integer root = luaL_checkinteger(L, 4);
   luaL_argcheck(L, root > 0 && root < 131072 && (size_t)root < length &&
       !strncmp(path + root, "\\CONTEXT\\", 9), 4, "invalid mirror root");
-  int units = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, (int)root, NULL, 0);
+  int units = yaca_from_utf8(path, (int)root, NULL, 0);
   luaL_argcheck(L, units > 0, 4, "invalid mirror path");
   size_t bytes, count;
   const char *selection = luaL_checklstring(L, 5, &bytes);

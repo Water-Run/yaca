@@ -29,6 +29,17 @@ local function codepage(encoding)
     return part and 28590 + tonumber(part) or nil
 end
 
+-- Decode with a code page. A page that this Windows lacks gives the bytes back, which must not pass for text.
+--@param bytes string Encoded text.
+--@param page integer|string Code page number, "ansi" or "oem".
+--@return string|nil Valid UTF-8, nil without the page. Windows 2000 lacks that of GB18030, whose usual characters are those
+-- of GBK.
+local function legacy(bytes, page)
+    local value = native.text_decode(bytes, page)
+    if utf8.len(value) then return value end
+    return page == 54936 and legacy(bytes, 936) or nil
+end
+
 -- Report or convert line endings.
 --@param text string Text to inspect or convert.
 --@param style string|nil "lf", "crlf" or "cr" to convert; nil to detect, like the count that gsub returns after a text.
@@ -655,11 +666,7 @@ local function xml_text(text)
     local page = XML_PAGES[name]
     if not page and not (name and (name:find("^utf%-?16") or name:find("^unicode") or name:find("^ucs%-2"))) then return nil end
     if not utf8.len(text) then
-        local ok, decoded = pcall(native.text_decode, text, page or "ansi")
-        -- Old systems do not have the page of GB18030, whose usual characters are those of GBK.
-        if (not ok or not decoded) and name == "gb18030" then ok, decoded = pcall(native.text_decode, text, 936) end
-        if not ok or not decoded then error("cannot read XML in " .. name .. ": " .. tostring(decoded), 0) end
-        text = decoded
+        text = legacy(text, page or "ansi") or error("cannot read XML in " .. name .. ": this Windows has no such code page", 0)
     end
     return (text:gsub("^(\239?\187?\191?%s*<%?xml[^>]-)%s+encoding%s*=%s*[\"'][^\"']+[\"']", "%1", 1))
 end
@@ -779,7 +786,9 @@ local function registry(resolve, print, note, remaining)
                 end
                 local page = codepage(encoding)
                 if not page then error("text: unknown encoding " .. tostring(encoding), 2) end
-                return (native.text_decode(bytes, page))
+                local value = legacy(bytes, page)
+                if value then return value end
+                return nil, "text: this Windows has no code page " .. page
             end
             -- Name the encoding that decode would choose.
             --@param bytes string Encoded bytes.
@@ -798,7 +807,9 @@ local function registry(resolve, print, note, remaining)
                     local page = codepage(encoding)
                     if not page then error("text: unknown encoding " .. tostring(encoding), 2) end
                     bytes = native.text_ansi(value, page)
-                    if bytes and native.text_decode(bytes, page) ~= value then bytes = nil end
+                    if not bytes and page == 54936 then page, bytes = 936, native.text_ansi(value, 936) end
+                    if not bytes then return nil, "text: this Windows has no code page " .. page end
+                    if native.text_decode(bytes, page) ~= value then bytes = nil end
                 end
                 if bytes then return bytes end
                 return nil, "text: " .. tostring(encoding) .. " lacks a character of this text"

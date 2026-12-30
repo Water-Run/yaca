@@ -1090,7 +1090,9 @@ static int l_fs_append(lua_State *L)
                             FILE_ATTRIBUTE_NORMAL, NULL);
   free(path);
   if (file == INVALID_HANDLE_VALUE) return yaca_push_win_error(L, "open", GetLastError());
-  if (!yaca_write_all(file, data, size)) {
+  /* Not every file system or server keeps to the end by itself when a file is opened for appending only. */
+  LARGE_INTEGER end = {0};
+  if (!SetFilePointerEx(file, end, NULL, FILE_END) || !yaca_write_all(file, data, size)) {
     DWORD code = GetLastError();
     CloseHandle(file);
     return yaca_push_win_error(L, "append", code);

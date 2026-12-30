@@ -51,6 +51,66 @@ static unsigned g_idle_first, g_idle_count;
 static lua_State *g_main_state;
 static int g_handler_ref = LUA_NOREF;
 
+/* Converts UTF-8 to UTF-16 in the same way on every Windows. Older versions let damaged text pass.
+ * @param text const_char* UTF-8 input.
+ * @param bytes int Number of input bytes.
+ * @param out WCHAR* Receives the units without a terminator, or NULL to count them.
+ * @param room int Units that fit into out.
+ * @return int result Number of units, 0 for empty or invalid text or too little room.
+ */
+int yaca_from_utf8(const char *text, int bytes, WCHAR *out, int room)
+{
+  const unsigned char *p = (const unsigned char *)text, *end = p + bytes;
+  int units = 0;
+  if (bytes <= 0 || !yaca_valid_utf8(text, (size_t)bytes)) return 0;
+  while (p < end) {
+    unsigned code = *p++;
+    int extra = code < 0x80 ? 0 : code < 0xE0 ? 1 : code < 0xF0 ? 2 : 3;
+    if (extra) code &= 0x3Fu >> extra;
+    for (; extra > 0; --extra) code = code << 6 | (*p++ & 0x3Fu);
+    if (out) {
+      if (units + (code > 0xFFFF) >= room) return 0;
+      if (code > 0xFFFF) {
+        out[units] = (WCHAR)(0xD7C0 + (code >> 10));
+        out[units + 1] = (WCHAR)(0xDC00 | (code & 0x3FF));
+      } else out[units] = (WCHAR)code;
+    }
+    units += code > 0xFFFF ? 2 : 1;
+  }
+  return units;
+}
+
+/* Converts UTF-16 to UTF-8 in the same way on every Windows. A surrogate without its partner becomes U+FFFD, since older
+ * versions make invalid UTF-8 of it.
+ * @param wide const_WCHAR* UTF-16 input.
+ * @param length int Number of units, or -1 for terminated input, whose terminator is converted and counted as well.
+ * @param out char* Receives the bytes, or NULL to count them.
+ * @param room int Bytes that fit into out.
+ * @return int result Number of bytes, 0 for empty input or too little room.
+ */
+int yaca_to_utf8(const WCHAR *wide, int length, char *out, int room)
+{
+  int bytes = 0;
+  if (length < 0) length = (int)wcslen(wide) + 1;
+  for (int i = 0; i < length; ++i) {
+    unsigned code = wide[i];
+    if (code >= 0xD800 && code <= 0xDFFF) {
+      if (code <= 0xDBFF && i + 1 < length && wide[i + 1] >= 0xDC00 && wide[i + 1] <= 0xDFFF)
+        code = 0x10000 + ((code - 0xD800) << 10) + (wide[++i] - 0xDC00);
+      else code = 0xFFFD;
+    }
+    int size = code < 0x80 ? 1 : code < 0x800 ? 2 : code < 0x10000 ? 3 : 4;
+    if (bytes > 0x7fffffff - size) return 0;
+    if (out) {
+      if (bytes + size > room) return 0;
+      for (int k = size - 1; k > 0; --k, code >>= 6) out[bytes + k] = (char)(0x80 | (code & 0x3F));
+      out[bytes] = (char)(size == 1 ? code : (0xF00u >> size & 0xFF) | code);
+    }
+    bytes += size;
+  }
+  return bytes;
+}
+
 /* Converts UTF-8 bytes to a newly allocated NUL-terminated UTF-16 string.
  * @param text const_char* UTF-8 input bytes.
  * @param length size_t Number of input bytes to convert.
@@ -67,11 +127,11 @@ WCHAR *yaca_wide(const char *text, size_t length)
     if (wide != NULL) wide[0] = 0;
     return wide;
   }
-  units = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text, (int)length, NULL, 0);
+  units = yaca_from_utf8(text, (int)length, NULL, 0);
   if (units <= 0) return NULL;
   wide = (WCHAR *)malloc(((size_t)units + 1) * sizeof(WCHAR));
   if (wide == NULL) return NULL;
-  if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text, (int)length, wide, units) != units) {
+  if (yaca_from_utf8(text, (int)length, wide, units) != units) {
     free(wide);
     return NULL;
   }
@@ -97,11 +157,11 @@ char *yaca_utf8(const WCHAR *wide, int length, size_t *out_length)
     if (text != NULL) text[0] = 0;
     return text;
   }
-  bytes = WideCharToMultiByte(CP_UTF8, 0, wide, length, NULL, 0, NULL, NULL);
+  bytes = yaca_to_utf8(wide, length, NULL, 0);
   if (bytes <= 0) return NULL;
   text = (char *)malloc((size_t)bytes + 1);
   if (text == NULL) return NULL;
-  if (WideCharToMultiByte(CP_UTF8, 0, wide, length, text, bytes, NULL, NULL) != bytes) {
+  if (yaca_to_utf8(wide, length, text, bytes) != bytes) {
     free(text);
     return NULL;
   }
@@ -170,7 +230,7 @@ void yaca_push_wide(lua_State *L, const WCHAR *wide, int length)
   char *text, line[1536];
   if (length > 0 && length <= 512) {
     /* A unit needs three bytes at most, so one call is enough for a name or a line of text. */
-    int bytes = WideCharToMultiByte(CP_UTF8, 0, wide, length, line, sizeof(line), NULL, NULL);
+    int bytes = yaca_to_utf8(wide, length, line, sizeof(line));
     if (bytes > 0) {
       lua_pushlstring(L, line, (size_t)bytes);
       return;
@@ -1156,7 +1216,7 @@ static int l_text_lines(lua_State *L)
       }
       if (length > 512) wide = (WCHAR *)malloc(length * sizeof(WCHAR));
       int units = wide != NULL ? MultiByteToWideChar(CP_ACP, 0, bytes + at, (int)length, wide, (int)length) : 0;
-      int written = units > 0 ? WideCharToMultiByte(CP_UTF8, 0, wide, units, room, (int)length * 3, NULL, NULL) : 0;
+      int written = units > 0 ? yaca_to_utf8(wide, units, room, (int)length * 3) : 0;
       if (wide != line) free(wide);
       if (written <= 0) return luaL_error(L, "text conversion failed");
       luaL_addsize(&out, (size_t)written);

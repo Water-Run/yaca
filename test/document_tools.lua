@@ -110,6 +110,24 @@ test("large Unicode conversion boundary", function()
     assert(not value and err)
 end)
 
+-- Older Windows converts text by looser rules, so that the program must hold to its own on all of them.
+---@param none Uses fixed characters at the limits of every length.
+---@return nil No return value.
+---@error Raises when a valid character changes or damaged text is accepted.
+test("text conversion is the same on every Windows", function()
+    for _, code in ipairs({ 0x1, 0x7F, 0x80, 0x7FF, 0x800, 0x4E2D, 0xD7FF, 0xE000, 0xFFFD, 0xFFFF, 0x10000, 0x1F600, 0x10FFFF }) do
+        local char = utf8.char(code)
+        local wide = code < 0x10000 and string.pack("<I2", code)
+            or string.pack("<I2I2", 0xD7C0 + (code >> 10), 0xDC00 | code & 0x3FF)
+        equal(native.text_utf16(char, true, false), wide)
+        equal(native.text_utf16(wide, false, false), char)
+    end
+    for _, bytes in ipairs({ "\x80", "\xC0\x80", "\xC1\xBF", "\xE0\x9F\xBF", "\xED\xA0\x80", "\xF0\x8F\xBF\xBF", "\xF4\x90\x80\x80",
+        "\xF5\x80\x80\x80", "\xE4\xB8", "a\xFFb" }) do
+        assert(not pcall(native.text_utf16, bytes, true, false), "accepted " .. bytes:byte(1))
+    end
+end)
+
 -- A wildcard as other programs know it must choose the files, not silently none.
 --@param none Uses a folder of its own.
 --@return nil No return value.
