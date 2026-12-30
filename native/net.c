@@ -1,6 +1,6 @@
 /*
 Author: WaterRun
-Date: 2026-12-29
+Date: 2026-12-30
 File: net.c
 Description: HTTP/1.1 client over Winsock and statically linked Mbed TLS. Each request runs on a worker thread and streams its response head and decoded body to Lua as events, so TLS 1.2/1.3 works on Windows XP without system TLS. A worker may keep its connection for the next request to the same service.
 */
@@ -744,10 +744,11 @@ static int conn_settle(http_conn *conn, const char *headers, size_t head_end)
 static int conn_login(http_conn *conn, size_t *head_end)
 {
   static const char *const schemes[2] = {"Negotiate", "NTLM"};
-  char *headers = strstr(conn->buffer + conn->start, "\r\n");
-  char *first[2] = {NULL, NULL};
+  char *headers, *first[2] = {NULL, NULL};
   int status = 407, usable;
+  /* The end comes first. An answer without any header has no line break before it, and its body is not to be read. */
   conn->buffer[*head_end] = 0;
+  headers = strstr(conn->buffer + conn->start, "\r\n");
   headers = headers ? headers + 2 : conn->buffer + *head_end;
   for (int i = 0; i < 2; ++i) first[i] = offered(headers, schemes[i]);
   usable = (first[0] || first[1]) && conn_settle(conn, headers, *head_end);
@@ -767,8 +768,8 @@ static int conn_login(http_conn *conn, size_t *head_end)
       if (reply && usable && status == 407) {
         status = conn_ask(conn, schemes[i], reply, head_end);
         if (status == 407) {
-          headers = strstr(conn->buffer + conn->start, "\r\n");
           conn->buffer[*head_end] = 0;
+          headers = strstr(conn->buffer + conn->start, "\r\n");
           headers = headers ? headers + 2 : conn->buffer + *head_end;
           challenge = offered(headers, schemes[i]);
           if (challenge && !*challenge) {

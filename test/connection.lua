@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-29
+Date: 2026-12-30
 File: connection.lua
 Description: Verify which requests share a connection, when a kept connection is given up, when a lost request may be sent again, which failures are reported as never sent, and the web module of the lua tool. Uses a private loopback listener only.
 ]]
@@ -563,6 +563,13 @@ test("proxy that wants the Windows account", function()
         record = get(port)
         peer = driver.request(8000)
         driver.respond(peer, refusal:format("Basic realm=\"x\"", ""), true)
+        finish(record)
+        assert(record.failure:find("proxy asks for a name and a password (HTTP 407)", 1, true), record.failure)
+        -- One that sends no header at all. What follows is a page, even if it reads like one.
+        record = get(port)
+        peer = driver.request(8000)
+        driver.respond(peer, "HTTP/1.1 407 No\r\n\r\nProxy-Authenticate: NTLM\r\n\r\n")
+        assert(not driver.request(1500), "the body was taken for a header")
         finish(record)
         assert(record.failure:find("proxy asks for a name and a password (HTTP 407)", 1, true), record.failure)
     end

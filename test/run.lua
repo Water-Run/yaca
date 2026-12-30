@@ -1351,7 +1351,7 @@ end)
 test("every check belongs to a suite", function()
     local manual, forgotten = {}, {}
     -- Helpers, recordings for the documents, and checks that need a real service, a spare drive letter or a second job.
-    for name in ("fixture regression_result gateways review live scenarios styles interactive manual_details manual_motion "
+    for name in ("fixture regression_result live scenarios styles interactive manual_details manual_motion "
         .. "manual_screens orbits form_bounds large_context shells stop_job unplug jobs stick"):gmatch("%S+") do manual[name] = true end
     local suites = assert(native.fs_read("test/regression.lua")) .. assert(native.fs_read("test/run.lua"))
     for _, entry in ipairs(native.fs_list("test")) do

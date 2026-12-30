@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-28
+Date: 2026-12-30
 File: gateways.lua
 Description: Verify that interrupted provider output cannot dispatch incomplete work, that pending input returns to its draft and that retry after reopening keeps one complete tool exchange.
 ]]
@@ -51,7 +51,7 @@ for _, protocol in ipairs({ "openai", "anthropic" }) do
         local peer = f.request()
         local stream = f.stream(protocol, nil, { { "write", { path = "never.txt", content = "incomplete" }, "cut" } })
         if protocol == "openai" then stream = stream:gsub('"finish_reason":"tool_calls"', '"finish_reason":"content_filter"')
-        else stream = stream:gsub('"stop_reason":"tool_use"', '"stop_reason":"pause_turn"') end
+        else stream = stream:gsub('"stop_reason":"tool_use"', '"stop_reason":"refusal"') end
         f.answer(peer, stream)
         f.finished(main, "Error")
         assert(not f.wire.request(180) and not f.find(main, "YacaWindow", "Approval needed"))
