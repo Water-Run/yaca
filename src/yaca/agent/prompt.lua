@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-29
+Date: 2026-12-30
 File: prompt.lua
 Description: Builds the agent's system prompt. Parts that stay the same for the whole run come first (role, approach, standing rules, this computer), so requests share a cacheable prefix; the workspace, date, project instructions and tool policy follow.
 ]]
@@ -8,6 +8,7 @@ Description: Builds the agent's system prompt. Parts that stay the same for the 
 local native = require("yaca.native")
 local util = require("yaca.util")
 local fsx = require("yaca.fsx")
+local codec = require("yaca.text")
 local permission = require("yaca.agent.permission")
 local redact = require("yaca.agent.redact")
 
@@ -91,7 +92,7 @@ How to work
 - When something new is to be made, look only at what the design depends on, then write a simple complete version that runs, try it and extend it step by step. Leave details that are hard to find out for later and out of the first version.
 - Look before you change something. Read the file or query the state first, then change the smallest part that solves the problem. Leave other content, encoding, line endings and the user's own edits alone.
 - Before replacing a value in several places, search for it and look at every matching line. Replace whole values: 10.0.0.1 is also part of 10.0.0.15, and 80 is part of 8080. An entry with another value than the one the user named stays as it is; mention it in the answer. One edit call with a folder, glob and whole=true changes many files.
-- Check a change in a way that could reveal a mistake: read the changed lines, run the program or script on the case the user described, compare counts, check totals against their parts. Remove temporary files you created.
+- Check a change in a way that could reveal a mistake: read the changed lines, run the program or script on the case the user described, compare counts, check totals against their parts. Put test files of your own into a folder of their own, not among the user's files, and remove them afterwards.
 - Read the error when a call fails and change something before you try again. When the same idea has failed twice, take another way. Say plainly what remains unsolved.
 - Independent reads may go into one reply together. Calls that depend on each other go into separate replies.
 - Stop looking when the evidence answers the question. Make another check only if its result could change the answer. Something odd that does not explain what the user asked about gets one line in the answer and no investigation of its own.
@@ -118,11 +119,12 @@ edits. Check what already happened before repeating interrupted actions.]]
 -- What the last result of a batch of calls says when the text before it lacks what the style needs: the reminder, the
 -- pattern of that text, and whether only the first calls of a turn need it.
 local habits = {
-    DSH = { "\n\n[yaca: working style DSH. Begin the next reply with one or two sentences to the user: what this shows and what follows from it.]", "%S", false },
-    Codewhale = { "\n\n[yaca: working style Codewhale. The user has not seen a plan yet. Begin the next reply with the numbered plan, unless that reply is already the answer.]", "%f[%d]1[%.%)\227]", true },
+    DSH = { "\n\n[yaca: working style DSH. Begin the next reply with one or two sentences to the user, in {language}: what this shows and what follows from it.]", "%S", false },
+    Codewhale = { "\n\n[yaca: working style Codewhale. The user has not seen a plan yet. Begin the next reply with the numbered plan, in {language}, unless that reply is already the answer.]", "%f[%d]1[%.%)\227]", true },
 }
 
--- Give the reminders of a style that go out with a request. They are never saved or shown.
+-- Give the reminders of a style that go out with a request. They are never saved or shown. history.remark puts a language
+-- in the place of {language}.
 --@param style string|nil Style name, the default for an unknown one.
 --@return string Text for the end of each message of the user.
 --@return string|nil Text for the last result of calls that lack the text of the style, nil when it wants none.
@@ -130,7 +132,7 @@ local habits = {
 --@return boolean|nil True when only the first calls of a turn need it.
 function M.cue(style)
     if not cues[style] then style = "Codewhale" end
-    return "\n\n[yaca, not the user: working style " .. style .. ". When this takes tools: " .. cues[style] .. ".]",
+    return "\n\n[yaca, not the user: working style " .. style .. ". When this takes tools: " .. cues[style] .. ". Write to the user in {language}.]",
         table.unpack(habits[style] or {})
 end
 
@@ -224,18 +226,6 @@ function M.instructions(workspace, data_dir, budget, mask)
     return table.concat(sections, "\n\n"), #notices > 0 and table.concat(notices, ", ") or nil
 end
 
--- Read the installed version of Windows PowerShell without starting it.
---@param none No arguments.
---@return string|nil Version such as "2.0" or "5.1.22621.1", or nil when it is not registered.
---@effect Queries the registry.
-function M.powershell_version()
-    for _, engine in ipairs({ "3", "1" }) do
-        local ok, value = pcall(native.script_reg, "HKLM\\SOFTWARE\\Microsoft\\PowerShell\\" .. engine .. "\\PowerShellEngine",
-            "PowerShellVersion")
-        if ok and type(value) == "string" and value:find("^%d+%.%d") then return value end
-    end
-end
-
 -- Describe this computer so the advice fits it: the Windows generation, the shells present, memory and
 -- the ANSI code page. It is computed once per run and stays identical across requests.
 --@param info table sys_info() result.
@@ -254,7 +244,9 @@ function M.environment(info)
     end
     local pages = { [936] = "GBK", [950] = "Big5", [932] = "Shift_JIS", [949] = "EUC-KR", [1252] = "Windows-1252", [1251] = "Windows-1251" }
     if info.acp and info.acp ~= 65001 and pages[info.acp] then
-        lines[#lines + 1] = "The ANSI code page is " .. info.acp .. " (" .. pages[info.acp] .. "). Older text files, batch files and command output usually use it, and files in one folder can differ. The file tools detect and keep the encoding of each file, so change existing text with edit, also in many files at once. PowerShell and Lua do not detect it: a file in that code page that is read as UTF-8 and written back loses its text for good. Save a batch file or console script that prints special characters in that code page."
+        local dos = codec.batch() == "OEM"
+        lines[#lines + 1] = "The ANSI code page is " .. info.acp .. " (" .. pages[info.acp] .. "). " .. (dos and "Older text files usually use it. Batch files, command output and files of old programs use the OEM code page " .. info.oemcp .. " instead"
+            or "Older text files, batch files and command output usually use it") .. ", and files in one folder can differ. The file tools detect and keep the encoding of each file, so change existing text with edit, also in many files at once. PowerShell and Lua do not detect it: a file in a code page that is read as UTF-8 and written back loses its text for good. Save a batch file or console script that prints special characters in " .. (dos and "the OEM code page." or "that code page.")
     end
     return table.concat(lines, "\n")
 end
@@ -299,6 +291,10 @@ local function powershell_notes(enabled, version, info, modules)
                 .. (major < 5 and " No [Type]::new() and no classes; use New-Object. Services have no StartType; use StartMode of Win32_Service." or "") .. " Get-Content and Set-Content assume the ANSI code page without -Encoding, which takes a name such as UTF8, not a number, and > writes UTF-16."
                 .. missing_cmdlets(major, info, modules)
         end
+        if info.major == 6 and info.minor == 0 then
+            notes[#notes] = notes[#notes] .. " Win32_QuickFixEngineering gives most dates of InstalledOn as a hexadecimal FILETIME here:"
+                .. " [DateTime]::FromFileTime([Convert]::ToInt64($_.InstalledOn, 16)) turns one of 16 digits into a date."
+        end
     end
     if enabled.pwsh then
         notes[#notes + 1] = "PowerShell 7 (pwsh): Get-Content and Set-Content assume UTF-8"
@@ -330,7 +326,7 @@ function M.guidance(context, info)
     if enabled.lua and context.lua_libraries ~= false and info.major < 10 then
         notes[#notes + 1] = "HTTPS: the TLS of this Windows cannot open many current sites, so web requests from PowerShell, certutil and bitsadmin fail there. Use the lua tool: local http = require('http'); print(http.text(http.get(url))) reads a page, http.get(url, { file = 'setup.exe' }) downloads and resumes. It needs no change to Windows."
     end
-    local version = enabled.powershell and (info.powershell or M.powershell_version()) or nil
+    local version = enabled.powershell and (info.powershell or require("yaca.agent.tools").powershell_version()) or nil
     local modules = enabled.lua and context.lua_libraries ~= false or false
     if context.concise then
         if enabled.read then notes[#notes + 1] = "Page reads by offset. Check search exclusions and size limits." end
@@ -409,6 +405,10 @@ function M.build(context)
     lines[#lines + 1] = ""
     lines[#lines + 1] = "This task"
     lines[#lines + 1] = "Workspace: " .. context.workspace
+    if context.workspace:find("^\\\\") then
+        lines[#lines + 1] = "The workspace is a network folder. Commands start in it without cd, and see it under a drive letter: cmd.exe cannot change to a"
+            .. " network path. File tools and PowerShell take the path as it is."
+    end
     lines[#lines + 1] = "Local date: " .. os.date("%Y-%m-%d")
     local policy = "\nActive tool policy\n" .. permission.prompt(context)
     local allowance = context.prompt_bytes and context.prompt_bytes - #table.concat(lines, "\n") - #policy - #styles[style] - #STYLE_NOTE - 220

@@ -79,7 +79,9 @@ local function move(to)
     assert(ours(letter), "the letter did not change")
 end
 
-if not ours(letter) then plug() end
+-- An earlier run may have left the disk write-protected.
+if ours(letter) then pull() end
+plug()
 local folder = "\\qa " .. util.hex(n.random_bytes(3)) .. " 工具"
 local binary = assert(n.fs_read(arg[1]))
 
@@ -129,6 +131,7 @@ end
 --@return table Conversation.
 --@error Raises for another number of conversations or messages.
 local function saved(count)
+    sessions.portable_drive = letter:sub(1, 1)
     local rows = sessions.list(at("__yaca__"))
     assert(#rows == 1, "conversations: " .. #rows)
     local item = assert(sessions.load(at("__yaca__"), rows[1].id))
@@ -199,6 +202,60 @@ function modes.letter()
     print("recorded as", item.id, "now", tostring(item.workspace))
     assert(item.workspace and item.workspace:lower() == at("work"):lower(), "the conversation did not follow the stick")
     leave(main)
+end
+
+-- Go through everything that gives a file another name and then checks that it is still the same one. No window is needed.
+--@param none Uses the prepared stick.
+--@return nil No return value.
+--@error Raises when a title cannot be changed, damaged settings cannot be set aside, or a folder cannot be removed or changed.
+function modes.names()
+    local data = at("__yaca__")
+    local config = require("yaca.config")
+    -- Create one conversation of a folder.
+    --@param folder string Name of the work folder.
+    --@param title string First title.
+    --@return table Saved conversation.
+    --@effect Creates the folder and the file of the conversation.
+    local function talked(folder, title)
+        assert(fs.mkdirs(at(folder)))
+        local session = sessions.new(at(folder))
+        session.messages = { { role = "user", content = "question" }, { role = "assistant", content = "answer" } }
+        assert(sessions.save(data, session, title))
+        return session
+    end
+    local item = talked("work", "Before")
+    for _, title in ipairs({ "After", "A much longer title that needs more room in the folder", "Short" }) do
+        assert(sessions.save(data, item, title))
+        assert(sessions.load(data, item.id).title == title and #sessions.list(data) == 1, title)
+    end
+    print("rename PASS")
+    talked("other", "One")
+    talked("other", "Two")
+    local rows = {}
+    for _, row in ipairs(sessions.list(data)) do if row.title ~= "Short" then rows[#rows + 1] = row end end
+    assert(#rows == 2 and sessions.remove_workspace(data, at("other"), rows))
+    assert(#sessions.list(data) == 1)
+    print("remove folder PASS")
+    local damaged = "[Model\nApiKey=x\r\n"
+    assert(n.fs_write(util.join(data, "config.ini"), damaged))
+    local settings, _, conflicts = config.load(data)
+    assert(not settings and conflicts)
+    local kept = assert(config.archive(data, conflicts))
+    assert(n.fs_read(util.join(kept, "config.ini")) == damaged and config.load(data))
+    print("set settings aside PASS")
+    -- Moving the data to another folder checks every copy under its final name, and so does taking the copies back.
+    local migration, target = require("yaca.migration"), at("moved")
+    for _, undone in ipairs({ true, false }) do
+        local journal = { files = {}, directories = {} }
+        assert(migration.copy(journal, data, target))
+        assert(migration.verify(journal))
+        assert(#sessions.list(target) == 1)
+        if undone then
+            assert(migration.rollback(journal) == nil)
+            assert(not n.fs_stat(target), "the copies are still there")
+        end
+    end
+    print("move data PASS")
 end
 
 -- Take the stick out while the model answers, look around in the program, and put it back.
@@ -322,7 +379,8 @@ function modes.full()
     end
     f.answer(peer, f.stream("openai", ("LONG "):rep(20000) .. "ANSWER_TWO"))
     local text = f.finished(main, "ANSWER_TWO")
-    print("told", text:match("[^\r\n]*[Ss]ave[^\r\n]*"))
+    -- A pattern that begins with a repetition would try every place of the long line.
+    print("told", text:sub(-1500):match("[^\r\n]*[Ss]ave[^\r\n]*"))
     assert(#saved(3).messages == 3, "the earlier state is damaged")
     for index = 0, count - 1 do assert(n.fs_remove(at("fill" .. index))) end
     f.click(main, "Retry save")
@@ -346,6 +404,7 @@ local ok, err = xpcall(function()
     body()
 end, debug.traceback)
 wire.finish()
+if not ok and ours(letter) then pcall(pull) end
 if not ours(letter) then pcall(plug) end
 if mode ~= "first" and ours(letter) then clear(at()) end
 if letter ~= home then move(home) end

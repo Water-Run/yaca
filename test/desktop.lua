@@ -1219,6 +1219,7 @@ test("tool-aware Windows prompt", function()
     local plain = prompt.guidance({ definitions = { { name = "powershell" } } },
         { major = 6, minor = 3, powershell = "4.0", acp = 936 })
     assert(plain:find("Missing here: Get-PnpDevice (", 1, true) and not plain:find("in lua", 1, true), plain)
+    assert(second:find("FromFileTime", 1, true) and not plain:find("FromFileTime", 1, true), second)
     -- A column that does not exist yields an empty table, which looks like an answer.
     for _, text in ipairs({ active, second, plain }) do assert(text:find("StartMode of Win32_Service", 1, true), text) end
     -- Restrictions of an old PowerShell are not sent where a current one is installed.
@@ -1232,6 +1233,12 @@ test("tool-aware Windows prompt", function()
     assert(not prompt.build(context):find("automatic variables", 1, true))
     context.definitions[2] = { name = "powershell" }
     assert(prompt.build(context):find("automatic variables", 1, true))
+    -- cmd.exe cannot work in a network folder under its own name.
+    local place = context.workspace
+    assert(not prompt.build(context):find("is a network folder", 1, true))
+    context.workspace = "\\\\127.0.0.1\\nothing\\web"
+    assert(prompt.build(context):find("Workspace: \\\\127.0.0.1\\nothing\\web\nThe workspace is a network folder", 1, true))
+    context.workspace = place
 end)
 
 -- Check noon, midnight and a cross-midnight light interval independent of system locale.

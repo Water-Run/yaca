@@ -44,16 +44,28 @@ function M.parse_url(url)
     return { scheme = scheme, host = host, port = port, path = path, tls = scheme == "https" }
 end
 
--- Parse an HTTP proxy setting such as http://127.0.0.1:7890 or 127.0.0.1:7890.
---@param value string|nil Proxy setting; empty or nil means no proxy.
---@return table|boolean|nil Host and port, false for malformed settings, nil only for direct connections.
+-- Parse an HTTP proxy setting such as http://127.0.0.1:7890, 127.0.0.1:7890 or name:password@proxy:8080.
+--@param value string|nil Proxy setting. Empty or nil follows Windows, the word direct uses no proxy.
+--@return table|boolean|nil Host, port and auth, a table with only direct set, false for malformed settings, or nil to
+-- follow Windows.
 function M.parse_proxy(value)
     if not value or value:match("^%s*$") then return nil end
     value = value:match("^%s*(.-)%s*$")
+    if value:lower() == "direct" then return { direct = true } end
     if not value:find("://", 1, true) then value = "http://" .. value end
+    local user, rest = value:match("^[Hh][Tt][Tt][Pp]://(.*)@([^@]*)$")
+    if user then value = "http://" .. rest end
     local parts = M.parse_url(value)
     if not parts or parts.scheme ~= "http" or parts.path ~= "/" or value:find("[@#]") then return false end
-    return { host = parts.host, port = parts.port }
+    local auth
+    if user then
+        if not user:find("^[^:]+:") or #user > 512 or user:find("%c") then return false end
+        -- Undo one percent escape.
+        --@param hex string Two hexadecimal digits.
+        --@return string The byte.
+        auth = native.base64((user:gsub("%%(%x%x)", function(hex) return string.char(tonumber(hex, 16)) end)))
+    end
+    return { host = parts.host, port = parts.port, auth = auth }
 end
 
 -- Build the raw bytes of an HTTP/1.1 request.
@@ -61,7 +73,8 @@ end
 --@param method string Request method.
 --@param headers table Array of {name, value} pairs.
 --@param body string|nil Request body.
---@param proxy table|nil Configured proxy; plain HTTP requests use an absolute target.
+--@param proxy table|nil Configured proxy with a host; plain HTTP requests use an absolute target. The worker completes
+-- the target itself for the proxy of Windows.
 --@param keep boolean|nil Ask the server to leave the connection open for another request.
 --@return string Request bytes.
 local function build_request(parts, method, headers, body, proxy, keep)
@@ -75,6 +88,7 @@ local function build_request(parts, method, headers, body, proxy, keep)
         "Accept-Encoding: identity",
         "Connection: " .. (keep and "keep-alive" or "close"),
     }
+    if proxy and proxy.auth and not parts.tls then lines[#lines + 1] = "Proxy-Authorization: Basic " .. proxy.auth end
     local agent = false
     for _, pair in ipairs(headers or {}) do
         agent = agent or pair[1]:lower() == "user-agent"
@@ -116,7 +130,7 @@ end
 -- Perform a request from inside a scheduled coroutine.
 --@param options table url, method, headers, body, timeout_ms, optional connect_ms, max_bytes, proxy, on_start(id), on_head(status, headers) and on_data(chunk).
 -- With keep, a request to the same service within a short time reuses the open connection. With truncate, a body beyond
--- max_bytes ends there instead of failing.
+-- max_bytes ends there instead of failing. Without proxy, the settings of Windows decide. See parse_proxy.
 --@return table|nil Response with status, headers and body; successful streamed bodies stay empty. Its truncated field is
 -- true when the body goes on.
 --@return string|nil Error description on failure, "cancelled" after a cancel.
@@ -129,6 +143,8 @@ function M.request(options)
     if not parts then return nil, err end
     local proxy = options.proxy
     if proxy == false then return nil, "Invalid HTTP proxy." end
+    local automatic = proxy == nil
+    if proxy and proxy.direct then proxy = nil end
     local id, start_err = native.http_start({
         host = parts.host,
         port = parts.port,
@@ -139,6 +155,8 @@ function M.request(options)
         connect_ms = options.connect_ms,
         proxy_host = proxy and proxy.host or nil,
         proxy_port = proxy and proxy.port or nil,
+        proxy_auth = proxy and proxy.auth or nil,
+        proxy_auto = automatic,
     })
     if not id then return nil, start_err end
     if options.on_start then options.on_start(id) end

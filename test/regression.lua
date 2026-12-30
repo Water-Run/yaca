@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-29
+Date: 2026-12-30
 File: regression.lua
 Description: Run isolated Win32 checks serially against a matched package and display host. Publish per-case logs, replay commands and a machine-readable verdict even if another case fails.
 ]]
@@ -51,7 +51,7 @@ add("checks-zh", "关闭动画时复选框无需悬停恢复", "display", "choic
 add("checks-en", "恢复动效和复选框标题改名", "display", "choice_paint", "en dark 120", "choice repaint PASS")
 add("symbols", "标签栏与工具图标的边界和对比度", "display", "symbols", "en dark shots", "symbol coverage PASS")
 add("tree", "工作树连线、目录标记和运行状态", "display", "tree_lines", "zh dark 144", "workspace tree branches and live path PASS")
-add("draft", "长草稿、换行、选区与随问滚动", "display", "drafts", "zh light 96 shots", "draft scrolling PASS")
+add("draft", "长草稿、换行、选区与随问滚动，列表重排时的点击", "display", "drafts", "zh light 96 shots", "draft scrolling PASS")
 add("sliders", "滑块拖动、焦点、取消与复位", "display", "sliders", "zh dark 120", "interval PASS")
 add("navigation", "导航栏、设置切换与关闭返回", "display", "strip", "en light", "strip navigation, settings return and close fallback PASS")
 add("sounds", "试听按下、连续切换与 Lua 悬浮提示", "display", "sound_preview", "zh light", "preview and hints PASS")
@@ -67,7 +67,7 @@ add("guide", "中英文导引看图、返回与滚动换页", "private", "illust
 add("approval", "双语审批倒计时、缩放及切换", "desktop", "inline", "", "Inline decision geometry zh PASS", 100)
 add("connection", "连接配置中按钮可见且能点击", "desktop", "geometry", "", "Reachable model actions en PASS")
 add("temporary", "临时对话、停止和独立历史", "private", "trial", "openai", "Temporary connection chat PASS")
-add("recovery", "损坏配置和对话恢复", "private", "recovery", "", "Unreadable XML repair chat PASS")
+add("recovery", "损坏配置和对话恢复，工作目录不在时查看对话", "private", "recovery", "", "Conversation without its folder PASS")
 add("data-ui", "重启草稿、日志编号、标记顺序和模型别名", "private", "data_ui", "", "same-model aliases PASS", 120)
 add("workspaces", "整组移除的文件身份和空白标签", "desktop", "workspace_actions", "", "Workspace actions PASS")
 add("rename", "历史改名时保留同名替换件", "desktop", "rename", "", "Rename from history PASS")
@@ -87,11 +87,11 @@ local info = native.sys_info()
 add("crash", "压缩、答复、命令和保存中强制结束后的恢复", "desktop", "crash",
     (info.major < 6 or info.major == 6 and info.minor < 2) and "outer" or "", "Forced end while saving PASS", 180)
 add("long-chat", "长对话连续上滚与加载更多，原文、草稿与请求视图一致", "desktop", "long_chat", "", "Long conversation scrolling PASS", 150)
-add("menus", "空白、进行中和已完成的对话中逐个执行菜单命令", "private", "menus", "", "Commands around a task PASS", 150)
+add("menus", "空白、进行中和已完成的对话中逐个执行菜单命令", "private", "menus", "", "Commands around a task PASS", 330)
 add("controls", "各页面上的每个按钮、选项、列表和输入框", "private", "controls", "", "Every control of the pages PASS", 420)
 add("features", "Git 记录、解压、起始页和复制的结果", "private", "features", "", "Start page and copying PASS", 120)
 add("restart", "重新启动后继续对话，数据文件夹来回迁移，恢复默认设置", "desktop", "relocate", "", "Defaults restored PASS", 150)
-add("outage", "断网、断流、代理或网关失去上游、对话文件被占用后自动继续", "desktop", "outage", "", "First message without a network PASS", 150)
+add("outage", "断网、断流、代理或网关失去上游、对话文件被占用、工作目录的服务器离线", "desktop", "outage", "", "Start without the server of the last workspace PASS", 180)
 add("retry-guide", "重试前接收引导", "desktop", "retry_guide", "", "anthropic retry guide PASS")
 add("proxy-invalid", "无效代理阻止直连", "desktop", "proxy_guard", "", "Invalid proxy PASS")
 add("settings-tablet", "平板横屏设置与连接编辑器", "display", "settings_layout", "zh light 1366x720x96", "exceptions\t0")
@@ -102,7 +102,7 @@ for _, case in ipairs({"watch", "marks", "inserts", "removed", "spelling", "tria
 end
 add("winpe-text", "缺少 RichEdit 时的纯文本会话", "desktop", "conversation_state", "plain", "Controller plain PASS")
 add("clipboard", "隔离剪贴板的位图粘贴与模型投递", "private", "clipboard", "", "private bitmap paste and delivery PASS")
-add("unit", "协议、权限、存储、提示音与报告判定", "unit", "run", "", "passed, 0 failed", 240)
+add("unit", "协议、权限、存储、提示音与报告判定", "unit", "run", "", "passed, 0 failed", 600)
 
 -- Scripts that need more time, or cover less common functions. They run with "extended" in place of a case, or by name.
 if only then

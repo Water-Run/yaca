@@ -14,6 +14,9 @@ local sessions = require("yaca.sessions")
 local M = { op = driver.op, find = driver.find, wait = driver.wait, wire = driver }
 local program = assert(native.fs_full_path(arg[1] or "build\\out\\yaca.exe"))
 local staging = util.canonical(assert(native.fs_full_path("build")))
+-- On a stick the program records folders of the same stick without a drive letter, and so must the prepared chats.
+local volume = staging:match("^(%a):")
+sessions.portable_drive = volume and require("yaca.datadir").travels(volume:upper()) and volume:upper() or nil
 local binary = assert(native.fs_read(program))
 assert(binary:sub(1, 2) == "MZ")
 
@@ -157,7 +160,24 @@ function M.until_ready(predicate, description, timeout)
         local status = driver.wait(35)
         assert(not status, "test child exited " .. tostring(status) .. ": " .. description)
     until (native.now_ms() - start) & 0xffffffff > (timeout or 25000)
-    error("timeout: " .. description)
+    -- Name the windows that are open now. A dialog in front of the page is the usual reason.
+    local open = {}
+    for _, class in ipairs({ "YacaWindow", "#32770", "#32768" }) do
+        for index = 1, 4 do
+            local ok, window = pcall(M.find, 0, class, nil, index)
+            if not ok or not window then break end
+            local words = {}
+            for _, child in ipairs(select(2, pcall(driver.op, window, "children")) or {}) do
+                local known, kind = pcall(driver.op, child, "class")
+                local shown, text = pcall(driver.op, child, "text")
+                if class == "#32770" and known and shown and kind == "Static" and text ~= "" then words[#words + 1] = text:sub(1, 200) end
+            end
+            local named, title = pcall(driver.op, window, "text")
+            local usable, enabled = pcall(driver.op, window, "enabled")
+            open[#open + 1] = class .. " \"" .. (named and title or "?") .. "\"" .. (usable and enabled ~= 1 and " disabled" or "") .. (#words > 0 and ": " .. table.concat(words, " ") or "")
+        end
+    end
+    error("timeout: " .. description .. (#open > 0 and "\nopen windows: " .. table.concat(open, "; ") or ""))
 end
 
 -- Resolve a visible child or document in the private fixture.

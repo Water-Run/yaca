@@ -169,7 +169,9 @@ function M.build(model, system, messages, tools)
     end
     local replayed
     body.messages, replayed = wire_messages(messages, scope)
-    if scope then
+    local catalog = require("yaca.providers.catalog")
+    local marks = scope and not catalog.lacks(model, "cache_control")
+    if marks then
         -- A tool conversation sends its whole history at every step. Mark the instructions and the newest
         -- block so that the service reads the unchanged part from its cache.
         body.system = json.array({ { type = "text", text = system, cache_control = { type = "ephemeral" } } })
@@ -186,7 +188,9 @@ function M.build(model, system, messages, tools)
         { "anthropic-version", M.API_VERSION },
     }
     if model.api_key and model.api_key ~= "" then headers[#headers + 1] = { "x-api-key", model.api_key } end
-    return { url = model.endpoint, headers = headers, body = json.encode(body), continuation_key = scope, replayed = replayed }
+    local optional = catalog.trim(body, model)
+    optional.cache_control = marks or nil
+    return { url = model.endpoint, headers = headers, body = json.encode(body), continuation_key = scope, replayed = replayed, optional = optional }
 end
 
 -- Create the accumulation state for one streamed reply.
@@ -385,8 +389,19 @@ function M.finish(state)
         return { text = table.concat(state.text), tool_calls = {}, stop_reason = "max_tokens", usage = state.usage, dropped = dropped }
     end
     if state.stop_reason == "refusal" then return nil, "Model refused the request." end
-    if state.stop_reason and state.stop_reason ~= "end_turn" and state.stop_reason ~= "stop_sequence"
-        and state.stop_reason ~= "tool_use" then return nil, "Incomplete Messages response." end
+    if state.stop_reason == "schema_enforcement_failed" then return nil, "The tool call did not match its schema.", "reply" end
+    if state.stop_reason and state.stop_reason ~= "end_turn" and state.stop_reason ~= "stop_sequence" and state.stop_reason ~= "tool_use" then
+        -- As in the other protocol, a reason of the future that names neither a filter nor a limit ends a text only.
+        local kind, called = wire.reason(state.stop_reason), false
+        for _, block in ipairs(state.blocks) do called = called or block.type == "tool_use" end
+        if kind == "filter" then return nil, "Model refused the request." end
+        if kind == "service" then return nil, "Model service aborted the response.", "service" end
+        if kind == "limit" then
+            return { text = table.concat(state.text), tool_calls = {}, stop_reason = "max_tokens", usage = state.usage, dropped = called or nil }
+        end
+        if called then return nil, "Incomplete Messages response.", "reply" end
+        state.stop_reason = "end_turn"
+    end
     local calls = {}
     for index = 1, #state.blocks do
         local block = state.blocks[index]

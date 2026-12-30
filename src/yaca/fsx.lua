@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-26
+Date: 2026-12-30
 File: fsx.lua
 Description: File system conveniences over yaca.native: recursive directory creation, text reads with encoding repair, reads of large files in pieces, sizes of whole folders and cooperative recursive walks for search.
 ]]
@@ -30,6 +30,26 @@ function M.by_name(left, right)
     return left.name:lower() < right.name:lower()
 end
 
+-- Put a listing into the order that NTFS gives it. FAT and exFAT return entries in the order of their creation.
+--@param entries table|nil Result of fs_list.
+--@param ... any Message of a failed listing.
+--@return table|nil The same list.
+--@return ... any The message.
+--@effect Sorts the list in place, only when it is out of order.
+function M.ordered(entries, ...)
+    for index = 2, entries and #entries or 0 do
+        if entries[index].name:upper() < entries[index - 1].name:upper() then
+            -- Compare two names without regard to ASCII case.
+            --@param left table Entry.
+            --@param right table Entry.
+            --@return boolean True when the first one comes first.
+            table.sort(entries, function(left, right) return left.name:upper() < right.name:upper() end)
+            break
+        end
+    end
+    return entries, ...
+end
+
 -- Create a directory and any missing parents.
 --@param path string Absolute directory path.
 --@return boolean|nil True on success, nil on failure.
@@ -37,11 +57,13 @@ end
 --@effect Creates directories.
 function M.mkdirs(path)
     path = util.normalize(path)
-    local existing = native.fs_stat(path)
+    local existing, reason = native.fs_stat(path)
     if existing then
         if existing.dir then return true end
         return nil, "not a directory: " .. path
     end
+    -- Nobody can create a share from here, and a server that is away gives no better answer for the folders above.
+    if path:find("^\\\\[^\\]+\\?[^\\]*$") or not native.fs_answers(path) then return nil, reason end
     local parent = util.dirname(path)
     if parent ~= path then
         local ok, err = M.mkdirs(parent)
@@ -57,11 +79,96 @@ function M.stat(path)
     return (native.fs_stat(path))
 end
 
+-- Read where a link leads that is found in place of a folder.
+--@param path string Absolute path of the link.
+--@return string|nil Absolute target, nil for anything that is no link to another place.
+function M.link(path)
+    local target = native.fs_link(path)
+    if not target or target == "" then return nil end
+    return util.canonical(util.join(util.dirname(path), target))
+end
+
+-- Follow the links in a path.
+--@param path string Absolute path.
+--@return string The same place without links, as far as they can be read.
+function M.real(path)
+    -- Every question to a server that is away takes seconds, and links on a server count from there.
+    if path:find("^\\\\") then return path end
+    for _ = 1, 16 do
+        local at, rest = util.normalize(path), ""
+        local target
+        while #at > 3 do
+            local stat = M.stat(at)
+            target = stat and stat.reparse and M.link(at)
+            if target then break end
+            rest, at = "\\" .. util.basename(at) .. rest, util.dirname(at)
+        end
+        if not target then return path end
+        path = target .. rest
+    end
+    return path
+end
+
+-- Find links in a folder that lead out of it. Several programs that empty a folder follow them and delete what they find.
+--@param root string Absolute folder.
+--@param milliseconds integer Time to spend at most.
+--@param all boolean|nil True to count every link that leads out of the folder in which it lies.
+--@param rest function|nil Called for every folder; may yield to keep the window responsive.
+--@return string|nil First such link.
+--@return string|nil Its target.
+function M.leading_out(root, milliseconds, all, rest)
+    local began, stack, real = native.now_ms(), { root }, M.real(root)
+    while #stack > 0 and ((native.now_ms() - began) & 0xffffffff) < milliseconds do
+        local folder = table.remove(stack)
+        if rest then rest() end
+        for _, entry in ipairs(native.fs_list(folder) or {}) do
+            if entry.dir then
+                local path = util.join(folder, entry.name)
+                local target = entry.reparse and M.link(path)
+                local below = all and folder:sub(#util.normalize(root) + 1) or ""
+                if target and not util.is_within(target, util.normalize(root) .. below) and not util.is_within(target, util.normalize(real) .. below) then return path, target end
+                if not entry.reparse then stack[#stack + 1] = path end
+            end
+        end
+    end
+end
+
+-- Find out whether a path leads through a link that lies below a folder.
+--@param path string Absolute path.
+--@param root string Absolute folder, which may itself be reached through links.
+--@return string|nil The first link on the way, not the last part of the path.
+--@return string|nil Its target.
+function M.behind_link(path, root)
+    if not util.is_within(path, root) then return nil end
+    local at = util.normalize(root)
+    local parts = {}
+    for part in path:sub(#at + 1):gmatch("[^\\]+") do parts[#parts + 1] = part end
+    for index = 1, #parts - 1 do
+        at = util.join(at, parts[index])
+        local stat = M.stat(at)
+        local target = stat and stat.reparse and M.link(at)
+        if target then return at, target end
+    end
+end
+
+-- Explain why M.stat found nothing. A file that is there but refused, or whose server is away, is not a missing one.
+--@param path string Absolute path.
+--@param noun string|nil What was expected there, "File" by default.
+--@return string Message for the model.
+function M.missing(path, noun)
+    local _, reason = native.fs_stat(path)
+    reason = tostring(reason or "")
+    if reason == "" or reason:find("error [23]%)") then return (noun or "File") .. " not found: " .. path end
+    return "Cannot open " .. path .. ": " .. reason
+end
+
 -- Decode a byte string without mistaking a cut UTF-8 suffix for a legacy code page.
 --@param bytes string Raw bytes without an initial BOM.
 --@param truncated boolean True when a read limit may have split the last character.
---@return string UTF-8 text, using the Windows ANSI code page for legacy files.
-local function decode(bytes, truncated)
+--@param legacy boolean True when the text around it may be in the code page. A few of its words are also valid UTF-8.
+--@param name string|nil Encoding of such text from codec.legacy, the Windows ANSI code page by default.
+--@return string UTF-8 text, using the code page for legacy files.
+local function decode(bytes, truncated, legacy, name)
     local valid, invalid = utf8.len(bytes)
     if not valid and truncated and #bytes - invalid < 3 then
         -- Preserve a valid prefix if the read stopped partway through its next character.
@@ -75,8 +182,8 @@ local function decode(bytes, truncated)
             valid = true
         end
     end
-    if not valid then
-        local decoded = native.text_decode(bytes, "ansi")
+    if not valid or legacy and native.text_double(bytes, "ansi") then
+        local decoded = codec.convert(bytes, name or "ANSI")
         bytes = utf8.len(decoded) and decoded or util.valid_utf8(bytes)
     end
     return bytes
@@ -111,7 +218,7 @@ function M.read_text(path, limit, encoding)
     end
     if bytes:find("\0", 1, true) then return "", truncated, true end
     bytes = bytes:gsub("^\239\187\191", "")
-    return util.lf(decode(bytes, truncated)), truncated, false
+    return util.lf(decode(bytes, truncated, true, not utf8.len(bytes) and codec.legacy(bytes) or nil)), truncated, false
 end
 
 -- Tell text in an older code page from UTF-8 by one block of a file.
@@ -175,21 +282,30 @@ function M.read_pieces(path, size, visit, checkpoint, encoding)
     local file <close>, err = native.fs_open_read(path)
     if not file then return nil, err end
     local remaining, number, signed, wide, odd = size, 1, nil, false, ""
-    local parts, held, piece, fits = {}, 0, nil, nil
+    local parts, held, piece, fits, plain, page = {}, 0, nil, nil, nil, nil
     -- Convert whole lines. A piece that does not fit the hint is taken as without one, although some of its lines may look
-    -- right in the wrong encoding.
+    -- right in the wrong encoding. The first piece with other text tells its code page for the whole file.
     --@param bytes string Lines of the current piece.
     --@param single boolean|nil True for one line without its end.
     --@return string The same lines in UTF-8.
-    --@effect Remembers whether the current piece fits the hint.
+    --@effect Remembers whether the current piece fits the hint and whether it is UTF-8 as a whole.
     local function convert(bytes, single)
         if wide then return bytes end
         if hint and fits == nil then fits = codec.decode(piece, hint) or false end
         local text = fits and (bytes == piece and fits or codec.decode(bytes, hint))
-        if text or utf8.len(bytes) then return text or bytes end
+        if text then return text end
+        if plain == nil then plain = utf8.len(piece) and (signed or not native.text_double(piece, "ansi")) or false end
+        if plain then return bytes end
         if signed then return util.valid_utf8(bytes) end
+        page = page or codec.legacy(piece)
         -- Each line is taken for itself, as on a page of M.read_lines.
-        return single and decode(bytes, false) or native.text_lines(bytes)
+        if page ~= "ANSI" then
+            -- Convert a line in the code page.
+            --@param line string One line without its end.
+            --@return string|nil The same in UTF-8, nil to keep a line that is in UTF-8 already.
+            return (bytes:gsub("[^\r\n]+", function(line) return not utf8.len(line) and codec.convert(line, page) or nil end))
+        end
+        return single and decode(bytes, false, true) or native.text_lines(bytes)
     end
     while remaining > 0 do
         if not checkpoint() then return nil, "cancelled" end
@@ -222,7 +338,7 @@ function M.read_pieces(path, size, visit, checkpoint, encoding)
         else
             parts[#parts + 1] = block:sub(1, stop)
             local text = table.concat(parts)
-            parts, held, piece, fits = { block:sub(stop + 1) }, #block - stop, text, nil
+            parts, held, piece, fits, plain = { block:sub(stop + 1) }, #block - stop, text, nil, nil
             if text ~= "" and visit(text, number, convert) == false then return size - remaining end
             number = number + native.text_breaks(text)
         end
@@ -239,8 +355,9 @@ end
 --@param encoding string|nil Optional encoding hint for unsigned logs. A file signature takes precedence.
 --@return integer|nil Last accepted or skipped line number; nil on failure.
 --@return boolean|string True when more lines remain, false at EOF or an error message on failure.
---@return string|nil Encoding of the file as far as it was read, "ANSI" for unsigned text that is not UTF-8. A page
--- without any special character says nothing about the encoding, so skipped lines and the rest of the block count.
+--@return string|nil Encoding of the file as far as it was read, "ANSI", "OEM" or "GBK" for unsigned text that is not UTF-8. A page
+-- without any special character says nothing about the encoding, so skipped lines and the rest of the block count. If there
+-- is none in these either and the file goes on, the result is "ASCII".
 --@return string|nil First line ending found: CRLF, LF or CR; nil for a single line without one.
 --@return integer|nil Zero bytes left out of the part that was read.
 --@effect Reads a single file handle in bounded blocks and closes it on every exit.
@@ -252,7 +369,7 @@ function M.read_lines(path, size, offset, visit, checkpoint, encoding)
     if not file then return nil, err end
     local remaining, number, prefix = size, 0, ""
     local after_cr, pending, carry, wide, failure = false, false, "", false, nil
-    local legacy, newline, zeros = false, nil, 0
+    local legacy, page, newline, zeros, beyond = false, nil, nil, 0, false
     -- Complete one logical line, keeping its preview in the result only if space remains.
     --@param none Uses the current prefix and line counter.
     --@return boolean True when scanning should continue.
@@ -269,7 +386,7 @@ function M.read_lines(path, size, offset, visit, checkpoint, encoding)
                 end
                 if not value then failure = "Line " .. next_line .. " is not valid " .. format return false end
             else
-                value = decode(prefix, #prefix > 2000)
+                value = decode(prefix, #prefix > 2000, legacy, page)
             end
             local text, clipped = util.truncate(value, 2000)
             if not visit(next_line, text .. (clipped and " [...]" or "")) then return false end
@@ -286,7 +403,8 @@ function M.read_lines(path, size, offset, visit, checkpoint, encoding)
     --@return integer|nil Zero bytes left out.
     local function result(more)
         if failure then return nil, failure end
-        return number, more, preferred or legacy and "ANSI" or "UTF-8", newline, zeros
+        -- What follows an ASCII beginning may be in any encoding, which matters to a script that reads the rest.
+        return number, more, preferred or legacy and page or (beyond or remaining == 0) and "UTF-8" or "ASCII", newline, zeros
     end
     while remaining > 0 do
         if remaining < size and not checkpoint() then return nil, "cancelled" end
@@ -310,7 +428,12 @@ function M.read_lines(path, size, offset, visit, checkpoint, encoding)
             zeros, block = zeros + #block - #text, text
         end
         local pos, breaks, _, high = 1, native.text_breaks(block, after_cr)
-        if high and not preferred then legacy = legacy or foreign(block, first, remaining == 0) end
+        beyond = beyond or high
+        if high and not preferred then
+            legacy = legacy or foreign(block, first, remaining == 0)
+                or first and remaining == 0 and native.text_double(block, "ansi")
+            if legacy then page = page or codec.legacy(block) end
+        end
         if newline and block ~= "" and number + breaks + 1 < offset then
             -- The page begins later. Counting the whole block is far quicker than going through its lines.
             local final = block:byte(-1)

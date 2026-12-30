@@ -1,6 +1,6 @@
 /*
 Author: WaterRun
-Date: 2026-12-28
+Date: 2026-12-29
 File: scriptlib_sys.c
 Description: Read-only system inspection for the lua tool: registry values, processes, open windows, services, classic event logs, memory and drives, plus DNS lookup, a TCP reachability check and a streaming archive reader over the bundled libarchive. Only Windows 2000 era APIs are imported; newer ones are looked up at run time.
 */
@@ -1796,7 +1796,6 @@ static int l_drives(lua_State *L)
   lua_newtable(L);
   if (length == 0 || length > 511) return 1;
   lua_Integer count = 0;
-  UINT mode = SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOOPENFILEERRORBOX);
   for (const WCHAR *root = roots; *root; root += wcslen(root) + 1) {
     if (only && (WCHAR)*only != (WCHAR)(root[0] & ~0x20)) continue;
     UINT type = GetDriveTypeW(root);
@@ -1831,7 +1830,6 @@ static int l_drives(lua_State *L)
     }
     lua_rawseti(L, -2, ++count);
   }
-  SetErrorMode(mode);
   return 1;
 }
 
@@ -2169,7 +2167,7 @@ static int l_archive_next(lua_State *L)
   }
   s->entry = entry;
   const wchar_t *wide = archive_entry_pathname_w(entry);
-  if (wide) yaca_push_wide(L, wide, -1);
+  if (wide) yaca_push_member_name(L, wide, archive_format(a));
   else lua_pushstring(L, archive_entry_pathname(entry) ? archive_entry_pathname(entry) : "");
   int type = archive_entry_filetype(entry);
   const wchar_t *target = archive_entry_symlink_w(entry);
@@ -2180,7 +2178,7 @@ static int l_archive_next(lua_State *L)
   if (archive_entry_mtime_is_set(entry)) lua_pushinteger(L, (lua_Integer)archive_entry_mtime(entry));
   else lua_pushnil(L);
   lua_pushstring(L, archive_format_name(a) ? archive_format_name(a) : "");
-  if (target) yaca_push_wide(L, target, -1);
+  if (target) yaca_push_member_name(L, target, archive_format(a));
   else lua_pushnil(L);
   return 6;
 }

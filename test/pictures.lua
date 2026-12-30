@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-29
+Date: 2026-12-30
 File: pictures.lua
 Description: Exercise image selection, draft isolation, preview, removal, model delivery and XML history through an isolated process. Both model protocols use loopback only.
 ]]
@@ -83,7 +83,10 @@ for _, protocol in ipairs({ "openai", "anthropic" }) do
             png.write(arg[2] .. "-" .. protocol .. ".png", w, h, rgb)
         end
         f.menu(main, 1001)
-        assert(not f.find(main, "Button", "Remove image 1"))
+        -- The picture belongs to the chat it was added to, not to the new one.
+        --@param none Uses the main window.
+        --@return boolean True once the new chat is shown.
+        f.until_ready(function() return not f.find(main, "Button", "Remove image 1") end, "new chat without the picture")
         f.menu(main, 1008)
         f.control(main, "Button", "Remove image 1")
         local prompt = "What color is this? " .. draft

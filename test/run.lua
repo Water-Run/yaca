@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-29
+Date: 2026-12-30
 File: run.lua
 Description: Unit tests for the pure-Lua parts of yaca and the file-system native functions. Run with the 32-bit interpreter the build produces: build\host\lua.exe test\run.lua
 ]]
@@ -107,7 +107,7 @@ test("json", function()
     equal(json.encode(value.a[2].k), "[]", "decoded empty array keeps its type")
     local bad, err = json.decode("{1:2}")
     equal(bad, nil, "malformed")
-    assert(err and err:find("expected key"), "error message")
+    assert(err and err:find("expected a key"), "error message")
     for _, invalid in ipairs({ "01", "-00", "1.", "1e", "1-3", "[3e+]", "1e999", '"a\nb"', '"\\u+041"', '"\255"' }) do
         local decoded, reason = json.decode(invalid)
         equal(decoded, nil, "invalid JSON accepted")
@@ -193,6 +193,12 @@ test("url", function()
     local proxy = http.parse_proxy("127.0.0.1:7890")
     equal(proxy.port, 7890)
     equal(http.parse_proxy(""), nil, "empty proxy")
+    equal(http.parse_proxy(" Direct ").direct, true)
+    local named = http.parse_proxy("http://DOMAIN%5Cme:a:b@proxy.example:3128")
+    assert(named.host == "proxy.example" and named.port == 3128 and named.auth == "RE9NQUlOXG1lOmE6Yg==", named.auth)
+    for _, bad in ipairs({ "me@proxy:1", ":x@proxy:1", "http://127.0.0.1:78900", "https://proxy:1", "proxy:1/path", "socks5://proxy:1" }) do
+        equal(http.parse_proxy(bad), false, bad)
+    end
 end)
 
 -- The SSE parser handles events split across arbitrary chunks.
@@ -547,6 +553,20 @@ end)
 -- Keep directory limits independent of old test runs and concurrent instances.
 local scratch = util.join(native.fs_full_path("build"), "test-scratch-" .. util.hex(native.random_bytes(6)))
 
+-- Listings of a FAT drive, which come in the order of creation, look like those of NTFS.
+--@param none No arguments.
+--@return nil No return value.
+--@error Rejects a wrong order, a needless change of an ordered list and a lost message.
+test("order of a listing", function()
+    local names = {}
+    local entries, rest = fsx.ordered({ { name = "tool" }, { name = "a_b" }, { name = "B" }, { name = "aB" }, { name = "资料" } }, "kept")
+    for index, entry in ipairs(entries) do names[index] = entry.name end
+    equal(table.concat(names, " "), "aB a_b B tool 资料")
+    equal(rest, "kept")
+    local none, why = fsx.ordered(nil, "list: no access")
+    assert(none == nil and why == "list: no access")
+end)
+
 -- Check that recursive tools skip links and explicit linked paths request their own approval.
 --@param none No arguments.
 --@return nil No return value.
@@ -859,6 +879,15 @@ test("file tools", function()
     native.fs_write(util.join(scratch, "crlf.txt"), "a\r\nb\r\n")
     tools.edit.run(context, { path = "crlf.txt", old = "a\nb", new = "c\nd" })
     equal(native.fs_read(util.join(scratch, "crlf.txt")), "c\r\nd\r\n", "CRLF preserved")
+    -- A folder with something in it stays, and what is in it is named.
+    assert(native.fs_mkdir(util.join(context.workspace, "full")) and native.fs_mkdir(util.join(context.workspace, "full\\sub")))
+    assert(native.fs_write(util.join(context.workspace, "full\\a.txt"), "x"))
+    text, failed = tools.delete.run(context, { path = "full" })
+    assert(failed and text:find("holds 2 entries: a.txt, sub\\. Delete these first", 1, true), text)
+    for _, path in ipairs({ "full\\sub", "full\\a.txt", "full" }) do
+        text, failed = tools.delete.run(context, { path = path })
+        assert(not failed, text)
+    end
     text, failed = tools.delete.run(context, { path = "." })
     assert(failed, "workspace delete refused")
     text = tools.list.run(context, { depth = 2 })
@@ -1036,6 +1065,49 @@ test("lua results in further calls", function()
     --@return string Output or diagnostic.
     --@return boolean True on failure.
     local function run(code) return tools.lua.run({ workspace = directory }, { code = code }) end
+    -- A count of regular expressions means nothing in a Lua pattern.
+    local counted = run("print(('app-20261230.log'):match('(%d{8})'))")
+    assert(counted:find("^nil\n%[A Lua pattern has no {n}: %%d{8} matches one character and then the text {8}%."), counted)
+    equal((run("print(('app-20261230.log'):match('%d+'), ('%d{x}'):format(8)) -- %d{8}")), "20261230\t8{x}")
+    equal((run("print(regex.match('app-20261230.log', '[0-9]{8}'))")), "20261230")
+    -- The reason why a file could not be opened belongs to the error that follows from it.
+    local unopened, bad = run("local f = io.open('new/x.txt', 'w') f:write('x')")
+    assert(bad and unopened:find("[io.open returned nil: new/x.txt: ", 1, true), unopened)
+    equal((run("local name = os.tmpname() local f = assert(io.open(name, 'w')) f:close() print(name:find('^%a:.+\\\\lua%x+%.tmp$'), os.remove(name))")), "1\ttrue")
+    -- Many old programs in China write XML that names GB2312, others name UTF-16 and write something else.
+    assert(fsx.mkdirs(directory))
+    for name, encoding in pairs({ gb2312 = "GBK", GBK = "GBK", gb18030 = "GBK", big5 = "Big5", ["UTF-16"] = "ANSI", ["utf-16"] = "UTF-8", ["gb2312 "] = "UTF-8",
+        ["utf-8"] = "UTF-8", ["unicode"] = "UTF-16 LE" }) do
+        local document = '<?xml version="1.0" encoding="' .. util.trim(name) .. '" standalone="yes"?>\r\n<a k="中文"><b>文字</b></a>'
+        if encoding == "UTF-16 LE" then document = document:gsub("unicode", "utf-16") end
+        if encoding == "ANSI" and not require("yaca.text").encode("中文字", "ANSI") then goto continue end
+        assert(native.fs_write(util.join(directory, "old.xml"), assert(require("yaca.text").encode(document, encoding))))
+        for _, call in ipairs({ "xml.parse(fs.read('old.xml'))", "xml.read('old.xml')" }) do
+            equal((run("local x = " .. call .. " print(x.name, x.attrs.k, xml.all(x, 'b')[1].value)")), "a\t中文\t文字", name .. " in " .. encoding .. " by " .. call)
+        end
+        ::continue::
+    end
+    assert(native.fs_remove(util.join(directory, "old.xml")))
+    equal((run([[print(json.decode('{"a": 1,\n "b": [1,2,],}'))]])), "nil\ta comma stands before ], where a value is expected at byte 21, line 2")
+    equal((run([[print(json.decode('{"a": 1,}'))]])), "nil\ta comma stands before }, where a key is expected at byte 9")
+    -- So do a bar and a class written with a backslash.
+    local bar = run("print(('level=warn'):match('error|warn'))")
+    assert(bar:find("^nil\n%[A Lua pattern has no alternatives: error|warn matches only that text"), bar)
+    local class = run([[print(('a 15'):find("\\\\d+"))]])
+    assert(class:find("writes its classes with %, not with a backslash: %d+ instead of \\d+", 1, true), class)
+    for _, quiet in ipairs({ "print(('a|b'):find('a|b', 1, true))", "print(('a|b'):match('[a|b]+'))", "print(('a|b|'):match('^(.-)|'))",
+        "print(regex.match('x warn', 'error|warn'))", "print('error|warn') -- ('x'):match('error|warn')", "print((('| a | b |'):gsub('%s*|%s*', '|')))" }) do
+        local text, failed = run(quiet)
+        assert(not failed and not text:find("A Lua pattern", 1, true), quiet .. ": " .. text)
+    end
+    -- Lines cut at the line feed alone keep a carriage return and equal nothing.
+    assert(fsx.mkdirs(directory) and native.fs_write(util.join(directory, "ends.txt"), "first\r\nsecond\r\n"))
+    local cut = [[for line in fs.read('ends.txt'):gmatch('[^\n]+') do if line == 'second' then print('found') end end]]
+    local ends = run(cut)
+    assert(ends:find("ends.txt has CRLF line ends, so each line that this script takes with [^\\n] ends with \\r", 1, true), ends)
+    equal((run((cut:gsub("%[%^\\n%]", "[^\\r\\n]")))), "found")
+    assert(not run([[for line in fs.read('ends.txt'):gmatch('[^\n]+') do io.write(#line, ' ') end]]):find("CRLF", 1, true))
+    assert(native.fs_remove(util.join(directory, "ends.txt")))
     local out, failed = run([==[
         fs.write("城市.csv", text.encode("编号,城市\r\n1,北京\r\n2,上海\r\n", "GBK"))
         assert(select("#", fs.read("城市.csv")) == 1 and select("#", text.decode(fs.read("城市.csv"))) == 1)
@@ -1107,6 +1179,7 @@ test("lua results in further calls", function()
             assert(not pcall(io.open, wrong) and not pcall(fs.write, wrong, "x") and not pcall(hash.file, wrong))
         end
         assert(not pcall(os.remove) and not pcall(os.rename, "note.txt") and not pcall(io.open))
+        assert(#fs.list() == #fs.list(".") and #fs.list("") == #fs.list(".") and not pcall(fs.read, ""))
         assert(one.path == "note.txt" and fs.list(".")[1].path == fs.list(".")[1].name and fs.stat("子目录").dir)
         local sorted = fs.list(".")
         table.sort(sorted)
@@ -1183,6 +1256,25 @@ test("working styles", function()
     assert(messages[1].content == "one" and messages[3].content == "three")
     messages[1].summary = true
     assert(history.remark(messages, "!")[1] == messages[1], "a summary is not what the user said")
+    -- The reminders name the language of the message they belong to.
+    for text, language in pairs({ ["看看 D:\\logs 里 app.log 的错误"] = "Chinese", ["Fix the script in D:\\数据\\备份 please"] = "the language of the user",
+        ["查 C:\\Program Files (x86)\\Foo\\bar\\service.log"] = "the language of the user",
+        ["查一下 C:\\Service\\Foo\\bar\\service.log"] = "Chinese", ["ログを確認してください"] = "Japanese", ["로그를 확인해 주세요"] = "Korean", ["把这段说明翻译成英文：你好"] = "the language of the user",
+        ["Проверь журнал"] = "the language of the user", ["ok"] = "the language of the user" }) do
+        equal(history.remark({ { role = "user", content = text } }, "|{language}")[1].content, text .. "|" .. language)
+    end
+    view = history.remark({ { role = "user", content = "查日志" }, { role = "assistant", content = "", tool_calls = { {} } }, { role = "tool", content = "a" },
+        { role = "user", content = "go on now" } }, "", " {language}")
+    assert(view[3].content == "a Chinese" and view[4].content == "go on now")
+    -- A remark that slips into English is followed by a word about it, names and code are not.
+    for text, slip in pairs({ ["2/3 done: 2219 lines contain the error, first at 17.5 MB."] = true, ["2/3 完成：first error found at line 12, now reading around it"] = false,
+        ["`net stop spooler && net start spooler` C:\\Windows\\System32\\spool\\drivers"] = false, ["1/3 server.ini OK"] = false, [""] = false }) do
+        local sent = history.remark({ { role = "user", content = "查日志里最早的错误" }, { role = "assistant", content = text, tool_calls = { {} } },
+            { role = "tool", content = "a" } }, "")[3].content
+        equal(sent, slip and "a\n\n[yaca: the user reads Chinese. Write the next remarks and the answer in it.]" or "a", text)
+    end
+    assert(history.remark({ { role = "user", content = "Find the first error please" }, { role = "assistant", content = "I will look for the first error now",
+        tool_calls = { {} } }, { role = "tool", content = "a" } }, "")[3].content == "a")
     -- Calls without a word are followed by a reminder, at the last result and as often as the style asks for it.
     local call = { { id = "1", name = "list", arguments = "{}" } }
     messages = { { role = "user", content = "go" }, { role = "assistant", content = "\n", tool_calls = call }, { role = "tool", content = "a" },
@@ -1431,16 +1523,39 @@ test("lua words and file encoding", function()
     local function remark(code)
         local out, failed = tools.lua.run({ workspace = directory }, { code = code })
         assert(not failed, out)
-        return out:find("[fs.read: ", 1, true) ~= nil, out
+        return out:find("[fs.read: ", 1, true) ~= nil or out:find("[io.open: ", 1, true) ~= nil, out
     end
     local count = "local _, n = %s:gsub('\u{9519}\u{8BEF}', '') print(n)"
     local shown, out = remark(count:format("fs.read('gbk.log')"))
     assert(shown and out:find("^0\n%[fs.read: gbk.log is not in UTF%-8"), out)
     assert(remark("print(fs.read('wide.log'):find('\u{9519}', 1, true))"))
+    -- A heading that is used as a key or compared fails to match just as well, whichever function reads the file.
+    shown, out = remark("local file <close> = io.open('gbk.log', 'rb') local columns = { [file:read('a')] = 1 } print(columns['\u{9519}'])")
+    assert(shown and out:find("io.open: gbk.log is not in UTF-8", 1, true), out)
+    assert(remark("for line in io.lines('gbk.log') do if line == '\u{9519}' then print(line) end end"))
+    -- The first error of a long log comes late.
+    local calm = ("2026-12-26 12:00:00 INFO ok\r\n"):rep(40000)
+    local alarm = "2026-12-26 13:00:00 ERROR \u{9519}\u{8BEF}\r\n"
+    assert(native.fs_write(util.join(directory, "late.log"), calm .. assert(require("yaca.text").encode(alarm, "GBK")):rep(2000)))
+    assert(native.fs_write(util.join(directory, "late8.log"), calm .. alarm:rep(2000)))
+    local scan = "local n = 0 for line in io.lines('%s') do if line:find('\u{9519}', 1, true) then n = n + 1 end end print(n)"
+    shown, out = remark(scan:format("late.log"))
+    assert(shown and out:find("^0\n") and out:find('text.encode("word", "' .. require("yaca.text").legacy(native.text_ansi(alarm, 936)) .. '")', 1, true), out)
+    shown, out = remark(scan:format("late8.log"))
+    assert(not shown and out:find("^2000"), out)
+    shown, out = remark("print('\u{9519}') print(#io.open('gbk.log', 'rb'):read('a'))")
+    assert(not shown, out)
     shown, out = remark(count:format("text.decode(fs.read('gbk.log'))"))
     assert(not shown and out:find("^1"), out)
     shown, out = remark(count:format("fs.read('utf8.log')"))
     assert(not shown and out:find("^1"), out)
+    -- A script file that its interpreter would read in another encoding.
+    for name, noted in pairs({ ["a.bat"] = true, ["a.ps1"] = true, ["a.txt"] = false }) do
+        shown, out = remark("fs.write('" .. name .. "', 'echo \u{9519}')")
+        assert(out:find("fs.write: " .. name .. " now holds UTF-8", 1, true) ~= nil == noted, name .. ": " .. out)
+    end
+    shown, out = remark("fs.write('b.bat', text.encode('echo \u{9519}', 'GBK')) fs.write('c.bat', 'echo ok')")
+    assert(not out:find("fs.write: ", 1, true), out)
     for _, code in ipairs({ "print(fs.read('data.bin'):find('\u{9519}', 1, true))", "print(select(2, fs.read('gbk.log'):gsub('INFO', '')))",
         "-- \u{9519}\nprint(fs.read('gbk.log'):find('INFO'))", "print('\u{9519}', #fs.read('gbk.log'))" }) do
         shown, out = remark(code)
@@ -2025,6 +2140,7 @@ test("lua hash, zlib, text and archive libraries", function()
         assert(text.encode("中", "cp1252") == nil and not pcall(text.decode, "x", "klingon"))
         assert(text.encode("A", "UTF-16 LE") == "\255\254A\0")
 
+        assert(require("help") == help and require("fs") == fs)
         local archive = require("archive")
         local count, total, size = archive.zip("out.zip", { "data" })
         assert(count == 2 and total == 6 + 2000 and size < total, tostring(size))
@@ -2064,6 +2180,80 @@ test("lua hash, zlib, text and archive libraries", function()
         print("archive OK")
     ]==] })
     assert(not failed and text:find("archive OK", 1, true), text)
+end)
+
+-- Archives seldom say in which encoding their names are. Both readers show the names that were meant.
+--@param none No arguments.
+--@return nil No return value.
+--@effect Writes archives in a test workspace.
+--@error Raises when a name is garbled.
+test("names in archives", function()
+    -- Build a tar archive with one member of one byte per name.
+    --@param entries table Lists of name bytes and optional pax name in UTF-8.
+    --@param magic string Signature with version, which tells GNU tar from POSIX tar.
+    --@return string Archive bytes.
+    local function tar(entries, magic)
+        -- Add one header with its contents.
+        --@param name string Name bytes.
+        --@param kind string Type flag.
+        --@param body string Contents of less than one block.
+        --@return string Two blocks of 512 bytes.
+        local function member(name, kind, body)
+            local fields = string.pack("c100c8c8c8c12c12c8c1c100c8c247", name, "0000644", "0000000", "0000000",
+                ("%011o"):format(#body), ("%011o"):format(1797237000), "        ", kind, "", magic, "")
+            local sum = 0
+            for i = 1, 512 do sum = sum + fields:byte(i) end
+            return fields:sub(1, 148) .. ("%06o\0 "):format(sum) .. fields:sub(157) .. body .. ("\0"):rep(512 - #body)
+        end
+        local out = {}
+        for _, entry in ipairs(entries) do
+            if entry[2] then
+                local record = " path=" .. entry[2] .. "\n"
+                out[#out + 1] = member("PaxHeader", "x", (#record + 2) .. record)
+            end
+            out[#out + 1] = member(entry[1], "0", "x")
+        end
+        return table.concat(out) .. ("\0"):rep(1024)
+    end
+    -- Build a ZIP archive without compression.
+    --@param entries table Lists of name bytes and general purpose flags.
+    --@return string Archive bytes.
+    local function zip(entries)
+        local out, directory, at = {}, {}, 0
+        for _, entry in ipairs(entries) do
+            local common = ("<I2I2I2I2I4I4I4I2I2"):pack(entry[2], 0, 0, 0x5D9D, native.script_digest("crc32", "x"), 1, 1, #entry[1], 0)
+            out[#out + 1] = "PK\3\4\20\0" .. common .. entry[1] .. "x"
+            directory[#directory + 1] = "PK\1\2\20\0\20\0" .. common .. ("<I2I2I2I4I4"):pack(0, 0, 0, 0, at) .. entry[1]
+            at = at + #out[#out]
+        end
+        local list = table.concat(directory)
+        return table.concat(out) .. list .. "PK\5\6" .. ("<I2I2I2I2I4I4I2"):pack(0, 0, #entries, #entries, #list, at, 0)
+    end
+    local plain, latin = "目录/约 说明.txt", "Informação Müller.txt"
+    local gbk = native.text_ansi(plain, 936)
+    local directory = util.join(scratch, "names")
+    assert(fsx.mkdirs(directory))
+    local cases = { ["utf8.tar"] = { tar({ { plain } }, "ustar  "), plain }, ["gbk.tar"] = { tar({ { gbk } }, "ustar  "), plain },
+        ["git.tar"] = { tar({ { "a.txt", "a.txt" }, { plain } }, "ustar\00000"), plain },
+        ["pax.tar"] = { tar({ { "x", latin } }, "ustar\00000"), latin },
+        ["gbk.zip"] = { zip({ { gbk, 0 } }), plain }, ["utf8.zip"] = { zip({ { plain, 0 } }), plain },
+        ["marked.zip"] = { zip({ { gbk, 0 }, { latin, 0x800 } }), latin } }
+    -- The same rule on computers with other code pages: console and system page of western Europe, Japan and UTF-8.
+    assert(native.text_name(gbk, 1252, 850) == plain and native.text_name(gbk, 65001, 65001) == plain)
+    assert(native.text_name(native.text_ansi(latin, 850), 1252, 850) == latin and native.text_name(native.text_ansi(latin, 1252), 1252, 1252) == latin)
+    assert(native.text_name(native.text_ansi("報告.txt", 932), 932, 932) == "報告.txt" and native.text_name(plain, 936, 936) == plain)
+    for name, case in pairs(cases) do
+        assert(native.fs_write(util.join(directory, name), case[1]))
+        local parsed, issue = require("yaca.archive").inspect(case[1])
+        assert(parsed, name .. ": " .. tostring(issue))
+        local found = parsed.entries[#parsed.entries].path
+        assert(found == case[2]:gsub("/", "\\"), name .. " is shown as " .. found)
+        local text, failed = tools.lua.run({ workspace = directory }, { code = ([[
+            local archive = require("archive")
+            local list = archive.list(%q)
+            print(list[#list].name, archive.read(%q, %q))]]):format(name, name, case[2]) })
+        assert(not failed and text:find(case[2] .. "\tx", 1, true), name .. ": " .. text)
+    end
 end)
 
 -- Read-only inspection reports this system, PE files and loopback network results consistently.
@@ -2683,6 +2873,24 @@ test("release checks", function()
     assert(request.url == updates.URL and request.method == "GET" and #request.headers == 1 and not request.body)
     equal(request.headers[1][1], "Accept")
     equal(settings.latest, "1.2")
+    -- A renamed project answers with its new address. No other server is asked, and a circle ends.
+    for _, case in ipairs({ { "https://api.github.com/repositories/1/releases/latest", 2, "1.2" }, { "https://example.com/x", 1, "" },
+        { false, 4, "" } }) do
+        local asked = 0
+        settings.latest = ""
+        -- Redirect the first request, or every one.
+        --@param options table HTTP options.
+        --@return table Simulated redirection or release.
+        --@effect Counts the requests.
+        http.request = function(options)
+            asked = asked + 1
+            if asked > 1 and case[1] then return response end
+            return { status = 301, headers = { location = case[1] or updates.URL }, body = "" }
+        end
+        ok, result = pcall(updates.check, state)
+        http.request = old
+        assert(ok and result and asked == case[2] and settings.latest == case[3], asked .. " " .. settings.latest)
+    end
     local fresh = assert(config.load(root))
     equal(fresh.latest, "")
     assert(not fresh.source:find("LastCheck", 1, true) and not fresh.source:find("Latest =", 1, true))

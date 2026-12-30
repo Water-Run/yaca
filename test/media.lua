@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-23
+Date: 2026-12-29
 File: media.lua
 Description: Exercise detached mirrors, interrupted renames, retained edits and long-lived clocks in private test directories.
 ]]
@@ -91,6 +91,17 @@ test("ambiguous drive history requires explicit relocation", function()
     equal(#list, 2)
     local old = list[1].hash == local_item.hash and list[1] or list[2]
     assert(old.detached and not store.load(data, old.id))
+    -- What cannot be opened can still be deleted, and nothing else goes with it.
+    local spare = store.new("X:\\work")
+    spare.messages = {{role="user",content="Unwanted"}}
+    store.portable_drive = nil
+    assert(store.save(data, spare))
+    store.portable_drive = "X"
+    local unwanted
+    for _, item in ipairs(store.list(data)) do if item.hash == spare.hash then unwanted = item end end
+    assert(unwanted.detached and not store.prepare_delete(data, unwanted))
+    assert(store.delete(data, assert(store.prepare_delete(data, unwanted, unwanted.detached))))
+    equal(#store.list(data), 2)
     assert(store.relocate(data, old.workspace, {old}, "Y:\\recovered"))
     equal(assert(store.load(data, "Y\\recovered\\Sample")).hash, local_item.hash)
     equal(assert(store.load(data, travel.id)).hash, travel.hash)
@@ -125,6 +136,69 @@ test("old drive mirror is not automatically claimed", function()
     assert(n.fs_stat(original) and not n.fs_stat(join(data, "CONTEXT\\~")))
     local rows = store.list(data)
     assert(#rows == 1 and rows[1].detached)
+end)
+
+-- Name the read-only mark. Windows gives the same error for it as for a missing permission.
+--@param none Uses a file in the temporary folder of the tests.
+--@return nil No return value.
+--@error Rejects a refused change without its reason, and a changed file.
+test("read-only file is named", function()
+    local path = join(scratch, "marked.ini")
+    assert(n.fs_write(path, "old", true))
+    os.execute('attrib +r "' .. path .. '"')
+    local ok, why = n.fs_write(path, "new")
+    os.execute('attrib -r "' .. path .. '"')
+    assert(not ok and why:find("marked read-only", 1, true), why)
+    equal(n.fs_read(path, 10), "old")
+    assert(n.fs_write(path, "new"))
+end)
+
+-- Follow every disk that people carry around, whatever Windows calls it, but not the one that Windows runs from.
+--@param none Overrides the drive classification.
+--@return nil No return value.
+--@error Rejects a USB hard disk that is taken for a built-in one, or the reverse.
+test("disks outside the computer", function()
+    local dir, media = assert(loadfile("src/yaca/datadir.lua"))(), assert(loadfile("src/yaca/media.lua"))()
+    local real, path, hold, info, held = n.fs_drive_info, n.fs_exe_path, n.sys_hold_image, nil, 0
+    local system = (n.env_get("SystemDrive") or "C:"):sub(1, 1):upper()
+    -- Describe any drive as the present case wants it.
+    --@param none Ignores the root.
+    --@return table Simulated drive information.
+    n.fs_drive_info = function() return info end
+    -- Count the requests to stay in memory.
+    --@param none Accepts no arguments.
+    --@return integer Bytes held.
+    n.sys_hold_image = function() held = held + 1 return 0 end
+    -- Go through the kinds of drives.
+    --@param none Uses the overrides above.
+    --@return nil No return value.
+    --@error Raises for the first wrong decision, after which the real functions return.
+    local ok, why = pcall(function()
+        for _, case in ipairs({ { "removable", nil, true, true }, { "fixed", true, true, true }, { "fixed", nil, false, false },
+            { "ramdisk", nil, false, false }, { "remote", nil, false, true }, { "cdrom", nil, false, true } }) do
+            info = { kind = case[1], external = case[2] }
+            equal(dir.travels(system == "Q" and "R" or "Q"), case[3], case[1])
+            equal(media.hold_program(), case[4], case[1])
+        end
+        info = { kind = "fixed", external = true }
+        equal(dir.travels(system), false, "Windows on a USB disk")
+        -- A program on a share has no drive letter.
+        --@param none Accepts no arguments.
+        --@return string Path of the program.
+        n.fs_exe_path = function() return "\\\\server\\tools\\yaca.exe" end
+        equal(media.hold_program(), true)
+        equal(held, 5)
+    end)
+    n.fs_drive_info, n.fs_exe_path, n.sys_hold_image = real, path, hold
+    assert(ok, why)
+    assert(real(system .. ":\\").kind == "fixed")
+    -- The work is done in the background. The whole image of this host is several megabytes.
+    local before = n.sys_hold_image()
+    for _ = 1, 100 do
+        if n.sys_hold_image() > 3 * 1024 * 1024 then break end
+        require("yaca.test").wait(50)
+    end
+    assert(n.sys_hold_image() > math.max(before - 1, 3 * 1024 * 1024), "held " .. n.sys_hold_image())
 end)
 
 -- Reopen an interrupted rename only if the staged generation is unambiguous.
@@ -232,6 +306,8 @@ end)
 --@effect Replaces the last selected file with a Windows copy and tries both directory operations.
 --@error Rejects a changed or missing sibling, a consumed registration or acceptance of the replacement.
 test("workspace changes require every confirmed file identity", function()
+    -- FAT has no file numbers, so a copy with the same times and bytes counts as the file itself.
+    if n.fs_drive_info(scratch:sub(1, 3)).format ~= "NTFS" then return end
     for _, action in ipairs({"move","remove"}) do
         local store, data, first = setup("group-" .. action)
         assert(store.register(data, first.workspace))

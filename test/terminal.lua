@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-25
+Date: 2026-12-30
 File: terminal.lua
 Description: Exercise the selected persistent local interpreter in a disposable test copy. No model, personal configuration or network connection is used.
 ]]
@@ -18,7 +18,9 @@ local op = f.op
 --@error Rejects lost input, missing output, unexpected shell startup or unresponsive cancellation.
 f.case("Interactive local interpreter", function(root, data)
     f.configure(data)
-    f.start(root, root)
+    local place = root .. "\\[work] 1"
+    assert(native.fs_mkdir(place))
+    f.start(root, place)
     local main = f.control(nil, nil, "New chat  -  yaca")
     local page = f.menu(main, 1211, "Command shells")
     local list = f.control(page, "ComboBox")
@@ -64,15 +66,15 @@ f.case("Interactive local interpreter", function(root, data)
     -- One batch can hold a UTF-8 file next to a system message in the console code page.
     local words = {}
     for i = 1, 12 do words[i] = "第" .. i .. "行：磁盘检查完成，没有发现坏扇区。" end
-    assert(native.fs_write(root .. "\\words.txt", table.concat(words, "\r\n") .. "\r\n"))
+    assert(native.fs_write(place .. "\\words.txt", table.concat(words, "\r\n") .. "\r\n"))
     line("type words.txt & dir no-such-file")
     local shown = f.expect(page, "磁盘检查完成")
     for _, word in ipairs(words) do assert(shown:find(word, 1, true), "garbled line " .. word) end
     -- A slow program can pause in the middle of a character. The first part ends after two of its three bytes.
     local whole = "进度：正在读取第二块磁盘 END_OF_SPLIT"
     local cut = assert(whole:find("盘", 1, true)) + 1
-    assert(native.fs_write(root .. "\\one.bin", whole:sub(1, cut)))
-    assert(native.fs_write(root .. "\\two.bin", whole:sub(cut + 1) .. "\r\n"))
+    assert(native.fs_write(place .. "\\one.bin", whole:sub(1, cut)))
+    assert(native.fs_write(place .. "\\two.bin", whole:sub(cut + 1) .. "\r\n"))
     line("type one.bin & ping -n 2 127.0.0.1 >nul & type two.bin")
     shown = f.expect(page, "END_OF_SPLIT\r")
     assert(shown:find(whole, 1, true), "a character cut by a pause was not joined")
@@ -91,6 +93,9 @@ f.case("Interactive local interpreter", function(root, data)
             f.expect(page, "READY_12")
             line("'SAVED_' + ($sample + 7)")
             f.expect(page, "SAVED_19")
+            line("Set-Content here.txt " .. index .. "; 'WRITTEN_' + (2 + 3)")
+            f.expect(page, "WRITTEN_5")
+            assert(native.fs_read(place .. "\\here.txt", 100):find("^" .. index), "PowerShell ran in another folder")
             print("PowerShell session", index, "PASS")
             f.click(page, "Stop")
             -- Confirm termination of each separately selected interpreter.

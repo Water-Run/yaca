@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-22
+Date: 2026-12-30
 File: data_ui.lua
 Description: Exercise draft warnings, stable log identity, unrelated bookmark order and model aliases through a private packaged application.
 ]]
@@ -97,11 +97,20 @@ end)
 --@error Rejects any unexpected operation and waits for the expected modal to close.
 local function confirm(title, marker)
     local box = f.control(nil, "#32770", title)
-    local found = false
-    for _, child in ipairs(op(box, "children")) do
-        if op(child, "class") == "Static" and op(child, "text"):find(marker, 1, true) then found = true end
+    local shown
+    -- The box is there a moment before its text on a slow computer.
+    --@param none Captures the box and the expected name.
+    --@return boolean True once one of its texts contains the name.
+    --@effect Keeps the texts for the diagnostic.
+    local function named()
+        shown = {}
+        for _, child in ipairs(op(box, "children")) do
+            if op(child, "class") == "Static" then shown[#shown + 1] = op(child, "text") end
+        end
+        return table.concat(shown, "\n"):find(marker, 1, true) ~= nil
     end
-    assert(found, "fixture name absent")
+    local ok = pcall(f.until_ready, named, "fixture name", 3000)
+    assert(ok, "fixture name absent: " .. table.concat(shown, " | "))
     op(box, "menu", 6)
     -- Wait for the confirmed modal operation to return.
     --@param none Captures the specific confirmation window.

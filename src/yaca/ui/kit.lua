@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-29
+Date: 2026-12-30
 File: kit.lua
 Description: Small layer over the native window functions: event handler registration per window handle, modal dialog bookkeeping and DPI-scaled layout helpers.
 ]]
@@ -303,6 +303,12 @@ function M.dispatch(event)
         native.ui_flag(event.id, valid and 0 or 1)
         if valid then number.last = valid end
     end
+    -- An event of a list row names the filling that it refers to above its row.
+    if list_state[event.id] and event.number and event.number > 0xffffffff then
+        event.fill, event.number = event.number >> 32, event.number & 0xffffffff
+        -- The two rows of a move mean others once the list has been filled again.
+        if event.type == "reorder" and event.fill ~= list_state[event.id].fill then return false end
+    end
     local for_id = handlers[event.id]
     local handler = for_id and for_id[event.type]
     if not handler then return false end
@@ -386,9 +392,10 @@ end
 --@param rows table Visible row captions.
 --@param selected integer|nil Requested one-based selection or zero for none.
 --@param flags table|nil Optional icon or state codes per row.
+--@param records table|nil What each row stands for, for record() below.
 --@return nil No return value.
 --@effect Patches sparse changes on stable lists. Discards retained captions when the owner is retired.
-function M.items(id, rows, selected, flags)
+function M.items(id, rows, selected, flags, records)
     local previous = list_state[id]
     local size = #rows
     local same = previous and #previous.rows == size
@@ -405,21 +412,41 @@ function M.items(id, rows, selected, flags)
     selected = selected or 1
     if same then
         if native.ui_index(id) ~= selected then native.ui_index(id, selected) end
+        previous.records[previous.fill] = records
         return
     end
+    -- Keep what the rows stood for in a few earlier fillings: a click on one of them can still wait in the queue.
+    --@param state table Remembered list.
+    --@param fill integer Number of the new filling.
+    --@return nil No return value.
+    --@effect Forgets the oldest records.
+    local function remember(state, fill)
+        state.fill = fill
+        state.records[fill], state.records[fill - 8] = records, nil
+    end
     if #changes > 0 and #changes <= 24 and #changes * 3 < size then
-        native.ui_items(id, rows, selected, flags, changes)
+        remember(previous, native.ui_items(id, rows, selected, flags, changes))
         for _, i in ipairs(changes) do
             previous.rows[i], previous.flags[i] = rows[i], flags and flags[i] or 0
         end
         return
     end
-    native.ui_items(id, rows, selected, flags)
-    local state = { rows = {}, flags = {} }
+    local state = { rows = {}, flags = {}, records = previous and previous.records or {} }
+    remember(state, native.ui_items(id, rows, selected, flags))
     for i = 1, size do
         state.rows[i], state.flags[i] = rows[i], flags and flags[i] or 0
     end
     list_state[id] = state
+end
+
+-- Tell what the row of an event stood for when the event happened. The list may have changed since: the event before it
+-- in the queue can be the one that sorts the rows anew.
+--@param event table Event of a list that was filled with records.
+--@return any Record of the row, nil outside all rows.
+function M.record(event)
+    local state = list_state[event.id]
+    local records = state and state.records[event.fill]
+    return records and records[event.number]
 end
 
 -- Define a labelled property frame and return its content origin and width.

@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-29
+Date: 2026-12-30
 File: loop.lua
 Description: The agent loop. One user message starts a turn in a coroutine: call the model, stream its reply, check permission for each tool call, run the tool, feed results back and repeat until the model answers without tools, the step limit is reached or the user stops it.
 ]]
@@ -61,21 +61,13 @@ end
 -- Check both independent roots before relying on any absolute path.
 --@param agent table Agent bound to its original work folder and profile.
 --@return boolean True only if both storage objects are still available.
---@effect Queries directory identities without retaining open handles.
+--@effect Queries directory identities without retaining open handles. A chat that was opened while its work folder was
+-- away gets bound to the folder found there when the user goes on with it.
 function M.available(agent)
-    return agent.workspace_identity ~= nil and native.fs_identity(agent.session.workspace) == agent.workspace_identity
+    local identity = native.fs_identity(agent.session.workspace)
+    if not agent.workspace_identity and not agent.running then agent.workspace_identity = identity end
+    return identity ~= nil and identity == agent.workspace_identity
         and media.attached(agent.settings.data_dir, agent.settings.data_identity)
-end
-
--- Stop the current turn before a request or tool can touch a replacement drive.
---@param agent table Running conversation.
---@return boolean True when the current bindings are usable.
---@effect Marks a lost binding as a failed turn and reports it.
-local function connected(agent)
-    if M.available(agent) then return true end
-    agent.cancelled, agent.failed = true, true
-    agent.ui.on_error(media.error())
-    return false
 end
 
 -- Name the service and model a learned limit belongs to.
@@ -142,6 +134,38 @@ local function backoff(agent, seconds)
     sched.wait(key)
     agent.retry, agent.retry_due = nil, nil
     stop_timer()
+end
+
+-- Seconds to wait before each further attempt of a failed model request.
+local DELAYS = { 1, 2, 4, 8, 15, 30, 30 }
+-- A working connection that cannot be reached at all is tried every 30 seconds for about this many minutes, because a
+-- wireless network can take that long to return and nobody may be there to go on.
+local OUTAGE_MINUTES = 30
+
+-- Stop the current turn before a request or tool can touch a replacement drive.
+--@param agent table Running conversation.
+--@return boolean True when the current bindings are usable.
+--@effect Waits for a work folder on the network as long as for a model service. Marks a lost binding as a failed turn and
+-- reports it.
+local function connected(agent)
+    if M.available(agent) then return true end
+    local folder = agent.session.workspace
+    if agent.workspace_identity and not native.fs_identity(folder) and native.fs_remote(folder) and coroutine.isyieldable()
+        and media.attached(agent.settings.data_dir, agent.settings.data_identity) then
+        agent.ui.on_notice("folder_away", OUTAGE_MINUTES)
+        local spent, attempt = 0, 0
+        while spent < OUTAGE_MINUTES * 60 and not agent.cancelled and not agent.steered do
+            attempt = attempt + 1
+            local seconds = DELAYS[attempt] or DELAYS[#DELAYS]
+            backoff(agent, seconds)
+            if M.available(agent) then return true end
+            spent = spent + seconds
+        end
+        if agent.cancelled or agent.steered then return false end
+    end
+    agent.cancelled, agent.failed = true, true
+    agent.ui.on_error(media.error())
+    return false
 end
 
 -- Seconds between attempts to save while another program holds the conversation file.
@@ -254,6 +278,11 @@ local function run_call(agent, call, context, result)
     if call.name == "lua" and agent.settings.lua_enabled == false then return "Lua tool disabled.", true end
     local ok_paths, paths = pcall(tool.paths, context, args)
     if not ok_paths then return "Invalid arguments: " .. tostring(paths), true end
+    for _, path in ipairs(paths) do
+        if not native.fs_answers(path) then
+            return "The server of " .. path .. " does not answer, so nothing was done. Check its name and the network before you try again.", true
+        end
+    end
     if context.data_dir and (kind == "read" or kind == "write") then
         for _, path in ipairs(paths) do
             if util.is_within(path, context.data_dir) or native.fs_within(path, context.data_dir) or
@@ -481,13 +510,8 @@ local function guide(agent)
     return true
 end
 
--- Seconds to wait before each further attempt of a failed model request.
-local DELAYS = { 1, 2, 4, 8, 15, 30, 30 }
 -- Attempts end once this much time has passed since the first one began.
 local RETRY_LIMIT_MS = 600000
--- A working connection that cannot be reached at all is tried every 30 seconds for about this many minutes, because a
--- wireless network can take that long to return and nobody may be there to go on.
-local OUTAGE_MINUTES = 30
 -- Most that a single attempt counts towards these limits, however long it took.
 local LONGEST_MS = 120000
 -- A reply that has begun and then brings nothing for this long has probably lost its connection.
@@ -544,6 +568,7 @@ end
 --@param send function Sends one request and returns a reply, or nil, an error, a delay and a failure kind.
 --@return table|nil Completed reply, or nil on failure or cancellation.
 --@return string|nil Failure reason if no reply was obtained.
+--@return string|nil Kind of the last failure.
 --@effect May suspend for cancellable delays. Discards the shown part of a reply before asking for it again.
 local function persist(agent, hooks, send)
     local attempt, spent, mark = 0, 0, native.now_ms()
@@ -561,7 +586,7 @@ local function persist(agent, hooks, send)
         if not delay or attempt > allowance(agent, kind)
             or spent > ((kind == "network" or kind == "gateway") and OUTAGE_MINUTES * 60000
                 or RETRY_LIMIT_MS) then
-            return nil, err
+            return nil, err, kind
         end
         local seconds = math.max(delay, DELAYS[attempt] or DELAYS[#DELAYS])
         if attempt == #DELAYS + 1 then agent.ui.on_notice("outage", seconds, OUTAGE_MINUTES) end
@@ -633,6 +658,7 @@ end
 --@param hooks table Model callbacks for streaming and cancellation.
 --@return table|nil Completed reply or nil on failure or cancellation.
 --@return string|nil Failure reason if no reply was obtained.
+--@return string|nil Kind of the failure, "window" when the request does not fit and was not sent.
 --@effect Saves pending guidance, sends model requests and may suspend for a cancellable delay.
 local function complete(agent, settings, context, hooks)
     local limit, watched = patience(agent), true
@@ -650,7 +676,7 @@ local function complete(agent, settings, context, hooks)
         contract(agent, context)
         local capacity = window(agent)
         local messages, free = compact.request_view(agent.session.messages, capacity - context.overhead)
-        if free < 1 then return nil, require("yaca.i18n").t("context_overflow", capacity, context.overhead) end
+        if free < 1 then return nil, require("yaca.i18n").t("context_overflow", capacity, context.overhead), nil, "window" end
         -- A small window has no room for the reminder of the working style.
         if capacity > tools.CONCISE_WINDOW then
             local added
@@ -804,8 +830,8 @@ local function turn(agent, hooks)
             compact_failed = not ok
         end
         -- A second instruction may have arrived while waiting for the summary.
-        local reply, err = complete(agent, model_settings, context, hooks)
-        local limit = not reply and not overflowed and not hooks.cancelled() and model.overflow(err)
+        local reply, err, kind = complete(agent, model_settings, context, hooks)
+        local limit = not reply and kind ~= "window" and not overflowed and not hooks.cancelled() and model.overflow(err)
         if limit then
             -- The service counts more tokens than the estimate or has a smaller window than configured.
             overflowed = true

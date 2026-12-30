@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-29
+Date: 2026-12-30
 File: menus.lua
 Description: Run every menu command of the real program in an empty conversation, during a task and after it, in menu order and shuffled. No command may raise an internal error, leave the window blocked or lose the conversation.
 ]]
@@ -67,7 +67,8 @@ local function settle(main, label)
             end
         end
         return op(main, "enabled") == 1 and op(main, "sync") ~= -1
-    end, label .. " left a window open")
+    -- Windows 8 needs more than half a minute for its file dialog in the window station of this check, on a desktop less than a second.
+    end, label .. " left a window open", 70000)
 end
 
 -- Give every command once in the given order.
@@ -82,8 +83,16 @@ local function run(main, order, state)
     for _, id in ipairs(order) do
         assert(op(main, "menu", id) == 1)
         f.wait(70)
-        settle(main, state .. " " .. id)
-        local title = op(main, "text")
+        local title
+        -- The dialog of Windows may still be on its way when the window looks usable.
+        --@param none Uses the main frame and the current command.
+        --@return boolean True once the title can be read.
+        f.until_ready(function()
+            settle(main, state .. " " .. id)
+            local known, text = pcall(op, main, "text")
+            title = known and text or nil
+            return known
+        end, state .. " " .. id .. " blocked the window", 70000)
         print(state, id, title)
         if not seen[title] then seen[title], pages = true, pages + 1 end
     end
@@ -109,7 +118,7 @@ end
 --@error Raises with the log line of an internal error.
 local function clean(data)
     for _, entry in ipairs(native.fs_list(util.join(data, "LOG")) or {}) do
-        local text = native.fs_read(util.join(data, "LOG", entry.name)) or ""
+        local text = native.fs_read(util.join(data, "LOG\\" .. entry.name)) or ""
         assert(not text:find("ui_error", 1, true), "internal error recorded in " .. entry.name)
     end
 end
@@ -143,6 +152,11 @@ f.case("Commands without a conversation", function(root, data)
     serve("OK")
     clean(data)
     f.menu(main, 1001)
+    -- Until the new page is in front, the editor of the page before it is the one that would be found. The page has a number
+    -- when the commands have left another empty conversation open.
+    --@param none Uses the main frame.
+    --@return boolean True once the title is that of a new conversation.
+    f.until_ready(function() return op(main, "text"):find("^New chat[ %d]*  %-  yaca") ~= nil end, "a new conversation in front")
     op(f.control(main, "Edit"), "text", "Are you still there")
     f.click(main, "Send")
     local peer = f.request()

@@ -488,3 +488,248 @@ test("script web requests that fail or run together", function()
         assert(record.text:find("no connection to 127.0.0.1 within 1 s", 1, true) and record.text:find("\ntrue", 1, true), record.text)
     end)
 end)
+
+-- Sign in to a proxy that wants to know the Windows account.
+--@param none Plays the proxy up to the point where it lets the client through.
+--@return nil No return value.
+--@effect Takes the messages of the login from the system. An account without a password at hand, as in a remote session with
+-- a key, stops at the second message.
+--@error Rejects a wrong order, messages spread over connections and an unclear refusal.
+test("proxy that wants the Windows account", function()
+    -- Make the challenge that a proxy sends in the second message of NTLM.
+    --@param none No arguments.
+    --@return string Base64 text.
+    local function challenge()
+        local name = ("TEST"):gsub(".", "%0\0")
+        local info = string.pack("<I2s2I2s2I2I2", 2, name, 1, name, 0, 0)
+        return native.base64("NTLMSSP\0" .. string.pack("<I4I2I2I4I4", 2, #name, #name, 48, 0xa2898205) .. "\1\2\3\4\5\6\7\8" .. ("\0"):rep(8)
+            .. string.pack("<I2I2I4", #info, #info, 48 + #name) .. name .. info)
+    end
+    -- Send one request through the test proxy.
+    --@param port integer Port of the proxy.
+    --@return table Record of the running request.
+    local function get(port)
+        local record = {}
+        -- Keep the outcome for the test.
+        --@param none Uses the enclosing record.
+        --@return nil No return value.
+        local function run()
+            record.response, record.failure = http.request({ url = "https://service.example/", timeout_ms = 15000, proxy = http.parse_proxy("127.0.0.1:" .. port) })
+            record.ended = true
+            if record.waiting then sched.wake(record) end
+        end
+        sched.spawn(run)
+        return record
+    end
+    -- Play the proxies.
+    --@param port integer Port to listen on.
+    --@return nil No return value.
+    --@error Raises at the first wrong message.
+    local function cases(port)
+        local refusal = "HTTP/1.1 407 Authentication Required\r\nProxy-Authenticate: %s\r\nContent-Length: 5\r\n%s\r\nLogin"
+        -- One that keeps the connection and offers two ways, of which the second works.
+        local record = get(port)
+        local peer, head = driver.request(8000)
+        assert(peer and head:find("CONNECT service.example:443", 1, true) and not head:find("Authorization", 1, true), head)
+        driver.respond(peer, refusal:format("Negotiate\r\nProxy-Authenticate: NTLM\r\nProxy-Authenticate: Basic realm=\"NTLM x\"", ""), true)
+        local same, first = driver.request(8000, peer)
+        assert(same == peer and first:find("\r\nProxy%-Authorization: Negotiate [%w+/=]+\r\n"), tostring(first) .. tostring(record.failure))
+        driver.respond(peer, refusal:format("Negotiate, NTLM", ""), true)
+        same, first = driver.request(8000, peer)
+        assert(same == peer and first:find("\r\nProxy-Authorization: NTLM TlRMTVNTUAAB", 1, true), tostring(first) .. tostring(record.failure))
+        driver.respond(peer, refusal:format("NTLM " .. challenge(), ""), true)
+        local last
+        same, last = driver.request(8000, peer)
+        if same then
+            assert(last:find("CONNECT service.example:443", 1, true) and last:find("\r\nProxy-Authorization: NTLM TlRMTVNTUAAD", 1, true), last)
+            driver.respond(peer, "HTTP/1.1 200 Connection established\r\n\r\n")
+            finish(record)
+            assert(record.failure and not record.failure:find("407", 1, true), record.failure)
+        else
+            print("proxy login: this session has no password at hand")
+            finish(record)
+            assert(record.failure:find("proxy does not accept the Windows account in use (HTTP 407)", 1, true), record.failure)
+        end
+        -- One that closes the connection with its first refusal, and turns the account down.
+        record = get(port)
+        peer = driver.request(8000)
+        driver.respond(peer, refusal:format("NTLM", "Proxy-Connection: close\r\n"))
+        peer, first = driver.request(8000)
+        assert(peer and first:find("NTLM TlRMTVNTUAAB", 1, true), tostring(record.failure))
+        driver.respond(peer, refusal:format("NTLM", ""), true)
+        finish(record)
+        assert(record.failure:find("proxy does not accept the Windows account in use (HTTP 407)", 1, true), record.failure)
+        -- One that knows names and passwords only.
+        record = get(port)
+        peer = driver.request(8000)
+        driver.respond(peer, refusal:format("Basic realm=\"x\"", ""), true)
+        finish(record)
+        assert(record.failure:find("proxy asks for a name and a password (HTTP 407)", 1, true), record.failure)
+    end
+    drive(cases)
+end)
+
+-- Check a server certificate against the built-in list first and then by the judgement of Windows.
+--@param none Uses an HTTPS server on the loopback address, whose certificate is signed by itself.
+--@return nil No return value.
+--@effect Replaces the known authorities of this process for the time of the test.
+--@error Rejects a request that reaches an untrusted server, a needless question and an unclear message.
+test("certificates of a server", function()
+    local port, pem
+    -- Send one request to the server.
+    --@param none Uses the enclosing port.
+    --@return table|nil Response.
+    --@return string|nil Failure.
+    local function get()
+        local record = {}
+        -- Wait for the answer in a coroutine of its own.
+        --@param none Uses the enclosing record.
+        --@return nil No return value.
+        local function run()
+            record.response, record.failure = http.request({ url = "https://localhost:" .. port .. "/", timeout_ms = 20000, proxy = { direct = true } })
+            record.ended = true
+            if record.waiting then sched.wake(record) end
+        end
+        sched.spawn(run)
+        finish(record)
+        return record.response, record.failure
+    end
+    -- Go through certificates that are good, unknown, expired, not valid yet and made out to another name.
+    --@param none Uses the server, not the listener of drive.
+    --@return nil No return value.
+    --@error Raises at the first wrong decision.
+    local function cases()
+        local past, now, future = "20200101000000", "20210101000000", "21000101000000"
+        port, pem = driver.tls_serve("localhost", past, future)
+        driver.authorities(pem, false)
+        local response, why = get()
+        assert(response and response.status == 200 and response.body == "secure", why)
+        -- An unknown issuer is the decision of Windows alone.
+        equal(driver.authorities("", true), 0)
+        response, why = get()
+        assert(response and response.body == "secure", why)
+        equal(driver.authorities("", false), 1)
+        response, why = get()
+        assert(not response and why:find("certificate check failed", 1, true) and why:find("(issued by CN=yaca test, which Windows does not trust either)", 1, true), why)
+        equal(driver.authorities("", nil), 1)
+        response, why = get()
+        assert(not response and why:find("certificate check failed", 1, true), why)
+        equal(driver.tls_stop(), 2)
+        -- Another name stays refused, whatever Windows says.
+        port, pem = driver.tls_serve("other.example", past, future)
+        driver.authorities("", true)
+        response, why = get()
+        assert(not response and why:find("certificate check failed", 1, true) and not why:find("clock", 1, true), why)
+        equal(driver.authorities(pem, true), 0)
+        assert(not get())
+        equal(driver.authorities(pem, true), 0)
+        equal(driver.tls_stop(), 0)
+        -- A wrong date names the clock, the usual reason on an old computer.
+        for _, span in ipairs({ { past, now }, { "20990101000000", future } }) do
+            port, pem = driver.tls_serve("localhost", span[1], span[2])
+            driver.authorities(pem, false)
+            response, why = get()
+            assert(not response and why:find("the clock of this computer says " .. os.date("%Y-%m-%d"), 1, true), why)
+            equal(driver.tls_stop(), 0)
+        end
+    end
+    local ok, why = pcall(drive, cases)
+    driver.tls_stop()
+    driver.authorities()
+    assert(ok, why)
+end)
+
+-- Without a setting of its own, a connection follows the proxy of Windows, and does without one that is gone.
+--@param none No arguments.
+--@return nil No return value.
+--@effect Gives this process made-up settings and plays the proxy on loopback. Changes nothing in Windows.
+--@error Raises when a request takes another way than Windows says, or a failure hides the way it took.
+test("requests follow the proxy of Windows", function()
+    -- Send one request on a coroutine of its own.
+    --@param url string Address of the service.
+    --@param proxy string|nil Setting of the connection.
+    --@return table Record for finish.
+    --@effect Starts the request.
+    local function get(url, proxy)
+        local record = {}
+        -- Store the results and wake the test.
+        --@param none Uses the enclosing request.
+        --@return nil No return value.
+        --@effect Yields until the request ends.
+        local function run()
+            record.response, record.failure, record.partial = http.request({ url = url, timeout_ms = 15000, proxy = http.parse_proxy(proxy) })
+            record.ended = true
+            if record.waiting then sched.wake(record) end
+        end
+        sched.spawn(run)
+        return record
+    end
+    -- Let the test proxy answer one request.
+    --@param record table Request in progress.
+    --@param start string Expected beginning of the request.
+    --@param reply string Complete answer.
+    --@return table|nil Response of the client.
+    --@return string|nil Failure of the client.
+    --@return string Head as the proxy received it.
+    --@error Raises when nothing or something else arrives.
+    local function play(record, start, reply)
+        local peer, head = driver.request(8000)
+        assert(peer and head:sub(1, #start) == start, tostring(head) .. " instead of " .. start .. " " .. tostring(record.failure))
+        driver.respond(peer, reply)
+        local response, failure = finish(record)
+        return response, failure, head
+    end
+    -- Exchange the messages of every case.
+    --@param port integer Loopback port of the proxy.
+    --@return nil No return value.
+    --@error Raises at the first wrong way.
+    local function cases(port)
+        local own = "127.0.0.1:" .. port
+        for _, setting in ipairs({ own, "http://" .. own .. "/", "http=" .. own .. ";https=10.0.0.1:1", "ftp=10.0.0.1:1 socks=10.0.0.1:1 " .. own }) do
+            driver.windows_proxy(setting, "*.local;10.*;<local>")
+            local response, why = play(get("http://service.example:8080/a?b=1"), "GET http://service.example:8080/a?b=1 HTTP/1.1\r\nHost: service.example:8080\r\n", OPEN)
+            assert(response and response.body == "ok", why)
+        end
+        driver.windows_proxy("http=10.0.0.1:1;https=" .. own, "http://service.example;service.example:8443")
+        local refused = "HTTP/1.1 407 Proxy Authentication Required\r\nContent-Length: 0\r\n\r\n"
+        local response, why, head = play(get("https://service.example/"), "CONNECT service.example:443 HTTP/1.1\r\n", refused)
+        assert(not response and why:find("407", 1, true) and why:find("(through the proxy " .. own .. " set in Windows)", 1, true), why)
+        assert(not head:find("Authorization", 1, true), head)
+
+        -- The local network, the exceptions and the word direct do without the proxy.
+        driver.windows_proxy("10.0.0.1:1", "*.invalid;<local>")
+        assert(play(get("http://" .. own .. "/near"), "GET /near HTTP/1.1", OPEN))
+        for _, case in ipairs({ { "http://a.invalid/" }, { "http://b.example.invalid:81/", "direct" } }) do
+            local record = get(table.unpack(case))
+            local answer, reason = finish(record)
+            assert(not answer and reason:find("cannot resolve", 1, true) and not reason:find("proxy", 1, true), reason)
+        end
+        driver.windows_proxy("127.0.0.1:1")
+        local answer, reason = finish(get("http://c.invalid/"))
+        assert(not answer and reason:find("cannot resolve c.invalid", 1, true)
+            and reason:find("(directly, because the proxy 127.0.0.1:1 set in Windows does not answer)", 1, true), reason)
+
+        -- A connection's own proxy wins and may carry a name and a password.
+        response, why, head = play(get("http://service.example/", "me:p%40ss@" .. own), "GET http://service.example/ HTTP/1.1\r\n", OPEN)
+        assert(response and head:find("\r\nProxy-Authorization: Basic bWU6cEBzcw==\r\n", 1, true), head)
+        response, why, head = play(get("https://service.example/", "me:secret@" .. own), "CONNECT service.example:443 HTTP/1.1\r\n", refused)
+        assert(not response and head:find("\r\nProxy-Authorization: Basic bWU6c2VjcmV0\r\n", 1, true) and not why:find("secret", 1, true)
+            and why:find("(through the proxy " .. own .. ")", 1, true), why)
+        answer, reason = finish(get("http://service.example/", "127.0.0.1:1"))
+        assert(not answer and reason:find("cannot connect", 1, true) and reason:find("(through the proxy 127.0.0.1:1)", 1, true), reason)
+
+        -- A script decides for each address. Windows fetches it once.
+        driver.windows_proxy("10.0.0.1:1", nil, "http://" .. own .. "/way.pac")
+        local record = get("http://service.example/one")
+        local peer, wanted = driver.request(15000)
+        assert(peer and wanted:find("GET /way.pac ", 1, true), tostring(wanted))
+        local script = 'function FindProxyForURL(url, host) { return host == "service.example" ? "PROXY ' .. own .. '; DIRECT" : "DIRECT"; }'
+        driver.respond(peer, "HTTP/1.1 200 OK\r\nContent-Type: application/x-ns-proxy-autoconfig\r\nContent-Length: " .. #script .. "\r\n\r\n" .. script)
+        assert(play(record, "GET http://service.example/one HTTP/1.1", OPEN))
+        local away, cause = finish(get("http://d.invalid/"))
+        assert(not away and cause:find("cannot resolve", 1, true) and not cause:find("proxy", 1, true), cause)
+    end
+    local ok, failure = pcall(drive, cases)
+    driver.windows_proxy()
+    assert(ok, failure)
+end)

@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-26
+Date: 2026-12-29
 File: archive.lua
 Description: The lua tool's archive module: lists and reads members of ZIP, RAR, RAR5, TAR (plain or gzip), CAB and ISO 9660 archives and single .gz files by streaming from disk, and writes ZIP files from workspace files with UTF-8 names.
 ]]
@@ -17,6 +17,48 @@ local MEMBER_LIMIT, ZIP_LIMIT = 33554432, 268435456
 --@return string Lower-case path with forward slashes and no leading "./" or "/".
 local function key(name)
     return (name:gsub("\\", "/"):gsub("^%./", ""):gsub("^/+", ""):lower())
+end
+
+-- List the names outside ASCII that a ZIP file stores without saying that they are UTF-8.
+--@param path string Absolute path of the archive.
+--@return table Set of names as bytes. Empty without such names, and for a file with a ZIP64 or damaged directory.
+--@effect Reads the directory at the end of the file.
+local function unmarked(path)
+    local names, info = {}, native.fs_stat(path)
+    local first = math.max(0, (info and info.size or 0) - 65557)
+    local tail = native.fs_read_at(path, first, 65557) or ""
+    local at = tail:match(".*()PK\5\6")
+    local length = at and #tail >= at + 21 and ("<I4"):unpack(tail, at + 12) or 0
+    local start = first + (at or 1) - 1 - length
+    if length == 0 or length > 16777216 or start < 0 then return names end
+    local directory, position = native.fs_read_at(path, start, length) or "", 1
+    while directory:sub(position, position + 3) == "PK\1\2" and #directory >= position + 45 do
+        local flags = ("<I2"):unpack(directory, position + 8)
+        local size, extra, comment = ("<I2I2I2"):unpack(directory, position + 28)
+        local name = directory:sub(position + 46, position + 45 + size)
+        if flags & 0x800 == 0 and name:find("[\128-\255]") then names[name] = true end
+        position = position + 46 + size + extra + comment
+    end
+    return names
+end
+
+-- Turn a character of Latin-1 back into its byte.
+--@param letter string Character in UTF-8.
+--@return string One byte.
+local function byte_of(letter) return string.char(utf8.codepoint(letter)) end
+
+-- Give the name of a member as it was meant.
+--@param name string Name from the native reader, in which every byte of an unmarked ZIP name is one character.
+--@param format string Format name.
+--@param known table Keeps the unmarked names of the archive between calls.
+--@param path string Absolute path of the archive.
+--@return string Name in UTF-8.
+--@effect Reads the ZIP directory at the first name in doubt.
+local function title(name, format, known, path)
+    if not format:find("^ZIP") or not name:find("[\194\195]") or name:find("[\196-\244]") then return name end
+    known.names = known.names or unmarked(path)
+    local bytes = name:gsub(utf8.charpattern, byte_of)
+    return known.names[bytes] and native.text_name(bytes) or name
 end
 
 -- Order directory entries by name without regard to case.
@@ -51,9 +93,10 @@ function M.new(resolve)
     --@effect Opens and reads the archive file.
     function module.list(path, options)
         local limit = type(options) == "table" and math.tointeger(options.max) or 100000
-        local reader <close>, message = native.script_archive_open(resolve(path))
+        path = resolve(path)
+        local reader <close>, message = native.script_archive_open(path)
         if not reader then return nil, message end
-        local entries, format = {}, ""
+        local entries, format, known = {}, "", {}
         while #entries < limit do
             local name, kind, size, mtime, name_of_format, target = native.script_archive_next(reader)
             if not name then
@@ -61,7 +104,7 @@ function M.new(resolve)
                 break
             end
             format = name_of_format
-            entries[#entries + 1] = { name = name, type = kind, size = size, mtime = mtime, target = target }
+            entries[#entries + 1] = { name = title(name, format, known, path), type = kind, size = size, mtime = mtime, target = target }
         end
         return entries, format
     end
@@ -74,12 +117,14 @@ function M.new(resolve)
     --@return boolean|string|nil True when the member goes on after the limit, or the message without bytes.
     --@effect Opens and reads the archive file.
     function module.read(path, name, limit)
-        local reader <close>, message = native.script_archive_open(resolve(path))
+        path = resolve(path)
+        local reader <close>, message = native.script_archive_open(path)
         if not reader then return nil, message end
-        local wanted = name and key(name)
+        local wanted, known = name and key(name), {}
         while true do
             local member, kind, _, _, format, target = native.script_archive_next(reader)
             if not member then return nil, kind or ("archive: no member named " .. tostring(name)) end
+            member = title(member, format, known, path)
             if wanted == nil and format ~= "raw" then
                 return nil, "archive: name a member to read from a " .. format .. " archive"
             end

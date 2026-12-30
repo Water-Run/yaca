@@ -386,6 +386,96 @@ function M.refuse(key, value)
     refused[key] = value or nil
 end
 
+-- Optional parts of a request with the words that name each in a complaint, the most specific first. A service may stop
+-- accepting any of them, or may never have known it, and still answer without it.
+local OPTIONAL = { { "stream_options", "stream_options" }, { "max_completion_tokens", "max_completion_tokens" }, { "max_tokens", "max_tokens" },
+    { "cache_control", "cache_control" }, { "enable_thinking", "enable_thinking" }, { "reasoning_effort", "effort" },
+    { "output_config", "output_config", "effort" }, { "thinking", "thinking" } }
+
+-- What each connection has refused since the program started, by endpoint and model name.
+local dropped = {}
+
+-- Name a connection for the record of refused parts.
+--@param model table A wire model from config.model.
+--@return string Key, which holds no secret.
+local function connection(model)
+    return (model.protocol or "openai") .. "\0" .. (model.endpoint or "") .. "\0" .. (model.name or "")
+end
+
+-- Leave out of a request what its service has refused before.
+--@param body table Finished request object.
+--@param model table A wire model from config.model.
+--@return table Set of the optional parts that are still in the request, for complaint.
+--@effect Removes fields, gives a token limit its other name, or lowers a level to the highest common one.
+function M.trim(body, model)
+    local refused, present = dropped[connection(model)] or {}, {}
+    if (model.protocol or "openai") == "openai" then
+        for _, names in ipairs({ { "max_tokens", "max_completion_tokens" }, { "max_completion_tokens", "max_tokens" } }) do
+            if refused[names[1]] and body[names[1]] then
+                body[names[2]], body[names[1]] = not refused[names[2]] and body[names[1]] or nil, nil
+            end
+        end
+    elseif refused.limit and not (model.max_tokens and model.max_tokens > 0) then
+        body.max_tokens = math.min(body.max_tokens, refused.limit)
+    end
+    for _, item in ipairs(OPTIONAL) do
+        local name = item[1]
+        local holder = name == "output_config" and body[name] or body
+        local key = name == "output_config" and "effort" or name
+        if (name == "reasoning_effort" or name == "output_config") and body[name] and (holder[key] == "xhigh" or holder[key] == "max") then
+            if refused.levels then holder[key] = "high" else present.levels = true end
+        end
+        if refused[name] and name ~= "max_tokens" then body[name] = nil end
+        -- The Messages protocol cannot do without a limit.
+        if body[name] ~= nil and not (name == "max_tokens" and model.protocol == "anthropic") then present[name] = true end
+    end
+    return present
+end
+
+-- Tell whether a service has refused a part of its requests.
+--@param model table A wire model from config.model.
+--@param name string Part such as cache_control.
+--@return boolean True after a refusal.
+function M.lacks(model, name)
+    local refused = dropped[connection(model)]
+    return refused ~= nil and refused[name] == true
+end
+
+-- Find the optional part that a service complains about.
+--@param model table A wire model from config.model.
+--@param present table Result of trim for the refused request.
+--@param text string Error of the service.
+--@return string|nil Part to drop, levels for a level that is too high, limit for a token limit chosen by the program, or
+-- nil when the complaint is about something else.
+--@return integer|boolean|nil Value to remember for it.
+function M.complaint(model, present, text)
+    local lower = tostring(text or ""):lower()
+    if model.protocol == "anthropic" and not (model.max_tokens and model.max_tokens > 0) then
+        local limit = math.tointeger(tonumber(lower:match("max_tokens: %d+ > (%d+)")))
+        if limit and limit >= 256 then return "limit", limit end
+    end
+    for _, item in ipairs(OPTIONAL) do
+        for i = 2, present[item[1]] and #item or 0 do
+            if lower:find(item[i], 1, true) then
+                local graded = item[1] == "reasoning_effort" or item[1] == "output_config"
+                return graded and present.levels and "levels" or item[1], true
+            end
+        end
+    end
+end
+
+-- Remember or forget that a connection refuses a part of its requests.
+--@param model table A wire model from config.model.
+--@param name string First result of complaint.
+--@param value integer|boolean|nil Second result of complaint, nil when leaving the part out did not help.
+--@return nil No return value.
+--@effect Changes what trim does for this connection until the program ends.
+function M.drop(model, name, value)
+    local key = connection(model)
+    dropped[key] = dropped[key] or {}
+    dropped[key][name] = value
+end
+
 -- Choose the scope of the reasoning that goes along with the next request.
 --@param model table A wire model from config.model.
 --@return string|nil Key of continuation_key where the service has a rule, otherwise that of turn_key.

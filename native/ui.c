@@ -1,6 +1,6 @@
 /*
 Author: WaterRun
-Date: 2026-12-29
+Date: 2026-12-30
 File: ui.c
 Description: Win32 UI binding, including DPI-scaled drawing for native buttons and history rows, keyboard navigation, Unicode clipboard access and RichEdit rendering.
 */
@@ -224,6 +224,10 @@ typedef struct ui_above {
  * @field row_hot int One-based hovered conversation or property tab, zero when outside.
  * @field row_action int Hovered quick command, one for bookmark or two for the menu.
  * @field row_press int Captured conversation command including the original item index.
+ * @field fills int How often the rows of a list were replaced. Every event of a row carries it.
+ * @field held_row int One-based row on which the mouse button went down, zero when it is up.
+ * @field held_fill int Value of fills at that moment.
+ * @field held_moved int Whether the rows were replaced while the button was down.
  * @field field RECT Bounds of a padded dialog editor in parent coordinates.
  * @field pose yaca_pose Current orbital pose and eye animation.
  * @field spans ui_span* RichEdit color runs owned by this handle.
@@ -292,6 +296,7 @@ typedef struct ui_handle {
   int history, pinned, drag_edge, drag_origin, landing;
   int drag_to, drag_grip, drag_top;
   int row_hot, row_action, row_press;
+  int fills, held_row, held_fill, held_moved;
   RECT field;
   yaca_pose pose;
   ui_span *spans;
@@ -1724,6 +1729,30 @@ static void list_hover(HWND window, ui_handle *h)
   refresh_list_row(window, row);
 }
 
+/* Combine the row of an event with the filling of the list that it refers to. The program handles events later and may
+ * have replaced the rows by then.
+ * @param number long long One-based row, or both rows of a move.
+ * @param fill int Number of the filling.
+ * @return long long result Number for the event, taken apart by the dispatcher.
+ */
+static long long row_number(long long number, int fill)
+{
+  return ((long long)fill << 32) | number;
+}
+
+/* Report an event on a row of a list.
+ * @param id int List control.
+ * @param type const_char* Event name.
+ * @param number long long One-based row, zero for none, or both rows of a move.
+ * @param fill int Number of the filling in which this row was seen.
+ * @return void result No return value.
+ * @effect Adds the event to the queue of the user interface.
+ */
+static void push_row(int id, const char *type, long long number, int fill)
+{
+  yaca_event_push("ui", id, type, row_number(number, fill), NULL, 0);
+}
+
 /* Give plain owner-drawn lists a pointer highlight that stays under the pointer while scrolling.
  * @param window HWND Subclassed list.
  * @param message UINT Window message.
@@ -1806,7 +1835,7 @@ static LRESULT CALLBACK history_proc(HWND window, UINT message, WPARAM wparam, L
       int from = (int)SendMessageW(window, LB_GETCURSEL, 0, 0) + 1;
       int to = from + (wparam == VK_UP ? -1 : 1);
       if (from && to >= 1 && max(from, to) <= bookmark_count(window))
-        yaca_event_push("ui", id, "reorder", (long long)from * 65536 + to, NULL, 0);
+        push_row(id, "reorder", (long long)from * 65536 + to, g_handles[id].fills);
       return 0;
     }
   }
@@ -1844,7 +1873,7 @@ static LRESULT CALLBACK history_proc(HWND window, UINT message, WPARAM wparam, L
         int match = h->row_press == row * 4 + action;
         h->row_press = 0;
         ReleaseCapture();
-        if (match) yaca_event_push("ui", id, action == 1 ? "bookmark" : "context", row, NULL, 0);
+        if (match) push_row(id, action == 1 ? "bookmark" : "context", row, h->fills);
       }
       return 0;
     }
@@ -1858,6 +1887,10 @@ static LRESULT CALLBACK history_proc(HWND window, UINT message, WPARAM wparam, L
       h->drag_top = box.top;
       h->drag_grip = pt.y - box.top;
       return 0;
+    }
+    if (message == WM_LBUTTONDOWN) {
+      h->held_row = row;
+      h->held_fill = h->fills;
     }
     if (h->pinned && h->drag_from && (message == WM_MOUSEMOVE || message == WM_LBUTTONUP)) {
       int from = h->drag_from;
@@ -1876,10 +1909,10 @@ static LRESULT CALLBACK history_proc(HWND window, UINT message, WPARAM wparam, L
           int first = (int)SendMessageW(window, LB_GETTOPINDEX, 0, 0);
           h->landing = to;
           yaca_fx_start(window, YACA_SETTLE, h->drag_top - (to - first - 1) * height, 0, 110, 0, NULL, NULL);
-          yaca_event_push("ui", id, "reorder", (long long)from * 65536 + to, NULL, 0);
+          push_row(id, "reorder", (long long)from * 65536 + to, g_handles[id].fills);
         } else if (inside && !to && from == row && !action) {
           SendMessageW(window, LB_SETCURSEL, row - 1, 0);
-          yaca_event_push("ui", id, "select", row, NULL, 0);
+          push_row(id, "select", row, h->fills);
         }
       }
       return 0;
@@ -1896,6 +1929,17 @@ static LRESULT CALLBACK history_proc(HWND window, UINT message, WPARAM wparam, L
     }
   }
   if (message == WM_NCDESTROY) RemovePropW(window, L"YacaHistoryProc");
+  if (id && message == WM_LBUTTONUP && h->held_row) {
+    /* The rows can be replaced while the button is down. The click then still means the row it began on, not the
+       one that the list has selected since. */
+    int row = h->held_row;
+    h->held_row = 0;
+    h->held_moved = h->held_fill != h->fills;
+    LRESULT result = CallWindowProcW(original, window, message, wparam, lparam);
+    if (h->held_moved) push_row(id, h->flag ? "activate" : "select", row, h->held_fill);
+    h->held_moved = 0;
+    return result;
+  }
   return CallWindowProcW(original, window, message, wparam, lparam);
 }
 
@@ -2092,7 +2136,7 @@ static LRESULT CALLBACK order_proc(HWND window, UINT message, WPARAM wparam, LPA
       h->drag_grip = pt.y - h->drag_top;
       if (SendMessageW(window, LB_GETCURSEL, 0, 0) != row - 1) {
         SendMessageW(window, LB_SETCURSEL, row - 1, 0);
-        yaca_event_push("ui", id, "select", row, NULL, 0);
+        push_row(id, "select", row, h->fills);
       }
       return 0;
     }
@@ -2113,7 +2157,7 @@ static LRESULT CALLBACK order_proc(HWND window, UINT message, WPARAM wparam, LPA
         h->drag_from = 0;
         yaca_fx_cancel(window, YACA_REORDER);
         ReleaseCapture();
-        if (to != from) yaca_event_push("ui", id, "reorder", (long long)from * 65536 + to, NULL, 0);
+        if (to != from) push_row(id, "reorder", (long long)from * 65536 + to, g_handles[id].fills);
         yaca_fx_start(window, YACA_SETTLE, y - (to - first - 1) * height, 0, 110, 0, NULL, NULL);
         InvalidateRect(window, NULL, FALSE);
       }
@@ -2130,7 +2174,7 @@ static LRESULT CALLBACK order_proc(HWND window, UINT message, WPARAM wparam, LPA
     int from = (int)SendMessageW(window, LB_GETCURSEL, 0, 0) + 1;
     int to = from + (wparam == VK_UP ? -1 : 1);
     if (from && to >= 1 && to <= SendMessageW(window, LB_GETCOUNT, 0, 0))
-      yaca_event_push("ui", id, "reorder", (long long)from * 65536 + to, NULL, 0);
+      push_row(id, "reorder", (long long)from * 65536 + to, g_handles[id].fills);
     return 0;
   }
   if (message == WM_NCDESTROY) RemovePropW(window, L"YacaOrderProc");
@@ -3910,7 +3954,8 @@ static int context_target(int child, LPARAM position)
     if (!entry.hItem || !SendMessageW(window, TVM_GETITEMW, 0, (LPARAM)&entry)) return 0;
     key = (int)entry.lParam;
   } else if (control->kind != UI_BUTTON || control->tab != 1) return 0;
-  yaca_event_push("ui", child, "context", key, keyboard ? "key" : NULL, keyboard ? 3 : 0);
+  yaca_event_push("ui", child, "context", control->kind == UI_LIST ? row_number(key, control->fills) : key,
+                  keyboard ? "key" : NULL, keyboard ? 3 : 0);
   return 1;
 }
 
@@ -3947,7 +3992,7 @@ static int l_ui_file(lua_State *L)
   PROCESS_INFORMATION process;
   ZeroMemory(&start, sizeof(start));
   start.cb = sizeof(start);
-  BOOL ok = CreateProcessW(program, command, NULL, NULL, FALSE, 0, NULL, NULL, &start, &process);
+  BOOL ok = CreateProcessW(program, command, NULL, NULL, FALSE, CREATE_DEFAULT_ERROR_MODE, NULL, NULL, &start, &process);
   DWORD error = ok ? 0 : GetLastError();
   free(command);
   free(path);
@@ -4452,9 +4497,10 @@ static LRESULT CALLBACK top_proc(HWND window, UINT message, WPARAM wparam, LPARA
                         code == EN_SETFOCUS ? 256 : 0, 130, 0, window, &g_handles[id].composer);
           InvalidateRect(window, &g_handles[id].composer, TRUE);
         }
-      } else if (g_handles[control].kind == UI_LIST && (code == LBN_DBLCLK ||
-                 (g_handles[control].flag && code == LBN_SELCHANGE))) {
-        yaca_event_push("ui", control, "activate", 0, NULL, 0);
+      } else if (g_handles[control].kind == UI_LIST && (code == LBN_DBLCLK || code == LBN_SELCHANGE)) {
+        if (!g_handles[control].held_moved)
+          push_row(control, code == LBN_DBLCLK || g_handles[control].flag ? "activate" : "select",
+                   SendMessageW((HWND)lparam, LB_GETCURSEL, 0, 0) + 1, g_handles[control].fills);
       } else if (code == BN_CLICKED) yaca_event_push("ui", control, "click", 0, NULL, 0);
       else if (code == CBN_SELCHANGE) yaca_event_push("ui", control, "select", 0, NULL, 0);
       else if (code == EN_CHANGE && choice->terminal != 2) {
@@ -7203,7 +7249,7 @@ static int l_ui_group(lua_State *L)
 
 /* Lua: ui_items(id, list, selected?, flags?, changes?) fills a combo box or a history list.
  * @param L lua_State* Control id, strings, 1-based selection (0 clears it), row flags and optional changed positions.
- * @return int result 0 values.
+ * @return int result One value, the number of this filling, which the events of its rows carry.
  * @effect Replaces individual changed history rows when possible, otherwise rebuilds the whole list.
  * @error Raises for an invalid handle, item list or selection index.
  */
@@ -7215,6 +7261,7 @@ static int fill_items(lua_State *L)
   luaL_checktype(L, 2, LUA_TTABLE);
   count = (lua_Integer)lua_rawlen(L, 2);
   HWND w = handle->window;
+  handle->fills = handle->fills % 0x7fffffff + 1;
   if (list && handle->history && !handle->drag_from && lua_istable(L, 5) &&
       SendMessageW(w, LB_GETCOUNT, 0, 0) == count) {
     lua_Integer patches = (lua_Integer)lua_rawlen(L, 5);
@@ -7240,7 +7287,8 @@ static int fill_items(lua_State *L)
       if (handle->row_hot) history_hint(handle, handle->row_hot);
       if (!(GetWindowLongW(w, GWL_STYLE) & LBS_EXTENDEDSEL))
         SendMessageW(w, LB_SETCURSEL, (WPARAM)(luaL_optinteger(L, 3, 1) - 1), 0);
-      return 0;
+      lua_pushinteger(L, handle->fills);
+      return 1;
     }
   }
   SendMessageW(w, list ? LB_RESETCONTENT : CB_RESETCONTENT, 0, 0);
@@ -7262,12 +7310,13 @@ static int fill_items(lua_State *L)
   LRESULT result = SendMessageW(handle->window, list ? LB_SETCURSEL : CB_SETCURSEL,
       (WPARAM)(luaL_optinteger(L, 3, 1) - 1), 0);
   if (!list) handle->selection = (int)result + 1;
-  return 0;
+  lua_pushinteger(L, handle->fills);
+  return 1;
 }
 
 /* Update a native list or dropdown as one paint while retaining the reader's scroll offset.
  * @param L lua_State* Control id, caption array, selection, optional row metadata and changed positions.
- * @return int result No values.
+ * @return int result One value, the number of this filling.
  * @effect Suspends only visible controls. Restores drawing after a failed string conversion.
  * @error Propagates fill errors after restoring the native state.
  */
@@ -7283,14 +7332,14 @@ static int l_ui_items(lua_State *L)
   lua_pushcfunction(L, fill_items);
   lua_insert(L, 1);
   int held = redraw_hold(window);
-  int result = lua_pcall(L, count, 0, 0);
+  int result = lua_pcall(L, count, 1, 0);
   if (list && first >= 0 && ((GetWindowLongW(window, GWL_STYLE) & LBS_EXTENDEDSEL) ||
       old == (int)SendMessageW(window, LB_GETCURSEL, 0, 0)))
     SendMessageW(window, LB_SETTOPINDEX, first, 0);
   redraw_release(window, held);
   InvalidateRect(window, NULL, !handle->history);
   if (result != LUA_OK) return lua_error(L);
-  return 0;
+  return 1;
 }
 
 /* Lua: ui_zoom(id, value, relative?) changes one preview or reading document.
@@ -9381,11 +9430,40 @@ cleanup:
   return 2;
 }
 
-/* Ask the Windows shell to restart only this executable with ordinary or elevated permissions.
+/* Start this program again with the permissions it has now. The shell would first ask whether a file from the network or
+ * the Internet may run, although the user has been running it all the time.
+ * @param exe const_WCHAR* Full path of the program.
+ * @param params const_WCHAR* Arguments.
+ * @return DWORD result Zero, or a Windows error.
+ * @effect Creates a process that shares no handles with this one.
+ */
+static DWORD start_again(const WCHAR *exe, const WCHAR *params)
+{
+  STARTUPINFOW startup;
+  PROCESS_INFORMATION info;
+  DWORD code = ERROR_SUCCESS;
+  WCHAR *line = malloc((wcslen(exe) + wcslen(params) + 4) * sizeof(WCHAR));
+  if (!line) return ERROR_OUTOFMEMORY;
+  wcscpy(line, L"\"");
+  wcscat(line, exe);
+  wcscat(line, L"\" ");
+  wcscat(line, params);
+  ZeroMemory(&startup, sizeof(startup));
+  startup.cb = sizeof(startup);
+  if (CreateProcessW(exe, line, NULL, NULL, FALSE, 0, NULL, NULL, &startup, &info)) {
+    CloseHandle(info.hThread);
+    CloseHandle(info.hProcess);
+  } else code = GetLastError();
+  free(line);
+  return code;
+}
+
+/* Restart only this executable with ordinary or elevated permissions.
  * @param L lua_State* Owner, absolute workspace, saved session stem, elevation flag and optional --data folder.
  * @return int result True on successful launch, or nil plus "cancelled" or a Windows error message.
- * @effect Starts a replacement and invokes Windows consent only when elevation is requested.
- * @ownership All temporary path buffers are local. The shell retains the new process.
+ * @effect Starts a replacement and invokes Windows consent only when elevation is requested or a setting of this file
+ *         demands it.
+ * @ownership All temporary path buffers are local. Nothing keeps a handle of the new process.
  * @error Raises on malformed UTF-8 or a missing window handle.
  */
 static int l_ui_restart(lua_State *L)
@@ -9444,10 +9522,21 @@ static int l_ui_restart(lua_State *L)
   free(workspace);
   free(id);
   free(data_dir);
+  if (!lua_toboolean(L, 4)) {
+    code = start_again(exe, params);
+    if (code != ERROR_ELEVATION_REQUIRED) {
+      free(params);
+      if (code) return yaca_push_win_error(L, "restart", code);
+      lua_pushboolean(L, 1);
+      return 1;
+    }
+  }
+  /* The elevated session of the user does not have the letter of a network drive. */
+  yaca_share_path(exe, 32768);
   ZeroMemory(&action, sizeof(action));
   action.cbSize = sizeof(action);
   action.hwnd = owner;
-  action.fMask = SEE_MASK_FLAG_NO_UI | SEE_MASK_NOASYNC;
+  action.fMask = SEE_MASK_FLAG_NO_UI | SEE_MASK_NOASYNC | SEE_MASK_NOZONECHECKS;
   action.lpVerb = lua_toboolean(L, 4) ? L"runas" : L"open";
   action.lpFile = exe;
   action.lpParameters = params;

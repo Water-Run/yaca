@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-29
+Date: 2026-12-30
 File: outage.lua
 Description: Take the network, the model behind a gateway or the conversation file away from the real program, bring it back and check that every task goes on by itself without losing or repeating anything.
 ]]
@@ -207,6 +207,25 @@ f.case("First message without a network", function(root, data)
     op(main, "menu", 1103)
     f.answer(f.request(), f.stream("openai", "THIRD_DONE"))
     f.finished(main, "THIRD_DONE")
+    op(main, "close")
+    f.exit(0)
+end)
+
+-- Start while the server of the last work folder is away. Windows alone waits about half a minute for it.
+--@param root string Private copy of the application.
+--@param data string Private folder with settings that name a folder at an address reserved for documentation.
+--@return nil No return value.
+--@effect Opens and closes the application once.
+--@error Raises when the first window takes long or does not answer.
+f.case("Start without the server of the last workspace", function(root, data)
+    f.configure(data, nil, nil, "en", "[Agent]\r\nWorkspace=\\\\192.0.2." .. n.random_bytes(1):byte() .. "\\data\\web\r\n")
+    local tick = n.now_ms()
+    f.start(root)
+    local main = f.control(nil, nil, "New chat  -  yaca")
+    op(f.control(main, "Edit"), "sync")
+    local spent = (n.now_ms() - tick) & 0xffffffff
+    print("offline server", spent, "ms")
+    assert(spent < 15000, "the window waited for a server")
     op(main, "close")
     f.exit(0)
 end)

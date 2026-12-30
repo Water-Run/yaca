@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-26
+Date: 2026-12-30
 File: diagnostics_book.lua
 Description: Bilingual troubleshooting topics of the guide. Each entry names an interface message by its string key; the handbook uses the exact message text as the heading, so a message pasted into the guide's search box finds its remedy.
 ]]
@@ -72,8 +72,8 @@ the search box on the left to go straight to its entry.
             "重新启动之前，所有任务都要结束。逐个查看显示 **进行中** 或 **等待确认** 的标签，停止任务或处理待确认的操作，再重新启动。",
             "All tasks must end before a restart. Visit each tab marked **Running** or **Approval needed**, stop its task or settle the pending operation, then restart." },
           { "tab_limit",
-            "打开的标签已经很多。关闭不再使用的标签；已保存的对话随时可以从 **全部对话** 中重新打开。",
-            "Too many tabs are open. Close those you no longer need; saved conversations can be reopened at any time from **All chats**." },
+            "打开的标签已经很多，而且没有可以自动收起的：都有任务、草稿或未看的答复。关闭不再使用的标签；已保存的对话随时可以从 **全部对话** 中重新打开。",
+            "Too many tabs are open and none can be closed for you, as each has work, a draft or an unread reply. Close those you no longer need; saved conversations can be reopened at any time from **All chats**." },
       } },
 
     { id = "trouble_model",
@@ -127,8 +127,8 @@ message.
             "密钥只在签发它的地区有效。在 **服务地区** 中选择密钥所属的地区；可用型号以该地区和账号的权限为准。",
             "A key is valid only in the region that issued it. Select that region under **Service region**; the available models depend on the region and the account." },
           { "invalid_proxy",
-            "HTTP 代理写成“主机:端口”，例如 `127.0.0.1:7890`，也可以带 `http://` 前缀。不需要代理时留空。",
-            "Write the HTTP proxy as host:port, for example `127.0.0.1:7890`, with or without an `http://` prefix. Leave it empty when no proxy is needed." },
+            "HTTP 代理写成“主机:端口”，例如 `127.0.0.1:7890`，也可以带 `http://` 前缀；代理要求单独的账号时，写成“用户名:密码@主机:端口”；接受 Windows 账户的公司代理会自动登录。留空时采用 Windows 的代理设置，填 `direct` 时直接连接。",
+            "Write the HTTP proxy as host:port, for example `127.0.0.1:7890`, with or without an `http://` prefix. For a proxy that wants an account of its own, write name:password@host:port. A company proxy that accepts the Windows account signs in by itself. Leave it empty to use the proxy settings of Windows, or enter `direct` to connect without a proxy." },
           { "poe_unknown",
             "Poe 的模型目录注明这个型号支持工具，但没有列出兼容接口。先测试连接，再在一个空目录中请模型列出文件，确认对话中出现了工具步骤，然后再正式使用。",
             "The Poe model directory lists tool support for this model but no compatible endpoint. Test the connection, then ask the model to list the files of an empty folder and confirm that a tool step appears before relying on it." },

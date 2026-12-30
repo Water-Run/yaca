@@ -102,8 +102,10 @@ kernel32.dll CreatePipe
 kernel32.dll CreateProcessW
 kernel32.dll CreateThread
 kernel32.dll CreateToolhelp32Snapshot
+kernel32.dll DefineDosDeviceW
 kernel32.dll DeleteCriticalSection
 kernel32.dll DeleteFileW
+kernel32.dll DeviceIoControl
 kernel32.dll DuplicateHandle
 kernel32.dll EnterCriticalSection
 kernel32.dll ExpandEnvironmentStringsW
@@ -149,6 +151,7 @@ kernel32.dll GetOverlappedResult
 kernel32.dll GetProcAddress
 kernel32.dll GetProcessHeap
 kernel32.dll GetProcessTimes
+kernel32.dll GetProcessWorkingSetSize
 kernel32.dll GetStdHandle
 kernel32.dll GetSystemDirectoryW
 kernel32.dll GetSystemInfo
@@ -176,6 +179,7 @@ kernel32.dll HeapReAlloc
 kernel32.dll HeapSize
 kernel32.dll HeapValidate
 kernel32.dll InitializeCriticalSection
+kernel32.dll IsBadReadPtr
 kernel32.dll IsProcessorFeaturePresent
 kernel32.dll IsValidCodePage
 kernel32.dll LeaveCriticalSection
@@ -199,12 +203,14 @@ kernel32.dll OutputDebugStringW
 kernel32.dll PeekNamedPipe
 kernel32.dll Process32FirstW
 kernel32.dll Process32NextW
+kernel32.dll QueryDosDeviceW
 kernel32.dll QueryPerformanceCounter
 kernel32.dll QueryPerformanceFrequency
 kernel32.dll ReadFile
 kernel32.dll RemoveDirectoryW
 kernel32.dll ResetEvent
 kernel32.dll ResumeThread
+kernel32.dll SetCurrentDirectoryW
 kernel32.dll SetEndOfFile
 kernel32.dll SetErrorMode
 kernel32.dll SetEvent
@@ -214,6 +220,7 @@ kernel32.dll SetFilePointerEx
 kernel32.dll SetHandleInformation
 kernel32.dll SetInformationJobObject
 kernel32.dll SetLastError
+kernel32.dll SetProcessWorkingSetSize
 kernel32.dll SetUnhandledExceptionFilter
 kernel32.dll SizeofResource
 kernel32.dll Sleep
@@ -223,6 +230,7 @@ kernel32.dll TerminateProcess
 kernel32.dll UnlockFile
 kernel32.dll UnlockFileEx
 kernel32.dll UnmapViewOfFile
+kernel32.dll VirtualLock
 kernel32.dll VirtualProtect
 kernel32.dll VirtualQuery
 kernel32.dll WaitForMultipleObjects

@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-15
+Date: 2026-12-30
 File: updates.lua
 Description: Check published stable yaca releases over the built-in HTTPS transport. No API keys, model settings, workspace or remote executable URLs are transmitted or used.
 ]]
@@ -11,6 +11,20 @@ local sched = require("yaca.sched")
 local native = require("yaca.native")
 local t = require("yaca.i18n").t
 local M = { URL = "https://api.github.com/repos/Water-Run/yaca/releases/latest" }
+
+-- Ask GitHub, also after the project or its owner has been given another name.
+--@param options table Request for http.request.
+--@return table|nil Response, nil for a transport failure.
+--@effect Yields for each request. Follows at most three redirections, none of which may leave the server.
+local function fetch(options)
+    for _ = 1, 3 do
+        local response = http.request(options)
+        local target = response and response.status >= 301 and response.status <= 308 and response.headers.location
+        if not target or target:sub(1, 23) ~= "https://api.github.com/" then return response end
+        options.url = target
+    end
+    return http.request(options)
+end
 
 -- Read the UTC timestamp supplied by GitHub without relying on the local time zone or DST.
 --@param value string|nil RFC 3339 UTC timestamp in whole seconds.
@@ -163,7 +177,7 @@ function M.list(state)
     --@return nil No return value.
     --@effect Yields until the bounded request completes.
     local function request()
-        local response = http.request({ url = M.URL:gsub("/latest$", "?per_page=30"), method = "GET",
+        local response = fetch({ url = M.URL:gsub("/latest$", "?per_page=30"), method = "GET",
             headers = { { "Accept", "application/vnd.github+json" } }, timeout_ms = 12000, max_bytes = 1024 * 1024,
             proxy = http.parse_proxy(state.settings.proxy), on_start = started })
         done(M.parse_list(response))
@@ -208,7 +222,7 @@ function M.check(state)
     --@return nil No return value.
     --@effect Awaits HTTPS completion before painting a status.
     local function request()
-        local response = http.request({ url = M.URL, method = "GET", timeout_ms = 12000,
+        local response = fetch({ url = M.URL, method = "GET", timeout_ms = 12000,
             headers = { { "Accept", "application/vnd.github+json" } }, max_bytes = 1024 * 1024,
             proxy = http.parse_proxy(state.settings.proxy), on_start = started })
         finish(M.parse(response))

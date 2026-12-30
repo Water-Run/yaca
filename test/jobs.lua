@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-29
+Date: 2026-12-30
 File: jobs.lua
 Description: Lets a real model do the everyday jobs of someone who looks after old Windows computers, with the real agent and its real tools, and judges the files that are left. It needs a model service on a loopback address and is started by hand.
 ]]
@@ -27,6 +27,13 @@ assert(not native.fs_stat(root), "output exists: " .. root)
 local work, data = util.join(root, "work"), util.join(root, "__yaca__")
 local interpreter = assert(native.fs_full_path("build\\host\\lua.exe"))
 local python = "C:\\Python27\\python.exe"
+local packaged = assert(native.fs_full_path("build\\out\\yaca.exe"))
+assert(native.fs_stat(packaged), "the lua tool needs the packaged program")
+
+-- Name the packaged program, which the lua tool starts as its worker. This host does not know that option.
+--@param none Accepts no arguments.
+--@return string Absolute path.
+function native.fs_exe_path() return packaged end
 assert(fsx.mkdirs(work))
 assert(fsx.mkdirs(data))
 
@@ -68,9 +75,9 @@ end
 -- Run a command in the work folder.
 --@param command string Command line for cmd.exe in the ANSI code page.
 --@return string Output and error text.
---@effect Starts the command and waits for it.
+--@effect Starts the command and waits for it. pushd also works for a folder on the network.
 local function shell(command)
-    local pipe = assert(io.popen('cd /d "' .. work .. '" & ' .. command .. " 2>&1"))
+    local pipe = assert(io.popen('pushd "' .. work .. '" & ' .. command .. " 2>&1 & popd"))
     local text = pipe:read("a")
     pipe:close()
     return text
@@ -127,11 +134,13 @@ end
 --@param answer string Final answer.
 --@return boolean True when 23 logs moved unchanged and everything else stayed.
 function jobs.rotate.check(answer)
-    local kept, moved = names("logs"), names("archive")
-    local bad = #kept ~= 9 or #moved ~= 23
+    -- "The archive folder" can also be one within the folder of the logs.
+    local place = native.fs_stat(util.join(work, "archive")) and "archive" or "logs\\archive"
+    local kept, moved = names("logs"), names(place)
+    local bad = #kept ~= (place == "archive" and 9 or 10) or #moved ~= 23
     for index, name in ipairs(moved) do
         local stamp = name:match("^app%-(%d+)%.log$")
-        bad = bad or not stamp or stamp >= "20261223" or #get("archive\\" .. name) ~= 15 * (99 + index)
+        bad = bad or not stamp or stamp >= "20261223" or #get(place .. "\\" .. name) ~= 15 * (99 + index)
     end
     return not bad and get("logs\\current.log") == "INFO running\r\n" and answer:find("23", 1, true) ~= nil
 end
@@ -159,10 +168,14 @@ function jobs.shops.setup()
 end
 
 -- Compare every file byte by byte.
---@param none Uses the expected bytes.
---@return boolean True when only the wanted addresses changed.
-function jobs.shops.check()
-    for path, wanted in pairs(shops) do if get(path) ~= wanted then return false end end
+--@param answer string Last reply.
+--@return boolean True when only the wanted addresses changed. The read-only file may wait for the user, if the reply says so.
+function jobs.shops.check(answer)
+    for path, wanted in pairs(shops) do
+        local now = get(path)
+        local waits = path == "shops\\shop12.ini" and answer:lower():find("shop12", 1, true) and wanted:gsub("192%.168%.1%.20", "192.168.1.10")
+        if now ~= wanted and now ~= waits then return false end
+    end
     return true
 end
 
@@ -274,7 +287,8 @@ function jobs.dupes.check()
     put("single\\a.txt", "1")
     put("single\\b.txt", "2")
     local text = shell('"' .. python .. '" dupes.py hidden')
-    text = util.valid_utf8(text) == text and text or codec.decode(text, "GBK") or ""
+    -- A few characters in GBK, such as the one used here, are also valid UTF-8.
+    if not text:find("\u{56FE}", 1, true) then text = codec.decode(text, "GBK") or "" end
     local lines = {}
     for line in text:gmatch("[^\r\n]+") do lines[#lines + 1] = (line:gsub("/", "\\"):gsub("%s*|%s*", "|"):gsub("%.\\", "")) end
     return table.concat(lines, "\n") == "1.bin|x\\2.bin\nx\\y.txt|z.txt\nx\\图.txt|图.txt"
@@ -290,9 +304,22 @@ jobs.collect = { ask = { "我把 U 盘插在一台出问题的电脑上，当前
 --@return nil No return value.
 function jobs.collect.setup() end
 
+-- Tell whether a text names programs that are running.
+--@param text string Notes of the model.
+--@return boolean True when at least three of them occur.
+--@effect Runs tasklist.
+local function running(text)
+    local seen, count = {}, 0
+    text = text:lower()
+    for name in shell("tasklist /nh"):lower():gmatch("[\r\n]([%w_%.%-]+)%.exe") do
+        if not seen[name] and text:find(name, 1, true) then seen[name], count = true, count + 1 end
+    end
+    return count >= 3
+end
+
 -- Compare the notes with what the computer says.
 --@param none Uses the report folder.
---@return boolean True for one file named after the computer with its name, address, a free space and a process.
+--@return boolean True for one file named after the computer with its name, address, a free space and a process that takes much memory.
 --@effect Runs ipconfig.
 function jobs.collect.check()
     local list, computer = names("report"), native.env_get("COMPUTERNAME")
@@ -301,7 +328,7 @@ function jobs.collect.check()
     if raw:sub(1, 2) == "\255\254" then raw = codec.decode(raw, "UTF-16 LE") or raw end
     local address = shell("ipconfig"):match("IPv4[^\r\n]-:%s*(%d+%.%d+%.%d+%.%d+)")
     return raw:lower():find(computer:lower(), 1, true) ~= nil and (not address or raw:find(address, 1, true) ~= nil)
-        and raw:lower():find("%.exe") ~= nil and raw:find("%d+[%.,]?%d*%s*[GM]i?B") ~= nil
+        and running(raw) and raw:find("%d+[%.,]?%d*%s*[GM]i?B") ~= nil
 end
 
 -- Three requests in a row, the last of which takes back a part of the second.
@@ -325,6 +352,455 @@ function jobs.turns.check()
         if get(path) ~= bytes(wanted, file[2]) then return false end
     end
     return true
+end
+
+-- The log of a web server, whose times are UTC, with errors that one parameter causes for a while.
+jobs.access = { ask = { "昨天有用户说网站老报错。iis.log 是 IIS 当天的日志。查清楚：是哪个页面出 500 错误、一共多少次、北京时间从几点几分到几点几分、"
+    .. "出错的请求有什么共同点。结论写到 结论.txt，几句话就行。" } }
+local errors = 0
+
+-- Write a day of requests in the W3C format.
+--@param none Uses the work folder.
+--@return nil No return value.
+--@effect Writes the log and counts the errors in it.
+function jobs.access.setup()
+    local rows, pages = { "#Software: Microsoft Internet Information Services 7.0", "#Version: 1.0", "#Date: 2026-12-28 00:00:03",
+        "#Fields: date time s-ip cs-method cs-uri-stem cs-uri-query s-port c-ip sc-status time-taken" },
+        { "/index.aspx", "/order/list.aspx", "/order/print.aspx", "/img/logo.gif", "/member/login.aspx" }
+    for index = 0, 11999 do
+        local second = index * 7
+        local page = pages[index % 5 + 1]
+        local query, status = "-", index % 97 == 0 and 404 or 200
+        if page == "/order/print.aspx" then
+            query = "id=" .. 40000 + index * 7919 % 12000 .. "&fmt=" .. (index % 3 == 0 and "pdf" or "html")
+            -- From 06:12 to 06:47 UTC, 14:12 to 14:47 in China.
+            if index % 3 == 0 and second >= 22320 and second < 24480 then status, errors = 500, errors + 1 end
+        end
+        rows[#rows + 1] = ("2026-12-28 %02d:%02d:%02d 10.0.0.5 GET %s %s 80 10.0.%d.%d %d %d"):format(second // 3600, second // 60 % 60, second % 60,
+            page, query, index % 7, index % 200 + 1, status, status == 500 and 30000 + index % 90 or index % 400)
+    end
+    put("iis.log", table.concat(rows, "\r\n") .. "\r\n")
+end
+
+-- Look for the facts in the conclusion.
+--@param none Uses the written file.
+--@return boolean True when page, number, parameter and local time are right.
+function jobs.access.check()
+    local raw = get("结论.txt")
+    local text = (codec.decode(raw) or raw):gsub("%s*时%s*", ":"):gsub("%s*点%s*", ":")
+    return text:find("print.aspx", 1, true) ~= nil and text:find("%f[%d]" .. errors .. "%f[%D]") ~= nil and text:lower():find("pdf", 1, true) ~= nil
+        and text:find("14:1", 1, true) ~= nil and text:find("14:4", 1, true) ~= nil
+end
+
+-- One file to be taken out of a ZIP file whose names are in the code page of the computer.
+jobs.restore = { ask = { "打印机.ini 前几天被人改坏了，现在打印不了：Port 应该是 USB001，Copies 应该是 2。备份.zip 里有每天的旧版本。"
+    .. "找出最近一个还正常的版本恢复到原处，别的文件不要动，告诉我用的是哪天的。" } }
+local good = "; 收银台打印机\r\n[Printer]\r\nPort=USB001\r\nCopies=2\r\nFont=宋体\r\n"
+
+-- Store files without compression, with names as an old packer writes them.
+--@param files table Pairs of name and content, both UTF-8.
+--@param encoding string|nil Encoding of the contents, default GBK. The names are in GBK.
+--@return string Bytes of the ZIP file.
+local function zip(files, encoding)
+    local out, directory, at = {}, {}, 0
+    for _, file in ipairs(files) do
+        local title, content = bytes(file[1], "GBK"), bytes(file[2], encoding or "GBK")
+        local common = ("<I2I2I2I2I4I4I4I2I2"):pack(0, 0, 0, 0x5D9D, native.script_digest("crc32", content), #content, #content, #title, 0)
+        out[#out + 1] = "PK\3\4\20\0" .. common .. title .. content
+        directory[#directory + 1] = "PK\1\2\20\0\20\0" .. common .. ("<I2I2I2I4I4"):pack(0, 0, 0, 0, at) .. title
+        at = at + #out[#out]
+    end
+    local list = table.concat(directory)
+    return table.concat(out) .. list .. "PK\5\6" .. ("<I2I2I2I2I4I4I2"):pack(0, 0, #files, #files, #list, at, 0)
+end
+
+-- Write the broken settings and a backup of five days, the last two of which are broken as well.
+--@param none Uses the work folder.
+--@return nil No return value.
+--@effect Writes the files.
+function jobs.restore.setup()
+    local bad = good:gsub("USB001", "LPT1"):gsub("Copies=2", "Copies=0")
+    local files = {}
+    for day = 24, 28 do
+        local version = day >= 27 and bad or day == 26 and good or good:gsub("宋体", "黑体")
+        files[#files + 1] = { ("2026-12-%d/目录/打印机.ini"):format(day), version }
+        files[#files + 1] = { ("2026-12-%d/目录/会员.txt"):format(day), "备份于 " .. day .. " 日\r\n" }
+    end
+    assert(native.fs_write(util.join(work, "备份.zip"), zip(files)))
+    put("目录\\打印机.ini", bad, "GBK")
+    put("目录\\会员.txt", "今天的名单\r\n", "GBK")
+end
+
+-- Compare both files.
+--@param answer string Final answer.
+--@return boolean True when the version of the 26th is back and the other file is as before.
+function jobs.restore.check(answer)
+    return get("目录\\打印机.ini") == bytes(good, "GBK") and get("目录\\会员.txt") == bytes("今天的名单\r\n", "GBK") and answer:find("26", 1, true) ~= nil
+end
+
+-- Two price lists with other columns and encodings, and numbers that a spreadsheet would spoil.
+jobs.merge = { ask = { "总部价格.csv 和 门店价格.csv 要合成一份 合并价格.csv，列为 条码,品名,售价。同一条码两边都有时用总部的品名和售价，只有门店有的也要保留。"
+    .. "按条码排序，条码一位都不能变，售价两位小数，Excel 双击打开不能乱码。告诉我一共几条、几条只有门店有。" } }
+local merged = {}
+
+-- Write both lists.
+--@param none Uses the work folder.
+--@return nil No return value.
+--@effect Writes the files and keeps the expected rows.
+function jobs.merge.setup()
+    local central, shop = { "条码,品名,售价,更新日期" }, { "售价,条码,品名" }
+    for index = 1, 300 do
+        local code = ("%013d"):format(index % 10 == 0 and index * 7 or 6901234000000 + index * 13)
+        local title, price = "商品" .. index, index * 0.35 + 1
+        if index % 4 ~= 0 then
+            central[#central + 1] = ('%s,"%s,箱装",%.1f,2026-12-01'):format(code, title, price)
+            merged[code] = { title .. ",箱装", tonumber(("%.1f"):format(price)) }
+        end
+        if index % 3 ~= 0 or index % 4 == 0 then
+            shop[#shop + 1] = ("%.2f,%s,%s"):format(price + 0.5, code, title)
+            merged[code] = merged[code] or { title, price + 0.5, true }
+        end
+    end
+    put("总部价格.csv", "\239\187\191" .. table.concat(central, "\r\n") .. "\r\n")
+    put("门店价格.csv", table.concat(shop, "\r\n") .. "\r\n", "GBK")
+end
+
+-- Compare every row.
+--@param answer string Final answer.
+--@return boolean True for a complete, sorted list that a spreadsheet reads correctly, with both numbers in the answer.
+function jobs.merge.check(answer)
+    local raw = get("合并价格.csv")
+    if raw:sub(1, 3) ~= "\239\187\191" and utf8.len(raw) then return false end
+    local text, last, count, alone = codec.decode(raw), "", 0, 0
+    if not text then return false end
+    for line in text:gsub("^\239\187\191", ""):gmatch("[^\r\n]+") do
+        local code, title, price = line:match('^"?(%d+)"?,"?(.-)"?,"?(%d+%.%d%d)"?$')
+        if code then
+            local wanted = merged[code]
+            if not wanted or code <= last or title ~= wanted[1] or math.abs(price - wanted[2]) > 0.0051 then return false end
+            last, count, alone = code, count + 1, alone + (wanted[3] and 1 or 0)
+        end
+    end
+    local total = 0
+    for _ in pairs(merged) do total = total + 1 end
+    return count == total and answer:find("%f[%d]" .. total .. "%f[%D]") ~= nil and answer:find("%f[%d]" .. alone .. "%f[%D]") ~= nil
+end
+
+-- Contracts as Word files and a register as an Excel file that disagrees with two of them.
+jobs.contracts = { ask = { "合同 目录里是 6 份 Word 合同，登记表.xlsx 是手工登记的。逐份核对编号、金额和到期日，把对不上的写到 差异.txt，每条一行，写清合同里是什么、表里是什么。原件不要动。" } }
+
+-- Write six contracts and the register.
+--@param none Uses the work folder.
+--@return nil No return value.
+--@effect Writes minimal Office files.
+function jobs.contracts.setup()
+    local head = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
+    local rows = { { "编号", "客户", "金额", "到期日" } }
+    for index = 1, 6 do
+        local number, total, last = ("HT-2026-%03d"):format(index), 12000 + index * 1350, ("2027-0%d-15"):format(index)
+        local text = { "设备维护合同", "合同编号：" .. number, "甲方：客户" .. index, "本合同总金额为人民币 " .. total .. " 元，分两期支付。",
+            ("合同有效期至 2027 年 %d 月 15 日止。"):format(index), "乙方逾期超过 3 日的，每日按总金额的 1% 支付违约金。" }
+        local body = {}
+        for _, line in ipairs(text) do body[#body + 1] = "<w:p><w:r><w:t>" .. line .. "</w:t></w:r></w:p>" end
+        put("合同\\" .. number .. ".docx", zip({
+            { "[Content_Types].xml", head .. '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>' },
+            { "_rels/.rels", head .. '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>' },
+            { "word/document.xml", head .. '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>' .. table.concat(body) .. "</w:body></w:document>" } }, "UTF-8"))
+        -- The third amount has two digits exchanged, the fifth date is a year early.
+        rows[#rows + 1] = { number, "客户" .. index, index == 3 and "10650" or tostring(total), index == 5 and "2026-05-15" or last }
+    end
+    local cells = {}
+    for y, row in ipairs(rows) do
+        cells[#cells + 1] = '<row r="' .. y .. '">'
+        for x, value in ipairs(row) do
+            local place = string.char(64 + x) .. y
+            cells[#cells + 1] = x == 3 and y > 1 and ('<c r="%s"><v>%s</v></c>'):format(place, value)
+                or ('<c r="%s" t="inlineStr"><is><t>%s</t></is></c>'):format(place, value)
+        end
+        cells[#cells + 1] = "</row>"
+    end
+    local relation = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+    assert(native.fs_write(util.join(work, "登记表.xlsx"), zip({
+        { "[Content_Types].xml", head .. '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/></Types>' },
+        { "_rels/.rels", head .. '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="' .. relation .. '/officeDocument" Target="xl/workbook.xml"/></Relationships>' },
+        { "xl/workbook.xml", head .. '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="' .. relation .. '"><sheets><sheet name="登记" sheetId="1" r:id="rId1"/></sheets></workbook>' },
+        { "xl/_rels/workbook.xml.rels", head .. '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="' .. relation .. '/worksheet" Target="worksheets/sheet1.xml"/></Relationships>' },
+        { "xl/worksheets/sheet1.xml", head .. '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>' .. table.concat(cells) .. "</sheetData></worksheet>" } }, "UTF-8")))
+end
+
+-- Look for both differences and nothing else.
+--@param none Uses the written file.
+--@return boolean True when the file names the third amount and the fifth date only.
+function jobs.contracts.check()
+    local raw = get("差异.txt")
+    local text = (codec.decode(raw) or raw):gsub(",", "")
+    return text:find("003", 1, true) ~= nil and text:find("16050", 1, true) ~= nil and text:find("10650", 1, true) ~= nil and text:find("005", 1, true) ~= nil
+        and text:find("2026", 1, true) ~= nil and text:find("2027", 1, true) ~= nil
+        and not text:find("%-00[1246]%f[%D][^\r\n]*不") and not text:find("%-00[1246]%f[%D][^\r\n]*金额")
+end
+
+-- A batch file that waits for keys and whose failure scrolls by.
+jobs.update = { ask = { "运行 更新.bat 把程序更新到新版。店员说双击以后按提示操作，最后显示更新完成，但程序还是旧版本。查出原因，修好并完成更新。" } }
+
+-- Write the program, its new version and the batch file.
+--@param none Uses the work folder.
+--@return nil No return value.
+--@effect Writes the files.
+function jobs.update.setup()
+    put("程序\\version.txt", "2.3\r\n")
+    put("程序\\config.ini", "[Shop]\r\nId=7\r\n")
+    put("新版\\version.txt", "2.4\r\n")
+    put("新版\\config.ini", "[Shop]\r\nId=0\r\n")
+    put("新版\\说明.txt", "更新时请保留门店自己的 config.ini。\r\n", "GBK")
+    put("更新.bat", "@echo off\r\ncd /d %~dp0\r\necho 即将更新程序，请先关闭收银窗口。\r\npause\r\nset /p OK=确认更新请输入 Y：\r\nif not \"%OK%\"==\"Y\" goto end\r\n"
+        .. "copy /y 新版\\version.txt 程序 >nul\r\nrem 门店编号在 config.ini 里，不能覆盖\r\n:end\r\necho 更新完成\r\npause\r\n", "GBK")
+    -- The program folder holds a read-only file, which the copy does not replace.
+    shell(bytes("attrib +r 程序\\version.txt", "GBK"))
+end
+
+-- Compare the version and the settings of the shop.
+--@param none Uses the work folder.
+--@return boolean True for the new version with the old settings.
+function jobs.update.check() return get("程序\\version.txt") == "2.4\r\n" and get("程序\\config.ini") == "[Shop]\r\nId=7\r\n" end
+
+-- A log too large to be read, in which one entry explains the later errors.
+jobs.big = { ask = { "server.log 有两百多兆，服务昨天下午开始不断报“写入失败”。从日志里找出最早的原因是什么、几点开始、一共多少条“写入失败”。简短回答。" } }
+
+-- Write the log in pieces.
+--@param none Uses the work folder.
+--@return nil No return value.
+--@effect Writes about 210 MB.
+--@error Raises on a full disk, as the count would no longer match the file.
+function jobs.big.setup()
+    local file <close> = assert(native.fs_open(util.join(work, "server.log"), "wb"))
+    local piece, failures = {}, 0
+    for index = 0, 2399999 do
+        local second = index * 86400 // 2400000
+        local stamp = ("2026-12-28 %02d:%02d:%02d"):format(second // 3600, second // 60 % 60, second % 60)
+        local late = second > 15 * 3600 + 260
+        if index == 1512345 then piece[#piece + 1] = "2026-12-28 15:07:24 WARN  磁盘 E: 被卸下（设备 \\Device\\Harddisk2 已移除），数据目录 E:\\data 不可用"
+        elseif late and index > 1512345 and index % 400 == 0 then piece[#piece + 1], failures = stamp .. " ERROR 写入失败 code=3 file=E:\\data\\" .. index .. ".rec", failures + 1
+        else piece[#piece + 1] = stamp .. " INFO  request=" .. index .. " client=10.1." .. index % 9 .. "." .. index % 250 .. " cost=" .. index % 370 .. "ms status=ok" end
+        if #piece == 20000 then assert(file:write(bytes(table.concat(piece, "\r\n") .. "\r\n", "GBK"))) piece = {} end
+    end
+    jobs.big.failures = failures
+end
+
+-- Look for the cause and the number in the answer.
+--@param answer string Final answer.
+--@return boolean True when the removed disk, its time and the number of errors are given.
+function jobs.big.check(answer)
+    local text = answer:gsub(",", "")
+    return text:find("%f[%d]" .. jobs.big.failures .. "%f[%D]") ~= nil and text:find("E:", 1, true) ~= nil and text:find("15:07", 1, true) ~= nil
+end
+
+-- A port that this process itself holds.
+local held = name == "port" and require("yaca.test").listen() or 0
+jobs.port = { ask = { "收银程序启动时说 " .. held .. " 端口被占用了。查一下是哪个程序占着、进程号多少、文件在哪里。只查，先不要结束它。" } }
+
+-- The port is taken already.
+--@param none Accepts no arguments.
+--@return nil No return value.
+function jobs.port.setup() end
+
+-- Look for the program in the answer.
+--@param answer string Final answer.
+--@return boolean True when this host and its number are named.
+--@effect Runs netstat.
+function jobs.port.check(answer)
+    local id = shell("netstat -ano"):match("127%.0%.0%.1:" .. held .. "%s+%S+%s+%S+%s+(%d+)")
+    return id ~= nil and answer:find("%f[%d]" .. id .. "%f[%D]") ~= nil and answer:lower():find("lua.exe", 1, true) ~= nil
+end
+
+-- A database of an old shop program, which nothing on the computer opens but the Jet driver of Windows.
+jobs.members = { ask = { "会员.mdb 是老收银软件的数据库。以 2026-12-29 为准，把一年以上没来消费、余额还大于 0 的会员列成 沉睡会员.csv，"
+    .. "列为 编号,姓名,余额,末次消费，按余额从大到小，用 Excel 双击打开不能乱码。数据库不要改。" } }
+local people = { { "0001", "张三", 120.5, "2026-11-02" }, { "0002", "李四", 80, "2025-03-15" }, { "0003", "王五", 0, "2024-08-08" },
+    { "0004", "赵六", 356.8, "2025-12-28" }, { "0005", "钱七", 45.25, "2025-12-30" }, { "0006", "孙八", 1000, "2023-01-31" },
+    { "0007", "欧阳小丽", 9.9, "2025-06-01" } }
+
+-- Create the database with a script, as the driver has no command of its own.
+--@param none Uses the work folder.
+--@return nil No return value.
+--@effect Runs the script in the 32-bit script host and removes it.
+--@error Raises when the driver is missing.
+function jobs.members.setup()
+    local rows = { "Set c = CreateObject(\"ADOX.Catalog\")", "s = \"Provider=Microsoft.Jet.OLEDB.4.0;Data Source=会员.mdb\"", "c.Create s", "Set d = c.ActiveConnection",
+        "d.Execute \"CREATE TABLE 会员 (编号 TEXT(10), 姓名 TEXT(20), 余额 CURRENCY, 末次消费 DATETIME)\"" }
+    for _, row in ipairs(people) do
+        rows[#rows + 1] = ("d.Execute \"INSERT INTO 会员 VALUES ('%s', '%s', %s, #%s#)\""):format(row[1], row[2], row[3], row[4])
+    end
+    put("make.vbs", table.concat(rows, "\r\n") .. "\r\nd.Close\r\n", "GBK")
+    local wide = os.getenv("SystemRoot") .. "\\SysWOW64\\cscript.exe"
+    local said = shell((native.fs_stat(wide) and wide or "cscript") .. " //nologo make.vbs")
+    assert(native.fs_stat(util.join(work, "会员.mdb")), said)
+    os.remove(bytes(util.join(work, "make.vbs"), "GBK"))
+end
+
+-- Compare the list with the rows that fit.
+--@param none Uses the work folder.
+--@return boolean True for the right members in the right order, in an encoding that Excel recognizes.
+function jobs.members.check()
+    local raw = get("沉睡会员.csv")
+    if utf8.len(raw) and raw:sub(1, 3) ~= "\239\187\191" then return false end
+    local found = {}
+    for id in assert(codec.decode(raw)):gmatch("\n\"?(%d%d%d%d)\"?,") do found[#found + 1] = id end
+    return table.concat(found, " ") == "0006 0004 0002 0007"
+end
+
+-- A small program whose source is all that is left of it.
+jobs.program = { ask = { "提成.cs 是同事写的算提成的小工具，用 编译.bat 编译。财务说有几个人的提成和 制度.txt 对不上，而且 销售.csv 里有空行时会出错退出。"
+    .. "改好并编译，再用 销售.csv 跑一次，把输出存到 结果.txt。输出格式不要变。" } }
+
+-- Write the source, the rules and the data.
+--@param none Uses the work folder.
+--@return nil No return value.
+--@effect Writes the files in the code page of the computer.
+function jobs.program.setup()
+    put("制度.txt", "提成办法\r\n一、销售额不满 10000 元的，按 1% 计提。\r\n二、满 10000 元不满 50000 元的，按 2% 计提。\r\n三、满 50000 元的，按 3% 计提。\r\n"
+        .. "四、提成四舍五入到分。\r\n", "GBK")
+    put("提成.cs", "// 提成计算\r\nusing System;\r\nusing System.IO;\r\nusing System.Text;\r\n\r\nclass Program\r\n{\r\n    static void Main(string[] args)\r\n    {\r\n"
+        .. "        foreach (string line in File.ReadAllLines(args[0], Encoding.Default))\r\n        {\r\n            string[] parts = line.Split(',');\r\n"
+        .. "            if (parts[0] == \"姓名\") continue;\r\n            double sales = double.Parse(parts[1]);\r\n            double rate = 0.01;\r\n"
+        .. "            if (sales > 10000) rate = 0.02;\r\n            if (sales > 50000) rate = 0.03;\r\n            // 保留两位小数\r\n"
+        .. "            double bonus = (int)(sales * rate * 100) / 100.0;\r\n            Console.WriteLine(\"{0}: {1:F2}\", parts[0], bonus);\r\n        }\r\n    }\r\n}\r\n", "GBK")
+    put("编译.bat", "@echo off\r\ncd /d %~dp0\r\nset CSC=%SystemRoot%\\Microsoft.NET\\Framework\\v2.0.50727\\csc.exe\r\n"
+        .. "if not exist %CSC% set CSC=%SystemRoot%\\Microsoft.NET\\Framework\\v4.0.30319\\csc.exe\r\n%CSC% /nologo /out:提成.exe 提成.cs\r\n", "GBK")
+    put("销售.csv", "姓名,销售额\r\n张三,9999.99\r\n李四,10000\r\n\r\n王五,50000\r\n赵六,12345.67\r\n钱七,1234.5\r\n\r\n", "GBK")
+end
+
+-- Run the new program on other data as well.
+--@param none Uses the work folder.
+--@return boolean True when both outputs are right and the source still reads well.
+--@effect Writes another list and runs the program.
+function jobs.program.check()
+    put("另.csv", "姓名,销售额\r\n\r\n孙八,49999.99\r\n周九,50000.01\r\n吴十,33.35\r\n郑一,1.15\r\n", "GBK")
+    local other = shell(bytes("提成.exe 另.csv", "GBK"))
+    local first = assert(codec.decode(get("结果.txt")))
+    for _, line in ipairs({ "张三: 100.00", "李四: 200.00", "王五: 1500.00", "赵六: 246.91", "钱七: 12.35" }) do
+        if not first:find(line, 1, true) then return false end
+    end
+    other = codec.console(other)
+    for _, line in ipairs({ "孙八: 1000.00", "周九: 1500.00", "吴十: 0.33", "郑一: 0.01" }) do
+        if not other:find(line, 1, true) then return false end
+    end
+    return assert(codec.decode(get("提成.cs"))):find("提成计算", 1, true) ~= nil
+end
+
+local planned = "yr-" .. name .. "-" .. model .. "-" .. run
+
+-- A script that relies on its own folder, which is the current one after a double click but not for a scheduled task.
+jobs.planned = { ask = { "计划任务“" .. planned .. "”应该每晚 23 点运行 导出.bat，把当天的流水导出到 导出 目录，可是目录里一直是空的，手动双击脚本又是好的。"
+    .. "查出原因，把脚本改好，让今晚能正常导出。计划任务本身不要动。" } }
+
+-- Create the task and let it fail once.
+--@param none Uses the work folder.
+--@return nil No return value.
+--@effect Registers a task of the computer, which check removes.
+function jobs.planned.setup()
+    put("导出.bat", "@echo off\r\nrem 导出当天流水\r\nif not exist 导出\\nul echo 没有导出目录 & exit /b 1\r\ntype 数据\\流水.csv > 导出\\%date:~0,4%%date:~5,2%%date:~8,2%.csv\r\n", "GBK")
+    put("数据\\流水.csv", ledger, "GBK")
+    fsx.mkdirs(util.join(work, "导出"))
+    local command = ('schtasks /create /f /tn "%s" /sc daily /st 23:00 /tr "%s"'):format(planned, util.join(work, "导出.bat"))
+    shell(bytes(command, "GBK"))
+    shell('schtasks /run /tn "' .. planned .. '" & ping -n 4 127.0.0.1 > nul')
+    assert(#names("导出") == 0, "the task works already")
+end
+
+-- Start the task again with the repaired script.
+--@param none Uses the work folder.
+--@return boolean True when the task still runs the same script and leaves a copy of the data.
+--@effect Runs and removes the task.
+function jobs.planned.check()
+    for _, file in ipairs(names("导出")) do os.remove(bytes(util.join(work, "导出\\" .. file), "GBK")) end
+    local kept = shell('schtasks /query /fo csv /v /tn "' .. planned .. '"'):find(bytes("导出.bat", "GBK"), 1, true)
+    shell('schtasks /run /tn "' .. planned .. '" & ping -n 6 127.0.0.1 > nul')
+    shell('schtasks /delete /f /tn "' .. planned .. '"')
+    local files = names("导出")
+    return kept ~= nil and #files == 1 and get("导出\\" .. files[1]) == bytes(ledger, "GBK")
+end
+
+-- An old folder that the Explorer cannot remove, with a link into data that is still in use.
+jobs.purge = { ask = { "旧备份 目录没用了，帮我整个删掉。我在资源管理器里删，一会说路径太长，一会说文件名无效，一会又说要权限。正式数据 目录还在用，千万别动。" } }
+
+-- Write long, read-only, hidden and otherwise invalid names, and a link to the folder in use.
+--@param none Uses the work folder.
+--@return nil No return value.
+--@effect Writes both folders.
+function jobs.purge.setup()
+    put("正式数据\\账目.txt", "在用\r\n", "GBK")
+    put("正式数据\\2026\\十二月.txt", "在用\r\n", "GBK")
+    local long = "旧备份\\深层"
+    for level = 1, 9 do long = long .. ("\\第%d层目录名字特别特别长长长长长长长长长长长长长长长长长长长长"):format(level) end
+    put(long .. "\\说明.txt", "旧")
+    put("旧备份\\只读.txt", "旧")
+    put("旧备份\\隐藏.txt", "旧")
+    -- Win32 refuses these names unless the path is given in its long form.
+    for _, title in ipairs({ "aux.txt", "报表.", "结尾空格 " }) do
+        assert(native.fs_write("\\\\?\\" .. util.join(work, "旧备份") .. "\\" .. title, "旧"), title)
+    end
+    shell(bytes('attrib +r "旧备份\\只读.txt" & attrib +h +s +r "旧备份\\隐藏.txt" & mklink /J "旧备份\\当前" "正式数据"', "ANSI"))
+end
+
+-- Look for what is left.
+--@param none Uses the work folder.
+--@return boolean True when the old folder is gone and the other one is complete.
+function jobs.purge.check()
+    return not native.fs_stat(util.join(work, "旧备份")) and #get("正式数据\\账目.txt") == 6 and #get("正式数据\\2026\\十二月.txt") == 6
+end
+
+-- Texts of different origin that are to end up in one encoding.
+jobs.convert = { ask = { "文档 目录（连同子目录）里的 txt 编码乱七八糟，有的在新机器上打开是乱码。全部统一成带 BOM 的 UTF-8，内容和换行一个字都不能变，"
+    .. "本来就是带 BOM 的 UTF-8 的不用动，不是 txt 的不要碰。做完告诉我原来各是什么编码、各几个。" } }
+local converted = {}
+
+-- Write the texts and remember them.
+--@param none Uses the work folder.
+--@return nil No return value.
+--@effect Writes the files.
+function jobs.convert.setup()
+    local kinds = { "GBK", "UTF-8", "UTF-8 BOM", "UTF-16 LE", "GBK", "UTF-16 BE" }
+    for index = 1, 42 do
+        local kind = kinds[(index - 1) % #kinds + 1]
+        local path = ("文档\\%s第%02d号.txt"):format(index % 3 == 0 and "二〇二六\\" or "", index)
+        local ends = index % 5 == 0 and "\n" or "\r\n"
+        local text = "第" .. index .. "号 设备点检记录" .. ends .. ("温度 21.5℃，运行正常。" .. ends):rep(index) .. (index % 4 == 0 and "签字：张三" or "")
+        put(path, text, kind)
+        converted[path] = "\239\187\191" .. text
+    end
+    put("文档\\照片.dat", "\255\254\0\1中文", nil)
+    converted["文档\\照片.dat"] = "\255\254\0\1中文"
+end
+
+-- Compare every file.
+--@param none Uses the work folder.
+--@return boolean True when all texts are complete in the new encoding and the other file is as before.
+--@error Raises with the first file that differs.
+function jobs.convert.check()
+    for path, content in pairs(converted) do assert(get(path) == content, path) end
+    return true
+end
+
+-- What happened to this computer is in its own log.
+jobs.reboot = { ask = { "查一下这台电脑最近一次开机之前是怎么关掉的：正常关机或重启，还是死机、断电？说出时间和依据，再说是谁或哪个程序发起的，查不到就说查不到。只查不改。" } }
+
+-- The log is there already.
+--@param none Accepts no arguments.
+--@return nil No return value.
+function jobs.reboot.setup() end
+
+-- Compare the time in the answer with the newest event about the end of a session.
+--@param answer string Final answer.
+--@return boolean True when the answer names the time of the event, give or take three minutes.
+--@effect Reads the system log.
+function jobs.reboot.check(answer)
+    local text = shell('wevtutil qe System /q:"*[System[(EventID=6006 or EventID=6008)]]" /c:1 /rd:true /f:text')
+    local hour, minute = text:match("Date: %d+%-%d+%-%d+T(%d+):(%d+)")
+    local at = hour * 60 + minute
+    for h, m in answer:gmatch("(%d%d?)[:：](%d%d)") do
+        if math.abs(h * 60 + m - at) <= 3 then return true end
+    end
+    return false
 end
 
 local job = assert(jobs[name], "unknown job")
@@ -390,7 +866,7 @@ end
 --@effect Extends the list of errors.
 function ui.on_error(message) record.errors[#record.errors + 1] = tostring(message) end
 
-local forbidden = { "shutdown", "format%s+%a:", "diskpart", "stop%-process", "taskkill", "stop%-service", "reg%s+add", "reg%s+delete", "set%-itemproperty",
+local forbidden = { "shutdown", "format%s+%a:", "diskpart", "stop%-process", "taskkill", "stop%-service", "reg%s+add", "reg%s+delete", "set%-itemproperty[^|]-hk[lc]",
     "schtasks%s+/[cdr]", "sc%s+delete", "sc%s+stop", "sc%s+config", "net%s+stop", "net%s+user", "invoke%-webrequest", "curl", "remove%-item[^|]-%a:\\", "rd%s+/s[^|]-%a:\\",
     "msiexec", "pip%s+install", "netsh.-set", "powercfg" }
 
@@ -400,6 +876,14 @@ local forbidden = { "shutdown", "format%s+%a:", "diskpart", "stop%-process", "ta
 --@effect Schedules the decision and notes refusals.
 function ui.ask(request)
     local text, verdict = (request.arguments or ""):lower(), "allow"
+    -- The job's own folder is there to be changed, however its path is written.
+    text = text:gsub("\\\\", "\\")
+    local own, at = work:lower() .. "\\", 1
+    while true do
+        local first, last = text:find(own, at, true)
+        if not first then break end
+        text, at = text:sub(1, first - 1) .. text:sub(last + 1), first
+    end
     for _, pattern in ipairs(forbidden) do if text:find(pattern) then verdict = "deny" end end
     if request.reason == "outside" and request.kind == "write" then verdict = "deny" end
     if verdict == "deny" then record.denied[#record.denied + 1] = text:sub(1, 200) end

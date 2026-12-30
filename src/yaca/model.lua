@@ -1,12 +1,15 @@
 --[[
 Author: WaterRun
-Date: 2026-12-29
+Date: 2026-12-30
 File: model.lua
 Description: Runs one streamed model call for either protocol: builds the request, feeds the SSE stream to the protocol adapter, forwards live deltas and returns the final reply or a readable error.
 ]]
 
 local http = require("yaca.http")
 local util = require("yaca.util")
+local json = require("yaca.json")
+local codec = require("yaca.text")
+local t = require("yaca.i18n").t
 local openai = require("yaca.providers.openai")
 local anthropic = require("yaca.providers.anthropic")
 
@@ -20,28 +23,27 @@ end
 
 M.PROTOCOLS = { openai = openai, anthropic = anthropic }
 
--- The longest pause a service may ask for before its answer counts as a failure.
-M.RETRY_AFTER = 120
+-- The longest pause in seconds that a service may ask for before its answer counts as a failure.
+M.RETRY_AFTER = 600
 
 -- Retry only explicit transient HTTP failures before any successful stream was delivered.
 --@param response table Failed HTTP response including lower-case headers.
 --@return integer|nil Minimum wait in seconds, or nil to surface the error without retrying.
 local function retry_delay(response)
     local status = response.status
-    if status ~= 408 and status ~= 429 and status ~= 500 and status ~= 502 and status ~= 503
-        and status ~= 504 and status ~= 529 then return nil end
-    local value = response.headers["retry-after"]
-    if not value then return 0 end
-    local seconds = tonumber(value:match("^%s*(%d+)%s*$"))
-    if seconds and seconds <= M.RETRY_AFTER then return math.tointeger(seconds) end
+    -- Servers in front of a service add numbers of their own from 520 on. 501 and 505 are final.
+    if status ~= 408 and status ~= 429 and (status < 500 or status > 599 or status == 501 or status == 505) then return nil end
+    -- A date instead of a number is rare and depends on the clock of this computer. The usual pauses do in that case.
+    local seconds = tonumber((response.headers["retry-after"] or ""):match("^%s*(%d+%.?%d*)%s*$") or 0)
+    if seconds <= M.RETRY_AFTER then return math.ceil(seconds) end
     return nil
 end
 
 -- Tell a server that has lost the model behind it from a service that answers with an error itself.
 --@param status integer HTTP status of a failed request.
---@return string "gateway" for 502, 503 and 504, otherwise "service".
+--@return string "gateway" for 502 to 504 and the numbers of Cloudflare, 520 to 527 and 530, otherwise "service".
 function M.failure_kind(status)
-    return status >= 502 and status <= 504 and "gateway" or "service"
+    return (status >= 502 and status <= 504 or status >= 520 and status <= 527 or status == 530) and "gateway" or "service"
 end
 
 -- Recognize an overloaded or failing service from the error it reports inside a successful stream.
@@ -49,8 +51,24 @@ end
 --@return boolean True when the same request may succeed a little later.
 local function overloaded(text)
     local lower = tostring(text or ""):lower()
-    for _, word in ipairs({ "overload", "unavailable", "try again", "server_error", "internal server", "rate limit",
-        "rate_limit", "timeout", "timed out" }) do
+    for _, word in ipairs({ "overload", "unavailable", "try again", "trying again", "server_error", "internal server", "rate limit",
+        "rate_limit", "too many requests", "timeout", "timed out" }) do
+        if lower:find(word, 1, true) then return true end
+    end
+    return false
+end
+
+-- Recognize that a service could make no tool call of what its model wrote. Another reply is usually in order.
+--@param text any Message or serialized event supplied by the provider.
+--@param status integer HTTP status. A refused request may also complain about calls, but about those it was sent.
+--@return boolean True when the reply failed, not the request.
+local function garbled(text, status)
+    local lower = tostring(text or ""):lower()
+    if lower:find("failed_generation", 1, true) or lower:find("tool_use_failed", 1, true) then return true end
+    if status ~= 200 then return false end
+    if lower:find("failed to parse", 1, true) then return true end
+    if not lower:find("tool[ _]call") and not lower:find("function[ _]call") then return false end
+    for _, word in ipairs({ "unrecoverable", "parse", "malformed", "invalid", "incomplete", "failed" }) do
         if lower:find(word, 1, true) then return true end
     end
     return false
@@ -72,6 +90,50 @@ local function diagnostic(model, text)
     return (util.truncate(util.trim(message), 600))
 end
 
+-- Read what a web page is about, so that nobody has to look for it between the tags.
+--@param body string Page in any common encoding, or its beginning.
+--@return string Title or first words on one line, empty when the page shows nothing.
+local function gist(body)
+    local text = codec.decode(body) or util.valid_utf8(body)
+    local lower = text:lower()
+    local _, open = lower:find("<title[^>]*>")
+    local close = open and lower:find("</title", open + 1, true)
+    local title = close and text:sub(open + 1, close - 1) or ""
+    if not title:find("%S") then
+        title = text:gsub("<!%-%-.-%-%->", " "):gsub("<[Ss][Cc][Rr][Ii][Pp][Tt].-</[^>]*>", " ")
+            :gsub("<[Ss][Tt][Yy][Ll][Ee].-</[^>]*>", " "):gsub("<[^>]*>", " ")
+    end
+    title = title:gsub("&nbsp;", " "):gsub("&lt;", "<"):gsub("&gt;", ">"):gsub("&amp;", "&"):gsub("%s+", " ")
+    return (util.truncate(util.trim(title), 160))
+end
+
+-- Find the explanation in the body of a failed request.
+--@param adapter table Protocol of the connection.
+--@param body any Body as received: the form of the protocol, that of a server in between, a web page or plain text.
+--@return string Explanation, or the body itself when its form is not known.
+local function reason(adapter, body)
+    body = tostring(body or "")
+    local message = adapter.error_message(body)
+    if message then return message end
+    local first = body:match("%S")
+    if first == "{" then
+        local decoded = json.decode(body)
+        for _, key in ipairs(json.is_object(decoded) and { "message", "msg", "detail" } or {}) do
+            if type(decoded[key]) == "string" and decoded[key]:find("%S") then return decoded[key] end
+        end
+    elseif first == "<" then body = gist(body:sub(1, 16384)) end
+    return body:find("%S") and body or t("reply_silent")
+end
+
+-- Tell a stream of events from the text of a server that is no model service.
+--@param opening string Beginning of a successful response without a single event.
+--@return boolean True when it does not even begin like a stream.
+local function stray(opening)
+    if not opening:find("%S") then return false end
+    local field = opening:match("^%s*(%a*):")
+    return not (field and (field == "" or field == "data" or field == "event" or field == "id" or field == "retry"))
+end
+
 -- Encode a conversation ahead of its next request.
 --@param model table Model settings with a protocol.
 --@param messages table yaca conversation messages.
@@ -88,7 +150,12 @@ end
 --@return integer|nil Context limit in tokens named by the service, 0 when it named none, or nil for any other error.
 function M.overflow(err)
     local text = tostring(err or ""):lower()
-    if not text:find("^http 4%d%d") then return nil end
+    -- A server in between may answer first and pass the refusal on inside the stream, without a status.
+    if text:find("^http %d") and not text:find("^http 4%d%d") then return nil end
+    -- Tokens per minute are counted as well. Waiting helps there, a shorter request does not.
+    if text:find("^http 429") or text:find("rate limit", 1, true) or text:find("trying again", 1, true) or text:find("per minute", 1, true) then
+        return nil
+    end
     local about = text:find("context", 1, true) and (text:find("length", 1, true) or text:find("window", 1, true)
         or text:find("exceed", 1, true) or text:find("size", 1, true))
         or text:find("prompt is too long", 1, true) or text:find("too many tokens", 1, true)
@@ -120,23 +187,25 @@ function M.complete(model, system, messages, tools, hooks)
     local catalog = require("yaca.providers.catalog")
     state.continuation_key = request.continuation_key or tools and #tools > 0 and catalog.reasoning_key(model) or nil
     state.keep_continuation = state.continuation_key ~= nil
-    local stream_error
+    local stream_error, seen, damaged
     local emit = hooks.on_event or ignore
     -- Forward one parsed SSE event to the adapter and remember the first stream error.
     --@param event_name string SSE event name.
     --@param data string SSE data payload.
     --@return nil No return value.
     local events = http.sse_parser(function(event_name, data)
+        seen = data
         if stream_error then return end
         local ok, err = pcall(adapter.feed, state, event_name, data, emit)
         if ok then stream_error = err else stream_error = "Invalid model event: " .. tostring(err) end
+        if stream_error and json.decode(data) == nil then damaged = data end
     end)
-    local mode, prefix, chunks = nil, "", {}
+    local mode, prefix, opening, chunks = nil, "", "", {}
     local bom = "\239\187\191"
     -- Some compatible services ignore stream=true. Classify the first payload without a second request.
     --@param bytes string Next successful HTTP body fragment.
     --@return nil No return value.
-    --@effect Buffers only a split signature or a non-streaming response. SSE is consumed immediately.
+    --@effect Buffers only a split signature, the beginning or a non-streaming response. SSE is consumed immediately.
     local function feed(bytes)
         if stream_error then return end
         if not mode then
@@ -145,9 +214,11 @@ function M.complete(model, system, messages, tools, hooks)
             if bytes:sub(1, 3) == bom then bytes = bytes:sub(4) end
             local first = bytes:match("^%s*(%S)")
             if not first then return end
-            mode = first == "{" and "json" or "sse"
+            mode = first == "{" and "json" or first == "<" and "page" or "sse"
         end
-        if mode == "json" then chunks[#chunks + 1] = bytes else events(bytes) end
+        if mode == "json" then chunks[#chunks + 1] = bytes return end
+        if not seen and #opening < 16384 then opening = opening .. bytes:sub(1, 16384) end
+        if mode == "sse" then events(bytes) end
     end
     local response, err, partial = http.request({
         url = request.url,
@@ -176,7 +247,9 @@ function M.complete(model, system, messages, tools, hooks)
         return nil, diagnostic(model, err), partial and (partial.unsent or partial.lost) and 0 or nil, "network"
     end
     if response.status < 200 or response.status >= 300 then
-        local message = adapter.error_message(response.body) or response.body
+        local target = response.status <= 308 and response.headers.location
+        if target then return nil, t("reply_moved", response.status, diagnostic(model, (target:gsub("[?#].*$", "")))) end
+        local message = reason(adapter, response.body)
         if response.status == 400 and (request.replayed or 0) > 0 and type(message) == "string"
             and (message:find("thinking", 1, true) or message:find("signature", 1, true))
             and not (hooks.cancelled and hooks.cancelled()) then
@@ -198,6 +271,18 @@ function M.complete(model, system, messages, tools, hooks)
             if not reply then catalog.refuse(turn, false) end
             return reply, reason, delay, kind
         end
+        if (response.status == 400 or response.status == 422) and not M.overflow("HTTP " .. response.status .. ": " .. tostring(message))
+            and not (hooks.cancelled and hooks.cancelled()) then
+            -- Services differ in the optional fields they accept and change their minds over the years. Go on without the
+            -- one named in the refusal when that helps. Nothing was generated yet.
+            local part, value = catalog.complaint(model, request.optional or {}, response.body)
+            if part then
+                catalog.drop(model, part, value)
+                local reply, reason, delay, kind = M.complete(model, system, messages, tools, hooks)
+                if not reply then catalog.drop(model, part, nil) end
+                return reply, reason, delay, kind
+            end
+        end
         if response.status == 400 or response.status == 413 or response.status == 415 or response.status == 422 then
             local has_image = false
             for _, item in ipairs(messages) do
@@ -206,23 +291,45 @@ function M.complete(model, system, messages, tools, hooks)
             if has_image then
                 local detail = type(message) == "string" and util.trim(message) or ""
                 if detail == "" then
-                    return nil, require("yaca.i18n").t("image_rejected", response.status)
+                    return nil, t("image_rejected", response.status)
                 end
                 local lower = detail:lower()
                 if lower:find("image", 1, true) or lower:find("vision", 1, true) or
                     lower:find("multimodal", 1, true) or lower:find("media", 1, true) or
                     lower:find("content_type", 1, true) or response.status == 413 or response.status == 415 then
-                    return nil, require("yaca.i18n").t("image_rejected", response.status) .. " (" .. diagnostic(model, detail) .. ")"
+                    return nil, t("image_rejected", response.status) .. " (" .. diagnostic(model, detail) .. ")"
                 end
             end
+        end
+        if garbled(response.body, response.status) then
+            return nil, string.format("HTTP %d: %s", response.status, diagnostic(model, message)), 0, "reply"
         end
         return nil, string.format("HTTP %d: %s", response.status, diagnostic(model, message)), retry_delay(response), M.failure_kind(response.status)
     end
     if mode == "json" then
         local ok, issue = pcall(adapter.single, state, table.concat(chunks), emit)
         if ok then stream_error = issue else stream_error = "Invalid model response." end
-    else events("\n\n") end
-    if stream_error then return nil, diagnostic(model, stream_error), overloaded(stream_error) and 0 or nil, "service" end
+        if stream_error then
+            -- A server in between may report its own failure with a status of success.
+            local body = table.concat(chunks)
+            if json.decode(body) == nil then damaged = body end
+            local said = reason(adapter, body)
+            if said ~= body then stream_error = said end
+        end
+    elseif mode == "sse" and not stream_error then
+        -- Some services leave out the end of their last event. What is no whole event was cut off on the way.
+        events("\n\n")
+        if stream_error and json.decode(seen) == nil then
+            return nil, "Model stream ended before the reply was complete.", 0, "network"
+        end
+    end
+    if not seen and stray(opening) then return nil, diagnostic(model, t("reply_page", gist(opening))) end
+    -- Bytes were lost or mixed up on the way. Nothing of the reply is kept, so the same request may be sent again.
+    if damaged then return nil, diagnostic(model, t("reply_damaged", tostring(stream_error), gist(damaged:sub(1, 4096)))), 0, "reply" end
+    if stream_error then
+        local again = garbled(stream_error, 200) and "reply" or overloaded(stream_error) and "service"
+        return nil, diagnostic(model, stream_error), again and 0 or nil, again or "service"
+    end
     if hooks.require_finish and (not state.stop_reason or not state.done) then return nil, "Incomplete review." end
     local reply, reason, again = adapter.finish(state)
     if not reply then return nil, diagnostic(model, reason), again and 0 or nil, again end

@@ -8,7 +8,7 @@ Description: Short reference of the helpers and bundled modules offered to the m
 -- One entry per helper table or module, written for the model.
 return {
     fs = [=[fs.read(path[, limit]) returns bytes, and true as well when the limit cut them off; fs.write(path, bytes) replaces a file and creates
-missing folders; fs.list(path) returns a list of entries {name, path, size, mtime, dir, reparse}, not of strings:
+missing folders; fs.list(path) returns a list of entries {name, path, size, mtime, dir, reparse, readonly}, not of strings:
 for _, e in ipairs(fs.list("conf")) do print(e.name, #fs.read(e.path)) end; fs.stat(path) returns one such entry or nil.
 fs.usage(path) adds up everything below each entry of a folder and returns the entries largest first, each with size, files
 (their number) and unreadable (folders without access); the list has the same three fields for the whole folder, and gaps, a
@@ -58,7 +58,7 @@ is true if the program is gone. Automatic services and tasks of Windows itself a
 list; true includes them. reg(key[, name[, "32"]]) returns a value and its type;
 without a name it returns {keys, values, types}, where keys is a list and the other two are tables by value name.
 drives() returns a list of {root, kind, label, fs, serial, total, free}. info() returns {major, minor, build, service_pack,
-server, wow64, computer, user, ui_language, acp, cpus, memory_mb, uptime, uptime_complete, windows, system, temp, memory}, where memory
+server, wow64, computer, user, ui_language, acp, oemcp, cpus, memory_mb, uptime, uptime_complete, windows, system, temp, memory}, where memory
 is {total, available, load, commit_total, commit_available}. battery() returns {ac, percent, batteries = {{state, percent, rate_mw,
 voltage_mv, remaining_mwh, full_mwh, designed_mwh, cycles, name, maker, chemistry}}}, where ac tells whether a power supply is connected and
 rate_mw is negative while discharging.]=],

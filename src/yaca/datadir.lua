@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-25
+Date: 2026-12-29
 File: datadir.lua
 Description: Where yaca keeps its data. Startup looks, in order, at a --data argument, the __yaca__ folder beside the program, a yaca-data.txt pointer beside the program and the user's local application data folder; a first run settles beside the program when it can write there. Switching copies the data, keeps the old folder renamed as a backup and restarts; a factory reset sets config.ini aside.
 ]]
@@ -171,7 +171,7 @@ function M.relocate(mode, custom)
     if not reuse then
         local letter = require("yaca.sessions").portable_drive
         if letter and target:sub(1, 2):upper() == letter .. ":"
-            and native.fs_drive_info(letter .. ":\\").kind == "removable" then
+            and M.travels(letter) then
             -- Another location on the same USB drive still needs relative workspace addresses.
             letter = nil
         end
@@ -228,6 +228,16 @@ function M.relocate(mode, custom)
     return target, reuse and "reused" or "copied"
 end
 
+-- Tell whether a volume goes from one computer to another and may have another letter there. Windows reports hard disks
+-- and some memory sticks on USB as fixed.
+--@param letter string Upper-case drive letter.
+--@return boolean True for a removable volume and for a disk outside the computer that Windows was not started from.
+--@effect Asks the driver of the volume.
+function M.travels(letter)
+    local info = native.fs_drive_info(letter .. ":\\")
+    return info.kind == "removable" or info.external == true and letter ~= (native.env_get("SystemDrive") or "C:"):sub(1, 1):upper()
+end
+
 -- Record workspaces on the removable volume that holds the data relative to that volume.
 --@param sessions table Session store whose mirror rule is configured.
 --@return string|nil Drive letter of the volume, or nil when the data is not on a removable drive.
@@ -238,7 +248,7 @@ function M.adopt_volume(sessions)
     local letter = current and current.dir:match("^(%a):\\")
     if not letter then return nil end
     letter = letter:upper()
-    if native.fs_drive_info(letter .. ":\\").kind ~= "removable" then return nil end
+    if not M.travels(letter) then return nil end
     sessions.portable_drive = letter
     return letter
 end

@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-28
+Date: 2026-12-30
 File: recovery.lua
 Description: Verify archival consent, untouched XML, local repair draft creation and an explicitly requested loopback conversation from a recovery window.
 ]]
@@ -110,7 +110,12 @@ f.case("Unreadable XML repair chat", function(root, data)
     local original = f.control(main, "Edit")
     op(original, "text", "Retain original draft")
     local dock = f.control(main, nil, "Navigation")
-    op(f.control(dock, "ListBox"), "row", 1)
+    local list = f.control(dock, "ListBox")
+    -- The conversations are read behind the open window, which takes a while from a slow disk.
+    --@param none Uses the captured list.
+    --@return boolean True once the damaged conversation is listed.
+    f.until_ready(function() return op(list, "count") >= 1 end, "listed conversation")
+    op(list, "row", 1)
     local dialog = f.control(nil, nil, "Repair conversation XML")
     assert(op(f.control(dialog, "Button", "Copy prompt"), "point", 0) == 1)
     local shown = op(f.control(dialog, "Edit"), "text")
@@ -124,6 +129,52 @@ f.case("Unreadable XML repair chat", function(root, data)
     assert(native.fs_read(path) == damaged and op(original, "text") == "Retain original draft")
     op(original, "text", "")
     f.wait(240)
+    op(main, "close")
+    f.exit(0)
+end)
+
+-- Read a conversation whose work folder is away and go on with it once the folder is back.
+--@param root string Private installation.
+--@param data string Profile with one conversation of a folder that does not exist.
+--@return nil No return value.
+--@effect Creates the folder while the conversation is open and serves one local request.
+--@error Rejects a conversation that cannot be read, a message sent without the folder and one refused with it.
+f.case("Conversation without its folder", function(root, data)
+    f.configure(data, f.wire.listen(), "openai", "en")
+    i18n.choose("en", 0)
+    local folder = root .. "\\carried"
+    assert(native.fs_mkdir(folder))
+    local item = sessions.new(folder)
+    item.messages = { { role = "user", content = "Where is the log?" }, { role = "assistant", content = "EARLIER_ANSWER", model = "m" } }
+    assert(sessions.save(data, item, "Carried away"))
+    assert(native.fs_remove(folder))
+    f.start(root, root)
+    local main = f.control(nil, nil, "New chat  -  yaca")
+    local list = f.control(f.control(main, nil, "Navigation"), "ListBox")
+    -- The conversations are read behind the open window.
+    --@param none Uses the captured list.
+    --@return boolean True once the conversation is listed.
+    f.until_ready(function() return op(list, "count") >= 1 end, "listed conversation")
+    op(list, "row", 1)
+    op(f.control(nil, "#32770"), "menu", 7)
+    f.expect(main, "EARLIER_ANSWER")
+    local field = f.control(main, "Edit")
+    op(field, "text", "Go on")
+    f.click(main, "Send")
+    local box = f.control(nil, "#32770")
+    f.control(box, "Static", i18n.t("media_changed"))
+    assert(op(f.control(box, "Button"), "point", 1) == 1)
+    -- Wait until the message is gone.
+    --@param none Captures the message box and the main window.
+    --@return boolean True once the window can be used again.
+    f.until_ready(function() return not op(box, "exists") and op(main, "enabled") == 1 end, "message closed")
+    assert(op(field, "text") == "Go on", "the draft is lost")
+    assert(native.fs_mkdir(folder))
+    f.click(main, "Send")
+    local peer, request = f.request()
+    assert(request.messages[#request.messages].role == "user")
+    f.answer(peer, f.stream("openai", "BACK_AGAIN"))
+    f.finished(main, "BACK_AGAIN")
     op(main, "close")
     f.exit(0)
 end)

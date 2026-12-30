@@ -1,11 +1,12 @@
 --[[
 Author: WaterRun
-Date: 2026-12-14
+Date: 2026-12-30
 File: glob.lua
 Description: The lua tool's glob module: case-insensitive wildcard matching with *, ?, [...], {a,b} and ** directories, bounded recursive search and a depth-first directory walker that does not follow junctions or symbolic links. Returned paths use forward slashes.
 ]]
 
 local native = require("yaca.native")
+local util = require("yaca.util")
 
 local M = {}
 
@@ -154,6 +155,53 @@ end
 --@error Raises for a non-string pattern.
 function M.match(path, pattern)
     return matches(compile(pattern), tostring(path))
+end
+
+-- Split a wildcard at semicolons and at commas outside braces, but only into parts that are wildcards themselves. A
+-- comma also occurs in names, and a part of such a name must not choose other files.
+--@param text string Lowercase wildcard.
+--@return table Parts, or the whole text as the only one.
+local function split(text)
+    local parts, depth, from = {}, 0, 1
+    for at = 1, #text + 1 do
+        local char = text:sub(at, at)
+        if char == "{" then depth = depth + 1
+        elseif char == "}" then depth = depth - 1
+        elseif char == "" or (char == ";" or char == ",") and depth <= 0 then
+            parts[#parts + 1], from = util.trim(text:sub(from, at - 1)), at + 1
+            if not parts[#parts]:find("[*?]") then return { text } end
+        end
+    end
+    return parts
+end
+
+-- Prepare the wildcard with which the search and edit tools choose files. Beyond * and ? it understands sets, {a,b},
+-- several wildcards separated by ; or a comma, and with a slash the path below the folder. A name that contains such
+-- characters itself is chosen as well.
+--@param pattern string Wildcard as the model wrote it.
+--@return function Takes a lowercase file name, its full path and the folder searched. Returns true for a chosen file.
+function M.filter(pattern)
+    local literal, choices = pattern:lower(), {}
+    if literal:find("[%[{;,/\\]") then
+        for _, part in ipairs(split(literal)) do
+            local ok, compiled = pcall(compile, part)
+            if ok then
+                choices[#choices + 1] = { compiled = compiled, absolute = util.is_absolute(part), path = part:find("[/\\]") }
+            end
+        end
+    end
+    -- Test one file.
+    --@param name string Lowercase file name.
+    --@param path string Full path of the file.
+    --@param root string Folder that is searched.
+    --@return boolean True when the wildcard chooses the file.
+    return function(name, path, root)
+        if util.glob_match(name, literal) then return true end
+        for _, choice in ipairs(choices) do
+            if matches(choice.compiled, choice.absolute and path or choice.path and path:sub(#root + 1) or name) then return true end
+        end
+        return false
+    end
 end
 
 -- Create the module bound to one workspace.

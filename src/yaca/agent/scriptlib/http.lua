@@ -145,29 +145,15 @@ local function join(base, link)
     return scheme .. authority .. "/" .. table.concat(parts, "/") .. folder .. rest
 end
 
--- Choose the proxy for one address: the one named by the script, otherwise the one set in Windows.
---@param parts table Parsed address.
+-- Read the proxy that a script asks for.
 --@param choice string|boolean|nil "host:port", false for a direct connection, nil for the Windows setting.
---@return table|nil Host and port, or nil for a direct connection.
---@effect Reads the Internet settings of this account.
+--@return table|nil Proxy for the client, or nil to follow Windows.
 --@error Raises for a malformed choice.
-local function proxy_for(parts, choice)
-    if choice == false then return nil end
-    if choice ~= nil then
-        local proxy = client.parse_proxy(tostring(choice))
-        if not proxy then error("http: proxy must be \"host:port\" or false", 0) end
-        return proxy
-    end
-    local key = "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings"
-    if native.script_reg(key, "ProxyEnable") ~= 1 then return nil end
-    local server = native.script_reg(key, "ProxyServer")
-    local host = parts.host:lower()
-    if type(server) ~= "string" or host == "localhost" or host == "::1" or host:find("^127%.") then return nil end
-    for pattern in tostring(native.script_reg(key, "ProxyOverride") or ""):lower():gmatch("[^;%s]+") do
-        if pattern == "<local>" and not host:find(".", 1, true) or util.glob_match(host, pattern) then return nil end
-    end
-    if server:find("=", 1, true) then server = (";" .. server):match(";%s*" .. parts.scheme .. "=([^;]+)") end
-    return server and client.parse_proxy(server) or nil
+local function proxy_for(choice)
+    if choice == nil then return nil end
+    local proxy = client.parse_proxy(choice and tostring(choice) or "direct")
+    if not proxy then error("http: proxy must be \"host:port\" or false", 0) end
+    return proxy
 end
 
 -- Follow redirects until a service answers.
@@ -200,7 +186,7 @@ local function exchange(url, options, guard, extra)
         end
         if not agent then headers[#headers + 1] = { "User-Agent", "Mozilla/5.0 (compatible; " .. client.USER_AGENT .. ")" } end
         table.move(extra or {}, 1, #(extra or {}), #headers + 1, headers)
-        local proxy = proxy_for(parts, options.proxy)
+        local proxy = proxy_for(options.proxy)
         local started
         -- Remember the request while it runs.
         --@param id integer Worker identifier.
@@ -216,10 +202,12 @@ local function exchange(url, options, guard, extra)
         if started then guard.requests[started] = nil end
         if not response then
             local wait
-            failure, wait = explain(parts.host, failure, options.timeout)
+            local route = failure:match(" %((through the proxy .+ set in Windows)%)$")
+            if proxy and proxy.host then route = "through the proxy " .. proxy.host .. ":" .. proxy.port end
+            failure, wait = explain(parts.host, failure:gsub(" %(through the proxy .+ set in Windows%)$", ""), options.timeout)
             if partial then partial.expired = wait ~= nil end
-            if proxy and (wait == "unreached" or partial and partial.unsent) then
-                failure = failure .. " (through the proxy " .. proxy.host .. ":" .. proxy.port .. "; proxy=false connects directly)"
+            if route and (wait == "unreached" or partial and partial.unsent) then 
+                failure = failure .. " (" .. route .. "; proxy=false connects directly)"
             end
             return nil, failure, partial
         end

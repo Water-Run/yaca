@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-26
+Date: 2026-12-30
 File: documents.lua
 Description: Lossless whole-document writes and exact replacements for agent tools. Decoded matches keep unrelated Windows line endings, signatures and untouched text intact.
 ]]
@@ -44,7 +44,12 @@ local function ending(text, fallback)
 end
 
 -- Files whose interpreter does not read UTF-8 without a signature, with the encoding for text beyond ASCII.
-local native_formats = { bat = "ANSI", cmd = "ANSI", vbs = "ANSI", ps1 = "UTF-8 BOM", psm1 = "UTF-8 BOM", psd1 = "UTF-8 BOM" }
+local native_formats = { bat = codec.batch(), cmd = codec.batch(), vbs = "ANSI", ps1 = "UTF-8 BOM", psm1 = "UTF-8 BOM", psd1 = "UTF-8 BOM" }
+
+-- Name the encoding that the interpreter of a script expects for text beyond ASCII.
+--@param path string File name.
+--@return string|nil Encoding, nil when UTF-8 does no harm.
+function M.suited(path) return native_formats[(path:match("%.(%w+)$") or ""):lower()] end
 
 -- Tell whether a match lies inside a longer word, number or address, such as 192.168.1.10 in 192.168.1.100.
 --@param text string Source text.
@@ -75,13 +80,23 @@ local function missing(text, old)
     local wanted = old:match("[^%s][^\n]*")
     wanted = wanted and util.trim(wanted)
     local at = wanted and #wanted >= 4 and text:find(wanted, 1, true)
+    -- Look for the line that differs only in blanks or in the case of its letters.
+    local key, alike = not at and wanted and wanted:gsub("%s", ""):lower() or "", " begins alike."
+    if #key >= 4 and #text <= 0x100000 then
+        for start, line in text:gmatch("()([^\n]+)") do
+            if #line < 4096 and line:gsub("%s", ""):lower():find(key, 1, true) then
+                at, alike = start, " is like its first line apart from blanks or the case of letters."
+                break
+            end
+        end
+    end
     if not at then return message end
     local _, line = text:sub(1, at):gsub("\n", "")
     local start, stop = at, at
     while start > 1 and text:byte(start - 1) ~= 10 do start = start - 1 end
     local _, rows = old:gsub("\n", "")
     for _ = 0, math.min(rows, 7) do stop = (text:find("\n", stop, true) or #text) + 1 end
-    return message .. " Line " .. line + 1 .. " begins alike. The file has:\n" .. (util.truncate(text:sub(start, stop - 1), 800))
+    return message .. " Line " .. line + 1 .. alike .. " The file has:\n" .. (util.truncate(text:sub(start, stop - 1), 800))
 end
 
 -- Name the places of a text that was expected only once, so that the next call can choose without another look.
@@ -182,7 +197,7 @@ end
 --@param args table Complete write content, optionally with append, or a validated exact replacement.
 --@param cancelled function|nil Cancellation callback from the issuing conversation.
 --@param keep function|nil Receives the original bytes just before they are replaced and returns true, or nil and a
--- diagnostic to leave the file unchanged.
+-- diagnostic to leave the file unchanged. Without bytes the change has failed and the copy is of no use.
 --@return integer|nil Encoded byte length on success, nil on failure.
 --@return integer|string Number of replacements or a diagnostic for the model.
 --@return string|nil Encoding of the published file.
@@ -208,13 +223,14 @@ function M.publish(path, args, cancelled, keep)
         if not text and preferred then text, format = codec.decode(before) end
         local plain = args.content ~= nil or not args.old:find("[\128-\255]")
         if preferred and plain and not signature and utf8.len(before) and not before:find("\0", 1, true)
+            and not native.text_double(before, "ansi")
             and (before:find("[\128-\255]") or preferred:find("^UTF%-16")) then
             -- The same bytes also pass as another encoding. Without a match in the text itself only this reading is
             -- safe: new text in the other encoding would not fit the rest of the file.
             text, format = before, "UTF-8"
         end
         if not text then return nil, "Not lossless text. Check the file and encoding before editing." end
-    elseif args.content == nil then return nil, "File not found: " .. path
+    elseif args.content == nil then return nil, fsx.missing(path)
     else format = preferred or "UTF-8" end
     local updated, count, inside, former
     if args.content ~= nil then
@@ -225,6 +241,8 @@ function M.publish(path, args, cancelled, keep)
         updated, count = args.content, 1
         if text and text:find("[\r\n]") then updated = util.lf(updated):gsub("\n", ending(text)) end
         if args.append and text then updated = text .. updated end
+        -- With other line ends cmd.exe loses its place behind a character of two bytes and runs parts of lines.
+        if path:lower():find("%.bat$") or path:lower():find("%.cmd$") then updated = util.lf(updated):gsub("\n", "\r\n") end
     else
         updated, count, inside = replace(text, args, cancelled)
         if not updated and preferred and not signature then
@@ -238,7 +256,7 @@ function M.publish(path, args, cancelled, keep)
         if not updated then return nil, count end
     end
     -- Give text beyond ASCII the form its interpreter expects, unless the file or the call has already chosen one.
-    local suited = native_formats[(path:match("%.(%w+)$") or ""):lower()]
+    local suited = M.suited(path)
     if suited and format == "UTF-8" and not preferred and updated:find("[\128-\255]") and not (text and text:find("[\128-\255]"))
         and codec.encode(updated, suited) then format = suited end
     if cancelled and cancelled() then return nil, "Write cancelled." end
@@ -262,7 +280,10 @@ function M.publish(path, args, cancelled, keep)
         if not ok then return nil, tostring(err) end
     end
     local ok, err = native.fs_write(path, encoded, not entry, before and native.sha256(before), selection, true)
-    if not ok then return nil, tostring(err) end
+    if not ok then
+        if before and keep then keep() end
+        return nil, tostring(err)
+    end
     return #encoded, count, format, inside, former
 end
 

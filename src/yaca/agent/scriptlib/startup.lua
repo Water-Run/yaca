@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-26
+Date: 2026-12-29
 File: startup.lua
 Description: The lua tool's win.startup: lists what starts with Windows or at sign-in. Reads the Run keys of both registry views, the startup folders, the sign-in settings, apps of the store, automatic services and scheduled tasks with a start or sign-in trigger, together with the maker of each program, whether the entry is switched off and how much memory the program takes now. Changes nothing.
 ]]
@@ -223,7 +223,7 @@ function M.list(pe, all)
         local folders = native.script_reg(hive .. "\\SOFTWARE\\" .. CURRENT .. "Explorer\\User Shell Folders")
         local folder = folders and folders.values[hive == "HKLM" and "Common Startup" or "Startup"]
         folder = type(folder) == "string" and util.normalize(expand(folder))
-        for _, item in ipairs(folder and native.fs_list(folder) or {}) do
+        for _, item in ipairs(folder and fsx.ordered(native.fs_list(folder)) or {}) do
             local name = item.name:lower()
             if not item.dir and name ~= "desktop.ini" then
                 local path, ok, command = util.join(folder, item.name), true, nil
@@ -291,7 +291,7 @@ function M.list(pe, all)
     local folders = { top }
     while #folders > 0 do
         local folder = table.remove(folders)
-        local list = native.fs_list(real(folder))
+        local list = fsx.ordered(native.fs_list(real(folder)))
         if not list then closed = closed + 1 end
         for _, item in ipairs(list or {}) do
             local path = util.join(folder, item.name)

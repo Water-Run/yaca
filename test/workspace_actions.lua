@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-22
+Date: 2026-12-30
 File: workspace_actions.lua
 Description: Check the packaged workspace confirmation against the actual disk catalog, draft guards and file replacements.
 ]]
@@ -49,7 +49,19 @@ for _, mode in ipairs({"blank", "draft", "replace"}) do
                 assert(match, "confirmation must count one saved conversation")
                 if mode == "replace" then
                     assert(n.fs_rename(path, path .. ".kept") and n.fs_copy_new(path .. ".kept", path))
-                    assert(n.fs_stat(path).stamp == before.stamp and n.fs_identity(path) ~= n.fs_identity(path .. ".kept"))
+                    assert(n.fs_stat(path).stamp == before.stamp)
+                    if n.fs_identity(path) == n.fs_identity(path .. ".kept") then
+                        -- FAT has no number for a file, so an exact copy is the same file to the program.
+                        print("Workspace replace skipped: this file system does not tell a copy from its original")
+                        op(box, "menu", 7)
+                        -- Wait until the refused confirmation has gone.
+                        --@param none Captures the confirmation and the main window.
+                        --@return boolean True once the window can be used again.
+                        f.until_ready(function() return not op(box, "exists") and op(main, "enabled") == 1 end, "withdrawn")
+                        op(main, "close")
+                        f.exit(0)
+                        return
+                    end
                 end
                 op(box, "menu", 6)
                 -- Wait for the actual storage result before inspecting the error or the XML.

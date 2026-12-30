@@ -1,6 +1,6 @@
 /*
 Author: WaterRun
-Date: 2026-12-29
+Date: 2026-12-30
 File: driver.c
 Description: Test-host-only Win32 bridge for disposable yaca builds. Drives only the child started here and listens only on an ephemeral IPv4 loopback address. Not linked into the GUI.
 */
@@ -13,6 +13,14 @@ Description: Test-host-only Win32 bridge for disposable yaca builds. Drives only
 #include <richedit.h>
 #include <commctrl.h>
 #include <tlhelp32.h>
+#include <winhttp.h>
+#include <mbedtls/ctr_drbg.h>
+#include <mbedtls/ecp.h>
+#include <mbedtls/entropy.h>
+#include <mbedtls/net_sockets.h>
+#include <mbedtls/pk.h>
+#include <mbedtls/ssl.h>
+#include <mbedtls/x509_crt.h>
 
 static HANDLE child;
 static DWORD pid;
@@ -568,8 +576,9 @@ static int operate(lua_State *L)
     WCHAR buffer[8192];
     result = send_control(window, WM_GETTEXT, 8192, (LPARAM)buffer);
     if (result < 0) return luaL_error(L, "text query failed");
-    if (result == 8191) {
-      /* A chat with earlier messages loaded can be long. Size the buffer to the text, within a limit. */
+    if (result >= 8190) {
+      /* A chat with earlier messages loaded can be long. Size the buffer to the text, within a limit. A RichEdit returns
+       * one character less where the buffer ends inside a line break. */
       LRESULT units = send_control(window, WM_GETTEXTLENGTH, 0, 0);
       if (units < 0 || units > 4 * 1024 * 1024) return luaL_error(L, "page text is out of range");
       WCHAR *page = lua_newuserdatauv(L, (size_t)(units + 1) * sizeof(WCHAR), 0);
@@ -654,6 +663,23 @@ static int operate(lua_State *L)
     POINT at = { row.left + 20, (row.top + row.bottom) / 2 };
     ClientToScreen(window, &at);
     result = PostMessageW(window, WM_CONTEXTMENU, (WPARAM)window, MAKELPARAM(at.x, at.y));
+  }
+  else if (!strcmp(action, "pick") || !strcmp(action, "press") || !strcmp(action, "release")) {
+    /* Click a list row as a person does, or only push or let go of the button. The list itself selects the row and
+       reports it in one step. */
+    RECT row, area;
+    GetClientRect(window, &area);
+    if (SendMessageW(window, LB_GETITEMRECT, arg - 1, (LPARAM)&row) == LB_ERR) return luaL_error(L, "missing list row");
+    if (row.top < 0 || row.bottom > area.bottom) {
+      send_control(window, LB_SETTOPINDEX, arg - 1, 0);
+      SendMessageW(window, LB_GETITEMRECT, arg - 1, (LPARAM)&row);
+    }
+    LPARAM at = MAKELPARAM(row.left + 40, (row.top + row.bottom) / 2);
+    if (action[0] == 'p') {
+      send_control(window, WM_MOUSEMOVE, 0, at);
+      result = send_control(window, WM_LBUTTONDOWN, MK_LBUTTON, at);
+    }
+    if (strcmp(action, "press")) result = send_control(window, WM_LBUTTONUP, 0, at);
   }
   else if (!strcmp(action, "enabled")) result = IsWindowEnabled(window);
   else if (!strcmp(action, "menu_state")) result = GetMenuState(GetMenu(window), arg, MF_BYCOMMAND);
@@ -836,6 +862,44 @@ static int operate(lua_State *L)
   } else return luaL_error(L, "unknown test operation %s", action);
   lua_pushinteger(L, (lua_Integer)result);
   return 1;
+}
+
+/* Settings that windows_proxy gives to the program: fixed proxy, its exceptions and the address of a script. */
+static WCHAR g_proxy_texts[3][300];
+
+/* Stands in for WinHttpGetIEProxyConfigForCurrentUser.
+ * @param config WINHTTP_CURRENT_USER_IE_PROXY_CONFIG* Receives copies of the texts of the test.
+ * @return BOOL result Always TRUE.
+ * @ownership The caller releases the texts with GlobalFree.
+ */
+static BOOL WINAPI given_proxy(WINHTTP_CURRENT_USER_IE_PROXY_CONFIG *config)
+{
+  LPWSTR *targets[3] = {&config->lpszProxy, &config->lpszProxyBypass, &config->lpszAutoConfigUrl};
+  for (int i = 0; i < 3; ++i) {
+    if (!g_proxy_texts[i][0]) continue;
+    *targets[i] = (LPWSTR)GlobalAlloc(GMEM_FIXED, (wcslen(g_proxy_texts[i]) + 1) * sizeof(WCHAR));
+    if (*targets[i]) wcscpy(*targets[i], g_proxy_texts[i]);
+  }
+  return TRUE;
+}
+
+/* Lua: windows_proxy(proxy, exceptions, script) lets this process see other proxy settings than those of Windows.
+ * @param L lua_State* Three optional texts of the settings. Without any the settings of Windows apply again.
+ * @return int result Always 0.
+ * @effect Changes no setting of the computer.
+ * @error Raises for a text that is too long.
+ */
+static int windows_proxy(lua_State *L)
+{
+  int given = 0;
+  for (int i = 0; i < 3; ++i) {
+    const char *text = luaL_optstring(L, i + 1, "");
+    luaL_argcheck(L, strlen(text) < 300, i + 1, "text too long");
+    MultiByteToWideChar(CP_UTF8, 0, text, -1, g_proxy_texts[i], 300);
+    if (*text) given = 1;
+  }
+  yaca_proxy_source(given ? (FARPROC)(void *)given_proxy : NULL);
+  return 0;
 }
 
 /* Start a private HTTP fixture listener on IPv4 loopback only.
@@ -1214,6 +1278,193 @@ static int picture_size(lua_State *L)
   return 2;
 }
 
+/* State of the HTTPS server of a test: certificate, key and listening socket. One server exists at a time. */
+static mbedtls_entropy_context tls_entropy;
+static mbedtls_ctr_drbg_context tls_random;
+static mbedtls_pk_context tls_key;
+static mbedtls_x509_crt tls_certificate;
+static SOCKET tls_listener = INVALID_SOCKET;
+static HANDLE tls_worker;
+/* Requests that the server has read, and questions that reached the verdict of the test. */
+static volatile LONG tls_requests, tls_questions;
+static int tls_verdict;
+
+/* Sends encrypted bytes of the test server.
+ * @param context void* Socket.
+ * @param bytes const_unsigned_char* Bytes to send.
+ * @param size size_t Number of bytes.
+ * @return int result Number of bytes sent, or a library error.
+ */
+static int tls_send(void *context, const unsigned char *bytes, size_t size)
+{
+  int sent = send((SOCKET)(UINT_PTR)context, (const char *)bytes, (int)size, 0);
+  return sent < 0 ? MBEDTLS_ERR_NET_SEND_FAILED : sent;
+}
+
+/* Receives encrypted bytes for the test server.
+ * @param context void* Socket.
+ * @param bytes unsigned_char* Receives the bytes.
+ * @param size size_t Room.
+ * @return int result Number of bytes, 0 at the end, or a library error.
+ */
+static int tls_receive(void *context, unsigned char *bytes, size_t size)
+{
+  int got = recv((SOCKET)(UINT_PTR)context, (char *)bytes, (int)size, 0);
+  return got < 0 ? MBEDTLS_ERR_NET_RECV_FAILED : got;
+}
+
+/* Answers one request on each connection until the listening socket is closed.
+ * @param unused LPVOID Not used.
+ * @return DWORD result Always 0.
+ * @effect Uses TLS 1.2, whose code shares no state with the client in the same process.
+ */
+static DWORD WINAPI tls_serve_all(LPVOID unused)
+{
+  static const char reply[] = "HTTP/1.1 200 OK\r\nContent-Length: 6\r\nConnection: close\r\n\r\nsecure";
+  (void)unused;
+  for (;;) {
+    SOCKET peer = accept(tls_listener, NULL, NULL);
+    if (peer == INVALID_SOCKET) return 0;
+    DWORD limit = 5000;
+    setsockopt(peer, SOL_SOCKET, SO_RCVTIMEO, (const char *)&limit, sizeof(limit));
+    mbedtls_ssl_context session;
+    mbedtls_ssl_config config;
+    unsigned char bytes[4096];
+    mbedtls_ssl_init(&session);
+    mbedtls_ssl_config_init(&config);
+    mbedtls_ssl_config_defaults(&config, MBEDTLS_SSL_IS_SERVER, MBEDTLS_SSL_TRANSPORT_STREAM, MBEDTLS_SSL_PRESET_DEFAULT);
+    mbedtls_ssl_conf_max_tls_version(&config, MBEDTLS_SSL_VERSION_TLS1_2);
+    mbedtls_ssl_conf_rng(&config, mbedtls_ctr_drbg_random, &tls_random);
+    mbedtls_ssl_conf_own_cert(&config, &tls_certificate, &tls_key);
+    if (mbedtls_ssl_setup(&session, &config) == 0) {
+      mbedtls_ssl_set_bio(&session, (void *)(UINT_PTR)peer, tls_send, tls_receive, NULL);
+      if (mbedtls_ssl_handshake(&session) == 0 && mbedtls_ssl_read(&session, bytes, sizeof(bytes)) > 0) {
+        InterlockedIncrement(&tls_requests);
+        mbedtls_ssl_write(&session, (const unsigned char *)reply, sizeof(reply) - 1);
+        mbedtls_ssl_close_notify(&session);
+      }
+    }
+    mbedtls_ssl_free(&session);
+    mbedtls_ssl_config_free(&config);
+    shutdown(peer, SD_SEND);
+    while (recv(peer, (char *)bytes, sizeof(bytes), 0) > 0) {}
+    closesocket(peer);
+  }
+}
+
+/* Lua: tls_stop() ends the HTTPS server of the test.
+ * @param L lua_State* Unused Lua stack.
+ * @return int result Number of requests it has read.
+ * @effect Closes the port, joins the worker and releases the certificate.
+ */
+static int tls_stop(lua_State *L)
+{
+  if (tls_worker) {
+    closesocket(tls_listener);
+    WaitForSingleObject(tls_worker, 10000);
+    CloseHandle(tls_worker);
+    tls_worker = NULL;
+    mbedtls_x509_crt_free(&tls_certificate);
+    mbedtls_pk_free(&tls_key);
+    mbedtls_ctr_drbg_free(&tls_random);
+    mbedtls_entropy_free(&tls_entropy);
+  }
+  lua_pushinteger(L, tls_requests);
+  tls_requests = 0;
+  return 1;
+}
+
+/* Lua: tls_serve(name, from, to) starts an HTTPS server on the loopback address with a certificate signed by itself.
+ * @param L lua_State* Host name in the certificate and its validity as two texts of 14 digits in UTC.
+ * @return int result Port and the certificate in PEM form.
+ * @effect Runs one worker thread until tls_stop.
+ * @error Raises when the certificate or the socket cannot be made.
+ */
+static int tls_serve(lua_State *L)
+{
+  const char *name = luaL_checkstring(L, 1), *from = luaL_checkstring(L, 2), *to = luaL_checkstring(L, 3);
+  mbedtls_x509write_cert draft;
+  mbedtls_x509_san_list names;
+  unsigned char serial = 7, pem[2048];
+  struct sockaddr_in address;
+  int size = sizeof(address), code;
+  WSADATA data;
+  luaL_argcheck(L, !tls_worker, 1, "a server is running");
+  if (WSAStartup(MAKEWORD(2, 2), &data)) return luaL_error(L, "Winsock");
+  mbedtls_entropy_init(&tls_entropy);
+  mbedtls_ctr_drbg_init(&tls_random);
+  mbedtls_pk_init(&tls_key);
+  mbedtls_x509_crt_init(&tls_certificate);
+  mbedtls_x509write_crt_init(&draft);
+  memset(&names, 0, sizeof(names));
+  names.node.type = MBEDTLS_X509_SAN_DNS_NAME;
+  names.node.san.unstructured_name.p = (unsigned char *)name;
+  names.node.san.unstructured_name.len = strlen(name);
+  code = mbedtls_ctr_drbg_seed(&tls_random, mbedtls_entropy_func, &tls_entropy, NULL, 0);
+  if (!code) code = mbedtls_pk_setup(&tls_key, mbedtls_pk_info_from_type(MBEDTLS_PK_ECKEY));
+  if (!code) code = mbedtls_ecp_gen_key(MBEDTLS_ECP_DP_SECP256R1, mbedtls_pk_ec(tls_key), mbedtls_ctr_drbg_random, &tls_random);
+  mbedtls_x509write_crt_set_version(&draft, MBEDTLS_X509_CRT_VERSION_3);
+  mbedtls_x509write_crt_set_md_alg(&draft, MBEDTLS_MD_SHA256);
+  mbedtls_x509write_crt_set_subject_key(&draft, &tls_key);
+  mbedtls_x509write_crt_set_issuer_key(&draft, &tls_key);
+  if (!code) code = mbedtls_x509write_crt_set_serial_raw(&draft, &serial, 1);
+  if (!code) code = mbedtls_x509write_crt_set_validity(&draft, from, to);
+  if (!code) code = mbedtls_x509write_crt_set_subject_name(&draft, "CN=yaca test");
+  if (!code) code = mbedtls_x509write_crt_set_issuer_name(&draft, "CN=yaca test");
+  if (!code) code = mbedtls_x509write_crt_set_basic_constraints(&draft, 1, -1);
+  if (!code) code = mbedtls_x509write_crt_set_subject_alternative_name(&draft, &names);
+  if (!code) code = mbedtls_x509write_crt_pem(&draft, pem, sizeof(pem), mbedtls_ctr_drbg_random, &tls_random);
+  mbedtls_x509write_crt_free(&draft);
+  if (!code) code = mbedtls_x509_crt_parse(&tls_certificate, pem, strlen((char *)pem) + 1);
+  if (code) return luaL_error(L, "test certificate %d", code);
+  memset(&address, 0, sizeof(address));
+  address.sin_family = AF_INET;
+  address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  tls_listener = socket(AF_INET, SOCK_STREAM, 0);
+  if (bind(tls_listener, (struct sockaddr *)&address, size) || listen(tls_listener, 4) ||
+      getsockname(tls_listener, (struct sockaddr *)&address, &size)) return luaL_error(L, "loopback bind %d", WSAGetLastError());
+  tls_requests = 0;
+  tls_worker = CreateThread(NULL, 0, tls_serve_all, NULL, 0, NULL);
+  lua_pushinteger(L, ntohs(address.sin_port));
+  lua_pushstring(L, (char *)pem);
+  return 2;
+}
+
+/* Stands in for the judgement of Windows.
+ * @param chain const_mbedtls_x509_crt* Certificates of a server.
+ * @return int result Verdict chosen by the test.
+ */
+static int given_verdict(const mbedtls_x509_crt *chain)
+{
+  InterlockedIncrement(&tls_questions);
+  return chain && chain->raw.len && tls_verdict;
+}
+
+/* Lua: authorities(pem, verdict) replaces the built-in list of authorities and the judgement of Windows.
+ * @param L lua_State* Optional PEM text, empty for no authority, and optional boolean verdict. Without a verdict Windows
+ * judges, without a text the built-in list applies.
+ * @return int result Number of questions to the verdict since the last call.
+ * @effect Applies to every later connection of this process.
+ */
+static int authorities(lua_State *L)
+{
+  tls_verdict = lua_toboolean(L, 2);
+  yaca_net_authorities(luaL_optstring(L, 1, NULL), lua_isnoneornil(L, 2) ? NULL : (FARPROC)(void *)given_verdict);
+  lua_pushinteger(L, InterlockedExchange(&tls_questions, 0));
+  return 1;
+}
+
+/* Lua: crash() reads an address that is never valid.
+ * @param L lua_State* No arguments.
+ * @return int result Never reached.
+ * @effect Ends the process the way a faulty program does.
+ */
+static int crash(lua_State *L)
+{
+  lua_pushinteger(L, *(volatile int *)(UINT_PTR)lua_gettop(L));
+  return 1;
+}
+
 /* Register the private GUI and loopback driver in the development host.
  * @param L lua_State* Lua module stack.
  * @return int result One test module table, absent from the distributable.
@@ -1224,7 +1475,7 @@ int luaopen_yaca_test(lua_State *L)
   test_dpi_fn aware = (test_dpi_fn)(void *)GetProcAddress(GetModuleHandleW(L"user32.dll"), "SetProcessDPIAware");
   if (aware) aware();
   static const luaL_Reg methods[] = {
-    {"isolate", isolate},
+    {"isolate", isolate}, {"crash", crash},
     {"legacy_uptime", legacy_uptime}, {"picture_size", picture_size},
     {"mark_paint", mark_paint},
     {"paste_sample", paste_sample},
@@ -1235,7 +1486,8 @@ int luaopen_yaca_test(lua_State *L)
     {"motion_policy", motion_policy},
     {"start", start}, {"follow", follow}, {"wait", wait_child}, {"find", find_control}, {"op", operate}, {"finish", finish},
     {"listen", listen_local}, {"unlisten", unlisten}, {"request", request}, {"respond", respond}, {"capture", capture},
-    {"deflate", deflate_data}, {NULL, NULL}
+    {"deflate", deflate_data}, {"windows_proxy", windows_proxy},
+    {"tls_serve", tls_serve}, {"tls_stop", tls_stop}, {"authorities", authorities}, {NULL, NULL}
   };
   luaL_newlib(L, methods);
   return 1;

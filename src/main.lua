@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-26
+Date: 2026-12-30
 File: main.lua
 Description: Entry point of yaca.exe. Starts the window application, or one of the built-in self-tests, and turns any startup failure into a message box because the program has no console.
 ]]
@@ -9,6 +9,9 @@ local native = require("yaca.native")
 
 -- LuaInstaller supplies UTF-8 arguments directly for the GUI subsystem.
 local argv = arg
+
+-- A script of the lua tool may wait for a slow server as long as it takes. Everything else must not.
+native.fs_guard_network(argv[1] ~= "--lua-stdio")
 
 -- Redirectable commands expose a small public summary without opening model connections.
 local query = argv[1] == "--data" and argv[3] or argv[1]
@@ -85,6 +88,8 @@ local function main()
         local path = util.join(argv[2] or "selftest", "profile-" .. util.hex(native.random_bytes(8)))
         require("yaca.datadir").locate({ "--data", path })
     elseif not (argv[1] or ""):match("^%-%-selftest%-") then
+        -- The data, the workspace or the program itself can be on a network drive, which administrators do not see.
+        native.proc_network_drives()
         require("yaca.datadir").locate(argv)
     end
     local app = require("yaca.app")
@@ -98,6 +103,11 @@ local function main()
     elseif command == "--selftest-core" then
         return require("yaca.selftest").core(argv[2] or "selftest-core", argv[3] or "core-report.txt")
     end
+    -- Files and folders named on the command line belong to the folder that the program was started in.
+    if (argv[1] or ""):sub(1, 2) ~= "--" then
+        for index, value in ipairs(argv) do argv[index] = native.fs_full_path(value) or value end
+    end
+    native.fs_leave_cwd()
     return app.run(argv)
 end
 

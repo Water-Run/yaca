@@ -129,7 +129,9 @@ end)
 test("cancel extract keeps external changes", function()
     assert(writer.zip("two.zip", {"alpha", "beta"}) == 2)
     local sample = assert(archive.inspect(assert(native.fs_read(path("two.zip")))))
-    for _, mode in ipairs({"clean", "replace", "modify", "folder"}) do
+    -- On FAT a rewritten member with the same bytes and times cannot be told from the first one.
+    local numbered = native.fs_drive_info(root:sub(1, 3)).format == "NTFS"
+    for _, mode in ipairs(numbered and {"clean", "replace", "modify", "folder"} or {"clean", "modify", "folder"}) do
         local parent = path(mode)
         assert(native.fs_mkdir(parent, true))
         local member
@@ -191,6 +193,8 @@ test("backup binds the clicked XML bytes", function()
     end
     native.events_set_handler(sched.dispatch)
     for _, generation in ipairs({"2", "1"}) do
+        -- FAT keeps times in steps of two seconds. An earlier write of the same size would not show in the list.
+        if native.fs_drive_info(root:sub(1, 3)).format ~= "NTFS" then os.execute("ping -n 4 127.0.0.1 >nul") end
         assert(native.fs_write(source, before))
         local row = sessions.list(settings.data_dir)[1]
         backup.configure(app, true)

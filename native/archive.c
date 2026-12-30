@@ -1,6 +1,6 @@
 /*
 Author: WaterRun
-Date: 2026-12-13
+Date: 2026-12-29
 File: archive.c
 Description: Read-only libarchive adapter for bounded memory snapshots. Windows path validation, staging and publication are handled by the same Lua code used for ZIP.
 */
@@ -107,6 +107,31 @@ static int l_open(lua_State *L)
   return 1;
 }
 
+/* Pushes the name of an archive member as it was meant. libarchive hands bytes of an unknown encoding on as if each were a
+ * character of Latin-1. They are real characters in a format that stores Unicode.
+ * @param L lua_State* Lua state receiving the value.
+ * @param name const_WCHAR* Name from libarchive.
+ * @param format int Format code of the archive.
+ * @return void result Pushes exactly one string.
+ */
+void yaca_push_member_name(lua_State *L, const WCHAR *name, int format)
+{
+  size_t size = wcslen(name), at;
+  int high = 0, base = format & ARCHIVE_FORMAT_BASE_MASK;
+  int stored = base == ARCHIVE_FORMAT_CAB || (base == ARCHIVE_FORMAT_TAR && format != ARCHIVE_FORMAT_TAR_PAX_INTERCHANGE);
+  for (at = 0; at < size && name[at] <= 0xFF; ++at) high |= name[at] >= 0x80;
+  /* ZIP files mark each name. The caller, which knows the mark, decides about them. */
+  if (at < size || !high || base == ARCHIVE_FORMAT_ZIP) {
+    yaca_push_wide(L, name, (int)size);
+    return;
+  }
+  char *bytes = (char *)lua_newuserdatauv(L, size, 0);
+  for (at = 0; at < size; ++at) bytes[at] = (char)name[at];
+  if (stored || yaca_valid_utf8(bytes, size)) yaca_push_stored_name(L, bytes, size, GetACP(), GetACP());
+  else yaca_push_wide(L, name, (int)size);
+  lua_remove(L, -2);
+}
+
 /* Return an ordinary member and optionally verify its complete bounded payload.
  * @param L lua_State* Open reader and optional read-data flag.
  * @return int result Path, directory flag, byte count and optional contents, nil at end, or nil and an error key.
@@ -134,7 +159,7 @@ static int l_next(lua_State *L)
   if (size < 0 || size > MEMBER_LIMIT || (mode == AE_IFDIR && size != 0) || !archive_entry_size_is_set(entry)) {
     lua_pushnil(L); lua_pushliteral(L, "zip_limit"); return 2;
   }
-  yaca_push_wide(L, name, -1);
+  yaca_push_member_name(L, name, archive_format(a));
   lua_pushboolean(L, mode == AE_IFDIR);
   lua_pushinteger(L, (lua_Integer)size);
   if (!read_data) return 3;

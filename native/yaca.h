@@ -1,6 +1,6 @@
 /*
 Author: WaterRun
-Date: 2026-12-26
+Date: 2026-12-29
 File: yaca.h
 Description: Shared declarations for the yaca native layer: UTF-8/UTF-16 helpers, the cross-thread event queue and per-subsystem Lua registration.
 */
@@ -58,6 +58,29 @@ char *yaca_utf8(const WCHAR *wide, int length, size_t *out_length);
  * @return int result Non-zero for valid text.
  */
 int yaca_valid_utf8(const char *text, size_t size);
+/* Tells whether valid UTF-8 is more likely text in a double-byte code page.
+ * @param text const_char* Valid UTF-8.
+ * @param size size_t Number of bytes.
+ * @param page UINT Code page of the computer.
+ * @return int result Non-zero for such text.
+ */
+int yaca_double_byte(const char *text, size_t size, UINT page);
+/* Pushes a file name from an archive that does not say in which encoding the name is.
+ * @param L lua_State* Lua state receiving the value.
+ * @param name const_char* Stored bytes.
+ * @param size size_t Number of bytes.
+ * @param ansi UINT Code page of the computer.
+ * @param single UINT Code page for a name of single-byte characters.
+ * @return void result Pushes exactly one string.
+ */
+void yaca_push_stored_name(lua_State *L, const char *name, size_t size, UINT ansi, UINT single);
+/* Pushes the name of an archive member as it was meant.
+ * @param L lua_State* Lua state receiving the value.
+ * @param name const_WCHAR* Name from libarchive.
+ * @param format int Format code of the archive.
+ * @return void result Pushes exactly one string.
+ */
+void yaca_push_member_name(lua_State *L, const WCHAR *name, int format);
 
 /* Pushes a UTF-16 string onto the Lua stack as UTF-8.
  * @param L lua_State* Lua state receiving the value.
@@ -599,6 +622,34 @@ void yaca_open_fs(lua_State *L);
  */
 void yaca_open_archive(lua_State *L);
 
+/* Asks whether the server of a path answers. Paths on this computer always count as reachable.
+ * @param path const_WCHAR* Absolute path, also in the extended form.
+ * @return int result Zero when the path is on the network and its server has not answered within a few seconds.
+ * @effect Waits once for a server and remembers the outcome for some seconds. A background thread does the asking, so
+ *         the caller, always the thread that owns the Lua state, gets control back. Without fs_guard_network it returns 1.
+ */
+int yaca_reachable(const WCHAR *path);
+
+/* Reads server and share out of the target of a drive letter. Asks no server.
+ * @param target const_WCHAR* Target as Windows keeps it.
+ * @param share WCHAR* Receives the share without a backslash at the end, room for MAX_PATH characters.
+ * @return int result Nonzero for a share, 0 for a local disk or a folder.
+ */
+int yaca_share_name(const WCHAR *target, WCHAR *share);
+
+/* Names a file on a network drive by its share, which also programs of another logon session understand.
+ * @param path WCHAR* Absolute path, replaced in place when its letter stands for a share.
+ * @param capacity size_t Characters that fit.
+ * @return void result Leaves any other path as it is.
+ */
+void yaca_share_path(WCHAR *path, size_t capacity);
+
+/* Registers fs_answers, fs_guard_network and fs_remote into the module table on top of the stack.
+ * @param L lua_State* Lua state whose top value is the module table.
+ * @return void result Adds functions to the table in place.
+ */
+void yaca_open_reach(lua_State *L);
+
 /* Registers the child process functions into the module table on top of the stack.
  * @param L lua_State* Lua state whose top value is the module table.
  * @return void result Adds functions to the table in place.
@@ -638,6 +689,72 @@ void yaca_open_sound(lua_State *L);
  * @effect Registers the SQLite connection and statement metatables.
  */
 void yaca_open_scriptlib(lua_State *L);
+
+/* Loads WinHTTP for yaca_windows_proxy, unless that has been done.
+ * @param none No arguments.
+ * @return void result No value.
+ * @effect Must run before the first worker thread. Without WinHTTP no proxy is found.
+ */
+void yaca_proxy_prepare(void);
+
+/* Replaces the source of the proxy settings for a test.
+ * @param reader FARPROC Function in place of WinHttpGetIEProxyConfigForCurrentUser, or NULL for Windows.
+ * @return void result No value.
+ * @effect Applies to every later request.
+ */
+void yaca_proxy_source(FARPROC reader);
+
+/* Finds the proxy that this account uses for a service: a fixed one or the answer of a configuration script.
+ * @param host const_char* Host name or address literal of the service.
+ * @param port int Port of the service.
+ * @param tls int Nonzero for HTTPS.
+ * @param name char* Receives the host name of the proxy.
+ * @param size size_t Room for the host name.
+ * @param proxy_port int* Receives the port of the proxy.
+ * @return int result Nonzero when a proxy applies, 0 for a direct connection, always so in the local network.
+ * @effect May fetch a configuration script. Call it on a worker thread.
+ */
+int yaca_windows_proxy(const char *host, int port, int tls, char *name, size_t size, int *proxy_port);
+
+struct yaca_login;
+
+/* Prepares a login at a proxy with the Windows account in use.
+ * @param scheme const_char* Negotiate or NTLM.
+ * @param host const_char* Host name of the proxy.
+ * @return struct_yaca_login* login Conversation to be released with yaca_login_close, or NULL when the system has none.
+ */
+struct yaca_login *yaca_login_open(const char *scheme, const char *host);
+
+/* Makes the next message of a login.
+ * @param login struct_yaca_login* Conversation.
+ * @param challenge const_char* Last message of the proxy in Base64, empty at the beginning.
+ * @return char* reply Message in Base64 to be released with free, or NULL when the login cannot go on.
+ */
+char *yaca_login_step(struct yaca_login *login, const char *challenge);
+
+/* Ends a login.
+ * @param login struct_yaca_login* Conversation, or NULL.
+ * @return void result The pointer is invalid afterwards.
+ */
+void yaca_login_close(struct yaca_login *login);
+
+struct mbedtls_x509_crt;
+
+/* Lets Windows judge the certificate of a server whose issuer the built-in list does not know. The name in it must have
+ * been checked before.
+ * @param chain const_struct_mbedtls_x509_crt* Certificates as sent, the one of the server first.
+ * @return int result Nonzero when Windows accepts the chain for a server now.
+ * @effect May take some seconds when Windows fetches a missing public authority. Call it on a worker thread.
+ */
+int yaca_windows_trusts(const struct mbedtls_x509_crt *chain);
+
+/* Replaces the authorities known to the program and the judgement of Windows, for a test.
+ * @param pem const_char* Certificates in PEM form, an empty text for none, or NULL for the built-in list.
+ * @param judge FARPROC Function with the signature of yaca_windows_trusts, or NULL for that one.
+ * @return void result No value.
+ * @effect Applies to every later connection. No request may be running.
+ */
+void yaca_net_authorities(const char *pem, FARPROC judge);
 
 /* Registers the HTTPS client functions into the module table on top of the stack.
  * @param L lua_State* Lua state whose top value is the module table.

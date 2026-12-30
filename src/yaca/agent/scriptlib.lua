@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-28
+Date: 2026-12-30
 File: scriptlib.lua
 Description: Bundled libraries behind the lua tool's private require: workspace-bound SQLite, LPeg and re, PCRE2 regex, CSV, timestamps, bounded dumps, XML, YAML, TOML, diff, glob, fmt, archives, PE files, URLs, versions, UUIDs, read-only Windows inspection, web pages and downloads, DNS and TCP checks, Base64 and the text, INI, JSON, path, hash and zlib helpers. Larger modules live in yaca.agent.scriptlib.* and load on first use. No search path or DLL is involved.
 ]]
@@ -639,6 +639,31 @@ end
 
 -- XML ---------------------------------------------------------------------
 
+-- Code pages of the encodings that XML files name and the parser does not know.
+local XML_PAGES = { gb2312 = 936, gbk = 936, ["x-gbk"] = 936, gb18030 = 54936, big5 = 950, ["shift_jis"] = 932, ["euc-kr"] = 949, ["ks_c_5601-1987"] = 949,
+    ["koi8-r"] = 20866, ["windows-874"] = 874 }
+for page = 1250, 1258 do XML_PAGES["windows-" .. page] = page end
+for part = 2, 15 do XML_PAGES["iso-8859-" .. part] = 28590 + part end
+
+-- Convert an XML document whose declaration names another encoding than UTF-8, or one that it no longer has: a text that
+-- was already decoded, or the output of a program that says UTF-16 and writes in the code page.
+--@param text string Document or its beginning.
+--@return string|nil Document in UTF-8 without the name of an encoding, nil when the parser can read it as it is.
+local function xml_text(text)
+    local name = text:sub(1, 400):match("^\239?\187?\191?%s*<%?xml[^>]-encoding%s*=%s*[\"']([^\"']+)[\"']")
+    name = name and name:lower()
+    local page = XML_PAGES[name]
+    if not page and not (name and (name:find("^utf%-?16") or name:find("^unicode") or name:find("^ucs%-2"))) then return nil end
+    if not utf8.len(text) then
+        local ok, decoded = pcall(native.text_decode, text, page or "ansi")
+        -- Old systems do not have the page of GB18030, whose usual characters are those of GBK.
+        if (not ok or not decoded) and name == "gb18030" then ok, decoded = pcall(native.text_decode, text, 936) end
+        if not ok or not decoded then error("cannot read XML in " .. name .. ": " .. tostring(decoded), 0) end
+        text = decoded
+    end
+    return (text:gsub("^(\239?\187?\191?%s*<%?xml[^>]-)%s+encoding%s*=%s*[\"'][^\"']+[\"']", "%1", 1))
+end
+
 -- Collect descendant elements in document order.
 --@param node table Element from xml.parse or xml.read.
 --@param name string|nil Element name to match, or nil for all elements.
@@ -750,7 +775,7 @@ local function registry(resolve, print, note, remaining)
                         return nil, "text: not valid " .. name
                     end
                     if name:find("^UTF%-8") then return util.valid_utf8(bytes) end
-                    return util.valid_utf8(native.text_decode(bytes, ({ GBK = 936, Big5 = 950 })[name] or "ansi"))
+                    return util.valid_utf8(native.text_decode(bytes, ({ GBK = 936, Big5 = 950, OEM = "oem" })[name] or "ansi"))
                 end
                 local page = codepage(encoding)
                 if not page then error("text: unknown encoding " .. tostring(encoding), 2) end
@@ -1054,12 +1079,12 @@ local function registry(resolve, print, note, remaining)
         xml = function()
             return {
                 -- Parse an XML document held in memory.
-                --@param text string UTF-8, UTF-16 or ISO-8859-1 XML without a DTD.
+                --@param text string XML without a DTD, in UTF-8, UTF-16 or the encoding that it names.
                 --@return table Root element {name, attrs, children, value}.
                 --@error Raises on malformed XML, a DTD or the 32 MiB limit.
                 parse = function(text)
                     if type(text) ~= "string" then error("xml.parse expects a string", 2) end
-                    return (native.xml_parse(text, false, true))
+                    return (native.xml_parse(xml_text(text) or text, false, true))
                 end,
                 -- Parse an XML file relative to the workspace while streaming it.
                 --@param path string File path.
@@ -1067,7 +1092,9 @@ local function registry(resolve, print, note, remaining)
                 --@effect Opens and closes the file.
                 --@error Raises on I/O errors, malformed XML, a DTD or the 32 MiB limit.
                 read = function(path)
-                    local file <close> = assert(native.fs_open_read(resolve(path)))
+                    local full = resolve(path)
+                    if xml_text(native.fs_read(full, 400) or "") then return (native.xml_parse(xml_text(assert(native.fs_read(full, 0x2000001))), false, true)) end
+                    local file <close> = assert(native.fs_open_read(full))
                     return (native.xml_parse(file, false, true))
                 end,
                 all = xml_all,

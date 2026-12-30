@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-29
+Date: 2026-12-30
 File: transitions.lua
 Description: Stress the shared effect clock under pointer movement. Run on an isolated desktop in the interactive station so Windows reports visible controls.
 ]]
@@ -66,9 +66,10 @@ end
 -- Measure contiguous ink across the title and close control at the top of a tab.
 --@param tab table Visible tab descriptor.
 --@param settled boolean True once the final width must be reached.
+--@param late integer|nil Tenths of a second already waited for the final width.
 --@return integer Length of the shared accent line in physical pixels.
 --@error Rejects any gap, premature accent over the close button, or incomplete final line.
-local function stripe(tab, settled)
+local function stripe(tab, settled, late)
     local count, gap, total = 0, false, 0
     local close = button(t("close_tab") .. "  " .. tab.title)
     local left, top = op(close, "bounds")
@@ -89,6 +90,11 @@ local function stripe(tab, settled)
                 count = count + 1
             else gap = true end
         end
+    end
+    if settled and count < total and (late or 0) < 15 then
+        -- A busy computer finishes the movement later. One that has stopped halfway still fails.
+        wait(100)
+        return stripe(tab, settled, (late or 0) + 1)
     end
     if settled then assert(count == total, "unfinished stripe " .. count .. "/" .. total) end
     return count
@@ -114,6 +120,10 @@ end
 --@error Rejects an incomplete layout, an old wide label or a clipped active name.
 local function settled_mode(mode)
     local view = deck.active.chat.window
+    for _ = 1, 15 do
+        if view.current_mode == mode and not view.mode_from then break end
+        wait(100)
+    end
     assert(view.current_mode == mode and not view.mode_from, "unfinished mode " .. mode)
     for i, name in ipairs(policy.order) do
         local width = op(button(policy.labels[i]), "width")

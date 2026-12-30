@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-26
+Date: 2026-12-30
 File: json.lua
 Description: Small JSON encoder and decoder for model protocols and public release responses. Arrays and objects created empty can be marked explicitly so they keep their JSON type.
 ]]
@@ -196,9 +196,10 @@ function M.decode(text)
     -- Raise a positioned decode error.
     --@param message string Description of the problem.
     --@return nil Does not return.
-    --@error Always raises the message with the byte offset.
+    --@error Always raises the message with the byte offset, and with the line in a text of several.
     local function fail(message)
-        error({ json = message .. " at byte " .. position }, 0)
+        local _, breaks = text:sub(1, position - 1):gsub("\n", "")
+        error({ json = message .. " at byte " .. position .. (breaks > 0 and ", line " .. breaks + 1 or "") }, 0)
     end
 
     -- Decode a string literal starting at the current position.
@@ -252,7 +253,11 @@ function M.decode(text)
         local start = position
         if text:sub(position, position) == "-" then position = position + 1 end
         local first, last = text:find("^[0-9]+", position)
-        if not first then fail("expected number") end
+        if not first then
+            local following = text:sub(position, position)
+            fail(following == "" and "unexpected end" or (following == "]" or following == "}") and "a comma stands before " .. following .. ", where a value is expected"
+                or "expected a value")
+        end
         if last > first and text:sub(first, first) == "0" then fail("leading zero") end
         position = last + 1
         if text:sub(position, position) == "." then
@@ -288,7 +293,7 @@ function M.decode(text)
             end
             while true do
                 skip()
-                if text:sub(position, position) ~= '"' then fail("expected key") end
+                if text:sub(position, position) ~= '"' then fail(text:sub(position, position) == "}" and "a comma stands before }, where a key is expected" or "expected a key in double quotes") end
                 local key = decode_string()
                 skip()
                 if text:sub(position, position) ~= ":" then fail("expected ':'") end

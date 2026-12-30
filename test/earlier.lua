@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-26
+Date: 2026-12-30
 File: earlier.lua
 Description: Verify that earlier messages inserted above a shown conversation give the same document as one complete layout, keep the reader's place and leave a running reply intact. Also measure the facts beside the chat title and the memory kept by text calls. Uses hidden controls and synthetic messages only.
 ]]
@@ -258,16 +258,17 @@ test("chat header facts fit their columns", function()
 end)
 
 -- Read the memory this test host has committed.
---@param none Identifies the host by its executable, which no other running program shares.
+--@param none Identifies the host by its executable, which no other running program shares. Windows names a program on a
+-- network drive by its share, so the part below the drive counts.
 --@return integer Committed bytes of the host, or of the largest copy when several are running.
 --@effect Collects unreachable Lua values first.
 --@error Raises when Windows reports no memory counters for the host.
 local function committed()
-    local path, most = assert(native.fs_exe_path()):lower(), nil
+    local path, most = assert(native.fs_exe_path()):lower():sub(3), nil
     collectgarbage()
     collectgarbage()
     for _, process in ipairs(assert(native.script_processes())) do
-        if process.path and process.path:lower() == path then most = math.max(most or 0, process.private or 0) end
+        if process.path and process.path:lower():sub(-#path) == path then most = math.max(most or 0, process.private or 0) end
     end
     return assert(most, "no memory counters for the test host")
 end

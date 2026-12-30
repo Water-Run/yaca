@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-29
+Date: 2026-12-30
 File: window.lua
 Description: Outer window commands and independent chat pages with a welcome view, RichEdit transcript, workspace, mode buttons and a task editor.
 ]]
@@ -414,7 +414,7 @@ function M.create(tab, handlers)
     --@return nil No return value.
     --@effect Delegates to the controller's checked document actions.
     local function activate(event)
-        handlers.recent(event.id == self.folder_list, native.ui_index(event.id))
+        handlers.recent(event.id == self.folder_list, event)
     end
     kit.on(self.recent_list, "activate", activate)
     kit.on(self.folder_list, "activate", activate)

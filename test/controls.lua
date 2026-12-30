@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-29
+Date: 2026-12-30
 File: controls.lua
 Description: Operate every visible control of the settings, lists and tools of the real program: buttons, check boxes, drop-down fields, lists with their context menus and text fields. No control may raise an internal error, block the window or damage the configuration and the saved conversations.
 ]]
@@ -168,7 +168,7 @@ end
 --@error Raises with the name of the log file that holds an internal error.
 local function clean(data)
     for _, entry in ipairs(native.fs_list(util.join(data, "LOG")) or {}) do
-        local text = native.fs_read(util.join(data, "LOG", entry.name)) or ""
+        local text = native.fs_read(util.join(data, "LOG\\" .. entry.name)) or ""
         assert(not text:find("ui_error", 1, true), "internal error recorded in " .. entry.name .. ": "
             .. (text:match("[^\r\n]*ui_error[^\r\n]*") or ""):sub(1, 400))
     end

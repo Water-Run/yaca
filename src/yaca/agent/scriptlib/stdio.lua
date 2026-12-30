@@ -1,12 +1,13 @@
 --[[
 Author: WaterRun
-Date: 2026-12-26
+Date: 2026-12-30
 File: stdio.lua
 Description: The io and os tables of the lua tool. The standard ones take file names and commands in the ANSI code page, while scripts, tool results and every other helper use UTF-8, so a Chinese file name could not be opened. These accept UTF-8 names relative to the workspace and otherwise behave like the originals.
 ]]
 
 local native = require("yaca.native")
 local codec = require("yaca.text")
+local util = require("yaca.util")
 local M = {}
 
 -- Convert a command to the code page in which the C library passes it on.
@@ -19,9 +20,12 @@ end
 -- Build both tables for one script.
 --@param resolve function Turns a relative or absolute UTF-8 path, or an entry of fs.list, into an absolute path and the
 -- path as given. Raises for anything else, so that a missing name never stands for the workspace.
+--@param opened function|nil Called with the absolute path of every file that was opened for reading.
+--@param noted function|nil Called with the name of the function and the results of a failure, which it returns.
+--@param refused function|nil Called with a command line; returns the reason why it must not run, or nil.
 --@return table Replacement for io.
 --@return table Replacement for os.
-function M.new(resolve)
+function M.new(resolve, opened, noted, refused)
     local input, system = {}, {}
     for name, value in pairs(io) do input[name] = value end
     for name, value in pairs(os) do system[name] = value end
@@ -37,7 +41,12 @@ function M.new(resolve)
     function input.open(path, mode)
         local full, given = resolve(path)
         local file, reason, code = native.fs_open(full, mode or "r")
-        if not file then return nil, given .. ": " .. tostring(reason), code end
+        if not file then
+            reason = given .. ": " .. tostring(reason)
+            if noted then noted("io.open", nil, reason) end
+            return nil, reason, code
+        end
+        if opened and (mode or "r"):find("^r") then opened(full) end
         return file
     end
 
@@ -92,13 +101,28 @@ function M.new(resolve)
     --@return file*|nil Pipe.
     --@return string|nil Failure reason.
     --@effect Starts a process.
-    function input.popen(command, mode) return io.popen(ansi(command), mode) end
+    function input.popen(command, mode)
+        local reason = refused and type(command) == "string" and refused(command)
+        if reason then
+            if noted then return noted("io.popen", nil, reason) end
+            return nil, reason
+        end
+        return io.popen(ansi(command), mode)
+    end
 
     -- Run a command and wait for it.
     --@param command string|nil Command line in UTF-8.
     --@return any Results of the standard function.
+    --@return string|nil Reason when the command was refused.
     --@effect Starts a process.
-    function system.execute(command) return os.execute(ansi(command)) end
+    function system.execute(command)
+        local reason = refused and type(command) == "string" and refused(command)
+        if reason then
+            if noted then return noted("os.execute", nil, reason) end
+            return nil, reason
+        end
+        return os.execute(ansi(command))
+    end
 
     -- Delete a file or an empty folder.
     --@param path string|table Relative or absolute path, or an entry of fs.list.
@@ -127,12 +151,19 @@ function M.new(resolve)
         return true
     end
 
+    -- Name a file that does not exist yet. The function of the C library names one in the root of the drive.
+    --@param none No arguments.
+    --@return string Absolute path in the folder for temporary files.
+    function system.tmpname()
+        local folder = native.env_get("TEMP") or native.env_get("TMP") or util.join(native.env_get("SystemRoot") or "C:\\Windows", "Temp")
+        return util.join(folder, "lua" .. util.hex(native.random_bytes(6)) .. ".tmp")
+    end
+
     -- Read an environment variable as UTF-8, so that a path from it can be used with every helper.
     --@param name string Variable name.
     --@return string|nil Value, or nil when it is not set.
     function system.getenv(name)
-        local value = os.getenv(name)
-        return value and (utf8.len(value) and value or codec.decode(value, "ANSI") or value)
+        return native.env_get(name)
     end
 
     return input, system

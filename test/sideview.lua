@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-13
+Date: 2026-12-30
 File: sideview.lua
 Description: Exercise the independent side-question window using keyboard submission, bounded answer navigation and unsent drafts while the owner remains interactive.
 ]]
@@ -131,7 +131,10 @@ for _, language in ipairs({ "zh", "en" }) do
         assert(op(draft, "focus") == 1, "keyboard focus lost at the beginning of the history")
         op(draft, "text", "SIDE_DRAFT")
         f.menu(main, 1001)
-        assert(not f.find(0, "YacaWindow", caption))
+        -- The companion belongs to the chat it was opened for.
+        --@param none Uses the caption of the companion.
+        --@return boolean True once it is hidden.
+        f.until_ready(function() return not f.find(0, "YacaWindow", caption) end, "new chat without the companion")
         f.menu(main, 1008)
         assert(f.control(nil, nil, caption) == side and op(draft, "text") == "SIDE_DRAFT")
         op(draft, "text", "")

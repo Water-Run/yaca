@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-29
+Date: 2026-12-30
 File: agent_loop.lua
 Description: Drives the actual agent scheduler, permission checks and on-disk sessions against deterministic model decisions, including interrupted and redirected turns.
 ]]
@@ -108,6 +108,22 @@ local function call(id, name, arguments)
     return { id = id, name = name, arguments = arguments }
 end
 
+-- A function used without the name of its library leads to that library.
+--@param none Uses the notes for scripts.
+--@return nil No return value.
+--@error Raises when the library is not named or a method or a function of another library is taken for one of its own.
+test("functions without their library", function()
+    local notes = tools.reference("print(read('a.zip', 'b'))", "lua:1: attempt to call a nil value (global 'read')")
+    assert(notes:find("read belongs to a library: ", 1, true) and notes:find("archive.read", 1, true) and notes:find("fs.read", 1, true), notes)
+    assert(not notes:find("text.read", 1, true), notes)
+    notes = tools.reference("exec('x')", "lua:1: attempt to call a nil value (global 'exec')")
+    assert(not notes:find("sqlite.exec", 1, true), notes)
+    notes = tools.reference("local t = fs.read('sales.csv') split(t)", "lua:1: attempt to index a nil value")
+    assert(notes:find("[usage] csv: parse(", 1, true), notes)
+    assert(not tools.reference("csv.parse(fs.read('sales.csv'))", "lua:1: x"):find("[usage] csv", 1, true))
+    equal(tools.reference("nothing_like_it()", "lua:1: attempt to call a nil value (global 'nothing_like_it')"), "")
+end)
+
 -- Check the same schemas used by the live dispatcher before showing an approval.
 --@param none No arguments.
 --@return nil No return value.
@@ -145,6 +161,9 @@ test("tool schema validation", function()
     assert(not tools.arguments(tools.write, '{"path":"a","content":"b","mode":"append","append":false}'))
     local _, reason = tools.arguments(tools.write, '{"path":"a","content":"b","mode":"x"}')
     equal(reason, "Unknown argument: mode. write takes path, content, append, encoding.")
+    _, reason = tools.arguments(tools.edit, '{"path":"a","old":"b","new":"c","regex":true}')
+    assert(reason:find("^Unknown argument: regex%. edit takes ") and reason:find("whole = true", 1, true), reason)
+    assert(tools.arguments(tools.edit, '{"path":"a","old":"b","new":"c","regex":false}').regex == nil)
     assert(tools.arguments(tools.search, '{"query":"a","mode":"name"}').mode == "name")
     local mixed = { tool_calls = { call("a", "lua", '{"command":"return 1"}'), call("b", "exec", '{"command":"ver"}'),
         call("c", "nothing", '{"command":"x"}'), call("d", "exec", '{"command":'), call("e", "write", '{"mode":"append"}') } }
@@ -725,7 +744,8 @@ test("agent waits for a held conversation file", function()
     assert(not agent.running and agent.save_failed and agent.session.unsaved)
     assert(not table.concat(agent.ui.notices, " "):find("stopped", 1, true))
     assert(sessions.held("Context replace failed (Windows 5)") and sessions.held("replace failed (Windows error 32): x"))
-    assert(not sessions.held("Context replace failed (Windows 112)") and not sessions.held(nil))
+    assert(sessions.held("Context replace failed (Windows 32): " .. native.text_error(32)))
+    assert(not sessions.held("Context replace failed (Windows 112): " .. native.text_error(112)) and not sessions.held(nil))
 end)
 
 -- A late tool-bearing reply must not run after the user redirected the request.
@@ -859,6 +879,80 @@ test("agent retry budget", function()
     equal(#agent.session.messages, 1)
     equal(agent.ui.errors[1], "HTTP 503")
     assert(loop.can_resume(agent) and not agent.retry and not agent.retry_due)
+end)
+
+-- A work folder on a server that is away for a while does not end the task.
+--@param none Imitates a network folder that disappears during a tool.
+--@return nil No return value.
+--@effect Replaces two native functions for its duration and wakes each timer at once.
+--@error Raises when the task ends while it could wait, does not stop at once or waits for a local folder.
+test("agent waits for a network folder", function()
+    local identity, remote, answers, list = native.fs_identity, native.fs_remote, native.fs_answers, tools.list.run
+    local away, network, asked = false, true, 0
+    -- Answer for the work folder like a server that comes and goes.
+    --@param path string Folder.
+    --@return string|nil Identity, nil while the server is away.
+    --@return string|nil Diagnostic.
+    --@effect Counts the questions.
+    native.fs_identity = function(path)
+        if path == root then asked = asked + 1 if away then return nil, "identify failed (Windows error 53)" end end
+        return identity(path)
+    end
+    -- Declare the work folder to be on the network.
+    --@param path string Any path.
+    --@return boolean Whether this case is about a server.
+    native.fs_remote = function(path) return network end
+    -- Tell whether the server answers.
+    --@param path string Any path.
+    --@return boolean False while it is away.
+    native.fs_answers = function(path) return not (path:find("^\\\\gone") and true) end
+    -- Lose the server during the first call.
+    --@param ... any Tool context and arguments.
+    --@return string Listing.
+    --@return boolean Always false.
+    --@effect Takes the server away.
+    tools.list.run = function(...) away = true return "listing", false end
+    -- Run the cases while the functions are replaced.
+    --@param none Uses the replaced functions.
+    --@return nil No return value.
+    --@error Raises at the first wrong outcome.
+    local function cases()
+        local agent = fixture()
+        decisions, requests = { reply(call("a", "list", "{}")), reply() }, {}
+        assert(loop.submit(agent, "work on the server"))
+        for _ = 1, 12 do assert(agent.retry and #requests == 1) agent.retry() end
+        away = false
+        agent.retry()
+        assert(not agent.running and #requests == 2 and #agent.ui.errors == 0 and agent.session.state == "done")
+        equal(select(2, table.concat(agent.ui.notices, " "):gsub("folder_away", "")), 1)
+        -- Stop ends the wait at once. An answer from the user is not lost, either.
+        agent = fixture()
+        decisions, requests = { reply(call("a", "list", "{}")), reply() }, {}
+        assert(loop.submit(agent, "stop me") and agent.retry)
+        loop.cancel(agent)
+        assert(not agent.running and #requests == 1 and #agent.ui.errors == 0)
+        equal(agent.session.state, "stopped")
+        -- A local folder that is gone ends the task as before.
+        agent, network, away = fixture(), false, false
+        decisions, requests = { reply(call("a", "list", "{}")), reply() }, {}
+        assert(loop.submit(agent, "stick") and not agent.running and #agent.ui.errors == 1)
+        -- A chat that was opened while its folder was away can go on once it is back.
+        away = true
+        agent = fixture()
+        assert(not agent.workspace_identity and not loop.available(agent))
+        away = false
+        decisions, requests = { reply() }, {}
+        assert(loop.available(agent) and loop.submit(agent, "back again") and #requests == 1)
+        -- A path on another server that is away is refused before anything waits for it.
+        agent = fixture()
+        decisions, requests = { reply(call("a", "read", '{"path":"\\\\\\\\gone\\\\logs\\\\a.log"}')), reply() }, {}
+        assert(loop.submit(agent, "other server"))
+        local result = agent.session.messages[3]
+        assert(result.is_error and result.content:find("does not answer", 1, true), result.content)
+    end
+    local ok, why = xpcall(cases, debug.traceback)
+    native.fs_identity, native.fs_remote, native.fs_answers, tools.list.run = identity, remote, answers, list
+    assert(ok, why)
 end)
 
 -- A task that has already made progress waits out an outage of up to half an hour.
@@ -1258,6 +1352,26 @@ test("agent recovers from a context overflow", function()
     assert(loop.submit(agent, "short"))
     equal(#requests, 2)
     equal(#agent.ui.errors, 1)
+    -- When yaca itself finds that a request does not fit, no service has refused anything. Another summary would fail like the first.
+    local i18n = require("yaca.i18n")
+    local language = i18n.language
+    for _, choice in ipairs({ "en", "zh" }) do
+        i18n.choose(choice, 0)
+        local long = sessions.new(root)
+        for index = 1, 6 do
+            long.messages[index * 2 - 1] = { role = "user", content = "question " .. index }
+            long.messages[index * 2] = { role = "assistant", content = string.rep("answer ", 5400) }
+        end
+        agent = fixture(long)
+        agent.settings.context_window = 8192
+        decisions, requests = {}, {}
+        for index = 1, 9 do decisions[index] = { fail = "HTTP 400: no" } end
+        assert(loop.submit(agent, "too long"))
+        local count, notices = #requests, table.concat(agent.ui.notices, " ")
+        i18n.choose(language, 0)
+        assert(select(2, notices:gsub("compact_failed", "")) == 1 and not notices:find("compacting_full", 1, true), notices)
+        assert(#agent.ui.errors == 1 and agent.ui.errors[1]:find("8192", 1, true) and count <= 2, count .. tostring(agent.ui.errors[1]))
+    end
 end)
 
 -- Without a summary the oldest results shrink first, so a long task can still go on.

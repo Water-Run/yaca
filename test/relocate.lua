@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-29
+Date: 2026-12-30
 File: relocate.lua
 Description: Restart the real program for good and go on in the new process: with an open conversation, with the data moved to another folder and back, and with all settings restored to their defaults. Conversations must survive each of them.
 ]]
@@ -8,6 +8,7 @@ Description: Restart the real program for good and go on in the new process: wit
 package.path = "src/?.lua;" .. package.path
 local native = require("yaca.native")
 local f = require("test.fixture")
+local i18n = require("yaca.i18n")
 local sessions = require("yaca.sessions")
 local util = require("yaca.util")
 local op = f.op
@@ -51,12 +52,13 @@ local function another(main)
     end, "a new chat in front")
 end
 
--- Confirm the message box in front.
+-- Answer the message box in front.
 --@param expected string Known fragment of its text.
---@return nil No return value.
---@effect Answers with Yes.
+--@param button integer|nil Command of the button, Yes by default.
+--@return integer Native handle of the box.
+--@effect Presses the button.
 --@error Raises for another text.
-local function agree(expected)
+local function agree(expected, button)
     local box = f.control(nil, "#32770")
     local text = {}
     for _, child in ipairs(op(box, "children")) do
@@ -64,7 +66,8 @@ local function agree(expected)
     end
     text = table.concat(text, " ")
     assert(text:find(expected, 1, true), text)
-    op(box, "menu", 6)
+    op(box, "menu", button or 6)
+    return box
 end
 
 -- Find entries of a folder by the beginning of their names.
@@ -99,6 +102,9 @@ end
 --@error Raises when the conversation is not open again or its history is missing from the next request.
 f.case("Restart with a conversation", function(root, data)
     f.configure(data, f.wire.listen(), "openai", "en")
+    -- A downloaded program carries this mark. The shell asks about it at every start. FAT disks have no place for it.
+    local mark = io.open(util.join(root, "yaca.exe:Zone.Identifier"), "wb")
+    if mark then mark:write("[ZoneTransfer]\r\nZoneId=3\r\n") mark:close() end
     f.start(root, root)
     talk(f.control(nil, nil, "New chat  -  yaca"), "Remember 4711", "NOTED_4711")
     op(f.control(), "menu", 1029)
@@ -182,4 +188,78 @@ f.case("Defaults restored", function(root, data)
     -- By default the program stays in the notification area when its window is closed.
     op(main, "menu", 1005)
     f.exit(0)
+end)
+
+-- Start while the chosen data folder is away, as with a network drive that is not connected yet. An empty program would
+-- look as if everything had been lost.
+--@param root string Private folder that holds the program copy.
+--@param data string Private data folder.
+--@return nil No return value.
+--@effect Keeps the data below a drive letter that exists only for the last part. Removes the letter.
+--@error Raises when the program starts without a question, touches another folder or does not find the data again.
+f.case("Data folder that comes later", function(root, data)
+    f.configure(data, f.wire.listen(), "openai", "en")
+    f.session(data, root, "Kept elsewhere")
+    i18n.choose("auto", native.sys_info().ui_language)
+    local letter
+    for code = 89, 71, -1 do
+        if not native.fs_stat(string.char(code) .. ":\\") then letter = string.char(code) .. ":" break end
+    end
+    assert(letter, "no free drive letter")
+    local kept, own = letter .. "\\kept", util.join(assert(native.fs_known("local_appdata")), "yaca")
+    assert(native.fs_rename(data, root .. "\\kept") and native.fs_write(root .. "\\yaca-data.txt", kept .. "\r\n"))
+    local before = native.fs_stat(own) ~= nil
+    -- Read the question up to the first path, and fail when the program opens without it.
+    --@param button integer Command of the button to press.
+    --@return nil No return value.
+    --@effect Answers the question and waits until it is closed.
+    --@error Raises for a window without a question.
+    local function asked(button)
+        -- Look for the question and for a window that came instead.
+        --@param none Uses the private frame.
+        --@return boolean True once the question is there.
+        f.until_ready(function()
+            assert(not f.find(0, "YacaWindow"), "started without the chosen data folder and without a question")
+            return f.find(0, "#32770") ~= nil
+        end, "question about the data folder")
+        local box = agree(i18n.t("data_away", kept, own):match("^[^\n]+"), button)
+        -- Cancel ends the program at once.
+        if button == 2 then return end
+        -- Wait until this question is gone.
+        --@param none Captures the box.
+        --@return boolean True once it is closed.
+        f.until_ready(function() return not op(box, "exists") end, "answered question")
+    end
+    f.start(root, root)
+    asked(2)
+    f.exit(0)
+    f.start(root, root)
+    asked(6)
+    asked(6)
+    f.control(nil, "#32770")
+    assert(os.execute('subst ' .. letter .. ' "' .. root .. '" >nul 2>nul'))
+    -- Open the program with its data and leave it again.
+    --@param none Captures the letter and the folders.
+    --@return nil No return value.
+    --@error Raises when the conversation is not there.
+    local fine, err = pcall(function()
+        asked(6)
+        local main = f.control(nil, nil, "New chat  -  yaca")
+        local list = f.control(f.control(main, nil, "Navigation"), "ListBox")
+        -- Look for the row of the old conversation.
+        --@param none Uses the navigation list.
+        --@return boolean True once it is listed.
+        f.until_ready(function() return op(list, "count") == 1 end, "old conversation")
+        op(list, "row", 1)
+        -- Wait until it is open.
+        --@param none Uses the title of the main window.
+        --@return boolean True once it shows the old conversation.
+        f.until_ready(function() return op(main, "text"):find("Kept elsewhere", 1, true) end, "old conversation in front")
+        op(main, "menu", 1005)
+        f.exit(0)
+    end)
+    os.execute("subst " .. letter .. " /d >nul 2>nul")
+    assert(fine, err)
+    holds(root .. "\\kept", "Kept elsewhere")
+    assert((native.fs_stat(own) ~= nil) == before, "a second data folder was created")
 end)

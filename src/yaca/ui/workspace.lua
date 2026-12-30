@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-14
+Date: 2026-12-30
 File: workspace.lua
 Description: An Explorer-style workspace picker. Drives, common places and existing workspaces on the left; the folders of the current location on the right; back, forward and up above them. Browsing never registers anything, and results from superseded requests are ignored.
 ]]
@@ -238,7 +238,7 @@ function M.show(tab, app, initial, scan)
                     flags[#flags + 1] = group and #group.items > 0 and ICON.folder_chats or ICON.folder
                 end
             end
-            kit.items(folders, names, 0, flags)
+            kit.items(folders, names, 0, flags, children)
             native.ui_show(folders, #children > 0)
             native.ui_show(empty, #children == 0)
             mark_side(path)
@@ -277,7 +277,7 @@ function M.show(tab, app, initial, scan)
     --@return nil No return value.
     --@effect Updates the destination without issuing another disk read.
     kit.on(folders, "select", function(event)
-        local child = children and children[native.ui_index(folders)]
+        local child = kit.record(event)
         if child then display(child) status(t("workspace_target", child)) return end
         -- A click on the empty area clears the selection; the destination returns to the folder on screen.
         if current then display(current) status(t("workspace_target", current)) end
@@ -287,7 +287,7 @@ function M.show(tab, app, initial, scan)
     --@return nil No return value.
     --@effect Changes the browsing level only.
     kit.on(folders, "activate", function(event)
-        local child = children and children[native.ui_index(folders)]
+        local child = kit.record(event)
         if child then visit(child, false) end
     end)
     -- Jump to a drive, place or workspace from the left pane.

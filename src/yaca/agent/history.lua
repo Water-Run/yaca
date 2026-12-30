@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-29
+Date: 2026-12-30
 File: history.lua
 Description: Keeps each assistant tool batch paired with its results, including on disk during execution and after reopening an interrupted conversation.
 ]]
@@ -144,46 +144,82 @@ local function pace(steps, began, now)
     return string.format("\n\n[yaca: %d steps%s since the user's message. Compare what was asked with what exists by now. "
         .. "If something was to be made and there is no version of it that runs yet, make a simple complete one next from what is known and "
         .. "refine it afterwards. If the question can be answered, answer it. If one obstacle has taken many of these steps, leave it out or go around it "
-        .. "and name it in the answer. Otherwise go on. Keep writing in the language of the user.]", steps, minutes > 0 and " and " .. minutes .. " minutes" or "")
+        .. "and name it in the answer. Otherwise go on. Keep writing in {language}.]", steps, minutes > 0 and " and " .. minutes .. " minutes" or "")
+end
+
+-- Name the language in which the user writes. The reminders are English, and a small model that only reads "in the
+-- language of the user" at times goes on in English after them.
+--@param text any Content of a message of the user.
+--@return string Language, or a general phrase where the letters do not show it or another one is asked for.
+local function spoken(text)
+    text = type(text) == "string" and text or ""
+    -- The question stands at the beginning or at the end of what was pasted.
+    if #text > 4000 then text = text:sub(1, 2000) .. " " .. text:sub(-2000) end
+    local general = "the language of the user"
+    if text:lower():find("english", 1, true) or text:find("英文", 1, true) or text:find("英语", 1, true) then return general end
+    local _, han = text:gsub("[\228-\233][\128-\191][\128-\191]", "")
+    local _, kana = text:gsub("\227[\129-\131][\128-\191]", "")
+    local _, hangul = text:gsub("[\235\236][\128-\191][\128-\191]", "")
+    -- A path in Chinese does not make an English request a Chinese one. Neither do paths and file names count as English.
+    local _, words = text:gsub("[%w_%-]*[\\/.:][\\/%w_][%w_%-.:\\/()]*", " "):gsub("%a%a+", "")
+    if math.max(han, kana, hangul) < math.max(2, words) then return general end
+    return hangul > han and hangul > kana and "Korean" or kana * 4 > han and "Japanese" or "Chinese"
+end
+
+-- Tell whether a remark is plain English although the user writes in other letters. A small model that has slipped once
+-- mostly stays there until the end of the turn.
+--@param text any Text beside the calls of the model.
+--@param language string Language of the user as spoken names it.
+--@return boolean True for a sentence without a single letter of that language. Names, paths and code do not count.
+local function strayed(text, language)
+    if type(text) ~= "string" or #text > 4000 or not ("Chinese Japanese Korean"):find(language, 1, true) then return false end
+    text = text:gsub("```.-```", " "):gsub("`[^`]*`", " "):gsub("[%w_%-]*[\\/.:][\\/%w_][%w_%-.:\\/()]*", " ")
+    local _, words = text:gsub("%a%a+", "")
+    return words >= 5 and not text:find("[\227-\236][\128-\191][\128-\191]")
 end
 
 -- Add the reminders of a working style and of the steps already taken to a request. They depend on nothing but the messages before them, so earlier
 -- turns keep the text that the service has already cached.
 --@param messages table Ordered model messages, which stay as they are.
---@param remark string Text for the end of each message of the user, summaries left out.
+--@param remark string Text for the end of each message of the user, summaries left out. In all these texts {language}
+-- stands for the language of that message.
 --@param missing string|nil Text for the last result of calls that came without the text the style asks for.
 --@param wanted string|nil Lua pattern of that text, by default any word.
 --@param first boolean|nil True when only the first calls of a turn need it.
 --@return table Wire view that shares all other messages with the input.
 --@return integer Bytes added.
 function M.remark(messages, remark, missing, wanted, first)
-    local view, added = {}, 0
+    local view, added, language = {}, 0, spoken()
     -- Replace one message by a copy with more text.
     --@param index integer Position of the message.
     --@param text string Text for its end.
     --@return nil No return value.
     --@effect Changes the view and counts the bytes.
     local function extend(index, text)
+        text = text:gsub("{language}", language)
         local copy = {}
         for key, value in pairs(messages[index]) do copy[key] = value end
         copy.content, added = M.model_text(messages[index]) .. text, added + #text
         view[index] = copy
     end
-    local silent, fresh, steps, began = false, false, 0, nil
+    local silent, fresh, steps, began, slipped = false, false, 0, nil, false
     for index, message in ipairs(messages) do
         view[index] = message
         if message.role == "user" then
             fresh, steps = true, 0
             began = message.at
             -- A summary of earlier turns is not something the user said.
-            if not message.summary then extend(index, remark) end
+            if not message.summary then
+                language = spoken(message.content)
+                extend(index, remark)
+            end
         elseif message.role == "assistant" then
             silent = missing and (fresh or not first) and #(message.tool_calls or {}) > 0 and not (message.content or ""):find(wanted or "%S")
-            fresh = false
+            fresh, slipped = false, strayed(message.content, language)
             if #(message.tool_calls or {}) > 0 then steps = steps + 1 end
         elseif not messages[index + 1] or messages[index + 1].role ~= "tool" then
-            local text = (silent and missing or "") .. (steps > 0 and steps % M.PACE == 0 and pace(steps, began, message.at) or "")
-            silent = false
+            local text = (silent and missing or slipped and "\n\n[yaca: the user reads {language}. Write the next remarks and the answer in it.]" or "") .. (steps > 0 and steps % M.PACE == 0 and pace(steps, began, message.at) or "")
+            silent, slipped = false, false
             if text ~= "" then extend(index, text) end
         end
     end

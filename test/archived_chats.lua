@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-26
+Date: 2026-12-30
 File: archived_chats.lua
 Description: Archive, find, reopen and restore a conversation in the packaged program, check that an archived one is locked and a running one stays, and count archived chats when a workspace is removed. Uses synthetic conversations on a private desktop.
 ]]
@@ -164,5 +164,55 @@ f.case("Archive and restore", function(root, data)
     f.until_ready(function() return not op(box, "exists") end, "confirmation closed")
     assert(#sessions.list(data) == 4)
     op(main, "close")
+    f.exit(0)
+end)
+
+-- Look through many old conversations. Each opens in a tab, and the oldest idle ones have to make room by themselves.
+--@param root string Test installation and workspace.
+--@param data string Disposable profile.
+--@return nil No return value.
+--@effect Saves twenty conversations, opens each from the list and then the settings.
+--@error Raises when a conversation or the settings do not open or a tab with a draft is closed.
+f.case("Many open chats", function(root, data)
+    f.configure(data, f.wire.listen(), "openai", "en", "[Sound]\r\nEnabled=0\r\n")
+    local ini = native.fs_read(data .. "\\config.ini"):gsub("%[Interface%]\r\n", "%0RecentCount=40\r\n")
+    assert(native.fs_write(data .. "\\config.ini", ini))
+    for i = 1, 20 do f.session(data, root, ("Old case %02d"):format(i)) end
+    f.start(root, root)
+    local main = f.control(nil, nil, "New chat  -  yaca")
+    local list = f.control(f.control(main, nil, "Navigation"), "ListBox")
+    -- Wait for the complete list.
+    --@param none Captures the list.
+    --@return boolean True with all conversations.
+    f.until_ready(function() return op(list, "count") == 20 end, "20 listed chats")
+    -- Open one row and wait until its conversation is in front.
+    --@param row integer One-based row.
+    --@return integer Editor of the conversation.
+    --@error Raises when a message box or another conversation is in front.
+    local function open(row)
+        local before = op(main, "text")
+        op(list, "pick", row)
+        -- Look for another title.
+        --@param none Captures the previous title.
+        --@return boolean True once another conversation is in front.
+        f.until_ready(function()
+            assert(not f.find(0, "#32770"), "a message instead of conversation " .. row)
+            return op(main, "text") ~= before
+        end, "conversation " .. row)
+        return f.control(main, "Edit")
+    end
+    local field = open(1)
+    op(field, "text", "Not sent yet")
+    for row = 2, 20 do open(row) end
+    -- The first words of a draft refill the list, which must not swallow a click that follows at once.
+    for turn = 1, 24 do
+        op(f.control(main, "Edit"), "text", "Draft " .. turn)
+        op(f.control(main, "Edit"), "text", "")
+        open(turn % 5 + 2)
+    end
+    f.close(main, f.menu(main, 1206, "General"))
+    assert(open(1) == field and op(field, "text") == "Not sent yet", "the tab with a draft was closed")
+    op(field, "text", "")
+    op(main, "menu", 1005)
     f.exit(0)
 end)

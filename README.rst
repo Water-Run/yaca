@@ -10,7 +10,7 @@ yaca 1.0
 
 :Status:    In development. Target qualification pending.
 :Platforms: Windows 2000 through Windows 11, one 32-bit executable
-:Size:      About 7.1 MB
+:Size:      About 7.2 MB
 :License:   GNU General Public License v3.0 (GPL-3.0)
 :Copyright: © 2026 WaterRun
 
@@ -35,7 +35,7 @@ Windows machine needs attention.
 That's what yaca is for. As befits a program with a name like Yet
 Another Coding Agent, it's designed to run on versions of Windows
 going all the way back to Windows 2000. Everything fits in a single
-7.1 MB executable, down to the TLS library and root certificates for
+7.2 MB executable, down to the TLS library and root certificates for
 HTTPS. Double-click ``yaca.exe``, set up a model and you're ready to
 go. You can easily carry a copy on a USB drive.
 
@@ -55,7 +55,7 @@ Then there's **Readonly**, **Yolo** (in practice, probably the one
 you'll use most, at your own risk) and **User**, where you set the rules
 yourself.
 
-There's still room in those 7.1 MB for a full Markdown renderer, a
+There's still room in those 7.2 MB for a full Markdown renderer, a
 workspace tree, an archive extractor, a Git repository viewer, side
 questions (``/btw``), animation, notification sounds and even an illustrated
 manual.
@@ -90,6 +90,7 @@ Storage        A writable folder with room for settings and conversations.
 Model          An OpenAI-compatible or Anthropic Messages service with
                streaming and tool calls.
 Connection     Access to the service, directly or through an HTTP proxy.
+               The proxy settings of Windows apply by default.
 =============  =============================================================
 
 For recovery work in Windows PE, use an image that can run 32-bit x86
@@ -310,13 +311,22 @@ Max output       Token limit for one reply, including reasoning. With 0,
                  Anthropic protocol uses 64,000 for Claude 4.5 and later
                  and 8,192 for other models.
 Timeout          Seconds to wait for a response. The default is 300.
-HTTP proxy       For example ``127.0.0.1:7890``. Leave blank to connect
-                 directly.
+HTTP proxy       For example ``127.0.0.1:7890``. Leave blank to use the
+                 proxy settings of Windows, or enter ``direct`` to connect
+                 without a proxy.
 ===============  ===========================================================
 
 .. image:: docs/screens/en/options.png
    :alt: Context length, maximum output, timeout and HTTP proxy settings
    :align: center
+
+The proxy settings of Windows may include an automatic configuration script.
+Addresses on this computer and in the local network are always reached
+directly. If the proxy named in those settings does not answer, yaca connects
+without it. A company proxy that accepts the Windows account needs no further
+entry. For one that wants an account of its own, write
+``name:password@host:port``; the password is stored as plain text in the
+configuration file. SOCKS proxies are not supported.
 
 **Default reasoning** applies to new chats. A level selected in a chat
 is saved with that chat. If you change the model, yaca picks a
@@ -368,6 +378,11 @@ press ``Ctrl+Shift+O`` in yaca to choose it, or run this command.
 If you don't specify a workspace, yaca uses the last one. If that folder
 no longer exists, it uses your profile folder. Changing the workspace
 after a chat has begun starts a new chat.
+
+A shared folder such as ``\\server\web`` can also be the workspace.
+Commands that run there see it under a temporary drive letter, which yaca
+removes when it exits. If the connection fails during a task, yaca waits
+up to about 30 minutes for it and then goes on.
 
 4.2 Read the log
 ~~~~~~~~~~~~~~~~
@@ -927,6 +942,8 @@ closes it, and you can drag them into a different order. Each chat has
 its own workspace, model, reasoning level, permission mode and draft. A
 chat with no messages leaves no history when closed. If nothing has been
 typed in it either, it closes by itself when you switch to another chat.
+When there are too many tabs, idle chats that you haven't looked at for
+longest close first. Open them again from the list.
 
 The tree on the left lists chats by folder. Folders in between that hold
 nothing else share a row with the next one, for example
@@ -1152,6 +1169,10 @@ At startup yaca looks in turn for the folder given with ``--data``,
 ``__yaca__``, the folder named in ``yaca-data.txt`` and the local user
 folder. Choose **File > Open data folder** to see which one is in use.
 
+If the folder named in ``yaca-data.txt`` cannot be used at startup, for
+example because the network is not connected yet, yaca asks whether to check
+again, to use the local user folder this time or to exit.
+
 ``--data`` applies to a single run.
 
 .. code:: bat
@@ -1295,6 +1316,8 @@ Model required                Enter the endpoint, model and any required key,
 ``cannot connect``            Check the port, the service and any proxy.
                               For a remote model, check the host address.
 ``certificate check failed``  Check the system clock and the certificate.
+                              If your company issues its own, its authority
+                              must be trusted in Windows.
 Saved key reported damaged    Choose **Edit** and **Replace key**, then enter
                               the API key again.
 Unable to change files        Check that the model supports tool calls, the

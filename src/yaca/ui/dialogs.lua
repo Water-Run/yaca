@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-27
+Date: 2026-12-30
 File: dialogs.lua
 Description: Application property pages, model and connection settings with a live connection test, the searchable conversation picker and standalone settings dialogs.
 ]]
@@ -245,7 +245,7 @@ function M.settings(owner, settings, on_saved, navigate)
         local input = property(f[1], f[2], "edit", { text = tostring(settings[f[1]]) })
         kit.number(form, input, f[1], t(f[2]), defaults[f[1]])
     end
-    local proxy = property("proxy", "proxy", "edit", { text = settings.proxy })
+    local proxy = property("proxy", "proxy", "edit", { text = settings.proxy, tip = t("proxy_tip") })
     local password = property("password", "key_required", "edit", { password = true, eye = true })
     local repeat_key = property("confirmation", "key_repeat", "edit", { password = true, eye = true })
     local reminder = property("hint", "key_hint", "edit", { text = settings.key_hint or "" })
@@ -929,7 +929,7 @@ function M.open_session(owner, app, marked)
             rows[index], signals[index] = navigation.row(app, item, false)
             if selected and selected.id == item.id then active = index end
         end
-        kit.items(results, rows, active, signals)
+        kit.items(results, rows, active, signals, filtered)
         selection()
     end
     -- Reuse cached headers when activity changes and fetch new headers when reactivating the page.
@@ -973,13 +973,13 @@ function M.open_session(owner, app, marked)
     --@param event table Context request and row.
     --@return nil No return value.
     --@effect Routes a file or clipboard action to the shared controller.
-    kit.on(results, "context", function(event) navigation.context(app, filtered[event.number], event) end)
+    kit.on(results, "context", function(event) navigation.context(app, navigation.clicked(app, event), event) end)
     -- Use the filtered order rather than a selection that could point at another conversation.
     --@param event table One-based position in this result list.
     --@return nil No return value.
     --@effect Updates the bookmark and the saved conversation list.
     kit.on(results, "bookmark", function(event)
-        local item = filtered[event.number]
+        local item = navigation.clicked(app, event)
         if item then navigation.mark(app, item) end
     end)
     -- Toggle membership without rewriting this conversation.
@@ -1007,7 +1007,7 @@ function M.open_session(owner, app, marked)
     --@return nil No return value.
     --@effect Keeps the history tab accessible and gives the selected address to the controller.
     local function do_open(event)
-        local item = filtered[native.ui_index(results)]
+        local item = navigation.clicked(app, event) or filtered[native.ui_index(results)]
         if not item then return end
         app.open(item.id)
     end

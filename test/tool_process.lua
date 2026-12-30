@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-29
+Date: 2026-12-30
 File: tool_process.lua
 Description: Exercise regular expression search, command validation, bounded process output, metadata of edited files and the independent review request on a real event loop, in a disposable directory without network access.
 ]]
@@ -412,7 +412,7 @@ test("costly expression keeps the event loop running", function()
     assert(fsx.mkdirs(place))
     local file = util.join(place, "line.js")
     local here = { workspace = place, cancelled = running, set_canceller = ignore }
-    local limit = tools.SEARCH_FILE_MS
+    local limit, whole = tools.SEARCH_FILE_MS, tools.SEARCH_ALL_MS
     -- Search one generated line while timers run beside it.
     --@param length integer Number of letters before the last two characters.
     --@param query string Regular expression.
@@ -451,8 +451,27 @@ test("costly expression keeps the event loop running", function()
         tools.SEARCH_FILE_MS = 600
         local text = search(1900000, "a+b")
         assert(text:find("ended it at line 1; use a simpler expression", 1, true), text)
+        -- Skipping what comes first is not to be tried at every position of the line, and the excerpt shows the match.
+        equal(search(1900000, ".*error"), "No matches.")
+        equal(search(1900000, "(?i)^.*?ERROR"), "No matches.")
+        equal(search(1900000, ".+error"), "No matches.")
+        text = search(30000, ".*!b")
+        assert(text:find("^line%.js:1: .*a!b") and #text < 4000, text:sub(1, 300))
+        -- Below a folder with many such files the search ends as well.
+        local many = util.join(place, "many")
+        assert(fsx.mkdirs(many))
+        for index = 1, 40 do assert(native.fs_write(util.join(many, index .. ".js"), ("a"):rep(300000) .. "!b")) end
+        tools.SEARCH_FILE_MS = 100
+        local began = native.now_ms()
+        text = tools.search.run(here, { path = "many", query = "a+b", regex = true })
+        local took = native.now_ms() - began
+        assert(took < 6000 and text:find("gave up on 3 files after 0 s each: many\\", 1, true)
+            and text:find("stopped there, after 3 files. The rest was not looked at. Change the expression.", 1, true), took .. " ms: " .. text)
+        tools.SEARCH_ALL_MS = -1
+        text = tools.search.run(here, { path = "many", query = "b" })
+        assert(text:find("after 0 files. The rest was not looked at. Search one folder below", 1, true), text)
     end)
-    tools.SEARCH_FILE_MS = limit
+    tools.SEARCH_FILE_MS, tools.SEARCH_ALL_MS = limit, whole
     assert(ok, why)
 end)
 
@@ -505,6 +524,164 @@ test("long and mixed process output", function()
     end)
 end)
 
+-- The codes of some common Chinese characters are also valid UTF-8, for example a whole line with no other character.
+--@param none Uses files in the code page of the computer. Runs only where that is a double-byte page for Chinese.
+--@return nil No return value.
+--@effect Creates small files and starts one command.
+--@error Raises when such words are shown in another script, are not found, or UTF-8 is taken for the code page.
+test("words that are valid in two encodings", function()
+    local place = util.join(folder, "double")
+    assert(fsx.mkdirs(place))
+    local here = { workspace = place, cancelled = running, set_canceller = ignore }
+    for _, text in ipairs({ "Jos\u{E9}", "25\u{B0}C \u{B1}1", "\u{41F}\u{440}\u{438}\u{432}\u{435}\u{442}", "\u{3B1}\u{3C1}\u{3C7}\u{3AE}", "" }) do
+        assert(not native.text_double(text, "ansi"), text)
+        equal(codec.decode(text), text)
+        equal(codec.console(text), text)
+    end
+    local words = native.text_ansi("目录 约 161 MB")
+    if not words or native.text_decode(words, "ansi") ~= "目录 约 161 MB" then return end
+    assert(utf8.len(words), "the sample is not ambiguous")
+    equal(codec.decode(words), "目录 约 161 MB")
+    equal(require("yaca.archive").name(native.text_ansi("目录/约.txt"), 0), "目录\\约.txt")
+    for _, case in ipairs({ { "alone.txt", words .. "\r\n" }, { "among.txt", native.text_ansi("进程列表\r\n") .. words .. "\r\n" } }) do
+        assert(native.fs_write(util.join(place, case[1]), case[2]))
+        local text = tools.read.run(here, { path = case[1] })
+        assert(text:find("目录 约 161 MB", 1, true) and not text:find("UTF-8", 1, true), text)
+        for _, query in ipairs({ "目录", "约", "161" }) do
+            text = tools.search.run(here, { path = case[1], query = query })
+            assert(text:find("目录 约 161 MB", 1, true), case[1] .. " " .. query .. ": " .. text)
+        end
+        text = tools.search.run(here, { path = case[1], query = "约\\s+1\\d+", regex = true })
+        assert(text:find("目录 约 161 MB", 1, true), text)
+    end
+    -- One line in the code page belongs to a file of UTF-8 only if another script does not say so.
+    assert(native.fs_write(util.join(place, "both.txt"), "第一行\n\u{C4}\u{BF}\n"))
+    assert(tools.read.run(here, { path = "both.txt" }):find("\u{C4}\u{BF}", 1, true))
+    -- The output of a command follows the same rule.
+    --@param none Uses the captured folder.
+    --@return nil No return value.
+    --@effect Prints a file.
+    --@error Raises for output in the wrong script.
+    drive(function()
+        local text = tools.exec.run(here, { command = "type alone.txt" })
+        assert(text:find("目录 约 161 MB", 1, true), text)
+    end)
+end)
+
+-- A command in a network folder runs there. cmd.exe by itself goes to the Windows folder and runs it in that place.
+--@param none Reaches the test folder through the administrative share of its drive, where this account may use that.
+--@return nil No return value.
+--@effect Runs short commands and a batch file. Defines a drive letter until the test program ends.
+--@error Rejects a command that ran elsewhere and a drive letter without an explanation.
+test("commands in a network folder", function()
+    local place = util.join(folder, "share & 100% (1)")
+    assert(fsx.mkdirs(place))
+    local far = "\\\\127.0.0.1\\" .. place:sub(1, 1) .. "$" .. place:sub(3)
+    if not native.fs_stat(far) then print("commands in a network folder: this account cannot use \\\\127.0.0.1\\C$") return end
+    local there = { workspace = far, cancelled = running, set_canceller = ignore, shells = tools.shells(true) }
+    assert(native.fs_write(util.join(place, "go.bat"), "@echo ran>ran.txt\r\n@cd\r\n@exit /b 3\r\n"))
+    -- Run the commands on the message loop.
+    --@param none Uses the captured folders.
+    --@return nil No return value.
+    --@effect Starts processes.
+    --@error Raises at the first wrong place.
+    drive(function()
+        local text, failed = tools.exec.run(there, { command = "echo x>made.txt & go.bat" })
+        local letter = text:match("%[(%u:) stands for \\\\127%.0%.0%.1\\%a%$ in this command")
+        assert(letter and failed and text:find(letter .. place:sub(3), 1, true) and text:find("exit code 3", 1, true), text)
+        assert(native.fs_stat(util.join(place, "made.txt")) and native.fs_remove(util.join(place, "ran.txt")))
+        -- The same letter serves the next command, which needs no second explanation unless it shows the letter.
+        equal((tools.exec.run(there, { command = "echo done" })), "done\n\n[exit code 0]")
+        if there.shells.powershell then
+            text = tools.powershell.run(there, { command = ".\\go.bat" })
+            assert(text:find(letter .. place:sub(3), 1, true) and native.fs_stat(util.join(place, "ran.txt")), text)
+        end
+        text, failed = tools.exec.run(there, { command = "echo x", cwd = far .. "\\missing" })
+        assert(failed and text:find("Cannot start the command", 1, true), text)
+    end)
+end)
+
+-- PowerShell takes a bracket in the name of its working directory for a pattern and starts in its own folder instead. No
+-- program at all starts in a folder whose path is longer than Windows allows for that.
+--@param none Uses folders with such names.
+--@return nil No return value.
+--@effect Runs short commands. Defines drive letters until the test program ends.
+--@error Rejects a command that ran elsewhere, a letter without need and one without an explanation.
+test("commands in folders with difficult names", function()
+    local brackets = util.join(folder, "[old] list\\part [1]\\sub")
+    local left = util.join(folder, "[left] over")
+    local long = util.join(folder, ("long name "):rep(12) .. "x\\" .. ("deep name "):rep(14) .. "x")
+    assert(fsx.mkdirs(brackets) and fsx.mkdirs(left) and fsx.mkdirs(long) and #long > 270)
+    local there = { workspace = brackets, cancelled = running, set_canceller = ignore, shells = tools.shells(true) }
+    -- Run the commands on the message loop.
+    --@param none Uses the captured folders.
+    --@return nil No return value.
+    --@effect Starts processes.
+    --@error Raises at the first wrong place.
+    drive(function()
+        local text, failed = tools.exec.run(there, { command = "echo 1>made.txt & cd" })
+        assert(not failed and text:find(brackets, 1, true) and not text:find("stands for", 1, true), text)
+        if there.shells.powershell then
+            for number, command in ipairs({ "%s", "%s; exit 7" }) do
+                text, failed = tools.powershell.run(there, { command = command:format("(Get-Location).Path; Set-Content made.txt " .. number) })
+                assert(text:find("^%u:\\sub%s") and failed == (number == 2) and text:find(failed and "exit code 7" or "exit code 0", 1, true), text)
+                assert(text:find(": stands for " .. util.dirname(brackets) .. " in this command, because PowerShell", 1, true), text)
+                assert(native.fs_read(util.join(brackets, "made.txt"), 100):find("^" .. number), text)
+            end
+            text = tools.exec.run(there, { command = 'powershell -NoProfile -Command "Set-Content made.txt 3"' })
+            assert(native.fs_read(util.join(brackets, "made.txt"), 100):find("^3"), text)
+            -- A yaca that was ended by force leaves its letter behind. The next one uses it again.
+            if os.execute('subst Z: "' .. left .. '" >nul 2>nul') then
+                there.workspace = left
+                text = tools.powershell.run(there, { command = "(Get-Location).Path" })
+                os.execute("subst Z: /d >nul 2>nul")
+                assert(text:find("^Z:\\%s"), text)
+            end
+        end
+        there.workspace = long
+        text, failed = tools.exec.run(there, { command = "echo 1>made.txt & cd" })
+        assert(not failed and native.fs_stat(util.join(long, "made.txt")) and text:find("so long a path", 1, true), text)
+    end)
+end)
+
+-- Only a program that runs with raised rights beside the ordinary programs of its user has to look for network drives.
+--@param none Uses the rights of the test program.
+--@return nil No return value.
+--@effect Defines the letters of such drives until the test program ends.
+--@error Rejects letters without raised rights and letters that lead to no share.
+test("network drives of an administrator", function()
+    local added = native.proc_network_drives()
+    assert(math.type(added) == "integer" and added >= 0 and (added == 0 or native.sys_admin()), tostring(added))
+    local remote = 0
+    for code = 65, 90 do if native.fs_remote(string.char(code) .. ":\\") then remote = remote + 1 end end
+    assert(remote >= added, remote .. " of " .. added)
+end)
+
+-- A server that is gone holds up the window for a few seconds at most, not for the minute that Windows waits.
+--@param none Asks for a share at an address that is reserved for documentation.
+--@return nil No return value.
+--@effect Turns the guard on for its duration.
+--@error Rejects a long wait, a second wait, a refused local path and a wrong explanation of a missing file.
+test("network folder without a server", function()
+    local gone = "\\\\192.0.2." .. native.random_bytes(1):byte() .. "\\data"
+    native.fs_guard_network(true)
+    local start = native.now_ms()
+    local entry, reason = native.fs_stat(gone .. "\\web")
+    local first = util.elapsed_ms(start, native.now_ms())
+    local identity, list, answers = native.fs_identity(gone), native.fs_list(gone .. "\\web"), native.fs_answers(gone)
+    local all = util.elapsed_ms(start, native.now_ms())
+    local here, listed = native.fs_stat(folder), native.fs_list(folder)
+    local text = fsx.missing(gone .. "\\web")
+    local made, why = fsx.mkdirs(gone .. "\\web\\new")
+    native.fs_guard_network(false)
+    assert(not made and why:find("error 53", 1, true), why)
+    assert(not entry and not identity and not list and not answers and first < 6000 and all < first + 500, first .. " " .. all .. " " .. tostring(reason))
+    assert(here and listed and text:find("Cannot open", 1, true), text)
+    assert(native.fs_remote(gone) and not native.fs_remote(folder) and not native.fs_remote("\\\\.\\pipe\\x"))
+    equal(fsx.missing(util.join(folder, "nothing.txt")), "File not found: " .. util.join(folder, "nothing.txt"))
+    assert(fsx.missing(util.join(folder, "a|b")):find("Cannot open", 1, true))
+end)
+
 -- Commands see the system the user sees, and their output reaches the model without terminal codes.
 --@param none Runs short commands on this computer.
 --@return nil No return value.
@@ -544,6 +721,30 @@ test("native shell and plain output", function()
         text = tools.exec.run(context, { command = wrapped })
         assert(text:find("]\n" .. hint, 1, true), text)
         assert(not tools.exec.run(context, { command = "echo powershell -Command" }):find(hint, 1, true))
+        -- The variable is filled in before the line starts. The proposed form shows the real value.
+        local early = "[cmd.exe fills in %errorlevel% before"
+        text = tools.exec.run(context, { command = "cmd /c exit 7 & echo code=%errorlevel%" })
+        assert(text:find("code=0", 1, true) and text:find(early, 1, true), text)
+        text = tools.exec.run(context, { command = "cmd /c exit 7 & call echo code=%^errorlevel%" })
+        assert(text:find("code=7", 1, true) and not text:find(early, 1, true), text)
+        assert(not tools.exec.run(context, { command = "echo %errorlevel%" }):find(early, 1, true))
+        text = tools.exec.run(context, { command = "set YR_X=5 & echo [%YR_X%]" })
+        assert(text:find("cmd.exe fills in %yr_x% before", 1, true), text)
+        text = tools.exec.run(context, { command = "set YR_X=5& call echo [%^YR_X%]" })
+        assert(text:find("[5]", 1, true) and not text:find("fills in", 1, true), text)
+        -- Failures whose own message is missing or misleads.
+        assert(native.fs_write(util.join(context.workspace, "notes.txt"), "Error 1\r\n"))
+        for command, remark in pairs({ ["for %%f in (*.txt) do echo %%f"] = "In a command line it is %f.",
+            ["findstr error notes.txt"] = "findstr ends with 1 when nothing matches. It distinguishes",
+            ["findstr /i absent notes.txt"] = "findstr ends with 1 when nothing matches.]",
+            ["type sub/notes.txt"] = "type takes what follows a / for an option.", ["cmd /c exit 9009"] = "9009 means" }) do
+            text = tools.exec.run(context, { command = command })
+            assert(text:find(remark, 1, true), command .. ": " .. text)
+        end
+        for _, command in ipairs({ "findstr Error notes.txt", "for %f in (*.txt) do echo %f", "type notes.txt", "dir /b notes.txt", "cmd /c exit 1" }) do
+            text = tools.exec.run(context, { command = command })
+            assert(not text:find("\n%[[^e]"), command .. ": " .. text)
+        end
         -- findstr itself loses words outside ASCII, unless one of two options is given.
         local lost = "[findstr loses matches"
         for _, words in ipairs({ '/C:"\u{9519}\u{8BEF}" /C:"error" none.log', '/n /C:"error" /C:"\u{9519}\u{8BEF}" none.log',
@@ -560,6 +761,54 @@ test("native shell and plain output", function()
         -- The console that nobody sees is wide, because PowerShell 1.0 and 2.0 break every line at its width.
         text = tools.exec.run(context, { command = "mode con" })
         assert(text:find("%f[%d]200%f[%D]"), text)
+        -- curl and its like ignore the proxy of Windows. The result says so only when one is set and the connection failed.
+        local reg, setting = native.script_reg, nil
+        -- Answer for the Internet settings only.
+        --@param path string Registry key.
+        --@param name string Value name.
+        --@return any Made-up setting, or the real value.
+        local function made_up(path, name)
+            if not path:find("Internet Settings", 1, true) then return reg(path, name) end
+            return name == "ProxyEnable" and (setting and 1 or 0) or name == "ProxyServer" and setting or nil
+        end
+        -- Run a failing command with each setting.
+        --@param none Uses the enclosing context.
+        --@return nil No return value.
+        --@error Raises for a missing or an unfounded hint.
+        local function proxies()
+            local failed = "echo curl: (6) Could not resolve host: github.com& exit /b 6"
+            for _, case in ipairs({ { "10.0.0.9:3128", "HTTPS_PROXY=http://10.0.0.9:3128\"&" }, { "http=10.0.0.8:80;https=10.0.0.9:81", "http://10.0.0.9:81\"&" },
+                { nil }, { "socks=10.0.0.9:1080" }, { "10.0.0.9:3128", nil, "echo Failed to connect to github.com" },
+                { "10.0.0.9:3128", nil, 'set "HTTPS_PROXY=x"& ' .. failed }, { "10.0.0.9:3128", nil, "echo no such file& exit /b 1" } }) do
+                setting = case[1]
+                text = tools.exec.run(context, { command = case[3] or failed })
+                if case[2] then assert(text:find("[Windows is set to use the proxy ", 1, true) and text:find(case[2], 1, true), text)
+                else assert(not text:find("Windows is set to use", 1, true), text) end
+            end
+        end
+        native.script_reg = made_up
+        local fine, problem = pcall(proxies)
+        native.script_reg = reg
+        assert(fine, problem)
+        -- A pause takes the first character of the input, so an answer that was meant for the next question is lost.
+        assert(native.fs_write(util.join(folder, "ask.bat"), "@echo off\r\npause\r\nset ANSWER=\r\nset /p ANSWER=Sure?\r\necho [%ANSWER%]\r\npause\r\n"))
+        local shared = "[pause takes one character"
+        text = tools.exec.run(context, { command = "echo Y| ask.bat" })
+        assert(text:find("[]", 1, true) and text:find(shared, 1, true), text)
+        text = tools.exec.run(context, { command = "echo .Y| ask.bat" })
+        assert(text:find("[Y]", 1, true) and not text:find(shared, 1, true), text)
+        text = tools.exec.run(context, { command = "(echo X&echo Y)>answers.txt & ask.bat <answers.txt" })
+        assert(text:find("[]", 1, true) and text:find(shared, 1, true), text)
+        for _, command in ipairs({ "ask.bat", "ask.bat < nul", "ask.bat <NUL & echo ok" }) do
+            assert(not tools.exec.run(context, { command = command }):find(shared, 1, true), command)
+        end
+        -- A program that crashes comes back at once. Windows would otherwise wait for somebody to close its window.
+        local began = native.now_ms()
+        text = tools.exec.run(context, { command = '"' .. native.fs_exe_path() .. "\" -e \"require('yaca.test').crash()\"", timeout = 30 })
+        assert(text:find("0xC0000005", 1, true) and text:find("access violation", 1, true), text)
+        assert(native.now_ms() - began < 15000, "the crash was held up")
+        equal(tools.exit_status(3), "[exit code 3]")
+        assert(tools.exit_status(-1073741515):find("a DLL is missing", 1, true))
         context.shells = tools.shells(true)
         if context.shells.powershell then
             local line = ("word "):rep(36) .. "end"
@@ -570,11 +819,15 @@ test("native shell and plain output", function()
             text = tools.powershell.run(context, { command = "'" .. sign .. " 12', 'b 34' | findstr 12" })
             equal(text, sign .. " 12\n\n[exit code 0]")
             -- PowerShell 1.0 knows no parameters outside a script file.
-            local old = (require("yaca.agent.prompt").powershell_version() or "1"):match("^1%f[%D]")
+            local old = (require("yaca.agent.tools").powershell_version() or "1"):match("^1%f[%D]")
             for _, begin in ipairs(old and {} or { "", "# Note\n", "[CmdletBinding()] " }) do
                 text = tools.powershell.run(context, { command = begin .. "param($a = 'x 12') $a | findstr 12" })
                 equal(text, "x 12\n\n[exit code 0]")
             end
+            -- Some versions report success for code they could not read. The oldest does not even name the kind of error.
+            local failed
+            text, failed = tools.powershell.run(context, { command = "'left' && 'right'" })
+            assert((failed or old) and text:find("&&", 1, true), text)
         end
         context.shells = nil
     end)
@@ -585,6 +838,8 @@ end)
 --@return nil No return value.
 --@error Raises when text is lost, when columns no longer line up or when other text changes.
 test("powershell tables without padding", function()
+    equal(tools.unpadded("尝试对“FileSystem”提供程序执行 InitializeDefaultDrives 操作失败。\nZ:\\web\n"), "Z:\\web\n")
+    equal(tools.unpadded("a\nInitializeDefaultDrives\n"), "a\nInitializeDefaultDrives\n")
     -- Build a line from cells at fixed columns, where a wide character takes two.
     --@param ... any Pairs of a column and the text that begins there.
     --@return string Line.
@@ -661,6 +916,8 @@ end)
 --@effect Changes only the disposable file with icacls and attrib.
 --@error Rejects inherited permissions, lost attributes or a lost stream after either file tool.
 test("edited file keeps permissions, attributes and streams", function()
+    -- FAT has neither permissions nor streams.
+    if native.fs_drive_info(folder:sub(1, 3)).format ~= "NTFS" then return end
     local path = util.join(folder, "secret.ini")
     -- Compare the metadata printed by Windows before and after each tool.
     --@param none Uses the disposable file.

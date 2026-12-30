@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-29
+Date: 2026-12-30
 File: sessions.lua
 Description: Private XML contexts in a mirror of the workspace under __yaca__\CONTEXT. A logical path is the address, not a persistent session id. No separate index or credentials are stored.
 ]]
@@ -136,7 +136,7 @@ end
 --@param directory string Portable data folder.
 --@param id string Context mirror address.
 --@param create boolean Whether to create missing mirror directories.
---@param detached boolean|nil Permit a validated orphan source for an explicit relocation only.
+--@param detached boolean|nil Permit a validated orphan source, for an explicit relocation or deletion only.
 --@param spelling boolean|nil Resolve stored directory names for a new or reopened chat.
 --@return string|nil Full XML file path on success.
 --@return string|nil Failure reason.
@@ -503,7 +503,9 @@ local function checkpoint(directory, session, name, generation, now, ref)
     if event.type == "verify" and not M.held(("Windows %d"):format(event.number)) then
         return nil, "Context changed or was removed. Reopen it before continuing."
     end
-    if event.type ~= "saved" then return nil, ("Context %s failed (Windows %d)"):format(event.type, event.number) end
+    if event.type ~= "saved" then
+        return nil, ("Context %s failed (Windows %d): %s"):format(event.type, event.number, native.text_error(event.number))
+    end
     session.updated, session.title, session.name, session.hash = now, name, name, ref
     session.generation, session.revision = generation, event.data
     session.unsaved = nil
@@ -859,7 +861,7 @@ end
 -- Bind a displayed row to one revision before confirming a change or queueing an unreadable backup.
 --@param data_dir string Active profile directory.
 --@param item table Catalog row with the original identity, stamp, size and optional stable identifier.
---@param detached boolean|nil Allow a validated detached mirror only for explicit relocation.
+--@param detached boolean|nil Allow a validated detached mirror, for an explicit relocation or deletion.
 --@return table|nil Independent selection with a digest even for malformed XML.
 --@return string|nil Failure reason if the selected file cannot be verified.
 --@effect Reads a bounded header and streams the revision without holding locks across the prompt.
@@ -882,7 +884,7 @@ function M.prepare_delete(data_dir, item, detached)
         return nil, "delete_changed"
     end
     return { id = item.id, hash = ok and header.hash or nil, revision = revision, selection = identity .. stamp,
-        stable = ok, generation = item.generation, stamp = stamp, size = size }
+        stable = ok, generation = item.generation, stamp = stamp, size = size, detached = detached or nil }
 end
 
 -- Delete just the confirmed revision, following the publisher's lock order.
@@ -892,7 +894,7 @@ end
 --@return string|nil Conflict or file error.
 --@effect Retires earlier stages, removes the verified file and invalidates its cached row.
 function M.delete(data_dir, expected)
-    local original, reason = resolve(data_dir, expected.id, false)
+    local original, reason = resolve(data_dir, expected.id, false, expected.detached)
     if not original then return nil, reason end
     -- Serialize the directory scan with rename, relocation and removal of the whole workspace.
     --@param none Uses the original profile and selection.
@@ -900,7 +902,7 @@ function M.delete(data_dir, expected)
     --@return string|nil Lock, path or version failure.
     --@effect Resolves the original name under lock and acquires its writer lock.
     local function guarded()
-        local path, err = resolve(data_dir, expected.id, false)
+        local path, err = resolve(data_dir, expected.id, false, expected.detached)
         if not path then return nil, err end
         -- Check earlier versions before unlinking the only live address.
         --@param none Captures the confirmed XML and both held locks.

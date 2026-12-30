@@ -43,6 +43,24 @@ function M.form(message, variant, make)
     return list
 end
 
+-- Words in the reasons with which services end a reply, by what the reason means.
+local REASONS = { { "filter", "filter", "safety", "sensitive", "refus", "block", "prohibited", "recitation", "policy", "moderation" },
+    { "service", "error", "fail", "abort", "unavailable", "resource", "overload", "timeout" },
+    { "limit", "length", "token", "limit", "truncat", "context", "exceed" } }
+
+-- Classify a reason that a protocol does not define, because services add their own.
+--@param text string Reason as received.
+--@return string|nil "filter" for a withheld reply, "service" for a failure worth another attempt, "limit" for a reply that
+-- was cut off, or nil for anything else.
+function M.reason(text)
+    local lower = text:lower()
+    for _, row in ipairs(REASONS) do
+        for i = 2, #row do
+            if lower:find(row[i], 1, true) then return row[1] end
+        end
+    end
+end
+
 -- Release the forms of messages that will not be sent again.
 --@param messages table yaca messages.
 --@return nil No return value.

@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-29
+Date: 2026-12-30
 File: tools.lua
 Description: The agent's tools (list, read, search, write, edit, rename, delete, exec, lua): JSON schemas sent to the model, the paths each call touches for permission checks, a human description for approval prompts, and the implementations.
 ]]
@@ -14,8 +14,11 @@ local permission = require("yaca.agent.permission")
 local control = require("yaca.agent.control")
 local documents = require("yaca.agent.documents")
 local codec = require("yaca.text")
+local links = require("yaca.agent.links")
 local scriptlib = require("yaca.agent.scriptlib")
-local encoding_field = { type = "string", description = "Files are detected and keep their encoding. Give one only when detection fails, or to write a file in another encoding: UTF-8, UTF-8 BOM, UTF-16 LE, UTF-16 BE, ANSI, GBK or Big5." }
+local glob = require("yaca.agent.scriptlib.glob")
+local encoding_field = { type = "string", description = "Files are detected and keep their encoding. Give one only when detection fails, or to write a file in another encoding: UTF-8, UTF-8 BOM, UTF-16 LE, UTF-16 BE, ANSI, "
+    .. (codec.batch() == "OEM" and "OEM (batch files), " or "") .. "GBK or Big5." }
 
 local M = {}
 
@@ -91,7 +94,8 @@ function M.settle(reply)
 end
 
 -- Check arguments against the same schemas used to advertise the tools to the model.
---@param tool table Registered tool with a parameters schema and an optional check(args) for rules a schema cannot state.
+--@param tool table Registered tool with a parameters schema, optional hints for arguments that it does not have and an
+-- optional check(args) for rules a schema cannot state.
 --@param encoded string JSON arguments assembled from the complete stream.
 --@return table|nil Decoded arguments with optional nulls removed, or nil for an invalid request.
 --@return string|nil Actionable validation error for the model.
@@ -108,10 +112,11 @@ function M.arguments(tool, encoded)
     end
     for name, value in pairs(args) do
         local field = parameters.properties[name]
-        -- A small model at times adds a parameter of another tool and leaves it empty. That asks for nothing.
-        local empty = value == json.null or not field and value == ""
+        -- A small model at times adds a parameter of another tool and leaves it empty or off. That asks for nothing.
+        local hint = not field and tool.hints and tool.hints[name]
+        local empty = value == json.null or not field and (value == "" or hint and value == false)
         if not field and not empty then
-            return nil, "Unknown argument: " .. name .. ". " .. tool.name .. " takes " .. accepted(parameters) .. "."
+            return nil, "Unknown argument: " .. name .. ". " .. tool.name .. " takes " .. accepted(parameters) .. "." .. (hint and " " .. hint or "")
         end
         if empty then
             args[name] = nil
@@ -132,11 +137,52 @@ function M.arguments(tool, encoded)
             return nil, name .. " cannot contain NUL."
         end
     end
+    for _, name in ipairs({ "path", "from", "to" }) do
+        local value = args[name]
+        if parameters.properties[name] and value and not value:find("^[/\\][/\\]%?") and value:find("[*?]") then
+            -- The folder in front of the first wildcard and the rest are what the caller means.
+            local folder, rest = value:match("^([^*?]*)[/\\](.*)$")
+            if not folder then folder, rest = "", value end
+            if folder:find("^%a:$") then folder = folder .. "\\" end
+            local files = parameters.properties.glob
+            if files and tool.kind == "read" and args.glob == nil then
+                args[name], args.glob = folder ~= "" and folder or nil, rest
+            else
+                return nil, name .. " names one file or folder and cannot contain * or ?." .. (files and " Give the folder as path and "
+                    .. rest .. " as glob." or " search with mode name finds files by a wildcard.")
+            end
+        end
+    end
     if tool.check then
         local problem = tool.check(args)
         if problem then return nil, problem end
     end
     return args
+end
+
+-- Read a path in the other ways in which people and programs write one: in quotes, as a file address, with a variable
+-- in front as cmd.exe and PowerShell expand it, or with ~ for the profile folder.
+--@param context table Tool context with workspace.
+--@param path string Path as the model wrote it.
+--@return string Plain path, the same one when nothing of this applies or a file of that very name exists.
+local function plain_path(context, path)
+    path = path:match('^%s*"([^"]+)"%s*$') or path
+    local address = path:match("^[Ff][Ii][Ll][Ee]:[/\\]+(%a:[/\\].*)$")
+    if address then
+        -- Turn one escape back into its byte.
+        --@param digits string Two hexadecimal digits.
+        --@return string The byte.
+        local function byte(digits) return string.char(tonumber(digits, 16)) end
+        local decoded = address:gsub("%%(%x%x)", byte)
+        return utf8.len(decoded) and not decoded:find("\0", 1, true) and decoded or address
+    end
+    local name, rest = path:match("^%%([%w_()]+)%%(.*)$")
+    if not name then name, rest = path:match("^%$[Ee][Nn][Vv]:([%w_]+)(.*)$") end
+    if not name and path:find("^~[/\\]") or path == "~" then name, rest = "USERPROFILE", path:sub(2) end
+    if not name or rest ~= "" and not rest:find("^[/\\]") then return path end
+    if fsx.stat(util.join(context.workspace, path:match("^[^/\\]+"))) then return path end
+    local value = native.env_get(name)
+    return value and util.is_absolute(value) and not value:find(";", 1, true) and value .. rest or path
 end
 
 -- Resolve a tool path argument against the workspace.
@@ -147,6 +193,7 @@ end
 local function resolve(context, path)
     if type(path) ~= "string" or path == "" then return context.workspace end
     if path:find("\0", 1, true) then error("a Windows path cannot contain NUL", 2) end
+    if path:find('["%%$~:]') then path = plain_path(context, path) end
     return util.canonical(util.join(context.workspace, path))
 end
 
@@ -170,13 +217,16 @@ end
 --@param directory string Working directory.
 --@param timeout_seconds integer Time limit after which the process tree is killed.
 --@param source string|nil Private source to send via the worker's standard input.
+--@param plain boolean|nil True for a command with PowerShell, which cannot work in a folder with a bracket in its name.
 --@return string Output text decoded to UTF-8, with a note in place of anything left out of a very long output.
 --@return integer|nil Exit code, or nil when the process could not start.
 --@return string|nil "timeout", "cancelled" or a start error.
+--@return string|nil Drive letter and colon under which the process saw its folder.
+--@return string|nil Folder that this letter stands for.
 --@effect Starts processes and yields until they exit.
-local function run_process(context, command_line, directory, timeout_seconds, source)
-    local id, err = native.proc_start(command_line, directory, source)
-    if not id then return "", nil, err end
+local function run_process(context, command_line, directory, timeout_seconds, source, plain)
+    local id, letter, root = native.proc_start(command_line, directory, source, false, plain)
+    if not id then return "", nil, letter end
     local head, tail, chunks, omitted, timed_out = {}, {}, nil, nil, false
     chunks = head
     -- Keep the start and the end of the output, which the reader bounds, and wake the tool at exit.
@@ -206,14 +256,17 @@ local function run_process(context, command_line, directory, timeout_seconds, so
     local code, note = sched.wait("proc:" .. id)
     cancel_timer()
     context.set_canceller(nil)
-    local text, mixed = table.concat(head), false
+    local text, mixed, foreign = table.concat(head), false, false
     if omitted then
         -- The cut can fall inside a character. Neither edge survives the later clipping to the result limit.
         text = codec.console((text:gsub("[\192-\247][\128-\191]*$", ""))) .. "\n[... " .. omitted ..
             " bytes of output omitted ...]\n" .. codec.console((table.concat(tail):gsub("^[\128-\191]+", "")))
-    else text, mixed = codec.console(text) end
+    else text, mixed, foreign = codec.console(text) end
     text = util.lf(codec.plain(util.valid_utf8(text)))
-    if mixed then
+    if source and foreign and not text:find("is not in UTF-8, so no word", 1, true) then
+        text = text:gsub("\n*$", "\n") .. "[Some lines hold text in a code page, as the script read it. It is readable here, but equals no word"
+            .. " of the script. Convert it with text.decode before comparing it or writing it to a file.]"
+    elseif mixed and not source then
         text = text:gsub("\n*$", "\n") .. "[Some lines mix UTF-8 with the code page of the console: the program prints text in two encodings,"
             .. " often a UTF-8 script and its arguments. Both are readable here, but one of them is garbled in a console window.]"
     end
@@ -223,7 +276,7 @@ local function run_process(context, command_line, directory, timeout_seconds, so
         if context.on_notice then context.on_notice("process_tree_check") end
     end
     local reason = timed_out and "timeout" or (note == "cancelled" and "cancelled" or nil)
-    return text, code, reason
+    return text, code, reason, letter, root
 end
 
 -- Find the blank stretches of a table row, counted in columns of the console.
@@ -243,10 +296,12 @@ local function stretches(row)
 end
 
 -- Take the padding out of PowerShell output. It spreads the columns of a table over the whole console and fills lines
--- with blanks, which counts towards the limit of a result.
+-- with blanks, which counts towards the limit of a result. PowerShell 3.0 and 4.0 also begin with a complaint about each
+-- drive letter that leads to a share without a connection of its own, although the drives can be used.
 --@param text string Output with LF line ends.
 --@return string Output whose tables have at most two blanks between columns that still stand below each other.
 function M.unpadded(text)
+    text = text:gsub("^[^\n]*InitializeDefaultDrives[^\n]*\n", "")
     text = text:gsub("%f[ ]    +\n", "\n")
     if #text > 262144 or not text:find("%-  +%-") then return text end
     local lines, at = {}, 2
@@ -399,12 +454,17 @@ end
 local function keeper(context, path)
     local target = copy_target(context, path)
     if not target then return end
-    -- Write the original bytes beside the file.
-    --@param bytes string Original content.
+    -- Write the original bytes beside the file, or take the copy back.
+    --@param bytes string|nil Original content, nil when the file could not be changed after all.
     --@return boolean|nil True on success.
     --@return string|nil Diagnostic on failure.
-    --@effect Creates one file and remembers that this conversation has kept a copy.
+    --@effect Creates one file and remembers that this conversation has kept a copy, or undoes both.
     return function(bytes)
+        if not bytes then
+            native.fs_remove(target)
+            if context.kept then context.kept[path:lower()] = nil end
+            return true
+        end
         local ok, err = native.fs_write(target, bytes, true)
         if not ok then return nil, "Cannot keep a copy as " .. target .. ": " .. tostring(err) .. ". The file was not changed." end
         if context.kept then context.kept[path:lower()] = target end
@@ -425,7 +485,7 @@ end
 M.list = {
     name = "list",
     kind = "read",
-    description = "List a directory: names, sizes and modification dates. Directories end with \\. Use depth 2 or 3 to see nested folders (large trees are cut off).",
+    description = "List a directory: names, sizes, modification dates, read-only marks and the targets of links. Directories end with \\. Use depth 2 or 3 to see nested folders (large trees are cut off).",
     parameters = schema({
         path = { type = "string", description = "Directory, relative to the workspace or absolute. Default: the workspace." },
         depth = { type = "integer", description = "How many levels to show, 1-3. Default 1." },
@@ -473,7 +533,8 @@ M.list = {
                 end
                 local date = os.date("%Y-%m-%d %H:%M", entry.mtime)
                 if entry.dir then
-                    lines[#lines + 1] = string.format("%s%s\\    %s", prefix, entry.name, date)
+                    local target = entry.reparse and fsx.link(util.join(directory, entry.name))
+                    lines[#lines + 1] = string.format("%s%s\\    %s%s", prefix, entry.name, date, target and "    link to " .. target or "")
                     if level < depth and not entry.reparse and not fsx.SKIP_DIRECTORIES[entry.name:lower()] then
                         local path = util.join(directory, entry.name)
                         if not context.data_dir or not util.is_within(path, context.data_dir) then
@@ -484,7 +545,8 @@ M.list = {
                         end
                     end
                 else
-                    lines[#lines + 1] = string.format("%s%s    %s    %s", prefix, entry.name, util.format_size(entry.size), date)
+                    lines[#lines + 1] = string.format("%s%s    %s    %s%s", prefix, entry.name, util.format_size(entry.size), date,
+                        entry.readonly and "    read-only" or "")
                 end
             end
             return true
@@ -529,7 +591,7 @@ M.read = {
     run = function(context, args)
         local path = resolve(context, args.path)
         local stat = fsx.stat(path)
-        if not stat then return "File not found: " .. path, true end
+        if not stat then return fsx.missing(path), true end
         if stat.dir then return path .. " is a directory; use list.", true end
         local offset = math.tointeger(args.offset) or 1
         local limit = math.max(1, math.min(2000, math.tointeger(args.limit) or M.READ_LINES))
@@ -585,11 +647,27 @@ M.read = {
             footer = footer .. "\n[" .. zeros .. " zero bytes are left out here. A power failure or a crash often leaves them where the last"
                 .. " writes should be, so the file is probably damaged.]"
         end
-        source = source:gsub("\n$", "  (" .. codec.label(encoding) .. (newline and ", " .. newline or "") .. ")\n")
+        if offset == 1 and out[1]:find("#Software: Microsoft Internet Information Services", 1, true)
+            or offset == 1 and out[1]:find("#Software: Microsoft HTTP API", 1, true) then
+            footer = footer .. "\n[The times in this log are UTC, whatever the time zone of the server.]"
+        end
+        if encoding ~= "ASCII" and not encoding:find("^UTF%-8") and context.lua_enabled ~= false and not context.bytes_explained then
+            context.bytes_explained = true
+            footer = footer .. "\n[A lua script gets the text of this file with text.decode(fs.read(path)). fs.read alone returns the bytes."
+                .. (path:lower():find("%.csv$") and " csv.parse(text, {header=true}) then gives its rows, keyed by column name.]" or "]")
+        end
+        if more and offset == 1 and stat.size > M.LARGE then
+            footer = footer .. "\n[To find or count something in a file of this size, call search with this path. It goes through the whole file"
+                .. " whatever its encoding, and gives the number of matches with the first and the last ones.]"
+        end
+        source = source:gsub("\n$", "  (" .. (encoding == "ASCII" and "ASCII so far, the rest may differ" or codec.label(encoding)) .. (newline and ", " .. newline or "")
+            .. (stat.readonly and ", read-only" or "") .. ")\n")
         return source .. table.concat(out, "\n") .. footer, false
     end,
 }
 
+-- Size from which read points out the search tool. Scripts of a model often go through such a file line by line, for minutes.
+M.LARGE = 8 * 1024 * 1024
 -- Largest file read during the search of a folder. Larger ones are named in the result.
 M.SEARCH_BYTES = 2 * 1024 * 1024
 -- Matches listed: the first ones below a folder, or the first and the last ones of a single file.
@@ -597,6 +675,9 @@ M.SEARCH_MATCHES = 300
 -- Milliseconds for the regular expression in each 16 MiB of a file, and for everything done with one file.
 M.SEARCH_FILE_MS = 10000
 M.SEARCH_MS = 120000
+-- Milliseconds for a whole folder, and the number of files that may use up their time before the expression is to blame.
+M.SEARCH_ALL_MS = 300000
+M.SEARCH_SLOW = 3
 -- Largest file that an edit below a folder looks through.
 M.EDIT_BYTES = 16 * 1024 * 1024
 
@@ -643,7 +724,7 @@ local function raw_forms(query, regex, encoding)
                 if code > 127 and (code < 0x2E80 or code > 0xFAFF) then return nil, false end
             end
         end
-        for _, name in ipairs({ "UTF-8", "ANSI", encoding }) do
+        for _, name in ipairs({ "UTF-8", "ANSI", codec.batch(), codec.batch() == "OEM" and "GBK" or "ANSI", encoding }) do
             local bytes = codec.encode(part, name)
             bytes = bytes and fold and bytes:lower() or bytes
             if bytes and not seen[bytes] then seen[bytes], forms[#forms + 1] = true, bytes end
@@ -694,16 +775,38 @@ local function find_lines(text, forms, fold, number, report)
     end
 end
 
+-- Tell whether a query that was not found as text looks like a regular expression.
+--@param query string Query as the model wrote it.
+--@return boolean True for the usual signs of one. A Windows path alone has none of them.
+local function expression(query)
+    for _, sign in ipairs({ "%.[*+]", "[^%s|]|[^%s|]", "\\[dwsDWS][+*{%]]", "\\[.|()%[%]]", "\\b[%w\128-\255]+\\b", "^%^.", ".%$$",
+        "%[[^%]]+%-[^%]]+%]", "%][+*{]" }) do
+        if query:find(sign) then return true end
+    end
+    return false
+end
+
+-- Leave out what a regular expression for one line may skip at its beginning. .*text matches the same lines as text, but it
+-- takes the square of the length of a line without a match and hides where the text stands.
+--@param query string Valid regular expression.
+--@return string|nil Shorter expression for the same lines, or nil when there is none.
+local function unanchored(query)
+    if query:find("\\G", 1, true) or query:find("(?R", 1, true) or query:find("(?0", 1, true) then return nil end
+    local flags, rest = query:match("^(%(%?%a+%))(.+)$")
+    local count, after = (rest or query):match("^%^?%.([*+])%??([^*+?{].*)$")
+    return count and (flags or "") .. (count == "+" and "." or "") .. after
+end
+
 M.search = {
     name = "search",
     kind = "read",
-    description = "Search text files below a folder for a line of text, or find files with mode=name and a wildcard such as *.log. Any common encoding is recognized. The query is literal and ignores ASCII case unless regex is true. Below a folder, files over 2 MiB are only named; give such a file as path to search it, whatever its size. Of a single file, the first and the last 150 matches are listed.",
+    description = "Search text files below a folder for a line of text, or find files with mode=name and a wildcard such as *.log or a part of the name. Any common encoding is recognized. The query is literal and ignores ASCII case unless regex is true. Below a folder, files over 2 MiB are only named; give such a file as path to search it, whatever its size. Of a single file, the first and the last 150 matches are listed.",
     parameters = schema({
         encoding = encoding_field,
         query = { type = "string", description = "Text, wildcard (name mode) or regular expression to look for." },
         path = { type = "string", description = "Folder or file to search. Default: the workspace." },
         mode = { type = "string", enum = json.array({ "content", "name" }), description = "content or name. Default content." },
-        glob = { type = "string", description = "Only search files whose name matches this wildcard, e.g. *.c" },
+        glob = { type = "string", description = "Only search files whose name matches this wildcard, e.g. *.{c,h}; with a slash the path below the folder, e.g. src/**/*.c" },
         regex = { type = "boolean", description = "Treat query as a case-sensitive PCRE regular expression matched within one line, e.g. (?i)error|fail." },
     }, { "query" }),
     -- Report the folder a search call reads.
@@ -730,9 +833,10 @@ M.search = {
         local query = tostring(args.query or "")
         if query == "" then return "query is empty", true end
         local stat = fsx.stat(root)
-        if not stat then return "Not found: " .. root, true end
+        if not stat then return fsx.missing(root, "Path"), true end
         local name_mode = args.mode == "name"
-        local filter = type(args.glob) == "string" and args.glob ~= "" and args.glob:lower() or nil
+        local filter = stat.dir and type(args.glob) == "string" and args.glob ~= "" and glob.filter(args.glob) or nil
+        local named = name_mode and query:find("[*?%[{]") and glob.filter(query)
         local _, invalid = codec.name(args.encoding)
         if invalid then return invalid, true end
         local pattern
@@ -740,16 +844,19 @@ M.search = {
             local ok, compiled = pcall(native.script_regex, query, "v")
             if not ok then return "Invalid regular expression. " .. tostring(compiled):gsub("^.-regex: ", ""), true end
             pattern = compiled
+            local shorter = unanchored(query)
+            ok, compiled = pcall(native.script_regex, shorter or query, "v")
+            if shorter and ok then query, pattern = shorter, compiled end
         elseif not name_mode and query:find("[\r\n]") then
             return "query must be a single line. Matches never span lines.", true
         end
         local needle, single = query:lower(), not stat.dir
         local forms, folded
         if not name_mode then forms, folded = raw_forms(query, pattern ~= nil, codec.name(args.encoding)) end
-        local place, half = display(context, root), M.SEARCH_MATCHES // 2
+        local place, half, asked = display(context, root), M.SEARCH_MATCHES // 2, native.now_ms()
         local results, late, places, numbers, pending, large, total = {}, {}, {}, {}, {}, {}, 0
-        local skipped, slow, interrupted, refused, reached = 0, 0, false, nil, nil
-        local tally, tallied = {}, {}
+        local skipped, slow, chosen, interrupted, refused, reached = 0, 0, 0, false, nil, nil
+        local tally, tallied, halted, given = {}, {}, nil, {}
         local rest = sched.slices()
         -- Yield on wall time, including during a long single file or a tree of empty directories.
         --@param none Uses the current tool cancellation callback and time slice.
@@ -792,13 +899,19 @@ M.search = {
         --@error Raises for a pattern beyond the backtracking limit; the enclosing search returns the message.
         local function visit(path, entry)
             if not checkpoint() then return false end
+            -- One file has its own limit. Below a folder with thousands of them the call has to end as well.
+            halted = not single and (((native.now_ms() - asked) & 0xffffffff) > M.SEARCH_ALL_MS and "time"
+                or slow >= (args.again and 1 or M.SEARCH_SLOW) and "slow") or nil
+            if halted then return false end
             local name = entry.name:lower()
-            if filter and not util.glob_match(name, filter) then return true end
+            if filter and not filter(name, path, root) then return true end
+            chosen = chosen + 1
             local started = native.now_ms()
             local deadline = started + math.min(M.SEARCH_MS, M.SEARCH_FILE_MS * (1 + entry.size // 0x1000000))
             if name_mode then
                 local hit
-                if pattern then hit = match(entry.name, deadline) else hit = util.glob_match(name, needle) end
+                if pattern then hit = match(entry.name, deadline)
+                else hit = named and named(name, path, root) or name:find(needle, 1, true) end
                 if hit then
                     results[#results + 1] = string.format("%s    %s", display(context, path), util.format_size(entry.size))
                 end
@@ -853,7 +966,11 @@ M.search = {
                     local expired
                     if pattern then found, expired = match(line, deadline) else found = line:lower():find(needle, 1, true) end
                     if interrupted then return false end
-                    if expired then slow, reached = slow + 1, number return false end
+                    if expired then
+                        slow, reached = slow + 1, number
+                        given[#given + 1] = file
+                        return false
+                    end
                 end
                 return not found or report(number, line, found, convert)
             end
@@ -875,7 +992,9 @@ M.search = {
                     --@error Raises for a pattern beyond the backtracking limit.
                     local function candidate(at, line, found)
                         if found and not pattern then
-                            if not args.encoding and utf8.len(line) then return examine(at, line, found) end
+                            if not args.encoding and utf8.len(line) and not native.text_double(line, "ansi") then
+                                return examine(at, line, found)
+                            end
                             if ascii and (line:find("[\128-\255]") or #line + 1) > found then return examine(at, line, found, convert) end
                         end
                         return examine(at, convert(line, true))
@@ -896,6 +1015,7 @@ M.search = {
                 end
                 if ((native.now_ms() - started) & 0xffffffff) < M.SEARCH_MS then return true end
                 slow, reached = slow + 1, number + (forms and native.text_breaks(bytes) or 0)
+                given[#given + 1] = file
                 return false
             end
             local read, why = fsx.read_pieces(path, entry.size, scan, checkpoint, args.encoding)
@@ -924,7 +1044,9 @@ M.search = {
             local line = pending[slot] and pending[slot](late[slot], true) or late[slot]
             results[#results + 1] = places[slot] and row(place, numbers[slot], line, places[slot]) or line
         end
-        local text = #results > 0 and table.concat(results, "\n") or "No matches."
+        local text = #results > 0 and table.concat(results, "\n")
+            or filter and chosen == 0 and "No matches: no file below " .. place .. " has a name that fits glob " .. args.glob .. "."
+            or "No matches."
         -- Give the counts of more than a few rows, or a model adds them up by eye.
         if total > 5 and (single or #results < M.SEARCH_MATCHES) then
             local counts = {}
@@ -934,19 +1056,19 @@ M.search = {
             text = text .. string.format("\n[%d matching lines%s%s]", total, #tallied > 1 and " in " .. #tallied .. " files" or "",
                 #counts > 0 and ": " .. table.concat(counts, ", ") or "")
         end
-        local named, more = {}, 0
+        local oversized, more = {}, 0
         for index, file in ipairs(large) do
             -- Photos, archives and the like are not worth a search of their own.
-            local probe = #named < 5 and index <= 40
+            local probe = #oversized < 5 and index <= 40
             local head = probe and native.fs_read(file.path, 4096)
             if head and (codec.signature(head) or not head:find("\0", 1, true)) then
-                named[#named + 1] = display(context, file.path) .. " (" .. util.format_size(file.size) .. ")"
+                oversized[#oversized + 1] = display(context, file.path) .. " (" .. util.format_size(file.size) .. ")"
             elseif probe then skipped = skipped + 1
             else more = more + 1 end
         end
-        if more > 0 then named[#named + 1] = more .. " others" end
-        if #named > 0 then
-            text = text .. "\n[partial search: skipped because of their size: " .. table.concat(named, ", ")
+        if more > 0 then oversized[#oversized + 1] = more .. " others" end
+        if #oversized > 0 then
+            text = text .. "\n[partial search: skipped because of their size: " .. table.concat(oversized, ", ")
                 .. ". Give such a file as path to search it.]"
         end
         if single and refused then text = text .. "\n[partial search: " .. util.valid_utf8(refused) .. "]" end
@@ -956,8 +1078,14 @@ M.search = {
         end
         if slow > 0 then
             text = text .. (single and "\n[partial search: the time limit ended it at line " .. reached
-                or string.format("\n[partial search: gave up on %d files after %d s each", slow, M.SEARCH_FILE_MS // 1000))
+                or string.format("\n[partial search: gave up on %d %s after %d s each: %s", slow, slow == 1 and "file" or "files",
+                    M.SEARCH_FILE_MS // 1000, table.concat(given, ", ")))
                 .. (pattern and "; use a simpler expression or literal text]" or "]")
+        end
+        if halted then
+            text = text .. string.format("\n[partial search: stopped %s, after %d files. The rest was not looked at. %s]",
+                halted == "slow" and "there" or "after " .. M.SEARCH_ALL_MS // 60000 .. " minutes", chosen,
+                halted == "slow" and "Change the expression." or "Search one folder below, or give a glob.")
         end
         if next(omitted) then
             local reasons = {}
@@ -969,9 +1097,34 @@ M.search = {
         if not single and #results >= M.SEARCH_MATCHES then
             text = text .. "\n[stopped after " .. M.SEARCH_MATCHES .. " matches; narrow the search]"
         end
+        -- "No matches" would pass for a fact about the files when only the way of asking was wrong. Look once more
+        -- where that does not take long.
+        if #results == 0 and not args.again and (not filter or chosen > 0) and slow == 0 and not halted
+            and ((native.now_ms() - asked) & 0xffffffff) < 20000 then
+            local cased = args.regex and query:find("%a") and not query:find("(?i", 1, true)
+            if cased or not args.regex and expression(query) then
+                local other = { again = true, regex = true, query = "(?i)" .. query, path = args.path, mode = args.mode,
+                    glob = args.glob, encoding = args.encoding }
+                local second, failed = M.search.run(context, other)
+                if not failed and second:find("^No matches") then
+                    if not cased then text = text .. "\n[Read as a regular expression it matches nothing either.]" end
+                elseif not failed then
+                    text = (cased and "[Nothing matches in this case of the letters. Ignoring case:]\n"
+                        or "[Nothing contains this text as it stands. Read as a regular expression, ignoring case, it matches:]\n") .. second
+                end
+            end
+        end
         return text, false
     end,
 }
+
+-- Say how to go on with a file that is marked read-only. A request to change it covers the mark as well.
+--@param message any Error text of a failed change.
+--@return string Hint on a line of its own, empty for any other error.
+local function unlock_note(message)
+    return tostring(message):find("marked read-only", 1, true)
+        and "\n[If the request covers a file that is marked read-only, clear the mark with attrib -r, change the file and set the mark again.]" or ""
+end
 
 M.write = {
     name = "write",
@@ -1013,7 +1166,7 @@ M.write = {
         local fresh = not fsx.stat(path)
         local keep, target = keeper(context, path)
         local size, err, encoding, _, former = documents.publish(path, args, context.cancelled, keep)
-        if not size then return "Cannot write " .. path .. ": " .. tostring(err), true end
+        if not size then return "Cannot write " .. path .. ": " .. tostring(err) .. unlock_note(err), true end
         -- Later changes to a file made in this conversation need no copy of its first draft.
         if fresh and context.kept then context.kept[path:lower()] = true end
         return "Wrote " .. display(context, path) .. " (" .. util.format_size(size) .. ", " .. codec.label(encoding) .. ")."
@@ -1033,8 +1186,9 @@ local EDIT_FILES = 500
 --@return boolean True when nothing was changed or a file failed.
 --@effect Replaces files one at a time, keeping copies as the user's rules ask. Yields while searching.
 local function edit_files(context, args, root)
-    local filter = args.glob and args.glob ~= "" and args.glob:lower() or "*"
-    local wanted, found, skipped, rest = util.lf(args.old), {}, 0, sched.slices()
+    local shown = args.glob and args.glob ~= "" and args.glob or "*"
+    local filter = glob.filter(shown)
+    local wanted, found, skipped, chosen, rest = util.lf(args.old), {}, 0, 0, sched.slices()
     -- Serve the window during a long search.
     --@param none Uses the captured time slice.
     --@return boolean False once the user has stopped the task.
@@ -1050,7 +1204,8 @@ local function edit_files(context, args, root)
     --@effect Reads the file.
     local function visit(path, entry)
         if not checkpoint() then return false end
-        if not util.glob_match(entry.name:lower(), filter) then return true end
+        if not filter(entry.name:lower(), path, root) then return true end
+        chosen = chosen + 1
         local text, truncated, binary
         if entry.size <= M.EDIT_BYTES then
             text, truncated, binary = fsx.read_text(path, nil, args.encoding)
@@ -1065,7 +1220,8 @@ local function edit_files(context, args, root)
     if not checkpoint() then return "Edit cancelled. No file was changed.", true end
     if #found > EDIT_FILES then return "More than " .. EDIT_FILES .. " files match. Nothing was changed. Narrow path or glob.", true end
     if #found == 0 then
-        return "No file matching " .. filter .. " contains the old text. Nothing was changed."
+        return (chosen == 0 and "No file below " .. display(context, root) .. " has a name that fits glob " .. shown .. "."
+            or "No file matching " .. shown .. " contains the old text.") .. " Nothing was changed."
             .. (skipped > 0 and " Skipped " .. skipped .. " binary, unreadable or very large files." or ""), true
     end
     local lines, total, changed, failed, copies, inside = {}, 0, 0, 0, 0, {}
@@ -1095,7 +1251,7 @@ local function edit_files(context, args, root)
     end
     if skipped > 0 then text = text .. "\nSkipped " .. skipped .. " binary, unreadable or very large files." end
     if copies > 0 then text = text .. "\nPrevious versions of " .. copies .. " are kept beside them with the suffix .bak." end
-    return text, failed > 0 or changed == 0
+    return text .. unlock_note(text), failed > 0 or changed == 0
 end
 
 M.edit = {
@@ -1111,6 +1267,8 @@ M.edit = {
         whole = { type = "boolean", description = "Skip matches inside a longer word, number or address, e.g. 10.0.0.1 in 10.0.0.15. Use it when replacing a value or name." },
         glob = { type = "string", description = "Wildcard for the files to change below the folder path, including subfolders." },
     }, { "path", "old", "new" }),
+    hints = { regex = "old is plain text. With whole = true it does not match inside a longer number, name or address, so 10.0.0.1 leaves"
+        .. " 10.0.0.15 alone. Prefer that to a script of your own, which easily writes a file back in the wrong encoding." },
     -- Report the file or folder an edit call changes.
     --@param context table Tool context.
     --@param args table Call arguments.
@@ -1148,13 +1306,13 @@ M.edit = {
             if not args.glob then return "path is a folder. Add glob, such as *.ini, to change every matching file below it.", true end
             if args.old == "" then return "old must not be empty", true end
             return edit_files(context, args, path)
-        elseif args.glob and not (stat and util.glob_match(util.basename(path):lower(), args.glob:lower())) then
+        elseif args.glob and not (stat and glob.filter(args.glob)(util.basename(path):lower(), path, util.dirname(path))) then
             -- A glob that also covers the one named file changes nothing about the request.
-            return stat and "glob needs a folder as path. Leave glob out to edit one file." or "Folder not found: " .. path, true
+            return stat and "glob needs a folder as path. Leave glob out to edit one file." or fsx.missing(path, "Folder"), true
         end
         local keep, target = keeper(context, path)
         local size, count, _, inside = documents.publish(path, args, context.cancelled, keep)
-        if not size then return "Cannot edit " .. display(context, path) .. ": " .. tostring(count), true end
+        if not size then return "Cannot edit " .. display(context, path) .. ": " .. tostring(count) .. unlock_note(count), true end
         local note = ""
         if inside and next(inside) and (args.all or args.whole) then
             note = (args.whole and " Left alone inside longer words: " or " Some were inside longer words, check that this was intended: ")
@@ -1204,6 +1362,16 @@ M.rename = {
     end,
 }
 
+-- Say why something behind a link is left alone. Whoever empties a folder means the link, not the place it leads to.
+--@param path string Path as shown to the model.
+--@param link string Link on the way to it.
+--@param target string Where the link leads.
+--@return string Refusal for the model.
+local function behind(path, link, target)
+    return path .. " was left alone: " .. link .. " is a link to " .. target .. ", so this would delete a file there. Deleting the link itself leaves"
+        .. " its target as it is. Give the path below the target if that file is really meant."
+end
+
 M.delete = {
     name = "delete",
     kind = "write",
@@ -1236,8 +1404,25 @@ M.delete = {
         if util.normalize(path):lower() == util.normalize(context.workspace):lower() then
             return "Refusing to delete the workspace itself.", true
         end
+        local link, target = fsx.behind_link(path, context.workspace)
+        if link then return behind(display(context, path), display(context, link), target), true end
         local ok, err = native.fs_remove(path)
-        if not ok then return "Cannot delete " .. path .. ": " .. tostring(err), true end
+        if not ok then
+            local text = "Cannot delete " .. path .. ": " .. tostring(err)
+            local entries = tostring(err):find("error 145)", 1, true) and native.fs_list(path)
+            if entries and #entries > 0 then
+                local names = {}
+                for index, entry in ipairs(fsx.ordered(entries)) do
+                    if index > 10 then names[#names + 1] = "..." break end
+                    names[#names + 1] = entry.name .. (entry.dir and "\\" or "") .. (entry.dir and entry.reparse and " (a link)" or "")
+                end
+                text = text .. "\n[The folder still holds " .. #entries .. (#entries == 1 and " entry: " or " entries: ") .. table.concat(names, ", ")
+                    .. ". Delete these first. A folder that you made yourself in this task, or that the user wants gone with everything in it, may go at"
+                    .. " once with rd /s /q \"" .. (path:find("^%a:\\") and "\\\\?\\" or "") .. path .. "\"."
+                    .. (native.sys_info().major >= 6 and " It removes a link in it, not what the link points to.]" or " Delete links to other folders in it first.]")
+            end
+            return text, true
+        end
         return "Deleted " .. display(context, path) .. ".", false
     end,
 }
@@ -1292,6 +1477,27 @@ local function piped(command)
     return "if([Console]::OutputEncoding.CodePage -ne 65001){$OutputEncoding=[Console]::OutputEncoding}\n" .. command
 end
 
+-- Exit codes of programs that Windows ended, with what the model can do about them.
+local crashes = {
+    [0xC0000005] = "It crashed: access violation.", [0xC000001D] = "It crashed: illegal instruction, often one that this processor lacks.",
+    [0xC0000094] = "It crashed: division by zero.", [0xC00000FD] = "It crashed: stack overflow.",
+    [0xC0000374] = "It crashed: damaged heap.", [0xC0000409] = "It ended itself after a fatal error.",
+    [0xC0000135] = "It did not start: a DLL is missing. The lua tool's pe module lists the DLLs that a program needs.",
+    [0xC0000138] = "It did not start: a DLL lacks a function it needs. The DLL has another version, or Windows is too old.",
+    [0xC0000139] = "It did not start: a DLL lacks a function it needs. The DLL has another version, or Windows is too old.",
+    [0xC000007B] = "It did not start: a DLL is damaged or built for the other of 32 and 64 bits.",
+    [0xC0000142] = "It did not start: a DLL failed to initialize.",
+}
+
+-- Word the end of a command by its exit code.
+--@param code integer Exit code as the process returned it.
+--@return string Status line, with an explanation when Windows ended the program.
+function M.exit_status(code)
+    local crash = crashes[code & 0xffffffff]
+    return ("[exit code %d%s]"):format(code, crash and (" = 0x%X. %s Windows shows no message about this for commands run here.")
+        :format(code & 0xffffffff, crash) or "")
+end
+
 -- Tell whether a findstr call in a command loses matches. In every version of Windows it finds nothing for a word
 -- outside ASCII when it looks for several literal words at once, and reports no error. With /i or /r it finds them.
 --@param command string Source command.
@@ -1324,6 +1530,96 @@ local function loses_words(command)
     return false
 end
 
+-- Messages of curl, git, pip and npm when a service cannot be reached.
+local UNREACHED = { "could not resolve host", "failed to connect", "couldn't connect", "connection was reset", "connection timed out", "timed out after",
+    "recv failure", "ssl_connect", "max retries exceeded", "econnreset", "econnrefused", "etimedout", "enotfound" }
+
+-- Tell the model about the proxy of Windows after a command that ignored it.
+--@param command string Command line.
+--@param output string Its output.
+--@return string|nil Note, or nil when no proxy is set, the command names one or the output shows no lost connection.
+--@effect Reads the Internet settings of this account.
+local function proxy_note(command, output)
+    local text = output:lower()
+    local lost = false
+    for _, words in ipairs(UNREACHED) do lost = lost or text:find(words, 1, true) ~= nil end
+    if not lost or command:lower():find("proxy", 1, true) then return nil end
+    local key = "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings"
+    local ok, enabled = pcall(native.script_reg, key, "ProxyEnable")
+    local server = ok and enabled == 1 and native.script_reg(key, "ProxyServer")
+    if type(server) ~= "string" then return nil end
+    server = server:match("https=([^;%s]+)") or not server:find("=", 1, true) and server:match("[^;%s]+")
+    if not server or server == "" then return nil end
+    server = server:gsub("^%a+://", "")
+    return "[Windows is set to use the proxy " .. server .. ". curl, git, pip and npm do not read that setting: put set \"HTTPS_PROXY=http://" .. server
+        .. "\"& before the command, with HTTP_PROXY for http addresses. The lua tool's http follows the setting by itself.]"
+end
+
+-- What cmd.exe shows at a pause, in the languages of yaca and some others.
+local pauses = { "Press any key to continue", "请按任意键继续", "請按任意鍵繼續", "続行するには何かキーを押してください" }
+
+-- Tell whether a batch file stopped at a pause.
+--@param output string Output in UTF-8.
+--@return boolean True when the prompt occurs in it.
+local function paused(output)
+    for _, prompt in ipairs(pauses) do
+        if output:find(prompt, 1, true) then return true end
+    end
+    return false
+end
+
+-- Commands inside cmd.exe that take everything after a slash for an option.
+local BUILTIN = { "type", "dir", "del", "erase", "copy", "move", "ren", "rd", "rmdir", "md", "mkdir" }
+
+-- Explain what cmd.exe does differently from what a command line expects. Most of it goes wrong without an error.
+--@param lower string Command line in lower case.
+--@param code integer Exit code.
+--@param silent boolean True when the command ended by itself and printed nothing.
+--@return string Remarks, each on a new line, or an empty string.
+local function command_notes(lower, code, silent)
+    local notes = ""
+    if lower:find("[&|(].*%%errorlevel%%") then
+        notes = notes .. "\n[cmd.exe fills in %errorlevel% before it starts the line, so what it shows here is the value from before"
+            .. " the commands, mostly 0. This one shows the result of the program in front of it: program & call echo %^errorlevel%]"
+    end
+    for name, rest in lower:gmatch("%f[%w]set%s+\"?([%w_]+)%s*=[^&|]*[&|](.*)") do
+        if rest:find("%" .. name .. "%", 1, true) then
+            notes = notes .. "\n[cmd.exe fills in %" .. name .. "% before it starts the line, so the value set in the same line does not show."
+                .. " This one shows it: set " .. name .. "=value& call echo %^" .. name .. "%]"
+        end
+    end
+    if code == 0 then return notes end
+    if lower:find("%f[%w]for%s[^&|]*%%%%%a%s+in%f[%W]") then
+        notes = notes .. "\n[The variable of a loop is %%f only in a batch file. In a command line it is %f.]"
+    end
+    if code == 9009 then
+        notes = notes .. "\n[9009 means that the program was not found. A python.exe that says nothing is only a placeholder of the Microsoft Store.]"
+    end
+    local finder = code == 1 and silent and (lower:match("%f[%w]findstr%f[%W]") or lower:match("%f[%w]find%f[%W]"))
+    if finder then
+        notes = notes .. "\n[" .. finder .. " ends with 1 when nothing matches."
+            .. (lower:find("/i%f[%W]") and "]" or " It distinguishes upper and lower case unless /i is given.]")
+    end
+    for _, name in ipairs(BUILTIN) do
+        if lower:find("%f[%w]" .. name .. "%s+[^%s\"&|/]+/[%w_.]") then
+            return notes .. "\n[" .. name .. " takes what follows a / for an option. Write the path with \\.]"
+        end
+    end
+    return notes
+end
+
+-- Read the installed version of Windows PowerShell without starting it.
+--@param none No arguments.
+--@return string|nil Version such as "2.0" or "5.1.22621.1", or nil when it is not registered.
+--@effect Queries the registry.
+function M.powershell_version()
+    for _, engine in ipairs({ "3", "1" }) do
+        local ok, value = pcall(native.script_reg, "HKLM\\SOFTWARE\\Microsoft\\PowerShell\\" .. engine .. "\\PowerShellEngine",
+            "PowerShellVersion")
+        if ok and type(value) == "string" and value:find("^%d+%.%d") then return value end
+    end
+end
+
 M.exec = {
     name = "exec",
     kind = "exec",
@@ -1339,7 +1635,7 @@ M.exec = {
     check = function(args)
         args.command = args.command:gsub("^[\r\n]+", ""):gsub("%s+$", "")
         if args.command:find("[\r\n]") then
-            return "cmd.exe runs only the first line of a command. Nothing was run. Join the commands with && or &, or use the lua tool for a script."
+            return "cmd.exe runs only the first line of a command. Nothing was run. Join the commands with && or &, or put a script into a file and run that."
         end
     end,
     -- Report the working directory of a command.
@@ -1367,6 +1663,8 @@ M.exec = {
         local command = tostring(args.command or "")
         if command:match("^%s*$") then return "command is empty", true end
         local cwd = resolve(context, args.cwd)
+        local danger = links.refusal(command, cwd, context.shell, M.powershell_version, sched.slices())
+        if danger then return danger, true end
         local timeout = math.max(1, math.min(1800, math.tointeger(args.timeout) or 120))
         local shell = native.env_get("ComSpec") or "cmd.exe"
         local line = '"' .. M.system_path(shell) .. '" /d /s /c "' .. command .. '"'
@@ -1374,15 +1672,19 @@ M.exec = {
             line = '"' .. M.system_path(context.shell) .. '" -NoProfile -NonInteractive -Command '
                 .. quote_script(context.recode and piped(command) or command)
         end
-        local output, code, reason = run_process(context, line, cwd, timeout)
+        local lower = command:lower()
+        local plain = context.shell ~= nil or lower:find("powershell", 1, true) ~= nil or lower:find("pwsh", 1, true) ~= nil
+        local output, code, reason, letter, root = run_process(context, line, cwd, timeout, nil, plain)
         if not code then return "Cannot start the command: " .. tostring(reason), true end
         output = util.clip_middle(context.shell and M.unpadded(output) or output, M.RESULT_LIMIT)
         local status
         if reason == "timeout" then status = "[stopped after " .. timeout .. " s time limit]"
         elseif reason == "cancelled" then status = "[stopped by the user]"
-        else status = "[exit code " .. code .. "]" end
+        else status = M.exit_status(code) end
+        -- Older versions end with zero even when they could not read the code at all.
+        local unread = context.shell and code == 0 and output:find("CategoryInfo%s*: ParserError") ~= nil
+        if unread then status = status .. "\n[This was a syntax error in spite of the exit code. The code in question did not run.]" end
         -- Code quoted for cmd.exe and for PowerShell at once goes wrong easily, sometimes without an error.
-        local lower = command:lower()
         local inner = lower:match("^%s*(powershell)[%.ex]*%s+%-") or lower:match("^%s*(pwsh)[%.ex]*%s+%-")
         if not context.shell and inner and context.shells and context.shells[inner] and lower:find("%s%-c") then
             status = status .. "\n[There is a tool named " .. inner .. ". It takes this code as it is, without quoting it for cmd.exe.]"
@@ -1396,8 +1698,25 @@ M.exec = {
             status = status .. "\n[findstr loses matches when it looks for several words at once and one of them is not ASCII."
                 .. " The result is incomplete: repeat it with /i or /r.]"
         end
+        if not context.shell then status = status .. command_notes(lower, code, reason == nil and output:find("%S") == nil) end
+        if command:gsub("<%s*[nN][uU][lL]%f[%W]", ""):find("[|<]") and not command:find("echo %.%w") and paused(output) then
+            status = status .. "\n[pause takes one character of the input and set /p the rest of that line. So a pause and the answer Y after it are"
+                .. " one line, .Y: echo .Y| script.bat. On separate lines the answer is lost. For several such pairs write one line each into"
+                .. " a file and run script.bat < file, as a pipe serves only the first.]"
+        end
+        if letter and (context.letter_explained ~= letter or output:find(letter, 1, true)) then
+            context.letter_explained = letter
+            status = status .. "\n[" .. letter .. " stands for " .. root .. " in this command, because "
+                .. (root:find("^\\\\") and "cmd.exe cannot work in a network folder"
+                    or root:find("[%[%]]") and "PowerShell cannot work in a folder with a bracket in its name" or "no program can start in so long a path")
+                .. ". Nobody else has this letter: write the full path into files, shortcuts and scheduled tasks.]"
+        end
+        if code ~= 0 or reason then
+            local note = proxy_note(command, output)
+            if note then status = status .. "\n" .. note end
+        end
         if output == "" then output = "(no output)" end
-        return output .. "\n" .. status, code ~= 0 or reason ~= nil
+        return output .. "\n" .. status, code ~= 0 or reason ~= nil or unread
     end,
 }
 
@@ -1426,7 +1745,8 @@ local function shell_tool(name)
     return {
         name = name, kind = "exec", paths = M.exec.paths, describe = M.exec.describe,
         description = (name == "pwsh" and "Run PowerShell 7" or "Run Windows PowerShell") .. " source code and return its output"
-            .. " and exit code. To change text in files use edit instead: one call covers a whole folder and keeps each file's"
+            .. " and exit code." .. (name == "powershell" and " It joins commands with ; and does not know &&." or "")
+            .. " To change text in files use edit instead: one call covers a whole folder and keeps each file's"
             .. " encoding and line endings.",
         parameters = schema({ command = { type = "string", description = "PowerShell source code." },
             cwd = M.exec.parameters.properties.cwd, timeout = M.exec.parameters.properties.timeout }, { "command" }),
@@ -1568,13 +1888,15 @@ end
 --@param operation function Receives the absolute path, the path as given and the remaining arguments.
 --@return function File operation accepting a relative or absolute UTF-8 path.
 local function workspace_fs(context, note, name, operation)
+    local folder = name == "list" or name == "usage"
     -- Forward the resolved path, all remaining arguments and the results.
-    --@param path string|table File or directory path, or an entry of fs.list.
+    --@param path string|table|nil File or directory path, or an entry of fs.list. Empty for the workspace in a listing.
     --@param ... any Optional read limit or required write content, depending on the operation.
     --@return ... any Results of the operation, or nil and a message.
     --@effect Accesses the requested file or directory and replaces its contents for fs.write.
     --@error Raises on invalid arguments.
     return function(path, ...)
+        if folder and (path == nil or path == "") then path = "." end
         local full, given = script_path(context, path)
         return note("fs." .. name, with_path(given, operation(full, given, ...)))
     end
@@ -1683,11 +2005,26 @@ end
 -- Collect the usage notes of what a failed script used, so the next attempt need not guess.
 --@param code string Lua source.
 --@param problem string|nil Error message of the script.
---@return string Notes for at most three entries, each on its own line, or an empty string.
+--@return string Notes of limited length, each on its own line, or an empty string.
 function M.reference(code, problem)
     local manual, seen, notes = require("yaca.agent.scriptlib.manual"), {}, ""
     if problem and problem:find("invalid escape sequence", 1, true) then
         notes = "\n[hint] In a quoted Lua string a backslash is written \\\\, or use [[...]]. Lua patterns use % and not a backslash."
+    end
+    -- The usage notes name functions without their library, which some models then leave out, too.
+    local missing = problem and problem:match("attempt to call a nil value %(global '([%w_]+)'%)")
+    if missing then
+        local homes = {}
+        for name, text in pairs(manual) do
+            -- db:exec(...) in the notes is a method, and fs.read(...) in those of another library is not its own.
+            for before, sign in (" " .. text):gmatch("([%w_]*)([^%w_])" .. missing .. "%(") do
+                if sign ~= ":" and (sign ~= "." or before == name) then homes[#homes + 1] = name .. "." .. missing break end
+            end
+        end
+        table.sort(homes)
+        if #homes > 0 then
+            notes = notes .. "\n[hint] " .. missing .. " belongs to a library: " .. table.concat(homes, ", ", 1, math.min(#homes, 6)) .. "."
+        end
     end
     -- Add one entry unless it is unknown, repeated or beyond the limit.
     --@param name string Module name or "fs".
@@ -1697,6 +2034,8 @@ function M.reference(code, problem)
         if not manual[name] or seen[name] or #notes > 2000 then return end
         seen[name], notes = true, notes .. "\n[usage] " .. name .. ": " .. manual[name]
     end
+    -- Quotes and commas inside fields are where parsers written on the spot fail.
+    if code:lower():find("%.csv") and not code:find("csv%s*%.%s*%a") then add("csv") end
     if code:find("fs%s*%.%s*%a") then add("fs") end
     for name in code:gmatch("require%s*%(?%s*[\"']([%w_]+)[\"']") do add(name) end
     return notes
@@ -1722,7 +2061,38 @@ end
 local function seeks_words(code)
     code = code:gsub("%-%-[^\r\n]*", "")
     return code:find("[\128-\255]") ~= nil and not code:find("%f[%w]decode%f[%W]")
-        and (code:find("%f[%w]g?match%f[%W]") or code:find("%f[%w]find%f[%W]") or code:find("%f[%w]gsub%f[%W]")) ~= nil
+        and (code:find("%f[%w]g?match%f[%W]") or code:find("%f[%w]find%f[%W]") or code:find("%f[%w]gsub%f[%W]")
+        or code:find("%[%s*[\"'][^\"'\r\n]*[\128-\255][^\"'\r\n]*[\"']%s*%]") or code:find("[=~]=%s*[\"'][^\"'\r\n]*[\128-\255]")) ~= nil
+end
+
+-- Functions of the string library that take a Lua pattern, and modules whose functions of the same name take another one.
+local PATTERNS = { match = true, gmatch = true, find = true, gsub = true }
+local OTHER_PATTERNS = { regex = true, re = true, lpeg = true, glob = true }
+
+-- Find signs of regular expressions in the Lua patterns of a script, where they stand for themselves. The script then
+-- finds nothing and reports no error.
+--@param code string Lua source code.
+--@return string|nil What the pattern means instead, nil when there is no such sign.
+local function foreign_pattern(code)
+    code = code:gsub("%-%-[^\r\n]*", "")
+    if not code:find("%f[%w]regex%f[%W]") then
+        local counted = code:match("%%%a{%d+,?%d*}") or code:match("%[[%w%-%%_]+%]{%d+,?%d*}")
+        if counted then
+            return "has no {n}: " .. counted .. " matches one character and then the text " .. counted:match("{.*") .. ". Repeat the class instead"
+        end
+    end
+    for owner, name, inside in code:gmatch("([%w_]*)%s*[.:](%l+)%s*(%b())") do
+        if PATTERNS[name] and not OTHER_PATTERNS[owner] and not (name == "find" and inside:find("true%s*%)$")) then
+            for _, text in inside:gmatch("([\"'])(.-)%1") do
+                local either = text:gsub("%[.-%]", ""):match("[%w\128-\255]+|[%w\128-\255]+")
+                if either then return "has no alternatives: " .. either .. " matches only that text with the bar in it. Try one word after the other" end
+                local class = text:match("\\\\[dwsDWS][+*]")
+                if class then
+                    return "writes its classes with %, not with a backslash: %" .. class:sub(3) .. " instead of " .. class:sub(2) .. ". Change it"
+                end
+            end
+        end
+    end
 end
 
 -- Tell whether bytes are text in another encoding than UTF-8, judged by the start of the first part outside ASCII.
@@ -1735,6 +2105,23 @@ local function foreign_text(bytes)
     local part = bytes:sub(first, first + 4095)
     local count, wrong = utf8.len(part)
     return not count and wrong <= math.max(1, #part - 3) and not part:find("%z")
+end
+
+-- Take a piece of a file in which its encoding shows. A log may hold nothing but ASCII for many megabytes before the first
+-- error message.
+--@param path string Absolute path.
+--@return string|nil Beginning of the file, or a later piece from the start of a line when only that has other characters.
+--@effect Reads up to 17 pieces of 64 KB, spread over the file.
+local function text_sample(path)
+    local first = native.fs_read_at(path, 0, 65536)
+    local info = native.fs_stat(path)
+    if not first or first:find("[\128-\255]") or not info or info.size <= 65536 then return first end
+    for part = 16, 1, -1 do
+        local piece = native.fs_read_at(path, (info.size - 65536) * part // 16, 65536) or ""
+        piece = piece:match("\n(.*[\128-\255].*)")
+        if piece then return piece end
+    end
+    return first
 end
 
 M.lua = {
@@ -1778,14 +2165,40 @@ M.lua = {
         end
         environment.string, environment.table, environment.math = string, table, math
         environment.utf8 = utf8
-        -- Resolve a name given to io or os like the fs helpers do.
-        --@param path string|table Relative or absolute UTF-8 path, or an entry of fs.list.
-        --@return string Canonical absolute path.
-        --@return string Path as the script gave it.
-        --@error Raises for anything else, an empty path or one containing NUL.
-        environment.io, environment.os = require("yaca.agent.scriptlib.stdio").new(function(path)
-            return script_path(context, path)
-        end)
+        local failure, unseen, seeks = nil, {}, nil
+        -- Lines taken up to a line feed keep the carriage return in front of it, and then equal nothing.
+        local source_text = tostring(args.code or "")
+        local bare = source_text:find("[^\\n]", 1, true) and not source_text:find("\\r", 1, true) and not source_text:find("%f[%w]eol%f[%W]")
+            and (source_text:find("[=~]=%s*[\"']") or source_text:find("%$[\"']"))
+        -- Tell once that the words of a script match nothing in a file of another encoding.
+        --@param name string Function that read the file.
+        --@param path string Absolute path.
+        --@param bytes string|nil Content or its beginning, nil after a failure or for a file that is only opened.
+        --@return nil No return value.
+        --@effect Keeps the remark for the end of the result. Takes samples of a file that is only opened.
+        local function warn(name, path, bytes)
+            if bare and bytes and bytes:find("\r\n", 1, true) then
+                bare = false
+                unseen[#unseen + 1] = { name = name, message = util.basename(path) .. " has CRLF line ends, so each line that this script takes"
+                    .. " with [^\\n] ends with \\r and equals no other text. Take lines with [^\\r\\n]+." }
+            end
+            if seeks == nil then seeks = seeks_words(args.code) end
+            if not seeks then return end
+            local whole = bytes ~= nil
+            bytes = bytes or text_sample(path)
+            if not (bytes and foreign_text(bytes)) then return end
+            seeks = false
+            local wide = bytes:find("^[\254\255]")
+            unseen[#unseen + 1] = { name = name, message = util.basename(path) .. " is not in UTF-8, so no word of this script that is"
+                .. " outside ASCII matches in it. " .. (whole and "Convert it first: text.decode(fs.read(path))."
+                or wide and 'Convert it first: text.decode(file:read("a")).'
+                or 'Look for text.encode("word", "' .. codec.legacy(bytes) .. '") instead, or convert what was read: text.decode(line).') }
+        end
+        -- Look at a file that the script opens for reading.
+        --@param path string Absolute path.
+        --@return nil No return value.
+        --@effect Keeps a remark about its encoding for the end of the result.
+        local function opened(path) warn("io.open", path) end
         environment.workspace = context.workspace
         -- Wait without using the processor. Scripts that wait for a service would otherwise count in a loop.
         --@param seconds number Time to wait. The time limit of the script still applies.
@@ -1801,19 +2214,20 @@ M.lua = {
             end
         end
         environment._VERSION, environment._G = _VERSION, environment
-        local failure, unseen, seeks = nil, {}, nil
         -- Remember why a function returned nothing. A script that goes on without a check fails later, where the reason
         -- does not show. For the web the reason matters in any case: whether a site is blocked, gone or slow. So does a
         -- remark beside a result that is not complete.
         --@param name string Function as the script calls it.
         --@param ... any Its results.
         --@return ... any The same results.
-        --@effect Keeps the last message of a failure, and the first few messages of the web module and of incomplete results.
+        --@effect Keeps the last message of a failure, and the first few messages of the web module, of files that could not be
+        -- deleted or moved and of incomplete results.
         local function note(name, ...)
             local value, message = ...
             if type(message) ~= "string" then return ... end
             if value == nil then failure = { name = name, message = message } end
-            if name == "http.get" or (name == "fs.usage" or name == "win.events" or name == "win.startup") and value ~= nil then
+            local kept = (name == "os.remove" or name == "os.rename") and not message:find("error [23]%)")
+            if name == "http.get" or kept or (name == "fs.usage" or name == "win.events" or name == "win.startup") and value ~= nil then
                 for _, earlier in ipairs(unseen) do
                     if earlier.message == message then return ... end
                 end
@@ -1821,6 +2235,45 @@ M.lua = {
             end
             return ...
         end
+        -- Refuse a command that would delete through a link.
+        --@param command string Command line.
+        --@return string|nil Reason, nil when it may run.
+        local function refused(command) return links.refusal(command, context.workspace, nil, M.powershell_version) end
+        -- Resolve a name given to io or os like the fs helpers do.
+        --@param path string|table Relative or absolute UTF-8 path, or an entry of fs.list.
+        --@return string Canonical absolute path.
+        --@return string Path as the script gave it.
+        --@error Raises for anything else, an empty path or one containing NUL.
+        environment.io, environment.os = require("yaca.agent.scriptlib.stdio").new(function(path)
+            return script_path(context, path)
+        end, opened, note, refused)
+        local remove, rename, passable = environment.os.remove, environment.os.rename, {}
+        -- Delete a file or an empty folder, but nothing behind a link in the workspace. A script that walks through a folder
+        -- does not notice when it has left it.
+        --@param path string|table Relative or absolute path, or an entry of fs.list.
+        --@return boolean|nil True on success.
+        --@return string|nil Failure reason, beginning with the path.
+        --@effect Removes the file or folder.
+        --@error Raises for a value that names no file.
+        environment.os.remove = function(path)
+            local full, given = script_path(context, path)
+            local folder = util.dirname(full)
+            if passable[folder] == nil then
+                local link, target = fsx.behind_link(full, context.workspace)
+                passable[folder] = link and { display(context, link), target } or false
+            end
+            local link = passable[folder]
+            if link then return note("os.remove", nil, behind(given, link[1], link[2])) end
+            return note("os.remove", remove(path))
+        end
+        -- Rename or move a file or folder and keep the reason of a failure for the result.
+        --@param from string|table Present path, or an entry of fs.list.
+        --@param to string New path.
+        --@return boolean|nil True on success.
+        --@return string|nil Failure reason, beginning with the present path.
+        --@effect Moves the file or folder.
+        --@error Raises for a value that names no file.
+        environment.os.rename = function(from, to) return note("os.rename", rename(from, to)) end
         -- Name what went wrong with web requests or was left out, as far as the script has not printed it.
         --@param text string Result of the script.
         --@return string Result with a line for each of them.
@@ -1829,6 +2282,11 @@ M.lua = {
                 if not text:find(item.message, 1, true) then
                     text = text .. (text ~= "" and "\n" or "") .. "[" .. item.name .. ": " .. item.message .. "]"
                 end
+            end
+            local foreign = foreign_pattern(tostring(args.code or ""))
+            if foreign then
+                text = text .. (text ~= "" and "\n" or "") .. "[A Lua pattern " .. foreign
+                    .. (context.lua_libraries ~= false and ", or use regex.match.]" or ".]")
             end
             return text
         end
@@ -1856,12 +2314,7 @@ M.lua = {
             --@return boolean|string|nil True when there is more, or the message on failure.
             read = workspace_fs(context, note, "read", function(path, _, limit)
                 local bytes, more = native.fs_read(path, limit)
-                if seeks == nil then seeks = seeks_words(args.code) end
-                if seeks and bytes and foreign_text(bytes) then
-                    seeks = false
-                    unseen[#unseen + 1] = { name = "fs.read", message = util.basename(path) .. " is not in UTF-8, so no word of this"
-                        .. " script that is outside ASCII matches in it. Convert it first: text.decode(fs.read(path))." }
-                end
+                if bytes then warn("fs.read", path, bytes) end
                 if more then return bytes, more end
                 return bytes
             end),
@@ -1879,6 +2332,12 @@ M.lua = {
                 if not ok and not native.fs_stat(folder) and fsx.mkdirs(folder) then
                     ok, reason = native.fs_write(path, bytes, nil, nil, nil, true)
                 end
+                local suited = ok and documents.suited(path)
+                bytes = tostring(bytes)
+                if suited and bytes:find("[\128-\255]") and utf8.len(bytes) and not codec.signature(bytes) and not native.text_double(bytes, "ansi") then
+                    unseen[#unseen + 1] = { name = "fs.write", message = util.basename(path) .. " now holds UTF-8, which its interpreter reads as another"
+                        .. " encoding. Write text.encode(content, \"" .. suited .. "\") instead, or use the write tool, which converts it." }
+                end
                 return ok, reason
             end),
             -- List a folder.
@@ -1886,7 +2345,7 @@ M.lua = {
             --@param given string Path as the script gave it.
             --@return table|nil Entries, nil on failure.
             --@return string|nil Diagnostic on failure.
-            list = workspace_fs(context, note, "list", function(path, given) return listed(given, native.fs_list(path)) end),
+            list = workspace_fs(context, note, "list", function(path, given) return listed(given, fsx.ordered(native.fs_list(path))) end),
             -- List a folder with the size of everything below each entry.
             --@param path string Resolved path.
             --@param given string Path as the script gave it.
@@ -1967,11 +2426,13 @@ M.lua = {
             --@error Raises on an empty path or one containing NUL.
             local load_module, bundled = scriptlib.loader(function(path) return (script_path(context, path)) end,
                 environment.print, note, remaining)
-            -- Return a bundled module, or the file functions, which need no loading.
+            -- Return a bundled module, or the file functions or help, which need no loading.
             --@param name string Module name.
             --@return any Module.
             --@error Raises for a name that belongs to no module.
-            environment.require = function(name) return name == "fs" and environment.fs or load_module(name) end
+            environment.require = function(name)
+                return name == "fs" and environment.fs or name == "help" and environment.help or load_module(name)
+            end
             --@metatable names Names that the script did not define itself.
             --@field __index function Returns a bundled module, so that a forgotten require does no harm.
             setmetatable(environment, {

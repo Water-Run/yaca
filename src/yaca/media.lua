@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-22
+Date: 2026-12-29
 File: media.lua
 Description: Bind live storage to Windows object identities, independently of drive letters and mutable directory timestamps.
 ]]
@@ -29,6 +29,20 @@ end
 --@effect Opens executable metadata without running another process.
 function M.same_program()
     return not profile or image ~= nil and native.fs_identity(executable) == image
+end
+
+-- Keep the program itself in memory when it was started from a disk that can be unplugged or from a network share. It
+-- could not go on without its file otherwise, and an answer that is not saved yet would be lost.
+--@param none Uses the path of the running program.
+--@return boolean True when the program is kept in memory.
+--@effect Starts a background thread that reads the program once.
+function M.hold_program()
+    local path = native.fs_exe_path()
+    if not path then return false end
+    local info = path:match("^%a:\\") and native.fs_drive_info(path:sub(1, 3)) or { kind = "remote" }
+    if info.kind == "fixed" and not info.external or info.kind == "ramdisk" then return false end
+    native.sys_hold_image()
+    return true
 end
 
 -- Require the original directory whenever the operation targets the live profile.

@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-29
+Date: 2026-12-30
 File: navigation.lua
 Description: Docked and full-page workspace browsing. Native workers enumerate one selected level, with generation checks before any delayed result touches the controls.
 ]]
@@ -145,7 +145,7 @@ function M.paint(app)
         local id = active and (active.listed or #active.session.messages > 0) and active.session.id or nil
         local current = 0
         for i, item in ipairs(app.combined) do if item.id == id then current = i break end end
-        kit.items(app.nav.list, rows, current, colors)
+        kit.items(app.nav.list, rows, current, colors, app.combined)
         app.nav.browser.locate(id, active and active.session.workspace)
         app.nav.browser.activity()
     end
@@ -524,6 +524,20 @@ function M.folder_context(app, path, event, registered)
     elseif choice == 9 then app.remove_workspace(path) end
 end
 
+-- Find the conversation that a row showed when it was clicked. A message that arrives, or the first words of a draft, can
+-- sort the rows anew before the program handles the click.
+--@param app table Outer application.
+--@param event table Event of a list of conversations.
+--@return table|nil Conversation as the catalog has it now, or as it was shown if it has left the catalog.
+function M.clicked(app, event)
+    local item = kit.record(event)
+    if not item then return nil end
+    for _, row in ipairs(app.combined) do
+        if row.id == item.id then return row end
+    end
+    return item
+end
+
 -- Populate the two start-page lists, retaining empty states as ordinary labels.
 --@param app table Outer application.
 --@param view table Welcome view.
@@ -542,8 +556,8 @@ function M.fill(app, view)
     view.has_chats, view.has_folders = #app.rows > 0, #app.paths > 0
     native.ui_text(view.recent_none, t(app.indexing and "loading_chats" or "no_sessions"))
     native.ui_text(view.folder_none, t(app.indexing and "loading_folder" or "no_folders"))
-    kit.items(view.recent_list, app.rows, 0, app.colors)
-    kit.items(view.folder_list, app.paths, 0)
+    kit.items(view.recent_list, app.rows, 0, app.colors, app.combined)
+    kit.items(view.folder_list, app.paths, 0, nil, app.places)
     if resize and view.reflow then view.reflow() end
 end
 
@@ -551,9 +565,12 @@ end
 --@param path string Absolute path selected by the user.
 --@param callback function Receives entries, a localized notice and an optional Windows error number.
 --@param create boolean|nil Create the requested final component after explicit confirmation.
+--@param limit integer|nil Milliseconds before a folder counts as unavailable, 12 seconds by default.
 --@return function Cancellation callback, safe after completion.
---@effect Performs the filesystem call on a native thread and frees the listener on all exits.
-function M.scan(path, callback, create)
+--@effect Performs the filesystem call on a native thread and frees the listener on all exits. Starts the question whether
+-- the server answers, so that later calls know the outcome.
+function M.scan(path, callback, create, limit)
+    native.fs_answers(path, 0)
     local id, err = native.fs_scan(path, create)
     local timer, done
     -- Retire this individual request without waiting for a delayed filesystem driver.
@@ -571,7 +588,7 @@ function M.scan(path, callback, create)
     --@param none Captures this search only.
     --@return nil No return value.
     --@effect Closes the request and reports a timeout.
-    timer = sched.after(12000, function()
+    timer = sched.after(limit or 12000, function()
         cancel()
         callback(nil, t("folder_timeout"))
     end)
@@ -735,7 +752,7 @@ function M.open(tab, app, initial, pick, title)
     local tree_label = kit.create("label", form, { text = "   " .. t("folders"), rail = true, strong = true })
     local files_label = kit.create("label", form, { text = "   " .. t("folder_items"), rail = true, strong = true })
     local choose = kit.create("button", form, { text = t("use_folder"), primary = true })
-    local selected, entries
+    local selected
     -- Bind the result to the selected folder and display its immediate children only.
     --@param path string Requested path.
     --@param rows table|nil Entries, nil while loading or on failure.
@@ -744,11 +761,13 @@ function M.open(tab, app, initial, pick, title)
     --@return nil No return value.
     --@effect Updates the page without switching documents.
     local function report(path, rows, note, began)
-        selected, entries = rows and path or nil, rows
+        selected = rows and path or nil
         if began then native.ui_text(address, path) end
-        local names, symbols = {}, {}
-        for i, row in ipairs(rows or {}) do names[i], symbols[i] = row.name, row.dir and 1 or 2 end
-        kit.items(contents, names, 0, symbols)
+        local names, symbols, shown = {}, {}, {}
+        for i, row in ipairs(rows or {}) do
+            names[i], symbols[i], shown[i] = row.name, row.dir and 1 or 2, { row = row, folder = path }
+        end
+        kit.items(contents, names, 0, symbols, shown)
         native.ui_enable(choose, rows ~= nil and native.ui_text(address) == path)
         native.ui_text(status, note or t("folder_count", #names))
     end
@@ -780,10 +799,11 @@ function M.open(tab, app, initial, pick, title)
     --@return nil No return value.
     --@effect Selects a loaded child or starts a scan by path.
     kit.on(contents, "activate", function(event)
-        local row = entries and entries[native.ui_index(contents)]
-        if not row or not row.dir then return end
-        if row.node then native.ui_tree(browser.id, "select", row.node.handle)
-        else browser.reset(util.join(selected, row.name)) end
+        local shown = kit.record(event)
+        if not shown or not shown.row.dir then return end
+        -- The node belongs to the tree only as long as this folder is the one on screen.
+        if shown.row.node and shown.folder == selected then native.ui_tree(browser.id, "select", shown.row.node.handle)
+        else browser.reset(util.join(shown.folder, shown.row.name)) end
     end)
     -- Never apply a directory after the user has edited the address without visiting it.
     --@param event table Edit change notification.
@@ -1181,7 +1201,7 @@ function M.workspaces(tab, app, initial)
             labels[i], signals[i] = M.row(app, row, false)
             if item and row.id == item.id then index = i end
         end
-        kit.items(chats, labels, index, signals)
+        kit.items(chats, labels, index, signals, items)
         native.ui_text(empty, t(path and "workspace_none" or "workspace_empty"))
         native.ui_show(empty, #items == 0)
         native.ui_show(chats, #items > 0)
@@ -1211,7 +1231,7 @@ function M.workspaces(tab, app, initial)
     --@return nil No return value.
     --@effect Opens or activates the selected conversation.
     local function visit(event)
-        local item = items[native.ui_index(chats)]
+        local item = M.clicked(app, event) or items[native.ui_index(chats)]
         if item then app.open(item.id) end
     end
     kit.on(open, "click", visit)
@@ -1221,13 +1241,13 @@ function M.workspaces(tab, app, initial)
     --@param event table Context request.
     --@return nil No return value.
     --@effect Acts only on the selected XML.
-    kit.on(chats, "context", function(event) M.context(app, items[event.number], event) end)
+    kit.on(chats, "context", function(event) M.context(app, M.clicked(app, event), event) end)
     -- Mark the pointed row without changing the current workspace or conversation.
     --@param event table One-based hit-tested row.
     --@return nil No return value.
     --@effect Toggles a saved mark if this workspace still owns the row.
     kit.on(chats, "bookmark", function(event)
-        local item = items[event.number]
+        local item = M.clicked(app, event)
         if item then M.mark(app, item) end
     end)
     -- Start physical folder navigation only on explicit request.
@@ -1379,9 +1399,9 @@ function M.dock(app, menu)
     -- Open a listed conversation, reusing an existing tab when possible.
     --@param event table Native selection or activation.
     --@return nil No return value.
-    --@effect Looks up the visible row in the same order used for painting.
+    --@effect Opens what the row showed when it was clicked.
     local function open(event)
-        local item = app.combined[native.ui_index(list)]
+        local item = M.clicked(app, event)
         if item then app.open(item.id) end
     end
     kit.on(list, "select", open)
@@ -1390,13 +1410,13 @@ function M.dock(app, menu)
     --@param event table Hit-tested context request.
     --@return nil No return value.
     --@effect Opens the conversation menu.
-    kit.on(list, "context", function(event) M.context(app, app.combined[event.number], event) end)
+    kit.on(list, "context", function(event) M.context(app, M.clicked(app, event), event) end)
     -- Mark or unmark a row without stealing the active conversation.
     --@param event table Bookmark command with the visible one-based row number.
     --@return nil No return value.
     --@effect Updates the saved marked list and shared history order.
     kit.on(list, "bookmark", function(event)
-        local item = app.combined[event.number]
+        local item = M.clicked(app, event)
         if item then M.mark(app, item) end
     end)
     local status = kit.create("label", panel.page, { ellipsis = true, small = true, muted = true })

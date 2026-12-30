@@ -1,8 +1,8 @@
 --[[
 Author: WaterRun
-Date: 2026-12-16
+Date: 2026-12-30
 File: drafts.lua
-Description: Exercise review drafts, wrapping, direction changes, selection and the edit scrollbar on an isolated private desktop.
+Description: Exercise review drafts, wrapping, direction changes, selection and the edit scrollbar on an isolated private desktop, and clicks on a list whose rows are replaced at the same moment.
 ]]
 
 package.path = "src/?.lua;" .. package.path
@@ -80,6 +80,62 @@ local function scroll(edit, value)
     assert(op(edit, "first_line") == 0)
 end
 
+-- A click on a row means what the row showed, even when the list is filled again before the program handles the click.
+--@param none Uses a window of its own.
+--@return nil No return value.
+--@effect Creates a list, sends it mouse messages and removes it.
+--@error Raises when a click is lost, reaches another record, or a move applies to rows that were replaced.
+local function clicks()
+    local kit = require("yaca.ui.kit")
+    local owner = kit.create("window", 0, { text = "yaca row check" })
+    local list = kit.create("list", owner, { history = true })
+    native.ui_move(list, 0, 0, 300, 400)
+    native.ui_show(list, true)
+    native.ui_show(owner, true)
+    local box = assert(driver.find(assert(driver.find(0, "YacaWindow", "yaca row check")), "ListBox"))
+    local seen, moves = {}, 0
+    -- Remember the record of a clicked row.
+    --@param event table Click on the list.
+    --@return nil No return value.
+    kit.on(list, "select", function(event) seen[#seen + 1] = kit.record(event) or "nothing" end)
+    -- Count the moves that arrive.
+    --@param event table Move of a row.
+    --@return nil No return value.
+    kit.on(list, "reorder", function(event) moves = moves + 1 end)
+    -- Fill the list with rows that carry their own number as the record.
+    --@param first integer Number before the first row.
+    --@return nil No return value.
+    local function fill(first)
+        local rows, records = {}, {}
+        for i = 1, 5 do rows[i], records[i] = "Row " .. first + i, first + i end
+        kit.items(list, rows, 0, nil, records)
+    end
+    fill(10)
+    op(box, "pick", 2)
+    wait(60)
+    assert(#seen == 1 and seen[1] == 12, "plain click: " .. tostring(seen[1]))
+    op(box, "pick", 3)
+    fill(20)
+    wait(60)
+    assert(#seen == 2 and seen[2] == 13, "rows replaced after the click: " .. tostring(seen[2]))
+    op(box, "press", 4)
+    fill(30)
+    op(box, "release", 4)
+    wait(60)
+    assert(#seen == 3 and seen[3] == 24, "rows replaced under the button: " .. tostring(seen[3]))
+    op(box, "pick", 1)
+    wait(60)
+    assert(#seen == 4 and seen[4] == 31, "click after that: " .. tostring(seen[4]))
+    for row = 1, 5 do op(box, "pick", row) end
+    wait(60)
+    assert(#seen == 5 and seen[5] == 35, "rows passed on the way to the last one: " .. #seen)
+    native.events_post("ui", list, "reorder", 1 << 32 | 1 << 16 | 2)
+    wait(60)
+    assert(moves == 0, "a move of rows that were replaced")
+    kit.destroy(owner)
+    print("clicks while a list changes PASS")
+end
+
 -- Open the real unconfigured recovery flow and try both explicit and automatic line breaks.
 --@param none Uses only the disposable application profile.
 --@return nil No return value.
@@ -148,6 +204,7 @@ local function visit()
     wait(220)
     scroll(entry, wrapped)
     assert(op(edit, "text") == "" and op(edit, "first_line") == 0)
+    clicks()
     print("draft scrolling PASS")
     native.ui_quit(0)
 end

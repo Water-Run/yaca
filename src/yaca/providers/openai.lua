@@ -129,9 +129,10 @@ function M.build(model, system, messages, tools)
     end
     if model.max_tokens and model.max_tokens > 0 then body.max_tokens = model.max_tokens end
     catalog.adapt(body, model)
+    local optional = catalog.trim(body, model)
     local headers = { { "Content-Type", "application/json" }, { "Accept", "text/event-stream" } }
     if model.api_key and model.api_key ~= "" then headers[#headers + 1] = { "Authorization", "Bearer " .. model.api_key } end
-    return { url = model.endpoint, headers = headers, body = json.encode(body), replayed = replayed }
+    return { url = model.endpoint, headers = headers, body = json.encode(body), replayed = replayed, optional = optional }
 end
 
 -- Tell whether a delta carries nothing that belongs to the reply.
@@ -333,10 +334,22 @@ function M.finish(state)
     end
     if state.stop_reason == "content_filter" then return nil, "Model response was filtered." end
     if state.stop_reason == "insufficient_system_resource" then return nil, "Model service ran out of resources.", "service" end
-    if state.stop_reason == "aborted" then return nil, "Model service aborted the response.", "service" end
+    if state.stop_reason == "aborted" or state.stop_reason == "error" then return nil, "Model service aborted the response.", "service" end
+    -- Gemini behind a compatible address names a call that it could not write in this way.
+    if state.stop_reason and state.stop_reason:lower():find("malformed", 1, true) then return nil, "Malformed tool call.", "reply" end
     if state.stop_reason == "eos" then state.stop_reason = "stop" end
-    if state.stop_reason and state.stop_reason ~= "stop" and state.stop_reason ~= "tool_calls"
-        and state.stop_reason ~= "function_call" then return nil, "Unrecognized completion reason." end
+    if state.stop_reason and state.stop_reason ~= "stop" and state.stop_reason ~= "tool_calls" and state.stop_reason ~= "function_call" then
+        -- A service may add reasons at any time. One that speaks of a limit or a filter is taken at its word. Any other
+        -- one ends a text like stop, but no call runs on it.
+        local kind = wire.reason(state.stop_reason)
+        if kind == "filter" then return nil, "Model response was filtered." end
+        if kind == "service" then return nil, "Model service aborted the response.", "service" end
+        if kind == "limit" then
+            return { text = table.concat(state.text), tool_calls = {}, stop_reason = "max_tokens", usage = state.usage, dropped = #state.calls > 0 or nil }
+        end
+        if #state.calls > 0 then return nil, "Unrecognized completion reason.", "reply" end
+        state.stop_reason = "stop"
+    end
     -- A gap in the numbering is a lost fragment, so none of the batch may run.
     for index = 0, state.top do
         if not state.slots[index] then return nil, "Incomplete streamed tool call.", "reply" end

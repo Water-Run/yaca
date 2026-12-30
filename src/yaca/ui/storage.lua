@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-22
+Date: 2026-12-30
 File: storage.lua
 Description: Backup status, verified XML copy commands and append-only log rotation. Outside writes require an explicit manual command or the automatic backup preference.
 ]]
@@ -171,7 +171,7 @@ function M.show(tab, app, pick)
                 positions[#positions + 1] = i
             end
         end
-        kit.items(list, labels, 0, colors)
+        kit.items(list, labels, 0, colors, rows)
         native.ui_selections(list, positions)
         native.ui_text(empty, t(app.indexing and "loading_chats" or #app.catalog == 0 and "no_sessions" or "no_matches"))
         native.ui_show(empty, #rows == 0)
@@ -209,7 +209,8 @@ function M.show(tab, app, pick)
     --@return nil No return value.
     --@effect Persists only the targeted mark.
     kit.on(list, "bookmark", function(event)
-        if rows[event.number] then navigation.mark(app, rows[event.number]) end
+        local item = navigation.clicked(app, event)
+        if item then navigation.mark(app, item) end
     end)
     -- Validate directory and log settings independently before changing the corresponding workers.
     --@param event table|nil Direct selection or completion of a text edit.
@@ -297,7 +298,7 @@ function M.show(tab, app, pick)
     --@param event table Hit-tested row.
     --@return nil No return value.
     --@effect Opens a menu without changing the active chat.
-    kit.on(list, "context", function(event) navigation.context(app, rows[event.number], event) end)
+    kit.on(list, "context", function(event) navigation.context(app, navigation.clicked(app, event), event) end)
     tab.redraw = redraw
     kit.on(form, "reload", redraw)
     redraw()

@@ -582,6 +582,11 @@ local function archive(name, objects)
     say("static library", library, tostring(#objects) .. " objects")
 end
 
+-- Names of the C library that the toolchain supplies itself or resolves to an old export, so that no import of this name
+-- arises. The check of the finished program confirms it.
+local SUPPLIED = {}
+for name in ("__acrt_iob_func _localtime32 _mktime32 atan2 exp fmod sqrt strnicmp strtoll"):gmatch("%S+") do SUPPLIED[name] = true end
+
 -- Compare the system functions that our own code links with those known from Windows 2000 SP4 and XP SP3. The check of
 -- the finished program decides. This one names a new function before anything is packaged.
 --@param objects table Object files.
@@ -589,12 +594,19 @@ end
 --@effect Runs nm.
 --@error Stops the build at a function without evidence. Such a function is looked up at run time.
 local function check_functions(objects)
-    local known, parts = {}, {}
+    local known, parts, exported, own = {}, {}, {}, {}
     for name in read_file(ROOT .. "/tools/nt5-imports.txt"):gmatch("%.dll ([%w_]+)") do known[name] = true end
     for index, object in ipairs(objects) do parts[index] = quote(object) end
-    for symbol in capture(quote(NM) .. " -u " .. table.concat(parts, " ")):gmatch(" U _([%w_]+)@%d+") do
+    local crt = capture(quote(GCC) .. " -print-file-name=libmsvcrt.a"):gsub("%s+$", "")
+    for name in capture(quote(NM) .. " " .. quote(crt)):gmatch(" I __imp__([%w_]+)") do exported[name] = true end
+    if not exported.malloc then die("no list of C library functions in " .. crt) end
+    local listing = capture(quote(NM) .. " " .. table.concat(parts, " "))
+    for name in listing:gmatch(" [TDBC] _([%w_]+)") do own[name] = true end
+    for symbol, size in listing:gmatch(" U _([%w_]+)(@?)") do
         local name = symbol:gsub("^_imp__", "")
-        if not known[name] then die("unverified Windows 2000/XP function " .. name) end
+        if not known[name] and not own[name] and (size == "@" or exported[name] and not SUPPLIED[name]) then
+            die("unverified Windows 2000/XP function " .. name)
+        end
     end
 end
 

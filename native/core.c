@@ -1,6 +1,6 @@
 /*
 Author: WaterRun
-Date: 2026-12-26
+Date: 2026-12-30
 File: core.c
 Description: Implements text conversion helpers, the thread-safe event queue that feeds Lua on the UI thread, and the yaca.native module entry point.
 */
@@ -133,6 +133,31 @@ int yaca_valid_utf8(const char *text, size_t size)
   return 1;
 }
 
+/* Tells whether bytes that are valid UTF-8 are more likely words in a double-byte code page. Some common Chinese and
+ * Korean characters have codes that are also a character of two bytes in UTF-8, of a script that is rarely found on
+ * such a computer.
+ * @param text const_char* Bytes that yaca_valid_utf8 accepts.
+ * @param size size_t Number of bytes.
+ * @param page UINT Code page of the computer.
+ * @return int result Non-zero when every character outside ASCII is also a common one of the code page. Zero when one
+ *         has another length or no such meaning, or when only signs of Latin-1 such as a degree sign occur.
+ */
+int yaca_double_byte(const char *text, size_t size, UINT page)
+{
+  int sure = 0;
+  for (size_t at = 0; at < size; ++at) {
+    unsigned char lead = (unsigned char)text[at];
+    WCHAR wide[2];
+    if (lead < 0x80) continue;
+    if (lead > 0xD7 || at + 1 >= size || (unsigned char)text[at + 1] < 0xA1) return 0;
+    if (MultiByteToWideChar(page, MB_ERR_INVALID_CHARS, text + at, 2, wide, 2) != 1) return 0;
+    if (page == 949 ? wide[0] < 0xAC00 || wide[0] > 0xD7A3 : wide[0] < 0x4E00 || wide[0] > 0x9FFF) return 0;
+    if (lead > 0xC3) sure = 1;
+    ++at;
+  }
+  return sure;
+}
+
 /* Pushes a UTF-16 string onto the Lua stack as UTF-8.
  * @param L lua_State* Lua state receiving the value.
  * @param wide const_WCHAR* UTF-16 input.
@@ -202,6 +227,33 @@ WCHAR *yaca_check_wide_pair(lua_State *L, int first, int second, WCHAR **other)
   return wide;
 }
 
+/* Pushes what Windows says about an error, in the language of the system.
+ * @param L lua_State* Lua state receiving the string.
+ * @param code DWORD Windows error code.
+ * @return void result Pushes one string without the closing full stop, empty for an unknown code.
+ */
+static void push_error_text(lua_State *L, DWORD code)
+{
+  WCHAR buffer[512];
+  DWORD length = FormatMessageW(FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS,
+                                NULL, code, 0, buffer, 512, NULL);
+  while (length > 0 && (buffer[length - 1] == L'\r' || buffer[length - 1] == L'\n' || buffer[length - 1] == L' '
+                        || buffer[length - 1] == L'.' || buffer[length - 1] == 0x3002)) {
+    length--;
+  }
+  yaca_push_wide(L, buffer, (int)length);
+}
+
+/* Lua: text_error(code) explains a Windows error code.
+ * @param L lua_State* Lua state; argument 1 is the code.
+ * @return int result 1 value: the message of the system, empty for an unknown code.
+ */
+static int l_text_error(lua_State *L)
+{
+  push_error_text(L, (DWORD)luaL_checkinteger(L, 1));
+  return 1;
+}
+
 /* Pushes nil and a readable Windows error message.
  * @param L lua_State* Lua state receiving the two values.
  * @param what const_char* Short description of the failed operation.
@@ -210,16 +262,9 @@ WCHAR *yaca_check_wide_pair(lua_State *L, int first, int second, WCHAR **other)
  */
 int yaca_push_win_error(lua_State *L, const char *what, DWORD code)
 {
-  WCHAR buffer[512];
-  DWORD length = FormatMessageW(FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS,
-                                NULL, code, 0, buffer, 512, NULL);
-  while (length > 0 && (buffer[length - 1] == L'\r' || buffer[length - 1] == L'\n'
-                        || buffer[length - 1] == L' ' || buffer[length - 1] == L'.')) {
-    length--;
-  }
   lua_pushnil(L);
   lua_pushfstring(L, "%s failed (Windows error %d): ", what, (int)code);
-  yaca_push_wide(L, buffer, (int)length);
+  push_error_text(L, code);
   lua_concat(L, 2);
   return 2;
 }
@@ -307,7 +352,7 @@ HWND yaca_events_window(void)
  * @param data const_char* Optional payload bytes copied into the queue.
  * @param size size_t Payload byte count.
  * @return void result Drops the event before initialization or when allocation fails.
- * @effect Coalesces adjacent geometry events for the same control. May post YACA_WM_WAKE.
+ * @effect Coalesces adjacent geometry and selection events for the same control. May post YACA_WM_WAKE.
  */
 void yaca_event_push(const char *source, int id, const char *type, long long number,
                      const char *data, size_t size)
@@ -316,7 +361,9 @@ void yaca_event_push(const char *source, int id, const char *type, long long num
   int post = 0;
   if (g_notify_window == NULL) return;
   if (!size && !strcmp(source, "ui") && (!strcmp(type, "resize") || !strcmp(type, "drag") ||
-      !strcmp(type, "fold") || !strcmp(type, "mode_frame") || !strcmp(type, "interval"))) {
+      !strcmp(type, "fold") || !strcmp(type, "mode_frame") || !strcmp(type, "interval") ||
+      /* With an arrow key held down only the row where it stops matters. */
+      !strcmp(type, "select") || !strcmp(type, "activate"))) {
     EnterCriticalSection(&g_queue_lock);
     if (g_queue_tail && g_queue_tail->id == id && !strcmp(g_queue_tail->source, source) &&
         !strcmp(g_queue_tail->type, type) && !g_queue_tail->size) {
@@ -648,6 +695,64 @@ static int l_text_decode(lua_State *L)
   }
   yaca_push_wide(L, wide, units);
   free(wide);
+  return 1;
+}
+
+/* Pushes a file name from an archive that does not say in which encoding the name is.
+ * @param L lua_State* Lua state receiving the value.
+ * @param name const_char* Stored bytes.
+ * @param size size_t Number of bytes.
+ * @param ansi UINT Code page of the computer.
+ * @param single UINT Code page for a name of single-byte characters: that of the console in ZIP files, else ansi.
+ * @return void result Pushes one string: valid UTF-8 as it is, else the name in the double-byte code page of the computer.
+ *         On another computer Chinese names are recognized by their common characters, as no other language has them.
+ */
+void yaca_push_stored_name(lua_State *L, const char *name, size_t size, UINT ansi, UINT single)
+{
+  int asian = ansi == 932 || ansi == 936 || ansi == 949 || ansi == 950, chinese = 1, units;
+  UINT page;
+  WCHAR *wide;
+  if (size == 0 || size > 0xFFFF || (yaca_valid_utf8(name, size) && !yaca_double_byte(name, size, ansi))) {
+    lua_pushlstring(L, name, size);
+    return;
+  }
+  for (size_t at = 0; at < size; ++at) {
+    unsigned char lead = (unsigned char)name[at];
+    if (lead < 0x80) continue;
+    if (lead < 0xB0 || lead > 0xF7 || at + 1 >= size || (unsigned char)name[at + 1] < 0xA1) { chinese = 0; break; }
+    ++at;
+  }
+  page = asian ? ansi : chinese ? 936 : single;
+  wide = (WCHAR *)lua_newuserdatauv(L, (size + 1) * sizeof(WCHAR), 0);
+  units = MultiByteToWideChar(page, MB_ERR_INVALID_CHARS, name, (int)size, wide, (int)size);
+  if (units <= 0) units = MultiByteToWideChar(936, MB_ERR_INVALID_CHARS, name, (int)size, wide, (int)size);
+  if (units <= 0) units = MultiByteToWideChar(page, 0, name, (int)size, wide, (int)size);
+  if (units > 0) yaca_push_wide(L, wide, units);
+  else lua_pushlstring(L, name, size);
+  lua_remove(L, -2);
+}
+
+/* Lua: text_name(bytes) converts a file name from a ZIP file that does not mark it as UTF-8.
+ * @param L lua_State* Lua state; argument 1 is the bytes, arguments 2 and 3 replace the code pages of the computer in a test.
+ * @return int result 1 value: the name in UTF-8.
+ */
+static int l_text_name(lua_State *L)
+{
+  size_t length;
+  const char *bytes = luaL_checklstring(L, 1, &length);
+  yaca_push_stored_name(L, bytes, length, (UINT)luaL_optinteger(L, 2, GetACP()), (UINT)luaL_optinteger(L, 3, GetOEMCP()));
+  return 1;
+}
+
+/* Lua: text_double(bytes, codepage) recognizes text in a double-byte code page that happens to be valid UTF-8.
+ * @param L lua_State* Lua state; argument 1 is valid UTF-8, argument 2 is "oem" or "ansi".
+ * @return int result 1 value: true when the bytes are more likely in the code page.
+ */
+static int l_text_double(lua_State *L)
+{
+  size_t length;
+  const char *bytes = luaL_checklstring(L, 1, &length);
+  lua_pushboolean(L, yaca_double_byte(bytes, length, strcmp(luaL_checkstring(L, 2), "ansi") == 0 ? GetACP() : GetOEMCP()));
   return 1;
 }
 
@@ -1016,8 +1121,8 @@ static int l_text_cut(lua_State *L)
   return 1;
 }
 
-/* Lua: text_lines(bytes) converts the lines that are not valid UTF-8 from the ANSI code page to UTF-8. Programs that write
- * to one log do not always agree on its encoding, so each line is taken for itself. A line of UTF-8 with cut characters
+/* Lua: text_lines(bytes) converts the lines that are not UTF-8 from the ANSI code page to UTF-8. Programs that write to
+ * one log do not always agree on its encoding, so each line is taken for itself. A line of UTF-8 with cut characters
  * keeps its text.
  * @param L lua_State* Lua state holding whole lines with any line ends.
  * @return int result 1 value: the same string when every line was UTF-8, otherwise a converted copy.
@@ -1034,14 +1139,15 @@ static int l_text_lines(lua_State *L)
     size_t stop = at;
     int bits = 0;
     for (; stop < size && bytes[stop] != '\n' && bytes[stop] != '\r'; ++stop) bits |= (unsigned char)bytes[stop];
-    if (bits > 127 && !yaca_valid_utf8(bytes + at, stop - at)) {
+    int valid = bits <= 127 || yaca_valid_utf8(bytes + at, stop - at);
+    if (!valid || (bits > 127 && yaca_double_byte(bytes + at, stop - at, GetACP()))) {
       /* A line has at most as many units as bytes, and a unit at most three bytes of UTF-8. */
       size_t length = stop - at;
       WCHAR line[512], *wide = line;
       if (length > 0x20000000) return luaL_error(L, "line too long");
       luaL_addlstring(&out, bytes + copied, at - copied);
       char *room = luaL_prepbuffsize(&out, length * 3);
-      size_t repaired = write_cut(bytes + at, length, GetACP(), room);
+      size_t repaired = valid ? 0 : write_cut(bytes + at, length, GetACP(), room);
       copied = stop;
       if (repaired > 0) {
         luaL_addsize(&out, repaired);
@@ -1078,6 +1184,9 @@ static const luaL_Reg core_functions[] = {
   {"text_breaks", l_text_breaks},
   {"text_lf", l_text_lf},
   {"text_lines", l_text_lines},
+  {"text_double", l_text_double},
+  {"text_error", l_text_error},
+  {"text_name", l_text_name},
   {"text_cut", l_text_cut},
   {"inflate", l_inflate},
   {"deflate", l_deflate},
@@ -1105,6 +1214,11 @@ void yaca_open_events(lua_State *L)
 int luaopen_yaca_native(lua_State *L)
 {
   if (!yaca_events_init()) return luaL_error(L, "cannot create the yaca notify window");
+  /* A disk that is gone, empty or write-protected is an ordinary error here. By default Windows asks in a window of its
+   * own whether to try again, and the thread that touched the disk waits for the answer. Commands started from here
+   * inherit this. */
+  const UINT quiet = SEM_FAILCRITICALERRORS | SEM_NOOPENFILEERRORBOX;
+  SetErrorMode(quiet | SetErrorMode(quiet));
   lua_newtable(L);
   yaca_open_events(L);
   yaca_open_ui(L);
@@ -1116,6 +1230,7 @@ int luaopen_yaca_native(lua_State *L)
   yaca_open_backup(L);
   yaca_open_secret(L);
   yaca_open_proc(L);
+  yaca_open_reach(L);
   yaca_open_net(L);
   yaca_open_sound(L);
   yaca_open_scriptlib(L);

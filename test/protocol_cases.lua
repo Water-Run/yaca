@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-29
+Date: 2026-12-30
 File: protocol_cases.lua
 Description: Exercise provider completion boundaries and error handling with deterministic response bytes. No secrets, files or external services are used.
 ]]
@@ -40,6 +40,21 @@ local function complete(protocol, bytes, code, size)
         protocol = protocol, max_tokens = 64 }, "fixture", { { role = "user", content = "question" } }, {}, {})
 end
 
+-- An event that lost bytes on the way must not end a task with a parser message.
+--@param none Uses one damaged event for each protocol and one damaged reply without a stream.
+--@return nil No return value.
+--@error Rejects a final failure, or a message without an explanation and the received text.
+test("a damaged reply may be asked for again", function()
+    for _, item in ipairs({ { "openai", 'data: {"choices":[{"index":0,"delta":{"content" "Hello"}}]}\n\ndata: [DONE]\n\n' },
+        { "openai", 'data: {"choices":[{"index":0,"delta":{"content":"a"}}]}\n\ndata: {"choices":[{"ind\n\ndata: [DONE]\n\n' },
+        { "openai", '{"choices":[{"index":0,"message":{"role":"assistant","content":"Hel' },
+        { "anthropic", 'event: message_start\ndata: {"type":"message_start","message":{"role" "assistant"}}\n\n' } }) do
+        local reply, why, delay, kind = complete(item[1], item[2])
+        assert(reply == nil and kind == "reply" and delay == 0, tostring(why) .. " " .. tostring(kind))
+        assert(why:find("damaged", 1, true) and why:find("byte", 1, true) and why:find('Received: {"', 1, true), why)
+    end
+end)
+
 -- Preserve stream framing over split byte order marks, CR-only events and multibyte text.
 --@param none Uses a fragment size of one byte.
 --@return nil No return value.
@@ -49,6 +64,219 @@ test("model stream line boundaries", function()
     equal(assert(complete("openai", text)).text, "收到")
     assert(not complete("openai", "data: [DONE]\n\n"))
     assert(not complete("anthropic", 'event: message_stop\ndata: {"type":"message_stop"}\n\n'))
+end)
+
+-- Ask again when the model wrote a tool call that the service cannot read, but not when the request is at fault.
+--@param none Uses errors as services report them, inside a stream or with a status.
+--@return nil No return value.
+--@error Rejects a task that ends because of one bad reply, or a refused request that is sent again.
+test("tool call that the service cannot read", function()
+    for text, expected in pairs({
+        ["Model output contains an unrecoverable tool call. Previously delivered tool calls must not be executed again on retry."] = "reply",
+        ["Failed to parse input at pos 66: <tool_call>"] = "reply",
+        ["Invalid function call arguments"] = "reply",
+        ["The server is overloaded"] = "service",
+        ["Insufficient balance"] = false,
+    }) do
+        local reply, err, delay, kind = complete("openai", 'data: {"error":{"message":' .. json.encode(text) .. '}}\n\n')
+        assert(not reply and err:find(text:sub(1, 20), 1, true), err)
+        equal(delay and kind or false, expected)
+    end
+    for reason, expected in pairs({ error = "service", ["function_call_filter: MALFORMED_FUNCTION_CALL"] = "reply", content_filter = false }) do
+        local reply, _, delay, kind = complete("openai", 'data: {"choices":[{"delta":{"content":"a"},"finish_reason":"' .. reason .. '"}]}\n\ndata: [DONE]\n\n')
+        assert(not reply)
+        equal(delay and kind or false, expected)
+    end
+    local _, _, delay, kind = complete("openai", '{"error":{"message":"Failed to call a function.","code":"tool_use_failed","failed_generation":"<x>"}}', 400)
+    equal(delay and kind, "reply")
+    _, _, delay = complete("openai", '{"error":{"message":"Invalid parameter: a tool message must follow tool_calls"}}', 400)
+    equal(delay, nil)
+    local _, err = complete("openai", 'data: {"error":{"message":"This model has a maximum context length of 32768 tokens"}}\n\n')
+    equal(model.overflow(err), 32768)
+end)
+
+-- Say what came back when the address does not lead to a model service.
+--@param none Plays pages, redirections and errors in other forms.
+--@return nil No return value.
+--@error Rejects markup in a message, a repeated request and a stream mistaken for a page.
+test("answers that are no model replies", function()
+    local t = require("yaca.i18n").t
+    local fixed, answer, count = http.request, nil, 0
+    -- Give the prepared answer, a successful one in two pieces.
+    --@param request table Adapter request.
+    --@return table HTTP response.
+    --@effect Counts the request.
+    http.request = function(request)
+        count = count + 1
+        local body = answer.body
+        if answer.status == 200 then
+            request.on_data(body:sub(1, 5))
+            request.on_data(body:sub(6))
+            body = ""
+        end
+        return { status = answer.status, headers = answer.headers or {}, body = body }
+    end
+    -- Ask once and return the failure.
+    --@param status integer HTTP status.
+    --@param body string Response body.
+    --@param headers table|nil Response headers.
+    --@return string Failure.
+    --@return integer|nil Wait before another attempt.
+    --@return string|nil Kind of the failure.
+    --@error Raises when a reply was made of it or more than one request was sent.
+    local function ask(status, body, headers)
+        answer, count = { status = status, body = body, headers = headers }, 0
+        local reply, why, delay, kind = model.complete({ name = "m", endpoint = "http://127.0.0.1:1/page", api_key = marker,
+            protocol = "openai", max_tokens = 0 }, "fixture", { { role = "user", content = "q" } }, nil, {})
+        assert(not reply and count == 1, why)
+        return why, delay, kind
+    end
+    -- Go through the answers.
+    --@param none Uses the enclosing server.
+    --@return nil No return value.
+    --@error Raises at the first wrong message.
+    local function cases()
+        local page = "<!DOCTYPE html>\r\n<html><head><script>data: 1;\n</script><title>\r\n %s </title></head><body><p>x</p></body></html>"
+        local why, delay = ask(200, page:format("上网认证 &amp; 登录"))
+        assert(why == t("reply_page", "上网认证 & 登录") and not delay, why)
+        -- Computers with a Cyrillic or Greek code page take such a title for their own letters.
+        if (require("yaca.text").decode("\201\207\205\248\200\207\214\164")) == "上网认证" then
+            equal((ask(200, page:format("\201\207\205\248\200\207\214\164"))), t("reply_page", "上网认证"))
+        end
+        equal((ask(200, "<html><body><h1>It works!</h1></body></html>")), t("reply_page", "It works!"))
+        equal((ask(200, "Ollama is running")), t("reply_page", "Ollama is running"))
+        -- A stream that ends early is one, also before its first event.
+        for _, body in ipairs({ ": waiting\n\n", 'data: {"choices":[', "event: ping\n" }) do
+            local early, wait, kind = ask(200, body)
+            assert(not early:find(t("reply_page", ""):sub(1, 20), 1, true) and wait and kind, early)
+        end
+        equal((ask(302, "", { location = "https://login.example/portal?user=1&token=2" })), t("reply_moved", 302, "https://login.example/portal"))
+        why, delay = ask(502, "<html><head><title>502 Bad Gateway</title></head><body><center>nginx</center></body></html>")
+        assert(why == "HTTP 502: 502 Bad Gateway" and delay == 0, why)
+        -- Servers in front of a service have their own numbers for one that does not answer. Its pause may also be a date.
+        for _, status in ipairs({ 500, 502, 503, 504, 520, 521, 522, 523, 524, 529, 530, 599 }) do
+            local kind
+            why, delay, kind = ask(status, "")
+            equal(delay, 0, status)
+            equal(kind, (status == 500 or status == 529 or status == 599) and "service" or "gateway", status)
+        end
+        for _, status in ipairs({ 400, 401, 403, 404, 501, 505 }) do equal(select(2, ask(status, "")), nil, status) end
+        for value, wait in pairs({ ["7"] = 7, ["300"] = 300, ["0"] = 0, ["1.5"] = 2, ["Wed, 21 Oct 2026 07:28:00 GMT"] = 0, soon = 0 }) do
+            equal(select(2, ask(429, "", { ["retry-after"] = value })), wait, value)
+        end
+        equal(select(2, ask(429, "", { ["retry-after"] = "86400" })), nil)
+        -- Too many tokens in a minute is no request that is too long.
+        equal(model.overflow("HTTP 429: Too many tokens, please wait before trying again."), nil)
+        equal(model.overflow("HTTP 429: Rate limit reached: context size 200000 exceeded per minute"), nil)
+        equal(model.overflow("Too many tokens, please wait before trying again."), nil)
+        equal((ask(404, '{"detail":"Not Found"}')), "HTTP 404: Not Found")
+        equal((ask(403, '{"code":1,"msg":"账号已停用"}')), "HTTP 403: 账号已停用")
+        equal((ask(401, "")), "HTTP 401: " .. t("reply_silent"))
+        equal((ask(400, '{"unknown":true}')), 'HTTP 400: {"unknown":true}')
+        equal((ask(200, '{"code":500,"msg":"404 NOT_FOUND","success":false}')), "404 NOT_FOUND")
+    end
+    local ok, why = pcall(cases)
+    http.request = fixed
+    assert(ok, why)
+end)
+
+-- Go on without an optional field that a service refuses, and let every other refusal through unchanged.
+--@param none Plays services that check their requests.
+--@return nil No return value.
+--@error Rejects a connection that is lost over one field, a field dropped for no reason or a refusal that is not remembered.
+test("optional fields that a service refuses", function()
+    local fixed, bodies, checks = http.request, {}, nil
+    local good = { openai = '{"choices":[{"message":{"role":"assistant","content":"A"},"finish_reason":"stop"}]}',
+        anthropic = '{"type":"message","role":"assistant","content":[{"type":"text","text":"A"}],"stop_reason":"end_turn"}' }
+    local options
+    -- Refuse a request with the first complaint that applies, or answer it.
+    --@param request table Adapter request.
+    --@return table HTTP response.
+    --@effect Extends the list of request bodies.
+    http.request = function(request)
+        bodies[#bodies + 1] = json.decode(request.body)
+        for _, check in ipairs(checks) do
+            if request.body:find(check[1], 1, true) then return { status = check[3] or 400, headers = {}, body = check[2] } end
+        end
+        request.on_data(good[options.protocol])
+        return { status = 200, headers = {}, body = "" }
+    end
+    local tools = { { name = "list", description = "List", parameters = json.object({ type = "object" }) } }
+    -- Send one question and count the requests it takes.
+    --@param rules table Pairs of a text in the request and the complaint about it.
+    --@param changes table Settings of the connection.
+    --@return table|nil Reply.
+    --@return string|nil Failure.
+    --@return integer Number of requests.
+    --@effect Selects the rules for the played service.
+    local function ask(rules, changes)
+        checks, options = rules, { name = "m", endpoint = "http://127.0.0.1:1/" .. #bodies, api_key = marker, protocol = "openai", max_tokens = 0 }
+        for key, value in pairs(changes) do options[key] = value end
+        local before = #bodies
+        local reply, why = model.complete(options, "fixture", { { role = "user", content = "q" } }, tools, {})
+        return reply, why, #bodies - before
+    end
+    -- Go through the complaints of real services.
+    --@param none Uses the enclosing service.
+    --@return nil No return value.
+    --@error Raises at the first wrong request.
+    local function cases()
+        local usage = { '"stream_options"', '{"error":{"message":"Unrecognized request argument supplied: stream_options"}}' }
+        local reply, why, count = ask({ usage }, { endpoint = "http://127.0.0.1:1/old" })
+        assert(reply and count == 2 and not bodies[#bodies].stream_options, why)
+        -- The next request to the same service knows it already, another service is asked in full.
+        reply, why, count = ask({ usage }, { endpoint = "http://127.0.0.1:1/old" })
+        assert(reply and count == 1 and not bodies[#bodies].stream_options, why)
+        assert(ask({}, {}) and bodies[#bodies].stream_options.include_usage)
+        -- One name of the token limit gives way to the other, and the number stays.
+        reply, why, count = ask({ usage, { '"max_tokens"', [[{"error":{"message":"Unsupported parameter: 'max_tokens' is not supported with this model. Use 'max_completion_tokens' instead."}}]] } }, { max_tokens = 900 })
+        assert(reply and count == 3 and bodies[#bodies].max_completion_tokens == 900 and not bodies[#bodies].max_tokens, why)
+        -- A level that is too high becomes a common one first, and goes when no level is known.
+        local levels = { effort = "xhigh", effort_levels = "low,medium,high,xhigh" }
+        reply, why, count = ask({ { '"xhigh"', '{"detail":[{"loc":["body","reasoning_effort"],"msg":"Input should be low, medium or high"}]}', 422 } }, levels)
+        assert(reply and count == 2 and bodies[#bodies].reasoning_effort == "high", why)
+        reply, why, count = ask({ { '"reasoning_effort"', '{"error":{"message":"This model does not support reasoning effort."}}' } }, levels)
+        assert(reply and count == 3 and not bodies[#bodies].reasoning_effort, why)
+        -- The other protocol: thinking, levels, cache marks and a limit that the program chose itself.
+        local claude = { protocol = "anthropic", name = "claude-opus-9", effort = "max", endpoint = "https://api.anthropic.com/v1/messages" }
+        reply, why, count = ask({ { '"adaptive"', '{"error":{"message":"thinking.type: Input should be x"}}' },
+            { '"effort"', '{"error":{"message":"output_config: Extra inputs are not permitted"}}' },
+            { '"cache_control"', '{"error":{"message":"system.0.cache_control: Extra inputs are not permitted"}}' },
+            { '"max_tokens":64000', '{"error":{"message":"max_tokens: 64000 > 32000, which is the maximum allowed number of output tokens"}}' } }, claude)
+        local last = bodies[#bodies]
+        assert(reply and last.max_tokens == 32000 and not last.thinking and not last.output_config
+            and not json.encode(last):find("cache_control", 1, true), why)
+        equal(count, 6)
+        -- Anything else is reported as it is, after one request. A complaint that never ends does not end the attempts later.
+        for _, text in ipairs({ "model not found", "maximum context length is 8192 tokens, reduce max_tokens", "Invalid tool schema" }) do
+            reply, why, count = ask({ { '"messages"', json.encode({ error = { message = text } }) } }, { max_tokens = 50 })
+            assert(not reply and count == 1 and why:find(text:sub(1, 12), 1, true), why)
+        end
+        reply, why, count = ask({ { '"messages"', '{"error":{"message":"stream_options, max_tokens"}}' } }, { max_tokens = 50, endpoint = "http://127.0.0.1:1/bad" })
+        assert(not reply and why:find("stream_options", 1, true) and count <= 4, why)
+        assert(ask({}, { max_tokens = 50, endpoint = "http://127.0.0.1:1/bad" }) and bodies[#bodies].stream_options and bodies[#bodies].max_tokens == 50)
+    end
+    local ok, why = pcall(cases)
+    http.request = fixed
+    assert(ok, why)
+end)
+
+-- A reason to stop that no protocol knows yet must not cost the user a complete reply.
+--@param none Uses synthetic replies.
+--@return nil No return value.
+--@error Rejects a lost reply, or a withheld or shortened one that counts as complete.
+test("reasons to stop that are not known yet", function()
+    for reason, expected in pairs({ finished_by_plan = "end", MAX_OUTPUT_TOKENS = "max_tokens", sensitive = false, network_error = "service" }) do
+        for protocol, text in pairs({ openai = '{"choices":[{"message":{"role":"assistant","content":"A"},"finish_reason":"%s"}]}',
+            anthropic = '{"type":"message","role":"assistant","content":[{"type":"text","text":"A"}],"stop_reason":"%s"}' }) do
+            local reply, err, delay, kind = complete(protocol, text:format(reason))
+            if expected == "end" or expected == "max_tokens" then assert(reply and reply.text == "A" and reply.stop_reason == expected, err)
+            else assert(not reply and (delay and kind or false) == expected, tostring(err) .. tostring(kind)) end
+        end
+    end
+    local calls = '{"type":"message","role":"assistant","content":[{"type":"tool_use","id":"a","name":"list","input":{}}],"stop_reason":"schema_enforcement_failed"}'
+    local reply, _, delay, kind = complete("anthropic", calls)
+    assert(not reply and delay == 0 and kind == "reply")
 end)
 
 -- Distinguish normal termination from interrupted and explicitly aborted tool-bearing responses.

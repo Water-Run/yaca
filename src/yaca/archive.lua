@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-25
+Date: 2026-12-29
 File: archive.lua
 Description: Bounded ZIP directory reader and extraction into a new sibling staging directory. Checks member names, local headers, attributes and checksums before publication.
 ]]
@@ -32,8 +32,7 @@ function M.name(raw, flags, legacy)
     if flags & 0x800 ~= 0 then
         if utf8.len(raw) then path = raw end
     elseif legacy then path = text.decode(raw, legacy)
-    elseif utf8.len(raw) then path = raw
-    else path = text.decode(raw, "GBK") or text.decode(raw, "ANSI") end
+    else path = native.text_name(raw) end
     if not path then return nil end
     path = path:gsub("\\", "/")
     local dir = path:sub(-1) == "/"

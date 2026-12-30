@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-26
+Date: 2026-12-30
 File: document_tools.lua
 Description: Exercise the agent's own text operations on actual mixed-format Windows files. Check exact bytes after success and after refused conversions.
 ]]
@@ -110,6 +110,263 @@ test("large Unicode conversion boundary", function()
     assert(not value and err)
 end)
 
+-- A wildcard as other programs know it must choose the files, not silently none.
+--@param none Uses a folder of its own.
+--@return nil No return value.
+--@effect Creates and changes small files.
+--@error Raises when a usual wildcard finds nothing, chooses too much, or an empty choice looks like a missing text.
+test("wildcards of search and edit", function()
+    local root = util.join(folder, "wildcards")
+    local place = { workspace = root }
+    for _, name in ipairs({ "shop01.ini", "shop12.INI", "shopx.ini", "conf\\a.cfg", "conf\\deep\\b.ini", "[备份] old.ini", "a, b.ini" }) do
+        local path = util.join(root, name)
+        assert(fs.mkdirs(util.dirname(path)) and native.fs_write(path, "Server=1\r\n"))
+    end
+    -- List the files that a call names, without their folders.
+    --@param arguments table Arguments of search.
+    --@return string Names in order of the alphabet.
+    local function names(arguments)
+        local text = tools.search.run(place, arguments)
+        local found = {}
+        for line in text:gmatch("[^\n]+") do
+            local name = line:match("^(.-):%d+: ") or line:match("^(.-)    ")
+            if name then found[#found + 1] = util.basename(name):lower() end
+        end
+        table.sort(found)
+        return table.concat(found, " | ")
+    end
+    for wildcard, expected in pairs({
+        ["shop[0-9][0-9].ini"] = "shop01.ini | shop12.ini", ["*.{cfg,txt}"] = "a.cfg", ["*.cfg;shopx*"] = "a.cfg | shopx.ini",
+        ["*.cfg, shopx*"] = "a.cfg | shopx.ini", ["**/b.*"] = "b.ini", ["conf/*"] = "a.cfg", ["conf\\**\\*.ini"] = "b.ini",
+        ["[备份]*"] = "[备份] old.ini", ["a, b*"] = "a, b.ini", [util.join(root, "conf\\*")] = "a.cfg", ["shop[!0-9].ini"] = "shopx.ini",
+    }) do
+        equal(names({ query = "Server", glob = wildcard }), expected, wildcard .. " in content")
+        equal(names({ query = wildcard, mode = "name" }), expected, wildcard .. " as a name")
+    end
+    equal(names({ query = "HOP0", mode = "name" }), "shop01.ini", "part of a name")
+    local text = tools.search.run(place, { query = "Server", glob = "*.log" })
+    assert(text:find("no file below . has a name that fits glob *.log", 1, true), text)
+    assert(tools.search.run(place, { query = "nowhere", glob = "*.ini" }):find("^No matches%."))
+    local edited, failed = tools.edit.run(place, { path = ".", glob = "shop[0-9][0-9].ini", old = "Server=1", new = "Server=2" })
+    assert(not failed and edited:find("2 replacements in 2 files", 1, true), edited)
+    edited, failed = tools.edit.run(place, { path = ".", glob = "*.log", old = "Server=1", new = "Server=2" })
+    assert(failed and edited:find("No file below . has a name that fits glob *.log. Nothing was changed.", 1, true), edited)
+    edited, failed = tools.edit.run(place, { path = ".", glob = "a, b*", old = "Server=1", new = "Server=3" })
+    assert(not failed and edited:find("1 replacement in 1 file", 1, true), edited)
+end)
+
+-- Paths and queries written in another common way must lead to the file, or to an answer that says what was wrong.
+--@param none Uses a folder of its own.
+--@return nil No return value.
+--@effect Creates small files.
+--@error Raises when such a call finds nothing without a word about the reason.
+test("other ways to write a path or a query", function()
+    local root = util.join(folder, "ways to write")
+    local place = { workspace = root }
+    assert(fs.mkdirs(util.join(root, "logs")) and fs.mkdirs(util.join(root, "%TEMP%")))
+    assert(native.fs_write(util.join(root, "logs\\day 1.log"), "line one\r\nERROR 错误 3\r\n"))
+    assert(native.fs_write(util.join(root, "%TEMP%\\own.txt"), "own"))
+    assert(native.fs_write(util.join(root, "a.ini"), "[S]\r\nKey = 1\r\n"))
+    -- Run a tool with arguments as a model sends them.
+    --@param name string Tool.
+    --@param arguments table Arguments.
+    --@return string Result or the refusal.
+    --@return boolean True on failure.
+    local function call(name, arguments)
+        local args, problem = tools.arguments(tools[name], require("yaca.json").encode(arguments))
+        if not args then return problem, true end
+        return tools[name].run(place, args)
+    end
+    local file = util.join(root, "logs\\day 1.log")
+    for _, path in ipairs({ '"logs/day 1.log"', "file:///" .. file:gsub("\\", "/"):gsub(" ", "%%20") }) do
+        local text, failed = call("read", { path = path })
+        assert(not failed and text:find("ERROR", 1, true), path .. ": " .. text)
+    end
+    assert(call("read", { path = "%TEMP%/own.txt" }):find("own", 1, true), "a folder of that very name")
+    local windows = native.env_get("SystemRoot")
+    for _, path in ipairs({ "%SystemRoot%\\none here.txt", "$env:SystemRoot\\none here.txt" }) do
+        local text = call("read", { path = path })
+        assert(text:lower():find(windows:lower() .. "\\none here.txt", 1, true), path .. ": " .. text)
+    end
+    assert(call("read", { path = "%NO_SUCH_NAME%\\x" }):find("%NO_SUCH_NAME%", 1, true))
+    -- A wildcard in the path.
+    local text, failed = call("search", { path = "logs/*.log", query = "error" })
+    assert(not failed and text:find("day 1.log:2: ERROR", 1, true), text)
+    text, failed = call("search", { path = "**/*.ini", query = "key" })
+    assert(not failed and text:find("a.ini:2: Key = 1", 1, true), text)
+    text, failed = call("edit", { path = "logs/*.log", old = "one", new = "two" })
+    assert(failed and text:find("Give the folder as path and *.log as glob", 1, true), text)
+    text, failed = call("delete", { path = "logs/*.log" })
+    assert(failed and text:find("cannot contain * or ?", 1, true) and fs.stat(file), text)
+    -- An expression without the word that it is one, and the case of the letters.
+    for _, query in ipairs({ "error.*3", "error|warn", "^error", "\\d+$" }) do
+        text = call("search", { query = query, path = "logs" })
+        assert(text:find("^%[Nothing contains this text as it stands%. Read as a regular expression") and text:find(":2: ERROR", 1, true), query .. ": " .. text)
+    end
+    text = call("search", { query = "Error", regex = true })
+    assert(text:find("^%[Nothing matches in this case of the letters") and text:find(":2: ERROR", 1, true), text)
+    equal((call("search", { query = "(?i)nowhere|neither", regex = true })), "No matches.")
+    equal((call("search", { query = "D:\\data\\sub" })), "No matches.")
+    assert(call("search", { query = "a.+z" }):find("^No matches%.\n%[Read as a regular expression it matches nothing either%.%]$"))
+    -- A text that differs in blanks only.
+    text, failed = call("edit", { path = "a.ini", old = "key=1", new = "Key=2" })
+    assert(failed and text:find("Line 2 is like its first line apart from blanks or the case of letters. The file has:\nKey = 1", 1, true), text)
+end)
+
+-- Files left behind with a name that Windows changes or takes for a device can be listed, so they must be usable too.
+--@param none Uses a folder of its own.
+--@return nil No return value.
+--@effect Creates and removes such files and a link between two folders.
+--@error Raises when such a file cannot be read or removed, a new one is made, or the data behind a link is touched.
+test("names that Windows takes for others", function()
+    local root = util.join(folder, "odd names")
+    local place = { workspace = root }
+    assert(fs.mkdirs(util.join(root, "old")) and fs.mkdirs(util.join(root, "kept")))
+    assert(native.fs_write(util.join(root, "kept\\data.txt"), "in use"))
+    local long = "\\\\?\\" .. native.fs_full_path(root) .. "\\old\\"
+    local names = { "aux.txt", "COM1", "报表.", "report " }
+    for _, name in ipairs(names) do assert(native.fs_write(long .. name, "left " .. name), name) end
+    assert(native.fs_write(util.join(root, "old\\report"), "without the blank"))
+    local listed = tools.list.run(place, { path = "old" })
+    for _, name in ipairs(names) do
+        assert(listed:find("\n" .. name, 1, true), listed)
+        equal(native.fs_read(util.join(root, "old\\" .. name)), "left " .. name, name)
+        local text, failed = tools.edit.run(place, { path = "old\\" .. name, old = "left", new = "found" })
+        assert(not failed, text)
+        equal(native.fs_read(long .. name), "found " .. name, name)
+    end
+    equal(native.fs_read(util.join(root, "old\\report")), "without the blank")
+    assert(not tools.rename.run(place, { from = "old\\aux.txt", to = "old\\plain.txt" }):find("Cannot", 1, true))
+    -- A new file gets the name that Windows makes of it.
+    assert(native.fs_write(util.join(root, "old\\new."), "x") and native.fs_stat(long .. "new") and not native.fs_stat(long .. "new."))
+    for _, name in ipairs({ "COM1", "报表.", "report " }) do
+        local text, failed = tools.delete.run(place, { path = "old\\" .. name })
+        assert(not failed and not native.fs_stat(long .. name), name .. ": " .. text)
+    end
+    assert(native.fs_stat(util.join(root, "old\\report")), "the wrong one of two files is gone")
+    -- The command in the hint removes everything, whatever its name, and leaves the data behind a link alone.
+    assert(native.fs_write(long .. "nul", "x") and native.fs_write(long .. "blank ", "x"))
+    os.execute('mklink /J "' .. util.join(root, "old\\link") .. '" "' .. util.join(root, "kept") .. '" >nul 2>&1')
+    local text, failed = tools.delete.run(place, { path = "old" })
+    local command = assert(failed and text:match('rd /s /q "\\\\%?\\[^"]+"'), text)
+    os.execute(command)
+    assert(not native.fs_stat(util.join(root, "old")), "the folder is still there")
+    equal(native.fs_read(util.join(root, "kept\\data.txt")), "in use")
+end)
+
+-- Emptying a folder must not reach the data behind a link in it.
+--@param none Uses a folder of its own.
+--@return nil No return value.
+--@effect Creates two folders and a link between them, and runs commands that empty one of them.
+--@error Raises when the other folder loses its file, a harmless command is refused or a link is not shown.
+test("folders are emptied without following links", function()
+    local root = util.join(folder, "links [1]")
+    local old, kept = util.join(root, "old"), util.join(root, "in use")
+    local place = { workspace = root, cancelled = running, shells = { powershell = "powershell", cmd = "cmd" }, lua_libraries = true }
+    -- Give a tool call nothing to cancel.
+    --@param none Receives the function that would stop it.
+    --@return nil No return value.
+    function place.set_canceller() end
+    -- Put everything back.
+    --@param none Uses the enclosing folders.
+    --@return nil No return value.
+    --@effect Creates the folders, a file in each and the link.
+    local function restore()
+        assert(fs.mkdirs(util.join(old, "sub")) and fs.mkdirs(kept) and fs.mkdirs(util.join(root, "empty")))
+        assert(native.fs_write(util.join(kept, "data.txt"), "in use") and native.fs_write(util.join(old, "sub\\old.txt"), "old"))
+        if not fs.stat(util.join(old, "sub\\link")) then os.execute('mklink /J "' .. old .. '\\sub\\link" "' .. kept .. '" >nul') end
+        equal(fs.link(util.join(old, "sub\\link")), native.fs_full_path(kept))
+    end
+    restore()
+    equal(native.fs_link(old), nil)
+    equal(native.fs_link(util.join(kept, "data.txt")), nil)
+    local listed = tools.list.run(place, { path = "old", depth = 3 })
+    assert(listed:find("link\\    %d+%-%d+%-%d+ %d+:%d+    link to .+\\in use\n") and not listed:find("data.txt", 1, true), listed)
+    local text, failed = tools.delete.run(place, { path = "old\\sub" })
+    assert(failed and text:find("link\\ (a link)", 1, true), text)
+    text, failed = tools.delete.run(place, { path = "old\\sub\\link\\data.txt" })
+    assert(failed and text:find("old\\sub\\link is a link to", 1, true) and native.fs_stat(util.join(kept, "data.txt")), text)
+    -- A script that walks through everything does not notice the link.
+    text, failed = tools.lua.run(place, { code = [[
+        local function clear(folder)
+            for _, entry in ipairs(fs.list(folder)) do
+                if entry.dir then clear(entry.path) end
+                os.remove(entry.path)
+            end
+        end
+        clear("old") print(#fs.list("old"))]] })
+    assert(not failed and text:find("^0\n%[os%.remove: old[/\\]sub[/\\]link[/\\]data%.txt was left alone: old\\sub\\link is a link to"), text)
+    equal(native.fs_read(util.join(kept, "data.txt")), "in use")
+    restore()
+    for name, content in pairs({ ["clean.bat"] = "@echo off\r\nset \"TARGET=%~dp0old\"\r\nrobocopy \"%~dp0empty\" \"%TARGET%\" /MIR >nul\r\n",
+        ["clean.ps1"] = "$t = Join-Path $PSScriptRoot 'old'\r\nrobocopy empty $t /MIR\r\n", ["copy.bat"] = "robocopy %1 %2 /MIR\r\n",
+        ["clean.vbs"] = "CreateObject(\"Scripting.FileSystemObject\").DeleteFolder \"old\", True\r\n", ["list.txt"] = "old\r\n" }) do
+        assert(native.fs_write(util.join(root, name), content))
+    end
+    local version = tools.powershell_version
+    -- Stand for an older PowerShell.
+    --@param none No arguments.
+    --@return string Version number.
+    function tools.powershell_version() return "3.0" end
+    local sched = require("yaca.sched")
+    native.events_set_handler(sched.dispatch)
+    -- Give each command to the tool, which must refuse it.
+    --@param none Uses the enclosing folders.
+    --@return nil No return value.
+    --@error Raises with the first command that would run.
+    local ok, problem = pcall(function()
+        local set = "$target = '" .. old .. "'\n$empty = '" .. root .. "\\empty'\n"
+        for _, item in ipairs({ { "exec", "robocopy empty old /MIR /R:0" }, { "exec", 'robocopy "' .. root .. '\\empty" "' .. old .. '" /e /purge' },
+            { "exec", "powershell -NoProfile -Command \"Remove-Item -Recurse -Force '" .. old .. "\\*'\"" }, { "powershell", "Remove-Item old -Recurse -Force" },
+            { "powershell", "$d = 'old'; Get-ChildItem $d -Recurse | Remove-Item -Force" }, { "powershell", "rm -r *", "old" },
+            { "powershell", "Remove-Item old\\sub\\link -Recurse" },
+            -- The folder stands in a variable, or the command goes to it first.
+            { "powershell", set .. "robocopy $empty $target /MIR /R:1 /W:1 /NFL /NDL /NP\nWrite-Output $LASTEXITCODE" },
+            { "powershell", set .. "robocopy \"$empty\" \"${target}\" /MIR" }, { "powershell", set .. "& robocopy.exe $empty (Join-Path $target 'sub') /PURGE" },
+            { "powershell", "$b = '" .. root .. "'; robocopy empty ($b + '\\old') /MIR" }, { "powershell", "robocopy empty ([IO.Path]::Combine('" .. root .. "', 'old')) /MIR" },
+            { "powershell", "$t = Join-Path -Path '" .. root .. "' -ChildPath 'old'; robocopy empty $t /MIR" },
+            { "powershell", "$t = (Resolve-Path 'old').Path; Get-ChildItem $t -Recurse -Force | ForEach-Object { $_.Delete() }" },
+            { "powershell", "$t = '" .. root .. "' + '\\old'\nrobocopy empty $t /MIR" },
+            { "exec", 'set "T=' .. old .. '"& cmd /v:on /c robocopy empty "!T!" /MIR' }, { "exec", "cd old && robocopy ..\\empty . /MIR" },
+            { "exec", 'cd /d "' .. root .. '\\empty" & robocopy . ..\\old /MIR' }, { "powershell", "Set-Location old; robocopy ..\\empty sub /MIR" },
+            -- Other programs that walk into the link.
+            { "exec", 'forfiles /p old /s /c "cmd /c if @isdir==FALSE del /q @path"' }, { "exec", 'for /r old %f in (*) do @del /q "%f"' },
+            { "exec", "python -c \"import shutil; shutil.rmtree('old')\"" }, { "exec", "cd old & for /r %f in (*) do @del /q \"%f\"" },
+            -- Scripts are looked through as well.
+            { "exec", "clean.bat" }, { "exec", "call clean.bat && echo done" }, { "exec", "powershell -File clean.ps1" }, { "exec", "cscript //nologo clean.vbs" } }) do
+            place.shell = item[1] == "powershell" and "powershell.exe" or nil
+            local ran, answer, refused = pcall(tools.exec.run, place, { command = item[2], cwd = item[3] })
+            text, failed = tostring(answer), ran and refused
+            assert(failed and text:find("^Not run: .-old\\sub\\link is a link to .-in use, and "), item[2] .. ": " .. text)
+        end
+        -- A folder that is known only when the command runs.
+        for _, item in ipairs({ { "powershell", "Get-Content list.txt | ForEach-Object { robocopy empty $_ /MIR }" }, { "exec", "for /f %d in (list.txt) do robocopy empty %d /MIR" },
+            { "powershell", "param($p) Get-ChildItem $p -Recurse | Remove-Item -Force" } }) do
+            place.shell = item[1] == "powershell" and "powershell.exe" or nil
+            local ran, answer, refused = pcall(tools.exec.run, place, { command = item[2] })
+            text, failed = tostring(answer), ran and refused
+            assert(failed and text:find("does not stand in the command, and .-old\\sub\\link is a link to .-in use, where"), item[2] .. ": " .. text)
+        end
+        -- So are commands that a script of the lua tool starts.
+        text = tools.lua.run(place, { code = "print(os.execute('robocopy empty old /MIR')) print(io.popen('robocopy empty old /MIR'))" })
+        assert(text:find("nil\tNot run: .-in use.-\nnil\tNot run: "), text)
+    end)
+    tools.powershell_version = version
+    place.shell = nil
+    assert(ok, problem)
+    -- Without a link, or with one that stays inside, such commands are not held up. Outside a task they fail to start here.
+    assert(fs.mkdirs(util.join(root, "plain\\a")) and fs.mkdirs(util.join(root, "plain\\b")))
+    os.execute('mklink /J "' .. root .. '\\plain\\a\\link" "' .. root .. '\\plain\\b" >nul')
+    os.execute('mklink /J "' .. root .. '\\entry" "' .. root .. '\\plain" >nul')
+    for _, command in ipairs({ "robocopy empty plain /MIR", "robocopy old empty /MIR", "robocopy empty old /E", "rd /s /q old", "del /s /q old",
+        "set T=plain& robocopy empty %T% /MIR", "cd plain & forfiles /s /c \"cmd /c del @path\"", "copy.bat", "echo robocopy /MIR",
+        "cd entry & for /r %f in (*) do @del /q \"%f\"", "cd entry & forfiles /p . /s /c \"cmd /c del @path\"" }) do
+        local ran, answer = pcall(tools.exec.run, place, { command = command })
+        assert(not ran and tostring(answer):find("outside a coroutine", 1, true), command .. ": " .. tostring(answer))
+    end
+    equal(native.fs_read(util.join(kept, "data.txt")), "in use")
+end)
+
 -- Check whether search distinguishes an interrupted scan and skipped inputs from a complete negative answer.
 --@param none Uses only disposable test data.
 --@return nil No return value.
@@ -180,6 +437,20 @@ test("one replacement across many files", function()
         text, failed = tools.edit.run(context, case)
         assert(failed, text)
     end
+    -- A file that is marked read-only is named as such, with a way to go on.
+    local locked = util.join(context.workspace, "bulk\\a.ini")
+    os.execute('attrib +r "' .. locked .. '"')
+    for _, glob in ipairs({ "*.ini", false }) do
+        text, failed = tools.edit.run(context, { path = glob and "bulk" or "bulk\\a.ini", glob = glob or nil, old = "9090", new = "9191", whole = true, all = true })
+        assert(failed and text:find("marked read-only)", 1, true) and text:find("attrib -r", 1, true), text)
+    end
+    -- The mark is shown before anything fails, and not for a folder, where it means something else.
+    os.execute('attrib +r "' .. util.join(context.workspace, "bulk") .. '"')
+    text = tools.list.run(context, { depth = 2 })
+    assert(text:find("a%.ini    [^\n]*    read%-only\n") and select(2, text:gsub("read%-only", "")) == 1, text)
+    assert(tools.read.run(context, { path = "bulk\\a.ini" }):find("^File: [^\n]*, read%-only%)\n"))
+    os.execute('attrib -r "' .. util.join(context.workspace, "bulk") .. '"')
+    os.execute('attrib -r "' .. locked .. '"')
     -- A model may repeat the pattern next to the one file it names.
     text, failed = tools.edit.run(context, { path = "bulk\\a.ini", glob = "*.INI", old = "Old=8080x", new = "Old=8081x", whole = true })
     assert(not failed and text:find("1 replacement", 1, true), text)
@@ -247,6 +518,15 @@ test("previous versions of configuration files", function()
     tools.write.run(own, { path = "same.ini", content = "a=1" })
     tools.write.run(own, { path = "fresh.ini", content = "a=1" })
     tools.edit.run(own, { path = "fresh.ini", old = "1", new = "2" })
+    -- A file that cannot be changed gets no copy. Once it can, the copy is made after all.
+    local locked = util.join(root, "locked.ini")
+    assert(native.fs_write(locked, "a=1"))
+    os.execute('attrib +r "' .. locked .. '"')
+    text, failed = tools.edit.run(own, { path = "locked.ini", old = "1", new = "2" })
+    assert(failed and not text:find("Previous version", 1, true) and not native.fs_stat(locked .. ".bak"), text)
+    os.execute('attrib -r "' .. locked .. '"')
+    text = tools.edit.run(own, { path = "locked.ini", old = "1", new = "2" })
+    assert(text:find("Previous version: locked.ini.bak", 1, true) and native.fs_read(locked .. ".bak") == "a=1", text)
     own.prompt_rules = { backup_first = false }
     tools.edit.run(own, { path = "off.ini", old = "1", new = "2" })
     for _, name in ipairs({ "repo\\sub\\x.ini", "note.txt", "same.ini", "fresh.ini", "off.ini" }) do
@@ -309,6 +589,17 @@ test("scripts and appended text get a usable encoding", function()
     equal(native.fs_read(util.join(folder, "forms\\a.txt")), "端口=9090\r\n")
     equal(native.fs_read(util.join(folder, "forms\\b.txt")), codec.encode("端口=9090\r\n", "GBK"))
     equal(native.fs_read(util.join(folder, "forms\\c.txt")), "\239\187\191端口=9090\r\n")
+    -- Models end their lines with LF only, with which cmd.exe loses its place in such a file.
+    local word = codec.encode("中文", codec.batch()) and "中文" or native.text_decode("\160", "oem")
+    tools.write.run(context, { path = "short.BAT", content = "@echo " .. word .. "\n@echo ok\n" })
+    equal(native.fs_read(util.join(folder, "short.BAT")), codec.encode("@echo " .. word .. "\r\n@echo ok\r\n", codec.batch()))
+    tools.write.run(context, { path = "short.BAT", content = "@echo end\n", append = true })
+    equal(native.fs_read(util.join(folder, "short.BAT")), codec.encode("@echo " .. word .. "\r\n@echo ok\r\n@echo end\r\n", codec.batch()))
+    -- A web server writes its log in UTC, which nothing but the first line tells.
+    local head = "#Software: Microsoft Internet Information Services 7.0\r\n#Fields: date time sc-status\r\n2026-12-28 06:12:24 500\r\n"
+    tools.write.run(context, { path = "u_ex.log", content = head })
+    assert(tools.read.run(context, { path = "u_ex.log" }):find("are UTC", 1, true))
+    assert(not tools.read.run(context, { path = "u_ex.log", offset = 2 }):find("are UTC", 1, true))
     tools.write.run(context, { path = "ascii.cmd", content = "@echo off\r\n" })
     equal(native.fs_read(util.join(folder, "ascii.cmd")), "@echo off\r\n")
     assert(native.fs_write(util.join(folder, "long.md"), "一\r\n"))
@@ -341,11 +632,30 @@ test("read names the encoding of the file", function()
         assert(not failed and text:find("(" .. wanted .. ", LF)", 1, true), text)
     end
     local plain = ("print(1)\n"):rep(20)
+    -- What a script has to do with such bytes is said once in a task, and not at all without the tool.
+    for _, case in ipairs({ { false, false, 0 }, { true, false, 0 }, { true, true, 2 } }) do
+        local own, count = { workspace = folder, cancelled = running, lua_enabled = case[1] }, 0
+        assert(native.fs_write(util.join(folder, "label.txt"), case[2] and "\214\208\n" or case[1] and "中\n" or "\214\208\n"))
+        for index = 1, 2 do
+            local shown = tools.read.run(own, { path = "label.txt" }):find("text.decode(fs.read(path))", 1, true)
+            if shown then count = count + index + 1 end
+        end
+        equal(count, case[3])
+    end
     expect("-- \214\208\n" .. plain, 5, ansi)
     expect(plain .. "-- \214\208\n", 1, ansi)
     expect(plain .. "-- \214", 1, ansi)
     expect("-- 中\n" .. plain, 5, "UTF-8")
     expect(plain, 5, "UTF-8")
+    -- An ASCII beginning of a longer file promises nothing. A large file also gets the way to look through it at once.
+    expect(plain:rep(500) .. "-- \214\208\n", 1, "ASCII so far, the rest may differ")
+    expect(plain:rep(500) .. "-- \214\208\n", 9999, ansi)
+    assert(not tools.read.run(context, { path = "label.txt", limit = 2 }):find("call search", 1, true))
+    local size = tools.LARGE
+    tools.LARGE = 65536
+    assert(tools.read.run(context, { path = "label.txt", limit = 2 }):find("call search with this path", 1, true))
+    assert(not tools.read.run(context, { path = "label.txt", offset = 3, limit = 2 }):find("call search", 1, true))
+    tools.LARGE = size
     -- Characters of three bytes meet the end of a block at each of their positions.
     for shift = 0, 2 do
         expect(("x"):rep(shift) .. ("中"):rep(60000) .. "\nlast\nline\n", 2, "UTF-8")
@@ -356,4 +666,157 @@ test("read names the encoding of the file", function()
     assert(tools.read.run(context, { path = "label.txt" }):find("contains U+FFFD", 1, true))
     assert(native.fs_write(util.join(folder, "label.txt"), "x" .. ("中"):rep(3000) .. "\nport=1\n"))
     assert(not tools.read.run(context, { path = "label.txt" }):find("U+FFFD", 1, true))
+end)
+
+-- Outside China, Japan and Korea cmd.exe and old programs write another code page than Windows programs. Load the modules as
+-- on such computers and check what they make of files from both kinds of programs.
+--@param none Uses the code page tables that every Windows brings along.
+--@return nil No return value.
+--@effect Writes small sample files. The loaded modules of this process are put back.
+--@error Rejects a sample taken for the other code page, lost bytes or a batch file that cmd.exe would misread.
+test("text of old programs on computers with two code pages", function()
+    local names = { "yaca.native", "yaca.text", "yaca.fsx", "yaca.agent.documents" }
+    -- Load the modules anew on top of a system layer with other code pages.
+    --@param acp integer Code page of Windows programs.
+    --@param oemcp integer Code page of cmd.exe.
+    --@return table Text module.
+    --@return table File module.
+    --@return table Module that publishes documents.
+    --@effect Restores the loaded modules.
+    local function computer(acp, oemcp)
+        local kept, layer = {}, {}
+        for _, name in ipairs(names) do kept[name] = package.loaded[name] end
+        -- Tell which page a number or name stands for.
+        --@param page integer|string|nil As given to the system layer.
+        --@return integer Code page.
+        local function real(page) return page == "ansi" and acp or page == 0 and acp or (page == nil or page == "oem") and oemcp or page end
+        -- Describe the computer.
+        --@param none No arguments.
+        --@return table Description of the computer.
+        function layer.sys_info()
+            local info = native.sys_info()
+            info.acp, info.oemcp = acp, oemcp
+            return info
+        end
+        -- Decode with the replaced pages.
+        --@param bytes string Encoded bytes.
+        --@param page integer|string|nil Code page.
+        --@return string UTF-8 text.
+        function layer.text_decode(bytes, page) return native.text_decode(bytes, real(page)) end
+        -- Encode with the replaced pages.
+        --@param text string UTF-8 text.
+        --@param page integer|nil Code page.
+        --@return string|nil Encoded bytes.
+        function layer.text_ansi(text, page) return native.text_ansi(text, real(page or 0)) end
+        -- Tell double-byte text from UTF-8.
+        --@param none The pages of these computers have one byte for each character.
+        --@return boolean Always false.
+        function layer.text_double() return false end
+        -- Decode whole lines.
+        --@param bytes string Whole lines.
+        --@return string UTF-8 text.
+        function layer.text_lines(bytes)
+            -- Convert a line that is not in UTF-8.
+            --@param line string One line.
+            --@return string|nil The same in UTF-8, nil to keep it.
+            return (bytes:gsub("[^\r\n]+", function(line) return not utf8.len(line) and native.text_decode(line, acp) or nil end))
+        end
+        for _, name in ipairs(names) do package.loaded[name] = nil end
+        -- Everything else comes from the real system layer.
+        --@metatable layer
+        --@field __index table The real system layer.
+        package.loaded["yaca.native"] = setmetatable(layer, { __index = native })
+        -- Load the modules in this order.
+        --@param none No arguments.
+        --@return table Text module.
+        --@return table File module.
+        --@return table Module that publishes documents.
+        local ok, text, files, documents = pcall(function() return require("yaca.text"), require("yaca.fsx"), require("yaca.agent.documents") end)
+        for _, name in ipairs(names) do package.loaded[name] = kept[name] end
+        assert(ok, text)
+        return text, files, documents
+    end
+    local path = util.join(folder, "pages.txt")
+    for _, case in ipairs({
+        { 1252, 850, "Größe der Datei: 12 KB\r\nÄnderung prüfen, dann schließen\r\n", "Le fichier a été copié – l’accès est refusé\r\n" },
+        { 1252, 437, "El sistema no encontró el archivo. Año, línea, código\r\n", "Müller “sagte”: Straße, Übergröße … £5\r\n" },
+        { 1252, 850, "Répertoire de C:\\Données\r\nVolume dans le lecteur\r\n", "São Paulo, ação, você, não\r\n" },
+        { 1252, 850, "Il file è già presente. Perché più tardi? Città\r\n", "Systemeinstellung „Freigaben“ …\r\nfoto’s – OpenType®-lettertype\r\n" },
+        { 1252, 850, "Não foi possível localizar a configuração\r\n", "“Hello” it’s 20 °C – loading… © 2026\r\n" },
+        { 1250, 852, "Datoteka nije pronađena, pokušajte ponovo. Žao nam je, greška čitanja\r\n", "Fişierul „nou” nu există – închideţi…\r\n" },
+        { 1250, 852, "Zażółć gęślą jaźń\r\nPlik został skopiowany\r\n", "ZAKŁAD PRACY, WARSZAWA „ŁÓDŹ”\r\nKOŠICE, Příliš žluťoučký kůň\r\n" },
+        { 1251, 866, "Том в устройстве C не имеет метки.\r\n═══════════════╦═════════════\r\nСерийный номер\r\n", "ОТЧЕТ «2026» — ИТОГ\r\nОшибка соединения с сервером\r\n" },
+        { 1253, 737, "Ο τόμος στη μονάδα C δεν έχει ετικέτα\r\n", "Σφάλμα σύνδεσης με τον διακομιστή\r\n" },
+        { 1254, 857, "Dosya bulunamadı, sürücü hazır değil\r\n", "İşlem başarısız oldu, bağlantı yok\r\n" },
+    }) do
+        local text, files, documents = computer(case[1], case[2])
+        equal(text.batch(), "OEM")
+        equal(text.name("oem"), "OEM")
+        local chinese = "2026-12-30 08:00:01 错误：数据库连接失败，请检查网络。\r\n第2次重试 OK\r\n"
+        for index, name in ipairs({ "OEM", "ANSI", (case[1] == 1250 or case[1] == 1252 or case[1] == 1254) and "GBK" or nil }) do
+            local sample = case[index + 2] or chinese
+            local bytes = assert(native.text_ansi(sample, index == 1 and case[2] or index == 2 and case[1] or 936))
+            local where = case[1] .. " " .. name
+            equal(text.legacy(bytes), name, where)
+            local value, format = text.decode(bytes)
+            equal(value, sample, where)
+            equal(format, name, where)
+            assert(native.fs_write(path, bytes))
+            equal((files.read_text(path)), util.lf(sample), where)
+            equal((files.read_text(path, #bytes - 2)), (util.lf(sample):gsub("\n$", "")), where)
+            local seen = {}
+            -- Go on to the end of the file.
+            --@param none No arguments.
+            --@return boolean Always true.
+            local function on() return true end
+            -- Collect a line.
+            --@param _ integer Line number.
+            --@param line string Text of the line.
+            --@return boolean Always true.
+            local function take(_, line) seen[#seen + 1] = line return true end
+            local _, _, kind = files.read_lines(path, #bytes, 1, take, on)
+            equal(table.concat(seen, "\n") .. "\n", util.lf(sample), where)
+            equal(kind, name, where)
+            -- Collect a piece of whole lines.
+            --@param piece string Bytes.
+            --@param _ integer Number of the first line.
+            --@param convert function Decoder for these lines.
+            --@return nil No return value.
+            local function whole(piece, _, convert) seen[#seen + 1] = convert(piece) end
+            seen = {}
+            assert(files.read_pieces(path, #bytes, whole, on))
+            equal(table.concat(seen), sample, where)
+            -- Lines in UTF-8 around it stay as they are and do not mislead.
+            assert(native.fs_write(path, "完成 中文 äöü\n" .. bytes))
+            seen = {}
+            files.read_lines(path, #bytes + #"完成 中文 äöü\n", 1, take, on)
+            equal(table.concat(seen, "\n") .. "\n", "完成 中文 äöü\n" .. util.lf(sample), where)
+            seen = {}
+            assert(files.read_pieces(path, #bytes + #"完成 中文 äöü\n", whole, on))
+            equal(table.concat(seen), "完成 中文 äöü\n" .. sample, where)
+            assert(native.fs_write(path, bytes))
+            -- An edit keeps the encoding.
+            local size, _, kept = documents.publish(path, { old = sample:match("^%S+"), new = "x" })
+            assert(size, where)
+            equal(kept, name, where)
+        end
+        -- The output of a command is in the page of cmd.exe, except for that of a Chinese program. Tables remain tables.
+        local mine, other = case[3]:match("^[^\r]+"), "é ü п ω"
+        local shown = text.console(other .. "\n" .. native.text_ansi(mine, case[2]) .. "\n" .. native.text_ansi("├───┬──┤\n│   └───", case[2]) .. "\n")
+        equal(shown, other .. "\n" .. mine .. "\n├───┬──┤\n│   └───\n")
+        if text.legacy(native.text_ansi(chinese, 936)) == "GBK" then
+            equal(text.console(mine .. "\n" .. native.text_ansi(chinese, 936)), mine .. "\n" .. chinese)
+        end
+        local batch = util.join(folder, "pages-" .. case[1] .. ".bat")
+        local _, _, format = documents.publish(batch, { content = "@echo " .. case[3]:match("^[^\r]+") .. "\n" })
+        equal(format, "OEM")
+        equal(native.fs_read(batch), native.text_ansi("@echo " .. case[3]:match("^[^\r]+") .. "\r\n", case[2]))
+        assert(native.fs_remove(batch))
+    end
+    -- Where both pages are the same, nothing changes.
+    local text, _, documents = computer(936, 936)
+    equal(text.batch(), "ANSI")
+    equal(text.name("OEM"), "ANSI")
+    equal(text.legacy("a\130b"), "ANSI")
+    equal(documents.suited("a.bat"), "ANSI")
 end)

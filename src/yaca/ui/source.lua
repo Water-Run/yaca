@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-25
+Date: 2026-12-30
 File: source.lua
 Description: Unicode source buffer with lossless text conversion, delayed syntax coloring, conflict checks and native open and save dialogs, used by the Lua page; the text viewer reuses its lexer.
 ]]
@@ -134,7 +134,8 @@ function M.buffer(owner, form, language)
     --@return nil No return value.
     --@effect Combines text analysis and highlighting into one idle pass.
     local function edited(event)
-        if event.type == "change" and not owner.dirty then
+        -- Showing the page or a new file reports a change too, although nobody has written anything.
+        if event.type == "change" and not owner.dirty and owner.has_edits() then
             owner.dirty = true
             kit.work()
         end
