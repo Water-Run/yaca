@@ -97,9 +97,10 @@ yaca 是 LuaInstaller 的模范项目，程序只用 LuaInstaller 打包。
   `src/yaca/ui/` 下的 `advanced.lua` 和 `*_book.lua`。
 - README 第 11 章介绍内置手册。额外的界面示例放在 `docs/screens/<语言>/`，
   中英文按相同的顺序配图，不另占内置插图名额。
-- 发布状态：未发布时 README.rst 与 THIRD_PARTY_NOTICES.rst 的“Status”字段须含
-  “Target qualification pending”，README-zh.rst 的“状态”字段须含
-  “目标资格验证待完成”。目前靠人工检查。
+- 发布状态：目标资格验证已于 2026-12-30 经使用者确认完成，README.rst、
+  THIRD_PARTY_NOTICES.rst 的“Status”字段和 README-zh.rst 的“状态”字段均去掉
+  “Target qualification pending / 目标资格验证待完成”，不再加回。是否正式发布
+  仍由使用者决定。
 - 验收记录、资格证据、构建细节放 `.develope-docs/`（开发文档用 Markdown，中文）。
 - 只给机器看的说明留在这里，不进用户文档。
 

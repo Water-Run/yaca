@@ -2,6 +2,90 @@
 
 更新日期：2026-12-30。版本 `1.0`（正式版未发布）。接续开发先读[接手说明](HANDOVER.md)。
 
+## 2026-12-30　平板验收与当天杀毒核对
+
+上面第 1 份核对文件 `c7c3d6f2…` 这一天补上了 Windows 8 平板的验收和当天病毒定义下的 Defender 扫描。程序源码没有改动，平板测试树取自提交 `b0eb4a1`。核对的是同一组文件：
+
+- `yaca.exe`：7,180,800 字节，SHA-256 `c7c3d6f28ed843badb9d8b3b1f00bdfe95769ad40cadb6c87e4350baed2b2bb2`
+- `lua.exe`：`cb409d2696a9c8b0e5873e1ea8aae8069de67f1b1bf541f5f09eb665a5bf527d`
+- `display.exe`：`e8b0cac9718ace7ee9c062b71f8aef99c984df93b9c7dbff9f9354c712d13fa9`
+
+平板是 Windows 8（6.2.9200，x86，Atom Z2760），每次回归都核对了报告中的目标摘要 `c7c3d6f2…`。
+
+### 桌面升级后原对话和密钥
+
+- 平板桌面上原程序是 `dd1c6fcb…`。关闭前窗口状态为“就绪”、停止按钮禁用（无任务运行）。用程序自身的退出命令关闭，退出码为 0。
+- 关闭前检查发现后台一个标签有 **4 个字符的未发送草稿**（草稿只在内存里，退出确认会丢弃）。先把草稿文本和所属会话记到临时文件，再用 `--reopen` 启动新版打开该会话，把草稿原样写回输入框并发送 `EN_CHANGE`。写完核对长度为 4、内容与原文一致，结束时该输入框仍保留这 4 个字符。
+- 原 `yaca.exe` 和 `config.ini` 先备份到 `桌面\__yaca__\Archive\before-update-20261230` 并逐字节核对。新版替换后 SHA-256 复核一致，启动在用户的交互会话里运行。
+- 升级后与升级前对比：13 段对话、1810 条消息不变；3 个模型连接不变。三个密钥都是 `win1:` Windows 保护存储，`secret.windows` 解封三个都成功；再用 `config.model` 和 `yaca.model.complete` 对三个连接各做一次最小真实请求，全部返回有效答复（用时 750、531、703 ms），其中 `deepseek-flash` 经过当时开启的系统代理。
+
+### 平板上的检查
+
+| 检查 | 结果 |
+| --- | --- |
+| `--selftest-core` | PASS，退出码 0，报告 `result=PASS` |
+| `--selftest-ui`（真实交互桌面与平板字体） | PASS，退出码 0，`guide chapters 13 + 19`，`layout issues 0` |
+| 单元测试 `test/run.lua`（NTFS 目录，隔离桌面） | 297 passed, 0 failed，退出码 0 |
+| `test/stick.lua` 七项（FAT32 `YACA32` 盘） | 7/7 PASS（每项 8–33 秒） |
+| `test/stick.lua` 七项（exFAT `YACAEX` 盘） | 7/7 PASS（每项 7–37 秒） |
+
+U 盘七项中，`eject` 在两种文件系统上 `chkdsk` 都返回 0；`pull` 答复中途卸下虚拟盘后程序没有结束、答复保留，装回后重试保存成功；`full` 报 `Context write failed (Windows 112)` 并附“磁盘空间不足”，腾出空间后重试保存成功；`protected` 写保护时程序自己说明原因。每次七项结束后盘符回到原来的 `U:` / `V:`，虚拟盘保持挂载。
+
+**代理**（当时系统代理开着 LightProxy，`127.0.0.1:17890`）。用 `--selftest-net` 跑在 FAT32 U 盘的程序副本上：
+
+- 代理参数留空：走 Windows 系统代理，Cloudflare trace 返回 200（colo=HKG）。
+- 填 `direct`：直连返回 200（colo=LAX，与代理出口不同，说明确实没走代理）。
+- 显式填 `127.0.0.1:17890`：返回 200（colo=HKG）。
+- `https://api.deepseek.com/v1/models`：直连返回 401（未带密钥的正常响应，375 ms）。
+- 本机回环 `127.0.0.1:18099`：系统代理开启下直连返回 200（47 ms）。
+- 填错误代理 `127.0.0.1:1`：失败并写明 `cannot connect (socket error 10061) (through the proxy 127.0.0.1:1)`。
+- `https://api.github.com/...` 经代理返回 HTTP 403（代理出口共享地址的接口限流；TLS 握手与 HTTP 往返已完成，不是连不上）。`proxy-invalid` 回归通过，`test/connection.lua` 随单元测试通过。
+
+**桌面回归场景子集**（逐个调用 `test/regression.lua`，不是 63 项全量，也不是 `extended` 全量）：
+
+| 场景 | 运行目录所在盘 | 结果 | 报告目录编号 |
+| --- | --- | --- | --- |
+| `package` | U:（FAT32 虚拟 U 盘） | PASS | `204ce454e097997c` |
+| `instance` | U: | PASS | `744e08ef1d1da0db` |
+| `recovery` | U: | PASS | `5c0a238da9222183` |
+| `archived` | U: | PASS | `e796e8db2530db18` |
+| `rename` | U: | PASS | `e458d2a34d6e2580` |
+| `workspaces` | U: | PASS | `94ba457e4515f38b` |
+| `settings-tablet` | C:（NTFS） | PASS | `ae1b5e9d48d363fa` |
+| `settings-scaled`（150%） | C: | PASS | `d0199120f32df4a9` |
+| `settings-zh` | C: | PASS | `52fc80e3edef2d92` |
+| `legacy-package`（含导入审计与图文自检） | C: | PASS | `bb562cde8a7631ff` |
+| `legacy-child`（含 `--selftest-agent`） | C: | PASS | `906290182888db21` |
+| `transport`（两种协议断流、代理等） | C: | PASS | `ccdad138e13ea783` |
+| `proxy-invalid` | C: | PASS | `7e3d14d6969e1c80` |
+| `outage` | C: | 首跑 FAIL，单项重跑 PASS | 首跑 `8090b097f59d8c12`，重跑 `f9a14aa83330151b` |
+
+`outage` 首跑在 `First message without a network`（`test/outage.lua:208`）由测试夹具抛 `test\fixture.lua:349: truncated HTTP fixture request`（`tools/driver.c` 对 `recv` 超时和连接提前关闭报同一句话），不是产品的行为断言失败；单独重跑通过（61.9 秒）。上面 14 份报告都核对了 `state=PASS`、`passed=total=1` 和目标摘要。`outage` 没能在首跑一次性通过，平板也没有跑完整回归套。
+
+### 日期格式下拉框在平板字体下核对
+
+看了平板 `--selftest-ui` 的常规设置页 `options.bmp`：日期格式 `yyyy-MM-dd` 完整显示、无省略号，右侧示例 `2026-12-30 21:14:54` 与下拉框同行、清晰无重叠。同时平板自身字体下 `settings-zh`、`settings-tablet`（1366×720，96 DPI）和 `settings-scaled`（150%，144 DPI）都通过（`exceptions 0`，截断检查不留误差并逐项检查下拉框固定选项）。
+
+### 卡顿排查新规则在平板上实测一次
+
+把“查系统为什么卡，只查不改”用默认连接（`Qwen3.8-Flash-Next-oQ8e-mtp`）在平板上跑了一次。为了不让实测改动使用者的对话，用临时数据目录复制 `config.ini` 隔离运行（密钥解封后真实调用模型），权限设为 `standard`，审批脚本拒绝写文件和系统改动命令；跑完删除了临时配置副本。使用者自己的桌面程序继续开着，期间只留了一个测试计划任务供本次进程使用。
+
+- 用时 811 秒完成，PowerShell 相关调用 21 次（全部工具调用 24 次，模型步数 14，失败调用 1 次，拒绝 0 次）。12 月 27 日那次旧版是 827 秒、33 次 PowerShell。两次各只有一次，间隔几天负载不同，只能说明方向：PowerShell 次数少约三分之一，总时长接近。
+- 答复按证据强度明确列了 3 个主因（DWM 资源争用、后台常驻负载在 2 GB 内存和 eMMC 上被放大、Windows Update 待重启与扫描失败重试），其余发现放进三条简短“补充”里并标明了不影响性能的噪音；全程只读，未改系统设置。
+- **慢启动合并提醒这次没有触发。** 脚本从工具开始到结果回来测得最快一次 PowerShell 用时 2140 ms，低于提醒的 4000 ms 阈值（`tools.lua` 的 `SLOW_START`）。因此“把剩余检查合并进尽量少的调用”这句提醒在真实任务里仍未出现过，目前只有单元测试。
+
+### 当天病毒定义的 Defender 扫描
+
+在 Windows 10（x64，`DESKTOP-9B9IFKG`）上对这份文件做。先运行 `MpCmdRun.exe -SignatureUpdate` 把病毒定义从 `1.469.20.0`（2026-12-29）更新到 **`1.469.40.0`**（`AntivirusSignatureLastUpdated` 为 `2026-12-30 14:54:23`），实时防护保持开启，没有加排除项，也没有关防护。
+
+在 Windows 10 上核对文件字节数和 SHA-256 与上面一致后，`MpCmdRun -Scan -ScanType 3 -File` 报告 `found no threats`（退出码 0）；实时防护下运行 `--selftest-core` 退出码 0、报告 `result=PASS`。临时目录已删除。
+
+### 平板留下的状态与清理
+
+- LightProxy 验收时节点可用（走代理的出口为 HKG），按发现时的状态保留运行并开着系统代理，没有退出它。接电时息屏和睡眠仍是上次改的“从不”（原值为息屏 2700 秒、睡眠 1800 秒，记录在 Mac 辅助目录的 `inst/pad-power-before.txt`；使用者需要改回时按此恢复）。平板桌面已换为 `c7c3d6f2…`，使用者可以接着用；旧版备份在 `before-update-20261230`。
+- 含草稿文本的临时文件、临时目录里的 `config.ini` 副本、本次辅助脚本、Mac 上的 `askpass.sh` 都已删除；5 个旧测试遗留的 `pt*` 计划任务已删除。回归报告留在平板的 `C:\yr1228\s\t\build\regression\` 和 `U:\r68\build\regression\`，自测报告和截图在 `C:\yr1228\st\`。`U:\t` 等旧测试目录未动。`U:`、`V:` 两个虚拟盘按接手时的状态保持挂载。
+- 仍需注意：这份核对对象是 `c7c3d6f2…`（常规打包产物）。三份用户文档的“目标资格验证待完成 / Target qualification pending”已于 2026-12-30 按使用者指令去掉（`AGENTS.md` 的发布状态约定已同步更新，docutils 渲染检查无警告）。README 编在程序里，之后用 `dist` 重新打包的 `yaca.exe` 摘要必然变化，发布前必须对那一份 `dist` 产物重新核对。
+
 ## 2026-12-30　U 盘、现场任务、代理与长期可用
 
 五条线索：把程序放在 U 盘上，经历现场会遇到的各种情况；让真实模型做日常运维和开发任务，读完每段对话，看哪里是程序让它走了弯路；
