@@ -31,6 +31,8 @@ M.CONTINUATIONS = 3
 M.REMINDERS = 3
 -- Encoded records of a conversation up to this size stay in memory between its turns.
 M.KEPT_RECORDS = 16 * 1024 * 1024
+-- Size of a conversation file from which the user is told of its limit of 32 MiB.
+M.LARGE_FILE = 24 * 1024 * 1024
 -- Bytes of reasoning that go along to a service that reads the whole conversation again at each step.
 M.REREAD_THOUGHT = 48 * 1024
 -- Milliseconds since the last save during which steps that only read go on without another one.
@@ -175,8 +177,8 @@ local HELD = { 1, 2, 4, 8, 15, 30 }
 --@param agent table Agent state.
 --@param reversible boolean|nil True for a newly appended user message rolled back on failure.
 --@return boolean True when it is safe to proceed.
---@effect Waits for scheduled UI checkpoints, and up to a minute for a file that another program has open. Reports
--- failures before allowing another tool.
+--@effect Waits for scheduled UI checkpoints, and up to a minute for a file that another program has open. Says once that
+-- the conversation is becoming too large. Reports failures before allowing another tool.
 local function save(agent, reversible)
     if agent.turn_tick then
         agent.session.elapsed = (native.now_ms() - agent.turn_tick) & 0xffffffff
@@ -196,12 +198,20 @@ local function save(agent, reversible)
         if attempt == 1 then agent.ui.on_notice("save_held") end
         backoff(agent, HELD[attempt])
     end
-    if ok then agent.behind, agent.saved_at = nil, native.now_ms() end
+    if ok then
+        agent.behind, agent.saved_at = nil, native.now_ms()
+        local size = (agent.session.checkpoint_cache or {}).size or 0
+        if size > M.LARGE_FILE and not agent.large then
+            agent.large = true
+            agent.ui.on_notice("chat_large", size // 1048576)
+        end
+    end
     if not ok then
         agent.save_failed = true
         if not reversible then agent.session.unsaved = tostring(err) end
         if agent.running then agent.cancelled = true end
-        agent.ui.on_error(sessions.held(err) and "chat_held" or "chat_not_saved", tostring(err))
+        local full = tostring(err):find("Context exceeds", 1, true)
+        agent.ui.on_error(full and "chat_full" or sessions.held(err) and "chat_held" or "chat_not_saved", tostring(err))
     end
     return not not ok
 end

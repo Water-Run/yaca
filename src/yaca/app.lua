@@ -509,6 +509,8 @@ local function review(chat)
         panel.progress("taken")
         refresh(chat, t("waiting_approval"))
     end
+    -- An action must not be declined because many tabs are open.
+    chat.host.room(16, true)
     panel = approval.show(chat.window, request, answer, take_over)
     if panel and not request.automatic then sound.play("approval") end
     if not panel then
@@ -866,8 +868,8 @@ end
 --@return table|nil Conversation state, or nil if native control slots are exhausted.
 --@effect Installs the page, replays saved messages without executing them and gives the editor focus.
 local function use_session(app, session, listed)
-    -- Leave enough handles for the largest page and an approval prompt on a running tab.
-    if not app.room(68) then return nil end
+    -- A page takes up to 60 controls. Leave enough for a side question and an approval.
+    if not app.room(100) then return nil end
     local used, number = {}, 1
     for _, other in ipairs(app.tabs.items) do
         if other.chat and #other.chat.session.messages == 0 then used[other.chat.start_title] = true end
@@ -1355,10 +1357,11 @@ end
 
 -- Free controls for another page. Whoever looks through old conversations opens a tab for each and seldom closes one.
 --@param app table Outer application.
---@param need integer Controls of the new page, with a reserve for prompts on a running tab.
---@return boolean False when the user has to close a tab first, which has been said.
+--@param need integer Controls of the new page, with a reserve for a side question and an approval.
+--@param quiet boolean|nil Say nothing when no tab can be closed.
+--@return boolean False when the user has to close a tab first, which has been said unless quiet is set.
 --@effect Closes the tabs not looked at for longest, except those with work, a draft, an unsaved or an unread reply.
-local function make_room(app, need)
+local function make_room(app, need, quiet)
     while native.ui_available() < need do
         local oldest
         for _, tab in ipairs(app.tabs.items) do
@@ -1369,7 +1372,7 @@ local function make_room(app, need)
                 and (not oldest or (tab.visited or 0) < (oldest.tab.visited or 0)) then oldest = chat end
         end
         if not oldest then
-            native.ui_message(app.root, t("app_title"), t("tab_limit"), "info")
+            if not quiet then native.ui_message(app.root, t("app_title"), t("tab_limit"), "info") end
             return false
         end
         discard(oldest)
@@ -1437,7 +1440,7 @@ local function utility(app, key, title, symbol, editable)
     if category then
         local host = tabs.find(app.tabs, "options")
         if not host then
-            if not app.room(76) then return nil end
+            if not app.room(108) then return nil end
             host = tabs.add(app.tabs, "options", t("options"), "settings", true)
         end
         tabs.select(host)
@@ -1445,7 +1448,7 @@ local function utility(app, key, title, symbol, editable)
     end
     local found = tabs.find(app.tabs, key)
     if found then tabs.select(found) return nil end
-    if not app.room(68) then return nil end
+    if not app.room(100) then return nil end
     local tab = tabs.add(app.tabs, key, title, symbol, editable)
     tabs.select(tab)
     return tab
@@ -2280,9 +2283,10 @@ function M.start(argv)
     app.menu = function(id) on_menu(app, id) end
     -- Make room for another page.
     --@param need integer Controls of the new page.
+    --@param quiet boolean|nil Say nothing when no tab can be closed.
     --@return boolean False when the user has to close a tab first.
     --@effect Closes idle conversations that were not looked at for longest.
-    app.room = function(need) return make_room(app, need) end
+    app.room = function(need, quiet) return make_room(app, need, quiet) end
     -- Redraw one chat's mode buttons and status after the yaca tool changed its permission mode.
     --@param chat table Conversation whose settings changed.
     --@return nil No return value.

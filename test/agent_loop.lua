@@ -748,6 +748,28 @@ test("agent waits for a held conversation file", function()
     assert(not sessions.held("Context replace failed (Windows 112): " .. native.text_error(112)) and not sessions.held(nil))
 end)
 
+-- A conversation has a size limit. The user hears of it in time, and once it is reached, what to do.
+--@param none Uses a lower mark for the warning and a message beyond the limit.
+--@return nil No return value.
+--@effect Saves two turns and rejects a third.
+--@error Raises when the warning is missing or repeated, or the limit is reported as an unknown failure.
+test("agent tells of a conversation near its size limit", function()
+    local agent, mark = fixture(), loop.LARGE_FILE
+    agent.session.checkpoint_cache = {}
+    decisions, requests = { reply(call("a", "list", "{}")), reply(), reply() }, {}
+    assert(loop.submit(agent, "small"))
+    assert(not table.concat(agent.ui.notices, " "):find("chat_large", 1, true))
+    loop.LARGE_FILE = 2000
+    agent.session.checkpoint_cache = {}
+    assert(loop.submit(agent, ("x"):rep(3000)))
+    loop.LARGE_FILE = mark
+    equal(select(2, table.concat(agent.ui.notices, " "):gsub("chat_large", "")), 1)
+    equal(#agent.ui.errors, 0)
+    assert(not loop.submit(agent, ("x"):rep(33 * 1024 * 1024)))
+    equal(table.concat(agent.ui.errors, "|"), "chat_full")
+    equal(#assert(sessions.load(data, agent.session.id)).messages, #agent.session.messages)
+end)
+
 -- A late tool-bearing reply must not run after the user redirected the request.
 --@param none No arguments.
 --@return nil No return value.

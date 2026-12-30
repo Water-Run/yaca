@@ -216,3 +216,87 @@ f.case("Many open chats", function(root, data)
     op(main, "menu", 1005)
     f.exit(0)
 end)
+
+-- Fill the window with conversations that must stay open, then ask for a decision. Neither an approval nor a side question
+-- may fail because of the tabs.
+--@param root string Test installation and workspace.
+--@param data string Disposable profile.
+--@return nil No return value.
+--@effect Leaves a draft in every conversation until the program opens no more, adds pages and runs one harmless command.
+--@error Raises when there is no limit, or when the approval or the side question does not appear.
+f.case("Approval among many tabs", function(root, data)
+    f.configure(data, f.wire.listen(), "openai", "en", "[Sound]\r\nEnabled=0\r\n")
+    local ini = native.fs_read(data .. "\\config.ini"):gsub("%[Interface%]\r\n", "%0RecentCount=40\r\n")
+    assert(native.fs_write(data .. "\\config.ini", ini))
+    for i = 1, 20 do f.session(data, root, ("Old case %02d"):format(i)) end
+    f.start(root, root)
+    local main = f.control(nil, nil, "New chat  -  yaca")
+    local list = f.control(f.control(main, nil, "Navigation"), "ListBox")
+    -- Wait for the complete list.
+    --@param none Captures the list.
+    --@return boolean True with all conversations.
+    f.until_ready(function() return op(list, "count") == 20 end, "20 listed chats")
+    -- Close the message that no more tabs fit.
+    --@param none Uses the message box in front.
+    --@return boolean True when there was one.
+    local function full()
+        local box = f.find(0, "#32770")
+        if not box then return false end
+        op(box, "menu", 2)
+        -- Wait until the message has gone.
+        --@param none Captures the message box.
+        --@return boolean True once it is closed.
+        f.until_ready(function() return not op(box, "exists") end, "message closed")
+        return true
+    end
+    f.menu(main, 1206, "General")
+    local seen, opened, last, refused = {}, 0, nil, false
+    -- Drafts reorder the list, so every row is tried in turn and a conversation that is already open is passed over.
+    for turn = 0, 79 do
+        op(list, "pick", turn % 20 + 1)
+        f.wait(250)
+        refused = full()
+        if refused then break end
+        local title = op(main, "text")
+        if title:find("^Old case") and not seen[title] then
+            seen[title], last, opened = true, title, opened + 1
+            op(f.control(main, "Edit"), "text", "Draft " .. opened)
+            f.wait(150)
+        end
+    end
+    print("Conversations with drafts", opened)
+    assert(refused and opened >= 10, "no limit was reached")
+    -- The pages of the program take what is left.
+    for _, id in ipairs({ 1206, 1002, 1003, 1212, 1302 }) do
+        op(main, "menu", id)
+        f.wait(400)
+        full()
+    end
+    for _ = 1, 24 do
+        if op(main, "text") == last then break end
+        f.menu(main, 1008)
+    end
+    assert(op(main, "text") == last, "the last conversation is not in front")
+    -- One question always finds room. Further ones may be refused, but must leave enough for the approval.
+    f.menu(main, 1105)
+    f.control(nil, nil, "Side question  /ask")
+    for _ = 1, 3 do
+        f.menu(main, 1008)
+        op(main, "menu", 1105)
+        f.wait(400)
+        full()
+    end
+    for _ = 1, 24 do
+        if op(main, "text") == last then break end
+        f.menu(main, 1009)
+    end
+    assert(op(main, "text") == last, "the last conversation is not in front")
+    op(f.control(main, "Edit"), "text", "Run it")
+    f.click(main, "Send")
+    f.answer(f.request(), f.stream("openai", nil, { { "exec", { command = "echo ready>ready.txt" } } }))
+    f.answer(f.request(), f.stream("openai", "ASK"))
+    f.click(f.control(main, nil, "Approval needed"), "Allow")
+    f.answer(f.request(), f.stream("openai", "Done here."))
+    f.finished(main, "Done here.")
+    assert(native.fs_stat(root .. "\\ready.txt"), "the approved command did not run")
+end)

@@ -282,7 +282,7 @@ Stopping and resuming a task are described in Basics, sections 7.1 and 7.2.
 
 `Id` 是对话的固定编号，改名不会改变它。两个窗口先后保存同一段对话时，后保存的
 一方若发现磁盘上的代数已经变化，会停止覆盖，以免丢失另一方的内容。单个文件
-不能超过 32 MiB，接近上限时请新建对话。
+不能超过 32 MiB。超过 24 MiB 时会提醒，这时请新建对话。
 
 > **注意**  对话文件含有消息、命令输出和文件内容。请勿在 yaca 打开对话时修改
 > 文件；需要查看时，在对话列表的右键菜单中选择 **打开 XML**。
@@ -336,7 +336,8 @@ arranged by workspace. The file consists of the following parts:
 The `Id` identifies a conversation permanently and does not change when it is
 renamed. If two windows save the same conversation, the later one stops when
 it finds a newer generation on disk, so neither loses the other's work. A file
-cannot exceed 32 MiB; start a new chat as it approaches the limit.
+cannot exceed 32 MiB. yaca tells you once it is beyond 24 MiB; start a new
+chat then.
 
 > **Caution**  Conversation files contain messages, command output and file
 > contents. Do not edit a file while its conversation is open in yaca. To

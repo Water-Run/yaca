@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-15
+Date: 2026-12-30
 File: question.lua
 Description: Resizable side questions with independent cancellation, a bounded in-memory answer history and a separate draft. Only recent main-chat context accompanies each question.
 ]]
@@ -392,10 +392,8 @@ end
 --@return boolean True once handled, false when an inline command should stay in its main editor.
 --@effect Opens this window, updating its context label, and optionally submits an explicit inline question.
 function M.open(app, text)
-    if not app.question and native.ui_available() < 24 then
-        native.ui_text(app.window.status, t("tab_limit"))
-        return false
-    end
+    -- The window takes 20 controls. The rest is for an approval of the running task.
+    if not app.question and not app.host.room(40) then return false end
     local view = app.question or create(app)
     app.question = view
     M.visible(app, true)

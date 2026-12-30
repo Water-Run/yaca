@@ -202,7 +202,7 @@ function M.section(app, tab, key, title, menu)
     end
     local existing = tab.sections[key]
     if existing then tab.show_section(existing) return nil end
-    if not app.room(56) then return nil end
+    if not app.room(88) then return nil end
     local page = { page = kit.create("page", tab.body, { text = title }), key = key, root = tab.root, parent = tab }
     tab.sections[key] = page
     -- Remove exactly this nested viewport, leaving other sections and the outer tab alive.
