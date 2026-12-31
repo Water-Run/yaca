@@ -379,7 +379,7 @@ local function protect(host)
         if chat and chat.agent and not chat.closed then
             local name = chat.session.title ~= "" and chat.session.title or chat.start_title
             -- A question to the user may wait for hours, so it does not hold the computer. A model review does.
-            working = working or chat.agent.running and (chat.reviewing or not chat.decision)
+            working = working or chat.agent.running and (not chat.decision or chat.decision.cancel)
             if chat.agent.running then busy[#busy + 1] = name
             elseif chat.session.unsaved or chat.window.images or native.ui_text(chat.window.input) ~= "" then kept[#kept + 1] = name end
         elseif tab.key == "zip" and tab.running then
@@ -525,10 +525,10 @@ local function review(chat)
     --@return nil No return value.
     --@effect Cancels only automatic review. Manual actions remain attached to the conversation.
     local function take_over()
-        if chat.decision ~= item or not chat.reviewing then return end
-        if item.cancel then item.cancel() item.cancel = nil end
-        chat.reviewing, item.phase = nil, "taken"
-        log.write(chat.host.settings, "review_manual", chat.session)
+        if chat.decision ~= item or not item.cancel then return end
+        item.cancel()
+        item.cancel, chat.reviewing, item.phase = nil, nil, "taken"
+        if not item.called then log.write(chat.host.settings, "review_manual", chat.session) end
         item.panel.progress("taken")
         refresh(chat, t("waiting_approval"))
     end
@@ -540,7 +540,7 @@ local function review(chat)
     item.panel = approval.show(chat.window, item.request, answer, take_over)
     if not item.panel then
         -- The review can still decide without controls.
-        if chat.reviewing then return end
+        if item.cancel then return end
         window.notice(chat.window, t("approval_unavailable"), true)
         -- Wait until the requesting coroutine has registered its suspension key.
         --@param none Captures this request only.
@@ -568,9 +568,10 @@ local function propose(chat, request)
     --@param verdict string Current review phase or independent decision.
     --@param seconds integer|nil Whole seconds remaining.
     --@param fraction integer|nil Remaining fraction in thousandths.
+    --@param open boolean|nil The user is called, but the review goes on and still counts until they decide.
     --@return nil No return value.
     --@effect Repaints just the strip, retiring automation on uncertainty.
-    local function result(verdict, seconds, fraction)
+    local function result(verdict, seconds, fraction, open)
         if chat.closed or chat.host.quitting or chat.decision ~= item then return end
         if verdict == "allow" or verdict == "deny" then
             settle(chat, item, "review_" .. verdict)
@@ -579,7 +580,9 @@ local function propose(chat, request)
         item.phase, item.seconds, item.fraction = verdict, seconds, fraction
         if item.panel then item.panel.progress(verdict, seconds, fraction) end
         if verdict == "checking" then return end
-        item.cancel, chat.reviewing = nil, nil
+        if not open then item.cancel = nil end
+        if item.called then return end
+        item.called, chat.reviewing = true, nil
         log.write(chat.host.settings, "review_manual", chat.session)
         refresh(chat, t("waiting_approval"))
         summon(chat, "approval", t("waiting_approval"))

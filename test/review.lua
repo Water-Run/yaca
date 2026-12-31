@@ -16,6 +16,7 @@ local cases = {
     { "short", "ALLOW" }, { "inspect", "ALLOW" }, { "stop", "ALLOW" },
     { "background", "ALLOW", true }, { "minimized", "ALLOW", true }, { "whole file", "ALLOW", true },
     { "passing fault", "ALLOW", true }, { "lasting fault", "ALLOW" }, { "mode change", "ASK", true },
+    { "late answer", "ALLOW", true },
 }
 
 for _, row in ipairs(cases) do
@@ -27,7 +28,7 @@ for _, row in ipairs(cases) do
     --@error Raises for tool leakage, a missing prompt, uncontrolled fallback, duplicate delivery or unauthorized writes.
     f.case("Permission review " .. row[1], function(root, data)
         local scenario = row[1]
-        f.configure(data, f.wire.listen(), nil, nil, (scenario == "short" and "[Agent]\r\nReviewSeconds=3\r\n"
+        f.configure(data, f.wire.listen(), nil, nil, ((scenario == "short" or scenario == "late answer") and "[Agent]\r\nReviewSeconds=3\r\n"
             or scenario == "mode change" and "[Agent]\r\nConfirmYolo=0\r\n" or ""))
         local marker = root .. "\\review-proof.txt"
         local deletion = scenario == "manual delete"
@@ -107,25 +108,31 @@ for _, row in ipairs(cases) do
                 f.control(dialog, "Static", "Review stopped. Confirm this action.")
                 assert(not native.fs_stat(marker) and not f.wire.request(210))
                 assert(f.op(f.control(dialog, "Button", "Deny"), "point", 1) == 1)
-            elseif scenario == "deadline" or scenario == "early" or scenario == "short" then
+            elseif scenario == "deadline" or scenario == "early" or scenario == "short" or scenario == "late answer" then
                 f.answer(reviewer, "", 200, body)
                 if scenario ~= "early" then
                     local started = native.now_ms()
-                    local target = scenario == "short" and 3000 or require("yaca.config").REVIEW_SECONDS * 1000
+                    local target = (scenario == "short" or scenario == "late answer") and 3000 or require("yaca.config").REVIEW_SECONDS * 1000
                     -- The default review period is longer than the general fixture timeout.
                     --@param none Uses the active review strip.
-                    --@return integer|nil Handle of the timeout notice once the reviewer has retired.
+                    --@return integer|nil Handle of the notice that calls the user.
                     f.until_ready(function()
-                        return f.find(dialog, "Static", "Review timed out. Confirm this action.")
+                        return f.find(dialog, "Static", "No answer from the model yet. Decide now or keep waiting.")
                     end, "review timeout notice", target + 3000)
                     local elapsed = (native.now_ms() - started) & 0xffffffff
                     assert(elapsed >= target - 1100 and elapsed < target + 3000, elapsed)
                     assert(not native.fs_stat(marker))
                 end
-                f.click(dialog, "Deny")
-                pcall(f.wire.respond, reviewer, body, false)
+                if scenario == "late answer" then
+                    -- Nobody has decided in the meantime, so the answer counts.
+                    f.wait(1500)
+                    assert(f.wire.respond(reviewer, body, false))
+                else
+                    f.click(dialog, "Deny")
+                    pcall(f.wire.respond, reviewer, body, false)
+                end
             elseif scenario == "lasting fault" then
-                f.control(dialog, "Static", "The model service failed, so there was no review. Confirm this action.")
+                f.control(dialog, "Static", "The model service failed and is asked again. You can decide now.")
                 assert(not native.fs_stat(marker))
                 f.click(dialog, "Deny")
             else
@@ -138,7 +145,7 @@ for _, row in ipairs(cases) do
                     f.click(main, "Yolo")
                 elseif scenario == "ask" or scenario == "tool" or scenario == "incomplete" then
                     f.control(dialog, "Static", scenario == "incomplete"
-                        and "The model service failed, so there was no review. Confirm this action."
+                        and "The model service failed and is asked again. You can decide now."
                         or "Review inconclusive. Confirm this action.")
                     assert(not native.fs_stat(marker))
                     f.click(dialog, "Deny")

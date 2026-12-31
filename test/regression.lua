@@ -116,7 +116,7 @@ if only then
         { "small-window", "小上下文模型的首次请求与结果裁剪", "desktop", "agent_contract", "", "anthropic small window 8192 PASS", 120 },
         { "gateways", "答复中断、达到长度上限和重新打开后的继续", "desktop", "gateways", "", "Reflected credential and pending draft PASS", 180 },
         { "large-chat", "25 MB 对话的打开、继续和到达大小上限", "desktop", "large_chat", "", "Conversation near its size limit PASS", 180 },
-        { "review", "独立复核的允许、拒绝、超时、人工接管，以及后台、最小化和服务故障时的复核", "desktop", "review", "", "Permission review mode change PASS", 300 },
+        { "review", "独立复核的允许、拒绝、超时、人工接管，以及后台、最小化和服务故障时的复核", "desktop", "review", "", "Permission review late answer PASS", 300 },
         { "guards", "编辑器有改动时关闭和重启", "desktop", "guards", "", "Close and restart with a pending editor event PASS" },
         { "numbers", "数字输入、步进按钮和滚轮", "private", "inputs", "", "Numeric input and wheel routing PASS", 90 },
         { "stall", "连接已断但未关闭时，两分钟后重新请求", "desktop", "stall", "", "Silent connection PASS", 240 },

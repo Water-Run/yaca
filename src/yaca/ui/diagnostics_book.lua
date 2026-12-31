@@ -162,9 +162,9 @@ These messages appear during approvals and in View code/text, Markdown
 preview, the archive tool, the interactive terminal and the Lua page.
 ]] },
       entries = {
-          { "review_timeout",
-            "模型没有在 **自主判断时限** 内给出明确的判断，操作转为等你确认。核对操作和目标后选择 **允许** 或 **拒绝**。经常超时的话，可在 **设置 > 权限模式** 中延长时限，范围为 3 至 120 秒，初始为 36 秒。",
-            "The model gave no clear decision within the **Review timeout**, so the operation waits for you. Check the operation and target, then choose **Allow** or **Deny**. If this happens often, lengthen the timeout under **Settings > Permission modes**, from 3 to 120 seconds; the initial value is 36." },
+          { "review_late",
+            "模型没有在 **自主判断时限** 内答复。核对操作和目标后选择 **允许** 或 **拒绝**，也可以不处理：最多约半小时内，模型的答复仍然有效。点击 **详情** 后只由你决定。经常超时的话，可在 **设置 > 权限模式** 中延长时限，范围为 3 至 120 秒，初始为 36 秒。",
+            "The model did not answer within the **Review timeout**. Check the operation and target, then choose **Allow** or **Deny**, or leave it: an answer of the model still counts for up to about half an hour. After a click on **Details** only you decide. If this happens often, lengthen the timeout under **Settings > Permission modes**, from 3 to 120 seconds; the initial value is 36." },
           { "review_manual",
             "审阅时无法确定操作的范围，例如命令中切换了目录、使用了相对路径或串联了多条命令。点击 **详情** 核对每一步实际指向的位置；也可以拒绝，请模型把检查和修改分开提出。",
             "The review could not determine the scope of the operation, for example because the command changes directory, uses relative paths or chains several commands. Click **Details** to check where each step points, or deny and ask the model to propose the inspection and the change separately." },

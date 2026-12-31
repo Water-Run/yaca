@@ -2124,6 +2124,21 @@ local function text_sample(path)
     return first
 end
 
+-- Compile a script, with copies of the loop variables that it changes.
+--@param code any Lua source of the call.
+--@param environment table|nil Global names for a script that is run. Omitted when only its syntax matters.
+--@return function|nil Compiled script.
+--@return string|nil Message of the compiler.
+local function compile(code, environment)
+    local source, copied = tostring(code or ""), {}
+    while true do
+        local chunk, err = load(source, "=lua", "t", environment)
+        local name = not chunk and tostring(err):match("assign to const variable '([%a_][%w_]*)'")
+        if not name or copied[name] then return chunk, err end
+        source, copied[name] = with_loop_copies(source, name), true
+    end
+end
+
 M.lua = {
     name = "lua",
     kind = "lua",
@@ -2132,6 +2147,13 @@ M.lua = {
         code = { type = "string", description = "Lua source code." },
         timeout = { type = "integer", description = "Seconds before the script is stopped, up to 1800. Raise it for downloads and large files." },
     }, { "code" }),
+    -- Find a mistake in the syntax before anybody is asked to approve the script.
+    --@param args table Validated call arguments.
+    --@return string|nil Explanation for the model, or nil for code that compiles.
+    check = function(args)
+        local chunk, err = compile(args.code)
+        if not chunk then return "Syntax error: " .. tostring(err) .. "\nNothing was run." .. M.reference("", tostring(err)) end
+    end,
     -- Report the workspace as the folder Lua code may touch.
     --@param context table Tool context.
     --@param args table Call arguments.
@@ -2445,7 +2467,8 @@ M.lua = {
         end
         local millions = math.min(1000, math.max(1, math.tointeger(context.lua_budget) or 200))
         local exhausted = false
-        local budget_message = "stopped: the code used its instruction budget (" .. millions .. " million steps)"
+        local budget_message = "stopped: the code used its instruction budget (" .. millions
+            .. " million steps). Do the work in several calls, or use a ready function such as fs.usage, glob or search"
         -- Prevent user scripts from catching and ignoring instruction-budget exhaustion via pcall.
         --@param fn function Protected target function.
         --@param ... any Arguments forwarded to fn.
@@ -2473,14 +2496,7 @@ M.lua = {
             if exhausted then error(budget_message, 0) end
             return table.unpack(res, 1, res.n)
         end
-        local source, copied = tostring(args.code or ""), {}
-        local chunk, err = load(source, "=lua", "t", environment)
-        while not chunk do
-            local name = tostring(err):match("assign to const variable '([%a_][%w_]*)'")
-            if not name or copied[name] then break end
-            source, copied[name] = with_loop_copies(source, name), true
-            chunk, err = load(source, "=lua", "t", environment)
-        end
+        local chunk, err = compile(args.code, environment)
         if not chunk then return "Syntax error: " .. tostring(err) .. M.reference("", tostring(err)), true end
         local thread = coroutine.create(chunk)
         local abort_hook

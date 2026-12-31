@@ -518,14 +518,16 @@ action involves several rules, the strictest one applies. A rename, for
 example, involves both writing and deleting. Access through a link in
 the workspace is also checked against the rule for working outside it.
 
-**Model review** sends your requests in the conversation, the workspace,
-the tool and the arguments to the current model in a separate request and
-asks whether to allow the action. This costs one more model request. The
-time limit is 36 seconds by default and can be set from 3 to 120. If time
-runs out, the answer is unclear or the model service fails, the decision
-is yours. The review also goes on in another tab or a minimized window, so
-the task does not wait for you to come back. If you change the permission
-mode while an action waits for approval, the new mode decides about it.
+**Model review** sends your requests in the conversation, the workspace, the
+tool and the arguments to the current model in a separate request and asks
+whether to allow the action. This costs one more model request. The time
+limit is 36 seconds by default and can be set from 3 to 120. If the answer
+is unclear, the decision is yours. If time runs out or the model service
+fails, yaca calls you and goes on waiting or asking for up to about half an
+hour. Until you decide, a later answer of the model still counts. The review
+also goes on in another tab or a minimized window, so the task does not wait
+for you to come back. If you change the permission mode while an action
+waits for approval, the new mode decides about it.
 
 **Details** shows the full arguments and stops the review. **Allow**
 applies to this one action. yaca also asks for confirmation when the

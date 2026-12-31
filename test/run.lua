@@ -1712,6 +1712,10 @@ test("lua scripts that change a loop variable", function()
     -- What the script itself has declared constant stays so.
     out, failed = run("local limit <const> = 1\nfor limit = 1, 2 do limit = 3 end\nlimit = 2")
     assert(failed and out:find("Syntax error: lua:3: attempt to assign to const variable 'limit'", 1, true), out)
+    -- A mistake in the syntax is reported before anybody is asked to approve the script.
+    local args, problem = tools.arguments(tools.lua, json.encode({ code = "local ok = 1\nlocal t = { a=1, 7z=1 }" }))
+    assert(not args and problem:find("^Syntax error: lua:2: ") and problem:find("Nothing was run.", 1, true), problem)
+    assert(tools.arguments(tools.lua, json.encode({ code = "for i = 1, 2 do i = i + 1 end return x.y" })))
 end)
 
 -- The SQLite module creates, fills and queries a workspace database, and a default connection never writes.

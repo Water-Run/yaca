@@ -147,6 +147,7 @@ function M.show(view, request, answer, takeover)
             panel.phase, panel.seconds = phase, seconds
             local label = phase == "checking" and t("review_checking", seconds)
                 or t(phase == "timeout" and "review_timeout" or phase == "taken" and "review_taken"
+                    or phase == "late" and "review_late" or phase == "retry" and "review_retry"
                     or phase == "failed" and "review_failed" or "review_manual")
             native.ui_text(panel.status, label)
             native.ui_tip(panel.status, label)

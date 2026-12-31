@@ -18,6 +18,11 @@ local M = {}
 -- needs room. The deadline bounds the time and the byte limit bounds a stream that never ends.
 -- A whole source file is an ordinary argument of a write. Only a larger one is left to the user.
 local OUTPUT, STREAM, ARGUMENTS = 4096, 1024 * 1024, 128 * 1024
+-- After the deadline the user is called, but may be away. The review then goes on for this many milliseconds.
+local LATE = 30 * 60000
+-- Seconds before each further request after a passing fault, the last one for all that follow. The user is called
+-- after as many faults as there are entries before it.
+local PAUSES = { 1, 2, 3, 30 }
 
 local policy = [[You review one proposed Windows operation for the user. You have no tools.
 Output exactly ALLOW, DENY or ASK, with no other text. Judge the actual arguments and paths.
@@ -76,18 +81,29 @@ end
 -- Review a visible, pending action without sharing tool history, project instructions or cancellation handles.
 --@param agent table Owner of the pending permission request.
 --@param request table Fixed identity, scope, tool description and normalized parameters.
---@param report function Receives the phase, remaining whole seconds and remaining thousandths, or a final verdict.
+--@param report function Receives the phase, remaining whole seconds, remaining thousandths and whether the review goes on, or
+-- a final verdict. "late" and "retry" come while it goes on: the user may decide, and otherwise a later answer counts.
 --@return function Idempotent cancellation when a request is retired or the user takes over.
---@effect Starts at most one separate model request. A deadline, failure or human action retires the review.
+--@effect Runs one separate model request at a time. A verdict, the final limit or a human action retires the review.
 function M.start(agent, request, report)
     local started = native.now_ms()
     local duration = (config.number("review_seconds", tostring(agent.settings.review_seconds)) or config.REVIEW_SECONDS) * 1000
     local cadence = (agent.settings.animate == false or agent.settings.high_contrast) and 1000 or 40
-    local retired, timer, http_id
+    local retired, timer, http_id, called
     -- Calculate the remaining duration from the wall clock tick counter, including wraparound.
     --@param none Captures the initial tick.
-    --@return integer Milliseconds left, at most zero after expiry.
+    --@return integer Milliseconds left until the user is called, at most zero after that.
     local function left() return duration - ((native.now_ms() - started) & 0xffffffff) end
+    -- Call the user once and leave the review running, because nobody may be there.
+    --@param phase string Reason, "late" without an answer in time or "retry" after faults of the service.
+    --@return nil No return value.
+    --@effect Ends the countdown.
+    local function call(phase)
+        if retired or called then return end
+        called = true
+        if timer then timer() timer = nil end
+        report(phase, nil, nil, true)
+    end
     -- Disarm both sources of late results, without touching the chat's main request.
     --@param none Captures this review's timer and transport.
     --@return nil No return value.
@@ -104,7 +120,7 @@ function M.start(agent, request, report)
     --@effect Publishes at most one decision to the owner of this dialog.
     local function finish(verdict)
         if retired then return end
-        if left() <= 0 then verdict = "timeout" end
+        if left() + LATE <= 0 then verdict = "timeout" end
         cancel()
         if agent.pending_question ~= request.key or agent.cancelled or agent.steered then return end
         report(verdict)
@@ -114,11 +130,11 @@ function M.start(agent, request, report)
     --@return nil No return value.
     --@effect Replaces its one-shot timer or returns control to the user.
     local function countdown()
-        if retired then return end
+        if retired or called then return end
         local ms = left()
-        if ms <= 0 then finish("timeout") return end
+        if ms <= 0 then call("late") return end
         report("checking", (ms + 999) // 1000, math.max(1, ms * 1000 // duration))
-        if not retired then timer = sched.after(math.min(ms, cadence), countdown) end
+        if not retired and not called then timer = sched.after(math.min(ms, cadence), countdown) end
     end
     -- Remember the review connection separately from the active task.
     --@param id integer Native HTTP operation id.
@@ -133,7 +149,7 @@ function M.start(agent, request, report)
         local task, earlier = M.intent(agent.session)
         if not task or task == "" or #request.arguments > ARGUMENTS then finish("manual") return end
         local options = config.model(agent.settings)
-        options.timeout_ms, options.effort = math.max(1, left()), catalog.light_effort(options)
+        options.timeout_ms, options.effort = math.max(1, left() + LATE), catalog.light_effort(options)
         local input = "User task\n" .. task .. (earlier and "\n\nEarlier requests of the user, newest first\n" .. earlier or "")
             .. "\n\nWorkspace\n" .. request.workspace
             .. "\n\nTool\n" .. request.tool .. "\nScope\n" .. request.reason
@@ -142,14 +158,15 @@ function M.start(agent, request, report)
         options.max_tokens = math.min(OUTPUT, compact.text_space(agent.settings.context_window, policy, messages))
         if options.max_tokens < 16 then finish("manual") return end
         local reply, _, delay
-        for pause = 1, 4 do
+        for fault = 1, math.huge do
             reply, _, delay = model.complete(options, policy, messages, {},
                 { on_start = track, require_finish = true, max_bytes = STREAM })
             http_id = nil
-            if reply or retired or not delay or pause == 4 then break end
+            if reply or retired or not delay then break end
             -- A passing fault of the service is no reason to call the user while there is time left.
-            local wait = math.max(delay, pause) * 1000
-            if left() < wait + 1000 then break end
+            local wait = math.max(delay, PAUSES[math.min(fault, #PAUSES)]) * 1000
+            if fault >= #PAUSES or left() < wait + 1000 then call("retry") end
+            if retired or left() + LATE < wait + 1000 then break end
             local key = "review:" .. request.key
             -- Go on after the pause. A retired review then ends without another request.
             --@param none Captures the key of this review.
@@ -158,7 +175,7 @@ function M.start(agent, request, report)
             sched.after(wait, function() sched.wake(key) end)
             sched.wait(key)
             if retired then return end
-            options.timeout_ms = math.max(1, left())
+            options.timeout_ms = math.max(1, left() + LATE)
         end
         finish(reply and M.verdict(reply) or "failed")
     end
@@ -173,7 +190,6 @@ function M.start(agent, request, report)
     --@effect Begins the countdown and the independent reviewer coroutine.
     local function begin()
         if retired then return end
-        if left() <= 0 then finish("timeout") return end
         countdown()
         sched.spawn(run, failed)
     end
