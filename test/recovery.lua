@@ -47,10 +47,15 @@ f.case("Recovery after a damaged INI", function(root, data)
         assert(f.wire.private_paste(), "clipboard station lost before closing the prompt")
     end
     assert(op(f.control(dialog, "Button", t("repair_draft")), "point", 1) == 1)
-    f.wait(300)
-    local main = f.control()
-    local input = f.control(main, "Edit")
-    assert(op(input, "text") == prompt)
+    local main, input
+    -- The prompt closes first and the draft appears in the chat after that.
+    --@param none Looks for the main window each time, because the prompt has the same class until it closes.
+    --@return boolean True once the draft is complete.
+    f.until_ready(function()
+        main = f.find(0, "YacaWindow")
+        input = main and f.find(main, "Edit")
+        return input and op(input, "text") == prompt
+    end, "repair text as the draft")
     assert(op(input, "first_line") == 0 and op(input, "highlighted") == 0)
     local _, last, page_size = op(input, "viewport", 0)
     assert(last and last > 0 and page_size >= 2, "long repair draft lacks a scroll bar")
@@ -68,6 +73,32 @@ f.case("Recovery after a damaged INI", function(root, data)
     f.wait(260)
     op(main, "menu", 1005)
     f.exit(0)
+end)
+
+-- After a power failure a file can be full of zeros, cut short or empty. The settings come back from their copy.
+--@param root string Disposable application copy.
+--@param data string Fixture data directory.
+--@return nil No return value.
+--@effect Damages the generated settings in several ways and restarts the program each time.
+--@error Rejects lost connections, a changed copy, a lost original or a repair prompt after a complete recovery.
+f.case("Settings restored from their copy", function(root, data)
+    f.configure(data, f.wire.listen())
+    f.start(root, root)
+    op(f.control(nil, nil, "New chat  -  yaca"), "close")
+    f.exit(0)
+    local path = data .. "\\config.ini"
+    local good = assert(native.fs_read(path))
+    assert(good:find("local-chat", 1, true) and native.fs_read(data .. "\\config.last.ini") == good)
+    for _, bad in ipairs({ ("\0"):rep(#good), good:sub(1, #good // 2) .. "\n[Conn", "[Model\n" }) do
+        assert(native.fs_write(path, bad))
+        f.start(root, root)
+        op(f.control(nil, "#32770"), "menu", 6)
+        local main = f.control(nil, nil, "New chat  -  yaca")
+        assert(native.fs_read(path) == good, "settings not restored")
+        op(main, "close")
+        f.exit(0)
+    end
+    assert(#native.fs_list(data .. "\\Archive") == 3)
 end)
 
 -- Restore a real conversation while the original startup prompt still refers to an ordinary file.

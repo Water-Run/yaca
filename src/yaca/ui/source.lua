@@ -160,7 +160,7 @@ function M.buffer(owner, form, language)
             end
             local raw, problem = native.fs_read(path, M.limit + 1)
             if raw then record, problem = M.decode(raw, encoding) else record = nil end
-            if not record then native.ui_message(owner.root, t("code_open"), t(tostring(problem)), "error") return end
+            if not record then kit.failed(owner.root, t("code_open"), problem) return end
             record.path = path
         end
         state = record
@@ -186,7 +186,7 @@ function M.buffer(owner, form, language)
             state = record
             if view.encoding then view.encoding(state.encoding, state.path) end
             paint()
-        else native.ui_message(owner.root, t("code_save"), t(tostring(err)), "error") end
+        else kit.failed(owner.root, t("code_save"), err) end
     end
     -- Reopen saved bytes using a deliberately chosen encoding, protecting an unsaved draft.
     --@param encoding string Name of the selected text encoding.

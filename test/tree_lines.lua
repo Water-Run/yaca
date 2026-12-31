@@ -248,10 +248,10 @@ local function visit()
     local child = assert(browser.by_id[id], "chat was not populated on expansion")
     assert(child.tone == 3 and browser.by_id.sibling.tone ~= 3, "wrong chat activity")
     assert(browser.by_path["c:\\demo\\other"].tone ~= 3, "sibling folder lit up")
-    chat.pending_approval = {}
+    chat.decision = {}
     browser.activity()
     assert(child.tone == 2 and project_node.tone == 2, "approval path missing")
-    chat.pending_approval, chat.agent.running, chat.failed = nil, false, true
+    chat.decision, chat.agent.running, chat.failed = nil, false, true
     browser.activity()
     assert(child.tone == 1 and project_node.tone == 1, "failed path missing")
     chat.failed = false

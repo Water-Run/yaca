@@ -67,7 +67,7 @@ function M.activity(app, item)
         local chat = tab.chat
         if chat and not chat.closed and chat.session.id == item.id then
             if chat.reviewing then return "review", 2 end
-            if chat.deferred or chat.pending_approval then return "wait", 2 end
+            if chat.decision then return "wait", 2 end
             if chat.failed then return "error", 3 end
             if chat.agent and chat.agent.cancelled then return "stopped", 2 end
             if chat.agent and chat.agent.running then return "running", 4 end
@@ -385,7 +385,7 @@ function M.mark(app, item, remove)
     elseif not remove then marks[hash] = first - 1
     elseif not archived then return end
     local ok, err = config.change(app.settings, { marked = marks, archived = archived })
-    if not ok then native.ui_message(app.root, t("marked"), tostring(err), "error") return end
+    if not ok then kit.failed(app.root, t("marked"), err) return end
     if not remove or not archived then log.write(app.settings, marks[hash] and "marked" or "unmarked", item) end
     M.refresh(app, not remove)
 end
@@ -407,7 +407,7 @@ function M.archive(app, item, state)
     end
     archived[hash] = state and first - 1 or nil
     local ok, err = config.change(app.settings, { archived = archived })
-    if not ok then native.ui_message(app.root, t("archive"), tostring(err), "error") return false end
+    if not ok then kit.failed(app.root, t("archive"), err) return false end
     log.write(app.settings, state and "archived" or "unarchived", item)
     -- A new list object makes every open tree rebuild its folders without rereading the files.
     if app.catalog then publish(app, table.move(app.catalog, 1, #app.catalog, 1, {}), app.mirrors, true) end
@@ -441,7 +441,7 @@ function M.move_mark(app, visible, from, to)
     table.insert(ordered, target, table.remove(ordered, source))
     for i, hash in ipairs(ordered) do marks[hash] = ranks[i] end
     local ok, err = config.change(app.settings, { marked = marks })
-    if not ok then native.ui_message(app.root, t("marked"), tostring(err), "error") return false end
+    if not ok then kit.failed(app.root, t("marked"), err) return false end
     M.refresh(app, true)
     return true
 end

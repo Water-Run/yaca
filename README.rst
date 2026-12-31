@@ -522,7 +522,10 @@ the workspace is also checked against the rule for working outside it.
 the tool and the arguments to the current model in a separate request and
 asks whether to allow the action. This costs one more model request. The
 time limit is 36 seconds by default and can be set from 3 to 120. If time
-runs out or the answer is unclear, the decision is yours.
+runs out, the answer is unclear or the model service fails, the decision
+is yours. The review also goes on in another tab or a minimized window, so
+the task does not wait for you to come back. If you change the permission
+mode while an action waits for approval, the new mode decides about it.
 
 **Details** shows the full arguments and stops the review. **Allow**
 applies to this one action. yaca also asks for confirmation when the
@@ -843,15 +846,16 @@ running. The draft, saved conversation and model context are unchanged.
    :alt: Finding the earlier log investigation by searching for backup
    :align: center
 
-When the connection breaks or the service is temporarily unavailable,
-yaca first retries by itself, and the status bar shows the wait. If a
-connection that has worked before loses the network, or a server in
-between cannot reach the model, yaca waits for about 30 minutes at most
-and goes on once it is back. If that doesn't help, or
-the task reaches the step limit for one turn, the task stops. Choose
-**Chat > Resume task** to go on. When a reply reaches the output limit,
-the model continues it by itself. If it is still unfinished after a few
-times, the status is **Cut short**, and the same command continues it.
+When the connection breaks or the service is temporarily unavailable, yaca
+first retries by itself, and the status bar shows the wait. If a connection
+that has worked before loses the network, a server in between cannot reach
+the model, or the computer that runs the model is short of memory, yaca
+waits for about 30 minutes at most and goes on once it is back. If that
+doesn't help, or the task reaches the step limit for one turn, the task
+stops. Choose **Chat > Resume task** to go on. When a reply reaches the
+output limit, the model continues it by itself. If it is still unfinished
+after a few times, the status is **Cut short**, and the same command
+continues it.
 
 When a task resumes, yaca gives the saved conversation to the model.
 Earlier commands are not run again. If the power failed while a file was
@@ -1046,7 +1050,8 @@ There are 21 sounds in four groups, all synthesized by yaca. You can
 preview each one and turn it on or off in **Settings > Sounds**. The
 master switch takes effect after a restart, the volume and individual
 switches immediately. **Approval needed** plays only when the decision
-is yours.
+is yours. While you use another program, the yaca button on the taskbar
+flashes as well.
 
 8.5 Keyboard shortcuts
 ~~~~~~~~~~~~~~~~~~~~~~
@@ -1160,6 +1165,8 @@ work on another computer depends on the storage method in section 3.2.
 ============================  ==============================================
 ``__yaca__\config.ini``       Connections, permission level, language,
                               appearance and last workspace
+``__yaca__\config.last.ini``  The settings as last saved, used when the
+                              configuration is damaged
 ``__yaca__\CONTEXT``          One XML file per chat, organized by workspace
 ``__yaca__\Archive``          Older files archived with your confirmation
 ``__yaca__\LOG``              Activity logs, split by time or size
@@ -1328,6 +1335,9 @@ Model required                Enter the endpoint, model and any required key,
 ``cannot resolve``            Check the host name, DNS and proxy settings.
 ``cannot connect``            Check the port, the service and any proxy.
                               For a remote model, check the host address.
+``memory guard``              The computer that runs the model is short of
+                              memory. yaca tries again by itself. If that
+                              does not help, run fewer tasks at once.
 ``certificate check failed``  Check the system clock and the certificate.
                               If your company issues its own, its authority
                               must be trusted in Windows.
@@ -1342,6 +1352,8 @@ Model did not change          Use the list beside **Send**. A running task
                               keeps the model it started with. To switch
                               now, stop it and choose **Chat > Resume
                               task**.
+Damaged settings at startup   Choose **Yes** to restore the settings as
+                              they were last saved.
 Settings or chats not saved   Check write access, free space and XML size.
                               If another window changed the file, keep a
                               copy of your draft before reopening it.

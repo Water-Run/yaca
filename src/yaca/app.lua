@@ -28,6 +28,7 @@ local motion = require("yaca.ui.motion")
 local sound = require("yaca.sound")
 local permission = require("yaca.agent.permission")
 local reviewer = require("yaca.agent.review")
+local failure = require("yaca.failure")
 local control = require("yaca.agent.control")
 local commands = require("yaca.commands")
 local probe = require("yaca.probe")
@@ -377,8 +378,8 @@ local function protect(host)
         local chat = tab.chat
         if chat and chat.agent and not chat.closed then
             local name = chat.session.title ~= "" and chat.session.title or chat.start_title
-            -- A question to the user may wait for hours, so it does not hold the computer.
-            working = working or chat.agent.running and not (chat.deferred or chat.pending_approval)
+            -- A question to the user may wait for hours, so it does not hold the computer. A model review does.
+            working = working or chat.agent.running and (chat.reviewing or not chat.decision)
             if chat.agent.running then busy[#busy + 1] = name
             elseif chat.session.unsaved or chat.window.images or native.ui_text(chat.window.input) ~= "" then kept[#kept + 1] = name end
         elseif tab.key == "zip" and tab.running then
@@ -434,7 +435,7 @@ local function refresh(app, state)
         last_reply(session.facts or session.messages) ~= nil, locked)
     if locked then tab.focus = app.window.send elseif tab.focus == app.window.send then tab.focus = app.window.input end
     if app.reviewing then state = t("status_review")
-    elseif app.deferred or app.pending_approval then state = t("waiting_approval")
+    elseif app.decision then state = t("waiting_approval")
     elseif #app.agent.guides + #app.agent.queue > 0 then state = t("waiting_input", #app.agent.guides, #app.agent.queue) end
     app.window.context_window = app.settings.context_window
     app.window.compact_percent = app.settings.compact_percent
@@ -448,7 +449,7 @@ local function refresh(app, state)
     window.set_pending(app.window, mode, type(waiting) == "table" and waiting.content or waiting or nil)
     local title = session.title ~= "" and session.title or app.start_title
     local symbol = #session.messages > 0 and "chat" or "home"
-    local flag = app.reviewing and "tab_review" or (app.deferred or app.pending_approval) and "tab_wait"
+    local flag = app.reviewing and "tab_review" or app.decision and "tab_wait"
         or app.agent.running and "tab_running" or app.unread
     if flag then
         symbol = flag == "tab_running" and "running" or flag == "tab_done" and "shield" or "attention"
@@ -460,93 +461,147 @@ local function refresh(app, state)
     protect(app.host)
 end
 
--- Retire a pending review without implicitly answering it, including during cancellation.
+-- Call the user back to a chat that needs them, wherever they are looking.
+--@param chat table Conversation with news.
+--@param cue string Sound event.
+--@param text string Localized news for the notification area.
+--@return nil No return value.
+--@effect Plays the cue. The taskbar button flashes while another program is in front, and a minimized window also
+-- shows a notice next to the clock.
+local function summon(chat, cue, text)
+    sound.play(cue)
+    native.ui_attention(chat.host.root)
+    if chat.host.minimized then
+        local name = chat.session.title ~= "" and chat.session.title or chat.start_title
+        tray(chat.host, text .. "\n" .. util.truncate(name:gsub("%c", " "), 80))
+    end
+end
+
+-- Retire a pending decision without implicitly answering it, including during cancellation.
 --@param chat table Conversation whose current request owns the reviewer and panel.
 --@return nil No return value.
 --@effect Stops the independent request, clears the pending identity and releases the child controls.
 local function retire_approval(chat)
-    local panel = chat.pending_approval
-    chat.pending_approval, chat.deferred, chat.reviewing = nil, nil, nil
-    if panel then panel.close() end
-    if panel and chat.tab.selected and not chat.closed and not chat.host.quitting then
+    local item = chat.decision
+    chat.decision, chat.reviewing = nil, nil
+    if not item then return end
+    if item.cancel then item.cancel() end
+    if not item.panel then return end
+    item.panel.close()
+    if chat.tab.selected and not chat.closed and not chat.host.quitting then
         chat.host.reflow()
         menu_state(chat.host)
     end
 end
 
--- Present a pending operation in its own visible chat. Background requests wait for that tab.
---@param chat table Conversation awaiting a tool choice.
+-- Consume the authorization before waking the agent, which may immediately ask about its next action.
+--@param chat table Conversation awaiting the decision.
+--@param item table Pending decision that the answer belongs to.
+--@param decision string Allow, deny or again, with a review prefix for an independent model decision.
 --@return nil No return value.
---@effect Associates the one-use decision, local controls and reviewer with the exact request.
+--@effect Disposes of the pending decision, logs it and wakes only the matching task.
+local function settle(chat, item, decision)
+    if chat.closed or chat.host.quitting or chat.decision ~= item
+        or chat.agent.pending_question ~= item.request.key or chat.agent.cancelled then return end
+    retire_approval(chat)
+    if decision ~= "again" then log.write(chat.host.settings, decision, chat.session) end
+    motion.set(chat.window, motion.quiet(chat.window))
+    refresh(chat, t("thinking"))
+    loop.answer(chat.agent, item.request.key, decision)
+end
+
+-- Show a pending decision once its chat is in front. The decision itself does not wait for that.
+--@param chat table Conversation that may await a tool choice.
+--@return nil No return value.
+--@effect Associates the one-use decision and the local controls with the exact request.
 local function review(chat)
-    local request = chat.deferred
-    if not request or not chat.tab.selected or chat.closed or chat.host.minimized then return end
-    chat.deferred = nil
-    if chat.agent.pending_question ~= request.key or chat.agent.cancelled then return end
-    local panel
-    -- Consume the authorization before waking the agent, which may immediately ask about its next action.
-    --@param decision string Allow or deny, with a review prefix for an independent model decision.
-    --@return nil No return value.
-    --@effect Disposes of the current panel, logs the decision and wakes only the matching task.
-    local function answer(decision)
-        if chat.closed or chat.host.quitting or chat.pending_approval ~= panel
-            or chat.agent.pending_question ~= request.key or chat.agent.cancelled then return end
-        retire_approval(chat)
-        log.write(chat.host.settings, decision, chat.session)
-        motion.set(chat.window, motion.quiet(chat.window))
-        refresh(chat, t("thinking"))
-        loop.answer(chat.agent, request.key, decision)
-    end
+    local item = chat.decision
+    if not item or item.panel or not chat.tab.selected or chat.closed or chat.host.minimized then return end
+    if chat.agent.pending_question ~= item.request.key or chat.agent.cancelled then return end
+    -- An action must not be declined because many tabs are open.
+    chat.host.room(16, true)
     -- Do not let a concurrent reviewer decide while the user is inspecting the requested action.
-    --@param none Uses the same panel identity as the decision handler.
+    --@param none Uses the pending decision of this panel.
     --@return nil No return value.
     --@effect Cancels only automatic review. Manual actions remain attached to the conversation.
     local function take_over()
-        if chat.pending_approval ~= panel or not chat.reviewing then return end
-        if panel.cancel then panel.cancel() panel.cancel = nil end
-        chat.reviewing = nil
+        if chat.decision ~= item or not chat.reviewing then return end
+        if item.cancel then item.cancel() item.cancel = nil end
+        chat.reviewing, item.phase = nil, "taken"
         log.write(chat.host.settings, "review_manual", chat.session)
-        panel.progress("taken")
+        item.panel.progress("taken")
         refresh(chat, t("waiting_approval"))
     end
-    -- An action must not be declined because many tabs are open.
-    chat.host.room(16, true)
-    panel = approval.show(chat.window, request, answer, take_over)
-    if panel and not request.automatic then sound.play("approval") end
-    if not panel then
+    -- Pass on a choice made with the buttons of this panel.
+    --@param decision string Allow or deny.
+    --@return nil No return value.
+    --@effect Answers only the request that the panel shows.
+    local function answer(decision) settle(chat, item, decision) end
+    item.panel = approval.show(chat.window, item.request, answer, take_over)
+    if not item.panel then
+        -- The review can still decide without controls.
+        if chat.reviewing then return end
         window.notice(chat.window, t("approval_unavailable"), true)
         -- Wait until the requesting coroutine has registered its suspension key.
         --@param none Captures this request only.
         --@return nil No return value.
         --@effect Declines an action that could not be displayed.
-        sched.after(1, function() answer("deny") end)
+        sched.after(1, function() settle(chat, item, "deny") end)
         return
     end
-    chat.pending_approval = panel
     motion.set(chat.window, "approval")
-    if not request.automatic then return end
+    if item.phase then item.panel.progress(item.phase, item.seconds, item.fraction) end
+end
+
+-- Take up a proposed action at once, in front or in the background. The model review needs no visible page, and the
+-- user is called only when the choice is theirs.
+--@param chat table Conversation that proposed the action.
+--@param request table Fixed description of the action with its key.
+--@return nil No return value.
+--@effect Starts the independent review or calls the user, and shows the panel when the chat is in front.
+local function propose(chat, request)
+    local item = { request = request }
+    chat.decision = item
+    log.write(chat.host.settings, "permission", chat.session)
+    motion.react(chat.window, 0, 2)
     -- Apply time updates and accept one final verdict, ignoring stale callbacks after manual intervention.
     --@param verdict string Current review phase or independent decision.
     --@param seconds integer|nil Whole seconds remaining.
     --@param fraction integer|nil Remaining fraction in thousandths.
     --@return nil No return value.
-    --@effect Repaints just this strip, retiring automation on uncertainty.
+    --@effect Repaints just the strip, retiring automation on uncertainty.
     local function result(verdict, seconds, fraction)
-        if chat.closed or chat.host.quitting or chat.pending_approval ~= panel then return end
+        if chat.closed or chat.host.quitting or chat.decision ~= item then return end
         if verdict == "allow" or verdict == "deny" then
-            answer("review_" .. verdict)
+            settle(chat, item, "review_" .. verdict)
             return
         end
-        local checking = verdict == "checking"
-        if not checking then log.write(chat.host.settings, "review_manual", chat.session) end
-        if not not chat.reviewing ~= checking then
-            chat.reviewing = checking
-            refresh(chat, t(checking and "status_review" or "waiting_approval"))
-        end
-        panel.progress(verdict, seconds, fraction)
+        item.phase, item.seconds, item.fraction = verdict, seconds, fraction
+        if item.panel then item.panel.progress(verdict, seconds, fraction) end
+        if verdict == "checking" then return end
+        item.cancel, chat.reviewing = nil, nil
+        log.write(chat.host.settings, "review_manual", chat.session)
+        refresh(chat, t("waiting_approval"))
+        summon(chat, "approval", t("waiting_approval"))
+        review(chat)
     end
-    local ok, cancel = pcall(reviewer.start, chat.agent, request, result)
-    if ok then panel.cancel = cancel else result("manual") end
+    if request.automatic then
+        chat.reviewing = true
+        local ok, cancel = pcall(reviewer.start, chat.agent, request, result)
+        if ok then item.cancel = cancel else result("manual") end
+    else
+        summon(chat, "approval", t("waiting_approval"))
+    end
+    refresh(chat, t(chat.reviewing and "status_review" or "waiting_approval"))
+    review(chat)
+end
+
+-- Let the changed permissions decide about an action whose question is still open.
+--@param chat table Conversation with new rules.
+--@return nil No return value.
+--@effect Withdraws the question. The agent carries on, refuses the action or asks again under the new rules.
+local function reconsider(chat)
+    if chat.decision then settle(chat, chat.decision, "again") end
 end
 
 -- Build the agent callbacks that drive the window.
@@ -683,7 +738,7 @@ local function agent_ui(app)
         on_retry = function(seconds, attempt, err)
             if not seconds then refresh(app, t(view.compacting and "compacting" or "thinking")) return end
             window.discard_reply(view)
-            if attempt == 1 then window.notice(view, t("retrying", seconds, tostring(err))) end
+            if attempt == 1 then window.notice(view, t("retrying", seconds, failure.cause(err) or tostring(err))) end
             refresh(app, t("retry_wait", attempt, seconds))
         end,
         -- Follow one request, so that a silent service can be told from a working one.
@@ -755,7 +810,7 @@ local function agent_ui(app)
             text = t(tostring(text), ...)
             app.failure = math.tointeger(tonumber(text:match("^HTTP (%d%d%d)") or text:match("error (%d+)%)")))
             motion.react(view, 0, 1)
-            window.notice(view, t("error", i18n.failure(text)), true)
+            window.notice(view, t("error", failure.explain(text, "\n")), true)
         end,
         -- Switch between busy and idle.
         --@param busy boolean True while a turn runs.
@@ -780,8 +835,11 @@ local function agent_ui(app)
             window.set_busy(view, busy, loop.can_steer(app.agent))
             if not busy and app.failed then motion.react(view, 0, 1) end
             if not busy then
-                sound.play(app.failed and "failed" or app.agent.cancelled and "stopped"
-                    or app.agent.limited and "truncated" or not app.tab.selected and "background" or "done")
+                local cue = app.failed and "failed" or app.agent.cancelled and "stopped"
+                    or app.agent.limited and "truncated" or not app.tab.selected and "background" or "done"
+                -- The user already knows about a stop of their own.
+                if cue == "stopped" then sound.play(cue)
+                else summon(app, cue, t(app.failed and "tab_error" or app.agent.limited and "status_" .. app.session.state or "tab_done")) end
             end
             refresh(app, busy and t("thinking") or t("ready"))
             -- Return to the input from the controls of this page only. A dialog or another window keeps the keyboard.
@@ -840,12 +898,7 @@ local function agent_ui(app)
             if request.application then
                 request.validate = require("yaca.ui.operations").prepare(app, request.application)
             end
-            app.deferred = request
-            log.write(app.host.settings, "permission", app.session)
-            if app.host.minimized then tray(app.host, t("waiting_approval")) end
-            motion.react(view, 0, 2)
-            refresh(app, t("waiting_approval"))
-            review(app)
+            propose(app, request)
         end,
         yield_batch = true,
     }
@@ -921,7 +974,7 @@ local function use_session(app, session, listed)
                 if not ok then
                     session.effort = previous
                     models(chat)
-                    native.ui_message(app.root, t("effort"), tostring(err), "error")
+                    kit.failed(app.root, t("effort"), err)
                     return
                 end
                 navigation.refresh(app)
@@ -1152,7 +1205,7 @@ local function remember_workspace(app, workspace)
         local ok, err = config.save(app.settings)
         if not ok then
             app.settings.workspace, app.settings.folders = previous, folders
-            native.ui_message(app.root, t("app_title"), tostring(err), "error")
+            kit.failed(app.root, t("app_title"), err)
             return false
         end
         navigation.refresh(app)
@@ -1265,7 +1318,7 @@ function M.restart(app, chat, elevate, confirmed)
         if not workspace or sessions.mirror(workspace) ~= sessions.mirror(session.workspace) then
             backup.release(app, session.id)
             local saved, reason = sessions.save(app.settings.data_dir, session)
-            if not saved then native.ui_message(app.root, caption, tostring(reason), "error") return false end
+            if not saved then kit.failed(app.root, caption, reason) return false end
             workspace, stem = sessions.location(session.id)
         end
         name = stem
@@ -1274,7 +1327,7 @@ function M.restart(app, chat, elevate, confirmed)
     local data_arg = not app.settings.frozen and location and location.reason == "argument" and location.dir or nil
     local ok, err = native.ui_restart(app.root, session.workspace, name, elevate, data_arg)
     if not ok then
-        if err ~= "cancelled" then native.ui_message(app.root, caption, tostring(err), "error") end
+        if err ~= "cancelled" then kit.failed(app.root, caption, err) end
         if app.settings.frozen and native.ui_message(app.root, caption, t("exit_prompt"), "yesno") == "yes" then
             M.quit(app, true)
         end
@@ -1473,7 +1526,9 @@ local function apply_settings(app)
         if chat then
             local view = chat.window
             if chat.agent.running then
+                local changed = chat.settings.permission == "user" and chat.settings.user_rules ~= app.settings.user_rules
                 chat.settings.user_rules, chat.settings.user_prompt = app.settings.user_rules, app.settings.user_prompt
+                if changed then reconsider(chat) end
                 for _, key in ipairs({ "shell_order", "control_mode", "control_modes", "prompt_style", "review_seconds", "compact_percent",
                     "lua_enabled", "lua_libraries", "lua_timeout", "lua_budget" }) do
                     chat.settings[key] = app.settings[key]
@@ -1549,7 +1604,7 @@ local function on_menu(app, id)
     if id == menu.exit then M.quit(app)
     elseif id == menu.project or id == menu.issues then
         local ok, reason = native.ui_open_releases(owner, id == menu.project and "project" or "issues")
-        if not ok then native.ui_message(owner, t("about_short"), tostring(reason), "error") end
+        if not ok then kit.failed(owner, t("about_short"), reason) end
     elseif id == menu.save_form then
         local section = selected and selected.current
         if section and section.save then section.save() end
@@ -1563,7 +1618,7 @@ local function on_menu(app, id)
         -- config.ini opens in the Windows editor. Saved changes are taken over while yaca runs, so a
         -- later settings change does not write the old text back over them.
         local ok, err = native.ui_file(owner, app.settings.path, "edit")
-        if not ok then native.ui_message(owner, t("open_config"), tostring(err), "error") return end
+        if not ok then kit.failed(owner, t("open_config"), err) return end
         if app.watch_config then app.watch_config() end
         local started = native.now_ms()
         -- Look for a saved change every two seconds for half an hour.
@@ -1603,7 +1658,7 @@ local function on_menu(app, id)
     elseif id == menu.toggle then
         if not app.nav or not app.nav.available then return end
         local ok, err = config.change(app.settings, { sidebar = not app.settings.sidebar })
-        if not ok then native.ui_message(owner, t("navigation"), tostring(err), "error") return end
+        if not ok then kit.failed(owner, t("navigation"), err) return end
         app.reflow()
     elseif id == menu.more then
         -- The first five entries stay on the first level; the rest open from More.
@@ -1635,7 +1690,7 @@ local function on_menu(app, id)
     elseif id == menu.data then
         if not media.attached(app.settings.data_dir) then native.ui_message(owner, t("app_title"), media.error(), "error") return end
         local ok, err = native.ui_file(owner, app.settings.data_dir, "folder")
-        if not ok then native.ui_message(owner, t("about_data"), tostring(err), "error") end
+        if not ok then kit.failed(owner, t("about_data"), err) end
     elseif id == menu.zip then
         local tab = utility(app, "zip", t("zip"), "folder", false)
         if tab then require("yaca.ui.extract").show(tab, app.archive_path) end
@@ -1941,6 +1996,7 @@ local function on_menu(app, id)
                 if mode ~= "yolo" or not app.settings.confirm_yolo or native.ui_message(owner, "Yolo", t("mode_confirm"), "yesno") == "yes" then
                     chat.settings.permission = mode
                     chat.settings.pending_permission = nil
+                    reconsider(chat)
                 end
             end
         end
@@ -2248,10 +2304,13 @@ function M.start(argv)
     while conflicts do
         local config_name
         for _, name in ipairs(conflicts) do if name:lower() == "config.ini" then config_name = name end end
-        local prompt = t(config_name and "recover_defaults" or "recover_body", data_dir, reason)
+        local prompt = t(conflicts.copy and "recover_copy" or config_name and "recover_defaults" or "recover_body", data_dir, reason)
         if argv[1] == "--selftest" or native.ui_message(0, t("recover_title"), prompt, "yesno") ~= "yes" then return nil end
         local archive, failure = config.archive(data_dir, conflicts)
         if archive then
+            if conflicts.copy and native.fs_identity(data_dir) == conflicts.root and config.restore(data_dir, conflicts.copy) then
+                config_name = nil
+            end
             if config_name then archived_ini = util.join(archive, config_name) end
         elseif failure ~= "archive_changed" then
             reason = failure
@@ -2422,7 +2481,7 @@ function M.start(argv)
     --@effect Saves the portable preferences and reports a revision conflict to the user.
     app.save_nav = function()
         local ok, err = config.save(app.settings)
-        if not ok then native.ui_message(app.root, t("options"), tostring(err), "error") end
+        if not ok then kit.failed(app.root, t("options"), err) end
     end
     -- Reopen a stored conversation once.
     --@param id string Relative XML address.
@@ -2469,7 +2528,7 @@ function M.start(argv)
         local session, why
         if chat then session = chat.session else session, why = sessions.load(settings.data_dir, item.id) end
         if not session then
-            native.ui_message(app.root, t("rename_chat"), tostring(why), "error")
+            kit.failed(app.root, t("rename_chat"), why)
             navigation.refresh(app)
             return
         end
@@ -2478,7 +2537,7 @@ function M.start(argv)
         backup.release(app, session.id)
         local ok, err = sessions.save(settings.data_dir, session, requested, false, expected)
         if not ok then
-            native.ui_message(app.root, t("rename_chat"), t(tostring(err)), "error")
+            kit.failed(app.root, t("rename_chat"), err)
             if expected then navigation.refresh(app) end
             return
         end
@@ -2528,7 +2587,7 @@ function M.start(argv)
     --@effect Registers the selected folder inside Context and returns to its conversation without writing into the project.
     app.register = function(path, tab)
         local ok, err = sessions.register(settings.data_dir, path)
-        if not ok then native.ui_message(app.root, t("workspace_new"), t(tostring(err)), "error") return end
+        if not ok then kit.failed(app.root, t("workspace_new"), err) return end
         if app.indexing then navigation.refresh(app)
         else
             -- Both workspace trees use the catalog identity to invalidate their folder maps.
@@ -2605,7 +2664,7 @@ function M.start(argv)
         local operation = destination and sessions.relocate or sessions.remove_workspace
         local ok, err = operation(settings.data_dir, group.path, selected, destination)
         if not ok then
-            native.ui_message(app.root, title, t(tostring(err)), "error")
+            kit.failed(app.root, title, err)
             navigation.refresh(app)
             return false
         end
@@ -2628,7 +2687,7 @@ function M.start(argv)
         end
         local workspace = settings.workspace:lower() == path:lower() and (destination or "") or settings.workspace
         ok, err = config.change(settings, { marked = marks, archived = archived, folders = folders, workspace = workspace })
-        if not ok then native.ui_message(app.root, t("options"), tostring(err), "error") end
+        if not ok then kit.failed(app.root, t("options"), err) end
         if app.workspace:lower() == path:lower() then
             app.workspace = destination or initial_workspace({}, { workspace = "" })
         end
@@ -2654,7 +2713,7 @@ function M.start(argv)
                 local id = sessions.mirror(destination) .. "\\" .. util.basename(reopen)
                 local session, err = sessions.load(settings.data_dir, id)
                 if session then use_session(app, session)
-                else native.ui_message(app.root, t("open_title"), tostring(err), "error") end
+                else kit.failed(app.root, t("open_title"), err) end
             end
             return true
         end
@@ -2775,10 +2834,10 @@ function M.start(argv)
     --@return nil No return value.
     --@effect Dispatches at most one menu command.
     kit.on(app.root, "tray", function(event) tray_menu(app) end)
-    -- Keep animations and foreground approvals suspended while minimized.
+    -- Keep animations suspended while minimized. Tasks and model reviews go on.
     --@param event table Minimize or restore notification.
     --@return nil No return value.
-    --@effect Refreshes the visible mark and any deferred action on restoration.
+    --@effect Refreshes the visible mark and shows a pending decision on restoration.
     kit.on(app.root, "minimized", function(event)
         app.minimized = event.number ~= 0
         local item = app.tabs.active
@@ -2924,7 +2983,7 @@ function M.run(argv)
     local target = argv[1] == "--page" and ":" .. (argv[2] or "")
         or argv[1] and argv[1]:sub(1, 2) ~= "--" and native.fs_full_path(argv[1]) or ""
     local primary, err = native.ui_instance(key, target, argv[1] == "--reopen")
-    if primary == nil then native.ui_message(0, "yaca", tostring(err), "error") return 1 end
+    if primary == nil then kit.failed(0, "yaca", err) return 1 end
     if not primary then return 0 end
     if not M.start(argv) then return 1 end
     return native.ui_run()

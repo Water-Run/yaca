@@ -170,6 +170,30 @@ test("answers that are no model replies", function()
         equal(model.overflow("HTTP 429: Rate limit reached: context size 200000 exceeded per minute"), nil)
         equal(model.overflow("Too many tokens, please wait before trying again."), nil)
         equal((ask(404, '{"detail":"Not Found"}')), "HTTP 404: Not Found")
+        -- A service on a computer without free memory refuses for a while. That is neither a wrong nor a too long request.
+        local guard = "prefill memory guard rejected this prompt. Free system memory or reduce context length."
+        for _, status in ipairs({ 400, 413, 500 }) do
+            local text, wait, kind = ask(status, '{"error":{"message":"' .. guard .. '"}}')
+            equal(text, "HTTP " .. status .. ": " .. guard)
+            equal(wait, 0, status)
+            equal(kind, "memory", status)
+            equal(model.overflow(text), nil)
+        end
+        -- The user reads what happened first and the original message after it.
+        local failure = require("yaca.failure")
+        for text, key in pairs({ ["HTTP 400: " .. guard] = "fail_memory", ["HTTP 400: no"] = "fail_refused",
+            ["HTTP 401: x"] = "check_auth", ["HTTP 402: x"] = "fail_balance", ["HTTP 503: x"] = "fail_service",
+            ["cannot connect (socket error 10061)"] = "fail_refusal", ["cannot connect (socket error 10060)"] = "fail_timeout",
+            ["cannot connect (socket error 10051)"] = "fail_network", ["timed out waiting for the server"] = "fail_timeout",
+            ["connection closed before the response ended"] = "fail_broken",
+            ["write failed (Windows error 5): x"] = "fail_access", ["write failed (Windows error 32): x"] = "fail_locked",
+            ["write failed (Windows error 112): x"] = "fail_full", ["open failed (Windows error 53): x"] = "fail_gone",
+            ["open failed (Windows error 2): x"] = "fail_missing" }) do
+            equal(failure.cause(text), t(key), text)
+            equal(failure.explain(text, "\n"), t(key) .. "\n" .. t("fail_detail", text), text)
+        end
+        equal(failure.cause("open failed (Windows error 1326): x"), nil)
+        equal(failure.explain("Something else."), "Something else.")
         equal((ask(403, '{"code":1,"msg":"账号已停用"}')), "HTTP 403: 账号已停用")
         equal((ask(401, "")), "HTTP 401: " .. t("reply_silent"))
         equal((ask(400, '{"unknown":true}')), 'HTTP 400: {"unknown":true}')

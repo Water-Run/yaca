@@ -46,7 +46,7 @@ f.case("Interactive paint and navigation", function(root, data)
     end
     summarize("drag", samples)
     local about = f.menu(main, 1301, "About")
-    assert(f.find(about, "Button", "Open configuration file"))
+    f.control(about, "Button", "Open configuration file")
     f.menu(main, 1206, "General")
     f.wait(270)
     local before = op(main, "gdi")

@@ -80,7 +80,7 @@ function M.shells(owner, app, saved)
         if not order[first] or not order[last] then return end
         table.insert(order, last, table.remove(order, first))
         local ok, err = config.change(settings, { shell_order = order })
-        if ok then saved() else native.ui_message(form, t("shells_title"), tostring(err), "error") end
+        if ok then saved() else kit.failed(form, t("shells_title"), err) end
         draw(ok and last or first)
     end
     -- Keep the terminal full size except while reordering the interpreters.

@@ -172,6 +172,45 @@ f.case("Forced end during a command", function(root, data)
     f.exit(0)
 end)
 
+-- An action that was still waiting for its approval has not run and does not run after a restart without being asked for again.
+--@param root string Isolated test installation.
+--@param data string Disposable profile.
+--@return nil No return value.
+--@effect Ends the application by force while it asks for an approval.
+--@error Raises when the action ran, the step is lost or the task cannot go on.
+f.case("Forced end during an approval", function(root, data)
+    -- Write settings that ask before every change.
+    --@param none Uses the private profile.
+    --@return nil No return value.
+    --@effect Opens the loopback listener and replaces the configuration.
+    local function asking()
+        f.configure(data, f.wire.listen(), "openai", "en", "ContextWindow=65536\r\nMaxTokens=2048\r\n"
+            .. "[Agent]\r\nDefaultMode=user\r\n[Permission.User]\r\nWrite=confirm\r\n[Sound]\r\nEnabled=0\r\n")
+    end
+    asking()
+    local id = prepare(data, root, "Crash", 2)
+    local main = open(root, "Crash")
+    send(main, "Write it")
+    f.answer(f.request(), f.stream("openai", nil, { { "write", { path = "asked.txt", content = "x" } } }))
+    f.control(main, "Button", "Allow")
+    f.wire.finish()
+    assert(not n.fs_stat(util.join(root, "asked.txt")))
+    local saved = read(data, id)
+    assert(#saved.messages == 7 and saved.messages[7].is_error, "the pending step")
+    asking()
+    main = open(root, "Crash")
+    f.expect(main, "The previous task did not finish. Choose Resume task")
+    assert(not n.fs_stat(util.join(root, "asked.txt")), "the action ran without an answer")
+    op(main, "menu", 1103)
+    f.answer(f.request(), f.stream("openai", nil, { { "write", { path = "asked.txt", content = "x" } } }))
+    f.click(main, "Allow")
+    f.answer(f.request(), f.stream("openai", "WRITTEN_AFTER_ALL"))
+    f.finished(main, "WRITTEN_AFTER_ALL")
+    assert(n.fs_stat(util.join(root, "asked.txt")))
+    op(main, "close")
+    f.exit(0)
+end)
+
 -- What a finished command has started runs on, because only an unfinished command ends with the program.
 --@param root string Isolated test installation.
 --@param data string Disposable profile.

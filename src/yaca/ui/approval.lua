@@ -136,7 +136,7 @@ function M.show(view, request, answer, takeover)
         native.ui_layout(root, arrange, panel, w, h)
     end
     -- Adjust the remaining fraction without rebuilding the text or changing the scroll position.
-    --@param phase string Checking, manual escalation, takeover or timeout state.
+    --@param phase string Checking, manual escalation, takeover, timeout or failed state.
     --@param seconds integer|nil Rounded seconds left during model review.
     --@param fraction integer|nil Remaining thousandths of the original time.
     --@return nil No return value.
@@ -146,20 +146,20 @@ function M.show(view, request, answer, takeover)
         if phase ~= panel.phase or seconds ~= panel.seconds then
             panel.phase, panel.seconds = phase, seconds
             local label = phase == "checking" and t("review_checking", seconds)
-                or t(phase == "timeout" and "review_timeout" or phase == "taken" and "review_taken" or "review_manual")
+                or t(phase == "timeout" and "review_timeout" or phase == "taken" and "review_taken"
+                    or phase == "failed" and "review_failed" or "review_manual")
             native.ui_text(panel.status, label)
             native.ui_tip(panel.status, label)
         end
         native.ui_flag(root, phase == "checking" and fraction or -1)
     end
-    -- Detach controls and timers once, even on stop or a late HTTP callback.
+    -- Detach the controls once. The review belongs to the chat and goes on without them.
     --@param none Uses the panel still attached to this chat.
     --@return nil No return value.
     --@effect Restores the transcript's full space without dispatching a decision.
     function panel.close()
         if view.approval ~= panel then return end
         view.approval = nil
-        if panel.cancel then panel.cancel() panel.cancel = nil end
         if panel.inspector then kit.close_modal(panel.inspector) panel.inspector = nil end
         kit.destroy(root)
         native.ui_enable(view.send, true)

@@ -1445,7 +1445,7 @@ function M.connections(owner, app, edit, publish)
         selected = rows[from]
         table.insert(rows, to, table.remove(rows, from))
         local ok, err = publish(rows)
-        if not ok then native.ui_message(dialog, title, tostring(err), "error") end
+        if not ok then kit.failed(dialog, title, err) end
         display()
     end
     kit.on(list, "select", selection)
@@ -1485,7 +1485,7 @@ function M.connections(owner, app, edit, publish)
         local i = native.ui_index(list)
         table.remove(rows, i)
         local ok, err = publish(rows, selected)
-        if ok then selected = rows[i] or rows[i - 1] else native.ui_message(dialog, title, tostring(err), "error") end
+        if ok then selected = rows[i] or rows[i - 1] else kit.failed(dialog, title, err) end
         display()
     end)
     -- Detach a test before its form is destroyed.
@@ -1547,7 +1547,7 @@ function M.options(owner, settings, saved, navigate, restart_check)
     --@effect Asks Explorer to open the folder and reports any error in the active form.
     kit.on(open_data, "click", function(event)
         local ok, err = native.ui_file(owner.root, settings.data_dir, "folder")
-        if not ok then native.ui_message(form, t("data_files"), tostring(err), "error") end
+        if not ok then kit.failed(form, t("data_files"), err) end
     end)
     -- Where the data lives: beside the program, for this Windows user or in a chosen folder.
     local datadir = require("yaca.datadir")
@@ -1884,7 +1884,7 @@ function M.priorities(owner, settings, saved)
         end
         local ok, err = config.change(settings, { order = order, reverse = native.ui_checked(reverse),
             prefix = config.symbols[native.ui_index(prefix)] })
-        if ok then saved() else native.ui_message(form, t("send_options"), tostring(err), "error") end
+        if ok then saved() else kit.failed(form, t("send_options"), err) end
         display(selected)
     end
     kit.on(list, "reorder", apply)
@@ -1991,7 +1991,7 @@ function M.modes(owner, settings, saved)
         if not order[from] or not order[to] then return end
         table.insert(order, to, table.remove(order, from))
         local ok, err = config.change(settings, { mode_order = order })
-        if ok then saved() else native.ui_message(form, t("mode_order"), tostring(err), "error") end
+        if ok then saved() else kit.failed(form, t("mode_order"), err) end
         display(ok and to or from)
     end
     -- Confirm an all-tools default when requested and refresh the effective policy.
@@ -2175,7 +2175,7 @@ function M.updates(owner, state)
         if not ok then
             settings.automatic = previous
             native.ui_checked(automatic, previous)
-            native.ui_message(dialog, t("updates"), tostring(err), "error")
+            kit.failed(dialog, t("updates"), err)
         end
     end)
     -- Start a check even if the startup check is disabled.
@@ -2189,7 +2189,7 @@ function M.updates(owner, state)
     --@effect Invokes the Windows shell or displays a shell error.
     kit.on(page, "click", function(event)
         local ok, err = native.ui_open_releases(dialog)
-        if not ok then native.ui_message(dialog, t("updates"), tostring(err), "error") end
+        if not ok then kit.failed(dialog, t("updates"), err) end
     end)
     -- Detach the optional display before destroying its controls.
     --@param event table Button or dialog notification.
@@ -2261,7 +2261,7 @@ function M.about(owner, version, directory, navigate, animate)
         --@effect Launches the registered browser or reports a Windows error on this page.
         kit.on(installer, "click", function(event)
             local ok, err = native.ui_open_releases(form, "luainstaller")
-            if not ok then native.ui_message(form, t("about_short"), tostring(err), "error") end
+            if not ok then kit.failed(form, t("about_short"), err) end
         end)
     end
     -- Re-read the Windows zone when the page returns or the OS clock settings change.
@@ -2291,7 +2291,7 @@ function M.about(owner, version, directory, navigate, animate)
         kit.on(id, "click", function(event)
             if i > 2 then navigate(action[1]) return end
             local ok, err = native.ui_open_releases(form, action[1])
-            if not ok then native.ui_message(form, t("about_short"), tostring(err), "error") end
+            if not ok then kit.failed(form, t("about_short"), err) end
         end)
     end
     -- Center the identity block and scale the orbital mark to the available height.

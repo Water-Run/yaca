@@ -1011,8 +1011,9 @@ test("agent outlasts an interrupted connection", function()
     -- Going on in a saved conversation, or asking something new over the same connection, is as patient as a running task.
     -- The same holds when only the server in between answers.
     local gone = { fail = "HTTP 502", delay = 0, kind = "gateway" }
+    local full = { fail = "HTTP 400: memory guard", delay = 0, kind = "memory" }
     local used = agent.settings.endpoint
-    for _, case in ipairs({ { "saved", lost }, { "used", lost }, { "used", gone } }) do
+    for _, case in ipairs({ { "saved", lost }, { "used", lost }, { "used", gone }, { "used", full } }) do
         agent = fixture()
         if case[1] == "used" then agent.settings.endpoint = used
         else
@@ -1026,6 +1027,7 @@ test("agent outlasts an interrupted connection", function()
         while agent.retry do agent.retry() end
         equal(#agent.ui.errors, 0, case[1])
         equal(#requests, 21, case[1])
+        equal(table.concat(agent.ui.notices, " "):find("outage_memory", 1, true) ~= nil, case[2] == full)
     end
     -- A network that stays away is tried for half an hour, with one remark. A service that refuses is not.
     agent = fixture()
@@ -1582,6 +1584,30 @@ test("changed target during approval", function()
         local msg = agent.session.messages[i]
         assert(msg.is_error and msg.content:find("changed", 1, true))
     end
+end)
+
+-- A change of the mode decides an open question. An answer to the old question no longer counts.
+--@param none Uses the ordinary asynchronous decision and scratch files.
+--@return nil No return value.
+--@effect Writes and refuses synthetic files under changing modes.
+--@error Rejects a lost action, one that runs against the new mode or a question that stays open.
+test("mode change during approval", function()
+    local agent = fixture()
+    decisions, requests = { reply(call("a", "write", '{"path":"mode-a.txt","content":"A"}'),
+        call("b", "write", '{"path":"mode-b.txt","content":"B"}'), call("c", "write", '{"path":"mode-c.txt","content":"C"}')), reply() }, {}
+    assert(loop.submit(agent, "write three files"))
+    equal(#agent.ui.approvals, 1)
+    agent.settings.permission = "yolo"
+    loop.answer(agent, agent.pending_question, "again")
+    assert(not agent.running and #agent.ui.approvals == 1)
+    for _, name in ipairs({ "a", "b", "c" }) do equal(native.fs_read(util.join(root, "mode-" .. name .. ".txt")), name:upper()) end
+    agent = fixture()
+    decisions, requests = { reply(call("d", "write", '{"path":"mode-d.txt","content":"D"}')), reply() }, {}
+    assert(loop.submit(agent, "write another file"))
+    agent.settings.permission = "readonly"
+    loop.answer(agent, agent.pending_question, "review_allow")
+    assert(not agent.running and #agent.ui.approvals == 1)
+    assert(agent.session.messages[3].is_error and not native.fs_stat(util.join(root, "mode-d.txt")))
 end)
 
 -- Agent file tools cannot accidentally include their own settings in a broad workspace operation.

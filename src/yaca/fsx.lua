@@ -524,13 +524,17 @@ end
 --@return table|nil Directory entries, largest first. The size of a folder is that of all files below it. Every entry, and
 -- the list for all of them, also has files, their number, and unreadable, the number of folders that cannot be listed. The
 -- list has gaps, a remark on what the count could not see, if there is such a thing.
---@return string|nil Message when the folder itself cannot be listed, or a remark that names the folders not counted in time.
+--@return string|nil Message when there is no such folder, or a remark that names the folders not counted in time.
 --@effect Lists all folders below it. Links are not followed, and a file with several names counts under each of them.
 function M.usage(root, late)
     local real = M.unredirected()
     local entries, message = native.fs_list(real(root))
-    if not entries then return nil, message end
     local size, files, unreadable, rest, closed = 0, 0, 0, {}, {}
+    if not entries then
+        -- A folder closed to this account counts like one further down. A script that adds up several goes on.
+        if not tostring(message):find("Windows error 5)", 1, true) then return nil, message end
+        entries, unreadable, closed[1] = {}, 1, root
+    end
     for _, entry in ipairs(entries) do
         entry.files, entry.unreadable = entry.dir and 0 or 1, 0
         if entry.dir then entry.size = 0 end
@@ -562,6 +566,8 @@ function M.usage(root, late)
         return left.name < right.name
     end)
     entries.size, entries.files, entries.unreadable = size, files, unreadable
+    -- Models also look for the sum under this name.
+    entries.total = size
     if #rest == 0 then
         local gaps = {}
         if #closed > 0 then

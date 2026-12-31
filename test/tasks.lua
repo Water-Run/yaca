@@ -41,13 +41,13 @@ local function verify(request, subject, can_write)
     assert(count == 1 and write == can_write)
 end
 
--- Keep the first request open while another tab finishes, then test a deferred write approval.
+-- Keep the first request open while another tab finishes, then review a write in the background and decide it in front.
 --@param root string Temporary workspace.
 --@param data string Synthetic portable data folder.
 --@return nil No return value.
 --@effect Uses private loopback streams and explicitly refuses the proposed fixture write.
 --@error Raises on lost drafts, premature execution, broken XML, or wrong tab routing.
-f.case("Concurrent tabs, deferred approval, XML, history, overflow", function(root, data)
+f.case("Concurrent tabs, background approval, XML, history, overflow", function(root, data)
     f.configure(data, wire.listen())
     -- Input services can inherit the process directory and outlive this fixture.
     f.wire.start(root .. "\\yaca.exe", native.fs_full_path("build"), '"' .. root .. '"')
@@ -70,14 +70,17 @@ f.case("Concurrent tabs, deferred approval, XML, history, overflow", function(ro
     assert(not f.finished(main, "SECOND_DONE"):find("FIRST"))
     op(second, "text", "unsent draft")
     f.answer(pending, f.stream("openai", nil, calls))
+    -- The review starts although nobody is looking at the chat. Only its outcome calls the user.
+    local assessment, assessment_body = f.request()
+    assert(not assessment_body.tools and #assessment_body.messages == 2)
+    f.control(main, "Button", "Reviewing · FIRST")
+    f.answer(assessment, f.stream("openai", "ASK"))
     local attention = "Approval needed · FIRST"
     f.control(main, "Button", attention)
     assert(op(main, "enabled") == 1 and op(second, "text") == "unsent draft")
     active(main, "SECOND")
     click(main, attention)
-    local assessment, assessment_body = f.request()
-    assert(not assessment_body.tools and #assessment_body.messages == 2)
-    f.answer(assessment, f.stream("openai", "ASK"))
+    f.control(f.control(main, nil, "Approval needed"), "Static", "Review inconclusive. Confirm this action.")
     click(f.control(main, nil, "Approval needed"), "Deny")
     local tail, result = f.request()
     verify(result, "FIRST", true)

@@ -16,7 +16,8 @@ local M = {}
 
 -- Many services count reasoning toward the output limit and cannot turn it off, so a one-word verdict still
 -- needs room. The deadline bounds the time and the byte limit bounds a stream that never ends.
-local OUTPUT, STREAM = 4096, 1024 * 1024
+-- A whole source file is an ordinary argument of a write. Only a larger one is left to the user.
+local OUTPUT, STREAM, ARGUMENTS = 4096, 1024 * 1024, 128 * 1024
 
 local policy = [[You review one proposed Windows operation for the user. You have no tools.
 Output exactly ALLOW, DENY or ASK, with no other text. Judge the actual arguments and paths.
@@ -127,10 +128,10 @@ function M.start(agent, request, report)
     -- Send a bounded description. Never let a truncated command or missing task receive automatic consent.
     --@param none Uses the immutable proposal and active model snapshot.
     --@return nil No return value.
-    --@effect Issues a single tool-free streaming request with no retries or conversation persistence.
+    --@effect Issues a tool-free streaming request without conversation persistence, again after a passing fault.
     local function run()
         local task, earlier = M.intent(agent.session)
-        if not task or task == "" or #request.arguments > 16384 then finish("manual") return end
+        if not task or task == "" or #request.arguments > ARGUMENTS then finish("manual") return end
         local options = config.model(agent.settings)
         options.timeout_ms, options.effort = math.max(1, left()), catalog.light_effort(options)
         local input = "User task\n" .. task .. (earlier and "\n\nEarlier requests of the user, newest first\n" .. earlier or "")
@@ -140,10 +141,26 @@ function M.start(agent, request, report)
         local messages = { { role = "user", content = input } }
         options.max_tokens = math.min(OUTPUT, compact.text_space(agent.settings.context_window, policy, messages))
         if options.max_tokens < 16 then finish("manual") return end
-        local reply = model.complete(options, policy, messages, {},
-            { on_start = track, require_finish = true, max_bytes = STREAM })
-        http_id = nil
-        finish(M.verdict(reply))
+        local reply, _, delay
+        for pause = 1, 4 do
+            reply, _, delay = model.complete(options, policy, messages, {},
+                { on_start = track, require_finish = true, max_bytes = STREAM })
+            http_id = nil
+            if reply or retired or not delay or pause == 4 then break end
+            -- A passing fault of the service is no reason to call the user while there is time left.
+            local wait = math.max(delay, pause) * 1000
+            if left() < wait + 1000 then break end
+            local key = "review:" .. request.key
+            -- Go on after the pause. A retired review then ends without another request.
+            --@param none Captures the key of this review.
+            --@return nil No return value.
+            --@effect Resumes only this review.
+            sched.after(wait, function() sched.wake(key) end)
+            sched.wait(key)
+            if retired then return end
+            options.timeout_ms = math.max(1, left())
+        end
+        finish(reply and M.verdict(reply) or "failed")
     end
     -- Fail closed when scheduling, request construction or the adapter raises.
     --@param message string Internal diagnostic intentionally excluded from the UI and log.

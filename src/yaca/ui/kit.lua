@@ -21,6 +21,16 @@ local companions = {}
 local pages = {}
 local sched = require("yaca.sched")
 
+-- Report a failed action in a dialog that first says what happened and what helps.
+--@param owner integer Window that the dialog belongs to.
+--@param title string Localized name of the action.
+--@param err any Message key, localized text or original error.
+--@return string Choice of the closed dialog.
+--@effect Opens a modal message box. The original error follows the explanation.
+function M.failed(owner, title, err)
+    return native.ui_message(owner, title, require("yaca.failure").explain(t(tostring(err)), "\n\n"), "error")
+end
+
 -- Tell a programmatic action to wait for the user instead of addressing a modal surface.
 --@param none Uses the private dialog stack.
 --@return boolean True while a modal prompt owns input.

@@ -86,7 +86,7 @@ function M.show(owner, app, saved)
         local chosen = {}
         for _, row in ipairs(rules) do chosen[row.key] = native.ui_checked(row.check) end
         local ok, err = config.change(settings, { prompt_style = config.styles[kit.radio_index(style)], prompt_rules = chosen })
-        if not ok then native.ui_message(form, t("prompts_title"), tostring(err), "error") end
+        if not ok then kit.failed(form, t("prompts_title"), err) end
         reload()
         if ok then saved() end
     end
@@ -102,7 +102,7 @@ function M.show(owner, app, saved)
         local old = settings.compact_percent or config.COMPACT_PERCENT
         native.ui_index(threshold, old)
         native.ui_text(threshold_value, old .. "%")
-        native.ui_message(form, t("compact_group"), tostring(err), "error")
+        kit.failed(form, t("compact_group"), err)
     end
     -- Preview sliding, arrow-key changes and the reset gesture immediately.
     --@param event table Trackbar notification.

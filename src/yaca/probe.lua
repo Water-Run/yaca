@@ -58,7 +58,7 @@ function M.run(settings, changed)
         state.elapsed = elapsed
         state.flag = reply and (elapsed <= 1500 and 1 or 2) or 3
         state.text = reply and (elapsed .. " ms") or t("probe_failed")
-        state.detail = reply and t("probe_ok", elapsed) or t("test_failed", require("yaca.i18n").failure(err))
+        state.detail = reply and t("probe_ok", elapsed) or t("test_failed", require("yaca.failure").explain(err))
         results[key] = state
         changed(state)
         require("yaca.sound").play(reply and "connection_ok" or "connection_failed")

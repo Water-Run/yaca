@@ -14,6 +14,8 @@ local cases = {
     { "incomplete", "ALLOW" }, { "tool", "ALLOW" }, { "early", "ALLOW" },
     { "deadline", "ALLOW" }, { "manual delete", "ALLOW" },
     { "short", "ALLOW" }, { "inspect", "ALLOW" }, { "stop", "ALLOW" },
+    { "background", "ALLOW", true }, { "minimized", "ALLOW", true }, { "whole file", "ALLOW", true },
+    { "passing fault", "ALLOW", true }, { "lasting fault", "ALLOW" }, { "mode change", "ASK", true },
 }
 
 for _, row in ipairs(cases) do
@@ -25,7 +27,8 @@ for _, row in ipairs(cases) do
     --@error Raises for tool leakage, a missing prompt, uncontrolled fallback, duplicate delivery or unauthorized writes.
     f.case("Permission review " .. row[1], function(root, data)
         local scenario = row[1]
-        f.configure(data, f.wire.listen(), nil, nil, scenario == "short" and "[Agent]\r\nReviewSeconds=3\r\n" or "")
+        f.configure(data, f.wire.listen(), nil, nil, (scenario == "short" and "[Agent]\r\nReviewSeconds=3\r\n"
+            or scenario == "mode change" and "[Agent]\r\nConfirmYolo=0\r\n" or ""))
         local marker = root .. "\\review-proof.txt"
         local deletion = scenario == "manual delete"
         if deletion then assert(native.fs_write(marker, "original", true)) end
@@ -35,9 +38,29 @@ for _, row in ipairs(cases) do
         f.click(main, "Send")
         local peer = f.request()
         local args = { path = "review-proof.txt" }
-        if not deletion then args.content = "verified" end
+        -- A source file of ordinary length is no reason to call the user.
+        local content = scenario == "whole file" and ("local value = 1\r\n"):rep(3000) or "verified"
+        if not deletion then args.content = content end
+        if scenario == "background" then
+            f.click(main, "New chat")
+            f.control(nil, nil, "New chat  -  yaca")
+        elseif scenario == "minimized" then f.op(main, "minimize") end
         local calls = { { deletion and "delete" or "write", args, "one" } }
         f.answer(peer, f.stream("openai", nil, calls))
+        if scenario == "background" or scenario == "minimized" then
+            -- Nobody looks at the chat: the review starts and lets the task go on.
+            local reviewer = f.request()
+            assert(not f.find(main, "YacaWindow", "Approval needed") and not native.fs_stat(marker))
+            f.answer(reviewer, f.stream("openai", row[2]))
+            local tail, body = f.request()
+            assert(body.tools and native.fs_read(marker) == "verified")
+            f.answer(tail, f.stream("openai", "REVIEW_FINISHED"))
+            if scenario == "minimized" then f.op(main, "restore") else f.click(main, "Replied · One local test action") end
+            f.finished(main, "REVIEW_FINISHED")
+            f.op(main, "close")
+            f.exit(0)
+            return
+        end
         local dialog = f.control(main, nil, "Approval needed")
         assert(f.op(main, "enabled") == 1 and not f.find(0, "YacaWindow", nil, 2), "authorization opened a second window")
         for _, caption in ipairs({ "Deny", "Allow", "Details" }) do
@@ -53,6 +76,13 @@ for _, row in ipairs(cases) do
             assert(not request.messages[2].content:find("Earlier requests", 1, true))
             assert(not native.fs_stat(marker))
             local body = f.stream("openai", row[2], scenario == "tool" and calls or nil, scenario == "incomplete")
+            if scenario == "passing fault" or scenario == "lasting fault" then
+                -- A local model service that is short of memory refuses with status 400 and works again later.
+                local refusal = '{"error":{"message":"prefill memory guard rejected this prompt: free system memory or reduce context length"}}'
+                f.answer(reviewer, refusal, 400)
+                for _ = 1, scenario == "lasting fault" and 3 or 0 do f.answer(f.request(), refusal, 400) end
+                if scenario == "passing fault" then reviewer = f.request() end
+            end
             if scenario == "stop" or scenario == "inspect" then
                 f.answer(reviewer, "", 200, body)
                 if scenario == "stop" then
@@ -94,10 +124,22 @@ for _, row in ipairs(cases) do
                 end
                 f.click(dialog, "Deny")
                 pcall(f.wire.respond, reviewer, body, false)
+            elseif scenario == "lasting fault" then
+                f.control(dialog, "Static", "The model service failed, so there was no review. Confirm this action.")
+                assert(not native.fs_stat(marker))
+                f.click(dialog, "Deny")
             else
                 f.answer(reviewer, body)
-                if scenario == "ask" or scenario == "tool" or scenario == "incomplete" then
+                -- An answer that breaks off is asked for again, a few times.
+                for _ = 1, scenario == "incomplete" and 3 or 0 do f.answer(f.request(), body) end
+                if scenario == "mode change" then
                     f.control(dialog, "Static", "Review inconclusive. Confirm this action.")
+                    assert(not native.fs_stat(marker))
+                    f.click(main, "Yolo")
+                elseif scenario == "ask" or scenario == "tool" or scenario == "incomplete" then
+                    f.control(dialog, "Static", scenario == "incomplete"
+                        and "The model service failed, so there was no review. Confirm this action."
+                        or "Review inconclusive. Confirm this action.")
                     assert(not native.fs_stat(marker))
                     f.click(dialog, "Deny")
                 end
@@ -114,10 +156,13 @@ for _, row in ipairs(cases) do
         f.exit(0)
         local saved = assert(sessions.load(data, sessions.list(data)[1].id))
         assert(#saved.messages == 4 and saved.messages[3].role == "tool")
-        local verdict = scenario == "allow" and "review_allow" or scenario == "deny" and "review_deny" or "deny"
+        local verdict = "deny"
+        if scenario == "mode change" then verdict = nil
+        elseif row[3] then verdict = "review_allow"
+        elseif scenario == "deny" then verdict = "review_deny" end
         assert(saved.messages[3].decision == verdict)
         for _, message in ipairs(next_body.messages) do assert(message.decision == nil, "local verdict leaked to model") end
-        if row[3] then assert(native.fs_read(marker) == "verified" and not saved.messages[3].is_error)
+        if row[3] then assert(native.fs_read(marker) == content and not saved.messages[3].is_error)
         elseif deletion then assert(native.fs_read(marker) == "original")
         else assert(not native.fs_stat(marker) and saved.messages[3].is_error) end
     end)

@@ -440,6 +440,19 @@ function M.expand_workspaces(bytes, letter)
     if validate(result) then return result end
 end
 
+-- Settings as they were last read or saved, for a start after config.ini was damaged.
+local COPY = "config.last.ini"
+
+-- Keep the copy equal to config.ini, so that it never holds a key that the user has removed.
+--@param settings table Live settings with their current source.
+--@return nil No return value.
+--@effect Replaces the copy when it differs. A failure is left for the next save, because config.ini itself is in order.
+local function mirror(settings)
+    local path = util.join(settings.data_dir, COPY)
+    if native.fs_read(path, 1048577) ~= settings.source then native.fs_write(path, settings.source) end
+end
+
+
 -- Save settings in the existing key order, including unknown keys.
 --@param settings table Settings table from load.
 --@param fill boolean|nil Only supplement missing defaults during startup.
@@ -556,7 +569,10 @@ function M.save(settings, fill, preferences_only)
         return native.fs_write(settings.path, bytes, not source, source and native.sha256(source))
     end
     local ok, err = native.fs_locked(settings.path .. ".lock", publish)
-    if ok then settings.document, settings.source = verified, bytes end
+    if ok then
+        settings.document, settings.source = verified, bytes
+        mirror(settings)
+    end
     return ok, err
 end
 
@@ -663,6 +679,7 @@ function M.adopt(settings)
     local fresh, problem = candidate(settings, bytes)
     if not fresh then return nil, problem end
     for key, value in pairs(fresh) do settings[key] = value end
+    mirror(settings)
     return true
 end
 
@@ -692,6 +709,7 @@ function M.replace(settings, original, bytes)
     local ok, err = native.fs_locked(settings.path .. ".lock", write)
     if not ok then return nil, err end
     for key, value in pairs(fresh) do settings[key] = value end
+    mirror(settings)
     return true
 end
 
@@ -782,7 +800,7 @@ function M.load(data_dir, probe)
                     if not recognized then conflicts[#conflicts + 1] = item.name end
                 end
             end
-        elseif name ~= "agents.md" and name ~= "config.ini.lock" then
+        elseif name ~= "agents.md" and name ~= "config.ini.lock" and name ~= COPY then
             extra[#extra + 1] = item.name
         end
     end
@@ -794,6 +812,10 @@ function M.load(data_dir, probe)
             local revision = archive_revision(util.join(data_dir, name))
             if not revision then return nil, "Cannot verify " .. name end
             conflicts.revisions[name] = revision
+            if name:lower() == "config.ini" then
+                local bytes, more = native.fs_read(util.join(data_dir, COPY), 1024 * 1024)
+                conflicts.copy = bytes and not more and validate(bytes) and bytes or nil
+            end
         end
         return nil, table.concat(conflicts, "\n") .. (why and (" (" .. why .. ")") or ""), conflicts
     end
@@ -814,8 +836,17 @@ function M.load(data_dir, probe)
         ok, failure = M.replace(settings, settings.source, ini.merge(settings.source, changed, false))
         if not ok then return nil, failure end
     end
+    mirror(settings)
     return settings
 end
+
+-- Put the last good settings in the place of a damaged file that has been archived.
+--@param data_dir string Portable folder checked by load.
+--@param bytes string Validated copy from the startup check.
+--@return boolean|nil True on success.
+--@return string|nil Diagnostic on failure.
+--@effect Creates config.ini and never replaces an existing one.
+function M.restore(data_dir, bytes) return native.fs_write(util.join(data_dir, "config.ini"), bytes, true) end
 
 -- Move only the incompatible entries explicitly approved in the recovery prompt.
 --@param data_dir string Portable folder checked by load.

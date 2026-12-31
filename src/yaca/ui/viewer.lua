@@ -284,7 +284,7 @@ function M.show(owner, settings)
     kit.on(external, "click", function(event)
         if not doc then return end
         local ok, err = native.ui_file(owner.root, doc.path, "edit")
-        if not ok then native.ui_message(owner.root, t("viewer_title"), tostring(err), "error") end
+        if not ok then kit.failed(owner.root, t("viewer_title"), err) end
     end)
     -- Show a Markdown file formatted.
     --@param event table Button click.

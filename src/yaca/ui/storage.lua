@@ -290,7 +290,7 @@ function M.show(tab, app, pick)
             ok, err = native.ui_file(app.root, target, "folder")
             if ok then return end
         end
-        native.ui_message(app.root, t("storage"), tostring(err), "error")
+        kit.failed(app.root, t("storage"), err)
     end
     kit.on(open, "click", show_folder)
     kit.on(explore, "click", show_folder)

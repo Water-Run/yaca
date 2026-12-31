@@ -166,7 +166,7 @@ function M.show(tab, settings, keys, navigate)
         local ok, err = config.change(settings, { guide_auto_turn = native.ui_checked(automatic) })
         if not ok then
             reload()
-            native.ui_message(form, t("guide_title"), tostring(err), "error")
+            kit.failed(form, t("guide_title"), err)
         end
     end)
     local topics, search, label, preview, redraw

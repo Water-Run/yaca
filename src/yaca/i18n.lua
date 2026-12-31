@@ -539,6 +539,27 @@ local STRINGS = {
         connection_required = "需要配置模型",
         missing_model = "尚未设置模型名称或接口地址。",
         bad_address = "模型接口地址格式有误。",
+        fail_detail = "详情：%s",
+        fail_memory = "模型服务所在的电脑内存不足，暂时处理不了这次请求。请稍后继续；反复出现时，减少同时进行的任务，或在模型服务中腾出内存。",
+        fail_balance = "账号余额不足。请充值或换一个模型连接后继续。",
+        fail_size = "请求过大，服务不接受。可输入 /compact 缩短对话，或减少图片后继续。",
+        fail_service = "模型服务暂时出错，与本机设置无关。请稍后继续。",
+        fail_refused = "模型服务不接受这次请求。请核对模型名称和连接参数，或换一个模型后继续。",
+        fail_proxy = "代理服务器没有接通。请核对模型连接中的代理，或 Windows 的代理设置。",
+        fail_certificate = "服务器的证书未通过检查。请核对这台电脑的日期和时间，以及接口地址。",
+        fail_tls = "无法建立加密连接。请核对接口地址和端口，以及它使用 http 还是 https。",
+        fail_name = "找不到服务器。请检查网络和接口地址中的主机名。",
+        fail_refusal = "服务器没有接受连接。服务可能没有启动，或端口不对。",
+        fail_timeout = "等待服务器超时。请检查网络，或稍后继续。",
+        fail_network = "连不上服务器。请检查这台电脑的网络和接口地址。",
+        fail_broken = "连接中途断开。请检查网络后继续。",
+        fail_access = "没有访问权限。请检查文件或文件夹的权限，或以管理员身份运行 yaca。",
+        fail_locked = "文件正被其他程序占用。请关闭占用它的程序后再试。",
+        fail_full = "磁盘空间不足。请腾出空间后再试。",
+        fail_protected = "磁盘有写保护，无法写入。请解除写保护，或换一个位置。",
+        fail_gone = "磁盘、U 盘或网络位置已断开。请重新连接后再试。",
+        fail_missing = "找不到文件或文件夹，它可能已被移动或删除。",
+        review_failed = "模型服务出错，未能判断。请确认本次操作。",
         check_address = "请核对接口路径和模型名称。可以在“模型与连接”中选择服务预设并测试。",
         check_auth = "请核对所选渠道、密钥和账号的模型权限。",
         check_limit = "服务限制了请求频率或用量。请稍后重试并检查账号额度。",
@@ -728,6 +749,7 @@ local STRINGS = {
         restart_admin = "以管理员权限重新启动",
         restart_confirm = "将以管理员权限重新打开当前工作目录和已保存的对话。\n\n其他标签、草稿、随问和未保存的设置会关闭。新窗口不会自动执行命令。\n\n是否继续？",
         recover_title = "检查数据文件夹",
+        recover_copy = "配置文件已损坏，无法读取。yaca 留有最近一次保存的配置，包括模型连接。是否恢复？\n\n%s\n%s\n\n选择“是”恢复这份配置，损坏的文件移至独立的 Archive 目录。选择“否”将退出并保留现状。",
         recover_defaults = "无法读取配置文件。是否归档旧配置并恢复默认设置？\n\n%s\n%s\n\n选择“是”将所列项目移至独立的 Archive 目录，重建默认配置并显示修复提示词。选择“否”将退出并保留现状。",
         repair_xml = "修复对话 XML", repair_ini = "修复配置文件",
         repair_kept = "无法打开这份对话。原 XML 已保留。",
@@ -881,6 +903,7 @@ local STRINGS = {
         chat_full = "这段对话已达到大小上限，新内容存不进去。此前的内容已经保存，仍可查看和复制。请新建对话继续。",
         chat_held = "对话文件一直被其他程序占用，无法保存。请关闭占用它的程序，保存后再继续任务。（%s）",
         no_output = "%d 秒没有收到任何内容，连接可能已经断流",
+        outage_memory = "模型服务所在的电脑内存仍然不足。接下来每 %d 秒重试一次，最多约 %d 分钟，腾出内存后自动继续。可以随时停止。",
         outage = "仍然连不上模型服务，可能是网络断开了。接下来每 %d 秒重试一次，最多约 %d 分钟，连上后自动继续。可以随时停止。",
         continuing = "回复达到输出上限，已自动继续。",
         unfinished = "任务看起来没有做完，已让模型接着做。",
@@ -1493,6 +1516,27 @@ local STRINGS = {
         connection_required = "Model required",
         missing_model = "The model name or endpoint is missing.",
         bad_address = "The model endpoint is invalid.",
+        fail_detail = "Details: %s",
+        fail_memory = "The computer that runs the model is short of memory and cannot take this request now. Continue a little later. If it happens again, run fewer tasks at once or free memory in the model service.",
+        fail_balance = "The account has no credit left. Add credit or choose another connection, then resume.",
+        fail_size = "The request is too large for the service. Shorten the chat with /compact or send fewer images, then resume.",
+        fail_service = "The model service has a temporary problem. Your settings are not the cause. Resume a little later.",
+        fail_refused = "The model service does not accept this request. Check the model name and the connection parameters, or choose another model.",
+        fail_proxy = "The proxy server did not connect. Check the proxy of the model connection or the proxy settings of Windows.",
+        fail_certificate = "The certificate of the server did not pass the check. Check the date and time of this computer and the endpoint.",
+        fail_tls = "No encrypted connection could be made. Check the endpoint, its port and whether it uses http or https.",
+        fail_name = "The server was not found. Check the network and the host name in the endpoint.",
+        fail_refusal = "The server did not accept the connection. The service may not be running, or the port is wrong.",
+        fail_timeout = "The server did not answer in time. Check the network or resume later.",
+        fail_network = "The server cannot be reached. Check the network of this computer and the endpoint.",
+        fail_broken = "The connection broke. Check the network, then resume.",
+        fail_access = "Access is denied. Check the permissions of the file or folder, or run yaca as administrator.",
+        fail_locked = "Another program is using the file. Close that program and try again.",
+        fail_full = "The disk is full. Free some space and try again.",
+        fail_protected = "The disk is write-protected. Remove the protection or choose another place.",
+        fail_gone = "The disk, USB drive or network location is disconnected. Connect it again and retry.",
+        fail_missing = "The file or folder was not found. It may have been moved or deleted.",
+        review_failed = "The model service failed, so there was no review. Confirm this action.",
         check_address = "Check the endpoint path and model name. Try a preset in Model and connection.",
         check_auth = "Check the service, API key and account access to this model.",
         check_limit = "The service limited the request. Check your quota and retry later.",
@@ -1682,6 +1726,7 @@ local STRINGS = {
         restart_admin = "Restart as administrator",
         restart_confirm = "Reopen this workspace and the saved conversation as administrator?\n\nOther tabs, drafts, side questions and unsaved settings will close. No command will run automatically.",
         recover_title = "Check the data folder",
+        recover_copy = "The configuration is damaged and could not be read. yaca has a copy of the settings as they were last saved, including the model connections. Restore it?\n\n%s\n%s\n\nYes restores this copy and moves the damaged file into Archive. No exits without changing anything.",
         recover_defaults = "The configuration could not be read. Archive it and restore defaults?\n\n%s\n%s\n\nYes moves the listed entries into Archive, restores defaults and displays a repair prompt. No exits without changing them.",
         repair_xml = "Repair conversation XML", repair_ini = "Repair configuration",
         repair_kept = "The chat could not be opened. The original XML is unchanged.",
@@ -1835,6 +1880,7 @@ local STRINGS = {
         chat_full = "This conversation has reached its size limit, so nothing more can be saved in it. What was saved before can still be read and copied. Start a new chat to go on.",
         chat_held = "Could not save the conversation, because another program keeps its file open. Close that program, save and then resume the task. (%s)",
         no_output = "nothing received for %d s, so the connection may be dead",
+        outage_memory = "The computer that runs the model is still short of memory. yaca now tries every %d s for up to about %d minutes and goes on by itself when there is room. You can stop at any time.",
         outage = "The model service still cannot be reached. The network may be down. yaca now tries every %d s for up to about %d minutes and goes on by itself. You can stop at any time.",
         continuing = "The reply reached the output limit and continues automatically.",
         unfinished = "The task looks unfinished. The model was asked to go on.",
@@ -1967,23 +2013,6 @@ function M.t(key, ...)
         end
     end
     if select("#", ...) > 0 then return string.format(text, ...) end
-    return text
-end
-
--- Add one actionable local hint to a sanitized transport or provider message.
---@param message string Failure returned to the chat, connection probe or side question.
---@return string Localized diagnostic retaining the server status and safe detail.
-function M.failure(message)
-    local text = tostring(message)
-    local status = tonumber(text:match("^HTTP (%d%d%d)"))
-    local hint
-    if status == 401 or status == 403 then hint = "check_auth"
-    elseif status == 404 then hint = "check_address"
-    elseif status == 429 then hint = "check_limit"
-    elseif text:find("output limit", 1, true) then hint = "check_tokens"
-    elseif text:find("Model stream", 1, true) or text:find("empty reply", 1, true)
-        or text:find("Incomplete Messages", 1, true) or text:find("Invalid model event", 1, true) then hint = "check_stream" end
-    if hint then return text .. "  " .. M.t(hint) end
     return text
 end
 

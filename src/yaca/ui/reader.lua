@@ -221,7 +221,7 @@ function M.open(owner, path, present)
         end
         err = text and t("reader_invalid") or truncated
     end
-    if err then native.ui_message(owner, t("reader"), tostring(err), "error") end
+    if err then kit.failed(owner, t("reader"), err) end
 end
 
 return M

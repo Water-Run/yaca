@@ -46,6 +46,18 @@ function M.failure_kind(status)
     return (status >= 502 and status <= 504 or status >= 520 and status <= 527 or status == 530) and "gateway" or "service"
 end
 
+-- Recognize a service that is short of memory right now. Local services report that with any status, often as a refusal.
+--@param text any Message of a failed request or stream.
+--@return boolean True when the same request may succeed once other work is done.
+local function strained(text)
+    local lower = tostring(text or ""):lower()
+    for _, word in ipairs({ "memory guard", "out of memory", "insufficient memory", "not enough memory", "more system memory",
+        "memory pressure" }) do
+        if lower:find(word, 1, true) then return true end
+    end
+    return false
+end
+
 -- Recognize an overloaded or failing service from the error it reports inside a successful stream.
 --@param text any Message or serialized event supplied by the provider.
 --@return boolean True when the same request may succeed a little later.
@@ -55,7 +67,7 @@ local function overloaded(text)
         "rate_limit", "too many requests", "timeout", "timed out" }) do
         if lower:find(word, 1, true) then return true end
     end
-    return false
+    return strained(lower)
 end
 
 -- Recognize that a service could make no tool call of what its model wrote. Another reply is usually in order.
@@ -152,6 +164,8 @@ function M.overflow(err)
     local text = tostring(err or ""):lower()
     -- A server in between may answer first and pass the refusal on inside the stream, without a status.
     if text:find("^http %d") and not text:find("^http 4%d%d") then return nil end
+    -- A lack of memory passes, and services name a shorter context among the remedies.
+    if strained(text) then return nil end
     -- Tokens per minute are counted as well. Waiting helps there, a shorter request does not.
     if text:find("^http 429") or text:find("rate limit", 1, true) or text:find("trying again", 1, true) or text:find("per minute", 1, true) then
         return nil
@@ -177,7 +191,7 @@ end
 --@return string|nil Error message, or "cancelled".
 --@return integer|nil Minimum wait in seconds for a safe retry, otherwise nil. No tool of the failed reply has run.
 --@return string|nil Kind of a retryable failure: "network", "gateway" when a server in between cannot reach the service,
--- "service" or "reply" for an unusable answer.
+-- "memory" when its computer has none left, "service" or "reply" for an unusable answer.
 --@effect Sends the conversation to the configured model service. Drops thinking the service refuses.
 function M.complete(model, system, messages, tools, hooks)
     local adapter = M.PROTOCOLS[model.protocol]
@@ -250,6 +264,9 @@ function M.complete(model, system, messages, tools, hooks)
         local target = response.status <= 308 and response.headers.location
         if target then return nil, t("reply_moved", response.status, diagnostic(model, (target:gsub("[?#].*$", "")))) end
         local message = reason(adapter, response.body)
+        if strained(message) then
+            return nil, string.format("HTTP %d: %s", response.status, diagnostic(model, message)), 0, "memory"
+        end
         if response.status == 400 and (request.replayed or 0) > 0 and type(message) == "string"
             and (message:find("thinking", 1, true) or message:find("signature", 1, true))
             and not (hooks.cancelled and hooks.cancelled()) then
@@ -327,10 +344,11 @@ function M.complete(model, system, messages, tools, hooks)
     -- Bytes were lost or mixed up on the way. Nothing of the reply is kept, so the same request may be sent again.
     if damaged then return nil, diagnostic(model, t("reply_damaged", tostring(stream_error), gist(damaged:sub(1, 4096)))), 0, "reply" end
     if stream_error then
-        local again = garbled(stream_error, 200) and "reply" or overloaded(stream_error) and "service"
+        local again = garbled(stream_error, 200) and "reply" or strained(stream_error) and "memory"
+            or overloaded(stream_error) and "service"
         return nil, diagnostic(model, stream_error), again and 0 or nil, again or "service"
     end
-    if hooks.require_finish and (not state.stop_reason or not state.done) then return nil, "Incomplete review." end
+    if hooks.require_finish and (not state.stop_reason or not state.done) then return nil, "Incomplete review.", 0, "network" end
     local reply, reason, again = adapter.finish(state)
     if not reply then return nil, diagnostic(model, reason), again and 0 or nil, again end
     if #reply.tool_calls == 0 and not reply.text:find("%S") and not reply.dropped then

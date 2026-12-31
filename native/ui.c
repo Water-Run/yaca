@@ -3764,6 +3764,32 @@ static int l_ui_tray(lua_State *L)
   return 1;
 }
 
+/* Flash the taskbar button of a window. Looked up at run time.
+ * @param info PFLASHWINFO Window, flags, number and rate of the flashes.
+ * @return BOOL result State of the window before the call.
+ */
+typedef BOOL (WINAPI *flash_fn)(PFLASHWINFO info);
+
+/* Lua: ui_attention(root) flashes the taskbar button until the user comes back to the program.
+ * @param L lua_State* Main frame handle.
+ * @return int result One boolean: true when another program was in front and the button flashes.
+ * @effect Never takes the keyboard from another program. Windows stops the flashing when the window comes forward.
+ * @error Raises for an unknown frame.
+ */
+static int l_ui_attention(lua_State *L)
+{
+  HWND window = check_handle(L, 1)->window;
+  /* This thread owns every window of the program and has the focus only while the program is in front. */
+  int away = !GetFocus() || IsIconic(window);
+  flash_fn flash = (flash_fn)(void *)GetProcAddress(GetModuleHandleW(L"user32.dll"), "FlashWindowEx");
+  if (away && flash) {
+    FLASHWINFO info = { sizeof(info), window, FLASHW_TRAY | FLASHW_TIMERNOFG, 3, 0 };
+    flash(&info);
+  }
+  lua_pushboolean(L, away);
+  return 1;
+}
+
 /* Give the reason that Windows shows when a program holds up a logoff. Available since Windows Vista.
  * @param window HWND Top-level window of the calling thread.
  * @param reason LPCWSTR Text of at most 256 characters.
@@ -9830,6 +9856,7 @@ static const luaL_Reg ui_functions[] = {
   {"ui_tokens", l_ui_tokens},
   {"ui_instance", l_ui_instance},
   {"ui_tray", l_ui_tray},
+  {"ui_attention", l_ui_attention},
   {"ui_session_guard", l_ui_session_guard},
   {"ui_manual", l_ui_manual},
   {"ui_picture", l_ui_picture},

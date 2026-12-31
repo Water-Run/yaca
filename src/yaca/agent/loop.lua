@@ -220,7 +220,7 @@ end
 -- Ask the user to approve a tool call and wait for the answer.
 --@param agent table Agent state.
 --@param request table Approval request with tool, kind, description, reason and workspace.
---@return string Single-action allow or deny, optionally prefixed with review_ for an independent verdict.
+--@return string Single-action allow or deny, optionally prefixed with review_ for an independent verdict, or again.
 --@effect Shows the approval prompt through the UI and yields until answered.
 local function ask(agent, request)
     -- The answer may take hours. What led to the question has to be on disk by then.
@@ -303,7 +303,6 @@ local function run_call(agent, call, context, result)
         end
     end
     local description = tool.describe(context, args)
-    local decision, reason = permission.decide(agent.settings.permission, kind, paths, context.workspace, agent.settings.user_rules, call.name)
     -- Count equivalent calls across steps. Repeated actions require review even in an unattended mode.
     local signature = native.sha256(tool.name .. "\n" .. json.encode(args))
     local recent = context.recent or {}
@@ -313,15 +312,19 @@ local function run_call(agent, call, context, result)
     local repeated = recent[1] == recent[2] and recent[1] == recent[3]
     local alternating = recent[1] == recent[3] and recent[1] == recent[5]
         and recent[2] == recent[4] and recent[2] == recent[6]
-    if (repeated or alternating) and decision ~= "deny" then
-        decision, reason = "ask", "repeated"
+    -- Apply the rules in force now. The user can change them while a question is open.
+    --@param none Captures this call and its resolved paths.
+    --@return string One of allow, ask, review and deny.
+    --@return string Reason for the decision.
+    local function judge()
+        local verdict, why = permission.decide(agent.settings.permission, kind, paths, context.workspace,
+            agent.settings.user_rules, call.name)
+        if (repeated or alternating) and verdict ~= "deny" then return "ask", "repeated" end
+        return verdict, why
     end
-    if decision == "deny" then
-        agent.ui.on_tool(call, description, "denied")
-        return "Not allowed: " .. permission.REASONS[reason] .. ".", true
-    end
-    if decision == "ask" or decision == "review" then
-        local unchanged = kind == "write" and #paths > 0 and watch_targets(paths)
+    local decision, reason = judge()
+    local unchanged = (decision == "ask" or decision == "review") and kind == "write" and #paths > 0 and watch_targets(paths)
+    while decision == "ask" or decision == "review" do
         local mode, rules = agent.settings.permission, agent.settings.user_rules
         local request = { tool = tool.name, kind = kind, description = description,
             reason = reason, workspace = context.workspace, automatic = decision == "review",
@@ -329,25 +332,32 @@ local function run_call(agent, call, context, result)
         local answer = ask(agent, request)
         if agent.cancelled or agent.steered then return "Stopped by the user before the action ran.", true end
         if not connected(agent) then return media.error(), true end
-        if answer ~= "allow" and answer ~= "review_allow" then
+        local settled = answer ~= "again" and mode == agent.settings.permission and rules == agent.settings.user_rules
+        if answer == "deny" or (settled and answer ~= "allow" and answer ~= "review_allow") then
             result.decision = answer == "review_deny" and answer or "deny"
             agent.ui.on_tool(call, description, "denied", result.decision)
             if answer == "review_deny" then return permission.REVIEW_DENIED, true end
             return "The user denied this action. Do not retry it; ask or choose another way.", true
         end
-        local current, why = permission.decide(agent.settings.permission, kind, paths,
-            context.workspace, agent.settings.user_rules, call.name)
-        if current == "deny" or mode ~= agent.settings.permission or rules ~= agent.settings.user_rules
-            or (unchanged and not unchanged())
-            or (answer == "review_allow" and (decision ~= "review" or current ~= decision or reason ~= why)) then
+        if unchanged and not unchanged() then
             agent.ui.on_tool(call, description, "denied")
-            return "Permissions or target changed during review. The action was not run.", true
+            return "The target changed during review. The action was not run.", true
         end
-        if request.validate and not request.validate() then
-            agent.ui.on_tool(call, description, "denied")
-            return "Application target changed during approval. The action was not run. Inspect the current page and positions again.", true
+        local current, why = judge()
+        if settled and current ~= "deny" and (answer == "allow" or current == decision and why == reason) then
+            if request.validate and not request.validate() then
+                agent.ui.on_tool(call, description, "denied")
+                return "Application target changed during approval. The action was not run. Inspect the current page and positions again.", true
+            end
+            result.decision = answer
+            break
         end
-        result.decision = answer
+        -- The rules are no longer those of the question, so the answer does not count and the new ones apply.
+        decision, reason = current, why
+    end
+    if decision == "deny" then
+        agent.ui.on_tool(call, description, "denied")
+        return "Not allowed: " .. permission.REASONS[reason] .. ".", true
     end
     if call.name == "lua" and agent.settings.lua_enabled == false then return "Lua tool disabled.", true end
     agent.ui.on_tool(call, description, "running", result.decision)
@@ -545,6 +555,10 @@ local function peers(agent)
     return count
 end
 
+-- Failures that end by themselves while nobody is there: no network, a server that has lost the model behind it, and a
+-- model computer whose memory is taken by other requests.
+local PASSING = { network = true, gateway = true, memory = true }
+
 -- Decide how often a failed request may be sent again. A conversation that has already received a reply from this
 -- model has a working connection, so an outage is waited out, such as Wi-Fi that is not up yet after a restart.
 -- The same holds for a connection that has answered another conversation, and for a server on the way that has lost the
@@ -554,7 +568,7 @@ end
 --@return integer Number of attempts after the first one.
 local function allowance(agent, kind)
     if kind == "reply" then return 2 end
-    local patient = (kind == "network" or kind == "gateway") and #DELAYS + OUTAGE_MINUTES * 60 // DELAYS[#DELAYS] or #DELAYS
+    local patient = PASSING[kind] and #DELAYS + OUTAGE_MINUTES * 60 // DELAYS[#DELAYS] or #DELAYS
     if agent.progressed or worked[route(agent.settings)] then return patient end
     local messages = agent.session.messages
     for index = #messages, 1, -1 do
@@ -563,7 +577,7 @@ local function allowance(agent, kind)
             break
         end
     end
-    return (kind == "service" or kind == "gateway") and 4 or 2
+    return (kind == "service" or kind == "gateway" or kind == "memory") and 4 or 2
 end
 
 -- Repeat a model request until it succeeds, fails for good or is stopped.
@@ -588,12 +602,11 @@ local function persist(agent, hooks, send)
         local now = native.now_ms()
         spent, mark = spent + math.min((now - mark) & 0xffffffff, LONGEST_MS), now
         if not delay or attempt > allowance(agent, kind)
-            or spent > ((kind == "network" or kind == "gateway") and OUTAGE_MINUTES * 60000
-                or RETRY_LIMIT_MS) then
+            or spent > (PASSING[kind] and OUTAGE_MINUTES * 60000 or RETRY_LIMIT_MS) then
             return nil, err, kind
         end
         local seconds = math.max(delay, DELAYS[attempt] or DELAYS[#DELAYS])
-        if attempt == #DELAYS + 1 then agent.ui.on_notice("outage", seconds, OUTAGE_MINUTES) end
+        if attempt == #DELAYS + 1 then agent.ui.on_notice(kind == "memory" and "outage_memory" or "outage", seconds, OUTAGE_MINUTES) end
         if agent.ui.on_retry then agent.ui.on_retry(seconds, attempt, err) end
         backoff(agent, seconds)
         if hooks.cancelled() then return nil, "cancelled" end
@@ -1247,7 +1260,7 @@ end
 -- Deliver the user's answer to a pending approval request.
 --@param agent table Agent state.
 --@param key string Request key from ask().
---@param answer string "allow" or "deny".
+--@param answer string "allow", "deny" or a verdict of the review, or "again" after a change of the permissions.
 --@return nil No return value.
 --@effect Resumes the waiting turn.
 function M.answer(agent, key, answer)

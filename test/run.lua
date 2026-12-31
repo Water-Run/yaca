@@ -1602,9 +1602,11 @@ test("folder sizes", function()
         -- A service with the backup privilege, such as an SSH server, may read it all the same.
         local open = native.fs_list(shut) ~= nil
         out, failed = tools.lua.run({ workspace = directory, lua_seconds = 30 }, { code = "print(fs.usage('.').size, select('#', fs.usage('.')))" })
+        local alone = tools.lua.run({ workspace = directory, lua_seconds = 30 }, { code = "local u = fs.usage('c/deep') print(#u, u.size, u.unreadable)" })
         os.execute('icacls "' .. shut .. '" /remove:d *S-1-1-0 >nul 2>nul')
         assert(not failed and (open and out == "300\t1" or out:find("^200\t1\n%[fs%.usage: could not read ")
             and out:find("c\\deep]", 1, true)), out)
+        assert(open and alone == "1\t100\t0" or alone:find("^0\t0\t1\n%[fs%.usage: could not read "), alone)
     end
     -- So is a drive that holds much more than its folders, usually in restore points.
     local list, drives = native.fs_list, native.script_drives
