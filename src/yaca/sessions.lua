@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-30
+Date: 2027-01-01
 File: sessions.lua
 Description: Private XML contexts in a mirror of the workspace under __yaca__\CONTEXT. A logical path is the address, not a persistent session id. No separate index or credentials are stored.
 ]]
@@ -459,8 +459,9 @@ end
 
 -- Tell a conversation file that another program has open for a moment from a lasting failure.
 --@param message any Diagnostic of a failed save.
---@return boolean True when the same save may succeed a little later.
+--@return boolean True when the same save may succeed a little later. A file marked read-only does not change by waiting.
 function M.held(message)
+    if tostring(message):find("marked read-only", 1, true) then return false end
     local number = tonumber(tostring(message):match("Windows %a*%s*(%d+)"))
     return number == 5 or number == 32 or number == 33 or number == 1224
 end
@@ -504,7 +505,9 @@ local function checkpoint(directory, session, name, generation, now, ref)
         return nil, "Context changed or was removed. Reopen it before continuing."
     end
     if event.type ~= "saved" then
-        return nil, ("Context %s failed (Windows %d): %s"):format(event.type, event.number, native.text_error(event.number))
+        local info = event.number == 5 and native.fs_stat(path)
+        return nil, ("Context %s failed (Windows error %d): %s%s"):format(event.type, event.number,
+            native.text_error(event.number), info and info.readonly and " (the file is marked read-only)" or "")
     end
     session.updated, session.title, session.name, session.hash = now, name, name, ref
     session.generation, session.revision = generation, event.data
@@ -809,8 +812,10 @@ function M.list(data_dir, limit, folders, cooperate)
                         if folders then folders[key] = workspace end
                         local path = util.join(parent, entry.name)
                         local cached = catalog[path]
+                        local passing = false
                         if not cached or cached.workspace ~= workspace or cached.stamp ~= entry.stamp or cached.size ~= entry.size then
                             local head, _, identity = native.fs_read_at(path, 0, 8192)
+                            passing = not head
                             local ok, meta = pcall(context.header, head or "")
                             cached = { id = id, workspace = workspace, detached = not not detached,
                                 hash = ok and meta.hash or M.hash(id), identity = identity,
@@ -820,7 +825,8 @@ function M.list(data_dir, limit, folders, cooperate)
                                 stamp = entry.stamp, title = ok and meta.title or name, updated = ok and meta.updated or entry.mtime,
                                 state = not ok and "unreadable" or meta.state or "saved" }
                         end
-                        fresh[path] = cached
+                        -- A file that another program has open is read again next time. Its stamp would not change.
+                        if not passing then fresh[path] = cached end
                         result[#result + 1] = cached
                     end
                 end

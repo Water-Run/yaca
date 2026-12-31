@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-30
+Date: 2027-01-01
 File: tools.lua
 Description: The agent's tools (list, read, search, write, edit, rename, delete, exec, lua): JSON schemas sent to the model, the paths each call touches for permission checks, a human description for approval prompts, and the implementations.
 ]]
@@ -1311,13 +1311,14 @@ M.edit = {
             return stat and "glob needs a folder as path. Leave glob out to edit one file." or fsx.missing(path, "Folder"), true
         end
         local keep, target = keeper(context, path)
-        local size, count, _, inside = documents.publish(path, args, context.cancelled, keep)
+        local size, count, _, inside, _, shift = documents.publish(path, args, context.cancelled, keep)
         if not size then return "Cannot edit " .. display(context, path) .. ": " .. tostring(count) .. unlock_note(count), true end
         local note = ""
         if inside and next(inside) and (args.all or args.whole) then
             note = (args.whole and " Left alone inside longer words: " or " Some were inside longer words, check that this was intended: ")
                 .. documents.words(inside) .. "."
         end
+        if shift then note = " The file indents these lines by " .. shift .. " than old, so new was moved to fit." .. note end
         return string.format("Edited %s (%d replacement%s).", display(context, path), count,
             count == 1 and "" or "s") .. note .. kept_note(context, path, target), false
     end,
@@ -2156,7 +2157,7 @@ end
 M.lua = {
     name = "lua",
     kind = "lua",
-    description = "Run one Lua 5.5 script for counting, parsing, log statistics, comparing files and structured data. Print a compact result. fs.read(path[, limit]) returns bytes, fs.write(path, bytes), fs.list(path) returns entries {name, path, size, mtime, dir}, fs.stat(path), fs.usage(path) returns the entries with the size of everything below them, largest first, to see what fills a disk, and its own size field is the total; sleep(seconds) waits; paths are relative to the workspace or absolute. When extension libraries are enabled, the bundled modules can be used by name, with or without require(name), and help(name) prints how one works: sqlite (query or change SQLite databases; read-only unless opened with \"rw\"), regex (PCRE2), lpeg and re (PEG parsing), csv, json, xml, yaml, toml, ini, date (parse timestamps, differences), diff (unified diffs, apply patches), glob (recursive file search), archive (read zip, rar, tar, cab, iso, gz; write zip), pe (EXE and DLL imports, exports, versions), win (read-only: win.events(log, {since=, level=, id=}) for event logs, with more filters than Get-EventLog, win.startup() for what starts with Windows, with maker and memory, registry, processes, win.windows() for the open windows and the text of message boxes, services, drives, battery and charging), http (web pages and downloads that resume, with its own TLS 1.3), net (DNS lookup, TCP port check), fmt (text tables, sizes), dump (readable nested tables), text (encodings, line endings), hash (md5, sha1, sha256, file digests), zlib (gzip), url, version, uuid, path and base64.",
+    description = "Run one Lua 5.5 script for counting, parsing, log statistics, comparing files and structured data. Print a compact result. fs.read(path[, limit]) returns bytes, fs.write(path, bytes), fs.list(path) returns entries {name, path, size, mtime, dir}, fs.stat(path), fs.usage(path) returns the entries with the size of everything below them, largest first, to see what fills a disk, and its own size field is the total, fs.links(path) returns how many names (hard links) a file has; sleep(seconds) waits; paths are relative to the workspace or absolute. When extension libraries are enabled, the bundled modules can be used by name, with or without require(name), and help(name) prints how one works: sqlite (query or change SQLite databases; read-only unless opened with \"rw\"), regex (PCRE2), lpeg and re (PEG parsing), csv, json, xml, yaml, toml, ini, date (parse timestamps, differences), diff (unified diffs, apply patches), glob (recursive file search), archive (read zip, rar, tar, cab, iso, gz; write zip), pe (EXE and DLL imports, exports, versions), win (read-only: win.events(log, {since=, level=, id=}) for event logs, with more filters than Get-EventLog, win.startup() for what starts with Windows, with maker and memory, registry, processes, win.windows() for the open windows and the text of message boxes, services, drives, battery and charging), http (web pages and downloads that resume, with its own TLS 1.3), net (DNS lookup, TCP port check), fmt (text tables, sizes), dump (readable nested tables), text (encodings, line endings), hash (md5, sha1, sha256, file digests), zlib (gzip), url, version, uuid, path and base64.",
     parameters = schema({
         code = { type = "string", description = "Lua source code." },
         timeout = { type = "integer", description = "Seconds before the script is stopped, up to 1800. Raise it for downloads and large files." },
@@ -2392,6 +2393,14 @@ M.lua = {
                 if entries and entries.gaps then note("fs.usage", entries, entries.gaps) end
                 if remark then return listed(given, entries, remark) end
                 return listed(given, entries)
+            end),
+            -- Count the names of a file, because backups often share unchanged files between their folders.
+            --@param path string Resolved path.
+            --@return integer|nil Number of names, nil on failure. Deleting a file with one name frees its space.
+            --@return string|nil Text that is the same for all names of one file, or a diagnostic on failure.
+            links = workspace_fs(context, note, "links", function(path)
+                local names, identity = native.fs_links(path)
+                return names, names and util.hex(identity) or identity
             end),
             -- Describe one file or folder like an entry of a list.
             --@param path string Resolved path.

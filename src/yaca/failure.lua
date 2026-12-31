@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-31
+Date: 2027-01-01
 File: failure.lua
 Description: Plain explanations of technical failures. Every page and dialog says first what happened and what helps, then gives the original message.
 ]]
@@ -23,7 +23,7 @@ local CAUSES = {
     { "fail_timeout", "timed out", "socket error 10060" },
     { "fail_network", "cannot connect", "socket error 100[56]%d" },
     { "fail_broken", "closed the connection", "connection closed", "^receive", "^send" },
-    { "fail_access", "windows error 5%)" }, { "fail_locked", "windows error 3[23]%)" },
+    { "fail_readonly", "marked read%-only" }, { "fail_access", "windows error 5%)" }, { "fail_locked", "windows error 3[23]%)" },
     { "fail_full", "windows error 112%)", "windows error 39%)" }, { "fail_protected", "windows error 19%)" },
     { "fail_gone", "windows error 21%)", "windows error 5[359]%)", "windows error 64%)", "windows error 1167%)" },
     { "fail_missing", "windows error [23]%)" },

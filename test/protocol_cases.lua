@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-30
+Date: 2027-01-01
 File: protocol_cases.lua
 Description: Exercise provider completion boundaries and error handling with deterministic response bytes. No secrets, files or external services are used.
 ]]
@@ -186,7 +186,8 @@ test("answers that are no model replies", function()
             ["cannot connect (socket error 10061)"] = "fail_refusal", ["cannot connect (socket error 10060)"] = "fail_timeout",
             ["cannot connect (socket error 10051)"] = "fail_network", ["timed out waiting for the server"] = "fail_timeout",
             ["connection closed before the response ended"] = "fail_broken",
-            ["write failed (Windows error 5): x"] = "fail_access", ["write failed (Windows error 32): x"] = "fail_locked",
+            ["write failed (Windows error 5): x"] = "fail_access",
+            ["replace failed (Windows error 5): x (the file is marked read-only)"] = "fail_readonly", ["write failed (Windows error 32): x"] = "fail_locked",
             ["write failed (Windows error 112): x"] = "fail_full", ["open failed (Windows error 53): x"] = "fail_gone",
             ["open failed (Windows error 2): x"] = "fail_missing" }) do
             equal(failure.cause(text), t(key), text)

@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-30
+Date: 2027-01-01
 File: fsx.lua
 Description: File system conveniences over yaca.native: recursive directory creation, text reads with encoding repair, reads of large files in pieces, sizes of whole folders and cooperative recursive walks for search.
 ]]
@@ -518,6 +518,35 @@ function M.unredirected()
     end
 end
 
+-- Largest files whose names are counted, and the size from which a file matters for that.
+local NAMED, NAMED_SIZE = 300, 1 << 20
+
+-- Name the large files that have further names. Snapshots and backups often share unchanged files this way, and then
+-- deleting one of them frees next to nothing.
+--@param largest table Files of at least NAMED_SIZE, each with path and size, in any order.
+--@param late function|nil Tells that the time for the count is over.
+--@return string|nil Remark, or nil when each file that was looked at has a single name.
+--@effect Sorts the list and opens the largest files for their metadata.
+local function several_names(largest, late)
+    -- Put the largest file first.
+    --@param left table File.
+    --@param right table File.
+    --@return boolean True when the first one comes first.
+    table.sort(largest, function(left, right) return left.size > right.size end)
+    local looked, shared, size, example = 0, 0, 0, nil
+    for index = 1, math.min(#largest, NAMED) do
+        if index % 16 == 0 and late and late() then break end
+        local names = native.fs_links(largest[index].path)
+        looked = index
+        if names and names > 1 then
+            shared, size, example = shared + 1, size + largest[index].size, example or largest[index].path
+        end
+    end
+    if shared == 0 then return nil end
+    return ("%d of the %d largest files have more than one name on the disk (hard links), such as %s. They are counted with %.1f GB under every name, and deleting one name frees nothing while another is left. fs.links(path) returns the number of names")
+        :format(shared, looked, example, size / (1 << 30))
+end
+
 -- Add up what every entry of a folder takes, for the question of what fills a disk.
 --@param root string Absolute path of the folder.
 --@param late function|nil Tells that the time for the count is over.
@@ -525,11 +554,12 @@ end
 -- the list for all of them, also has files, their number, and unreadable, the number of folders that cannot be listed. The
 -- list has gaps, a remark on what the count could not see, if there is such a thing.
 --@return string|nil Message when there is no such folder, or a remark that names the folders not counted in time.
---@effect Lists all folders below it. Links are not followed, and a file with several names counts under each of them.
+--@effect Lists all folders below it. Links are not followed. A file with several names counts under each of them, and the
+-- largest files are opened to find out whether that is the case.
 function M.usage(root, late)
     local real = M.unredirected()
     local entries, message = native.fs_list(real(root))
-    local size, files, unreadable, rest, closed = 0, 0, 0, {}, {}
+    local size, files, unreadable, rest, closed, largest = 0, 0, 0, {}, {}, {}
     if not entries then
         -- A folder closed to this account counts like one further down. A script that adds up several goes on.
         if not tostring(message):find("Windows error 5)", 1, true) then return nil, message end
@@ -537,7 +567,8 @@ function M.usage(root, late)
     end
     for _, entry in ipairs(entries) do
         entry.files, entry.unreadable = entry.dir and 0 or 1, 0
-        if entry.dir then entry.size = 0 end
+        if entry.dir then entry.size = 0
+        elseif entry.size >= NAMED_SIZE then largest[#largest + 1] = { path = real(util.join(root, entry.name)), size = entry.size } end
         local stack = entry.dir and not entry.reparse and { util.join(root, entry.name) } or {}
         while #stack > 0 do
             if late and late() then
@@ -551,7 +582,9 @@ function M.usage(root, late)
                 if #closed < 3 then closed[#closed + 1] = folder end
             end
             for _, item in ipairs(below or {}) do
-                if not item.dir then entry.size, entry.files = entry.size + item.size, entry.files + 1
+                if not item.dir then
+                    entry.size, entry.files = entry.size + item.size, entry.files + 1
+                    if item.size >= NAMED_SIZE then largest[#largest + 1] = { path = real(folder) .. "\\" .. item.name, size = item.size } end
                 elseif not item.reparse then stack[#stack + 1] = folder .. "\\" .. item.name end
             end
         end
@@ -583,6 +616,7 @@ function M.usage(root, late)
                 or "only %.1f GB of this drive are in use, although the files add up to %.1f GB. Compressed and sparse files and files with several names count in full")
                 :format(used / (1 << 30), size / (1 << 30))
         end
+        gaps[#gaps + 1] = several_names(largest, late)
         entries.gaps = #gaps > 0 and table.concat(gaps, ". ") or nil
         return entries
     end

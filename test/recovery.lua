@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-30
+Date: 2027-01-01
 File: recovery.lua
 Description: Verify archival consent, untouched XML, local repair draft creation and an explicitly requested loopback conversation from a recovery window.
 ]]
@@ -206,6 +206,133 @@ f.case("Conversation without its folder", function(root, data)
     assert(request.messages[#request.messages].role == "user")
     f.answer(peer, f.stream("openai", "BACK_AGAIN"))
     f.finished(main, "BACK_AGAIN")
+    op(main, "close")
+    f.exit(0)
+end)
+
+-- Set or clear the read-only mark of a file, as a copy from a CD has it.
+--@param path string File.
+--@param sign string "+" or "-".
+--@return nil No return value.
+--@error Raises when the mark did not change.
+local function mark(path, sign)
+    os.execute(('attrib %sr "%s"'):format(sign, path))
+    assert((native.fs_stat(path).readonly == true) == (sign == "+"), "the mark did not change")
+end
+
+-- Read the words of a message box.
+--@param box integer Message box.
+--@return string Text of all labels.
+local function words(box)
+    local said = {}
+    for _, child in ipairs(op(box, "children")) do
+        if op(child, "class") == "Static" then said[#said + 1] = op(child, "text") end
+    end
+    return require("yaca.util").lf(table.concat(said, "\n"))
+end
+
+-- A settings file that another program has open is neither damaged nor in conflict. The start waits, then asks to try again.
+--@param root string Disposable application copy.
+--@param data string Fixture data directory.
+--@return nil No return value.
+--@effect Holds the generated settings during four starts.
+--@error Rejects advice to move the file, a changed file, a question for a short delay and an exit without a choice.
+f.case("Settings held by another program", function(root, data)
+    i18n.choose("auto", native.sys_info().ui_language)
+    f.configure(data)
+    local path = data .. "\\config.ini"
+    local good = assert(native.fs_read(path))
+    f.wire.hold(path)
+    f.start(root, root)
+    f.wait(1200)
+    f.wire.hold()
+    op(f.control(nil, nil, "New chat  -  yaca"), "close")
+    f.exit(0)
+    f.wire.hold(path)
+    f.start(root, root)
+    local box = f.control(nil, "#32770")
+    assert(words(box):find(t("recover_held"):match("^[^\n]+"), 1, true), words(box))
+    f.wire.hold()
+    op(box, "menu", 1)
+    op(f.control(nil, nil, "New chat  -  yaca"), "close")
+    f.exit(0)
+    f.wire.hold(path)
+    f.start(root, root)
+    op(f.control(nil, "#32770"), "menu", 2)
+    f.exit(1)
+    f.wire.hold()
+    local now = assert(native.fs_read(path))
+    assert(now:find("Theme=light", 1, true) and good:find("Theme=light", 1, true), "settings lost")
+    assert(not native.fs_stat(data .. "\\Archive"), "settings were moved")
+end)
+
+-- A conversation that is open elsewhere, or empty, needs no repair by the model. A read-only one says so at once.
+--@param root string Disposable application copy.
+--@param data string Fixture data directory.
+--@return nil No return value.
+--@effect Holds, empties and marks generated conversations and serves one local request.
+--@error Rejects a repair window for an intact or empty file, a changed file, a long wait and a lost draft.
+f.case("Conversation held, empty or read-only", function(root, data)
+    f.configure(data, f.wire.listen())
+    i18n.choose("en", 0)
+    local item = f.session(data, root, "Sample chat")
+    local path = assert(sessions.path(data, item.id))
+    local good = assert(native.fs_read(path))
+    f.start(root, root)
+    local main = f.control(nil, nil, "New chat  -  yaca")
+    local list = f.control(f.control(main, nil, "Navigation"), "ListBox")
+    -- The conversations are read behind the open window.
+    --@param none Uses the captured list.
+    --@return boolean True once the conversation is listed.
+    f.until_ready(function() return op(list, "count") >= 1 end, "listed conversation")
+    -- Open the conversation and answer the message that explains why this is not possible.
+    --@param key string Expected message.
+    --@param extra string|nil Expected cause.
+    --@return nil No return value.
+    --@error Rejects another message and the repair window.
+    local function refused(key, extra)
+        op(list, "row", 1)
+        local box = f.control(nil, "#32770")
+        local said = words(box)
+        assert(said:find(i18n.t(key):match("^[^\n]+"), 1, true) and (not extra or said:find(i18n.t(extra), 1, true)), said)
+        assert(not f.find(0, "YacaWindow", i18n.t("repair_xml")), "repair offered")
+        op(box, "menu", 2)
+        -- Wait until the window can be used again.
+        --@param none Uses the captured windows.
+        --@return boolean True once the message is gone.
+        f.until_ready(function() return not op(box, "exists") and op(main, "enabled") == 1 end, "message closed")
+    end
+    f.wire.hold(path)
+    refused("chat_unread", "fail_locked")
+    f.wire.hold()
+    assert(native.fs_read(path) == good)
+    for _, blank in ipairs({ "", ("\0"):rep(#good) }) do
+        assert(native.fs_write(path, blank))
+        refused("chat_blank")
+        assert(native.fs_read(path) == blank)
+    end
+    assert(native.fs_write(path, good))
+    op(list, "row", 1)
+    main = f.control(nil, nil, "Sample chat  -  yaca")
+    f.expect(main, "Sample chat")
+    mark(path, "+")
+    op(f.control(main, "Edit"), "text", "Go on")
+    f.click(main, "Send")
+    -- Another program would be given a minute. The mark does not go away by waiting.
+    --@param none Uses the captured window.
+    --@return boolean True once the reason is shown.
+    f.until_ready(function()
+        local rich = f.rich(main)
+        return op(rich, "text"):find(i18n.t("fail_readonly"), 1, true)
+    end, "read-only conversation", 8000)
+    assert(not op(f.rich(main), "text"):find(i18n.t("save_held"), 1, true), "waited for another program")
+    assert(op(f.control(main, "Edit"), "text") == "Go on", "the draft is lost")
+    assert(native.fs_read(path) == good)
+    mark(path, "-")
+    f.click(main, "Send")
+    f.answer(f.request(), f.stream("openai", "SAVED_NOW"))
+    f.finished(main, "SAVED_NOW")
+    assert(native.fs_read(path):find("SAVED_NOW", 1, true))
     op(main, "close")
     f.exit(0)
 end)

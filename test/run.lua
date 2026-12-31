@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-30
+Date: 2027-01-01
 File: run.lua
 Description: Unit tests for the pure-Lua parts of yaca and the file-system native functions. Run with the 32-bit interpreter the build produces: build\host\lua.exe test\run.lua
 ]]
@@ -1608,6 +1608,20 @@ test("folder sizes", function()
             and out:find("c\\deep]", 1, true)), out)
         assert(open and alone == "1\t100\t0" or alone:find("^0\t0\t1\n%[fs%.usage: could not read "), alone)
     end
+    -- A file with a second name is counted twice. The remark says so, and a script can ask for any file.
+    local whole, twin = util.join(directory, "a\\whole.bin"), util.join(directory, "b\\twin.bin")
+    assert(native.fs_write(whole, ("w"):rep(1 << 20)))
+    equal(assert(fsx.usage(directory)).gaps, nil)
+    if native.sys_info().major >= 6 and os.execute('mklink /h "' .. twin .. '" "' .. whole .. '" >nul 2>nul') then
+        local doubled = assert(fsx.usage(directory))
+        equal(doubled.size, 2 * (1 << 20) + 300)
+        assert(doubled.gaps:find("^2 of the 2 largest files have more than one name"), doubled.gaps)
+        out, failed = tools.lua.run({ workspace = directory, lua_seconds = 30 }, { code = "local n, a = fs.links('a/whole.bin') local m, b = fs.links('b/twin.bin')"
+            .. " print(n, m, a == b, (fs.links('a/deep/x.bin')), select(2, fs.links('a/deep/x.bin')) == a, (fs.links('none')))" })
+        assert(not failed and out:find("^2\t2\ttrue\t1\tfalse\tnil"), out)
+        assert(native.fs_remove(twin))
+    end
+    assert(native.fs_remove(whole))
     -- So is a drive that holds much more than its folders, usually in restore points.
     local list, drives = native.fs_list, native.script_drives
     -- Show a drive with one file.

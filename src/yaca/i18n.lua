@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-30
+Date: 2027-01-01
 File: i18n.lua
 Description: User interface strings in Simplified Chinese and English. The language follows the Windows UI language unless config.ini sets one.
 ]]
@@ -553,6 +553,7 @@ local STRINGS = {
         fail_timeout = "等待服务器超时。请检查网络，或稍后继续。",
         fail_network = "连不上服务器。请检查这台电脑的网络和接口地址。",
         fail_broken = "连接中途断开。请检查网络后继续。",
+        fail_readonly = "文件带有“只读”标记，无法改写。请在文件的“属性”中取消“只读”后再试。从光盘复制的文件常带有这个标记。",
         fail_access = "没有访问权限。请检查文件或文件夹的权限，或以管理员身份运行 yaca。",
         fail_locked = "文件正被其他程序占用。请关闭占用它的程序后再试。",
         fail_full = "磁盘空间不足。请腾出空间后再试。",
@@ -760,6 +761,9 @@ local STRINGS = {
         repair_draft_tip = "尚未连接模型。可以先新建修复对话，连接模型后再发送。",
         recover_body = "以下项目与当前格式不兼容。\n\n%s\n\n%s\n\n选“是”将所列项目移至 __yaca__\\Archive 下的独立目录，再重建所需文件。\n\n选“否”退出并保留现状。也可以先备份，再手动移走或删除不兼容的项目后重新启动。",
         recover_error = "无法使用数据文件夹。\n\n%s\n\n请检查文件类型和写入权限。请先备份旧数据，再移走发生冲突的文件或目录。",
+        recover_held = "配置文件正被其他程序占用，暂时无法读取。文件没有损坏，也没有被改动。\n\n%s\n\n%s\n\n请关闭占用它的程序，再选“确定”重试。选“取消”将退出。",
+        chat_unread = "暂时无法读取这份对话。文件没有被改动，也不需要修复。\n\n%s\n\n%s",
+        chat_blank = "这份对话的文件是空的，没有可以恢复的内容。写入时断电或磁盘故障可能造成这种情况。\n\n%s\n\n如果设置过备份目录，可以把其中的同名文件复制回来，再重新打开。",
         xml_error = "无法打开这份对话，原件已保留。\n\n%s\n\n%s\n\n请核对工作目录、文件名和 XML 格式。可以先将文件备份到 Archive，再开始新对话。",
         menu_updates = "可用更新检查(&U)...",
         updates = "可用更新检查",
@@ -1532,6 +1536,7 @@ local STRINGS = {
         fail_timeout = "The server did not answer in time. Check the network or resume later.",
         fail_network = "The server cannot be reached. Check the network of this computer and the endpoint.",
         fail_broken = "The connection broke. Check the network, then resume.",
+        fail_readonly = "The file is marked read-only and cannot be changed. Clear Read-only in the properties of the file and try again. Files copied from a CD often have this mark.",
         fail_access = "Access is denied. Check the permissions of the file or folder, or run yaca as administrator.",
         fail_locked = "Another program is using the file. Close that program and try again.",
         fail_full = "The disk is full. Free some space and try again.",
@@ -1739,6 +1744,9 @@ local STRINGS = {
         repair_draft_tip = "No model is connected. Start a repair chat now, then connect a model before sending.",
         recover_body = "These entries use an incompatible format.\n\n%s\n\n%s\n\nChoose Yes to move the listed entries to a separate folder under __yaca__\\Archive and rebuild the required files.\n\nChoose No to exit without changes. You can also back up and move or remove the conflicting entries before restarting.",
         recover_error = "Cannot use the data folder.\n\n%s\n\nCheck its type and write permissions. Back up old data before moving conflicting files or folders.",
+        recover_held = "Another program is using the settings file, so it cannot be read at the moment. The file is not damaged and was not changed.\n\n%s\n\n%s\n\nClose that program and choose OK to try again. Cancel exits.",
+        chat_unread = "This conversation cannot be read at the moment. The file was not changed and needs no repair.\n\n%s\n\n%s",
+        chat_blank = "The file of this conversation is empty, so there is nothing to recover from it. A power failure while writing or a disk fault can cause this.\n\n%s\n\nIf a backup folder is set, copy the file of the same name back from it and open the conversation again.",
         xml_error = "Cannot open this conversation. The original file is unchanged.\n\n%s\n\n%s\n\nCheck the folder, filename and XML format. You can back up the file in Archive and start a new chat.",
         menu_updates = "Check for available &updates...",
         updates = "Check for updates",

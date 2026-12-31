@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-30
+Date: 2027-01-01
 File: regression.lua
 Description: Run isolated Win32 checks serially against a matched package and display host. Publish per-case logs, replay commands and a machine-readable verdict even if another case fails.
 ]]
@@ -67,7 +67,8 @@ add("guide", "中英文导引看图、返回与滚动换页", "private", "illust
 add("approval", "双语审批倒计时、缩放及切换", "desktop", "inline", "", "Inline decision geometry zh PASS", 100)
 add("connection", "连接配置中按钮可见且能点击", "desktop", "geometry", "", "Reachable model actions en PASS")
 add("temporary", "临时对话、停止和独立历史", "private", "trial", "openai", "Temporary connection chat PASS")
-add("recovery", "损坏配置和对话恢复，工作目录不在时查看对话", "private", "recovery", "", "Conversation without its folder PASS")
+add("recovery", "损坏、被占用、空白和只读的配置与对话，工作目录不在时查看对话", "private", "recovery", "",
+    "Conversation held, empty or read-only PASS")
 add("data-ui", "重启草稿、日志编号、标记顺序和模型别名", "private", "data_ui", "", "same-model aliases PASS", 120)
 add("workspaces", "整组移除的文件身份和空白标签", "desktop", "workspace_actions", "", "Workspace actions PASS")
 add("rename", "历史改名时保留同名替换件", "desktop", "rename", "", "Rename from history PASS")

@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-28
+Date: 2027-01-01
 File: manual.lua
 Description: Short reference of the helpers and bundled modules offered to the model's Lua scripts. A script prints an entry with help(name), and a failed script receives the entries it used, so the system prompt need not carry them.
 ]]
@@ -12,7 +12,9 @@ missing folders; fs.list(path) returns a list of entries {name, path, size, mtim
 for _, e in ipairs(fs.list("conf")) do print(e.name, #fs.read(e.path)) end; fs.stat(path) returns one such entry or nil.
 fs.usage(path) adds up everything below each entry of a folder and returns the entries largest first, each with size, files
 (their number) and unreadable (folders without access); the list has the same three fields for the whole folder, and gaps, a
-remark when folders could not be read or a drive has much more in use than was found.
+remark when folders could not be read, large files have several names or a drive has much more in use than was found.
+fs.links(path) returns the number of names of a file and an id that all of them share. With more than one, deleting a name frees
+nothing until the last one is gone.
 Paths are relative to the workspace or absolute.]=],
     sqlite = [=[open(path[, "rw"]) is read-only by default; nil or ":memory:" opens a scratch database. db:exec(sql, ...) returns the
 number of changes, db:rows(sql, ...) yields tables keyed by column name, db:value(sql, ...) returns the first column,

@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-30
+Date: 2027-01-01
 File: documents.lua
 Description: Lossless whole-document writes and exact replacements for agent tools. Decoded matches keep unrelated Windows line endings, signatures and untouched text intact.
 ]]
@@ -68,6 +68,106 @@ local function embedded(text, first, after)
     end
 end
 
+-- Cut a text into its lines.
+--@param text string LF text.
+--@return table Lines without their ends. A final line end gives an empty last line.
+local function rows(text)
+    local list = {}
+    for line in (text .. "\n"):gmatch("([^\n]*)\n") do list[#list + 1] = line end
+    return list
+end
+
+-- Move a block of lines by the indentation in which the file differs from the request.
+--@param block table Lines of the request.
+--@param add string Blanks that the file has in addition, empty when it has fewer.
+--@param drop string Blanks that the file does not have, empty when it has more.
+--@return table|nil Moved lines, or nil when a line does not begin with the blanks to drop.
+local function moved(block, add, drop)
+    local list = {}
+    for index, line in ipairs(block) do
+        if line == "" or index < #block and not line:find("%S") then list[index] = line
+        elseif line:sub(1, #drop) ~= drop then return nil
+        else list[index] = add .. line:sub(#drop + 1) end
+    end
+    return list
+end
+
+-- Find the one place that differs from the request only by the same indentation on every line. Models often lose or add
+-- a level when they copy from a numbered listing. All other characters have to agree.
+--@param text string LF source text.
+--@param old string LF text that does not occur.
+--@param new string LF replacement text.
+--@return string|nil Text of the file to replace, nil without exactly one such place.
+--@return string|nil Replacement with the indentation of the file.
+--@return string|nil Difference in words for the model.
+local function shifted(text, old, new)
+    local block, fresh = rows(old), rows(new)
+    local indent, wanted = block[1]:match("^([ \t]*)(.*)$")
+    if select(2, old:gsub("%S", "")) < 4 or wanted == "" then return nil end
+    local from, found, result, words = 1
+    for _ = 1, 10000 do
+        local at = text:find(wanted, from, true)
+        if not at then return found, result, words end
+        from = at + 1
+        local start = at
+        while start > 1 and text:find("^[ \t]", start - 1) do start = start - 1 end
+        local prefix = text:sub(start, at - 1)
+        local add, drop = "", ""
+        if #prefix > #indent and prefix:sub(#prefix - #indent + 1) == indent then add = prefix:sub(1, #prefix - #indent)
+        elseif #indent > #prefix and indent:sub(#indent - #prefix + 1) == prefix then drop = indent:sub(1, #indent - #prefix) end
+        local lines = (start == 1 or text:byte(start - 1) == 10) and add ~= drop and moved(block, add, drop)
+        local cursor = start
+        for index, line in ipairs(lines or {}) do
+            local stop = text:find("\n", cursor, true) or #text + 1
+            local actual = text:sub(cursor, stop - 1)
+            if index == #lines then
+                if actual:sub(1, #line) ~= line then lines = nil else cursor = cursor + #line end
+            elseif stop > #text or actual ~= line and (line:find("%S") or actual:find("%S")) then lines = nil
+            else cursor = stop + 1 end
+            if not lines then break end
+        end
+        local target = lines and moved(fresh, add, drop)
+        if target then
+            if found then return nil end
+            found, result = text:sub(start, cursor - 1), table.concat(target, "\n")
+            local blanks = add .. drop
+            words = #blanks .. (blanks:find("\t", 1, true) and " blank" or " space") .. (#blanks == 1 and "" or "s")
+                .. (add ~= "" and " more" or " fewer")
+        end
+    end
+end
+
+-- Find where a longer request stops agreeing with the file.
+--@param text string LF source text.
+--@param old string LF text that does not occur, although its first line does.
+--@param wanted string First line of the request without its indentation.
+--@return integer Position of the first line at the place that agrees longest.
+--@return integer|nil Number of lines after it that agree, nil when the lines differ only in blanks.
+--@return string|nil Line of the request at the first difference.
+--@return integer|nil Position of the line that the file has there, just behind the text when the file ends.
+local function differing(text, old, wanted)
+    local block = rows(old:sub(old:find("%S"), -1))
+    local from, place, agreed, line, position = 1, nil, -1, nil, nil
+    for _ = 1, 200 do
+        local at = text:find(wanted, from, true)
+        if not at then break end
+        from = at + 1
+        local cursor, count = at, #block
+        for index = 1, #block do
+            local stop = text:find("\n", cursor, true) or #text + 1
+            local actual, request = util.trim(text:sub(cursor, stop - 1)), util.trim(block[index])
+            if index > 1 and actual ~= request and not (index == #block and actual:sub(1, #request) == request) then
+                count = index - 1
+                break
+            end
+            cursor = math.min(stop + 1, #text + 1)
+        end
+        if count > agreed then place, agreed, line, position = at, count, block[count + 1], cursor end
+    end
+    if agreed == #block then return place end
+    return place, agreed, line, position
+end
+
 -- Explain a failed match with the place that looks like it.
 --@param text string LF source text.
 --@param old string LF text that does not occur.
@@ -80,6 +180,19 @@ local function missing(text, old)
     local wanted = old:match("[^%s][^\n]*")
     wanted = wanted and util.trim(wanted)
     local at = wanted and #wanted >= 4 and text:find(wanted, 1, true)
+    if at then
+        local agreed, request, position
+        at, agreed, request, position = differing(text, old, wanted)
+        if agreed and agreed > 1 then
+            -- The beginning would look right to the model again. Only the line that differs helps.
+            local _, before = text:sub(1, at):gsub("\n", "")
+            local stop = position
+            for _ = 1, 6 do stop = (text:find("\n", stop, true) or #text) + 1 end
+            return message .. " Line " .. before + 1 .. " begins alike, but line " .. before + 1 + agreed
+                .. " differs. There old has:\n" .. util.truncate(request, 400) .. "\nThe file has from that line:\n"
+                .. (position > #text and "(end of the file)" or util.truncate(text:sub(position, stop - 1), 800))
+        end
+    end
     -- Look for the line that differs only in blanks or in the case of its letters.
     local key, alike = not at and wanted and wanted:gsub("%s", ""):lower() or "", " begins alike."
     if #key >= 4 and #text <= 0x100000 then
@@ -94,8 +207,8 @@ local function missing(text, old)
     local _, line = text:sub(1, at):gsub("\n", "")
     local start, stop = at, at
     while start > 1 and text:byte(start - 1) ~= 10 do start = start - 1 end
-    local _, rows = old:gsub("\n", "")
-    for _ = 0, math.min(rows, 7) do stop = (text:find("\n", stop, true) or #text) + 1 end
+    local _, count = old:gsub("\n", "")
+    for _ = 0, math.min(count, 7) do stop = (text:find("\n", stop, true) or #text) + 1 end
     return message .. " Line " .. line + 1 .. alike .. " The file has:\n" .. (util.truncate(text:sub(start, stop - 1), 800))
 end
 
@@ -130,6 +243,7 @@ end
 --@return string|nil Updated Unicode text, or nil if no safe match was available.
 --@return integer|string Number of replacements on success or diagnostic on failure.
 --@return table|nil Longer words around matches with their counts: left alone with whole, otherwise changed.
+--@return string|nil How the indentation of the file differs from the request, when both texts were moved to fit.
 --@effect Yields during dense replacements and discards partial output if the turn stops.
 local function replace(text, args, cancelled)
     local old, new = util.lf(args.old), util.lf(args.new)
@@ -182,6 +296,12 @@ local function replace(text, args, cancelled)
     end
     if count == 0 then
         if next(inside) then return nil, "old text occurs only inside longer words: " .. M.words(inside) end
+        local found, fitted, shift
+        if not args.all then found, fitted, shift = shifted(normalized, old, new) end
+        if found then
+            local updated, number, words = replace(text, { old = found, new = fitted }, cancelled)
+            return updated, number, words, updated and shift
+        end
         return nil, missing(normalized, old)
     end
     if size + #text - cursor + 1 > limit then return nil, "Edited text exceeds the 32 MiB in-memory limit." end
@@ -203,6 +323,7 @@ end
 --@return string|nil Encoding of the published file.
 --@return table|nil Longer words around the matches of a replacement, with their counts.
 --@return string|nil Former encoding of a file that was converted.
+--@return string|nil How the indentation of the file differs from the request, when both texts were moved to fit.
 --@effect Creates missing parents only for a new document. Publishes via a sibling temporary file.
 function M.publish(path, args, cancelled, keep)
     local preferred, problem = codec.name(args.encoding)
@@ -232,7 +353,7 @@ function M.publish(path, args, cancelled, keep)
         if not text then return nil, "Not lossless text. Check the file and encoding before editing." end
     elseif args.content == nil then return nil, fsx.missing(path)
     else format = preferred or "UTF-8" end
-    local updated, count, inside, former
+    local updated, count, inside, former, shift
     if args.content ~= nil then
         if entry and preferred and not args.append and preferred ~= format then
             if codec.label(preferred) ~= codec.label(format) then former = format end
@@ -244,13 +365,13 @@ function M.publish(path, args, cancelled, keep)
         -- With other line ends cmd.exe loses its place behind a character of two bytes and runs parts of lines.
         if path:lower():find("%.bat$") or path:lower():find("%.cmd$") then updated = util.lf(updated):gsub("\n", "\r\n") end
     else
-        updated, count, inside = replace(text, args, cancelled)
+        updated, count, inside, shift = replace(text, args, cancelled)
         if not updated and preferred and not signature then
             -- UTF-8 bytes often pass as text of a code page. The match proves which reading is right.
             local other, detected = codec.decode(before)
             if other and other ~= text then
-                local result, number, words = replace(other, args, cancelled)
-                if result then updated, count, inside, format = result, number, words, detected end
+                local result, number, words, moved_by = replace(other, args, cancelled)
+                if result then updated, count, inside, format, shift = result, number, words, detected, moved_by end
             end
         end
         if not updated then return nil, count end
@@ -270,7 +391,7 @@ function M.publish(path, args, cancelled, keep)
             current.stamp ~= entry.stamp or native.fs_read(path, #before + 1) ~= before then
             return nil, "File changed during the operation. Read it again before editing."
         end
-        if encoded == before then return #encoded, count, format, inside, former end
+        if encoded == before then return #encoded, count, format, inside, former, shift end
         if keep then
             local kept, reason = keep(before)
             if not kept then return nil, reason end
@@ -284,7 +405,7 @@ function M.publish(path, args, cancelled, keep)
         if before and keep then keep() end
         return nil, tostring(err)
     end
-    return #encoded, count, format, inside, former
+    return #encoded, count, format, inside, former, shift
 end
 
 return M

@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-31
+Date: 2027-01-01
 File: agent_loop.lua
 Description: Drives the actual agent scheduler, permission checks and on-disk sessions against deterministic model decisions, including interrupted and redirected turns.
 ]]
@@ -743,9 +743,41 @@ test("agent waits for a held conversation file", function()
     equal(table.concat(agent.ui.errors, "|"), "chat_held")
     assert(not agent.running and agent.save_failed and agent.session.unsaved)
     assert(not table.concat(agent.ui.notices, " "):find("stopped", 1, true))
-    assert(sessions.held("Context replace failed (Windows 5)") and sessions.held("replace failed (Windows error 32): x"))
-    assert(sessions.held("Context replace failed (Windows 32): " .. native.text_error(32)))
-    assert(not sessions.held("Context replace failed (Windows 112): " .. native.text_error(112)) and not sessions.held(nil))
+    assert(sessions.held("Context replace failed (Windows error 5): x") and sessions.held("replace failed (Windows error 32): x"))
+    assert(sessions.held("Context replace failed (Windows error 32): " .. native.text_error(32)))
+    assert(not sessions.held("Context replace failed (Windows error 5): x (the file is marked read-only)"))
+    assert(not sessions.held("Context replace failed (Windows error 112): " .. native.text_error(112)) and not sessions.held(nil))
+end)
+
+-- A conversation that was open elsewhere while the list was read is not remembered as damaged.
+--@param none Uses one saved conversation and a handle that shares nothing.
+--@return nil No return value.
+--@effect Lists the generated profile twice.
+--@error Rejects a held file with the state of an intact one and an intact file that stays invalid.
+test("list of a held conversation", function()
+    local agent = fixture()
+    decisions, requests = { reply() }, {}
+    assert(loop.submit(agent, "hold the list"))
+    local path = assert(sessions.path(data, agent.session.id))
+    local driver = require("yaca.test")
+    -- Look the conversation up in a new listing.
+    --@param none Captures the id.
+    --@return string State in the list.
+    local function state()
+        for _, item in ipairs(sessions.list(data)) do if item.id == agent.session.id then return item.state end end
+        error("the conversation is not listed")
+    end
+    assert(native.fs_write(path, assert(native.fs_read(path))))
+    driver.hold(path)
+    local held = state()
+    local _, reason, number = native.fs_open_read(path)
+    driver.hold()
+    equal(held, "unreadable")
+    -- The C library says "Permission denied" here, which would point to the wrong remedy.
+    assert(reason:find("Windows error 32)", 1, true) and number == 13, reason)
+    _, reason, number = native.fs_open_read(path .. ".none")
+    assert(reason:find("Windows error 2)", 1, true) and number == 2, reason)
+    assert(state() ~= "unreadable", "still invalid after the file was closed")
 end)
 
 -- A conversation has a size limit. The user hears of it in time, and once it is reached, what to do.

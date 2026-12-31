@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-30
+Date: 2027-01-01
 File: document_tools.lua
 Description: Exercise the agent's own text operations on actual mixed-format Windows files. Check exact bytes after success and after refused conversions.
 ]]
@@ -494,6 +494,54 @@ test("one replacement across many files", function()
     assert(native.fs_write(util.join(root, "wide.txt"), ("宽"):rep(300) .. "x" .. ("字"):rep(300) .. "x"))
     text, failed = tools.edit.run(context, { path = "bulk\\wide.txt", old = "x", new = "y" })
     assert(failed and utf8.len(text) and #text < 500, text)
+end)
+
+-- Fit a request that lost or gained a level of indentation, and show where a longer one stops agreeing with the file.
+--@param none Uses a disposable source file with CRLF line ends.
+--@return nil No return value.
+--@effect Replaces blocks of generated files.
+--@error Rejects a change of another place, an ambiguous one, lost line ends and a hint at the wrong line.
+test("edits with another indentation", function()
+    local path = util.join(folder, "a.cs")
+    local source = "class A\r\n{\r\n    void Run()\r\n    {\r\n        Start();\r\n\r\n        Stop();\r\n    }\r\n}\r\n"
+    -- Edit a fresh copy of the source.
+    --@param old string Text to replace.
+    --@param new string Replacement.
+    --@param all boolean|nil Replace every occurrence.
+    --@return string Message of the tool.
+    --@return boolean True when the call failed.
+    --@return string Content afterwards.
+    local function edit(old, new, all)
+        assert(native.fs_write(path, source))
+        local text, failed = tools.edit.run(context, { path = "a.cs", old = old, new = new, all = all })
+        return text, failed, native.fs_read(path)
+    end
+    local text, failed, now = edit("void Run()\n{\n    Start();\n\n    Stop();\n}", "void Run()\n{\n    Start();\n\n    if (ok)\n        Stop();\n}")
+    assert(not failed and text:find("4 spaces more than old", 1, true), text)
+    equal(now, (source:gsub("        Stop", "        if (ok)\r\n            Stop")))
+    text, failed, now = edit("            Start();\n\n            Stop();\n", "            Stop();\n")
+    assert(not failed and text:find("4 spaces fewer than old", 1, true), text)
+    equal(now, (source:gsub("        Start%(%);\r\n\r\n", "")))
+    text, failed, now = edit("          Stop();", "          Halt();")
+    assert(not failed and text:find("2 spaces fewer", 1, true), text)
+    equal(now, (source:gsub("Stop", "Halt")))
+    -- Another difference, a replacement that cannot be moved, a request for all places and tabs stay errors.
+    for _, case in ipairs({ { "  Start();\n  stop();", "x" }, { "            Start();\n\n            Stop();", "  Stop();" },
+        { "          Stop();", "          Halt();", true }, { "\tStart();\n\n\tStop();", "\tStop();" },
+        { "void Run()\n  {\n    Start();", "x" }, { "  }\n}\n}", "x" } }) do
+        text, failed, now = edit(case[1], case[2], case[3])
+        assert(failed and now == source, text)
+    end
+    -- Two places that fit leave the choice to the model.
+    source = "    if a\r\n        go()\r\n    end\r\nend\r\n  if a\r\n      go()\r\n  end\r\n"
+    text, failed, now = edit("if a\n    go()\nend", "x")
+    assert(failed and now == source, text)
+    -- The beginning of a long request agrees. The model needs the line that does not, at the place that fits best.
+    source = "int f()\n{\n    return 0;\n}\nint f()\n{\n    a();\n    b();\n    c(1);\n    d();\n}\n"
+    text, failed, now = edit("int f()\n{\n    a();\n    b();\n    c(2);\n    d();\n}", "x")
+    assert(failed and now == source and text:find("Line 5 begins alike, but line 9 differs. There old has:\n    c(2);\nThe file has from that line:\n    c(1);\n    d();", 1, true), text)
+    text, failed = edit("    d();\n}\nend of old", "x")
+    assert(failed and text:find("but line 12 differs", 1, true) and text:find("(end of the file)", 1, true), text)
 end)
 
 -- Keep one original of a configuration file or script, as the user's standing rule promises.

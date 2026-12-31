@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-30
+Date: 2027-01-01
 File: app.lua
 Description: Application frame, independent conversation agents and embedded utility pages. Shared preferences propagate between turns while live permissions stay local to each chat.
 ]]
@@ -1100,6 +1100,25 @@ local function checked_workspace(chat, path)
         and control.mode(chat.settings.control_mode) == "control"
 end
 
+-- Tell a conversation file that cannot be read now, or holds nothing, from a damaged one.
+--@param app table Outer application.
+--@param path string Existing conversation file.
+--@param err string Diagnostic of the reader.
+--@return nil No return value.
+--@effect Shows a message, or the repair window for contents that can still be examined. Changes no file.
+local function unreadable(app, path, err)
+    if err:find("Windows error", 1, true) or err:lower():find("out of memory", 1, true) then
+        native.ui_message(app.root, t("open_title"), t("chat_unread", path, failure.explain(err, "\n\n")), "warning")
+        return
+    end
+    local bytes, more = native.fs_read(path, 16 * 1024 * 1024)
+    if bytes and not more and not bytes:find("[^%s\0]") then
+        native.ui_message(app.root, t("open_title"), t("chat_blank", path), "warning")
+        return
+    end
+    app.recover("xml", path)
+end
+
 -- Display an already decoded selection, validating its workspace before changing the active tab.
 --@param app table Outer application.
 --@param id string Mirror address of the selected conversation.
@@ -1113,7 +1132,7 @@ local function present_session(app, id, issuer, session, err)
         if issuer then return end
         local path = sessions.path(app.settings.data_dir, id)
         if path and native.fs_stat(path) then
-            app.recover("xml", path)
+            unreadable(app, path, tostring(err))
             return
         end
         native.ui_message(app.root, t("open_title"), t("xml_error", "CONTEXT\\" .. id .. ".xml", tostring(err)), "error")
@@ -2287,6 +2306,30 @@ local function on_event(event)
     error(err, 0)
 end
 
+-- Load the settings, waiting for a program that has the file open. A scanner or a backup at logon needs a moment,
+-- and an editor stays until the user closes it.
+--@param directory string Data directory.
+--@param kind string|nil First command line argument. Self tests and pages opened by commands never ask.
+--@return table|nil Settings as from config.load.
+--@return string|nil Diagnostic of the last attempt, nil when the user has chosen to leave.
+--@return table|nil Conflicting entries as from config.load.
+--@effect Pauses up to three seconds per round and then lets the user try again or leave.
+local function read_settings(directory, kind)
+    while true do
+        local settings, reason, conflicts
+        for attempt = 0, 20 do
+            if attempt > 0 then native.fs_retry_wait(150) end
+            settings, reason, conflicts = config.load(directory)
+            if settings or conflicts or not tostring(reason):find("Windows error 3[23]%)") then
+                return settings, reason, conflicts
+            end
+        end
+        if kind == "--selftest" or kind == "--page" then return nil, reason end
+        if native.ui_message(0, t("recover_title"), t("recover_held", util.join(directory, "config.ini"),
+            t("fail_detail", reason)), "okcancel") ~= "ok" then return nil end
+    end
+end
+
 -- Create the application and its main window.
 --@param argv table Command line arguments.
 --@return table|nil Application state or nil after a cancelled or failed startup.
@@ -2299,7 +2342,7 @@ function M.start(argv)
     native.ui_init()
     local language = native.sys_info().ui_language
     i18n.choose("auto", language)
-    local settings, reason, conflicts = config.load(data_dir)
+    local settings, reason, conflicts = read_settings(data_dir, argv[1])
     local archived_ini
     if argv[1] == "--page" and (not settings or settings.control_mode ~= "control" or not control.pages[argv[2]]) then
         return nil
@@ -2320,10 +2363,10 @@ function M.start(argv)
             break
         end
         if native.fs_identity(data_dir) ~= conflicts.root then reason = media.error() break end
-        settings, reason, conflicts = config.load(data_dir)
+        settings, reason, conflicts = read_settings(data_dir, argv[1])
     end
     if not settings then
-        if argv[1] ~= "--selftest" then native.ui_message(0, t("recover_title"), t("recover_error", tostring(reason)), "error") end
+        if reason and argv[1] ~= "--selftest" then native.ui_message(0, t("recover_title"), t("recover_error", tostring(reason)), "error") end
         return nil
     end
     media.activate(settings)

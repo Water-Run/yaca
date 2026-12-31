@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-30
+Date: 2027-01-01
 File: diagnostics_book.lua
 Description: Bilingual troubleshooting topics of the guide. Each entry names an interface message by its string key; the handbook uses the exact message text as the heading, so a message pasted into the guide's search box finds its remedy.
 ]]
@@ -26,6 +26,9 @@ the search box on the left to go straight to its entry.
           { "repair_kept",
             "这份对话的 XML 无法解析，文件没有被改动。先在资源管理器中查看文件大小：零字节的文件没有可以恢复的内容，请从备份目录取回副本。其他情况下先复制一份，再用 **新建修复对话** 请模型检查副本；修复提示词只包含路径，不附带文件内容。",
             "The XML of this conversation cannot be parsed, and the file was left unchanged. Check its size in Explorer first: a zero-byte file holds nothing to recover, so take a copy from the backup folder. Otherwise copy the file and use **Start repair chat** to have the model examine the copy; the repair prompt contains only the path, not the contents." },
+          { "fail_readonly",
+            "在资源管理器中右击这个文件，打开 **属性**，取消 **只读** 后再试。整个 yaca 文件夹是从光盘复制来的，可以对文件夹做同样的操作，并应用到其中的所有文件。等待保存的对话内容仍留在标签中，取消标记后再次发送即可保存。",
+            "Right-click the file in Explorer, open **Properties**, clear **Read-only** and try again. If the whole yaca folder was copied from a CD, do the same for the folder and apply it to all files inside. Conversation content waiting to be saved stays in its tab and is saved with the next message once the mark is gone." },
           { "invalid_ini",
             "保存的配置文件未通过检查。请核对 `[Yaca]` 节中的 `Format=1`、从 1 连续编号的连接、数值范围和重复项。文件上限为 1 MiB。",
             "The saved settings were rejected. Check `Format=1` in `[Yaca]`, consecutive profile numbers starting at 1, numeric ranges and duplicate keys. The file limit is 1 MiB." },

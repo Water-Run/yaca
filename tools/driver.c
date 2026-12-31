@@ -1,6 +1,6 @@
 /*
 Author: WaterRun
-Date: 2026-12-30
+Date: 2027-01-01
 File: driver.c
 Description: Test-host-only Win32 bridge for disposable yaca builds. Drives only the child started here and listens only on an ephemeral IPv4 loopback address. Not linked into the GUI.
 */
@@ -1219,15 +1219,39 @@ static BOOL CALLBACK retire_text_service(HWND window, LPARAM unused)
   return TRUE;
 }
 
+static HANDLE held_file = INVALID_HANDLE_VALUE;
+
+/* Keep one file open without sharing it, as a scanner, a backup or an editor may do, or let it go again.
+ * @param L lua_State* UTF-8 path of an existing file, or nothing to close the file held before.
+ * @return int result No values.
+ * @effect Closes the previous file in either case.
+ * @error Raises when the file cannot be opened exclusively.
+ */
+static int hold(lua_State *L)
+{
+  if (held_file != INVALID_HANDLE_VALUE) CloseHandle(held_file);
+  held_file = INVALID_HANDLE_VALUE;
+  if (lua_isnoneornil(L, 1)) return 0;
+  WCHAR *path = yaca_check_wide(L, 1);
+  held_file = CreateFileW(path, GENERIC_READ, 0, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+  DWORD code = GetLastError();
+  free(path);
+  if (held_file == INVALID_HANDLE_VALUE) return luaL_error(L, "cannot hold the file, error %d", (int)code);
+  return 0;
+}
+
 /* Retire test-owned sockets and the fixture child after normal completion or a failed assertion.
  * @param L lua_State* Unused Lua stack.
  * @return int result No values.
- * @effect Waits for child termination, ends the text service of the private desktop and releases Winsock resources.
+ * @effect Waits for child termination, ends the text service of the private desktop, closes a held file and releases
+ *         Winsock resources.
  */
 static int finish(lua_State *L)
 {
   (void)L;
   release_child();
+  if (held_file != INVALID_HANDLE_VALUE) CloseHandle(held_file);
+  held_file = INVALID_HANDLE_VALUE;
   if (private_desktop) EnumDesktopWindows(private_desktop, retire_text_service, 0);
   if (sockets_ready) {
     for (int i = 0; i < 8; ++i) if (peers[i] != INVALID_SOCKET) closesocket(peers[i]);
@@ -1484,7 +1508,7 @@ int luaopen_yaca_test(lua_State *L)
     {"sound_wave", sound_wave},
     {"preview_writes", preview_writes},
     {"motion_policy", motion_policy},
-    {"start", start}, {"follow", follow}, {"wait", wait_child}, {"find", find_control}, {"op", operate}, {"finish", finish},
+    {"start", start}, {"follow", follow}, {"wait", wait_child}, {"find", find_control}, {"op", operate}, {"finish", finish}, {"hold", hold},
     {"listen", listen_local}, {"unlisten", unlisten}, {"request", request}, {"respond", respond}, {"capture", capture},
     {"deflate", deflate_data}, {"windows_proxy", windows_proxy},
     {"tls_serve", tls_serve}, {"tls_stop", tls_stop}, {"authorities", authorities}, {NULL, NULL}

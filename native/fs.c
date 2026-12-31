@@ -1,6 +1,6 @@
 /*
 Author: WaterRun
-Date: 2026-12-30
+Date: 2027-01-01
 File: fs.c
 Description: UTF-8 file system and system information functions built on wide-character Win32 APIs, so non-ASCII paths work on every supported Windows version.
 */
@@ -162,14 +162,15 @@ static void file_key(HANDLE file, const BY_HANDLE_FILE_INFORMATION *info, DWORD 
   key[4] = info->ftCreationTime.dwLowDateTime;
 }
 
-/* Lua: fs_identity(path) identifies the resolved file or directory across drive-letter reuse.
- * @param L lua_State* UTF-8 file or directory name, including an absolute volume root.
- * @return int result Binary volume, number and creation time, or nil and the Windows error.
- * @effect Opens only for metadata and follows mount points to the actual storage object.
+/* Read what identifies a file or directory, without opening its content.
+ * @param L lua_State* State holding the UTF-8 name at index 1.
+ * @param names int Nonzero to push the number of names in front of the identity.
+ * @return int result The values, or nil and the Windows error.
+ * @effect Follows mount points to the actual storage object.
  * @ownership Closes the handle before pushing Lua values.
  * @error Raises on invalid path encoding.
  */
-static int l_fs_identity(lua_State *L)
+static int push_identity(lua_State *L, int names)
 {
   WCHAR *path = look_path(L);
   if (!path) return yaca_push_win_error(L, "identify", ERROR_BAD_NETPATH);
@@ -182,8 +183,32 @@ static int l_fs_identity(lua_State *L)
   if (file != INVALID_HANDLE_VALUE) CloseHandle(file);
   free(path);
   if (code) return yaca_push_win_error(L, "identify", code);
+  if (names) lua_pushinteger(L, info.nNumberOfLinks);
   lua_pushlstring(L, (const char *)key, sizeof(key));
-  return 1;
+  return names ? 2 : 1;
+}
+
+/* Lua: fs_identity(path) identifies the resolved file or directory across drive-letter reuse.
+ * @param L lua_State* UTF-8 file or directory name, including an absolute volume root.
+ * @return int result Binary volume, number and creation time, or nil and the Windows error.
+ * @effect Opens only for metadata and follows mount points to the actual storage object.
+ * @ownership Closes the handle before pushing Lua values.
+ * @error Raises on invalid path encoding.
+ */
+static int l_fs_identity(lua_State *L)
+{
+  return push_identity(L, 0);
+}
+
+/* Lua: fs_links(path) counts the names under which a file can be opened, for the question of what deleting one frees.
+ * @param L lua_State* UTF-8 file name.
+ * @return int result Number of names and the binary identity, which all of them share, or nil and the Windows error.
+ * @effect Opens only for metadata.
+ * @error Raises on invalid path encoding.
+ */
+static int l_fs_links(lua_State *L)
+{
+  return push_identity(L, 1);
 }
 
 /* Lua: fs_read_at(path, offset, count) reads one part of a file, for viewing large files in pages.
@@ -330,7 +355,7 @@ static int close_reader(lua_State *L)
  * @param L lua_State* State holding the UTF-8 file name.
  * @param mode const_WCHAR* Open mode of the C library.
  * @return int result One Lua file handle, or nil, an error message and errno.
- * @effect Opens the file, creating or emptying it when the mode says so.
+ * @effect Opens the file, creating or emptying it when the mode says so. Leaves the Windows error of a failure in place.
  * @ownership The returned file closes explicitly, at Lua scope exit or during collection.
  * @error Raises for an invalid path or userdata allocation failure.
  */
@@ -351,8 +376,10 @@ static int open_stream(lua_State *L, const WCHAR *mode)
   path = storage_path(yaca_check_wide(L, 1));
   reader->f = _wfopen(path, mode);
   code = errno;
+  DWORD windows = GetLastError();
   free(path);
   if (reader->f == NULL) {
+    SetLastError(windows);
     errno = code;
     return luaL_fileresult(L, 0, NULL);
   }
@@ -363,12 +390,20 @@ static int open_stream(lua_State *L, const WCHAR *mode)
 /* Lua: fs_open_read(path) opens a Unicode path for bounded sequential binary reads.
  * @param L lua_State* State holding the UTF-8 file name.
  * @return int result One Lua file handle, or nil, an error message and errno.
- * @effect Opens the file read-only without translating CRLF or treating Ctrl-Z as EOF.
+ * @effect Opens the file read-only without translating CRLF or treating Ctrl-Z as EOF. The C library reports a file that
+ *         another program holds as a missing permission, so the message names the Windows error behind it.
  * @error Raises for an invalid path or userdata allocation failure.
  */
 static int l_fs_open_read(lua_State *L)
 {
-  return open_stream(L, L"rb");
+  SetLastError(ERROR_SUCCESS);
+  int count = open_stream(L, L"rb");
+  DWORD code = count > 1 ? GetLastError() : ERROR_SUCCESS;
+  if (code == ERROR_SUCCESS) return count;
+  lua_Integer number = lua_tointeger(L, -1);
+  yaca_push_win_error(L, "open", code);
+  lua_pushinteger(L, number);
+  return 3;
 }
 
 /* Lua: fs_open(path, mode) opens a Unicode path like io.open, which reads names in the ANSI code page.
@@ -1901,7 +1936,7 @@ static int l_sys_hold_image(lua_State *L)
 }
 
 static const luaL_Reg fs_functions[] = {
-  {"fs_identity", l_fs_identity},
+  {"fs_identity", l_fs_identity}, {"fs_links", l_fs_links},
   {"fs_read", l_fs_read},
   {"fs_read_at", l_fs_read_at},
   {"fs_open_read", l_fs_open_read},
