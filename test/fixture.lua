@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-29
+Date: 2026-12-31
 File: fixture.lua
 Description: Shared Lua test client for private Win32 instances, real controls, temporary Context data and synthetic local HTTP streams. No existing settings or external model is used.
 ]]
@@ -244,31 +244,34 @@ end
 --@param title string Expected picker title.
 --@param file string|nil Fixture-owned file, or nil to cancel.
 --@return nil No return value.
---@effect Completes the file picker, including the standard missing-folder prompt.
---@error Rejects a missing or disabled filename edit.
+--@effect Completes the file picker, including the standard missing-folder prompt, and waits until it has closed.
+--@error Rejects a picker that stays open, for example without a filename edit.
 function M.browse(title, file)
     local picker = M.control(nil, "#32770", title)
     M.wait(320)
-    -- Server 2008 can remember the first disposable directory after the fixture has removed it.
-    local missing = M.find(0, "#32770", "位置不可用") or M.find(0, "#32770", "Location is not available")
-    if missing and driver.op(picker, "enabled") == 0 then
-        driver.op(missing, "menu", 1)
-        -- Wait for the file picker to regain control after the missing-directory notice.
-        --@param none Uses the fixture-owned common dialog.
-        --@return boolean True after Windows accepts filename input again.
-        M.until_ready(function() return driver.op(picker, "enabled") == 1 end, "file picker enabled")
-    end
-    if not file then
-        assert(driver.op(picker, "menu", 2) == 1)
-        -- Wait for Windows to dismiss the modal picker before posting another command to its owner.
-        --@param none Observes the child process and the exact picker that received Cancel.
-        --@return boolean True after the original picker leaves the visible window list.
-        M.until_ready(function() return not M.find(0, "#32770", title) end, "dismiss " .. title)
-        return
-    end
-    local path = assert(filename(picker) or M.find(picker, "Edit"), "missing filename edit")
-    driver.op(path, "text", file)
-    driver.op(picker, "menu", 1)
+    local sent = false
+    -- Answer the picker once it can be used, and again after a notice that came in between. Server 2008 can remember
+    -- the first disposable directory after the fixture has removed it, and reports that at any moment.
+    --@param none Uses the picker, its title and the wanted file.
+    --@return boolean True after the picker has left the visible window list.
+    M.until_ready(function()
+        local missing = M.find(0, "#32770", "位置不可用") or M.find(0, "#32770", "Location is not available")
+        if missing then
+            driver.op(missing, "menu", 1)
+            sent = false
+            return false
+        end
+        if not M.find(0, "#32770", title) then return true end
+        if sent or driver.op(picker, "enabled") == 0 then return false end
+        if file then
+            local path = filename(picker) or M.find(picker, "Edit")
+            if not path then return false end
+            driver.op(path, "text", file)
+        end
+        assert(driver.op(picker, "menu", file and 1 or 2) == 1)
+        sent = true
+        return false
+    end, "dismiss " .. title)
 end
 
 -- Invoke a shared application command and optionally wait for a named page.

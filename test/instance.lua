@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-26
+Date: 2026-12-31
 File: instance.lua
 Description: Exercise repeat launch, restore, concurrent chat counts and normal exit confirmations in a disposable copy of the packaged application.
 ]]
@@ -87,7 +87,10 @@ f.case("Running instance", function(root, data)
     assert(stamp, "missing start time")
     assert(relaunch(data, title) == dialog and not f.find(0, "YacaWindow", title, 2))
     f.click(dialog, "OK")
-    assert(op(main, "enabled") == 1 and not op(dialog, "exists"))
+    -- The prompt goes after its own message has been handled, which a busy computer can delay.
+    --@param none Uses the prompt and its owner.
+    --@return boolean True when the prompt is gone and the frame can be used again.
+    f.until_ready(function() return not op(dialog, "exists") and op(main, "enabled") == 1 end, "prompt closed", 5000)
     op(main, "minimize")
     f.wait(250)
     assert(op(main, "minimized") == 1)
@@ -101,7 +104,7 @@ f.case("Running instance", function(root, data)
     f.click(main, "Send")
     local first = f.request()
     op(main, "menu", 1001)
-    f.wait(300)
+    f.control(nil, nil, "New chat  -  yaca")
     op(f.control(main, "Edit"), "text", "SECOND_LOCAL_REQUEST")
     f.click(main, "Send")
     local second = f.request()
