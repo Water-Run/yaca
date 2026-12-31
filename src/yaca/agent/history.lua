@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-30
+Date: 2027-01-01
 File: history.lua
 Description: Keeps each assistant tool batch paired with its results, including on disk during execution and after reopening an interrupted conversation.
 ]]
@@ -150,19 +150,20 @@ end
 -- Name the language in which the user writes. The reminders are English, and a small model that only reads "in the
 -- language of the user" at times goes on in English after them.
 --@param text any Content of a message of the user.
+--@param summary boolean|nil True for a summary, which is full of names, commands and code in Latin letters.
 --@return string Language, or a general phrase where the letters do not show it or another one is asked for.
-local function spoken(text)
+local function spoken(text, summary)
     text = type(text) == "string" and text or ""
     -- The question stands at the beginning or at the end of what was pasted.
     if #text > 4000 then text = text:sub(1, 2000) .. " " .. text:sub(-2000) end
     local general = "the language of the user"
-    if text:lower():find("english", 1, true) or text:find("英文", 1, true) or text:find("英语", 1, true) then return general end
+    if not summary and (text:lower():find("english", 1, true) or text:find("英文", 1, true) or text:find("英语", 1, true)) then return general end
     local _, han = text:gsub("[\228-\233][\128-\191][\128-\191]", "")
     local _, kana = text:gsub("\227[\129-\131][\128-\191]", "")
     local _, hangul = text:gsub("[\235\236][\128-\191][\128-\191]", "")
     -- A path in Chinese does not make an English request a Chinese one. Neither do paths and file names count as English.
     local _, words = text:gsub("[%w_%-]*[\\/.:][\\/%w_][%w_%-.:\\/()]*", " "):gsub("%a%a+", "")
-    if math.max(han, kana, hangul) < math.max(2, words) then return general end
+    if math.max(han, kana, hangul) < math.max(2, summary and words // 4 or words) then return general end
     return hangul > han and hangul > kana and "Korean" or kana * 4 > han and "Japanese" or "Chinese"
 end
 
@@ -208,11 +209,10 @@ function M.remark(messages, remark, missing, wanted, first)
         if message.role == "user" then
             fresh, steps = true, 0
             began = message.at
-            -- A summary of earlier turns is not something the user said.
-            if not message.summary then
-                language = spoken(message.content)
-                extend(index, remark)
-            end
+            -- A summary of earlier turns is not something the user said, but it is written in the user's language. After it
+            -- the request itself may be gone.
+            language = spoken(message.content, message.summary)
+            if not message.summary then extend(index, remark) end
         elseif message.role == "assistant" then
             silent = missing and (fresh or not first) and #(message.tool_calls or {}) > 0 and not (message.content or ""):find(wanted or "%S")
             fresh, slipped = false, strayed(message.content, language)

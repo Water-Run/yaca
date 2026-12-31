@@ -13,6 +13,7 @@ local M = {}
 local CAUSES = {
     { "fail_memory", "memory guard", "out of memory", "insufficient memory", "not enough memory", "more system memory",
         "memory pressure" },
+    { "fail_gpu", "command buffer", "kiogpu", "gpu error", "gpu hang", "cuda", "device ?lost" },
     { "check_auth", "^http 401", "^http 403" }, { "fail_balance", "^http 402", "insufficient balance", "insufficient_quota" },
     { "check_address", "^http 404" }, { "fail_size", "^http 413" }, { "check_limit", "^http 429" },
     { "fail_service", "^http 408", "^http 5%d%d" }, { "fail_refused", "^http 400", "^http 422" },

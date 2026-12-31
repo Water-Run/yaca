@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-31
+Date: 2027-01-01
 File: loop.lua
 Description: The agent loop. One user message starts a turn in a coroutine: call the model, stream its reply, check permission for each tool call, run the tool, feed results back and repeat until the model answers without tools, the step limit is reached or the user stops it.
 ]]
@@ -51,7 +51,7 @@ function M.new(settings, session, ui)
         session = session,
         ui = ui,
         guides = {}, queue = {}, inserts = {}, routes = {},
-        kept = {},
+        kept = {}, untried = {},
         running = false,
         cancelled = false,
         http_id = nil,
@@ -101,7 +101,7 @@ local function tool_context(agent)
         isolated_lua = true,
         on_notice = agent.ui.on_notice,
         control = agent.ui.control,
-        kept = agent.kept,
+        kept = agent.kept, untried = agent.untried,
         -- Tell a long-running tool that the user pressed Stop.
         --@param none No arguments.
         --@return boolean True after cancel.
@@ -405,8 +405,9 @@ local function dispatch(agent, context, calls, results)
         remaining = 3 * (free - math.min(free // 2, output > 0 and output or 2048))
     end
     for index, call in ipairs(calls) do
-        -- Let queued Stop and mode changes reach the executor between synchronous file operations.
-        if index > 1 and not agent.cancelled and not agent.steered and agent.ui.yield_batch then sched.tick() end
+        -- Let queued Stop and mode changes reach the executor between synchronous file operations and before the first
+        -- one that changes something.
+        if (index > 1 or not harmless(call)) and not agent.cancelled and not agent.steered and agent.ui.yield_batch then sched.tick() end
         local result = results[index]
         if agent.behind and not harmless(call) and not agent.cancelled and not agent.steered and not save(agent) then return end
         if agent.cancelled or agent.steered then
@@ -568,6 +569,8 @@ local PASSING = { network = true, gateway = true, memory = true }
 --@return integer Number of attempts after the first one.
 local function allowance(agent, kind)
     if kind == "reply" then return 2 end
+    -- An unknown error may be final. It is worth another try only where the same connection has just worked.
+    if kind == "strange" then return (agent.progressed or worked[route(agent.settings)]) and 2 or 0 end
     local patient = PASSING[kind] and #DELAYS + OUTAGE_MINUTES * 60 // DELAYS[#DELAYS] or #DELAYS
     if agent.progressed or worked[route(agent.settings)] then return patient end
     local messages = agent.session.messages

@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-29
+Date: 2027-01-01
 File: compact.lua
 Description: Keeps long conversations inside the model's context window: estimates the size of the next request and, when it gets too large, replaces older history with a model-written summary while keeping the latest request and its most recent tool exchange.
 ]]
@@ -290,7 +290,8 @@ function M.run(session, model_settings, context_window, hooks, trigger)
     end
     local rebuilt = {
         { role = "user", summary = true, content = "[Summary of the earlier conversation]\n\n" .. summary },
-        { role = "assistant", content = "Understood. I will continue from this summary." },
+        { role = "assistant", content = "Understood. I will continue from this summary. "
+            .. "The text of files that I read earlier is gone. Before I change a file, I read the part again." },
     }
     for _, message in ipairs(tail) do rebuilt[#rebuilt + 1] = message end
     session.facts = session.facts or messages

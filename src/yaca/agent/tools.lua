@@ -482,6 +482,30 @@ local function kept_note(context, path, target)
     return target and native.fs_stat(target) and " Previous version: " .. util.basename(target) .. "." or ""
 end
 
+-- Source code that a model writes without trying it once, in bytes, before it is told to do so.
+M.UNTRIED = 20480
+local source_types = {}
+for kind in ("cs vb c cc cpp cxx h hpp java kt go rs pas f90 asm swift ts js py lua pl rb php ps1"):gmatch("%S+") do
+    source_types[kind] = true
+end
+
+-- Remind the model to build what it writes. Small models tend to write a whole program before they compile it for the first
+-- time, and then face dozens of errors together.
+--@param context table Tool context.
+--@param path string Written file.
+--@param size integer Bytes written by this call.
+--@return string Sentence to append once per M.UNTRIED bytes, otherwise an empty string.
+--@effect Counts the bytes until a command runs.
+local function untried_note(context, path, size)
+    local state = context.untried
+    if not state or not source_types[(path:match("%.([^.\\]+)$") or ""):lower()] then return "" end
+    state.bytes = (state.bytes or 0) + size
+    if state.bytes < (state.due or M.UNTRIED) then return "" end
+    state.due = state.bytes + M.UNTRIED
+    return " " .. util.format_size(state.bytes) .. " of source code were written since a command last ran. Build or run it now, with a "
+        .. "provisional end if parts are missing, before writing more: many mistakes at once are hard to sort out."
+end
+
 M.list = {
     name = "list",
     kind = "read",
@@ -1171,7 +1195,7 @@ M.write = {
         if fresh and context.kept then context.kept[path:lower()] = true end
         return "Wrote " .. display(context, path) .. " (" .. util.format_size(size) .. ", " .. codec.label(encoding) .. ")."
             .. (former and " The file was " .. codec.label(former) .. " before; leave encoding out to keep the encoding of a file." or "")
-            .. kept_note(context, path, target), false
+            .. kept_note(context, path, target) .. untried_note(context, path, #tostring(args.content or "")), false
     end,
 }
 
@@ -1320,7 +1344,7 @@ M.edit = {
         end
         if shift then note = " The file indents these lines by " .. shift .. " than old, so new was moved to fit." .. note end
         return string.format("Edited %s (%d replacement%s).", display(context, path), count,
-            count == 1 and "" or "s") .. note .. kept_note(context, path, target), false
+            count == 1 and "" or "s") .. note .. kept_note(context, path, target) .. untried_note(context, path, #tostring(args.new or "")), false
     end,
 }
 
@@ -1692,6 +1716,11 @@ M.exec = {
                 .. quote_script(context.recode and piped(command) or command)
         end
         local lower = command:lower()
+        -- A look at files tries nothing.
+        local first = lower:match("^%s*([%w_%-]+)")
+        if context.untried and not (first == "findstr" or first == "dir" or first == "type" or first == "where" or first == "echo") then
+            context.untried.bytes, context.untried.due = 0, nil
+        end
         local plain = context.shell ~= nil or lower:find("powershell", 1, true) ~= nil or lower:find("pwsh", 1, true) ~= nil
         local output, code, reason, letter, root = run_process(context, line, cwd, timeout, nil, plain)
         if not code then return "Cannot start the command: " .. tostring(reason), true end

@@ -168,6 +168,47 @@ local function differing(text, old, wanted)
     return place, agreed, line, position
 end
 
+-- Find the line of a file that shares the most words with a line of the request. Text written from memory is wrong in
+-- some words, often from its first line on.
+--@param text string LF source text.
+--@param old string LF text that does not occur.
+--@return integer|nil Start of that line, nil when no line has at least three of the words and half of them.
+--@return integer|nil Number of the similar line in the request.
+local function nearest(text, old)
+    if #text > 0x100000 then return nil end
+    local holders, sizes, number = {}, {}, 0
+    for line in (old .. "\n"):gmatch("([^\n]*)\n") do
+        number = number + 1
+        if number > 40 then break end
+        local seen = {}
+        sizes[number] = 0
+        for word in line:gmatch("[%w_\128-\255]+") do
+            if not seen[word] then
+                seen[word], sizes[number] = true, sizes[number] + 1
+                holders[word] = holders[word] or {}
+                table.insert(holders[word], number)
+            end
+        end
+    end
+    local place, similar, best = nil, nil, 0
+    for start, line in text:gmatch("()([^\n]+)") do
+        local shared, seen = {}, {}
+        for word in line:sub(1, 4096):gmatch("[%w_\128-\255]+") do
+            if holders[word] and not seen[word] then
+                seen[word] = true
+                for _, index in ipairs(holders[word]) do shared[index] = (shared[index] or 0) + 1 end
+            end
+        end
+        for index, count in pairs(shared) do
+            local score = count * count / sizes[index]
+            if count >= 3 and count * 2 >= sizes[index] and (score > best or score == best and start == place and index < similar) then
+                place, similar, best = start, index, score
+            end
+        end
+    end
+    return place, similar
+end
+
 -- Explain a failed match with the place that looks like it.
 --@param text string LF source text.
 --@param old string LF text that does not occur.
@@ -203,7 +244,12 @@ local function missing(text, old)
             end
         end
     end
-    if not at then return message end
+    if not at then
+        local similar
+        at, similar = nearest(text, old)
+        if not at then return message end
+        alike = " is the most similar to line " .. similar .. " of old."
+    end
     local _, line = text:sub(1, at):gsub("\n", "")
     local start, stop = at, at
     while start > 1 and text:byte(start - 1) ~= 10 do start = start - 1 end

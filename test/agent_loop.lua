@@ -1161,6 +1161,17 @@ test("agent outlasts an interrupted connection", function()
     while agent.retry do agent.retry() end
     equal(table.concat(agent.ui.delays, " "), "1 60")
     equal(#agent.ui.errors, 0)
+    -- An error that nobody knows is tried twice more on a connection that has just worked, and not on a new one.
+    local strange = { fail = "Worker 3 went away", delay = 0, kind = "strange" }
+    for _, case in ipairs({ { { reply(call("a", "list", "{}")), strange, strange, reply() }, 0, 4 },
+        { { reply(call("a", "list", "{}")), strange, strange, strange }, 1, 4 }, { { strange }, 1, 1 } }) do
+        agent = fixture()
+        decisions, requests = case[1], {}
+        assert(loop.submit(agent, "strange"))
+        while agent.retry do agent.retry() end
+        equal(#agent.ui.errors, case[2])
+        equal(#requests, case[3])
+    end
 end)
 
 -- A silent request is repeated once when the connection looks dead, but keeps its place while another task may be served.

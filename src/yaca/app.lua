@@ -574,7 +574,15 @@ local function propose(chat, request)
     local function result(verdict, seconds, fraction, open)
         if chat.closed or chat.host.quitting or chat.decision ~= item then return end
         if verdict == "allow" or verdict == "deny" then
-            settle(chat, item, "review_" .. verdict)
+            -- Windows delivers messages of the program before clicks and keys. While the window was busy the user may have
+            -- pressed Deny, Stop or Details already, and that comes first.
+            --@param none Captures this decision.
+            --@return nil No return value.
+            --@effect Waits until pending input has been served and then settles the request, unless the user took it over.
+            sched.spawn(function()
+                sched.tick()
+                if item.phase ~= "taken" then settle(chat, item, "review_" .. verdict) end
+            end)
             return
         end
         item.phase, item.seconds, item.fraction = verdict, seconds, fraction

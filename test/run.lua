@@ -1273,6 +1273,13 @@ test("working styles", function()
             { role = "tool", content = "a" } }, "")[3].content
         equal(sent, slip and "a\n\n[yaca: the user reads Chinese. Write the next remarks and the answer in it.]" or "a", text)
     end
+    -- After a summary the request is gone. The summary shows the language, although it is full of names and commands.
+    for text, slip in pairs({ ["目标：用户要在 C:\\x 里写一个终端程序。已完成 Lexer Emulator Runner Complete History，编译命令 csc.exe target winexe codepage nowarn"] = true,
+        ["Goal: the user wants a terminal in C:\\开发\\终端. The Lexer, the Emulator and the Runner are done."] = false }) do
+        local sent = history.remark({ { role = "user", summary = true, content = "[Summary of the earlier conversation]\n\n" .. text },
+            { role = "assistant", content = "The echo stalls for five seconds in the reader", tool_calls = { {} } }, { role = "tool", content = "a" } }, "")[3].content
+        equal(sent, slip and "a\n\n[yaca: the user reads Chinese. Write the next remarks and the answer in it.]" or "a", text)
+    end
     assert(history.remark({ { role = "user", content = "Find the first error please" }, { role = "assistant", content = "I will look for the first error now",
         tool_calls = { {} } }, { role = "tool", content = "a" } }, "")[3].content == "a")
     -- Calls without a word are followed by a reminder, at the last result and as often as the style asks for it.

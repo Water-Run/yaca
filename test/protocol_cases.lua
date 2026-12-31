@@ -76,6 +76,11 @@ test("tool call that the service cannot read", function()
         ["Failed to parse input at pos 66: <tool_call>"] = "reply",
         ["Invalid function call arguments"] = "reply",
         ["The server is overloaded"] = "service",
+        ["[METAL] Command buffer execution failed: Discarded (victim of GPU error/recovery) (00000005:kIOGPUCommandBufferCallbackErrorInnocentVictim)."] = "service",
+        ["CUDA error: an illegal memory access was encountered"] = "service",
+        ["Worker 3 went away"] = "strange",
+        ["This model does not support tools"] = false,
+        ["账户余额不足"] = false,
         ["Insufficient balance"] = false,
     }) do
         local reply, err, delay, kind = complete("openai", 'data: {"error":{"message":' .. json.encode(text) .. '}}\n\n')
@@ -190,6 +195,7 @@ test("answers that are no model replies", function()
             ["replace failed (Windows error 5): x (the file is marked read-only)"] = "fail_readonly", ["write failed (Windows error 32): x"] = "fail_locked",
             ["write failed (Windows error 112): x"] = "fail_full", ["open failed (Windows error 53): x"] = "fail_gone",
             ["open failed (Windows error 2): x"] = "fail_missing",
+            ["[METAL] Command buffer execution failed: Discarded"] = "fail_gpu", ["CUDA error: out of memory"] = "fail_memory",
             ["config.ini changed. Reopen yaca before saving settings."] = "fail_changed" }) do
             equal(failure.cause(text), t(key), text)
             equal(failure.explain(text, "\n"), t(key) .. "\n" .. t("fail_detail", text), text)

@@ -16,7 +16,7 @@ local cases = {
     { "short", "ALLOW" }, { "inspect", "ALLOW" }, { "stop", "ALLOW" },
     { "background", "ALLOW", true }, { "minimized", "ALLOW", true }, { "whole file", "ALLOW", true },
     { "passing fault", "ALLOW", true }, { "lasting fault", "ALLOW" }, { "mode change", "ASK", true },
-    { "late answer", "ALLOW", true },
+    { "late answer", "ALLOW", true }, { "crossed deny", "ALLOW" }, { "crossed stop", "ALLOW" },
 }
 
 for _, row in ipairs(cases) do
@@ -84,7 +84,23 @@ for _, row in ipairs(cases) do
                 for _ = 1, scenario == "lasting fault" and 3 or 0 do f.answer(f.request(), refusal, 400) end
                 if scenario == "passing fault" then reviewer = f.request() end
             end
-            if scenario == "stop" or scenario == "inspect" then
+            if scenario == "crossed deny" or scenario == "crossed stop" then
+                -- The consent arrives while the window is busy, and the user refuses before it could show that.
+                local button = f.control(scenario == "crossed deny" and dialog or main, "Button", scenario == "crossed deny" and "Deny" or "Stop")
+                assert(f.op(button, "enabled") == 1 and f.op(main, "freeze") == 1)
+                f.answer(reviewer, body)
+                f.wait(400)
+                local pressed = f.op(button, "click")
+                assert(f.op(main, "thaw") == 1 and pressed == 1)
+                if scenario == "crossed stop" then
+                    f.expect(main, "Stopped.")
+                    f.wait(240)
+                    assert(not native.fs_stat(marker) and not f.wire.request(220))
+                    f.op(main, "close")
+                    f.exit(0)
+                    return
+                end
+            elseif scenario == "stop" or scenario == "inspect" then
                 f.answer(reviewer, "", 200, body)
                 if scenario == "stop" then
                     f.click(main, "Stop")
@@ -129,6 +145,10 @@ for _, row in ipairs(cases) do
                     assert(f.wire.respond(reviewer, body, false))
                 else
                     f.click(dialog, "Deny")
+                    -- A busy computer takes a moment. The answer comes once the refusal has been taken.
+                    --@param none Looks at the main window.
+                    --@return boolean True without a pending question.
+                    f.until_ready(function() return not f.find(main, "YacaWindow", "Approval needed") end, "refusal taken")
                     pcall(f.wire.respond, reviewer, body, false)
                 end
             elseif scenario == "lasting fault" then

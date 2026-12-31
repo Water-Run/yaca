@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-30
+Date: 2027-01-01
 File: model.lua
 Description: Runs one streamed model call for either protocol: builds the request, feeds the SSE stream to the protocol adapter, forwards live deltas and returns the final reply or a readable error.
 ]]
@@ -64,10 +64,25 @@ end
 local function overloaded(text)
     local lower = tostring(text or ""):lower()
     for _, word in ipairs({ "overload", "unavailable", "try again", "trying again", "server_error", "internal server", "rate limit",
-        "rate_limit", "too many requests", "timeout", "timed out" }) do
+        "rate_limit", "too many requests", "timeout", "timed out",
+        -- The graphics processor of a local service was reset, often because of another program on that computer.
+        "command buffer", "kiogpu", "gpu error", "gpu hang", "cuda", "device lost", "devicelost" }) do
         if lower:find(word, 1, true) then return true end
     end
     return strained(lower)
+end
+
+-- Tell an error that nobody has seen before from one that says what is wrong with the request or the account.
+--@param text any Message of an error inside a successful stream.
+--@return boolean True when nothing in it speaks against asking once more.
+local function unfamiliar(text)
+    local lower = tostring(text or ""):lower()
+    for _, word in ipairs({ "balance", "quota", "billing", "credit", "payment", "context", "token", "length", "too l", "content", "policy", "safety",
+        "filter", "moderation", "support", "invalid", "unknown model", "unknown p", "unknown f", "not found", "permission", "denied", "forbidden", "auth", "key", "image",
+        "余额", "额度", "欠费", "上下文", "长度", "内容", "敏感", "不支持", "权限", "无效" }) do
+        if lower:find(word, 1, true) then return false end
+    end
+    return M.overflow(lower) == nil
 end
 
 -- Recognize that a service could make no tool call of what its model wrote. Another reply is usually in order.
@@ -191,7 +206,8 @@ end
 --@return string|nil Error message, or "cancelled".
 --@return integer|nil Minimum wait in seconds for a safe retry, otherwise nil. No tool of the failed reply has run.
 --@return string|nil Kind of a retryable failure: "network", "gateway" when a server in between cannot reach the service,
--- "memory" when its computer has none left, "service" or "reply" for an unusable answer.
+-- "memory" when its computer has none left, "service", "reply" for an unusable answer or "strange" for an unknown error
+-- in the middle of an answer.
 --@effect Sends the conversation to the configured model service. Drops thinking the service refuses.
 function M.complete(model, system, messages, tools, hooks)
     local adapter = M.PROTOCOLS[model.protocol]
@@ -345,7 +361,7 @@ function M.complete(model, system, messages, tools, hooks)
     if damaged then return nil, diagnostic(model, t("reply_damaged", tostring(stream_error), gist(damaged:sub(1, 4096)))), 0, "reply" end
     if stream_error then
         local again = garbled(stream_error, 200) and "reply" or strained(stream_error) and "memory"
-            or overloaded(stream_error) and "service"
+            or overloaded(stream_error) and "service" or unfamiliar(stream_error) and "strange"
         return nil, diagnostic(model, stream_error), again and 0 or nil, again or "service"
     end
     if hooks.require_finish and (not state.stop_reason or not state.done) then return nil, "Incomplete review.", 0, "network" end

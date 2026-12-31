@@ -542,6 +542,34 @@ test("edits with another indentation", function()
     assert(failed and now == source and text:find("Line 5 begins alike, but line 9 differs. There old has:\n    c(2);\nThe file has from that line:\n    c(1);\n    d();", 1, true), text)
     text, failed = edit("    d();\n}\nend of old", "x")
     assert(failed and text:find("but line 12 differs", 1, true) and text:find("(end of the file)", 1, true), text)
+    -- A request written from memory is wrong from its first line on. The line it means is shown, and nothing where none is alike.
+    source = "static int pass;\nstatic readonly object gate = new object();\nstatic readonly Emulator emu = new Emulator(100, 30, 4000);\n// 屏幕\n"
+    text, failed, now = edit("static object gate2;\nstatic Emulator emu = new Emulator(80, 300, 3000);", "x")
+    assert(failed and now == source and text:find("Line 3 is the most similar to line 2 of old. The file has:\nstatic readonly Emulator emu = new Emulator(100", 1, true), text)
+    text, failed = edit("return total / count;", "x")
+    assert(failed and text:find("copy the text exactly.$"), text)
+end)
+
+-- Remind a model that writes on and on without a build, once per amount. test/tool_process.lua runs the commands that end it.
+--@param none Uses disposable sources.
+--@return nil No return value.
+--@effect Creates files below the test folder.
+--@error Rejects a missing or repeated reminder and one for a document.
+test("source code that was never tried", function()
+    local root = util.join(folder, "untried")
+    assert(fs.mkdirs(root))
+    local own = { workspace = root, cancelled = running, untried = {} }
+    local half = ("int x;\n"):rep(tools.UNTRIED // 14 + 1)
+    -- Write one part and tell whether the reminder came with it.
+    --@param name string File below the test folder.
+    --@return boolean True with the reminder.
+    local function reminded(name)
+        local text, failed = tools.write.run(own, { path = name, content = half, append = true })
+        assert(not failed, text)
+        return text:find("since a command last ran", 1, true) ~= nil
+    end
+    for index, expected in ipairs({ false, true, false, true }) do equal(reminded("a.cs"), expected, index) end
+    assert(not reminded("notes.txt") and not reminded("notes.txt") and not reminded("notes.txt"))
 end)
 
 -- Keep one original of a configuration file or script, as the user's standing rule promises.

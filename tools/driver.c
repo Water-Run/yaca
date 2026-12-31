@@ -685,6 +685,13 @@ static int operate(lua_State *L)
   else if (!strcmp(action, "menu_state")) result = GetMenuState(GetMenu(window), arg, MF_BYCOMMAND);
   else if (!strcmp(action, "visible")) result = !!(GetWindowLongW(window, GWL_STYLE) & WS_VISIBLE);
   else if (!strcmp(action, "minimized")) result = IsIconic(window);
+  else if (!strcmp(action, "freeze") || !strcmp(action, "thaw")) {
+    /* Hold the thread of a window, so that a click and a network answer both wait for it in a known order. */
+    HANDLE thread = OpenThread(THREAD_SUSPEND_RESUME, FALSE, GetWindowThreadProcessId(window, NULL));
+    if (!thread) return luaL_error(L, "window thread unavailable");
+    result = (!strcmp(action, "freeze") ? SuspendThread(thread) : ResumeThread(thread)) != (DWORD)-1;
+    CloseHandle(thread);
+  }
   else if (!strcmp(action, "minimize")) result = PostMessageW(window, WM_SYSCOMMAND, SC_MINIMIZE, 0);
   else if (!strcmp(action, "restore")) result = PostMessageW(window, WM_SYSCOMMAND, SC_RESTORE, 0);
   else if (!strcmp(action, "tray")) result = PostMessageW(window, WM_APP + 23, 1, WM_LBUTTONUP);
