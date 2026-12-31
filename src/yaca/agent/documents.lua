@@ -389,7 +389,7 @@ function M.publish(path, args, cancelled, keep)
         local current = fsx.stat(path)
         if not current or current.reparse or current.dir or current.size ~= #before or
             current.stamp ~= entry.stamp or native.fs_read(path, #before + 1) ~= before then
-            return nil, "File changed during the operation. Read it again before editing."
+            return nil, fsx.differs(path, "File changed during the operation. Read it again before editing.")
         end
         if encoded == before then return #encoded, count, format, inside, former, shift end
         if keep then

@@ -1,12 +1,13 @@
 --[[
 Author: WaterRun
-Date: 2026-12-25
+Date: 2027-01-01
 File: extract.lua
 Description: Local ZIP viewer and cancellable extraction to a new folder. Opening an archive never runs its contents or sends them to any service.
 ]]
 
 local native = require("yaca.native")
 local kit = require("yaca.ui.kit")
+local failure = require("yaca.failure")
 local sched = require("yaca.sched")
 local zip = require("yaca.archive")
 local util = require("yaca.util")
@@ -106,7 +107,7 @@ function M.show(owner, initial)
     --@effect Leaves the previous snapshot unchanged on cancellation.
     kit.on(open, "click", function(event)
         local selected, err = native.ui_markdown_file(owner.root, t("zip_open"), "zip")
-        if selected then load_file(selected) elseif err then native.ui_text(status, tostring(err)) end
+        if selected then load_file(selected) elseif err then native.ui_text(status, failure.explain(err)) end
     end)
     kit.on(encoding, "select", inspect)
     -- Reveal the last successfully published folder only.
@@ -116,7 +117,7 @@ function M.show(owner, initial)
     kit.on(reveal, "click", function(event)
         if not finished then return end
         local ok, err = native.ui_file(owner.root, finished, "folder")
-        if not ok then native.ui_text(status, tostring(err)) end
+        if not ok then native.ui_text(status, failure.explain(err)) end
     end)
     -- Start a new extraction or request cancellation of the current one.
     --@param event table Extract or Stop click.

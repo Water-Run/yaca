@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-25
+Date: 2027-01-01
 File: runtime.lua
 Description: Interpreter preferences and a manual Lua console. A task in the editor runs from the displayed snapshot and holds no connection to the model or an agent session.
 ]]
@@ -191,7 +191,7 @@ function M.lua(owner, app, saved)
         local ok, err = config.change(settings, { lua_enabled = native.ui_checked(enabled),
             lua_libraries = native.ui_checked(libraries), lua_timeout = seconds, lua_budget = n })
         owner.invalid = not ok
-        native.ui_text(hint, ok and t("lua_hint") or tostring(err))
+        kit.verdict(hint, t("lua_hint"), not ok and err or nil)
         if ok then saved() end
     end
     -- Coalesce numeric input before writing the INI.

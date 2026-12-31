@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-30
+Date: 2027-01-01
 File: storage.lua
 Description: Backup status, verified XML copy commands and append-only log rotation. Outside writes require an explicit manual command or the automatic backup preference.
 ]]
@@ -232,7 +232,7 @@ function M.show(tab, app, pick)
             if not was_logging and settings.logging then log.write(settings, "enabled") end
             backup.configure(app)
         else
-            folder_issue = tostring(err)
+            folder_issue = t("setting_unsaved", require("yaca.failure").explain(t(tostring(err))))
             native.ui_checked(enabled, settings.backup)
             native.ui_checked(logging, settings.logging)
         end

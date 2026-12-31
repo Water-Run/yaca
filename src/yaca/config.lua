@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-29
+Date: 2027-01-01
 File: config.lua
 Description: Locates the portable data folder next to yaca.exe and loads or saves __yaca__/config.ini as a typed settings table.
 ]]
@@ -453,6 +453,14 @@ local function mirror(settings)
 end
 
 
+-- Name the file in an error of Windows. Whoever changed an option does not know which file is meant.
+--@param err any Error of a write.
+--@param path string Settings file.
+--@return any The error, with the path on a line of its own when Windows reported it.
+local function named(err, path)
+    return tostring(err):find("Windows error", 1, true) and err .. "\n" .. path or err
+end
+
 -- Save settings in the existing key order, including unknown keys.
 --@param settings table Settings table from load.
 --@param fill boolean|nil Only supplement missing defaults during startup.
@@ -563,7 +571,7 @@ function M.save(settings, fill, preferences_only)
         if source then
             local stat = native.fs_stat(settings.path)
             if not stat or stat.dir or stat.reparse or native.fs_read(settings.path, #source + 1) ~= source then
-                return nil, "config.ini changed. Reopen yaca before saving settings."
+                return nil, fsx.differs(settings.path, "config.ini changed. Reopen yaca before saving settings.")
             end
         end
         return native.fs_write(settings.path, bytes, not source, source and native.sha256(source))
@@ -573,7 +581,7 @@ function M.save(settings, fill, preferences_only)
         settings.document, settings.source = verified, bytes
         mirror(settings)
     end
-    return ok, err
+    return ok, not ok and named(err, settings.path) or nil
 end
 
 -- Publish one validated set of preferences, keeping the previous values on any write failure.
@@ -702,7 +710,7 @@ function M.replace(settings, original, bytes)
     local function write()
         local stat = native.fs_stat(settings.path)
         if not stat or stat.dir or stat.reparse or native.fs_read(settings.path, #original + 1) ~= original then
-            return nil, "code_conflict"
+            return nil, fsx.differs(settings.path, "code_conflict")
         end
         return native.fs_write(settings.path, bytes, false, native.sha256(original))
     end

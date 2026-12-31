@@ -625,4 +625,15 @@ function M.usage(root, late)
         .. ". Give the lua tool a larger timeout, or count these one by one"
 end
 
+-- Say why a file does not match what was read before. A file that another program holds cannot be compared, and
+-- calling it changed would send the user after a change that nobody made.
+--@param path string File whose comparison failed.
+--@param message string Key or text for a file that really changed or is gone.
+--@return string Error of Windows when the file is there but cannot be read, otherwise the message.
+function M.differs(path, message)
+    if not native.fs_stat(path) then return message end
+    local bytes, err = native.fs_read(path, 1)
+    return bytes and message or tostring(err)
+end
+
 return M

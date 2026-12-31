@@ -27,6 +27,7 @@ local CAUSES = {
     { "fail_full", "windows error 112%)", "windows error 39%)" }, { "fail_protected", "windows error 19%)" },
     { "fail_gone", "windows error 21%)", "windows error 5[359]%)", "windows error 64%)", "windows error 1167%)" },
     { "fail_missing", "windows error [23]%)" },
+    { "fail_changed", "^config%.ini changed" }, { "fail_stale", "^connection changed" }, { "fail_edited", "^context changed" }, { "fail_profiles", "^too many profiles" },
 }
 
 -- Say what a technical message means and what can be done about it.

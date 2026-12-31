@@ -780,6 +780,73 @@ test("list of a held conversation", function()
     assert(state() ~= "unreadable", "still invalid after the file was closed")
 end)
 
+-- A file that another program holds cannot be compared with what was read before. It is not a changed file.
+--@param none Uses a saved conversation, generated settings and a text file.
+--@return nil No return value.
+--@effect Holds each file during a rename, a removal, a change of settings and two kinds of saving.
+--@error Raises when one of them speaks of a change, or does not work afterwards.
+test("held files are not called changed", function()
+    local agent = fixture()
+    decisions, requests = { reply() }, {}
+    assert(loop.submit(agent, "hold this one"))
+    local driver, failure, t = require("yaca.test"), require("yaca.failure"), require("yaca.i18n").t
+    local id, folder = agent.session.id, data .. "\\held"
+    -- Try an operation while the file is held, then again.
+    --@param path string File to hold.
+    --@param action function Returns a true value, or nil and a reason.
+    --@return nil No return value.
+    --@error Raises on another reason and on a failure without the other program.
+    local function refused(path, action)
+        driver.hold(path)
+        local ok, reason = action()
+        driver.hold()
+        assert(not ok and failure.cause(reason) == t("fail_locked"), tostring(reason))
+        assert(action())
+    end
+    local item
+    for _, row in ipairs(sessions.list(data)) do if row.id == id then item = row end end
+    local path = assert(sessions.path(data, id))
+    -- Bind the row of the list to the file, as the question before a removal does.
+    --@param none Captures the row.
+    --@return table|nil Selection.
+    --@return string|nil Reason.
+    refused(path, function() return sessions.prepare_delete(data, item) end)
+    local selected = assert(sessions.prepare_delete(data, item))
+    -- Rename the conversation of the row.
+    --@param none Captures the selection.
+    --@return boolean|nil True on success.
+    --@return string|nil Reason.
+    refused(path, function() return sessions.save(data, assert(agent.session), "Renamed while held", false, selected) end)
+    assert(native.fs_mkdir(folder))
+    local config, source = require("yaca.config"), require("yaca.ui.source")
+    local settings = assert(config.load(folder))
+    assert(config.change(settings, { recent_limit = 11 }))
+    -- Change one setting.
+    --@param none Uses the generated settings.
+    --@return boolean|nil True on success.
+    --@return string|nil Reason, with the path of the file.
+    refused(settings.path, function()
+        local ok, reason = config.change(settings, { recent_limit = 12 })
+        assert(ok or reason:find(settings.path, 1, true), reason)
+        return ok, reason
+    end)
+    equal(assert(config.load(folder)).recent_limit, 12)
+    -- Replace the settings with edited text.
+    --@param none Uses the generated settings.
+    --@return boolean|nil True on success.
+    --@return string|nil Reason.
+    refused(settings.path, function() return config.replace(settings, settings.source, settings.source .. "; note\r\n") end)
+    local note = folder .. "\\note.txt"
+    assert(native.fs_write(note, "one\r\n"))
+    local state = assert(source.decode(assert(native.fs_read(note))))
+    state.path = note
+    -- Save a text file from the editor.
+    --@param none Uses the opened text.
+    --@return table|nil New state.
+    --@return string|nil Reason.
+    refused(note, function() return source.write(state, note, "two\n") end)
+end)
+
 -- A conversation has a size limit. The user hears of it in time, and once it is reached, what to do.
 --@param none Uses a lower mark for the warning and a message beyond the limit.
 --@return nil No return value.

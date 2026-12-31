@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-30
+Date: 2027-01-01
 File: dialogs.lua
 Description: Application property pages, model and connection settings with a live connection test, the searchable conversation picker and standalone settings dialogs.
 ]]
@@ -575,7 +575,7 @@ function M.settings(owner, settings, on_saved, navigate)
         local ok, err = on_saved(row)
         if not ok then
             if row.protected_key ~= settings.protected_key then secret.forget(row) end
-            reject(tostring(err))
+            reject(require("yaca.failure").explain(t(tostring(err))))
             return
         end
         owner.dirty, owner.invalid, owner.probing = false, false, false
@@ -1192,9 +1192,9 @@ function M.appearance(owner, settings, on_saved)
         end
         if not different then return end
         local ok, err = config.change(settings, changes)
-        if not ok then owner.invalid = true native.ui_text(hint, tostring(err)) return end
-        owner.invalid = false
-        native.ui_text(hint, t("axis_hint"))
+        owner.invalid = not ok
+        kit.verdict(hint, t("axis_hint"), not ok and err or nil)
+        if not ok then return end
         font_notice()
         if immediate then on_saved() end
     end
@@ -1598,7 +1598,7 @@ function M.options(owner, settings, saved, navigate, restart_check)
         if native.ui_message(form, t("data_files"), text, "yesno") ~= "yes" then return end
         local target, outcome, detail = datadir.relocate(mode, path)
         if not target then
-            local reason = t("move_" .. outcome) .. (detail and ("\n\n" .. detail) or "")
+            local reason = t("move_" .. outcome) .. (detail and ("\n\n" .. require("yaca.failure").explain(detail, "\n\n")) or "")
             native.ui_message(form, t("data_files"), t("data_switch_failed", reason), "error")
             return
         end
@@ -1616,7 +1616,7 @@ function M.options(owner, settings, saved, navigate, restart_check)
         local text = t("factory_reset_confirm") .. (pending and "\n\n" .. pending or "")
         if native.ui_message(form, t("factory_reset"), text, "yesno") ~= "yes" then return end
         local ok, err = datadir.reset(settings)
-        if not ok then native.ui_message(form, t("factory_reset"), t("factory_reset_failed", err), "error") return end
+        if not ok then native.ui_message(form, t("factory_reset"), t("factory_reset_failed", require("yaca.failure").explain(t(tostring(err)), "\n\n")), "error") return end
         navigate("restart_now")
     end)
     spot_state()
@@ -1751,7 +1751,7 @@ function M.options(owner, settings, saved, navigate, restart_check)
             automatic = native.ui_checked(startup), sidebar = native.ui_checked(sidebar) })
         native.ui_text(sample, appearance.stamp(settings, os.time()))
         owner.invalid = not ok or not n
-        native.ui_text(note, ok and t(n and "recent_hint" or "bad_count") or tostring(err))
+        kit.verdict(note, t(n and "recent_hint" or "bad_count"), not ok and err or nil)
         if not ok then native.ui_checked(icon, settings.tray) end
         if before ~= settings.tray or language ~= settings.language or clock12 ~= settings.clock12 then
             local w, h = native.ui_size(form)
@@ -2019,7 +2019,7 @@ function M.modes(owner, settings, saved)
         owner.invalid = not ok or not changes.review_seconds
         native.ui_flag(range, changes.review_seconds and 0 or 1)
         native.ui_flag(note, owner.invalid and 1 or 0)
-        native.ui_text(note, ok and t(changes.review_seconds and "scope_note" or "review_invalid") or tostring(err))
+        kit.verdict(note, t(changes.review_seconds and "scope_note" or "review_invalid"), not ok and err or nil)
         if ok then saved() end
     end
     kit.on(up, "click", move)

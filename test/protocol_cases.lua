@@ -189,7 +189,8 @@ test("answers that are no model replies", function()
             ["write failed (Windows error 5): x"] = "fail_access",
             ["replace failed (Windows error 5): x (the file is marked read-only)"] = "fail_readonly", ["write failed (Windows error 32): x"] = "fail_locked",
             ["write failed (Windows error 112): x"] = "fail_full", ["open failed (Windows error 53): x"] = "fail_gone",
-            ["open failed (Windows error 2): x"] = "fail_missing" }) do
+            ["open failed (Windows error 2): x"] = "fail_missing",
+            ["config.ini changed. Reopen yaca before saving settings."] = "fail_changed" }) do
             equal(failure.cause(text), t(key), text)
             equal(failure.explain(text, "\n"), t(key) .. "\n" .. t("fail_detail", text), text)
         end

@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-30
+Date: 2027-01-01
 File: prompt.lua
 Description: Builds the agent's system prompt. Parts that stay the same for the whole run come first (role, approach, standing rules, this computer), so requests share a cacheable prefix; the workspace, date, project instructions and tool policy follow.
 ]]
@@ -226,6 +226,22 @@ function M.instructions(workspace, data_dir, budget, mask)
     return table.concat(sections, "\n\n"), #notices > 0 and table.concat(notices, ", ") or nil
 end
 
+-- Name the C# compiler that comes with Windows and .NET. Without this a model that is to write a program spends its first
+-- steps on a search, and then uses features of the language that this compiler does not know.
+--@param info table Windows version. Before Vista there is only .NET 4.0, which has version 4 of the language.
+--@return string|nil Sentence with the path, nil when there is no such compiler.
+local function compiler(info)
+    local folder = (native.env_get("SystemRoot") or "C:\\Windows") .. "\\Microsoft.NET\\Framework\\"
+    for _, row in ipairs({ { "v4.0.30319", info.major < 6 and 4 or 5, "no $ strings, ?., local functions or inline out variables" }, { "v3.5", 3, "no optional arguments or async" },
+        { "v2.0.50727", 2, "no var, lambdas or LINQ" } }) do
+        local path = folder .. row[1] .. "\\csc.exe"
+        if native.fs_stat(path) then
+            return ("Programs can be built here without installing anything: %s compiles C# up to version %d (%s), Windows Forms included.")
+                :format(path, row[2], row[3])
+        end
+    end
+end
+
 -- Describe this computer so the advice fits it: the Windows generation, the shells present, memory and
 -- the ANSI code page. It is computed once per run and stays identical across requests.
 --@param info table sys_info() result.
@@ -356,6 +372,7 @@ function M.guidance(context, info)
             .. (enabled.exec and " exec takes cmd.exe syntax. A nonzero exit code can simply mean no match, as with findstr." or "")
             .. (enabled.powershell and " Starting PowerShell takes a second or more on an old computer, so put related checks into one command." or "")
     end
+    if enabled.exec and enabled.write then notes[#notes + 1] = compiler(info) end
     for _, note in ipairs(powershell_notes(enabled, version, info, modules)) do notes[#notes + 1] = note end
     if enabled.yaca then
         notes[#notes + 1] = "The yaca tool reads and controls this program: action=status describes this chat, action=help lists the actions. Do not read its config.ini or other chats instead. Change the interface only when the user asks, and never your own permissions."

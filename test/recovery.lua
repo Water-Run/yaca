@@ -266,6 +266,33 @@ f.case("Settings held by another program", function(root, data)
     assert(not native.fs_stat(data .. "\\Archive"), "settings were moved")
 end)
 
+-- A change that cannot be saved says why in words, on the page where it was made, and can be repeated.
+--@param root string Disposable application copy.
+--@param data string Fixture data directory.
+--@return nil No return value.
+--@effect Marks the generated settings read-only during one change.
+--@error Raises on a bare Windows error, a changed file or a second change that is not saved.
+f.case("Settings marked read-only", function(root, data)
+    f.configure(data, f.wire.listen())
+    i18n.choose("en", 0)
+    local path = data .. "\\config.ini"
+    f.start(root, root)
+    local main = f.control(nil, nil, "New chat  -  yaca")
+    f.menu(main, 1011)
+    local box = f.control(main, "Button", i18n.t("confirm_yolo"))
+    local good = assert(native.fs_read(path))
+    mark(path, "+")
+    f.click(main, i18n.t("confirm_yolo"))
+    f.control(main, "Static", i18n.t("setting_unsaved", i18n.t("fail_readonly")))
+    assert(native.fs_read(path) == good)
+    mark(path, "-")
+    f.click(main, i18n.t("confirm_yolo"))
+    f.control(main, "Static", i18n.t("scope_note"))
+    assert(op(box, "exists"))
+    op(main, "close")
+    f.exit(0)
+end)
+
 -- A conversation that is open elsewhere, or empty, needs no repair by the model. A read-only one says so at once.
 --@param root string Disposable application copy.
 --@param data string Fixture data directory.

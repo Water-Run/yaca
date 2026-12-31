@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-30
+Date: 2027-01-01
 File: terminal.lua
 Description: Manual, local line terminal with one persistent process per selected Windows interpreter. No commands or output are added to a model session or saved to disk.
 ]]
@@ -245,7 +245,7 @@ function M.create(owner, form, app, names, installed)
         local options = row.marker and (' /D /Q /K "prompt ' .. row.marker .. '"') or " -NoLogo -NoProfile -NoExit -Command -"
         row.cwd = app.workspace
         local id, reason, root = native.proc_start('"' .. tools.system_path(path) .. '"' .. options, row.cwd, nil, true, not row.marker)
-        if not id then append(row, tostring(reason) .. "\n", ink.red) return false end
+        if not id then append(row, require("yaca.failure").explain(reason) .. "\n", ink.red) return false end
         row.id = id
         if reason then append(row, t("terminal_letter", reason, root) .. "\n") end
         -- Deliver process notifications only while this session owns the same numeric id.
@@ -298,7 +298,7 @@ function M.create(owner, form, app, names, installed)
         end
         if not row.id and not launch(row) then return end
         local ok, reason = native.proc_write(row.id, bytes .. "\r\n")
-        if not ok then append(row, tostring(reason) .. "\n", ink.red) return end
+        if not ok then append(row, require("yaca.failure").explain(reason) .. "\n", ink.red) return end
         row.writing = true
         flush(row, true)
         native.ui_terminal(console, "edit", "")

@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-29
+Date: 2027-01-01
 File: desktop.lua
 Description: Offline desktop preference, command, provider, release catalog, append-only log and background XML mirror tests, using only disposable folders and the Lua host.
 ]]
@@ -1260,6 +1260,11 @@ test("tool-aware Windows prompt", function()
     assert(not modern:find("Get-WmiObject", 1, true) and not modern:find("Legacy Windows", 1, true)
         and not modern:find("Missing here", 1, true))
     assert(modern:find("5.1", 1, true) and modern:find("-Encoding 936", 1, true))
+    -- The compiler is named only where commands can run and files can be written, with what this version of C# lacks.
+    local framework = native.env_get("SystemRoot") .. "\\Microsoft.NET\\Framework\\v4.0.30319\\csc.exe"
+    local maker = prompt.guidance({ definitions = { { name = "exec" }, { name = "write" } } }, legacy)
+    equal(maker:find(framework .. " compiles C# up to version 5 (no $ strings", 1, true) ~= nil, native.fs_stat(framework) ~= nil)
+    assert(not prompt.guidance({ definitions = { { name = "exec" } } }, legacy):find("compiles C#", 1, true))
     -- A rule about a tool is left out together with that tool.
     local context = { workspace = "C:\\work", data_dir = "C:\\none", permission = "readonly", definitions = { { name = "read" } } }
     assert(not prompt.build(context):find("automatic variables", 1, true))

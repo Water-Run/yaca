@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-30
+Date: 2027-01-01
 File: source.lua
 Description: Unicode source buffer with lossless text conversion, delayed syntax coloring, conflict checks and native open and save dialogs, used by the Lua page; the text viewer reuses its lexer.
 ]]
@@ -9,6 +9,7 @@ local native = require("yaca.native")
 local kit = require("yaca.ui.kit")
 local ink = require("yaca.ui.ink")
 local util = require("yaca.util")
+local fsx = require("yaca.fsx")
 local sched = require("yaca.sched")
 local t = require("yaca.i18n").t
 local M = { limit = 2097152 }
@@ -38,7 +39,7 @@ function M.write(state, path, text)
     local same = state.path and state.path:lower() == path:lower()
     local entry = native.fs_stat(path)
     if entry and (entry.reparse or entry.dir) then return nil, "code_conflict" end
-    if same and (not entry or native.fs_read(path, M.limit + 1) ~= state.raw) then return nil, "code_conflict" end
+    if same and (not entry or native.fs_read(path, M.limit + 1) ~= state.raw) then return nil, fsx.differs(path, "code_conflict") end
     local bytes = text:gsub("\n", state.newline or "\r\n")
     if same and text == state.text then bytes = state.raw
     elseif same then bytes = codec.encode(bytes, state.encoding) end

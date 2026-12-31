@@ -1135,7 +1135,7 @@ local function present_session(app, id, issuer, session, err)
             unreadable(app, path, tostring(err))
             return
         end
-        native.ui_message(app.root, t("open_title"), t("xml_error", "CONTEXT\\" .. id .. ".xml", tostring(err)), "error")
+        native.ui_message(app.root, t("open_title"), t("xml_error", "CONTEXT\\" .. id .. ".xml", failure.explain(err, "\n\n")), "error")
         return
     end
     if issuer then
@@ -1669,7 +1669,7 @@ local function on_menu(app, id)
                 local active_chat = current(app)
                 if active_chat and active_chat.window then native.ui_text(active_chat.window.status, t("config_adopted")) end
             elseif problem and problem ~= app.config_problem then
-                native.ui_message(owner, t("open_config"), t("config_rejected", t(tostring(problem))), "warning")
+                native.ui_message(owner, t("open_config"), t("config_rejected", failure.explain(t(tostring(problem)), "\n\n")), "warning")
             end
             app.config_problem = problem
             if not app.quitting and util.elapsed_ms(started, native.now_ms()) < 30 * 60 * 1000 then
@@ -2366,7 +2366,7 @@ function M.start(argv)
         settings, reason, conflicts = read_settings(data_dir, argv[1])
     end
     if not settings then
-        if reason and argv[1] ~= "--selftest" then native.ui_message(0, t("recover_title"), t("recover_error", tostring(reason)), "error") end
+        if reason and argv[1] ~= "--selftest" then native.ui_message(0, t("recover_title"), t("recover_error", failure.explain(reason, "\n\n")), "error") end
         return nil
     end
     media.activate(settings)
@@ -2545,9 +2545,10 @@ function M.start(argv)
         if item.detached then app.relocate(item.workspace, item.id) return end
         local chat = opened(app, item.id)
         if not chat and not expected then
-            expected = sessions.prepare_delete(settings.data_dir, item)
+            local reason
+            expected, reason = sessions.prepare_delete(settings.data_dir, item)
             if not expected then
-                native.ui_message(app.root, t("rename_chat"), t("rename_changed"), "error")
+                kit.failed(app.root, t("rename_chat"), reason == "delete_changed" and "rename_changed" or reason)
                 navigation.refresh(app)
                 return
             end
@@ -2697,7 +2698,7 @@ function M.start(argv)
         -- The registered group leaves out archived chats, which share the folder and its fate.
         local selected, reason = sessions.prepare_workspace(settings.data_dir, group.path, app.catalog, destination ~= nil)
         if not selected then
-            native.ui_message(app.root, title, t(reason), "error")
+            kit.failed(app.root, title, reason)
             navigation.refresh(app)
             return false
         end
@@ -2824,7 +2825,7 @@ function M.start(argv)
             ok, err = sessions.delete(settings.data_dir, selected)
         end
         if not ok then
-            native.ui_message(app.root, t("delete"), t(err or "delete_changed"), "error")
+            kit.failed(app.root, t("delete"), err or "delete_changed")
             navigation.refresh(app)
             return
         end

@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-30
+Date: 2027-01-01
 File: kit.lua
 Description: Small layer over the native window functions: event handler registration per window handle, modal dialog bookkeeping and DPI-scaled layout helpers.
 ]]
@@ -29,6 +29,23 @@ local sched = require("yaca.sched")
 --@effect Opens a modal message box. The original error follows the explanation.
 function M.failed(owner, title, err)
     return native.ui_message(owner, title, require("yaca.failure").explain(t(tostring(err)), "\n\n"), "error")
+end
+
+-- Show in a label of a settings page whether a change was saved.
+--@param label integer Label of the page.
+--@param text string Localized text after a success.
+--@param err any Message key, localized text or original error, nil after a success.
+--@return nil No return value.
+--@effect A failure says that the setting was not saved, why, and what helps. The original error stands in the hint of the label.
+function M.verdict(label, text, err)
+    if err then
+        local message, failure = t(tostring(err)), require("yaca.failure")
+        native.ui_text(label, t("setting_unsaved", failure.cause(message) or message))
+        native.ui_tip(label, t("setting_unsaved", failure.explain(message, "\n\n")))
+    else
+        native.ui_text(label, text)
+        native.ui_tip(label, text)
+    end
 end
 
 -- Tell a programmatic action to wait for the user instead of addressing a modal surface.

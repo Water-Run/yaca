@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-30
+Date: 2027-01-01
 File: tool_process.lua
 Description: Exercise regular expression search, command validation, bounded process output, metadata of edited files and the independent review request on a real event loop, in a disposable directory without network access.
 ]]
@@ -819,6 +819,8 @@ test("native shell and plain output", function()
         assert(native.now_ms() - began < 15000, "the crash was held up")
         equal(tools.exit_status(3), "[exit code 3]")
         assert(tools.exit_status(-1073741515):find("a DLL is missing", 1, true))
+        local broken = tools.exit_status(-1073741510)
+        assert(broken:find("0xC000013A", 1, true) and broken:find("Ctrl+C", 1, true) and not broken:find("Windows shows", 1, true), broken)
         context.shells = tools.shells(true)
         if context.shells.powershell then
             local line = ("word "):rep(36) .. "end"

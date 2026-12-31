@@ -8,6 +8,7 @@ Description: Private XML contexts in a mirror of the workspace under __yaca__\CO
 local native = require("yaca.native")
 local media = require("yaca.media")
 local util = require("yaca.util")
+local fsx = require("yaca.fsx")
 local context = require("yaca.context")
 local xml = require("yaca.xml")
 local sched = require("yaca.sched")
@@ -287,8 +288,8 @@ end
 function M.prepare_workspace(directory, workspace, list, relocating)
     local rows = M.in_folder(list, workspace)
     for i, item in ipairs(rows) do
-        local selection = M.prepare_delete(directory, item, relocating and item.detached)
-        if not selection then return nil, "workspace_changed" end
+        local selection, reason = M.prepare_delete(directory, item, relocating and item.detached)
+        if not selection then return nil, reason == "delete_changed" and "workspace_changed" or reason end
         selection.hash = item.hash
         rows[i] = selection
     end
@@ -319,8 +320,9 @@ local function retire_workspace(directory, workspace, expected, destination)
     for _, item in ipairs(expected) do
         local source = detached and M.detached(item.id) or M.location(item.id)
         if not source or source:lower() ~= workspace:lower() or confirmed[item.id] then return nil, "workspace_changed" end
-        local snapshot = item.selection and item or M.prepare_delete(directory, item, detached)
-        if not snapshot then return nil, "workspace_changed" end
+        local snapshot, reason = item, nil
+        if not item.selection then snapshot, reason = M.prepare_delete(directory, item, detached) end
+        if not snapshot then return nil, reason == "delete_changed" and "workspace_changed" or reason end
         confirmed[item.id] = snapshot
     end
     -- Restore already staged files if the catalog changes before publication.
@@ -352,7 +354,7 @@ local function retire_workspace(directory, workspace, expected, destination)
                 if not item or entry.reparse or item.stamp ~= entry.stamp or item.size ~= entry.size
                     or not native.fs_check_revision(path, item.revision, item.selection) then
                     catalog[path] = nil
-                    return nil, "workspace_changed"
+                    return nil, fsx.differs(path, "workspace_changed")
                 end
                 paths[#paths + 1], checks[path] = path, item
                 if item.stable then selected[item.hash] = path end
@@ -391,7 +393,7 @@ local function retire_workspace(directory, workspace, expected, destination)
             local function stage()
                 catalog[path] = nil
                 if not media.attached(directory) or not native.fs_check_revision(path, check.revision, check.selection) then
-                    return nil, "workspace_changed"
+                    return nil, fsx.differs(path, "workspace_changed")
                 end
                 local renamed, failure = native.fs_rename(path, staging)
                 if not renamed then return nil, failure end
@@ -575,16 +577,16 @@ function M.save(data_dir, session, requested, background, expected)
         if expected then
             if not native.fs_check_revision(prior, expected.revision, expected.selection) then
                 catalog[prior] = nil
-                return nil, "rename_changed"
+                return nil, fsx.differs(prior, "rename_changed")
             end
         elseif generation > 1 and requested then
             local digest, original = native.fs_snapshot(prior)
-            if not digest or digest ~= session.revision then return nil, "rename_changed" end
+            if not digest or digest ~= session.revision then return nil, fsx.differs(prior, "rename_changed") end
             selection = original
         elseif generation > 1 then
             local success, _, previous = pcall(xml.read, prior, true)
             if not success or previous ~= session.revision then
-                return nil, "Context changed or was removed. Reopen it before continuing."
+                return nil, fsx.differs(prior, "Context changed or was removed. Reopen it before continuing.")
             end
         end
         local candidate, serial = name, 1
@@ -609,7 +611,7 @@ function M.save(data_dir, session, requested, background, expected)
         local stage = prior .. ".rename-" .. util.hex(native.random_bytes(8))
         if not selection or not native.fs_check_revision(prior, session.revision, selection) then
             catalog[prior] = nil
-            return nil, "rename_changed"
+            return nil, fsx.differs(prior, "rename_changed")
         end
         local staged, why = native.fs_rename(prior, stage)
         if not staged then return nil, why end
@@ -877,17 +879,17 @@ function M.prepare_delete(data_dir, item, detached)
     local head, size, identity, stamp = native.fs_read_at(path, 0, 8192)
     if not head or not identity or identity ~= item.identity or stamp ~= item.stamp or size ~= item.size then
         catalog[path] = nil
-        return nil, "delete_changed"
+        return nil, fsx.differs(path, "delete_changed")
     end
     local ok, header = pcall(context.header, head)
     if ok ~= item.stable or ok and (header.hash ~= item.hash or header.generation ~= item.generation) then
         catalog[path] = nil
-        return nil, "delete_changed"
+        return nil, fsx.differs(path, "delete_changed")
     end
     local read, _, revision = pcall(xml.read, path, true)
     if not read or item.revision and item.revision ~= revision then
         catalog[path] = nil
-        return nil, "delete_changed"
+        return nil, fsx.differs(path, "delete_changed")
     end
     return { id = item.id, hash = ok and header.hash or nil, revision = revision, selection = identity .. stamp,
         stable = ok, generation = item.generation, stamp = stamp, size = size, detached = detached or nil }

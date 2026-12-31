@@ -1488,12 +1488,16 @@ local crashes = {
     [0xC0000139] = "It did not start: a DLL lacks a function it needs. The DLL has another version, or Windows is too old.",
     [0xC000007B] = "It did not start: a DLL is damaged or built for the other of 32 and 64 bits.",
     [0xC0000142] = "It did not start: a DLL failed to initialize.",
+    [0xE0434352] = "It ended itself after a .NET exception that it did not handle.",
 }
 
 -- Word the end of a command by its exit code.
 --@param code integer Exit code as the process returned it.
 --@return string Status line, with an explanation when Windows ended the program.
 function M.exit_status(code)
+    if code & 0xffffffff == 0xC000013A then
+        return ("[exit code %d = 0xC000013A. It was ended by Ctrl+C or Ctrl+Break, perhaps one that it sent to its own console.]"):format(code)
+    end
     local crash = crashes[code & 0xffffffff]
     return ("[exit code %d%s]"):format(code, crash and (" = 0x%X. %s Windows shows no message about this for commands run here.")
         :format(code & 0xffffffff, crash) or "")
