@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-30
+Date: 2026-12-31
 File: agent_loop.lua
 Description: Drives the actual agent scheduler, permission checks and on-disk sessions against deterministic model decisions, including interrupted and redirected turns.
 ]]
@@ -1348,7 +1348,7 @@ end)
 --@param none Uses a scripted refusal, a scripted summary and a synthetic long history.
 --@return nil No return value.
 --@effect Shortens the in-memory model view once and lowers the window for this conversation.
---@error Raises when the task stops at the refusal, asks twice or forgets the reported limit.
+--@error Raises when the task stops at the refusal, asks twice, forgets the reported limit or applies it to another model.
 test("agent recovers from a context overflow", function()
     local refusal = "HTTP 400: This model's maximum context length is 32768 tokens. However, your messages resulted in 40012 tokens."
     equal(model.overflow(refusal), 32768)
@@ -1369,6 +1369,18 @@ test("agent recovers from a context overflow", function()
     equal(agent.learned.window, 32768)
     assert(table.concat(agent.ui.notices, " "):find("window_reduced", 1, true))
     assert(requests[3].count < 13, "the retry sent the whole history again")
+    -- The reported limit stays in force: a growing conversation is summarized before the service has to refuse it again.
+    local long = { text = string.rep("answer ", 5400), tool_calls = {}, usage = { output = 9450 } }
+    agent.ui.notices, decisions, requests = {}, { long, long, long, reply(), reply() }, {}
+    for index = 1, 4 do assert(loop.submit(agent, "more " .. index), agent.ui.errors[1]) end
+    local said = table.concat(agent.ui.notices, " ")
+    assert(said:find("compacting_auto", 1, true) and not said:find("compacting_full", 1, true), "limit forgotten: " .. said)
+    assert(#requests == 5 and #agent.ui.errors == 0, #requests .. " requests")
+    -- It belongs to that model only. Another one uses the window of its own connection.
+    agent.settings.model = "roomier"
+    agent.ui.notices, decisions, requests = {}, { long, long, long, reply() }, {}
+    for index = 1, 4 do assert(loop.submit(agent, "again " .. index), agent.ui.errors[1]) end
+    assert(#requests == 4 and #agent.ui.errors == 0, #requests .. " requests: " .. table.concat(agent.ui.notices, " "))
     agent = fixture()
     decisions, requests = { { fail = refusal }, { fail = refusal } }, {}
     assert(loop.submit(agent, "short"))

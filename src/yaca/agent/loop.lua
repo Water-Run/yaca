@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-30
+Date: 2026-12-31
 File: loop.lua
 Description: The agent loop. One user message starts a turn in a coroutine: call the model, stream its reply, check permission for each tool call, run the tool, feed results back and repeat until the model answers without tools, the step limit is reached or the user stops it.
 ]]
@@ -72,9 +72,10 @@ function M.available(agent)
         and media.attached(agent.settings.data_dir, agent.settings.data_identity)
 end
 
--- Name the service and model a learned limit belongs to.
+-- Identify a connection by its address and model. A learned limit, a proven connection and the tasks that wait for the
+-- same model are all looked up by this one key.
 --@param settings table Live connection settings.
---@return string Key that changes when the user selects another connection.
+--@return string Key without the credential, which changes when the user selects another connection.
 local function route(settings)
     return tostring(settings.endpoint) .. "\n" .. tostring(settings.model)
 end
@@ -532,13 +533,6 @@ local worked = {}
 --@metatable active Agents that have run a task and may be using a connection now.
 --@field __mode string Fixed "k": a closed conversation is released together with its agent.
 local active = setmetatable({}, { __mode = "k" })
-
--- Identify a connection by its address and model.
---@param settings table Protocol settings.
---@return string Key without the credential.
-local function route(settings)
-    return tostring(settings.endpoint) .. "|" .. tostring(settings.model)
-end
 
 -- Count the other tasks that wait for the same model. A service on the user's own computer answers one after another.
 --@param agent table Agent that is waiting.
