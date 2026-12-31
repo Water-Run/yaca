@@ -62,6 +62,7 @@
 - 安装后复查：`sessions.list` 仍为 **13 段对话、1810 条消息**（与替换前一致）；主连接（`Qwen3.8-Flash-Next-oQ8e-mtp`）与 2 个备选连接配置不变；在这份桌面程序上跑 `--selftest-core` 退出码 0、报告 `result=PASS`。另在 Server 2008 / Windows 10 上过的是完整包自检 `legacy-package`。
 - 平板使用方式提示给使用者：按 `F1` 打开内置手册，**入门**第 1 章插图上方是新增的平板示例段，第 13 章末尾是 Linux Do 友链；内置手册与仓库 README 均无状态字段。
 - 临时部署脚本、草稿临时文件、`askpass.sh`（本机和 Mac 上的副本）以及桌面纯文案临时文件夹 `yaca-文案` 均已删除。平板上的 `LightProxy` 与系统代理保持原样运行。
+- **Server 2008 同步推送副本**：随后按使用者“2008 也推送一下”的要求，把同一份 `0826b2f3…`（7,182,336 字节）从 Server 2008 的 `dist` 暂存目录 `C:\yr1226\u\build\release\v1.0\yaca.exe` 原样复制到桌面新建的独立便携目录 `C:\Users\Administrator\Desktop\yaca-1.0-0826b2f3\yaca.exe`（复制后 SHA-256 复核一致，未覆盖桌面上任何旧测试目录）。在这份文件上 `--selftest-core` 退出码 0、`result=PASS`，并已在已登录的桌面会话（Session 1）中启动运行（启动时新建了同目录下的 `__yaca__`，因此该副本是全新配置，模型连接需在设置中填写）。
 
 ## 2026-12-30　平板验收与当天杀毒核对
 
