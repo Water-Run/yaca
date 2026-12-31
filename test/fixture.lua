@@ -434,7 +434,7 @@ end
 --@return integer Selectable topics, excluding the two group headings.
 --@error Raises when the manual cannot be read from the repository root.
 function M.guide_topics(language)
-    local file = assert(io.open(language == "zh" and "README-zh.rst" or "README.rst", "rb"))
+    local file = assert(io.open("docs/manual/" .. (language == "zh" and "zh" or "en") .. ".rst", "rb"))
     local text = file:read("a"):gsub("\r\n", "\n")
     file:close()
     local count, previous = 0, nil

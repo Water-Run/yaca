@@ -14,7 +14,7 @@
 
 ## 构建与核对
 
-1. 同步两份 README、第三方说明、应用常量、HTTP User-Agent、RC 和 manifest。
+1. 同步应用常量、HTTP User-Agent、RC 和 manifest 中的版本，核对两份 README、手册和第三方说明的内容。
    核对第三方组件、修改补丁及源码对应关系。未完成目标验证时保留未发布状态。
 2. 运行 `lua55 tools/build.lua dist`。脚本用锁定版本的 LuaInstaller 打包，检查各处版本和 PE 头，暂存
    `build/release/v1.0/yaca.exe` 和目录外的 `build/release/v1.0.md`。

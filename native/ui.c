@@ -9151,7 +9151,7 @@ static int l_ui_picture(lua_State *L)
   return 1;
 }
 
-/* Lua: ui_manual(zh) obtains the embedded release manual without network or disk access.
+/* Lua: ui_manual(zh) obtains the embedded manual or the notices without network or disk access.
  * @param L lua_State* Boolean choosing the Chinese edition.
  * @return int result Complete UTF-8 source or an empty string in a test host without resources.
  * @ownership The executable owns the resource for the process lifetime. Lua receives a copy.

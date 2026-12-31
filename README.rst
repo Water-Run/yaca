@@ -1,5 +1,5 @@
-yaca 1.0
-========
+yaca
+====
 
 .. image:: logo.svg
    :alt: yaca logo, a Lua-blue planet and its satellite looking at each other
@@ -1378,11 +1378,11 @@ save yourself the trouble. An offline manual is built into ``yaca.exe``.
 Press ``F1`` or choose **Help > Getting started** to open it. It needs
 neither an internet connection nor a model.
 
-The manual has two parts. **Basics** has the same content as this
-document, with a still picture in place of the opening recording.
-**Advanced** has 19 topics, including a routine for on-site work,
-working on older Windows, long conversations, tool and permission rules,
-the ``config.ini`` reference, command-line options and troubleshooting.
+The manual has two parts. **Basics** covers setup and
+everyday use, with pictures. **Advanced** has 19 topics, including a
+routine for on-site work, working on older Windows, long conversations,
+tool and permission rules, the ``config.ini`` reference, command-line
+options and troubleshooting.
 
 .. image:: docs/screens/en/guide.png
    :alt: Working on older Windows in the Advanced part of the built-in guide
@@ -1408,8 +1408,8 @@ unpacked at run time.
 
 On Windows you'll need Git for Windows, Lua 5.5 and the MSYS2 packages
 ``mingw-w64-i686-gcc`` and ``mingw-w64-i686-binutils``. The build script
-downloads and verifies LuaInstaller 1.9.2 and the library sources,
-including the MinGW-w64 runtime sources used for older processors.
+downloads and verifies LuaInstaller and the library sources, including
+the MinGW-w64 runtime sources used for older processors.
 
 Run these two commands in the repository root.
 
@@ -1420,7 +1420,8 @@ Run these two commands in the repository root.
 
 The first compiles and packages ``build\out\yaca.exe``, and the second
 runs the unit tests. For a release, ``lua55 tools\build.lua dist``
-packages in the same way and produces ``build\release\v1.0\yaca.exe``.
+packages in the same way and puts the result into a folder of
+``build\release`` named after the version.
 
 
 13. License and credits

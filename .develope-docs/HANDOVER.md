@@ -52,7 +52,7 @@
    数据见 STATUS 最上方）：PowerShell 调用由 33 次降到 21 次，用时 827→811 秒，各一次，只能说明方向；答复按 3 个主因加简短补充组织。
    但实测最快一次 PowerShell 为 2.14 秒，低于 4 秒阈值，慢启动提醒未出现，仍只有单元测试。
 2. **风格的测量样本小。** 每种组合 2 至 4 次，用 `test/styles.lua` 可以继续加。改动 `agent/prompt.lua` 的风格文字后应重跑，
-   并同时更新设置页、`settings_book.lua` 和两份 README 的说明。
+   并同时更新设置页、`settings_book.lua`、手册 `docs/manual/` 和两份 README 的说明。
 3. **联网次数提醒没有实测。** 一个任务读网页的脚本到 20 次，以及此后每 15 次，会提醒模型够用就作答。只有单元测试。
 4. **公司代理的 Kerberos 登录没有实测。** 没有域环境。NTLM 由测试程序扮演代理核对过，走的是同一段代码。
 
@@ -78,7 +78,7 @@
 
 1. 使用者能直接看到的缺陷，先写会失败的检查，再改。
 2. 开发机上交叉编译测试宿主并跑注释检查（`tools/cross.lua`，见 [BUILD.md](BUILD.md)）。`yaca.exe` 只能在 Windows 上打包。
-3. 界面有变化时，在 Server 2008 上重拍受影响的图。`docs/images` 和两份 README 编在程序内，改了要重新打包。
+3. 界面有变化时，在 Server 2008 上重拍受影响的图。`docs/images` 和手册 `docs/manual/` 编在程序内，改了要重新打包。README 不编进程序。
 4. 打包，在 Server 2008 和 Windows 10 上用同一份文件跑完整回归和 `extended`。
 5. 在 STATUS.md 记下 SHA-256、报告编号和未覆盖的部分，然后提交。
 

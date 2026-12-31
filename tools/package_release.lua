@@ -20,20 +20,18 @@ local function read(path)
     return data
 end
 
--- Ensure both guides, the component notices and all compiled metadata describe the same release.
+-- Take the version from the program and ensure that all compiled metadata describes the same release.
 --@param none Uses files under the repository root.
 --@return string Version without a leading tag prefix.
 --@error Rejects malformed, noncanonical or inconsistent release versions.
 local function check_version()
-    local version = assert(read("README.rst"):match("^yaca (%d+%.%d+)[\r\n]"), "Invalid version")
+    local version = assert(read("src/yaca/app.lua"):match('M%.VERSION = "([%d.]+)"'), "Invalid version")
+    assert(version:match("^%d+%.%d+$"), "Invalid version")
     for part in version:gmatch("%d+") do
         assert(#part <= 5 and tonumber(part) <= 65535 and tostring(tonumber(part)) == part, "Invalid version component")
     end
     local number = version:gsub("%.", ",") .. ",0,0"
-    assert(read("README-zh.rst"):match("^yaca (%d+%.%d+)[\r\n]") == version, "README version mismatch")
     local checks = {
-        ["THIRD_PARTY_NOTICES.rst"] = { "yaca " .. version .. ": Third-Party Notices" },
-        ["src/yaca/app.lua"] = { 'M.VERSION = "' .. version .. '"' },
         ["src/yaca/http.lua"] = { 'M.USER_AGENT = "yaca/' .. version .. '"' },
         ["native/yaca.manifest"] = { 'name="WaterRun.yaca" version="' .. version .. '.0.0"' },
         ["native/yaca.rc"] = { "FILEVERSION " .. number, "PRODUCTVERSION " .. number,
@@ -103,7 +101,9 @@ end
 --@error Rejects missing pictures, failed rendering and incomplete documents.
 local function manual()
     local output = "build/manual/Manual/"
-    local documents = { "README", "README-zh", "THIRD_PARTY_NOTICES" }
+    -- The names of the copies and their sources. Pictures of the manual are looked up beside the copy.
+    local documents = { { "en", "docs/manual/en.rst" }, { "zh", "docs/manual/zh.rst" },
+        { "THIRD_PARTY_NOTICES", "THIRD_PARTY_NOTICES.rst" } }
     local renderer = os.getenv("DOCUTILS") or "docutils"
     assert(renderer:match("^[%w%._:%-/\\]+$"), "set DOCUTILS to a CLI path without shell metacharacters")
     assert(fsx.mkdirs(output))
@@ -119,8 +119,9 @@ border:0; border-bottom:1px solid #e1e4ed; vertical-align:top } pre,blockquote,t
 pre,blockquote { margin:1em 0; padding:12px 16px; border-left:3px solid #2441af; overflow:auto }
 tt,pre {font-family:Consolas,monospace} tt { color:#006392 } .field-list {width:auto}
 ]]))
-    for _, name in ipairs(documents) do
-        local source = util.lf(read(name .. ".rst"))
+    for _, document in ipairs(documents) do
+        local name = document[1]
+        local source = util.lf(read(document[2])):gsub("(%.%. image:: )%.%./", "%1docs/")
         local html = source:gsub("logo%.svg", "logo.png")
         local lines, skipping = {}, false
         for _, line in ipairs(util.lines(source)) do
@@ -134,9 +135,9 @@ tt,pre {font-family:Consolas,monospace} tt { color:#006392 } .field-list {width:
         end
         local text = table.concat(lines, "\r\n") .. "\r\n"
         for _, reference in ipairs(documents) do
-            local pattern = util.escape_pattern(reference .. ".rst")
-            text = text:gsub(pattern, reference .. ".txt")
-            html = html:gsub(pattern, reference .. ".html")
+            local pattern = "<" .. util.escape_pattern(reference[1] .. ".rst") .. ">"
+            text = text:gsub(pattern, "<" .. reference[1] .. ".txt>")
+            html = html:gsub(pattern, "<" .. reference[1] .. ".html>")
         end
         assert(native.fs_write(output .. name .. ".txt", text))
         for image in html:gmatch("%.%. image:: (docs/[%w_/-]+%.png)") do

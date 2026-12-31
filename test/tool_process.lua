@@ -732,6 +732,16 @@ test("native shell and plain output", function()
         assert(text:find("cmd.exe fills in %yr_x% before", 1, true), text)
         text = tools.exec.run(context, { command = "set YR_X=5& call echo [%^YR_X%]" })
         assert(text:find("[5]", 1, true) and not text:find("fills in", 1, true), text)
+        -- What dir says of a closed folder is the same as for an absent name. An empty folder gets no remark.
+        local shut = util.join(context.workspace, "shut")
+        assert(native.fs_mkdir(shut))
+        local caution = "does not prove that a folder is empty"
+        text = tools.exec.run(context, { command = "dir /a shut" })
+        assert(not text:find(caution, 1, true), text)
+        text = tools.exec.run(context, { command = "dir /a shut\\absent" })
+        assert(text:find(caution, 1, true), text)
+        text = tools.exec.run(context, { command = "dir /a shut\\*.absent" })
+        assert(not text:find(caution, 1, true), text)
         -- Failures whose own message is missing or misleads.
         assert(native.fs_write(util.join(context.workspace, "notes.txt"), "Error 1\r\n"))
         for command, remark in pairs({ ["for %%f in (*.txt) do echo %%f"] = "In a command line it is %f.",

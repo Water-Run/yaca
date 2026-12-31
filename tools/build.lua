@@ -932,7 +932,7 @@ end
 --@error Exits the build on failure.
 local function main()
     if arg[1] == "clean" then
-        local version = read_file(ROOT .. "/README.rst"):match("^yaca (%d+%.%d+)[\r\n]")
+        local version = read_file(ROOT .. "/src/yaca/app.lua"):match('M%.VERSION = "(%d+%.%d+)"')
         for _, path in ipairs({ SRC, OBJ, PREFIX, GEN, BUILD .. "/tools" }) do rmtree(path) end
         remove_product(BUILD .. "/host/lua.exe")
         remove_product(BUILD .. "/host/display.exe")

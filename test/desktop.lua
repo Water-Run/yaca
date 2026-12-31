@@ -759,18 +759,69 @@ local function lines_starting(body, pattern)
     return count
 end
 
--- Check both published manuals, including the extra screenshots that stay out of the executable.
---@param none Uses the repository copies of the bilingual RST and their local illustrations.
+-- List the numbered headings and the pictures of a document in their order.
+--@param source string RST text with LF line ends.
+--@param folder string Path from the repository root to the document, with a trailing slash, or an empty string.
+--@return table Section numbers and pictures as "<group>/<name>", without the language.
+--@return table Section number of each picture by that name.
+--@error Rejects an absent or empty picture.
+local function outline(source, folder)
+    local lines, sequence, places, section = util.lines(source), {}, {}, nil
+    for i, line in ipairs(lines) do
+        -- A wrapped size such as 6.8 MB can also start a line. Only RST headings have a rule.
+        local rule = lines[i + 1] or ""
+        local number = rule:match("^~+$") and line:match("^(%d+%.%d+) ") or rule:match("^%-+$") and line:match("^(%d+)%. ")
+        if number then
+            section = number
+            sequence[#sequence + 1] = number
+        end
+        local path = line:match("^%.%. image:: (.+)$")
+        if path then
+            local group, name = path:match("(%a+)/%a%a/([%w_]+)%.png$")
+            if group then
+                sequence[#sequence + 1] = group .. "/" .. name
+                places[group .. "/" .. name] = section
+            end
+            local stat = assert(native.fs_stat(folder .. path), path)
+            assert(not stat.dir and stat.size > 0, path)
+        end
+    end
+    return sequence, places
+end
+
+-- The documents of the repository name no version of yaca. Only the program and its resources do.
+--@param none Uses both READMEs and the notices.
 --@return nil No return value.
---@effect Reads both handbooks and checks the referenced local files.
+--@effect Reads the documents and the pictures that they show.
+--@error Rejects a version number, a missing picture or editions with different sections and pictures.
+test("published documents without a version", function()
+    local reference
+    for _, path in ipairs({ "README.rst", "README-zh.rst", "THIRD_PARTY_NOTICES.rst" }) do
+        local file <close> = assert(io.open(path, "rb"))
+        local source = util.lf(file:read("a"))
+        assert(not source:lower():find("yaca[ /-]v?%d+%.%d") and not source:find("release[\\/]v%d"), path)
+        assert(source:find("^yaca[^%d\n]*\n==+\n"), path)
+        local sequence = table.concat(outline(source, ""), " ")
+        if path:find("README", 1, true) then
+            if reference then equal(sequence, reference) end
+            reference = sequence
+        end
+    end
+end)
+
+-- Check both editions of the built-in manual, including the extra screenshots that stay out of the executable.
+--@param none Uses the sources in docs/manual and their local illustrations.
+--@return nil No return value.
+--@effect Reads both editions and checks the referenced local files.
 --@error Rejects missing chapters, mismatched section numbers, misplaced figures or absent PNGs.
-test("bilingual README chapters and screenshots", function()
+test("bilingual manual chapters and screenshots", function()
     local guide = require("yaca.ui.help")
     local reference
     for _, lang in ipairs({ "zh", "en" }) do
-        local file <close> = assert(io.open(lang == "zh" and "README-zh.rst" or "README.rst", "rb"))
+        local file <close> = assert(io.open("docs/manual/" .. lang .. ".rst", "rb"))
         local source = util.lf(file:read("a"))
-        local chapters, sequence, pictures = guide.chapters(source), {}, 0
+        assert(not source:find("README", 1, true) and not source:lower():find("yaca v?%d+%.%d"))
+        local chapters, pictures = guide.chapters(source), 0
         equal(#chapters, 13)
         equal(chapters[11].title, lang == "zh" and "11. 内置手册" or "11. The built-in manual")
         assert(chapters[11].body:find("Sysnative", 1, true))
@@ -779,31 +830,12 @@ test("bilingual README chapters and screenshots", function()
             pictures = pictures + #chapter.figures
         end
         equal(pictures, 20)
-        local section, access, manual = nil, false, false
-        local lines = util.lines(source)
-        for i, line in ipairs(lines) do
-            -- A wrapped size such as 6.8 MB can also start a line. Only RST headings have a rule.
-            local rule = lines[i + 1] or ""
-            local number = rule:match("^~+$") and line:match("^(%d+%.%d+) ")
-                or rule:match("^%-+$") and line:match("^(%d+)%. ")
-            if number then
-                section = number
-                sequence[#sequence + 1] = number
-            end
-            local path = line:match("^%.%. image:: (.+)$")
-            if path then
-                local group, language, name = path:match("^docs/(%a+)/(%a+)/([%w_]+%.png)$")
-                if group then
-                    equal(language, lang)
-                    sequence[#sequence + 1] = group .. "/" .. name
-                    if section == "5.4" and name == "access.png" then access = true end
-                    if section == "11" and name == "guide.png" then manual = true end
-                end
-                local stat = assert(native.fs_stat(path), path)
-                assert(not stat.dir and stat.size > 0, path)
-            end
+        for path in source:gmatch("%.%. image:: ([^\n]+)") do
+            assert(path:find("^%.%./%a+/" .. lang .. "/") or path:find("^%.%./credits/"), path)
         end
-        assert(access and manual)
+        local sequence, places = outline(source, "docs/manual/")
+        equal(places["screens/access"], "5.4")
+        equal(places["screens/guide"], "11")
         local actual = table.concat(sequence, " ")
         if reference then equal(actual, reference) end
         reference = actual

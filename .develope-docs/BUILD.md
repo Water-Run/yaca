@@ -125,7 +125,7 @@ lua55 tools/build.lua dist
 命令先构建并审计，再用同一 32 位 Lua 宿主运行 `tools/package_release.lua`，
 核对版本、架构、GUI 子系统、输出目录及逐字节一致性。
 正式暂存和候选暂存都从 PE 资源读取文件版本、产品版本的数字和显示字符串，
-与两份 README、第三方说明、应用常量和资源源文件核对。版本不符时先重新构建。
+与 `src/yaca/app.lua` 的 `VERSION`、User-Agent、资源源文件和清单核对。用户文档不写版本号。版本不符时先重新构建。
 `build/release/v1.0/yaca.exe` 是唯一上传附件。目录外的
 `build/release/v1.0.md` 是包含字节数和 SHA-256 的发布说明草稿。
 程序版本与正式标签分别使用 `x.y` 和 `vx.y`。Windows 数字资源和清单
@@ -554,7 +554,7 @@ build\host\lua.exe -e "require('yaca.test').isolate('.')" test/manual_details.lu
 ```
 
 每种语言的 `stills` 中，`sounds.png` 放在 `docs/screens/<语言>/`，
-其余 20 张放在 `docs/images/<语言>/`，随 README 编进上手导引。
+其余 20 张放在 `docs/images/<语言>/`，由手册 `docs/manual/` 引用，编进上手导引。README 引用同一批图片。
 `details` 中的 20 张补图也放到 `docs/screens/<语言>/`，供仓库和离线 HTML 阅读。
 补图脚本的第三个参数是全新的示例目录，第四个参数可以单独选择
 `files`、`pages`、`chat`、`actions` 或 `guide`。管理员标记截图只在测试账户
@@ -611,10 +611,10 @@ GitHub 和离线 HTML，导引解析器只收 `docs/images/` 下的图。`tools/
 开发机的 PATH 后运行：
 
 ```sh
-for f in README README-zh THIRD_PARTY_NOTICES; do
+for f in README README-zh THIRD_PARTY_NOTICES docs/manual/zh docs/manual/en; do
     docutils --writer=html4 --halt=warning \
         --no-file-insertion --no-raw --syntax-highlight=none \
-        $f.rst <临时目录>/$f.html
+        $f.rst <临时目录>/$(basename $f).html
 done
 ```
 

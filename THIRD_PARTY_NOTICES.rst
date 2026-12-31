@@ -1,5 +1,5 @@
-yaca 1.0: Third-Party Notices
-=============================
+yaca: Third-Party Notices
+=========================
 
 .. image:: logo.svg
    :alt: yaca logo

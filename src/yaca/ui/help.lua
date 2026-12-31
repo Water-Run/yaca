@@ -22,7 +22,7 @@ local illustrations = { "main", "start", "updates", "connection", "connections",
 local recordings = { task = "main" }
 
 -- Convert the numbered sections of the bundled manual to Markdown, keeping images in source order.
---@param text string Release manual source in UTF-8.
+--@param text string Source of the manual, docs/manual/<language>.rst, in UTF-8.
 --@return table Ordered chapters with a title and locally formatted text.
 function M.chapters(text)
     local lines, pages = util.lines(util.lf(text)), {}
@@ -50,8 +50,8 @@ function M.chapters(text)
                 end
             elseif line:match("^%.%. image::") then
                 -- Only the still illustrations are packaged. Recordings without a matching still stay online.
-                local name = line:match("docs/images/%a+/([%w_]+)%.png$")
-                    or recordings[line:match("docs/motion/%a+/([%w_]+)%.png$") or ""]
+                local name = line:match("%.%./images/%a+/([%w_]+)%.png$")
+                    or recordings[line:match("%.%./motion/%a+/([%w_]+)%.png$") or ""]
                 if name then
                     local caption = next_line:match(":alt: (.*)") or name
                     page.figures[#page.figures + 1] = { name = name, label = caption }

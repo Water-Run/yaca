@@ -1,5 +1,5 @@
-yaca 1.0
-========
+yaca
+====
 
 .. image:: logo.svg
    :alt: yaca 标志，Lua 蓝色的行星与卫星彼此相望
@@ -889,7 +889,7 @@ U 盘在家里是 ``E:``，到了现场成了 ``F:``，这倒不要紧。数据�
 
 如果你正打算把这份 README 也拷到 U 盘里，倒是可以省了。``yaca.exe`` 内置了离线手册，按 ``F1`` 或选 **帮助 > 上手导引** 打开。查阅手册不需要联网，也不需要先配置模型。
 
-手册分为两部分。**入门** 与本文内容相同，开头的录像换成了静态图。**进阶** 有 19 个专题，包括现场排障的工作顺序、在旧版 Windows 上工作、长对话的处理、工具与权限规则、``config.ini`` 参考、命令行参数和排错。
+手册分为两部分。**入门** 从安装、配置写到日常使用，配有插图。**进阶** 有 19 个专题，包括现场排障的工作顺序、在旧版 Windows 上工作、长对话的处理、工具与权限规则、``config.ini`` 参考、命令行参数和排错。
 
 .. image:: docs/screens/zh/guide.png
    :alt: 上手导引的进阶目录和“在旧版 Windows 上工作”一节
@@ -905,7 +905,7 @@ U 盘在家里是 ``E:``，到了现场成了 ``F:``，这倒不要紧。数据�
 
 yaca 用 `LuaInstaller`_ 打包。C 代码先编译成静态库，再由 LuaInstaller 把它与 ``src`` 目录中的 Lua 代码、Lua 解释器打包成单个 ``yaca.exe``，运行时不解包。
 
-在 Windows 上准备好 Git for Windows、Lua 5.5 和 MSYS2 的 ``mingw-w64-i686-gcc`` 与 ``mingw-w64-i686-binutils``。构建脚本自动下载并核对 LuaInstaller 1.9.2 和各库的源码，包括用于兼容旧处理器的 MinGW-w64 运行库源码。
+在 Windows 上准备好 Git for Windows、Lua 5.5 和 MSYS2 的 ``mingw-w64-i686-gcc`` 与 ``mingw-w64-i686-binutils``。构建脚本自动下载并核对 LuaInstaller 和各库的源码，包括用于兼容旧处理器的 MinGW-w64 运行库源码。
 
 在仓库根目录运行以下两条命令。
 
@@ -914,7 +914,7 @@ yaca 用 `LuaInstaller`_ 打包。C 代码先编译成静态库，再由 LuaInst
    lua55 tools\build.lua
    build\host\lua.exe test\run.lua
 
-第一条编译并打包，生成 ``build\out\yaca.exe``。第二条运行单元测试。发行时运行 ``lua55 tools\build.lua dist``，用同样的方式打包，得到 ``build\release\v1.0\yaca.exe``。
+第一条编译并打包，生成 ``build\out\yaca.exe``。第二条运行单元测试。发行时运行 ``lua55 tools\build.lua dist``，用同样的方式打包，结果放在 ``build\release`` 中以版本号命名的文件夹里。
 
 
 13. 许可与致谢

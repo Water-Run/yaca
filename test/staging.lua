@@ -24,11 +24,11 @@ f.case("Candidate version guard", function(root, data)
     local digest = util.hex(native.sha256(binary)):lower()
     assert(fs.mkdirs(root .. "\\build\\candidate"))
     assert(native.fs_write(root .. "\\build\\candidate\\yaca.exe", binary, true))
-    local actual = assert(native.fs_read("README.rst"):match("^yaca (%d+%.%d+)"))
+    local actual = assert(native.fs_read("src/yaca/app.lua"):match('M%.VERSION = "(%d+%.%d+)"'))
     local other = actual == "1.1" and "1.2" or "1.1"
     local pattern = util.escape_pattern(actual)
     for _, version in ipairs({actual, other}) do
-        for _, path in ipairs({"README.rst", "README-zh.rst", "THIRD_PARTY_NOTICES.rst", "src/yaca/app.lua",
+        for _, path in ipairs({"src/yaca/app.lua",
             "src/yaca/http.lua", "native/yaca.rc", "native/yaca.manifest", "src/yaca/fsx.lua", "src/yaca/util.lua",
             "src/yaca/text.lua", "src/yaca/agent/scriptlib/pe.lua", "tools/package_release.lua"}) do
             local src = assert(native.fs_read(path))
@@ -44,7 +44,7 @@ f.case("Candidate version guard", function(root, data)
                     src = src:gsub('M.VERSION = "' .. pattern .. '"', 'M.VERSION = "' .. version .. '"')
                 elseif path == "src/yaca/http.lua" then
                     src = src:gsub('yaca/' .. pattern, 'yaca/' .. version)
-                elseif path:match("%.rst$") then src = src:gsub("^yaca " .. pattern, "yaca " .. version) end
+                end
             end
             assert(native.fs_write(target, src))
         end

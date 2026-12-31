@@ -1568,6 +1568,9 @@ local function paused(output)
     return false
 end
 
+-- What dir says when it finds nothing or may not look, in the languages of yaca and traditional Chinese.
+local ABSENT = { "File Not Found", "找不到文件", "找不到檔案" }
+
 -- Commands inside cmd.exe that take everything after a slash for an option.
 local BUILTIN = { "type", "dir", "del", "erase", "copy", "move", "ren", "rd", "rmdir", "md", "mkdir" }
 
@@ -1575,9 +1578,20 @@ local BUILTIN = { "type", "dir", "del", "erase", "copy", "move", "ren", "rd", "r
 --@param lower string Command line in lower case.
 --@param code integer Exit code.
 --@param silent boolean True when the command ended by itself and printed nothing.
+--@param output string Output in UTF-8.
 --@return string Remarks, each on a new line, or an empty string.
-local function command_notes(lower, code, silent)
+local function command_notes(lower, code, silent, output)
     local notes = ""
+    -- A wildcard without a match is an ordinary answer.
+    if lower:find("%f[%w]dir%f[%W]") and not lower:find("[*?]") then
+        for _, words in ipairs(ABSENT) do
+            if output:find(words, 1, true) then
+                notes = "\n[dir says this also of a folder that this account may not list, so it does not prove that a folder is"
+                    .. " empty. An empty one shows . and .. with dir /a. icacls shows who has access.]"
+                break
+            end
+        end
+    end
     if lower:find("[&|(].*%%errorlevel%%") then
         notes = notes .. "\n[cmd.exe fills in %errorlevel% before it starts the line, so what it shows here is the value from before"
             .. " the commands, mostly 0. This one shows the result of the program in front of it: program & call echo %^errorlevel%]"
@@ -1698,7 +1712,7 @@ M.exec = {
             status = status .. "\n[findstr loses matches when it looks for several words at once and one of them is not ASCII."
                 .. " The result is incomplete: repeat it with /i or /r.]"
         end
-        if not context.shell then status = status .. command_notes(lower, code, reason == nil and output:find("%S") == nil) end
+        if not context.shell then status = status .. command_notes(lower, code, reason == nil and output:find("%S") == nil, output) end
         if command:gsub("<%s*[nN][uU][lL]%f[%W]", ""):find("[|<]") and not command:find("echo %.%w") and paused(output) then
             status = status .. "\n[pause takes one character of the input and set /p the rest of that line. So a pause and the answer Y after it are"
                 .. " one line, .Y: echo .Y| script.bat. On separate lines the answer is lost. For several such pairs write one line each into"
