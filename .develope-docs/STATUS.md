@@ -30,8 +30,17 @@ Server 2008 上常规打包退出码 0：`yaca.exe` 7,182,848 字节，SHA-256
 
 **未覆盖。** 没有用真实模型服务复现，没有跑桌面回归，平板和 Server 2008 桌面上的程序没有更换。
 
-**审查中另外发现、尚未修改。** 脚本库 `http` 用 `method="HEAD"` 时，`native/net.c` 的 `read_response` 仍按
-`Content-Length` 等正文，连接保持打开时等到超时才报错。GET 不受影响。
+### 同日修复：脚本库 `http` 的 HEAD 请求
+
+**现象。** `lua` 工具的脚本用 `method="HEAD"` 时，服务写了 `Content-Length` 而连接保持打开，就一直等到超时，报 `sent nothing for … s`。
+GET 不受影响。
+
+**原因和修复。** `native/net.c` 的 `read_response` 只对 204 和 304 不等正文。HEAD 的响应按规范没有正文，头里的长度只是说明，
+现在同样在响应头结束时完成，保持的连接可以继续用。
+
+**检查。** `test/connection.lua` 新增“a reply to HEAD has no body”：带长度、分块、两者都没有的三种响应，之后同一连接再走两次有正文的请求。
+旧宿主上失败（`timed out waiting for the server`），新宿主上通过。Windows 10 单元测试 298 passed, 0 failed，
+注释检查 `files=262 declarations=4358 violations=0 PASS`。
 
 ## 2026-12-31　随包文档定稿、候选核对与平板实测装机
 

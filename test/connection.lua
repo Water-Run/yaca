@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-30
+Date: 2026-12-31
 File: connection.lua
 Description: Verify which requests share a connection, when a kept connection is given up, when a lost request may be sent again, which failures are reported as never sent, and the web module of the lua tool. Uses a private loopback listener only.
 ]]
@@ -50,16 +50,17 @@ end
 --@param port integer Loopback port.
 --@param body string Request text, which identifies it.
 --@param keep boolean|nil Allow a kept connection.
+--@param method string|nil Request method, POST when omitted.
 --@return table Record with the worker id, filled with response and failure when the request ends.
 --@effect Starts a second coroutine.
-local function send(port, body, keep)
+local function send(port, body, keep, method)
     local record = {}
     -- Store both results and wake the test.
     --@param none Uses the captured request.
     --@return nil No return value.
     --@effect Yields until the response ends.
     local function run()
-        record.response, record.failure, record.partial = http.request({ url = "http://127.0.0.1:" .. port .. "/", method = "POST",
+        record.response, record.failure, record.partial = http.request({ url = "http://127.0.0.1:" .. port .. "/", method = method or "POST",
             body = body, keep = keep, timeout_ms = 5000,
             -- Remember the worker, so that a test can cancel it.
             --@param id integer Worker identifier.
@@ -257,6 +258,39 @@ test("cancelled request releases its caller at once", function()
             assert(not record.data, "data arrived after the cancellation")
         end
         assert(worst < 120, "the caller waited " .. worst .. " ms")
+    end)
+end)
+
+-- A reply to HEAD describes a body that never follows, and its connection serves the next request.
+--@param none No arguments.
+--@return nil No return value.
+--@effect Exchanges five short messages on loopback.
+--@error Raises when a client waits for the announced body or gives the connection up.
+test("a reply to HEAD has no body", function()
+    -- Announce a body in each way that a service may, and leave the connection open.
+    --@param port integer Loopback port.
+    --@return nil No return value.
+    --@error Raises at the first request that fails or opens another connection.
+    drive(function(port)
+        local peer
+        for _, framing in ipairs({ "Content-Length: 1000\r\n", "Transfer-Encoding: chunked\r\n", "" }) do
+            local record = send(port, nil, true, "HEAD")
+            local own, head = driver.request(4000, peer)
+            assert(own and head:find("^HEAD / HTTP/1.1\r\n"), head)
+            peer = own
+            assert(driver.respond(peer, "HTTP/1.1 200 OK\r\nX-Kind: page\r\n" .. framing .. "\r\n", true))
+            local response, failure = finish(record)
+            assert(response, failure)
+            equal(response.status, 200)
+            equal(response.headers["x-kind"], "page")
+            equal(response.body, "")
+        end
+        -- The same connection still separates a reply that has a body.
+        for _, text in ipairs({ "one", "two" }) do
+            local record = send(port, text, true)
+            assert(driver.request(4000, peer) == peer, "the connection was not reused after HEAD")
+            answer(record, peer, OPEN, true)
+        end
     end)
 end)
 

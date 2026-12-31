@@ -1,6 +1,6 @@
 /*
 Author: WaterRun
-Date: 2026-12-30
+Date: 2026-12-31
 File: net.c
 Description: HTTP/1.1 client over Winsock and statically linked Mbed TLS. Each request runs on a worker thread and streams its response head and decoded body to Lua as events, so TLS 1.2/1.3 works on Windows XP without system TLS. A worker may keep its connection for the next request to the same service.
 */
@@ -903,7 +903,7 @@ static int stream_chunked(http_conn *conn)
   }
 }
 
-/* Reads the status line and headers, reports them, then streams the body.
+/* Reads the status line and headers, reports them, then streams the body. A reply to HEAD only describes one.
  * @param conn http_conn* Connection after the request was sent.
  * @return int result 0 on success, -1 with conn->error set on failure.
  * @effect Sets conn->persistent when a delimited response allows another request.
@@ -935,7 +935,8 @@ static int read_response(http_conn *conn)
   conn->start = head_end + 4;
   yaca_event_push("http", conn->job->id, "head", status, headers, strlen(headers));
   open = stays_open(headers, headers);
-  if (status == 204 || status == 304) {
+  if (status == 204 || status == 304
+      || (conn->job->request_size > 5 && memcmp(conn->job->request, "HEAD ", 5) == 0)) {
     free(headers);
     conn->persistent = open;
     return 0;
