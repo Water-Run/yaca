@@ -2854,7 +2854,9 @@ function M.start(argv)
         local ok
         if selected and (not chat or chat.session.revision == selected.revision) then
             local title = item.title ~= "" and item.title or t("untitled")
-            if native.ui_message(app.root, t("delete"), t("delete_confirm", title), "yesno") ~= "yes" then return end
+            local kept = backup.status(app, item) == "synced"
+                and native.fs_stat(util.join(app.backups.root, "CONTEXT\\" .. item.id .. ".xml"))
+            if native.ui_message(app.root, t("delete"), t(kept and "delete_backed" or "delete_confirm", title), "yesno") ~= "yes" then return end
             if app.check_folder then app.check_folder() app.check_folder = nil end
             backup.release(app, item.id)
             ok, err = sessions.delete(settings.data_dir, selected)

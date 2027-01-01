@@ -603,28 +603,6 @@ test("commands that garble a file", function()
     assert(ok, problem)
 end)
 
--- Remind a model that writes on and on without a build, once per amount. test/tool_process.lua runs the commands that end it.
---@param none Uses disposable sources.
---@return nil No return value.
---@effect Creates files below the test folder.
---@error Rejects a missing or repeated reminder and one for a document.
-test("source code that was never tried", function()
-    local root = util.join(folder, "untried")
-    assert(fs.mkdirs(root))
-    local own = { workspace = root, cancelled = running, untried = {} }
-    local half = ("int x;\n"):rep(tools.UNTRIED // 14 + 1)
-    -- Write one part and tell whether the reminder came with it.
-    --@param name string File below the test folder.
-    --@return boolean True with the reminder.
-    local function reminded(name)
-        local text, failed = tools.write.run(own, { path = name, content = half, append = true })
-        assert(not failed, text)
-        return text:find("since a command last ran", 1, true) ~= nil
-    end
-    for index, expected in ipairs({ false, true, false, true }) do equal(reminded("a.cs"), expected, index) end
-    assert(not reminded("notes.txt") and not reminded("notes.txt") and not reminded("notes.txt"))
-end)
-
 -- Keep one original of a configuration file or script, as the user's standing rule promises.
 --@param none Uses disposable files, two of them in a folder that looks like a repository.
 --@return nil No return value.

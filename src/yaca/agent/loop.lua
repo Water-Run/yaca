@@ -51,7 +51,7 @@ function M.new(settings, session, ui)
         session = session,
         ui = ui,
         guides = {}, queue = {}, inserts = {}, routes = {},
-        kept = {}, untried = {},
+        kept = {},
         running = false,
         cancelled = false,
         http_id = nil,
@@ -101,7 +101,7 @@ local function tool_context(agent)
         isolated_lua = true,
         on_notice = agent.ui.on_notice,
         control = agent.ui.control,
-        kept = agent.kept, untried = agent.untried,
+        kept = agent.kept,
         -- Tell a long-running tool that the user pressed Stop.
         --@param none No arguments.
         --@return boolean True after cancel.

@@ -45,7 +45,36 @@ f.case("Readable backup", function(root, data)
     f.until_ready(function() return n.fs_stat(base .. control.id .. ".xml") ~= nil end, "second backup")
     f.wait(500)
     assert(n.fs_read(target) == good, "readable backup overwritten")
+    -- Look for the counts of both conversations below the list.
+    --@param none Uses the open page.
+    --@return boolean True once one copy is identical and the damaged conversation is reported.
+    f.until_ready(function()
+        for _, child in ipairs(f.op(f.control(page, "YacaWindow", "Backup and logs"), "children")) do
+            local text = f.op(child, "class") == "Static" and f.op(child, "text") or ""
+            if text:find("2 total", 1, true) then return text:find("Synced 1", 1, true) and text:find("Failed 1", 1, true) end
+        end
+    end, "counts of the backup states")
     f.close(main, page)
+    -- Deleting a conversation with an identical copy says that the copy stays.
+    page = f.menu(main, 1002, "All chats")
+    f.op(f.control(page, "Edit"), "text", "Control")
+    -- Narrow the page to the copied conversation.
+    --@param none Uses the open page.
+    --@return boolean True with one result.
+    f.until_ready(function() return f.op(f.control(page, "ListBox"), "count") == 1 end, "one match")
+    f.click(page, "Delete")
+    local box, said = f.control(nil, "#32770"), ""
+    for _, child in ipairs(f.op(box, "children")) do
+        if f.op(child, "class") == "Static" then said = said .. f.op(child, "text") end
+    end
+    assert(said:find("identical copy", 1, true) and not said:find("cannot be undone", 1, true), said)
+    f.op(box, "menu", 6)
+    local path = assert(s.path(data, control.id))
+    -- Wait for the confirmed removal.
+    --@param none Uses the captured path.
+    --@return boolean True once the conversation has gone.
+    f.until_ready(function() return not n.fs_stat(path) end, "deleted conversation")
+    assert(n.fs_stat(base .. control.id .. ".xml"), "the backup was deleted too")
     f.op(main, "close")
     f.exit(0)
 end)

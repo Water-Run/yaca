@@ -130,23 +130,6 @@ function M.hold(messages, limit)
     return freed
 end
 
--- Calls of one turn after which the model is asked to look back, again and again after the same number.
-M.PACE = 25
-
--- Ask a model that has worked for long to look back at the request. Some keep examining details for hours before the
--- first version of what they were asked for exists.
---@param steps integer Replies with calls since the message of the user.
---@param began integer|nil Time of that message in epoch seconds.
---@param now integer|nil Time of the last result.
---@return string Text for the end of that result.
-local function pace(steps, began, now)
-    local minutes = began and now and (now - began) // 60 or 0
-    return string.format("\n\n[yaca: %d steps%s since the user's message. Compare what was asked with what exists by now. "
-        .. "If something was to be made and there is no version of it that runs yet, make a simple complete one next from what is known and "
-        .. "refine it afterwards. If the question can be answered, answer it. If one obstacle has taken many of these steps, leave it out or go around it "
-        .. "and name it in the answer. Otherwise go on. Keep writing in {language}.]", steps, minutes > 0 and " and " .. minutes .. " minutes" or "")
-end
-
 -- Name the language in which the user writes. The reminders are English, and a small model that only reads "in the
 -- language of the user" at times goes on in English after them.
 --@param text any Content of a message of the user.
@@ -179,20 +162,17 @@ local function strayed(text, language)
     return words >= 5 and not text:find("[\227-\236][\128-\191][\128-\191]")
 end
 
--- Add the reminders of a working style and of the steps already taken to a request. They depend on nothing but the messages before them, so earlier
+-- Add the reminders of a working style to a request. They depend on nothing but the messages before them, so earlier
 -- turns keep the text that the service has already cached.
 --@param messages table Ordered model messages, which stay as they are.
---@param remark string Text for the end of each message of the user, summaries left out. In all these texts {language}
--- stands for the language of that message.
---@param missing string|nil Text for the last result of calls that came without the text the style asks for.
---@param wanted string|nil Lua pattern of that text, by default any word.
---@param first boolean|nil True when only the first calls of a turn need it.
---@param lull table|nil Number of replies in a row without text, and the text that then follows every result until a reply
--- has text again, with {steps} for their number.
+--@param remark string Text for the end of each message of the user, summaries left out. {language} stands for the
+-- language of that message.
+--@param limit integer|nil Replies in a row that may tell the user nothing in that language before the newest result
+-- asks for a word. Nil for a style that wants silence.
 --@return table Wire view that shares all other messages with the input.
 --@return integer Bytes added.
-function M.remark(messages, remark, missing, wanted, first, lull)
-    local view, added, language = {}, 0, spoken()
+function M.remark(messages, remark, limit)
+    local view, added, language, quiet = {}, 0, spoken(), 0
     -- Replace one message by a copy with more text.
     --@param index integer Position of the message.
     --@param text string Text for its end.
@@ -205,33 +185,20 @@ function M.remark(messages, remark, missing, wanted, first, lull)
         copy.content, added = M.model_text(messages[index]) .. text, added + #text
         view[index] = copy
     end
-    local silent, fresh, steps, began, slipped, astray, quiet = false, false, 0, nil, false, false, 0
-    local firm = "\n\n[yaca: the user reads {language}. Write the next remarks and the answer in it.]"
     for index, message in ipairs(messages) do
         view[index] = message
         if message.role == "user" then
-            fresh, steps, astray, quiet = true, 0, false, 0
-            began = message.at
             -- A summary of earlier turns is not something the user said, but it is written in the user's language. After it
             -- the request itself may be gone.
-            language = spoken(message.content, message.summary)
+            language, quiet = spoken(message.content, message.summary), 0
             if not message.summary then extend(index, remark) end
         elseif message.role == "assistant" then
-            silent = missing and (fresh or not first) and #(message.tool_calls or {}) > 0 and not (message.content or ""):find(wanted or "%S")
-            fresh, slipped = false, strayed(message.content, language)
-            -- Calls without a remark do not show that the model is back in the language of the user.
-            if (message.content or ""):find("%S") then astray, quiet = slipped, 0 else quiet = quiet + 1 end
-            if #(message.tool_calls or {}) > 0 then steps = steps + 1 end
-        elseif not messages[index + 1] or messages[index + 1].role ~= "tool" then
-            -- A long row of calls without a word is where small models go over to English, so a few words come in advance.
-            local due = steps > 0 and steps % 6 == 0 and steps % M.PACE ~= 0 and language:find("^%u")
-            local still = lull and quiet >= lull[1] and lull[2]:gsub("{steps}", quiet)
-            -- Only the newest result asks for something about the next reply. A row of such requests that were not followed
-            -- would show the model that they can be ignored.
-            local text = (messages[index + 1] and "" or silent and missing or slipped and firm or still or due and astray and firm
-                or due and "\n\n[yaca: remarks to the user in {language}.]" or "") .. (steps > 0 and steps % M.PACE == 0 and pace(steps, began, message.at) or "")
-            silent, slipped = false, false
-            if text ~= "" then extend(index, text) end
+            local told = (message.content or ""):find("%S") and not strayed(message.content, language)
+            quiet = told and 0 or quiet + 1
+        elseif not messages[index + 1] and limit and quiet >= limit then
+            -- Only the newest result asks. A row of requests that were not followed would show that they can be ignored.
+            extend(index, "\n\n[yaca: Your last replies told the user nothing in {language}. Begin the next one with one or two sentences "
+                .. "in {language}: what is settled and what comes next. Then make the next call in the same reply.]")
         end
     end
     return view, added

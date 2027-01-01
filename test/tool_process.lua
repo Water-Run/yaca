@@ -800,13 +800,6 @@ test("native shell and plain output", function()
         local fine, problem = pcall(proxies)
         native.script_reg = reg
         assert(fine, problem)
-        -- Running something counts as a trial of the code written so far, looking at files does not.
-        context.untried = { bytes = 5 }
-        tools.exec.run(context, { command = "findstr x nul" })
-        equal(context.untried.bytes, 5)
-        tools.exec.run(context, { command = "ver" })
-        equal(context.untried.bytes, 0)
-        context.untried = nil
         -- A pause takes the first character of the input, so an answer that was meant for the next question is lost.
         assert(native.fs_write(util.join(folder, "ask.bat"), "@echo off\r\npause\r\nset ANSWER=\r\nset /p ANSWER=Sure?\r\necho [%ANSWER%]\r\npause\r\n"))
         local shared = "[pause takes one character"

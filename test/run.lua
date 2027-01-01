@@ -1244,8 +1244,8 @@ test("working styles", function()
         local text = prompt.build({ workspace = scratch, data_dir = scratch, permission = "readonly", prompt_style = style })
         local own = assert(text:match("\n# Working style: " .. style .. "\n.-\n(.+)$"), style)
         assert(#own > 300 and not seen[own], style)
-        local cue, missing = prompt.cue(style)
-        assert(cue:find(style, 1, true) and not cues[cue] and (missing ~= nil) == (style == "DSH" or style == "Codewhale"), style)
+        local cue, limit = prompt.cue(style)
+        assert(cue:find(style, 1, true) and not cues[cue] and (limit == nil) == (style == "Pi" or style == "OpenCode"), style)
         seen[own], cues[cue] = true, true
     end
     equal((prompt.cue("no such style")), (prompt.cue("Codewhale")))
@@ -1263,102 +1263,47 @@ test("working styles", function()
         ["Проверь журнал"] = "the language of the user", ["ok"] = "the language of the user" }) do
         equal(history.remark({ { role = "user", content = text } }, "|{language}")[1].content, text .. "|" .. language)
     end
-    view = { { role = "user", content = "查日志" }, { role = "assistant", content = "", tool_calls = { {} } }, { role = "tool", content = "a" } }
-    equal(history.remark(view, "", " {language}")[3].content, "a Chinese")
-    view[4] = { role = "user", content = "go on now" }
-    view = history.remark(view, "", " {language}")
-    assert(view[3].content == "a" and view[4].content == "go on now", "a request nobody has to answer any more is gone")
-    -- A remark that slips into English is followed by a word about it, names and code are not.
-    for text, slip in pairs({ ["2/3 done: 2219 lines contain the error, first at 17.5 MB."] = true, ["2/3 完成：first error found at line 12, now reading around it"] = false,
-        ["`net stop spooler && net start spooler` C:\\Windows\\System32\\spool\\drivers"] = false, ["1/3 server.ini OK"] = false, [""] = false }) do
-        local sent = history.remark({ { role = "user", content = "查日志里最早的错误" }, { role = "assistant", content = text, tool_calls = { {} } },
-            { role = "tool", content = "a" } }, "")[3].content
-        equal(sent, slip and "a\n\n[yaca: the user reads Chinese. Write the next remarks and the answer in it.]" or "a", text)
+    local call, request = { { id = "1", name = "list", arguments = "{}" } }, "Your last replies told the user nothing in "
+    -- Ask whether the newest result of one step asks for a word.
+    --@param question table Message of the user or a summary.
+    --@param text string Text beside the call.
+    --@return string|nil Language that is asked for, nil without a request.
+    local function asked(question, text)
+        local sent = history.remark({ question, { role = "assistant", content = text, tool_calls = call }, { role = "tool", content = "a" } }, "", 1)
+        return sent[3].content:match(request .. "([^.]+)")
     end
+    -- A remark that slips into English tells a Chinese user nothing. Names and code do not count as English.
+    for text, expected in pairs({ ["2/3 done: 2219 lines contain the error, first at 17.5 MB."] = "Chinese", ["2/3 完成：first error found at line 12, now reading around it"] = false,
+        ["`net stop spooler && net start spooler` C:\\Windows\\System32\\spool\\drivers"] = false, ["1/3 server.ini OK"] = false, [""] = "Chinese", ["\n"] = "Chinese" }) do
+        equal(asked({ role = "user", content = "查日志里最早的错误" }, text) or false, expected, text)
+    end
+    equal(asked({ role = "user", content = "Find the first error please" }, "I will look for the first error now"), nil)
+    equal(asked({ role = "user", content = "Find the first error please" }, ""), "the language of the user")
     -- After a summary the request is gone. The summary shows the language, although it is full of names and commands.
-    for text, slip in pairs({ ["目标：用户要在 C:\\x 里写一个终端程序。已完成 Lexer Emulator Runner Complete History，编译命令 csc.exe target winexe codepage nowarn"] = true,
+    for text, expected in pairs({ ["目标：用户要在 C:\\x 里写一个终端程序。已完成 Lexer Emulator Runner Complete History，编译命令 csc.exe target winexe codepage nowarn"] = "Chinese",
         ["Goal: the user wants a terminal in C:\\开发\\终端. The Lexer, the Emulator and the Runner are done."] = false }) do
-        local sent = history.remark({ { role = "user", summary = true, content = "[Summary of the earlier conversation]\n\n" .. text },
-            { role = "assistant", content = "The echo stalls for five seconds in the reader", tool_calls = { {} } }, { role = "tool", content = "a" } }, "")[3].content
-        equal(sent, slip and "a\n\n[yaca: the user reads Chinese. Write the next remarks and the answer in it.]" or "a", text)
+        equal(asked({ role = "user", summary = true, content = "[Summary of the earlier conversation]\n\n" .. text },
+            "The echo stalls for five seconds in the reader") or false, expected, text)
     end
-    -- Many calls without a word: the language is named in advance, for an English request nothing is added.
-    for text, expected in pairs({ ["查日志"] = "a\n\n[yaca: remarks to the user in Chinese.]", ["Find it"] = "a" }) do
-        local long = { { role = "user", content = text } }
-        for _ = 1, 6 do
-            long[#long + 1] = { role = "assistant", content = "", tool_calls = { {} } }
-            long[#long + 1] = { role = "tool", content = "a" }
-        end
-        local sent = history.remark(long, "")
-        equal(sent[11].content, "a")
-        equal(sent[13].content, expected)
-        -- After a remark in English the firm words come back until a remark shows that they have worked.
-        local firm = text == "Find it" and "a" or "a\n\n[yaca: the user reads Chinese. Write the next remarks and the answer in it.]"
-        long[4].content = "Now the next failure in the parser"
-        equal(history.remark(long, "")[13].content, firm)
-        long[8].content = "解析器已修好"
-        equal(history.remark(long, "")[13].content, expected)
-    end
-    assert(history.remark({ { role = "user", content = "Find the first error please" }, { role = "assistant", content = "I will look for the first error now",
-        tool_calls = { {} } }, { role = "tool", content = "a" } }, "")[3].content == "a")
-    -- Calls without a word are followed by a reminder at the last result, as often as the style asks for it. Only the
-    -- newest result carries it, because a row of reminders without effect teaches the model to pass over them.
-    local call = { { id = "1", name = "list", arguments = "{}" } }
-    messages = { { role = "user", content = "go" }, { role = "assistant", content = "\n", tool_calls = call }, { role = "tool", content = "a" },
-        { role = "tool", content = "b" }, { role = "assistant", content = "", tool_calls = call }, { role = "tool", content = "c" },
-        { role = "assistant", content = "so", tool_calls = call }, { role = "tool", content = "d" } }
-    -- Join the contents of a request.
-    --@param first boolean True when only the first calls need a word.
-    --@param count integer Messages that exist when the request is made.
-    --@return string Contents in order.
-    local function sent(first, count)
-        local parts = {}
-        for index, message in ipairs((history.remark({ table.unpack(messages, 1, count) }, "", "?", "%S", first))) do parts[index] = message.content end
-        return table.concat(parts, "|")
-    end
-    equal(sent(true, 4), "go|\n|a|b?")
-    equal(sent(true, 6), "go|\n|a|b||c")
-    equal(sent(false, 6), "go|\n|a|b||c?")
-    equal(sent(false, 8), "go|\n|a|b||c|so|d")
-    -- A long turn is asked to look back, always at the same place, so that the text before it stays cached.
-    messages = { { role = "user", content = "build it", at = 1000 } }
-    for step = 1, 2 * history.PACE + 1 do
-        messages[#messages + 1] = { role = "assistant", content = "", tool_calls = call }
-        messages[#messages + 1] = { role = "tool", content = "r" .. step, at = 1000 + step * 60 }
-    end
-    view = history.remark(messages, "")
-    for index = 3, #view, 2 do
-        local step = (index - 1) // 2
-        local note = view[index].content:match("%[yaca: (%d+ steps and %d+ minutes) since")
-        equal(note, step % history.PACE == 0 and step .. " steps and " .. step .. " minutes" or nil, "step " .. step)
-    end
-    messages[#messages + 1] = { role = "user", content = "next" }
-    messages[#messages + 1] = { role = "assistant", content = "", tool_calls = call }
-    messages[#messages + 1] = { role = "tool", content = "last" }
-    equal(history.remark(messages, "")[#messages], messages[#messages], "a new message starts over")
-    local _, _, plan = prompt.cue("Codewhale")
-    -- A style that wants remarks asks for one after five silent replies until it comes. A remark starts the count again.
-    for style, wanted in pairs({ Codewhale = "5 6 7 8 9 10 11 12 18", CodeX = "5 6 7 8 9 10 11 12 18", DSH = "", Pi = "", OpenCode = "" }) do
+    -- A style that wants remarks asks after its number of silent replies until one comes, which starts the count again.
+    -- Only the newest result asks, because a row of requests without effect teaches the model to pass over them.
+    for style, wanted in pairs({ Codewhale = "5 6 7 8 9 10 11 12 18", CodeX = "5 6 7 8 9 10 11 12 18", DSH = "1 2 3 4 5 6 7 8 9 10 11 12 14 15 16 17 18", Pi = "", OpenCode = "" }) do
         messages = { { role = "user", content = "看日志" } }
         for step = 1, 18 do
             messages[#messages + 1] = { role = "assistant", content = step == 13 and "2/4 已找到最早的错误" or "", tool_calls = call }
             messages[#messages + 1] = { role = "tool", content = "r" }
         end
-        local _, missing, pattern, first, lull = prompt.cue(style)
+        local _, limit = prompt.cue(style)
         local found = {}
         for step = 1, 18 do
-            view = history.remark({ table.unpack(messages, 1, 1 + 2 * step) }, "", missing, pattern, first, lull)
+            view = history.remark({ table.unpack(messages, 1, 1 + 2 * step) }, "", limit)
             for index = 3, #view - 2, 2 do equal(view[index].content, "r", "an older result") end
-            local since = view[#view].content:match("read nothing for (%d+) steps")
-            if since then
-                equal(tonumber(since), step > 13 and step - 13 or step, "silent steps")
-                found[#found + 1] = step
-                assert(view[#view].content:find("in Chinese", 1, true), view[#view].content)
-            end
+            if view[#view].content:find(request .. "Chinese", 1, true) then found[#found + 1] = step end
         end
         equal(table.concat(found, " "), wanted, style)
+        messages[#messages + 1] = { role = "user", content = "继续" }
+        equal(history.remark(messages, "", limit)[#messages].content, "继续", "a new message starts over")
     end
-    assert(("计划：\n1. 看日志"):find(plan) and ("1、看日志"):find(plan) and not ("先看 21 行"):find(plan))
 end)
 
 -- A damaged conversation gives back every message that is still complete, in an order that can be sent and saved again.
@@ -1586,24 +1531,6 @@ test("search totals", function()
     assert(text:find("\n[400 matching lines]", 1, true), text)
     for _, name in ipairs({ "a.log", "b.log" }) do assert(native.fs_remove(util.join(root, name))) end
     assert(native.fs_remove(root))
-end)
-
--- A long web search is asked to come to an end, at some distance and not for other scripts.
---@param none No arguments.
---@return nil No return value.
---@error Raises when the remark comes at another count, for downloads or for scripts without web pages.
-test("remark on long web searches", function()
-    local context, seen = {}, {}
-    for index = 1, 52 do
-        equal(tools.lookups(context, "print(fs.usage('.').size)"), "")
-        equal(tools.lookups(context, "http.get(url, { file = 'setup.exe' })"), "")
-        local text = tools.lookups(context, "local http = require('http')\nprint(http.get_all(urls))")
-        if text ~= "" then
-            seen[#seen + 1] = index
-            assert(text:find("^\n%[" .. index .. " scripts"), text)
-        end
-    end
-    equal(table.concat(seen, " "), "20 35 50")
 end)
 
 -- A script that looks for Chinese words in the bytes of a GBK file finds none. The result says so.

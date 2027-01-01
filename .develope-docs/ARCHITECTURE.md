@@ -98,7 +98,7 @@ Windows 只为自身带滚动条的窗口把单指拖动变成滚动。设置页
 | `agent/control.lua`、`ui/operations.lua` | 按实时策略解释具名操作，复用标签、设置和阅读器的控制器。窗口句柄、凭据、提权和审批入口不对模型开放。`mode` 动作另需常规页的单独开关（默认关闭）。`view` 报告打开的对话框、正文绘制状态、截断的控件和近期界面错误 |
 | `ui/source.lua`、`text.lua` | Lua 页和只读代码页共用编解码与语法高亮。行号列读取可见行的实际位置。编辑时原编码往返不一致则拒绝覆盖 |
 | `ui/viewer.lua` | “查看代码/文本...”先选文件，再复用只读标签。每次读取最多 128 KiB，优先在行末切页。仅保留当前页文本和已走过的页边界，切换高亮只改格式。Markdown 原文可在同一标签预览并返回。命令行或拖放的 Markdown 默认排版，其他普通文件显示原文 |
-| `ui/prompts.lua`、`agent/prompt.lua` | 提示词页：五种风格、`prompt.RULES` 常设规则、上下文压缩阈值（50–95 %，默认 75 %，即时生效）和只读的本机环境提示。风格、规则和 User 附加提示词在启动时冻结进 `settings.startup.prompt`，运行期间提示词前缀不变，服务端可复用缓存。风格正文放在系统提示词的最末，每条用户消息在发出的请求里另带一行该风格的要点，DSH 和 Codewhale 在漏写说明或计划时由最后一条工具结果补一句提醒（`history.remark`）。一次请求每满 25 步，同样在结果后写明步数和分钟数，要求模型对照用户的要求回头看（`history.PACE`）。这些文字只在请求中出现，不保存也不显示，并且只由已有消息决定，旧消息不会因此变化。窗口不超过 `tools.CONCISE_WINDOW` 时不加 |
+| `ui/prompts.lua`、`agent/prompt.lua` | 提示词页：五种风格、`prompt.RULES` 常设规则、上下文压缩阈值（50–95 %，默认 75 %，即时生效）和只读的本机环境提示。风格、规则和 User 附加提示词在启动时冻结进 `settings.startup.prompt`，运行期间提示词前缀不变，服务端可复用缓存。风格正文放在系统提示词的最末，每条用户消息在发出的请求里另带一行该风格的要点，DSH 每步、CodeX 和 Codewhale 连续五步没有用用户的语言说明进展时，最新的工具结果后面附一句提醒，直到有说明为止（`history.remark`）。Pi 和 OpenCode 要求安静，不提醒。中途的提醒只有这一种，不按风格、语言或步数另写。这些文字只在请求中出现，不保存也不显示。窗口不超过 `tools.CONCISE_WINDOW` 时不加 |
 | `ui/runtime.lua` | 控制 Lua 运行预算、扩展库和本机命令解释器顺序 |
 | `datadir.lua` | 数据位置：`--data`、程序旁 `__yaca__`、`yaca-data.txt` 指针、`%LOCALAPPDATA%\yaca` 依次查找，首次运行在程序目录可写时用原地。指针指向的文件夹不可用时，`app.run` 在认领单实例之前询问：重新检查、这次改用本机目录或退出。切换时复制数据、原标准目录改名为 `.moved-时间` 后重启；恢复出厂设置把 `config.ini` 改名为 `.reset-时间`。数据在可移动磁盘时，同盘工作目录记为 `CONTEXT\~`。命令行查询只查找、不创建 |
 | `agent/links.lua` | 命令执行前的检查：会穿过目录链接的删除方式（`robocopy /MIR`、旧 PowerShell 的 `Remove-Item`、`forfiles`、`for /r`、`DeleteFolder`、旧 Python 的 `rmtree`）遇到通向外面的链接时不执行。解析命令里的变量、`cd`、内嵌命令和所启动的脚本，合计限时 2.5 秒 |

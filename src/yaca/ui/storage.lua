@@ -134,6 +134,16 @@ function M.show(tab, app, pick)
             local status, code = backup.status(app, selected[1])
             text = text .. "    " .. (code and code > 0 and t("backup_error", code) or
                 t("backup_" .. status) .. "    " .. selected[1].workspace)
+        elseif active then
+            -- After a backup of many conversations the rows below the edge would have to be looked through one by one.
+            local tally = {}
+            for _, item in ipairs(app.catalog) do
+                local status = backup.status(app, item)
+                tally[status] = (tally[status] or 0) + 1
+            end
+            for _, status in ipairs({ "busy", "failed", "stale", "missing", "synced" }) do
+                if tally[status] then text = text .. "    " .. t("backup_" .. status) .. " " .. tally[status] end
+            end
         end
         native.ui_enable(select_all, #rows > #selected)
         native.ui_enable(clear, #selected > 0)

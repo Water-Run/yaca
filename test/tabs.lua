@@ -29,7 +29,10 @@ f.case("Tab drag, draft and keyboard order", function(root, data)
     local last = f.control(main, "Button", "Getting started")
     -- The plus button exposes the same accessible name as the initial document.
     if op(first, "left") > op(about, "left") then first = f.control(main, "Button", "New chat", 2) end
-    assert(op(first, "left") < op(about, "left") and op(about, "left") < op(last, "left"))
+    -- The strip gives a new tab its place after the page has opened.
+    --@param none Captures the title controls.
+    --@return boolean True once the tabs stand in the order of their opening.
+    f.until_ready(function() return op(first, "left") < op(about, "left") and op(about, "left") < op(last, "left") end, "tabs in order")
     op(first, "tab_drop", last, true)
     -- Compare final screen coordinates, independent of theme, DPI and title length.
     --@param none Captures the title controls.
