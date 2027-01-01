@@ -356,11 +356,30 @@ local function replace(text, args, cancelled)
     return table.concat(blocks), count, inside
 end
 
+-- Make several exact replacements one after the other, or none of them.
+--@param text string Complete decoded source.
+--@param args table List of pairs, each with the old and the new text, in the field changes.
+--@param cancelled function|nil Read-only cancellation probe from the active tool context.
+--@return string|nil Updated Unicode text, or nil when at least one pair has no safe match.
+--@return integer|string Number of replacements on success or one diagnostic for every pair that failed.
+--@effect May yield during dense replacements.
+local function series(text, args, cancelled)
+    local count, problems = 0, {}
+    for index, pair in ipairs(args.changes) do
+        local updated, result = replace(text, { old = pair[1], new = pair[2] }, cancelled)
+        if updated then text, count = updated, count + result
+        else problems[#problems + 1] = "Change " .. index .. " of " .. #args.changes .. ": " .. tostring(result) end
+    end
+    if #problems > 0 then return nil, table.concat(problems, "\n") .. "\nNothing was changed." end
+    return text, count
+end
+
 -- Prepare and publish a checked text generation, retaining the exact original for conflict detection. The encoding of
 -- the arguments decides how a new or completely replaced file is stored. For a replacement or an addition it only
 -- helps to read the original, whose encoding stays.
 --@param path string Resolved Windows file path.
---@param args table Complete write content, optionally with append, or a validated exact replacement.
+--@param args table Complete write content, optionally with append, or a validated exact replacement, or a list of them in the
+-- field changes.
 --@param cancelled function|nil Cancellation callback from the issuing conversation.
 --@param keep function|nil Receives the original bytes just before they are replaced and returns true, or nil and a
 -- diagnostic to leave the file unchanged. Without bytes the change has failed and the copy is of no use.
@@ -388,7 +407,7 @@ function M.publish(path, args, cancelled, keep)
         signature = codec.signature(before)
         text, format = codec.decode(before, signature or preferred)
         if not text and preferred then text, format = codec.decode(before) end
-        local plain = args.content ~= nil or not args.old:find("[\128-\255]")
+        local plain = args.content ~= nil or args.changes ~= nil or not args.old:find("[\128-\255]")
         if preferred and plain and not signature and utf8.len(before) and not before:find("\0", 1, true)
             and not native.text_double(before, "ansi")
             and (before:find("[\128-\255]") or preferred:find("^UTF%-16")) then
@@ -400,6 +419,7 @@ function M.publish(path, args, cancelled, keep)
     elseif args.content == nil then return nil, fsx.missing(path)
     else format = preferred or "UTF-8" end
     local updated, count, inside, former, shift
+    local change = args.changes and series or replace
     if args.content ~= nil then
         if entry and preferred and not args.append and preferred ~= format then
             if codec.label(preferred) ~= codec.label(format) then former = format end
@@ -411,12 +431,12 @@ function M.publish(path, args, cancelled, keep)
         -- With other line ends cmd.exe loses its place behind a character of two bytes and runs parts of lines.
         if path:lower():find("%.bat$") or path:lower():find("%.cmd$") then updated = util.lf(updated):gsub("\n", "\r\n") end
     else
-        updated, count, inside, shift = replace(text, args, cancelled)
+        updated, count, inside, shift = change(text, args, cancelled)
         if not updated and preferred and not signature then
             -- UTF-8 bytes often pass as text of a code page. The match proves which reading is right.
             local other, detected = codec.decode(before)
             if other and other ~= text then
-                local result, number, words, moved_by = replace(other, args, cancelled)
+                local result, number, words, moved_by = change(other, args, cancelled)
                 if result then updated, count, inside, format, shift = result, number, words, detected, moved_by end
             end
         end

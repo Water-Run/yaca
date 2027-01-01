@@ -550,6 +550,59 @@ test("edits with another indentation", function()
     assert(failed and text:find("copy the text exactly.$"), text)
 end)
 
+-- Windows PowerShell reads UTF-8 without a signature as ANSI text. Writing that back destroys the file.
+--@param none Uses files in several encodings below the test folder.
+--@return nil No return value.
+--@effect Creates files and replaces the code page of the system for the duration of the test.
+--@error Rejects a garbling command that may run and a harmless one that may not.
+test("commands that garble a file", function()
+    local recoding = require("yaca.agent.recoding")
+    local root = util.join(folder, "recoding")
+    assert(fs.mkdirs(util.join(root, "src")))
+    local text = "// \231\187\157\229\175\185 \232\189\172\230\141\162\nint a;\n"
+    assert(native.fs_write(util.join(root, "src\\a.cs"), text))
+    assert(native.fs_write(util.join(root, "src\\signed.cs"), "\239\187\191" .. text))
+    assert(native.fs_write(util.join(root, "src\\plain.txt"), "int a;\n"))
+    local info, page = native.sys_info, 936
+    -- Report the code page under test.
+    --@param none No arguments.
+    --@return table Description of the system.
+    native.sys_info = function()
+        local copy = {}
+        for key, value in pairs(info()) do copy[key] = value end
+        copy.acp = page
+        return copy
+    end
+    -- Compare the outcome for every form of a command.
+    --@param none Uses the replaced code page.
+    --@return nil No return value.
+    --@error Raises on the first wrong decision.
+    local ok, problem = pcall(function()
+        local shell = "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe"
+        for _, row in ipairs({
+            { true, "powershell -NoProfile -Command \"(Get-Content src\\a.cs) -replace 'int a', 'int b' | Set-Content -Encoding UTF8 src\\a.cs\"" },
+            { true, "(gc src/a.cs) -replace 'a', 'b' | sc src/a.cs", shell },
+            { true, "$f = 'src\\a.cs'; $t = Get-Content $f; $t | Out-File $f -Encoding utf8", shell },
+            { true, "Get-ChildItem src\\*.cs | ForEach-Object { (Get-Content $_.FullName) -replace 'a','b' | Set-Content $_.FullName }", shell },
+            { true, "cd src; (Get-Content a.cs) | Set-Content a.cs", shell },
+            { false, "(Get-Content src\\a.cs -Encoding UTF8) -replace 'a', 'b' | Set-Content -Encoding UTF8 src\\a.cs", shell },
+            { false, "(Get-Content src\\signed.cs) | Set-Content -Encoding UTF8 src\\signed.cs", shell },
+            { false, "(Get-Content src\\plain.txt) | Set-Content src\\a.cs", shell },
+            { false, "Get-Content src\\a.cs | Select-String int", shell },
+            { false, "(Get-Content src\\a.cs) | Set-Content src\\a.cs", "C:\\Program Files\\PowerShell\\7\\pwsh.exe" },
+            { false, "type src\\a.cs > copy.cs" },
+        }) do
+            local reason = recoding.refusal(row[2], root, row[3])
+            equal(reason ~= nil, row[1], row[2])
+            assert(not reason or reason:find("a.cs is UTF-8 without a signature", 1, true), reason)
+        end
+        page = 65001
+        equal(recoding.refusal("(gc src\\a.cs) | sc src\\a.cs", root, shell), nil)
+    end)
+    native.sys_info = info
+    assert(ok, problem)
+end)
+
 -- Remind a model that writes on and on without a build, once per amount. test/tool_process.lua runs the commands that end it.
 --@param none Uses disposable sources.
 --@return nil No return value.

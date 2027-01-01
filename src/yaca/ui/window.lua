@@ -1410,7 +1410,8 @@ local function step_detail(name, arguments)
     elseif name == "edit" then
         local glob = text("glob")
         if glob then path = (path and path ~= ".") and path .. "\\" .. glob or glob end
-        detail = (path or "") .. ((args.all == true or glob) and "  ·  " .. t("step_all") or "")
+        detail = (path or "") .. (type(args.changes) == "table" and #args.changes > 1 and "  ·  " .. t("step_changes", #args.changes)
+            or (args.all == true or glob) and "  ·  " .. t("step_all") or "")
     elseif name == "rename" then detail = (text("from") or "") .. "  →  " .. (text("to") or "")
     elseif name == "exec" or name == "pwsh" or name == "powershell" then detail = first_line(args.command)
     elseif name == "lua" then detail = first_line(args.code)

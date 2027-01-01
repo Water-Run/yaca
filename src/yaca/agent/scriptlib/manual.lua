@@ -8,7 +8,8 @@ Description: Short reference of the helpers and bundled modules offered to the m
 -- One entry per helper table or module, written for the model.
 return {
     fs = [=[fs.read(path[, limit]) returns bytes, and true as well when the limit cut them off; fs.write(path, bytes) replaces a file and creates
-missing folders; fs.list(path) returns a list of entries {name, path, size, mtime, dir, reparse, readonly}, not of strings:
+missing folders; fs.replace(path, {{old, new}, ...}) changes exact texts that occur once each, all of them or none, keeps the
+encoding and line ends, and returns the count, or nil and what did not match; fs.list(path) returns a list of entries {name, path, size, mtime, dir, reparse, readonly}, not of strings:
 for _, e in ipairs(fs.list("conf")) do print(e.name, #fs.read(e.path)) end; fs.stat(path) returns one such entry or nil.
 fs.usage(path) adds up everything below each entry of a folder and returns the entries largest first, each with size, files
 (their number) and unreadable (folders without access); the list has the same three fields for the whole folder, and gaps, a

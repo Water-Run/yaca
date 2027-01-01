@@ -135,4 +135,19 @@ test("legacy agent inventory", function()
         assert(guide:find("Shell order: exec.", 1, true) and guide:find("Legacy Windows", 1, true))
         assert(not guide:find("powershell") and not guide:find("pwsh"))
     end
+    -- The notes about the first PowerShell are long. In a small window they must leave room for the result of a call.
+    local small = tools.definitions("standard", nil, { powershell = "powershell.exe" }, { context_window = 4096 })
+    local info = { major = 6, minor = 0, memory_mb = 4096, acp = 936, powershell = "1.0" }
+    local full, short = prompt.guidance({ definitions = small }, info), prompt.guidance({ definitions = small, concise = true }, info)
+    assert(full:find("assume the ANSI code page", 1, true) and not short:find("assume the ANSI code page", 1, true), short)
+    assert(short:find("Version 1.0 has no try", 1, true) and #short <= 2200, #short)
+    local checked
+    for _, definition in ipairs(small) do
+        if definition.name == "edit" then
+            checked = true
+            equal(table.concat(definition.parameters.required, " "), "path old new")
+            assert(not definition.parameters.properties.changes and definition.parameters.properties.old)
+        end
+    end
+    assert(checked and tools.edit.parameters.properties.changes, "the shared definition lost a field")
 end)

@@ -102,6 +102,7 @@ Windows 只为自身带滚动条的窗口把单指拖动变成滚动。设置页
 | `ui/runtime.lua` | 控制 Lua 运行预算、扩展库和本机命令解释器顺序 |
 | `datadir.lua` | 数据位置：`--data`、程序旁 `__yaca__`、`yaca-data.txt` 指针、`%LOCALAPPDATA%\yaca` 依次查找，首次运行在程序目录可写时用原地。指针指向的文件夹不可用时，`app.run` 在认领单实例之前询问：重新检查、这次改用本机目录或退出。切换时复制数据、原标准目录改名为 `.moved-时间` 后重启；恢复出厂设置把 `config.ini` 改名为 `.reset-时间`。数据在可移动磁盘时，同盘工作目录记为 `CONTEXT\~`。命令行查询只查找、不创建 |
 | `agent/links.lua` | 命令执行前的检查：会穿过目录链接的删除方式（`robocopy /MIR`、旧 PowerShell 的 `Remove-Item`、`forfiles`、`for /r`、`DeleteFolder`、旧 Python 的 `rmtree`）遇到通向外面的链接时不执行。解析命令里的变量、`cd`、内嵌命令和所启动的脚本，合计限时 2.5 秒 |
+| `agent/recoding.lua` | 命令执行前的检查：Windows PowerShell 把无签名的 UTF-8 文件当 ANSI 读出再写回，会毁掉中文。命令里点名的文件属于这种情况时不执行，并给出正确写法 |
 | `agent/scriptlib.lua`、`agent/scriptlib/`、`native/scriptlib*.c` | Lua 工具私有 `require` 的扩展库：sqlite、lpeg 与 re、regex（PCRE2，无 JIT）、csv、date、dump、xml、json、ini、text、path、hash、zlib、base64、diff、glob、archive、pe、只读 win、net、yaml、toml、fmt、url、version、uuid，以及用 yaca 自带 TLS 访问网页和续传下载的 http、按名称给出用法的 manual。`stdio.lua` 让 `io.open`、`os.remove` 等按 UTF-8 文件名和工作目录工作。较大的模块按需从 `scriptlib/` 载入，不搜索路径、不加载 DLL。sqlite 默认只读。约定见“脚本库的返回值” |
 | `archive.lua`、`native/archive.c`、`ui/extract.lua` | ZIP 走专用校验，RAR、RAR5、CAB、TAR、TGZ 走静态 libarchive。统一检查路径和容量，在临时目录完成后一次改名 |
 | `git.lua` | 只读本地 SHA-1 松散对象和 v2 包索引，限定历史长度与解压上限 |

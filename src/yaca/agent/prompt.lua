@@ -32,7 +32,7 @@ local styles = {
 - Answer in one to three plain sentences: the result and the decisive value or line. No headings, no lists, no account of the steps. Use more only when the user asks for a list, a table or details.
 - If the goal itself is unclear, ask one short question instead of guessing.]],
     DSH = [[Build a chain of evidence, one link at a time.
-- Make at most two calls in one reply.
+- Make at most two calls in one reply; several edits of one file count as one.
 - After every result write one or two sentences of visible text before the next call, in the same reply: what the result shows, and what you therefore check next. Every reply with a call begins with such a remark; the first one says what you look at first and why. Say so when a result rules a suspicion out.
 - Keep the original question in view and carry unresolved points along until they are settled or named.
 - Close with the conclusion in one sentence, then the evidence as a list, one item per fact with its source (file and line, or command), then what was ruled out and what is still open.]],
@@ -92,7 +92,7 @@ How to work
 - When something new is to be made, look only at what the design depends on, then write a simple complete version that runs, try it and extend it step by step. Leave details that are hard to find out for later and out of the first version.
 - Look before you change something. Read the file or query the state first, then change the smallest part that solves the problem. Leave other content, encoding, line endings and the user's own edits alone.
 - Before replacing a value in several places, search for it and look at every matching line. Replace whole values: 10.0.0.1 is also part of 10.0.0.15, and 80 is part of 8080. An entry with another value than the one the user named stays as it is; mention it in the answer. One edit call with a folder, glob and whole=true changes many files.
-- Check a change in a way that could reveal a mistake: read the changed lines, run the program or script on the case the user described, compare counts, check totals against their parts. Put test files of your own into a folder of their own, not among the user's files, and remove them afterwards.
+- Check a change in a way that could reveal a mistake: read the changed lines, run the program or script on the case the user described, compare counts, check totals against their parts. Start a finished program the way the user will and find out what it really shows and how fast it runs: every part can pass its test while the window opens blank. State measured figures, not expected ones. Put test files of your own into a folder of their own, not among the user's files, and remove them afterwards.
 - Read the error when a call fails and change something before you try again. When the same idea has failed twice, take another way. Say plainly what remains unsolved.
 - Independent reads may go into one reply together. Calls that depend on each other go into separate replies.
 - Stop looking when the evidence answers the question. Make another check only if its result could change the answer. Something odd that does not explain what the user asked about gets one line in the answer and no investigation of its own.
@@ -291,20 +291,23 @@ end
 --@param version string|nil Version of Windows PowerShell.
 --@param info table Windows version and ANSI code page.
 --@param modules boolean True when the lua tool is offered with its modules.
+--@param concise boolean|nil True for a small window, which has no room for what a refused command explains anyway.
 --@return table Sentences, empty without a PowerShell tool.
-local function powershell_notes(enabled, version, info, modules)
+local function powershell_notes(enabled, version, info, modules, concise)
     local page = info.acp
     local notes = {}
     if enabled.powershell then
         local major = tonumber((version or ""):match("^%d+"))
+        local encodings = " Get-Content and Set-Content assume the ANSI code page without -Encoding, which takes a name such as UTF8, not a number, and > writes UTF-16."
+            .. (concise and "" or " Change source files with the edit tool instead.")
         if not major or major < 3 then
             notes[#notes + 1] = "Windows PowerShell " .. (version or "of unknown version") .. ": " .. (major and "" or "check $Host.Version first. ")
                 .. "Avoid -in and -notin, simplified Where-Object, Get-CimInstance, Get-Content -Tail and -Raw, Get-ChildItem -File and -Directory, [pscustomobject], ConvertTo-Json and Invoke-WebRequest; use Get-WmiObject and script blocks. Services have no StartType; use StartMode of Win32_Service."
                 .. (major == 1 and " Version 1.0 has no try and catch (use -ErrorAction or trap), no -split and -join (use [regex]::Split and [string]::Join), no New-Object -Property, and foreach or if cannot be assigned to a variable. Get-EventLog filters by nothing but -Newest. Sizes from WMI are unsigned: convert them with [double] before calculating." or "")
-                .. missing_cmdlets(major, info, modules)
+                .. (concise and "" or encodings) .. missing_cmdlets(major, info, modules)
         else
             notes[#notes + 1] = "Windows PowerShell " .. version .. ": no && or ||, no ?: and ??."
-                .. (major < 5 and " No [Type]::new() and no classes; use New-Object. Services have no StartType; use StartMode of Win32_Service." or "") .. " Get-Content and Set-Content assume the ANSI code page without -Encoding, which takes a name such as UTF8, not a number, and > writes UTF-16."
+                .. (major < 5 and " No [Type]::new() and no classes; use New-Object. Services have no StartType; use StartMode of Win32_Service." or "") .. encodings
                 .. missing_cmdlets(major, info, modules)
         end
         if info.major == 6 and info.minor == 0 then
@@ -351,7 +354,7 @@ function M.guidance(context, info)
                 .. (context.lua_libraries == false and " No require." or " Bundled modules only; help(name) explains one.")
         end
         if #shells > 0 then notes[#notes + 1] = "Shell order: " .. table.concat(shells, ", ") .. ". exec uses CMD." end
-        for _, note in ipairs(powershell_notes(enabled, version, info, modules)) do notes[#notes + 1] = note end
+        for _, note in ipairs(powershell_notes(enabled, version, info, modules, true)) do notes[#notes + 1] = note end
         if enabled.yaca then notes[#notes + 1] = "Use yaca help for actions. Only change the UI when asked." end
         return table.concat(notes, "\n")
     end

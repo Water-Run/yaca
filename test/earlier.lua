@@ -174,6 +174,7 @@ test("a step line names a change to many files", function()
         ['{"path":".","glob":"*.ini","old":"a","new":"b"}'] = "   *.ini  ·  " .. all,
         ['{"path":"conf","glob":"*.ini","old":"a","new":"b"}'] = "   conf\\*.ini  ·  " .. all,
         ['{"path":"a.ini","old":"a","new":"b","all":true}'] = "   a.ini  ·  " .. all,
+        ['{"path":"a.ini","changes":[{"old":"a","new":"b"},{"old":"c","new":"d"}]}'] = "   a.ini  ·  " .. require("yaca.i18n").t("step_changes", 2),
     }) do
         window.tool_line(view, { id = "z", name = "edit", arguments = arguments }, "running")
         assert(text(view):find(wanted, 1, true), text(view))

@@ -11,19 +11,26 @@ local native = require("yaca.native")
 local config = require("yaca.config")
 local op = f.op
 
--- Find either native generation of RichEdit in the active page.
+-- Find either native generation of RichEdit in the active page. The source stops painting for a moment while it is
+-- coloured and does not count as visible then, so both fields have to be there before one of them is taken.
 --@param form integer Visible page.
 --@param index integer One-based index of the source or output control.
 --@return integer Test control handle.
 --@error Fails on a missing control.
 local function rich(form, index)
     -- Either version may appear first during form creation.
-    --@param none Captures the page and desired editor index.
-    --@return integer|nil The requested child as soon as it is visible.
-    local function lookup()
-        return f.find(form, "RICHEDIT50W", nil, index) or f.find(form, "RichEdit20W", nil, index)
+    --@param which integer Desired editor index.
+    --@return integer|nil The requested child if it is visible.
+    local function lookup(which)
+        return f.find(form, "RICHEDIT50W", nil, which) or f.find(form, "RichEdit20W", nil, which)
     end
-    return f.until_ready(lookup, "editor " .. index)
+    -- Take both fields together.
+    --@param none Captures the page and the desired index.
+    --@return integer|nil The requested field once two different ones are visible.
+    return f.until_ready(function()
+        local source, output = lookup(1), lookup(2)
+        if source and output and source ~= output then return index == 1 and source or output end
+    end, "editor " .. index)
 end
 
 -- Run the exact visible script and accept just this test-owned confirmation.
@@ -48,7 +55,8 @@ local function expect(output, value)
     -- Observe this fixture's output and nothing else on the desktop.
     --@param none Captures the output handle and requested fragment.
     --@return boolean True once the expected fragment is visible.
-    f.until_ready(function() return op(output, "text"):find(value, 1, true) ~= nil end, "Lua output " .. value)
+    local ok, problem = pcall(f.until_ready, function() return op(output, "text"):find(value, 1, true) ~= nil end, "Lua output " .. value)
+    assert(ok, tostring(problem) .. "\noutput: " .. op(output, "text"):sub(1, 400))
 end
 
 -- The manual interpreter is independent of model availability and can be interrupted.

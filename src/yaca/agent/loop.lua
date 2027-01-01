@@ -593,6 +593,9 @@ end
 --@effect May suspend for cancellable delays. Discards the shown part of a reply before asking for it again.
 local function persist(agent, hooks, send)
     local attempt, spent, mark = 0, 0, native.now_ms()
+    -- What the attempts together show. A busy service at times drops a connection between two answers, and that one
+    -- failure must not send the user to look for a fault of the network.
+    local cause
     while true do
         local reply, err, delay, kind = send()
         if hooks.cancelled() then return nil, "cancelled" end
@@ -601,6 +604,7 @@ local function persist(agent, hooks, send)
             return reply
         end
         attempt = attempt + 1
+        cause = (kind == "memory" or cause == "memory") and "memory" or (kind ~= "network" or cause) and "gateway" or nil
         -- The clock goes on while the computer sleeps. An hour of that is one attempt, not the end of the task.
         local now = native.now_ms()
         spent, mark = spent + math.min((now - mark) & 0xffffffff, LONGEST_MS), now
@@ -609,7 +613,7 @@ local function persist(agent, hooks, send)
             return nil, err, kind
         end
         local seconds = math.max(delay, DELAYS[attempt] or DELAYS[#DELAYS])
-        if attempt == #DELAYS + 1 then agent.ui.on_notice(kind == "memory" and "outage_memory" or "outage", seconds, OUTAGE_MINUTES) end
+        if attempt == #DELAYS + 1 then agent.ui.on_notice(cause and "outage_" .. cause or "outage", seconds, OUTAGE_MINUTES) end
         if agent.ui.on_retry then agent.ui.on_retry(seconds, attempt, err) end
         backoff(agent, seconds)
         if hooks.cancelled() then return nil, "cancelled" end

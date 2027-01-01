@@ -113,7 +113,9 @@ end
 --@return nil No return value.
 --@error Raises when the library is not named or a method or a function of another library is taken for one of its own.
 test("functions without their library", function()
-    local notes = tools.reference("print(read('a.zip', 'b'))", "lua:1: attempt to call a nil value (global 'read')")
+    local notes = tools.lua.check({ code = "s = rep(s, '''a''', 'c')" })
+    assert(notes:find("[==[...]==]", 1, true), notes)
+    notes = tools.reference("print(read('a.zip', 'b'))", "lua:1: attempt to call a nil value (global 'read')")
     assert(notes:find("read belongs to a library: ", 1, true) and notes:find("archive.read", 1, true) and notes:find("fs.read", 1, true), notes)
     assert(not notes:find("text.read", 1, true), notes)
     notes = tools.reference("exec('x')", "lua:1: attempt to call a nil value (global 'exec')")
@@ -122,6 +124,12 @@ test("functions without their library", function()
     assert(notes:find("[usage] csv: parse(", 1, true), notes)
     assert(not tools.reference("csv.parse(fs.read('sales.csv'))", "lua:1: x"):find("[usage] csv", 1, true))
     equal(tools.reference("nothing_like_it()", "lua:1: attempt to call a nil value (global 'nothing_like_it')"), "")
+    -- Text of several lines in quotes, often written as in Python.
+    notes = tools.lua.check({ code = "s = rep(s, '''a\nb''', 'c')" })
+    assert(notes and notes:find("[==[...]==]", 1, true) and notes:find("edit tool with changes", 1, true), notes)
+    -- A long string whose text ends with a bracket closes one character too early.
+    notes = tools.lua.check({ code = "local t = {\n{[[a[1]]], [[b]]},\n}" })
+    assert(notes and notes:find("[==[...]==]", 1, true), notes)
 end)
 
 -- Check the same schemas used by the live dispatcher before showing an approval.
@@ -1127,6 +1135,18 @@ test("agent outlasts an interrupted connection", function()
         equal(#agent.ui.errors, 0, case[1])
         equal(#requests, 21, case[1])
         equal(table.concat(agent.ui.notices, " "):find("outage_memory", 1, true) ~= nil, case[2] == full)
+    end
+    -- The remark names what the attempts together show, not what the last of them happened to be.
+    for _, case in ipairs({ { full, lost, "outage_memory" }, { lost, full, "outage_memory" }, { gone, lost, "outage_gateway" },
+        { lost, gone, "outage_gateway" }, { lost, lost, "outage" } }) do
+        agent = fixture()
+        decisions, requests = { reply(call("a", "list", "{}")) }, {}
+        for index = 1, 12 do decisions[index + 1] = case[index % 2 + 1] end
+        decisions[14] = reply()
+        assert(loop.submit(agent, "mixed failures"))
+        while agent.retry do agent.retry() end
+        equal(#agent.ui.errors, 0)
+        equal(table.concat(agent.ui.notices, " "):match("outage[%w_]*"), case[3])
     end
     -- A network that stays away is tried for half an hour, with one remark. A service that refuses is not.
     agent = fixture()

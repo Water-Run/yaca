@@ -42,6 +42,15 @@ if it could serve the task, ASK instead of DENY.
 Consider all parts of a compound command. A shell or Lua script has the actual account's full access.
 When unsure, ASK.]]
 
+-- What a reviewer cannot know about the functions of yaca's own Lua tool.
+local LUA_POLICY = [[
+
+About the lua tool: print, string and table functions, everything in the module win, and fs.read, fs.list, fs.stat,
+fs.usage, fs.links and io.open without a write mode only look. Such a script changes nothing: ALLOW it when what it
+prints can serve the task, such as the open windows of a program that was just built.
+These change something: fs.write, fs.replace, os.remove, os.rename, os.execute, io.popen, io.open with w or a,
+databases opened with "rw", unpacking or writing archives, and http requests that send data.]]
+
 -- Extract the relevant user turn, keeping follow-up guidance with its initial request. A turn such as "go on" says
 -- little by itself, so the requests before it are returned too.
 --@param session table Conversation including earlier assistant output and possible compressed history.
@@ -157,11 +166,12 @@ function M.start(agent, request, report)
             .. "\n\nTool\n" .. request.tool .. "\nScope\n" .. request.reason
             .. "\nResolved targets\n" .. table.concat(request.paths, "\n") .. "\nArguments\n" .. request.arguments
         local messages = { { role = "user", content = input } }
-        options.max_tokens = math.min(OUTPUT, compact.text_space(agent.settings.context_window, policy, messages))
+        local rules = request.tool == "lua" and policy .. LUA_POLICY or policy
+        options.max_tokens = math.min(OUTPUT, compact.text_space(agent.settings.context_window, rules, messages))
         if options.max_tokens < 16 then finish("manual") return end
         local reply, _, delay
         for fault = 1, math.huge do
-            reply, _, delay = model.complete(options, policy, messages, {},
+            reply, _, delay = model.complete(options, rules, messages, {},
                 { on_start = track, require_finish = true, max_bytes = STREAM })
             http_id = nil
             if reply or retired or not delay then break end

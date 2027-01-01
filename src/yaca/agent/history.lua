@@ -218,7 +218,10 @@ function M.remark(messages, remark, missing, wanted, first)
             fresh, slipped = false, strayed(message.content, language)
             if #(message.tool_calls or {}) > 0 then steps = steps + 1 end
         elseif not messages[index + 1] or messages[index + 1].role ~= "tool" then
-            local text = (silent and missing or slipped and "\n\n[yaca: the user reads {language}. Write the next remarks and the answer in it.]" or "") .. (steps > 0 and steps % M.PACE == 0 and pace(steps, began, message.at) or "")
+            -- A long row of calls without a word is where small models go over to English, so a few words come in advance.
+            local due = steps > 0 and steps % 6 == 0 and steps % M.PACE ~= 0 and language:find("^%u")
+            local text = (silent and missing or slipped and "\n\n[yaca: the user reads {language}. Write the next remarks and the answer in it.]"
+                or due and "\n\n[yaca: remarks to the user in {language}.]" or "") .. (steps > 0 and steps % M.PACE == 0 and pace(steps, began, message.at) or "")
             silent, slipped = false, false
             if text ~= "" then extend(index, text) end
         end

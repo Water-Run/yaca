@@ -15,6 +15,7 @@ local control = require("yaca.agent.control")
 local documents = require("yaca.agent.documents")
 local codec = require("yaca.text")
 local links = require("yaca.agent.links")
+local recoding = require("yaca.agent.recoding")
 local scriptlib = require("yaca.agent.scriptlib")
 local glob = require("yaca.agent.scriptlib.glob")
 local encoding_field = { type = "string", description = "Files are detected and keep their encoding. Give one only when detection fails, or to write a file in another encoding: UTF-8, UTF-8 BOM, UTF-16 LE, UTF-16 BE, ANSI, "
@@ -122,6 +123,11 @@ function M.arguments(tool, encoded)
             args[name] = nil
         elseif field.type == "integer" then
             if type(value) ~= "number" or not math.tointeger(value) then return nil, name .. " must be an integer." end
+        elseif field.type == "array" then
+            -- Some models write the list as a text that holds the JSON.
+            if type(value) == "string" then value = json.decode(value) end
+            if type(value) ~= "table" or json.is_object(value) and next(value) ~= nil then return nil, name .. " must be a list." end
+            args[name] = value
         elseif type(value) ~= field.type then
             return nil, name .. " must be a " .. field.type .. "."
         elseif field.enum then
@@ -1278,19 +1284,58 @@ local function edit_files(context, args, root)
     return text .. unlock_note(text), failed > 0 or changed == 0
 end
 
+-- Put the changes of an edit call into the form that the editor takes.
+--@param args table Checked arguments of the call.
+--@return table List of pairs with the old and the new text, a single one for a call without the list.
+--@return integer Bytes of all new texts.
+local function edits(args)
+    local list, size = {}, 0
+    for index, change in ipairs(args.changes or { args }) do
+        list[index] = { tostring(change.old or ""), tostring(change.new or "") }
+        size = size + #list[index][2]
+    end
+    return list, size
+end
+
 M.edit = {
     name = "edit",
     kind = "write",
-    description = "Replace exact text in a file. old must match exactly once (include surrounding lines to make it unique) unless all is true. To make the same replacement in many files, give a folder as path and glob such as *.ini. Encoding and line endings are kept.",
+    description = "Replace exact text in a file. old must match exactly once (include surrounding lines to make it unique) unless all is true. To change several places of one file, give changes instead of old and new: all of them are made or none. To make the same replacement in many files, give a folder as path and glob such as *.ini. Encoding and line endings are kept.",
     parameters = schema({
         encoding = encoding_field,
         path = { type = "string", description = "File, relative to the workspace or absolute; or a folder together with glob." },
         old = { type = "string", description = "Exact text to replace, without the line numbers shown by read." },
         new = { type = "string", description = "Replacement text." },
+        changes = { type = "array", description = "Several replacements in one file, made in this order, in place of old and new. Each old must match exactly once.",
+            items = schema({ old = { type = "string" }, new = { type = "string" } }, { "old", "new" }) },
         all = { type = "boolean", description = "Replace every occurrence. Default false; always on with glob." },
         whole = { type = "boolean", description = "Skip matches inside a longer word, number or address, e.g. 10.0.0.1 in 10.0.0.15. Use it when replacing a value or name." },
         glob = { type = "string", description = "Wildcard for the files to change below the folder path, including subfolders." },
-    }, { "path", "old", "new" }),
+    }, { "path" }),
+    -- Ask for one change or a list of them, and for nothing that does not go together with a list.
+    --@param args table Decoded arguments with checked types.
+    --@return string|nil Explanation for the model, or nil for a request that can be carried out.
+    --@effect Removes an empty list beside a single change and an empty change beside a list.
+    check = function(args)
+        if args.changes and #args.changes == 0 then args.changes = nil end
+        if not args.changes then
+            for _, name in ipairs({ "old", "new" }) do
+                if args[name] == nil then return "Missing required argument: " .. name .. " (or changes, a list of {old, new})" end
+            end
+            return
+        end
+        if (args.old or "") == "" and (args.new or "") == "" then args.old, args.new = nil, nil end
+        if args.old or args.new then return "Give either old and new or changes, not both. Nothing was changed." end
+        if args.all or args.whole or args.glob then
+            return "all, whole and glob belong to a single old and new. Every old in changes must match exactly once in one file. Nothing was changed."
+        end
+        for index, change in ipairs(args.changes) do
+            local old, new = type(change) == "table" and change.old, type(change) == "table" and change.new
+            if type(old) ~= "string" or type(new) ~= "string" or old == "" or (old .. new):find("\0", 1, true) then
+                return "Change " .. index .. " needs old, a text that is not empty, and new, both without NUL. Nothing was changed."
+            end
+        end
+    end,
     hints = { regex = "old is plain text. With whole = true it does not match inside a longer number, name or address, so 10.0.0.1 leaves"
         .. " 10.0.0.15 alone. Prefer that to a script of your own, which easily writes a file back in the wrong encoding." },
     -- Report the file or folder an edit call changes.
@@ -1309,6 +1354,13 @@ M.edit = {
         local verb = (args.all or args.glob) and "edit (replace all) " or "edit "
         local target = not args.glob and copy_target(context, path)
         local shown, old, new = display(context, path), tostring(args.old or ""), tostring(args.new or "")
+        if args.changes then
+            local parts = { "edit " .. shown .. " (" .. #args.changes .. " changes)" .. (target and ", keeping " .. util.basename(target) or "") }
+            for index, pair in ipairs(edits(args)) do
+                parts[#parts + 1] = "--- before " .. index .. "\n" .. pair[1] .. "\n+++ after " .. index .. "\n" .. pair[2]
+            end
+            return table.concat(parts, "\n\n")
+        end
         if args.glob then shown = shown == "." and args.glob or shown .. "\\" .. args.glob end
         -- The first line is all that a confirmation shows at once, so a short change belongs there.
         local short = #old <= 60 and #new <= 60 and not (old .. new):find("%c")
@@ -1335,7 +1387,9 @@ M.edit = {
             return stat and "glob needs a folder as path. Leave glob out to edit one file." or fsx.missing(path, "Folder"), true
         end
         local keep, target = keeper(context, path)
-        local size, count, _, inside, _, shift = documents.publish(path, args, context.cancelled, keep)
+        local list, written = edits(args)
+        local size, count, _, inside, _, shift = documents.publish(path, args.changes and { changes = list, encoding = args.encoding } or args,
+            context.cancelled, keep)
         if not size then return "Cannot edit " .. display(context, path) .. ": " .. tostring(count) .. unlock_note(count), true end
         local note = ""
         if inside and next(inside) and (args.all or args.whole) then
@@ -1344,7 +1398,7 @@ M.edit = {
         end
         if shift then note = " The file indents these lines by " .. shift .. " than old, so new was moved to fit." .. note end
         return string.format("Edited %s (%d replacement%s).", display(context, path), count,
-            count == 1 and "" or "s") .. note .. kept_note(context, path, target) .. untried_note(context, path, #tostring(args.new or "")), false
+            count == 1 and "" or "s") .. note .. kept_note(context, path, target) .. untried_note(context, path, written), false
     end,
 }
 
@@ -1706,7 +1760,8 @@ M.exec = {
         local command = tostring(args.command or "")
         if command:match("^%s*$") then return "command is empty", true end
         local cwd = resolve(context, args.cwd)
-        local danger = links.refusal(command, cwd, context.shell, M.powershell_version, sched.slices())
+        local danger = recoding.refusal(command, cwd, context.shell)
+            or links.refusal(command, cwd, context.shell, M.powershell_version, sched.slices())
         if danger then return danger, true end
         local timeout = math.max(1, math.min(1800, math.tointeger(args.timeout) or 120))
         local shell = native.env_get("ComSpec") or "cmd.exe"
@@ -2059,6 +2114,11 @@ function M.reference(code, problem)
     if problem and problem:find("invalid escape sequence", 1, true) then
         notes = "\n[hint] In a quoted Lua string a backslash is written \\\\, or use [[...]]. Lua patterns use % and not a backslash."
     end
+    if problem and (problem:find("unfinished string", 1, true) or problem:find("near ']'", 1, true)
+        or code:find("'''", 1, true)) then
+        notes = notes .. "\n[hint] A quoted Lua string ends with its line, and there is no ''' as in Python. Write text of several lines as "
+            .. "[==[...]==], above all when it contains ] or ends with it. To change a file, the edit tool with changes = [{old, new}, ...] needs no Lua quoting."
+    end
     -- The usage notes name functions without their library, which some models then leave out, too.
     local missing = problem and problem:match("attempt to call a nil value %(global '([%w_]+)'%)")
     if missing then
@@ -2190,7 +2250,7 @@ end
 M.lua = {
     name = "lua",
     kind = "lua",
-    description = "Run one Lua 5.5 script for counting, parsing, log statistics, comparing files and structured data. Print a compact result. fs.read(path[, limit]) returns bytes, fs.write(path, bytes), fs.list(path) returns entries {name, path, size, mtime, dir}, fs.stat(path), fs.usage(path) returns the entries with the size of everything below them, largest first, to see what fills a disk, and its own size field is the total, fs.links(path) returns how many names (hard links) a file has; sleep(seconds) waits; paths are relative to the workspace or absolute. When extension libraries are enabled, the bundled modules can be used by name, with or without require(name), and help(name) prints how one works: sqlite (query or change SQLite databases; read-only unless opened with \"rw\"), regex (PCRE2), lpeg and re (PEG parsing), csv, json, xml, yaml, toml, ini, date (parse timestamps, differences), diff (unified diffs, apply patches), glob (recursive file search), archive (read zip, rar, tar, cab, iso, gz; write zip), pe (EXE and DLL imports, exports, versions), win (read-only: win.events(log, {since=, level=, id=}) for event logs, with more filters than Get-EventLog, win.startup() for what starts with Windows, with maker and memory, registry, processes, win.windows() for the open windows and the text of message boxes, services, drives, battery and charging), http (web pages and downloads that resume, with its own TLS 1.3), net (DNS lookup, TCP port check), fmt (text tables, sizes), dump (readable nested tables), text (encodings, line endings), hash (md5, sha1, sha256, file digests), zlib (gzip), url, version, uuid, path and base64.",
+    description = "Run one Lua 5.5 script for counting, parsing, log statistics, comparing files and structured data. Print a compact result. fs.read(path[, limit]) returns bytes, fs.write(path, bytes), fs.replace(path, {{old, new}, ...}) makes several exact changes to a file or none, fs.list(path) returns entries {name, path, size, mtime, dir}, fs.stat(path), fs.usage(path) returns the entries with the size of everything below them, largest first, to see what fills a disk, and its own size field is the total, fs.links(path) returns how many names (hard links) a file has; sleep(seconds) waits; paths are relative to the workspace or absolute. When extension libraries are enabled, the bundled modules can be used by name, with or without require(name), and help(name) prints how one works: sqlite (query or change SQLite databases; read-only unless opened with \"rw\"), regex (PCRE2), lpeg and re (PEG parsing), csv, json, xml, yaml, toml, ini, date (parse timestamps, differences), diff (unified diffs, apply patches), glob (recursive file search), archive (read zip, rar, tar, cab, iso, gz; write zip), pe (EXE and DLL imports, exports, versions), win (read-only: win.events(log, {since=, level=, id=}) for event logs, with more filters than Get-EventLog, win.startup() for what starts with Windows, with maker and memory, registry, processes, win.windows() for the open windows and the text of message boxes, services, drives, battery and charging), http (web pages and downloads that resume, with its own TLS 1.3), net (DNS lookup, TCP port check), fmt (text tables, sizes), dump (readable nested tables), text (encodings, line endings), hash (md5, sha1, sha256, file digests), zlib (gzip), url, version, uuid, path and base64.",
     parameters = schema({
         code = { type = "string", description = "Lua source code." },
         timeout = { type = "integer", description = "Seconds before the script is stopped, up to 1800. Raise it for downloads and large files." },
@@ -2200,7 +2260,8 @@ M.lua = {
     --@return string|nil Explanation for the model, or nil for code that compiles.
     check = function(args)
         local chunk, err = compile(args.code)
-        if not chunk then return "Syntax error: " .. tostring(err) .. "\nNothing was run." .. M.reference("", tostring(err)) end
+        if not chunk then return "Syntax error: " .. tostring(err) .. "\nNothing was run."
+            .. M.reference(args.code:find("'''", 1, true) and "'''" or "", tostring(err)) end
     end,
     -- Report the workspace as the folder Lua code may touch.
     --@param context table Tool context.
@@ -2305,10 +2366,12 @@ M.lua = {
             end
             return ...
         end
-        -- Refuse a command that would delete through a link.
+        -- Refuse a command that would garble a file or delete through a link.
         --@param command string Command line.
         --@return string|nil Reason, nil when it may run.
-        local function refused(command) return links.refusal(command, context.workspace, nil, M.powershell_version) end
+        local function refused(command)
+            return recoding.refusal(command, context.workspace) or links.refusal(command, context.workspace, nil, M.powershell_version)
+        end
         -- Resolve a name given to io or os like the fs helpers do.
         --@param path string|table Relative or absolute UTF-8 path, or an entry of fs.list.
         --@return string Canonical absolute path.
@@ -2409,6 +2472,28 @@ M.lua = {
                         .. " encoding. Write text.encode(content, \"" .. suited .. "\") instead, or use the write tool, which converts it." }
                 end
                 return ok, reason
+            end),
+            -- Replace exact text like the edit tool does, in several places at once or in none. Scripts that do this by hand lose
+            -- the line ends and the encoding, and stop at the first text that differs.
+            --@param path string Resolved path.
+            --@param _ string Path as given, not needed.
+            --@param changes table|string List of pairs with the old and the new text, or one old text.
+            --@param new string|nil New text for one old text.
+            --@return integer|nil Number of replacements, nil when nothing was changed.
+            --@return string|nil Diagnostic for every text without exactly one match.
+            --@effect Replaces the file.
+            --@error Raises for a list that is empty or holds something else than pairs of strings.
+            replace = workspace_fs(context, note, "replace", function(path, _, changes, new)
+                if type(changes) == "string" then changes = { { changes, new } } end
+                if type(changes) ~= "table" or #changes == 0 then error('usage: fs.replace(path, {{"old", "new"}, ...})', 3) end
+                for index, pair in ipairs(changes) do
+                    if type(pair) ~= "table" or type(pair[1]) ~= "string" or type(pair[2]) ~= "string" then
+                        error("change " .. index .. ' is no pair {"old", "new"}', 3)
+                    end
+                end
+                local size, count = documents.publish(path, { changes = changes })
+                if not size then return nil, count end
+                return count
             end),
             -- List a folder.
             --@param path string Resolved path.
@@ -2663,7 +2748,12 @@ function M.definitions(mode, user, shells, settings)
                 fields[key] = copy
             end
             definition.parameters = schema(fields, parameters.required)
-            if definition.name == "lua" then
+            if definition.name == "edit" then
+                -- One change at a time fits a small window. A list is still accepted.
+                fields.changes = nil
+                definition.parameters = schema(fields, { "path", "old", "new" })
+                definition.description = "Replace exact text in a file. old must match exactly once unless all is true. Encoding and line endings are kept."
+            elseif definition.name == "lua" then
                 definition.description = "Run one bounded Lua script in the workspace. Print the result."
             elseif definition.name == "yaca" then
                 definition.description = M.yaca.description

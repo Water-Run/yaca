@@ -1280,6 +1280,17 @@ test("working styles", function()
             { role = "assistant", content = "The echo stalls for five seconds in the reader", tool_calls = { {} } }, { role = "tool", content = "a" } }, "")[3].content
         equal(sent, slip and "a\n\n[yaca: the user reads Chinese. Write the next remarks and the answer in it.]" or "a", text)
     end
+    -- Many calls without a word: the language is named in advance, for an English request nothing is added.
+    for text, expected in pairs({ ["查日志"] = "a\n\n[yaca: remarks to the user in Chinese.]", ["Find it"] = "a" }) do
+        local long = { { role = "user", content = text } }
+        for _ = 1, 6 do
+            long[#long + 1] = { role = "assistant", content = "", tool_calls = { {} } }
+            long[#long + 1] = { role = "tool", content = "a" }
+        end
+        local sent = history.remark(long, "")
+        equal(sent[11].content, "a")
+        equal(sent[13].content, expected)
+    end
     assert(history.remark({ { role = "user", content = "Find the first error please" }, { role = "assistant", content = "I will look for the first error now",
         tool_calls = { {} } }, { role = "tool", content = "a" } }, "")[3].content == "a")
     -- Calls without a word are followed by a reminder, at the last result and as often as the style asks for it.
@@ -1615,6 +1626,46 @@ test("folder sizes", function()
             and out:find("c\\deep]", 1, true)), out)
         assert(open and alone == "1\t100\t0" or alone:find("^0\t0\t1\n%[fs%.usage: could not read "), alone)
     end
+    -- Several changes of one file succeed together or not at all, and keep its line ends and encoding.
+    local listing = util.join(directory, "level.cs")
+    local former = assert(require("yaca.text").encode("int a = 1;\r\n// 关卡\r\nint b = 2;\r\nint c = 3;\r\n", "GBK"))
+    assert(native.fs_write(listing, former))
+    out, failed = tools.lua.run({ workspace = directory, lua_seconds = 30 },
+        { code = "print(fs.replace('level.cs', { { 'int a = 1;', 'int a = 5;' }, { 'int b = 7;', 'x' }, { 'int d;', 'y' } }))" })
+    assert(not failed and out:find("^nil\tlevel%.cs: Change 2 of 3: ") and out:find("Change 3 of 3: ", 1, true)
+        and out:find("Nothing was changed.", 1, true), out)
+    equal(native.fs_read(listing), former)
+    out, failed = tools.lua.run({ workspace = directory, lua_seconds = 30 },
+        { code = "print(fs.replace('level.cs', { { 'int a = 1;\\n// 关卡', 'int a = 5;\\n// 第一关' }, { 'int b = 2;', 'int b = 6;' } }), fs.replace('level.cs', 'c = 3', 'c = 4'))" })
+    equal(out:gsub("%s+$", ""), "2\t1")
+    equal(native.fs_read(listing), require("yaca.text").encode("int a = 5;\r\n// 第一关\r\nint b = 6;\r\nint c = 4;\r\n", "GBK"))
+    out, failed = tools.lua.run({ workspace = directory, lua_seconds = 30 }, { code = "fs.replace('level.cs', { 'a', 'b' })" })
+    assert(failed and out:find("change 1 is no pair", 1, true), out)
+    -- The edit tool does the same from a plain list, without the quoting of a script.
+    local json, place = require("yaca.json"), { workspace = directory }
+    local call = { path = "level.cs", changes = { { old = "int a = 5;\n// 第一关", new = "int a = 1;\n// [[关]]" }, { old = "int c = 4;", new = "" } } }
+    local args = assert(tools.arguments(tools.edit, json.encode(call)))
+    out = tools.edit.describe(place, args)
+    assert(out:find("^edit level%.cs %(2 changes%)\n") and out:find("// [[关]]", 1, true) and out:find("--- before 2\nint c = 4;\n", 1, true), out)
+    out, failed = tools.edit.run(place, args)
+    assert(not failed and out:find("(2 replacements)", 1, true), out)
+    former = require("yaca.text").encode("int a = 1;\r\n// [[关]]\r\nint b = 6;\r\n\r\n", "GBK")
+    equal(native.fs_read(listing), former)
+    -- A list that arrives as a text, one failing change and requests that do not fit together.
+    args = assert(tools.arguments(tools.edit, json.encode({ path = "level.cs", old = "", new = "",
+        changes = json.encode({ { old = "a = 1", new = "a = 2" }, { old = "missing text", new = "x" } }) })))
+    out, failed = tools.edit.run(place, args)
+    assert(failed and out:find("Change 2 of 2: ", 1, true) and out:find("Nothing was changed.", 1, true), out)
+    equal(native.fs_read(listing), former)
+    for request, expected in pairs({ ['{"path":"a","old":"x"}'] = "Missing required argument: new", ['{"path":"a","changes":[]}'] = "Missing required argument: old",
+        ['{"path":"a","old":"x","new":"y","changes":[{"old":"a","new":"b"}]}'] = "not both", ['{"path":"a","changes":[{"old":"","new":"b"}]}'] = "Change 1 needs old",
+        ['{"path":"a","changes":[{"old":"a"}]}'] = "Change 1 needs old", ['{"path":"a","changes":["a"]}'] = "Change 1 needs old",
+        ['{"path":"a","all":true,"changes":[{"old":"a","new":"b"}]}'] = "belong to a single", ['{"path":"a","changes":{"old":"a","new":"b"}}'] = "must be a list" }) do
+        local accepted, reason = tools.arguments(tools.edit, request)
+        assert(not accepted and reason:find(expected, 1, true), request .. ": " .. tostring(reason))
+    end
+    assert(tools.arguments(tools.edit, '{"path":"a","old":"x","new":"","changes":[]}').changes == nil)
+    assert(native.fs_remove(listing))
     -- A file with a second name is counted twice. The remark says so, and a script can ask for any file.
     local whole, twin = util.join(directory, "a\\whole.bin"), util.join(directory, "b\\twin.bin")
     assert(native.fs_write(whole, ("w"):rep(1 << 20)))
