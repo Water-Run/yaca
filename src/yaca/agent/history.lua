@@ -187,9 +187,11 @@ end
 --@param missing string|nil Text for the last result of calls that came without the text the style asks for.
 --@param wanted string|nil Lua pattern of that text, by default any word.
 --@param first boolean|nil True when only the first calls of a turn need it.
+--@param lull table|nil Number of replies in a row without text, and the text that then follows every result until a reply
+-- has text again, with {steps} for their number.
 --@return table Wire view that shares all other messages with the input.
 --@return integer Bytes added.
-function M.remark(messages, remark, missing, wanted, first)
+function M.remark(messages, remark, missing, wanted, first, lull)
     local view, added, language = {}, 0, spoken()
     -- Replace one message by a copy with more text.
     --@param index integer Position of the message.
@@ -203,12 +205,12 @@ function M.remark(messages, remark, missing, wanted, first)
         copy.content, added = M.model_text(messages[index]) .. text, added + #text
         view[index] = copy
     end
-    local silent, fresh, steps, began, slipped, astray = false, false, 0, nil, false, false
+    local silent, fresh, steps, began, slipped, astray, quiet = false, false, 0, nil, false, false, 0
     local firm = "\n\n[yaca: the user reads {language}. Write the next remarks and the answer in it.]"
     for index, message in ipairs(messages) do
         view[index] = message
         if message.role == "user" then
-            fresh, steps, astray = true, 0, false
+            fresh, steps, astray, quiet = true, 0, false, 0
             began = message.at
             -- A summary of earlier turns is not something the user said, but it is written in the user's language. After it
             -- the request itself may be gone.
@@ -218,12 +220,15 @@ function M.remark(messages, remark, missing, wanted, first)
             silent = missing and (fresh or not first) and #(message.tool_calls or {}) > 0 and not (message.content or ""):find(wanted or "%S")
             fresh, slipped = false, strayed(message.content, language)
             -- Calls without a remark do not show that the model is back in the language of the user.
-            if (message.content or ""):find("%S") then astray = slipped end
+            if (message.content or ""):find("%S") then astray, quiet = slipped, 0 else quiet = quiet + 1 end
             if #(message.tool_calls or {}) > 0 then steps = steps + 1 end
         elseif not messages[index + 1] or messages[index + 1].role ~= "tool" then
             -- A long row of calls without a word is where small models go over to English, so a few words come in advance.
             local due = steps > 0 and steps % 6 == 0 and steps % M.PACE ~= 0 and language:find("^%u")
-            local text = (silent and missing or (slipped or due and astray) and firm
+            local still = lull and quiet >= lull[1] and lull[2]:gsub("{steps}", quiet)
+            -- Only the newest result asks for something about the next reply. A row of such requests that were not followed
+            -- would show the model that they can be ignored.
+            local text = (messages[index + 1] and "" or silent and missing or slipped and firm or still or due and astray and firm
                 or due and "\n\n[yaca: remarks to the user in {language}.]" or "") .. (steps > 0 and steps % M.PACE == 0 and pace(steps, began, message.at) or "")
             silent, slipped = false, false
             if text ~= "" then extend(index, text) end
@@ -380,6 +385,31 @@ local function interrupted(call)
         role = "tool", tool_call_id = call.id, name = call.name, is_error = true,
         content = M.INTERRUPTED,
     }
+end
+
+-- Bring the readable messages of a damaged conversation into an order every service accepts.
+--@param messages table Checked messages in their original order, possibly with gaps.
+--@return table Messages in which each call has its result. Results without their call are left out, calls without a
+-- saved result are marked as interrupted.
+function M.mend(messages)
+    local mended, index = {}, 1
+    while index <= #messages do
+        local message, results = messages[index], {}
+        index = index + 1
+        while message.role == "assistant" and messages[index] and messages[index].role == "tool" do
+            results[messages[index].tool_call_id] = messages[index]
+            index = index + 1
+        end
+        local calls = message.tool_calls or {}
+        if message.role ~= "tool" and validate(calls) then
+            mended[#mended + 1] = message
+            for _, call in ipairs(calls) do
+                local result = results[call.id]
+                mended[#mended + 1] = result and result.name == call.name and result or interrupted(call)
+            end
+        end
+    end
+    return mended
 end
 
 -- Append one assistant reply and reserve its result slots before dispatching any tools.

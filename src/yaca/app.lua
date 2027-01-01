@@ -1108,22 +1108,48 @@ local function checked_workspace(chat, path)
         and control.mode(chat.settings.control_mode) == "control"
 end
 
+-- Offer the messages that are still complete in a damaged conversation.
+--@param app table Outer application.
+--@param id string Mirror address of the damaged conversation.
+--@param path string Its file.
+--@param bytes string Contents of the file.
+--@return table|nil New saved conversation with these messages, nil when there are none or the user declines.
+--@effect Asks the user and saves a second conversation in the same folder. The damaged file stays as it is.
+local function rescue(app, id, path, bytes)
+    local messages, header = require("yaca.context").salvage(bytes)
+    if #messages == 0 or native.ui_message(app.root, t("open_title"), t("chat_salvage", #messages, path), "yesno") ~= "yes" then return nil end
+    local workspace, name = sessions.location(id)
+    local session = sessions.new(workspace)
+    session.title = t("salvaged", name)
+    if header then session.created = header.created end
+    -- Some services only accept a conversation that begins with the user.
+    if messages[1].role ~= "user" then table.insert(messages, 1, { role = "user", content = t("salvaged_start") }) end
+    session.messages = messages
+    local saved, reason = sessions.save(app.settings.data_dir, session)
+    if not saved then kit.failed(app.root, t("open_title"), reason) return nil end
+    navigation.refresh(app)
+    return session
+end
+
 -- Tell a conversation file that cannot be read now, or holds nothing, from a damaged one.
 --@param app table Outer application.
+--@param id string Mirror address of the conversation.
 --@param path string Existing conversation file.
 --@param err string Diagnostic of the reader.
---@return nil No return value.
---@effect Shows a message, or the repair window for contents that can still be examined. Changes no file.
-local function unreadable(app, path, err)
+--@return table|nil New conversation with the messages that could be read, if the user wants it.
+--@effect Shows a message, a question, or the repair window for contents that can still be examined. Changes no file.
+local function unreadable(app, id, path, err)
     if err:find("Windows error", 1, true) or err:lower():find("out of memory", 1, true) then
         native.ui_message(app.root, t("open_title"), t("chat_unread", path, failure.explain(err, "\n\n")), "warning")
         return
     end
-    local bytes, more = native.fs_read(path, 16 * 1024 * 1024)
+    local bytes, more = native.fs_read(path, require("yaca.xml").LIMIT)
     if bytes and not more and not bytes:find("[^%s\0]") then
         native.ui_message(app.root, t("open_title"), t("chat_blank", path), "warning")
         return
     end
+    local session = bytes and rescue(app, id, path, bytes)
+    if session then return session end
     app.recover("xml", path)
 end
 
@@ -1134,13 +1160,14 @@ end
 --@param session table|nil Checked conversation or nil if reading failed.
 --@param err string|nil Local error detail.
 --@return nil No return value.
---@effect Starts a workspace scan, opens the document or offers manual recovery.
+--@effect Starts a workspace scan, opens the document or offers recovery.
 local function present_session(app, id, issuer, session, err)
     if not session then
         if issuer then return end
         local path = sessions.path(app.settings.data_dir, id)
         if path and native.fs_stat(path) then
-            unreadable(app, path, tostring(err))
+            local found = unreadable(app, id, path, tostring(err))
+            if found then present_session(app, found.id, nil, found) end
             return
         end
         native.ui_message(app.root, t("open_title"), t("xml_error", "CONTEXT\\" .. id .. ".xml", failure.explain(err, "\n\n")), "error")

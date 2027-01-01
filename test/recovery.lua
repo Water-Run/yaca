@@ -363,3 +363,60 @@ f.case("Conversation held, empty or read-only", function(root, data)
     op(main, "close")
     f.exit(0)
 end)
+
+-- A conversation that was cut off gives back its complete messages as a new one. The damaged file is kept.
+--@param root string Disposable application copy.
+--@param data string Fixture data directory.
+--@return nil No return value.
+--@effect Cuts a generated conversation off, declines once, then saves and continues what could be read.
+--@error Rejects a changed original, a missing repair window, a lost message and a new chat that cannot go on.
+f.case("Conversation cut off in the middle", function(root, data)
+    f.configure(data, f.wire.listen())
+    i18n.choose("en", 0)
+    local item = f.session(data, root, "Sample chat")
+    item.messages[2] = { role = "assistant", content = "FIRST_ANSWER" }
+    item.messages[3] = { role = "user", content = "LOST_QUESTION" }
+    assert(sessions.save(data, item))
+    local path = assert(sessions.path(data, item.id))
+    local good = assert(native.fs_read(path))
+    local damaged = good:sub(1, assert(good:find("LOST_QUESTION", 1, true)) + 3)
+    assert(native.fs_write(path, damaged))
+    f.start(root, root)
+    local main = f.control(nil, nil, "New chat  -  yaca")
+    local list = f.control(f.control(main, nil, "Navigation"), "ListBox")
+    -- The conversations are read behind the open window.
+    --@param none Uses the captured list.
+    --@return boolean True once the conversation is listed.
+    f.until_ready(function() return op(list, "count") >= 1 end, "listed conversation")
+    -- Open the damaged conversation and answer the question about its messages.
+    --@param answer integer Command of Yes or No.
+    --@return nil No return value.
+    --@error Rejects another text or number of messages.
+    local function asked(answer)
+        op(list, "row", 1)
+        local box = f.control(nil, "#32770")
+        local said = words(box)
+        assert(said:find("could read 2 complete messages", 1, true), said)
+        op(box, "menu", answer)
+    end
+    asked(7)
+    local repair = f.control(nil, "YacaWindow", i18n.t("repair_xml"))
+    f.click(repair, i18n.t("close"))
+    -- Wait until the main window can be used again.
+    --@param none Uses the captured windows.
+    --@return boolean True once the repair window is gone.
+    f.until_ready(function() return not op(repair, "exists") and op(main, "enabled") == 1 end, "repair window closed")
+    asked(6)
+    main = f.control(nil, nil, "Recovered Sample chat  -  yaca")
+    -- The messages are drawn after the page opens.
+    --@param none Uses the captured window.
+    --@return boolean True once the saved answer is shown.
+    f.until_ready(function() return op(f.rich(main), "text"):find("FIRST_ANSWER", 1, true) end, "recovered messages")
+    assert(native.fs_read(path) == damaged, "the damaged file was changed")
+    op(f.control(main, "Edit"), "text", "Go on")
+    f.click(main, "Send")
+    f.answer(f.request(), f.stream("openai", "GOES_ON"))
+    f.finished(main, "GOES_ON")
+    op(main, "close")
+    f.exit(0)
+end)

@@ -361,4 +361,43 @@ function M.decode(bytes, progress)
     return session
 end
 
+-- Read one record cut out of a file.
+--@param record string Text from the opening to the closing tag of a message.
+--@return table Message with all its fields.
+--@return integer Its number in the file.
+--@error Raises for a damaged record.
+local function single(record)
+    local node = xml.parse(record)
+    local seq = count(node.attrs.seq)
+    return message_from(node, seq), seq
+end
+
+-- Take the messages that are still complete out of a damaged conversation. Text inside a message is escaped, so the tags
+-- of a message never appear in it.
+--@param bytes string Contents of the file in any state.
+--@return table Complete messages in their original order, each call with a result. Empty when there are none.
+--@return table|nil Header of the file, nil when it is damaged as well.
+function M.salvage(bytes)
+    local known, header = pcall(M.header, bytes:sub(1, 65536))
+    local messages, last, position = {}, 0, 1
+    while true do
+        local first = bytes:find('<Message seq="', position, true)
+        local _, stop = bytes:find("</Message>", first or #bytes + 1, true)
+        if not first or not stop then break end
+        position = first + 1
+        -- A record that was cut off ends at the closing tag of a later one, which the next round finds on its own.
+        local cut = bytes:find('<Message seq="', position, true)
+        if not cut or cut > stop then
+            local sound, message, seq = pcall(single, bytes:sub(first, stop))
+            if sound and seq > last then
+                last, messages[#messages + 1] = seq, message
+                for _, extra in ipairs(message.extra_images or {}) do messages[#messages + 1] = extra end
+                message.extra_images = nil
+            end
+            position = stop + 1
+        end
+    end
+    return history.mend(messages), known and header or nil
+end
+
 return M

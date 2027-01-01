@@ -119,8 +119,17 @@ edits. Check what already happened before repeating interrupted actions.]]
 -- What the last result of a batch of calls says when the text before it lacks what the style needs: the reminder, the
 -- pattern of that text, and whether only the first calls of a turn need it.
 local habits = {
-    DSH = { "\n\n[yaca: working style DSH. Begin the next reply with one or two sentences to the user, in {language}: what this shows and what follows from it.]", "%S", false },
+    DSH = { "\n\n[yaca: working style DSH. The last reply had a call and no text. Your next reply must begin with one or two sentences to the user, in {language}: what this shows and what follows from it. A reply with a call alone is incomplete.]", "%S", false },
     Codewhale = { "\n\n[yaca: working style Codewhale. The user has not seen a plan yet. Begin the next reply with the numbered plan, in {language}, unless that reply is already the answer.]", "%f[%d]1[%.%)\227]", true },
+}
+
+-- What keeps a style alive in a long task: the replies in a row without text after which a reminder comes with every
+-- result until there is text again, and the reminder. A model continues the way it began, so after a few silent calls it
+-- works on for hours without telling the user anything. Only plain words about what the reply must hold had an effect.
+-- Styles that ask for silence have none.
+local lulls = {
+    CodeX = { 5, "\n\n[yaca: The user has read nothing for {steps} steps. Your next reply must contain text: first one line in {language} that names the phase, reproducing, fixing or verifying, and what is settled, then the next call in the same reply. A reply with a call alone is incomplete.]" },
+    Codewhale = { 5, "\n\n[yaca: The user has read nothing for {steps} steps. Your next reply must contain text: first one line in {language} such as \"2/4 ...\", with the number of the plan step and its state, then the next call in the same reply. A reply with a call alone is incomplete.]" },
 }
 
 -- Give the reminders of a style that go out with a request. They are never saved or shown. history.remark puts a language
@@ -130,10 +139,11 @@ local habits = {
 --@return string|nil Text for the last result of calls that lack the text of the style, nil when it wants none.
 --@return string|nil Lua pattern of that text.
 --@return boolean|nil True when only the first calls of a turn need it.
+--@return table|nil Number of silent replies and the text that then comes, nil for a style that wants silence.
 function M.cue(style)
     if not cues[style] then style = "Codewhale" end
     return "\n\n[yaca, not the user: working style " .. style .. ". When this takes tools: " .. cues[style] .. ". Write to the user in {language}.]",
-        table.unpack(habits[style] or {})
+        habits[style] and habits[style][1], habits[style] and habits[style][2], habits[style] and habits[style][3], lulls[style]
 end
 
 -- Name a Windows release from its version numbers.

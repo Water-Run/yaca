@@ -1263,9 +1263,11 @@ test("working styles", function()
         ["Проверь журнал"] = "the language of the user", ["ok"] = "the language of the user" }) do
         equal(history.remark({ { role = "user", content = text } }, "|{language}")[1].content, text .. "|" .. language)
     end
-    view = history.remark({ { role = "user", content = "查日志" }, { role = "assistant", content = "", tool_calls = { {} } }, { role = "tool", content = "a" },
-        { role = "user", content = "go on now" } }, "", " {language}")
-    assert(view[3].content == "a Chinese" and view[4].content == "go on now")
+    view = { { role = "user", content = "查日志" }, { role = "assistant", content = "", tool_calls = { {} } }, { role = "tool", content = "a" } }
+    equal(history.remark(view, "", " {language}")[3].content, "a Chinese")
+    view[4] = { role = "user", content = "go on now" }
+    view = history.remark(view, "", " {language}")
+    assert(view[3].content == "a" and view[4].content == "go on now", "a request nobody has to answer any more is gone")
     -- A remark that slips into English is followed by a word about it, names and code are not.
     for text, slip in pairs({ ["2/3 done: 2219 lines contain the error, first at 17.5 MB."] = true, ["2/3 完成：first error found at line 12, now reading around it"] = false,
         ["`net stop spooler && net start spooler` C:\\Windows\\System32\\spool\\drivers"] = false, ["1/3 server.ini OK"] = false, [""] = false }) do
@@ -1299,21 +1301,25 @@ test("working styles", function()
     end
     assert(history.remark({ { role = "user", content = "Find the first error please" }, { role = "assistant", content = "I will look for the first error now",
         tool_calls = { {} } }, { role = "tool", content = "a" } }, "")[3].content == "a")
-    -- Calls without a word are followed by a reminder, at the last result and as often as the style asks for it.
+    -- Calls without a word are followed by a reminder at the last result, as often as the style asks for it. Only the
+    -- newest result carries it, because a row of reminders without effect teaches the model to pass over them.
     local call = { { id = "1", name = "list", arguments = "{}" } }
     messages = { { role = "user", content = "go" }, { role = "assistant", content = "\n", tool_calls = call }, { role = "tool", content = "a" },
         { role = "tool", content = "b" }, { role = "assistant", content = "", tool_calls = call }, { role = "tool", content = "c" },
         { role = "assistant", content = "so", tool_calls = call }, { role = "tool", content = "d" } }
     -- Join the contents of a request.
     --@param first boolean True when only the first calls need a word.
+    --@param count integer Messages that exist when the request is made.
     --@return string Contents in order.
-    local function sent(first)
+    local function sent(first, count)
         local parts = {}
-        for index, message in ipairs((history.remark(messages, "", "?", "%S", first))) do parts[index] = message.content end
+        for index, message in ipairs((history.remark({ table.unpack(messages, 1, count) }, "", "?", "%S", first))) do parts[index] = message.content end
         return table.concat(parts, "|")
     end
-    equal(sent(true), "go|\n|a|b?||c|so|d")
-    equal(sent(false), "go|\n|a|b?||c?|so|d")
+    equal(sent(true, 4), "go|\n|a|b?")
+    equal(sent(true, 6), "go|\n|a|b||c")
+    equal(sent(false, 6), "go|\n|a|b||c?")
+    equal(sent(false, 8), "go|\n|a|b||c|so|d")
     -- A long turn is asked to look back, always at the same place, so that the text before it stays cached.
     messages = { { role = "user", content = "build it", at = 1000 } }
     for step = 1, 2 * history.PACE + 1 do
@@ -1331,7 +1337,81 @@ test("working styles", function()
     messages[#messages + 1] = { role = "tool", content = "last" }
     equal(history.remark(messages, "")[#messages], messages[#messages], "a new message starts over")
     local _, _, plan = prompt.cue("Codewhale")
+    -- A style that wants remarks asks for one after five silent replies until it comes. A remark starts the count again.
+    for style, wanted in pairs({ Codewhale = "5 6 7 8 9 10 11 12 18", CodeX = "5 6 7 8 9 10 11 12 18", DSH = "", Pi = "", OpenCode = "" }) do
+        messages = { { role = "user", content = "看日志" } }
+        for step = 1, 18 do
+            messages[#messages + 1] = { role = "assistant", content = step == 13 and "2/4 已找到最早的错误" or "", tool_calls = call }
+            messages[#messages + 1] = { role = "tool", content = "r" }
+        end
+        local _, missing, pattern, first, lull = prompt.cue(style)
+        local found = {}
+        for step = 1, 18 do
+            view = history.remark({ table.unpack(messages, 1, 1 + 2 * step) }, "", missing, pattern, first, lull)
+            for index = 3, #view - 2, 2 do equal(view[index].content, "r", "an older result") end
+            local since = view[#view].content:match("read nothing for (%d+) steps")
+            if since then
+                equal(tonumber(since), step > 13 and step - 13 or step, "silent steps")
+                found[#found + 1] = step
+                assert(view[#view].content:find("in Chinese", 1, true), view[#view].content)
+            end
+        end
+        equal(table.concat(found, " "), wanted, style)
+    end
     assert(("计划：\n1. 看日志"):find(plan) and ("1、看日志"):find(plan) and not ("先看 21 行"):find(plan))
+end)
+
+-- A damaged conversation gives back every message that is still complete, in an order that can be sent and saved again.
+--@param none No arguments.
+--@return nil No return value.
+--@error Raises on a lost complete message, an invented one or a call without a result.
+test("messages of a damaged conversation", function()
+    local context, history = require("yaca.context"), require("yaca.agent.history")
+    local calls = { { id = "1", name = "list", arguments = "{}" }, { id = "2", name = "read", arguments = '{"path":"a <b>"}' } }
+    local session = { hash = ("A"):rep(16), created = 1700000000, usage = { input = 1, output = 2 }, messages = {
+        { role = "user", content = "看看 </Message> 和 <Message seq=\"9\"" }, { role = "assistant", content = "先列出", tool_calls = calls },
+        { role = "tool", tool_call_id = "1", name = "list", content = "a\0b" }, { role = "tool", tool_call_id = "2", name = "read", content = "text" },
+        { role = "assistant", content = "好了" }, { role = "user", content = "再看" }, { role = "assistant", content = "完成" } } }
+    local good = context.encode(session, "Sample", 3, 1700000100)
+    local ends, position = {}, 1
+    while true do
+        local _, stop = good:find("</Message>", position, true)
+        if not stop then break end
+        ends[#ends + 1], position = stop, stop + 1
+    end
+    equal(#ends, 7)
+    -- Describe messages by their contents.
+    --@param messages table Messages in order.
+    --@return string One line.
+    local function told(messages)
+        local parts = {}
+        for index, message in ipairs(messages) do parts[index] = message.content == history.INTERRUPTED and "?" or message.content end
+        return table.concat(parts, "|")
+    end
+    local whole = { "", "看看 </Message> 和 <Message seq=\"9\"" }
+    whole[3] = whole[2] .. "|先列出|?|?"
+    whole[4] = whole[2] .. "|先列出|a\0b|?"
+    whole[5] = whole[2] .. "|先列出|a\0b|text"
+    for index, more in ipairs({ "好了", "再看", "完成" }) do whole[5 + index] = whole[4 + index] .. "|" .. more end
+    for cut = 0, #good do
+        local complete = 0
+        for _, stop in ipairs(ends) do if stop <= cut then complete = complete + 1 end end
+        for _, tail in ipairs(cut % 40 == 0 and { "", ("\0"):rep(#good - cut) } or { "" }) do
+            local messages, header = context.salvage(good:sub(1, cut) .. tail)
+            equal(told(messages), whole[complete + 1], "cut at " .. cut)
+            assert(history.restore(messages))
+            assert(complete == 0 or header.name == "Sample" and header.created == 1700000000)
+        end
+    end
+    -- A hole in the middle costs the messages it touches, a broken header none.
+    local first = ends[1] + 30
+    local messages = context.salvage(good:sub(1, first) .. ("\0"):rep(20) .. good:sub(first + 21))
+    equal(told(messages), whole[2] .. "|好了|再看|完成")
+    local all, header = context.salvage(("\0"):rep(100) .. good:sub(101))
+    assert(told(all) == whole[8] and not header)
+    session.messages = messages
+    assert(context.encode(session, "Recovered", 1, 1700000200))
+    equal(#context.salvage("no conversation at all"), 0)
 end)
 
 -- Texts that no page shows any more stay behind when a page changes.

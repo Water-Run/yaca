@@ -120,10 +120,11 @@ function M.row(app, item, compact)
         memo.updated == item.updated and memo.size == item.size then return memo.text, signal end
     local stamp = appearance.stamp(app.settings, item.updated, compact)
     local title = item.title ~= "" and item.title or t("untitled")
-    -- The narrow dock keeps what identifies a chat at a glance. Size and an idle backup state stay in the full list.
+    -- The narrow dock keeps what identifies a chat at a glance. The size stays in the full list.
     local text = util.truncate(title:gsub("%c", " "), 330) .. "\n" .. description .. "\t" .. stamp
     if not compact then text = text .. "   " .. util.format_size(item.size) end
-    if not compact or status ~= "off" then text = text .. "   " .. t((compact and "backup_short_" or "backup_") .. status) end
+    -- Most users have no backups. A word about that in every row says nothing about the chat.
+    if status ~= "off" then text = text .. "   " .. t((compact and "backup_short_" or "backup_") .. status) end
     text = text .. "\n" .. util.truncate(item.workspace:gsub("%c", " "), 395)
     if not compact then
         item.label_cache = { text = text, state = description, status = status, clock = app.settings.clock12,

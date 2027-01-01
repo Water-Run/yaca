@@ -1261,8 +1261,13 @@ Conversations, logs and archives are not affected.
 
 If yaca finds data it doesn't recognize at startup, it asks first.
 **Yes** moves the listed items to ``Archive`` and creates the files it
-needs. **No** exits without making changes. For a damaged configuration
-file or unreadable chat XML, yaca also offers a repair prompt. Check the
+needs. **No** exits without making changes.
+
+When you open a chat whose file is damaged, yaca reads the messages that
+are still complete and asks whether to save them as a new chat. The file
+itself stays unchanged. Actions without a saved result are marked as
+interrupted. If you choose **No**, or nothing can be read, yaca offers a
+repair prompt, as it does for a damaged configuration file. Check the
 paths and content in it before sending it to a model.
 
 To uninstall yaca, exit it and delete ``yaca.exe``. There's no wizard,
