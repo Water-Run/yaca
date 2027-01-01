@@ -99,7 +99,7 @@ local function timed_status(app, item, state)
             end
         end
     end
-    return t("status_" .. state) .. (elapsed and state ~= "draft" and " " .. timeline.length(elapsed) or "")
+    return t("status_" .. state) .. (elapsed and state ~= "draft" and " · " .. timeline.length(elapsed) or "")
 end
 
 -- Format a conversation once per change of activity, stamp format or backup state.
@@ -538,6 +538,23 @@ function M.clicked(app, event)
     return item
 end
 
+-- Find a task that stopped halfway and is the last thing that was worked on. An older one was left on purpose.
+--@param app table Outer application with its combined list.
+--@return string|nil Short title, or nil when the newest conversation came to an end or is open in a tab.
+local function unfinished(app)
+    local newest
+    for _, item in ipairs(app.combined) do
+        if not item.transient and (not newest or item.updated > newest.updated) then newest = item end
+    end
+    if not newest or newest.state ~= "paused" or M.activity(app, newest) ~= "paused" then return nil end
+    for _, tab in ipairs(app.tabs.items) do
+        if tab.chat and not tab.chat.closed and tab.chat.session.id == newest.id then return nil end
+    end
+    local title = (newest.title ~= "" and newest.title or t("untitled")):gsub("%c", " ")
+    local short, cut = util.truncate(title, 60)
+    return cut and short .. "…" or short
+end
+
 -- Populate the two start-page lists, retaining empty states as ordinary labels.
 --@param app table Outer application.
 --@param view table Welcome view.
@@ -554,6 +571,13 @@ function M.fill(app, view)
     local resize = view.recent_count ~= count or view.has_chats ~= (#app.rows > 0) or view.has_folders ~= (#app.paths > 0)
     view.recent_count = count
     view.has_chats, view.has_folders = #app.rows > 0, #app.paths > 0
+    if view.welcome then
+        local title = unfinished(app)
+        if view.unfinished ~= title then
+            view.unfinished = title
+            require("yaca.ui.window").introduce(view)
+        end
+    end
     native.ui_text(view.recent_none, t(app.indexing and "loading_chats" or "no_sessions"))
     native.ui_text(view.folder_none, t(app.indexing and "loading_folder" or "no_folders"))
     kit.items(view.recent_list, app.rows, 0, app.colors, app.combined)

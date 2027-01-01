@@ -180,6 +180,17 @@ test("a step line names a change to many files", function()
         assert(text(view):find(wanted, 1, true), text(view))
         window.tool_result(view, { id = "z", name = "edit", arguments = arguments }, "Edited.", false)
     end
+    -- A step that ended with the program is explained in the language of the interface.
+    local i18n = require("yaca.i18n")
+    local language = i18n.language
+    for code, wanted in pairs({ zh = "保存结果之前程序已经结束", en = "The program ended before the result was saved" }) do
+        i18n.choose(code, 0)
+        local call = { id = code, name = "write", arguments = '{"path":"a.ini","content":"x"}' }
+        window.tool_line(view, call, "running")
+        window.tool_result(view, call, require("yaca.agent.history").INTERRUPTED, true)
+        assert(text(view):find(wanted, 1, true) and not text(view):find("Interrupted before a result", 1, true), text(view))
+    end
+    i18n.choose(language, 0)
     native.ui_destroy(view.window)
 end)
 
@@ -228,9 +239,10 @@ test("chat header facts fit their columns", function()
     local function nothing() end
     local handlers = {}
     for _, name in ipairs({ "menu", "draft", "model", "effort", "submit" }) do handlers[name] = nothing end
-    for _, case in ipairs({ { "en", false }, { "zh", false }, { "en", true }, { "zh", true } }) do
+    for _, case in ipairs({ { "en", false }, { "zh", false }, { "en", true }, { "zh", true }, { "zh", false, 86399000 }, { "en", true, 86399000 } }) do
         i18n.choose(case[1], 0)
         timeline.prefs.clock12 = case[2]
+        session.elapsed = case[3] or 3599000
         local owner = kit.create("window")
         local page = kit.create("page", owner, { text = "" })
         local view = window.create({ root = owner, page = page }, handlers)

@@ -2114,7 +2114,7 @@ function M.reference(code, problem)
     if problem and problem:find("invalid escape sequence", 1, true) then
         notes = "\n[hint] In a quoted Lua string a backslash is written \\\\, or use [[...]]. Lua patterns use % and not a backslash."
     end
-    if problem and (problem:find("unfinished string", 1, true) or problem:find("near ']'", 1, true)
+    if problem and (problem:find("unfinished string", 1, true) or problem:find("unfinished long string", 1, true) or problem:find("near ']'", 1, true)
         or code:find("'''", 1, true)) then
         notes = notes .. "\n[hint] A quoted Lua string ends with its line, and there is no ''' as in Python. Write text of several lines as "
             .. "[==[...]==], above all when it contains ] or ends with it. To change a file, the edit tool with changes = [{old, new}, ...] needs no Lua quoting."

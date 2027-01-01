@@ -1290,6 +1290,12 @@ test("working styles", function()
         local sent = history.remark(long, "")
         equal(sent[11].content, "a")
         equal(sent[13].content, expected)
+        -- After a remark in English the firm words come back until a remark shows that they have worked.
+        local firm = text == "Find it" and "a" or "a\n\n[yaca: the user reads Chinese. Write the next remarks and the answer in it.]"
+        long[4].content = "Now the next failure in the parser"
+        equal(history.remark(long, "")[13].content, firm)
+        long[8].content = "解析器已修好"
+        equal(history.remark(long, "")[13].content, expected)
     end
     assert(history.remark({ { role = "user", content = "Find the first error please" }, { role = "assistant", content = "I will look for the first error now",
         tool_calls = { {} } }, { role = "tool", content = "a" } }, "")[3].content == "a")

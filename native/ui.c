@@ -1543,12 +1543,16 @@ static void paint_history(const ui_handle *handle, const DRAWITEMSTRUCT *item)
     if (end) {
       *end++ = 0;
       RECT badge = rect;
-      badge.right = min(badge.right, badge.left + scale(76));
+      SIZE rest = {0,0};
+      /* The state may use all the room that the time beside it leaves. */
+      GetTextExtentPoint32W(dc, end, lstrlenW(end), &rest);
+      int widest = max(scale(76), rect.right - rect.left - scale(9) - rest.cx);
+      badge.right = min(badge.right, badge.left + widest);
       SetTextColor(dc, palette(signal_color((int)item->itemData & 255), selected ? COLOR_HIGHLIGHTTEXT : COLOR_WINDOWTEXT));
       DrawTextW(dc, detail, -1, &badge, DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
       SIZE size = {0,0};
       GetTextExtentPoint32W(dc, detail, lstrlenW(detail), &size);
-      rect.left += min(size.cx, scale(76)) + scale(9);
+      rect.left += min(size.cx, widest) + scale(9);
       SetTextColor(dc, palette(GRAY70, selected ? COLOR_HIGHLIGHTTEXT : COLOR_WINDOWTEXT));
       detail = end;
     }

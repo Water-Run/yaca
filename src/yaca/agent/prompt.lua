@@ -361,7 +361,7 @@ function M.guidance(context, info)
     if enabled.read then
         notes[#notes + 1] = "Files: use list, read, search" .. (enabled.edit and ", edit and write" or "")
             .. " rather than shell commands. In a large log, search for the time, code or name first, and for warnings together with errors, since the cause often shows before the failure; then read around the hits. To follow one field through many files, search once with a glob."
-            .. (enabled.edit and " For the same change in many files, give edit a folder and a glob." or "")
+            .. (enabled.edit and " For the same change in many files, give edit a folder and a glob. For several places of one file, give it changes, not a script." or "")
     end
     if enabled.lua then
         notes[#notes + 1] = "The lua tool runs " .. native.lua_release .. " inside yaca with the rights of this account; never call lua.exe for it. Use it for counting, statistics and structured data, not for simple lookups. Each call starts fresh, with "

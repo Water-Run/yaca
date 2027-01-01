@@ -128,8 +128,10 @@ test("functions without their library", function()
     notes = tools.lua.check({ code = "s = rep(s, '''a\nb''', 'c')" })
     assert(notes and notes:find("[==[...]==]", 1, true) and notes:find("edit tool with changes", 1, true), notes)
     -- A long string whose text ends with a bracket closes one character too early.
-    notes = tools.lua.check({ code = "local t = {\n{[[a[1]]], [[b]]},\n}" })
-    assert(notes and notes:find("[==[...]==]", 1, true), notes)
+    for _, code in ipairs({ "local t = {\n{[[a[1]]], [[b]]},\n}", "local t = [=[a]]\nprint(t)" }) do
+        notes = tools.lua.check({ code = code })
+        assert(notes and notes:find("[==[...]==]", 1, true), notes)
+    end
 end)
 
 -- Check the same schemas used by the live dispatcher before showing an approval.

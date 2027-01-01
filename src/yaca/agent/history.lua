@@ -203,11 +203,12 @@ function M.remark(messages, remark, missing, wanted, first)
         copy.content, added = M.model_text(messages[index]) .. text, added + #text
         view[index] = copy
     end
-    local silent, fresh, steps, began, slipped = false, false, 0, nil, false
+    local silent, fresh, steps, began, slipped, astray = false, false, 0, nil, false, false
+    local firm = "\n\n[yaca: the user reads {language}. Write the next remarks and the answer in it.]"
     for index, message in ipairs(messages) do
         view[index] = message
         if message.role == "user" then
-            fresh, steps = true, 0
+            fresh, steps, astray = true, 0, false
             began = message.at
             -- A summary of earlier turns is not something the user said, but it is written in the user's language. After it
             -- the request itself may be gone.
@@ -216,11 +217,13 @@ function M.remark(messages, remark, missing, wanted, first)
         elseif message.role == "assistant" then
             silent = missing and (fresh or not first) and #(message.tool_calls or {}) > 0 and not (message.content or ""):find(wanted or "%S")
             fresh, slipped = false, strayed(message.content, language)
+            -- Calls without a remark do not show that the model is back in the language of the user.
+            if (message.content or ""):find("%S") then astray = slipped end
             if #(message.tool_calls or {}) > 0 then steps = steps + 1 end
         elseif not messages[index + 1] or messages[index + 1].role ~= "tool" then
             -- A long row of calls without a word is where small models go over to English, so a few words come in advance.
             local due = steps > 0 and steps % 6 == 0 and steps % M.PACE ~= 0 and language:find("^%u")
-            local text = (silent and missing or slipped and "\n\n[yaca: the user reads {language}. Write the next remarks and the answer in it.]"
+            local text = (silent and missing or (slipped or due and astray) and firm
                 or due and "\n\n[yaca: remarks to the user in {language}.]" or "") .. (steps > 0 and steps % M.PACE == 0 and pace(steps, began, message.at) or "")
             silent, slipped = false, false
             if text ~= "" then extend(index, text) end

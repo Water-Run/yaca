@@ -523,7 +523,7 @@ local function fact_widths(facts, dates)
         { "facts_context", "facts_compactions" }, { "facts_steps", "facts_messages" }, { "facts_tokens", "facts_xml" },
     }
     local samples = {
-        { clock, t("duration_minutes", 59, 59) }, { clock, t("duration_hours", 23, 59), t("duration_days", 99, 23) },
+        { clock, t("duration_minutes", 59, 59), t("duration_hours", 23, 59) }, { clock, t("duration_hours", 23, 59), t("duration_days", 99, 23) },
         { "100%" }, { "9999" }, { "999.9 KB", "999.9k" },
     }
     local keys, values = {}, {}
@@ -1474,6 +1474,8 @@ end
 --@effect Changes the transcript.
 local function step_preview(self, text, state)
     if DECLINED[text] then return end
+    -- The model reads the English words. The user sees this line after every end of the program during a step.
+    if text == require("yaca.agent.history").INTERRUPTED then text = t("step_interrupted") end
     local lines = util.lines(util.lf(text))
     while #lines > 0 and lines[#lines]:match("^%s*$") do lines[#lines] = nil end
     local limit = #lines > 6 and 5 or 6
@@ -1565,6 +1567,16 @@ function M.notice(self, text, failed)
     M.append(self, text .. "\n", { bold = failed, color = failed and M.COLORS.failed or M.COLORS.notice, scale = 94 })
 end
 
+-- Write the line below the title of the start page. A task that ended with the program, such as at a restart of the
+-- computer, comes before the general advice: the lists further down show its state only in small letters.
+--@param self table Window object, with the title of that task in unfinished or nil.
+--@return nil No return value.
+--@effect Replaces the text of the line.
+function M.introduce(self)
+    native.ui_text(self.intro, self.needs_setup and t("need_setup")
+        or self.unfinished and t("welcome_unfinished", self.unfinished) or t("welcome_body"))
+end
+
 -- Clear the transcript and show the welcome text.
 --@param self table Window object.
 --@param setup_needed boolean True when no model is configured yet.
@@ -1576,7 +1588,7 @@ function M.welcome(self, setup_needed)
     self.stream = nil
     self.welcome, self.needs_setup = true, setup_needed
     if not self.indexing then native.ui_text(self.greeting, t(setup_needed and "welcome_setup" or "welcome_title")) end
-    native.ui_text(self.intro, t(setup_needed and "need_setup" or "welcome_body"))
+    M.introduce(self)
     M.layout(self)
     if self.shown then motion.set(self, "welcome") end
 end
