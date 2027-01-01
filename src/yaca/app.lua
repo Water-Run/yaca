@@ -437,6 +437,7 @@ local function refresh(app, state)
     if app.reviewing then state = t("status_review")
     elseif app.decision then state = t("waiting_approval")
     elseif #app.agent.guides + #app.agent.queue > 0 then state = t("waiting_input", #app.agent.guides, #app.agent.queue) end
+    if app.stop_key and app.agent.running then state = t("stop_again") end
     app.window.context_window = app.settings.context_window
     app.window.compact_percent = app.settings.compact_percent
     window.set_status(app.window, state, configured and app.settings.model or t("connect"), usage, app.settings.permission)
@@ -1642,9 +1643,10 @@ end
 -- Route shared application commands, tab navigation and chat-only actions.
 --@param app table Outer application.
 --@param id integer Native menu command.
+--@param escape boolean|nil True when the Escape key gave the command.
 --@return nil No return value.
 --@effect May open a document, send an agent command or present a transient Windows dialog.
-local function on_menu(app, id)
+local function on_menu(app, id, escape)
     if app.quitting then return end
     local menu, deck, owner = window.MENU, app.tabs, app.root
     local selected, chat = deck.active, current(app)
@@ -2005,6 +2007,24 @@ local function on_menu(app, id)
         if id == menu.stop and not (selected.back_step and selected.back_step()) then close_tab(selected) end
     elseif id == menu.stop then
         if chat.agent.running and not chat.agent.cancelled then
+            -- A program that the task tests with simulated keys may close early, and its Escape then arrives here. One
+            -- key that was meant for something else must not end the work of hours.
+            if escape and not chat.stop_key then
+                local key = {}
+                chat.stop_key = key
+                refresh(chat)
+                -- Forget the first key after a while.
+                --@param none Captures the chat and that key.
+                --@return nil No return value.
+                --@effect Restores the status line unless the task was stopped.
+                sched.after(3000, function()
+                    if chat.stop_key ~= key then return end
+                    chat.stop_key = nil
+                    refresh(chat)
+                end)
+                return
+            end
+            chat.stop_key = nil
             chat.stop_tick = native.now_ms()
             retire_approval(chat)
             motion.set(chat.window, "idle")
@@ -2418,9 +2438,10 @@ function M.start(argv)
     appearance.apply(app)
     -- Route menu and keyboard commands through a single active frame.
     --@param id integer Registered command id.
+    --@param escape boolean|nil True when the Escape key gave the command.
     --@return nil No return value.
     --@effect Executes a tab or conversation command.
-    app.menu = function(id) on_menu(app, id) end
+    app.menu = function(id, escape) on_menu(app, id, escape) end
     -- Make room for another page.
     --@param need integer Controls of the new page.
     --@param quiet boolean|nil Say nothing when no tab can be closed.

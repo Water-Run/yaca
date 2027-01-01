@@ -230,7 +230,7 @@ function M.shell(handlers)
             [84] = M.MENU.new, [87] = M.MENU.close_tab, [76] = M.MENU.focus,
             [9] = M.MENU.next, [265] = M.MENU.previous, [74] = M.MENU.btw, [77] = M.MENU.document, [78] = M.MENU.new, [79] = M.MENU.open, [335] = M.MENU.workspace, [323] = M.MENU.copy }
         if event.number >= 49 and event.number <= 57 then handlers.select(event.number - 48)
-        elseif commands[event.number] then handlers.menu(commands[event.number]) end
+        elseif commands[event.number] then handlers.menu(commands[event.number], event.number == 27) end
     end)
     return root
 end
@@ -341,7 +341,7 @@ function M.create(tab, handlers)
     self.stop = action(self, M.MENU.stop, { text = t("stop"), danger = true })
     self.send = kit.create("button", root, { text = t("send"), primary = true })
     native.ui_tip(self.model, t("tip_model"))
-    native.ui_tip(self.stop, t("stop") .. "  Esc")
+    native.ui_tip(self.stop, t("stop_tip"))
     native.ui_tip(self.send, t("tip_send"))
     native.ui_tip(self.input, t("tip_input"))
     self.status = kit.create("label", root, { muted = true, small = true, end_ellipsis = true })

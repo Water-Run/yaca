@@ -210,6 +210,55 @@ f.case("Conversation without its folder", function(root, data)
     f.exit(0)
 end)
 
+-- One Escape, which may have been meant for a program that the task tests, leaves the task running. A second one stops it.
+--@param root string Private installation.
+--@param data string Empty profile.
+--@return nil No return value.
+--@effect Serves two local requests, which stay open until the task ends.
+--@error Rejects a task that ends after one key or after two that are far apart, and one that goes on after two.
+f.case("Escape during a task", function(root, data)
+    f.configure(data, f.wire.listen(), "openai", "en")
+    f.start(root, root)
+    local main = f.control(nil, nil, "New chat  -  yaca")
+    local field = f.control(main, "Edit")
+    op(field, "text", "Work for long")
+    f.click(main, "Send")
+    f.request()
+    local stop = f.control(main, "Button", "Stop")
+    -- Look for a text in the status line.
+    --@param text string Literal beginning.
+    --@param window integer|nil Window to search with everything in it, the main window by default.
+    --@return boolean True while a visible label begins with it.
+    local function says(text, window)
+        for _, child in ipairs(op(window or main, "children")) do
+            if op(child, "class") == "Static" and op(child, "visible") == 1 and op(child, "text"):find(text, 1, true) == 1
+                or says(text, child) then return true end
+        end
+        return false
+    end
+    for _ = 1, 2 do
+        op(field, "key", 27)
+        -- Wait for the question.
+        --@param none Uses the status line.
+        --@return boolean True once it asks for the second key.
+        f.until_ready(function() return says("Press Esc again") end, "question after the first Escape")
+        assert(op(stop, "visible") == 1, "one Escape stopped the task")
+        -- The first key is forgotten after three seconds.
+        --@param none Uses the status line.
+        --@return boolean True once the question is gone.
+        f.until_ready(function() return not says("Press Esc again") end, "question withdrawn")
+        assert(op(stop, "visible") == 1, "the task ended by itself")
+    end
+    op(field, "key", 27)
+    op(field, "key", 27)
+    -- Wait for the end of the task.
+    --@param none Uses the status line.
+    --@return boolean True once it has stopped.
+    f.until_ready(function() return says("Stopped") end, "task stopped by two keys")
+    op(main, "close")
+    f.exit(0)
+end)
+
 -- Set or clear the read-only mark of a file, as a copy from a CD has it.
 --@param path string File.
 --@param sign string "+" or "-".

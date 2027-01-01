@@ -207,7 +207,7 @@ end
 --@return integer|nil Minimum wait in seconds for a safe retry, otherwise nil. No tool of the failed reply has run.
 --@return string|nil Kind of a retryable failure: "network", "gateway" when a server in between cannot reach the service,
 -- "memory" when its computer has none left, "service", "reply" for an unusable answer or "strange" for an unknown error
--- in the middle of an answer.
+-- in the middle of an answer. "limit" comes without a wait: thinking has used up the output.
 --@effect Sends the conversation to the configured model service. Drops thinking the service refuses.
 function M.complete(model, system, messages, tools, hooks)
     local adapter = M.PROTOCOLS[model.protocol]
@@ -368,7 +368,7 @@ function M.complete(model, system, messages, tools, hooks)
     local reply, reason, again = adapter.finish(state)
     if not reply then return nil, diagnostic(model, reason), again and 0 or nil, again end
     if #reply.tool_calls == 0 and not reply.text:find("%S") and not reply.dropped then
-        if reply.stop_reason == "max_tokens" then return nil, "The output limit was reached before any answer." end
+        if reply.stop_reason == "max_tokens" then return nil, "The output limit was reached before any answer.", nil, "limit" end
         -- Some models occasionally stop after thinking. The same request usually gets an answer the next time.
         return nil, "The model returned an empty reply.", 0, "reply"
     end

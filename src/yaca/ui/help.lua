@@ -94,7 +94,7 @@ local function reference(settings)
             { "Ctrl+1…8 / Ctrl+9", "key_tab" }, { "Alt+F4", "key_close" } },
         { t("priorities"), { "Ctrl+L", "key_editor" }, { enter, "key_send", 1 }, { "Ctrl+Enter", "key_send", 2 },
             { "Alt+Enter", "key_send", 3 }, { newline, "key_newline" }, { "Ctrl+J", "btw" },
-            { "Ctrl+Shift+C", "copy" }, { "Esc", "stop" }, { "Up / Down / Tab", "key_completion" },
+            { "Ctrl+Shift+C", "copy" }, { "Esc Esc", "stop" }, { "Up / Down / Tab", "key_completion" },
             { "Ctrl+Up / Ctrl+Down", "key_order" }, { "Ctrl+F / F3", "key_find" },
             { "Ctrl+Z,X,C,V,A", "key_edit" }, { "F1", "guide_title" }, { "Ctrl+F1", "shortcuts" } },
     }

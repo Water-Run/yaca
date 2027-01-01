@@ -817,11 +817,11 @@ Drag the actions into a different order in
 one. If you prefer ``Enter`` to start a new line, select
 **Swap Enter and Shift+Enter**.
 
-Tasks in different tabs can run at the same time. ``Esc`` or **Stop**
-stops only the current task. Unsent messages return to the editor, and
-changes already made remain. On older systems, a child process may still
-be running. If yaca asks you to check child processes, inspect the
-processes and files before deciding whether to try again.
+Tasks in different tabs can run at the same time. Pressing ``Esc`` twice
+or **Stop** stops only the current task. Unsent messages return to the
+editor, and changes already made remain. On older systems, a child
+process may still be running. If yaca asks you to check child processes,
+inspect the processes and files before deciding whether to try again.
 
 7.2 Find and resume a conversation
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -1076,7 +1076,7 @@ the program.
 ``Ctrl+Enter``            Second send action
 ``Alt+Enter``             Third send action
 ``Shift+Enter``           Line break by default, first action when swapped
-``Esc``                   Stop the current task or close a utility tab
+``Esc``                   Twice: stop the task. Once: close a utility tab
 ``Ctrl+Shift+C``          Copy the last reply
 ``Ctrl+D``                Mark or unmark a chat
 ``Ctrl+F``                Find text. ``F3`` finds the next match

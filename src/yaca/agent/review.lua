@@ -23,6 +23,9 @@ local LATE = 30 * 60000
 -- Seconds before each further request after a passing fault, the last one for all that follow. The user is called
 -- after as many faults as there are entries before it.
 local PAUSES = { 1, 2, 3, 30 }
+-- Requests for one verdict. Now and then a model thinks until its output ends, and decides within seconds when asked
+-- again.
+local TRIES = 3
 
 local policy = [[You review one proposed Windows operation for the user. You have no tools.
 Output exactly ALLOW, DENY or ASK, with no other text. Judge the actual arguments and paths.
@@ -165,7 +168,7 @@ function M.start(agent, request, report)
         local task, earlier = M.intent(agent.session)
         if not task or task == "" or #request.arguments > ARGUMENTS then finish("manual") return end
         local options = config.model(agent.settings)
-        options.timeout_ms, options.effort = math.max(1, left() + LATE), catalog.light_effort(options)
+        options.effort = catalog.light_effort(options)
         local input = "User task\n" .. task .. (earlier and "\n\nEarlier requests of the user, newest first\n" .. earlier or "")
             .. "\n\nWorkspace\n" .. request.workspace
             .. "\n\nTool\n" .. request.tool .. "\nScope\n" .. request.reason
@@ -174,13 +177,20 @@ function M.start(agent, request, report)
         local rules = request.tool == "lua" and policy .. LUA_POLICY or policy
         options.max_tokens = math.min(OUTPUT, compact.text_space(agent.settings.context_window, rules, messages))
         if options.max_tokens < 16 then finish("manual") return end
-        local reply, _, delay
-        for fault = 1, math.huge do
-            reply, _, delay = model.complete(options, rules, messages, {},
-                { on_start = track, require_finish = true, max_bytes = STREAM })
-            http_id = nil
+        local reply, _, delay, kind
+        local fault, try = 0, 1
+        while true do
+            repeat
+                options.timeout_ms = math.max(1, left() + LATE)
+                reply, _, delay, kind = model.complete(options, rules, messages, {},
+                    { on_start = track, require_finish = true, max_bytes = STREAM })
+                http_id = nil
+                local cut = kind == "limit" or reply and reply.stop_reason == "max_tokens"
+                if cut then try = try + 1 end
+            until not cut or retired or try > TRIES
             if reply or retired or not delay then break end
             -- A passing fault of the service is no reason to call the user while there is time left.
+            fault = fault + 1
             local wait = math.max(delay, PAUSES[math.min(fault, #PAUSES)]) * 1000
             if fault >= #PAUSES or left() < wait + 1000 then call("retry") end
             if retired or left() + LATE < wait + 1000 then break end
@@ -192,9 +202,8 @@ function M.start(agent, request, report)
             sched.after(wait, function() sched.wake(key) end)
             sched.wait(key)
             if retired then return end
-            options.timeout_ms = math.max(1, left() + LATE)
         end
-        finish(reply and M.verdict(reply) or "failed")
+        finish((reply or kind == "limit") and M.verdict(reply) or "failed")
     end
     -- Fail closed when scheduling, request construction or the adapter raises.
     --@param message string Internal diagnostic intentionally excluded from the UI and log.

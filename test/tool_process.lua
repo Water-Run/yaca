@@ -999,12 +999,33 @@ test("independent review leaves room to reason", function()
     local ok, why = pcall(drive, function()
         review.start(agent, request, report)
         sched.wait("review-test")
+        equal(verdict, "allow")
+        equal(options.effort, "low")
+        assert(options.max_tokens >= 2048 and limits.max_bytes >= 512 * 1024)
+        -- A verdict cut off while the model was thinking is asked for again. It is no fault of the service, and after
+        -- three such replies the user decides.
+        for cuts, expected in pairs({ [0] = "deny", [1] = "deny", [2] = "deny", [3] = "manual" }) do
+            local asked = 0
+            -- Cut the first replies off, once without any text and once in the middle of a sentence.
+            --@param none Counts the requests.
+            --@return table|nil Verdict or the beginning of one.
+            --@return string|nil Error of a reply without text.
+            --@return nil No wait.
+            --@return string|nil Kind of that error.
+            model.complete = function()
+                asked = asked + 1
+                if asked > cuts then return { text = "DENY", tool_calls = {}, stop_reason = "end", usage = {} } end
+                if asked == 2 then return { text = "ALLOW", tool_calls = {}, stop_reason = "max_tokens", usage = {} } end
+                return nil, "The output limit was reached before any answer.", nil, "limit"
+            end
+            review.start(agent, request, report)
+            sched.wait("review-test")
+            equal(verdict, expected, cuts)
+            equal(asked, math.min(cuts + 1, 3))
+        end
     end)
     model.complete = original
     assert(ok, why)
-    equal(verdict, "allow")
-    equal(options.effort, "low")
-    assert(options.max_tokens >= 2048 and limits.max_bytes >= 512 * 1024)
 end)
 
 -- The C library reads names in the ANSI code page. Scripts write UTF-8, and tool results show it.
