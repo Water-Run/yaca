@@ -55,6 +55,9 @@ extern const size_t yaca_ca_bundle_size;
  * @field proxy_host char* HTTP proxy host for CONNECT tunnelling, or NULL.
  * @field proxy_port int HTTP proxy port.
  * @field proxy_auth char* Base64 credentials for the tunnel, or NULL.
+ * @field proxy_kind char[8] Proxy protocol: http, https or socks5.
+ * @field proxy_user char* User name for a SOCKS proxy, or NULL.
+ * @field proxy_pass char* Password for a SOCKS5 proxy, or NULL.
  * @field automatic int Non-zero to take the proxy from the settings of Windows. The worker then fills in both fields above.
  * @field deserted int Non-zero when that proxy did not answer and the service was tried directly.
  * @field request char* Complete request bytes (line, headers and body) built by Lua.
@@ -73,6 +76,9 @@ typedef struct http_job {
   char *proxy_host;
   int proxy_port;
   char *proxy_auth;
+  char proxy_kind[8];
+  char *proxy_user;
+  char *proxy_pass;
   int automatic;
   int deserted;
   char *request;
@@ -84,15 +90,33 @@ typedef struct http_job {
   struct http_job *next;
 } http_job;
 
+/* @struct tls_layer One TLS session in the chain of a connection. Layer 0 talks to the socket, or to the plain proxy
+ * socket; a second layer talks through layer 0 (an HTTPS proxy) to the target server.
+ * @field owner struct_http_conn* Connection that owns this layer.
+ * @field index int Position in the TLS chain, zero for the socket layer.
+ * @field active int Non-zero when this layer owns an initialized Mbed TLS session.
+ * @field ready int Non-zero after the handshake and certificate checks succeeded.
+ * @field session mbedtls_ssl_context Mbed TLS connection state.
+ * @field config mbedtls_ssl_config TLS configuration and trusted roots.
+ * @field entropy mbedtls_entropy_context Entropy source for the handshake.
+ * @field drbg mbedtls_ctr_drbg_context Random generator for the handshake.
+ */
+typedef struct tls_layer {
+  struct http_conn *owner;
+  int index;
+  int active;
+  int ready;
+  mbedtls_ssl_context session;
+  mbedtls_ssl_config config;
+  mbedtls_entropy_context entropy;
+  mbedtls_ctr_drbg_context drbg;
+} tls_layer;
+
 /* @struct http_conn Buffered connection used by one worker thread.
  * @field job http_job* Request that owns this connection, or NULL while it is idle.
  * @field socket SOCKET Connected socket, or INVALID_SOCKET.
- * @field ssl mbedtls_ssl_context* TLS session when HTTPS is active, otherwise NULL.
- * @field secured int Non-zero while the four TLS objects below hold allocations.
- * @field session mbedtls_ssl_context TLS session storage.
- * @field config mbedtls_ssl_config TLS settings of this connection.
- * @field entropy mbedtls_entropy_context Entropy source of the generator.
- * @field drbg mbedtls_ctr_drbg_context Random generator of this connection.
+ * @field layers tls_layer[2] TLS sessions from the socket (0) to the request (layer_count - 1).
+ * @field layer_count int Number of active TLS layers, 0 for a plain connection.
  * @field buffer char[NET_BUFFER] Received bytes not yet consumed.
  * @field start size_t Offset of the first unconsumed byte.
  * @field end size_t Offset after the last received byte.
@@ -111,12 +135,8 @@ typedef struct http_job {
 typedef struct http_conn {
   http_job *job;
   SOCKET socket;
-  mbedtls_ssl_context *ssl;
-  int secured;
-  mbedtls_ssl_context session;
-  mbedtls_ssl_config config;
-  mbedtls_entropy_context entropy;
-  mbedtls_ctr_drbg_context drbg;
+  tls_layer layers[2];
+  int layer_count;
   char buffer[NET_BUFFER];
   size_t start;
   size_t end;
@@ -208,6 +228,8 @@ static void job_free(http_job *job)
   free(job->host);
   free(job->proxy_host);
   free(job->proxy_auth);
+  free(job->proxy_user);
+  free(job->proxy_pass);
   free(job->request);
   free(job);
 }
@@ -318,6 +340,42 @@ static int bio_send(void *context, const unsigned char *buffer, size_t length)
   return sent;
 }
 
+/* Sends from a TLS layer to the layer below it, or to the socket for layer 0. The caller holds g_tls_lock.
+ * @param context void* The tls_layer sending the bytes.
+ * @param buffer const_unsigned_char* Bytes to send.
+ * @param length size_t Number of bytes to send.
+ * @return int result Bytes sent, or a negative Mbed TLS error.
+ */
+static int layer_send(void *context, const unsigned char *buffer, size_t length)
+{
+  tls_layer *layer = (tls_layer *)context;
+  int sent;
+  if (layer->index == 0) return bio_send(layer->owner, buffer, length);
+  sent = mbedtls_ssl_write(&layer->owner->layers[layer->index - 1].session, buffer, length);
+  return sent;
+}
+
+/* Receives for a TLS layer from the layer below it, or from the socket for layer 0. The caller holds g_tls_lock.
+ * @param context void* The tls_layer receiving the bytes.
+ * @param buffer unsigned_char* Destination for received bytes.
+ * @param length size_t Maximum number of bytes to read.
+ * @return int result Bytes read, zero on close, or a negative Mbed TLS error.
+ */
+static int layer_recv(void *context, unsigned char *buffer, size_t length)
+{
+  tls_layer *layer = (tls_layer *)context;
+  int got;
+  if (layer->index == 0) return bio_recv(layer->owner, buffer, length);
+  for (;;) {
+    got = mbedtls_ssl_read(&layer->owner->layers[layer->index - 1].session, buffer, length);
+#ifdef MBEDTLS_ERR_SSL_RECEIVED_NEW_SESSION_TICKET
+    if (got == MBEDTLS_ERR_SSL_RECEIVED_NEW_SESSION_TICKET) continue;
+#endif
+    if (got == MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY) return 0;
+    return got;
+  }
+}
+
 /* Sends every byte over TLS when active, otherwise over the plain socket.
  * @param conn http_conn* Connected connection.
  * @param data const_char* Bytes to send.
@@ -326,11 +384,12 @@ static int bio_send(void *context, const unsigned char *buffer, size_t length)
  */
 static int conn_write(http_conn *conn, const char *data, size_t size)
 {
+  tls_layer *top = conn->layer_count ? &conn->layers[conn->layer_count - 1] : NULL;
   while (size > 0) {
     int sent;
-    if (conn->ssl != NULL) {
+    if (top != NULL) {
       EnterCriticalSection(&g_tls_lock);
-      sent = mbedtls_ssl_write(conn->ssl, (const unsigned char *)data, size);
+      sent = mbedtls_ssl_write(&top->session, (const unsigned char *)data, size);
       LeaveCriticalSection(&g_tls_lock);
     } else sent = bio_send(conn, (const unsigned char *)data, size);
     if (sent == MBEDTLS_ERR_SSL_WANT_READ || sent == MBEDTLS_ERR_SSL_WANT_WRITE) {
@@ -354,6 +413,7 @@ static int conn_write(http_conn *conn, const char *data, size_t size)
  */
 static int conn_fill(http_conn *conn)
 {
+  tls_layer *top = conn->layer_count ? &conn->layers[conn->layer_count - 1] : NULL;
   int got;
   if (conn->start == conn->end) conn->start = conn->end = 0;
   if (conn->end == NET_BUFFER) {
@@ -363,9 +423,9 @@ static int conn_fill(http_conn *conn)
     conn->start = 0;
   }
   for (;;) {
-    if (conn->ssl != NULL) {
+    if (top != NULL) {
       EnterCriticalSection(&g_tls_lock);
-      got = mbedtls_ssl_read(conn->ssl, (unsigned char *)conn->buffer + conn->end, NET_BUFFER - conn->end);
+      got = mbedtls_ssl_read(&top->session, (unsigned char *)conn->buffer + conn->end, NET_BUFFER - conn->end);
       LeaveCriticalSection(&g_tls_lock);
     } else got = bio_recv(conn, (unsigned char *)conn->buffer + conn->end, NET_BUFFER - conn->end);
     if (got == MBEDTLS_ERR_SSL_WANT_READ || got == MBEDTLS_ERR_SSL_WANT_WRITE) {
@@ -446,17 +506,21 @@ static void conn_probe(SOCKET handle)
  */
 static void conn_close(http_conn *conn)
 {
-  if (conn->secured) {
+  if (conn->layer_count) {
+    int top = conn->layer_count - 1;
     EnterCriticalSection(&g_tls_lock);
-    if (conn->ssl != NULL) mbedtls_ssl_close_notify(conn->ssl);
-    mbedtls_ssl_free(&conn->session);
-    mbedtls_ssl_config_free(&conn->config);
-    mbedtls_ctr_drbg_free(&conn->drbg);
-    mbedtls_entropy_free(&conn->entropy);
+    if (conn->layers[top].ready) mbedtls_ssl_close_notify(&conn->layers[top].session);
+    for (int i = top; i >= 0; --i) {
+      tls_layer *layer = &conn->layers[i];
+      mbedtls_ssl_free(&layer->session);
+      mbedtls_ssl_config_free(&layer->config);
+      mbedtls_ctr_drbg_free(&layer->drbg);
+      mbedtls_entropy_free(&layer->entropy);
+      layer->active = layer->ready = 0;
+    }
     LeaveCriticalSection(&g_tls_lock);
   }
-  conn->ssl = NULL;
-  conn->secured = 0;
+  conn->layer_count = 0;
   if (conn->socket != INVALID_SOCKET) closesocket(conn->socket);
   conn->socket = INVALID_SOCKET;
   conn->start = conn->end = 0;
@@ -825,6 +889,173 @@ static int conn_tunnel(http_conn *conn)
   return 0;
 }
 
+/* Reads an exact number of bytes from a connection during a SOCKS handshake.
+ * @param conn http_conn* Connected proxy socket.
+ * @param data unsigned_char* Destination, or NULL to discard the bytes.
+ * @param size size_t Number of bytes to consume.
+ * @return int result 0 on success, -1 with conn->error set on failure.
+ */
+static int socks_take(http_conn *conn, unsigned char *data, size_t size)
+{
+  while (size > 0) {
+    size_t have;
+    if (conn->start == conn->end) {
+      int got = conn_fill(conn);
+      if (got < 0) return -1;
+      if (got == 0) {
+        conn->transient = NET_UNSENT;
+        return conn_fail(conn, "SOCKS proxy closed the connection", 0);
+      }
+    }
+    have = conn->end - conn->start;
+    if (have > size) have = size;
+    if (data != NULL) {
+      memcpy(data, conn->buffer + conn->start, have);
+      data += have;
+    }
+    conn->start += have;
+    size -= have;
+  }
+  return 0;
+}
+
+/* Parses an IPv4 or IPv6 literal for a SOCKS request, using getaddrinfo when Windows provides it.
+ * @param host const_char* Host literal from the target URL.
+ * @param out unsigned_char* Buffer that receives 4 IPv4 or 16 IPv6 bytes.
+ * @param ipv6 int Non-zero to parse an IPv6 literal.
+ * @return int result 1 when a numeric address was parsed, 0 otherwise.
+ */
+static int numeric_address(const char *host, unsigned char *out, int ipv6)
+{
+  HMODULE winsock = GetModuleHandleW(L"ws2_32.dll");
+  LPFN_GETADDRINFO lookup = (LPFN_GETADDRINFO)(void *)GetProcAddress(winsock, "getaddrinfo");
+  LPFN_FREEADDRINFO release = (LPFN_FREEADDRINFO)(void *)GetProcAddress(winsock, "freeaddrinfo");
+  if (lookup && release) {
+    struct addrinfo hints, *list = NULL;
+    int ok = 0;
+    memset(&hints, 0, sizeof(hints));
+    hints.ai_family = ipv6 ? AF_INET6 : AF_INET;
+    hints.ai_socktype = SOCK_STREAM;
+    hints.ai_flags = AI_NUMERICHOST;
+    if (lookup(host, "0", &hints, &list) == 0 && list != NULL) {
+      if (!ipv6 && list->ai_family == AF_INET && list->ai_addrlen >= sizeof(struct sockaddr_in)) {
+        memcpy(out, &((struct sockaddr_in *)list->ai_addr)->sin_addr, 4);
+        ok = 1;
+      } else if (ipv6 && list->ai_family == AF_INET6 && list->ai_addrlen >= sizeof(struct sockaddr_in6)) {
+        memcpy(out, &((struct sockaddr_in6 *)list->ai_addr)->sin6_addr, 16);
+        ok = 1;
+      }
+    }
+    if (list != NULL) release(list);
+    if (ok || ipv6) return ok;
+  }
+  return 0;
+}
+
+/* Describes a SOCKS5 reply code for an error message.
+ * @param reply int Reply code from the SOCKS5 server.
+ * @return const_char* Short English description of the code.
+ */
+static const char *socks5_reason(int reply)
+{
+  switch (reply) {
+    case 1: return "general failure";
+    case 2: return "connection not allowed";
+    case 3: return "network unreachable";
+    case 4: return "host unreachable";
+    case 5: return "connection refused";
+    case 6: return "TTL expired";
+    case 7: return "command not supported";
+    case 8: return "address type not supported";
+    default: return "unknown error";
+  }
+}
+
+/* Establishes a SOCKS5 tunnel, with optional user name and password authentication.
+ * @param conn http_conn* Connection already connected to the proxy.
+ * @return int result 0 when the proxy accepted the target, -1 with conn->error set otherwise.
+ */
+static int socks5_open(http_conn *conn)
+{
+  const http_job *job = conn->job;
+  const char *user = job->proxy_user, *pass = job->proxy_pass;
+  int auth = user != NULL && *user != 0;
+  unsigned char packet[520], reply[4], address[16], length;
+  size_t ulen = auth ? strlen(user) : 0, plen = auth && pass ? strlen(pass) : 0, at;
+  size_t skip;
+  int code, ipv6 = strchr(job->host, ':') != NULL;
+  if (ulen > 255 || plen > 255) return conn_fail(conn, "SOCKS5 credentials are too long", 0);
+  packet[0] = 5;
+  packet[1] = 1;
+  packet[2] = auth ? 2 : 0;
+  if ((code = conn_write(conn, (const char *)packet, 3)) != 0) return code;
+  if (socks_take(conn, reply, 2) != 0) return -1;
+  if (reply[0] != 5) return conn_fail(conn, "SOCKS5 proxy sent an invalid greeting", 0);
+  if (reply[1] == 0xff) return conn_fail(conn, "SOCKS5 proxy accepts none of the offered authentication methods", 0);
+  if (auth) {
+    if (reply[1] != 2) return conn_fail(conn, "SOCKS5 proxy did not ask for the configured user name and password", 0);
+    at = 0;
+    packet[at++] = 1;
+    packet[at++] = (unsigned char)ulen;
+    memcpy(packet + at, user, ulen);
+    at += ulen;
+    packet[at++] = (unsigned char)plen;
+    memcpy(packet + at, pass ? pass : "", plen);
+    at += plen;
+    if ((code = conn_write(conn, (const char *)packet, at)) != 0) return code;
+    if (socks_take(conn, reply, 2) != 0) return -1;
+    if (reply[0] != 1) return conn_fail(conn, "SOCKS5 proxy sent an invalid authentication reply", 0);
+    if (reply[1] != 0) {
+      snprintf(conn->error, sizeof(conn->error), "SOCKS5 proxy rejected the user name or password (reply %u)",
+               (unsigned)reply[1]);
+      return -1;
+    }
+  } else if (reply[1] != 0) {
+    return conn_fail(conn, "SOCKS5 proxy requires user name and password authentication", 0);
+  }
+  memset(packet, 0, 4);
+  packet[0] = 5;
+  packet[1] = 1;
+  packet[2] = 0;
+  if (!ipv6 && numeric_address(job->host, address, 0)) {
+    packet[3] = 1;
+    memcpy(packet + 4, address, 4);
+    at = 8;
+  } else if (ipv6 && numeric_address(job->host, address, 1)) {
+    packet[3] = 4;
+    memcpy(packet + 4, address, 16);
+    at = 20;
+  } else if (ipv6) {
+    return conn_fail(conn, "invalid IPv6 address for SOCKS5", 0);
+  } else {
+    size_t hlen = strlen(job->host);
+    if (hlen > 255) return conn_fail(conn, "host name is too long for SOCKS5", 0);
+    packet[3] = 3;
+    packet[4] = (unsigned char)hlen;
+    memcpy(packet + 5, job->host, hlen);
+    at = 5 + hlen;
+  }
+  packet[at++] = (unsigned char)(job->port >> 8);
+  packet[at++] = (unsigned char)(job->port & 255);
+  if ((code = conn_write(conn, (const char *)packet, at)) != 0) return code;
+  if (socks_take(conn, reply, sizeof(reply)) != 0) return -1;
+  if (reply[0] != 5) return conn_fail(conn, "SOCKS5 proxy sent an invalid reply", 0);
+  if (reply[1] != 0) {
+    snprintf(conn->error, sizeof(conn->error), "SOCKS5 proxy could not reach the target: %s (reply %u)",
+             socks5_reason(reply[1]), (unsigned)reply[1]);
+    return -1;
+  }
+  if (reply[3] == 1) skip = 4 + 2;
+  else if (reply[3] == 4) skip = 16 + 2;
+  else if (reply[3] == 3) {
+    if (socks_take(conn, &length, 1) != 0) return -1;
+    skip = (size_t)length + 2;
+  } else return conn_fail(conn, "SOCKS5 proxy sent an unknown address type", 0);
+  if (socks_take(conn, NULL, skip) != 0) return -1;
+  conn->start = conn->end = 0;
+  return 0;
+}
+
 /* Delivers body bytes to Lua as one "data" event.
  * @param conn http_conn* Connection whose job id labels the event.
  * @param data const_char* Body bytes.
@@ -967,46 +1198,52 @@ static int read_response(http_conn *conn)
 /* Prepares certificate-checked TLS settings for the target host.
  * @param conn http_conn* Connected connection without TLS state. The caller holds g_tls_lock.
  * @return int result 0 on success, -1 with conn->error set on failure.
+ * @param layer tls_layer* Layer to initialize.
+ * @param name const_char* Server name for SNI and certificate checks.
  * @effect Allocates the TLS objects released by conn_close.
  */
-static int conn_configure(http_conn *conn)
+static int conn_configure(http_conn *conn, tls_layer *layer, const char *name)
 {
   static const char personal[] = "yaca-http";
   int code;
-  mbedtls_ssl_init(&conn->session);
-  mbedtls_ssl_config_init(&conn->config);
-  mbedtls_entropy_init(&conn->entropy);
-  mbedtls_ctr_drbg_init(&conn->drbg);
-  conn->secured = 1;
-  code = mbedtls_ctr_drbg_seed(&conn->drbg, mbedtls_entropy_func, &conn->entropy,
+  layer->owner = conn;
+  layer->index = conn->layer_count++;
+  layer->active = 1;
+  layer->ready = 0;
+  mbedtls_ssl_init(&layer->session);
+  mbedtls_ssl_config_init(&layer->config);
+  mbedtls_entropy_init(&layer->entropy);
+  mbedtls_ctr_drbg_init(&layer->drbg);
+  code = mbedtls_ctr_drbg_seed(&layer->drbg, mbedtls_entropy_func, &layer->entropy,
                                (const unsigned char *)personal, sizeof(personal) - 1);
   if (code != 0) return conn_fail(conn, "random generator", code);
-  code = mbedtls_ssl_config_defaults(&conn->config, MBEDTLS_SSL_IS_CLIENT, MBEDTLS_SSL_TRANSPORT_STREAM,
+  code = mbedtls_ssl_config_defaults(&layer->config, MBEDTLS_SSL_IS_CLIENT, MBEDTLS_SSL_TRANSPORT_STREAM,
                                      MBEDTLS_SSL_PRESET_DEFAULT);
   if (code != 0) return conn_fail(conn, "TLS configuration", code);
   /* The handshake runs to its end, and conn_judge decides before anything is sent. */
-  mbedtls_ssl_conf_authmode(&conn->config, MBEDTLS_SSL_VERIFY_OPTIONAL);
-  mbedtls_ssl_conf_ca_chain(&conn->config, &g_ca, NULL);
-  mbedtls_ssl_conf_rng(&conn->config, mbedtls_ctr_drbg_random, &conn->drbg);
-  code = mbedtls_ssl_setup(&conn->session, &conn->config);
+  mbedtls_ssl_conf_authmode(&layer->config, MBEDTLS_SSL_VERIFY_OPTIONAL);
+  mbedtls_ssl_conf_ca_chain(&layer->config, &g_ca, NULL);
+  mbedtls_ssl_conf_rng(&layer->config, mbedtls_ctr_drbg_random, &layer->drbg);
+  code = mbedtls_ssl_setup(&layer->session, &layer->config);
   if (code != 0) return conn_fail(conn, "TLS setup", code);
-  code = mbedtls_ssl_set_hostname(&conn->session, conn->job->host);
+  code = mbedtls_ssl_set_hostname(&layer->session, name);
   if (code != 0) return conn_fail(conn, "TLS host name", code);
-  mbedtls_ssl_set_bio(&conn->session, conn, bio_send, bio_recv, NULL);
+  mbedtls_ssl_set_bio(&layer->session, layer, layer_send, layer_recv, NULL);
   return 0;
 }
 
 /* Accepts or refuses the certificate of a finished handshake. The name, the signatures and the keys have to pass the
  * check of the library in any case. An issuer it does not know, or an expired one, may be known to Windows.
  * @param conn http_conn* Connection after the handshake.
+ * @param layer tls_layer* Layer whose certificate was received.
  * @return int result 0 for a trusted server, -1 with conn->error set otherwise.
  * @effect May ask Windows, outside the lock.
  */
-static int conn_judge(http_conn *conn)
+static int conn_judge(http_conn *conn, tls_layer *layer)
 {
   const uint32_t open = MBEDTLS_X509_BADCERT_NOT_TRUSTED | MBEDTLS_X509_BADCERT_EXPIRED;
-  const mbedtls_x509_crt *chain = mbedtls_ssl_get_peer_cert(&conn->session);
-  uint32_t flags = mbedtls_ssl_get_verify_result(&conn->session);
+  const mbedtls_x509_crt *chain = mbedtls_ssl_get_peer_cert(&layer->session);
+  uint32_t flags = mbedtls_ssl_get_verify_result(&layer->session);
   char detail[240], issuer[160];
   int length, asked = chain && (flags & ~open) == 0;
   if (chain && flags == 0) return 0;
@@ -1029,23 +1266,27 @@ static int conn_judge(http_conn *conn)
 }
 
 /* Completes the TLS handshake. Library calls share a lock; socket waits never hold it.
- * @param conn http_conn* Connected connection without TLS state.
- * @return int result 0 with conn->ssl set, -1 with conn->error set on failure.
+ * @param conn http_conn* Connected connection.
+ * @param name const_char* Server name for this layer.
+ * @return int result 0 with a new active layer, -1 with conn->error set on failure.
  */
-static int conn_secure(http_conn *conn)
+static int conn_secure(http_conn *conn, const char *name)
 {
+  tls_layer *layer;
   int code;
+  if (conn->layer_count >= 2) return conn_fail(conn, "too many TLS layers", 0);
+  layer = &conn->layers[conn->layer_count];
   EnterCriticalSection(&g_tls_lock);
-  code = conn_configure(conn);
+  code = conn_configure(conn, layer, name);
   LeaveCriticalSection(&g_tls_lock);
   if (code != 0) return -1;
   for (;;) {
     EnterCriticalSection(&g_tls_lock);
-    code = mbedtls_ssl_handshake(&conn->session);
+    code = mbedtls_ssl_handshake(&layer->session);
     LeaveCriticalSection(&g_tls_lock);
     if (code == 0) {
-      if (conn_judge(conn) != 0) return -1;
-      conn->ssl = &conn->session;
+      if (conn_judge(conn, layer) != 0) return -1;
+      layer->ready = 1;
       return 0;
     }
     if (code != MBEDTLS_ERR_SSL_WANT_READ && code != MBEDTLS_ERR_SSL_WANT_WRITE) break;
@@ -1088,9 +1329,16 @@ static int conn_open(http_conn *conn)
     status = conn_connect(conn, job->host, job->port, job->connect_ms);
   }
   if (status == 0) {
+    int opened = 1;
     conn->patience = job->connect_ms - (int)(GetTickCount() - began);
     if (conn->patience < 1000) conn->patience = 1000;
-    if ((!proxied || !job->tls || conn_tunnel(conn) == 0) && (!job->tls || conn_secure(conn) == 0)) return 0;
+    if (proxied && strcmp(job->proxy_kind, "https") == 0 && conn_secure(conn, job->proxy_host) != 0) opened = 0;
+    if (opened && proxied) {
+      if (strcmp(job->proxy_kind, "socks5") == 0) opened = socks5_open(conn) == 0;
+      else if (job->tls) opened = conn_tunnel(conn) == 0;
+    }
+    if (opened && job->tls) opened = conn_secure(conn, job->host) == 0;
+    if (opened) return 0;
   }
   if (job->cancelled) conn->transient = 0;
   else if (conn->transient && GetTickCount() - began > NET_RETRY_MS) conn->transient = NET_LOST;
@@ -1125,7 +1373,8 @@ static int conn_stale(const http_conn *conn)
 {
   fd_set set;
   struct timeval now = {0, 0};
-  if (conn->start != conn->end || (conn->ssl != NULL && mbedtls_ssl_check_pending(conn->ssl))) return 1;
+  const tls_layer *top = conn->layer_count ? &conn->layers[conn->layer_count - 1] : NULL;
+  if (conn->start != conn->end || (top != NULL && mbedtls_ssl_check_pending(&top->session))) return 1;
   FD_ZERO(&set);
   FD_SET(conn->socket, &set);
   return select(0, &set, NULL, NULL, &now) != 0;
@@ -1168,10 +1417,14 @@ static char *route_of(const http_job *job)
 {
   /* The proxy of Windows is not known yet when a request looks for a kept connection. */
   const char *proxy = job->automatic ? "*" : job->proxy_host != NULL ? job->proxy_host : "";
-  size_t size = strlen(job->host) + strlen(proxy) + 48;
+  const char *kind = job->proxy_host != NULL ? job->proxy_kind : "";
+  size_t user = job->proxy_user ? strlen(job->proxy_user) : 0;
+  size_t pass = job->proxy_pass ? strlen(job->proxy_pass) : 0;
+  size_t size = strlen(job->host) + strlen(proxy) + strlen(kind) + 80;
   char *route = (char *)malloc(size);
-  if (route != NULL) snprintf(route, size, "%d|%d|%s|%d|%s", job->tls != 0, job->port, job->host,
-                              job->automatic ? 0 : job->proxy_port, proxy);
+  if (route != NULL) snprintf(route, size, "%d|%d|%s|%d|%s|%s|%d|%d|%d", job->tls != 0, job->port, job->host,
+                              job->automatic ? 0 : job->proxy_port, proxy, kind,
+                              job->proxy_auth != NULL, (int)user, (int)pass);
   return route;
 }
 
@@ -1383,10 +1636,26 @@ static int l_http_start(lua_State *L)
   job = (http_job *)calloc(1, sizeof(http_job));
   if (job == NULL) return luaL_error(L, "out of memory");
   if (!copy_field(L, "host", &job->host, NULL) || !copy_field(L, "request", &job->request, &job->request_size)
-      || !copy_field(L, "proxy_host", &job->proxy_host, NULL) || !copy_field(L, "proxy_auth", &job->proxy_auth, NULL)) {
+      || !copy_field(L, "proxy_host", &job->proxy_host, NULL) || !copy_field(L, "proxy_auth", &job->proxy_auth, NULL)
+      || !copy_field(L, "proxy_user", &job->proxy_user, NULL) || !copy_field(L, "proxy_pass", &job->proxy_pass, NULL)) {
     job_free(job);
     return luaL_error(L, "out of memory copying HTTP options");
   }
+  lua_getfield(L, 1, "proxy_kind");
+  {
+    size_t kindlen = 0;
+    const char *kind = lua_tolstring(L, -1, &kindlen);
+    if (kind == NULL) strcpy(job->proxy_kind, "http");
+    else if (kindlen < sizeof(job->proxy_kind)
+             && (strcmp(kind, "http") == 0 || strcmp(kind, "https") == 0
+                 || strcmp(kind, "socks5") == 0)) strcpy(job->proxy_kind, kind);
+    else {
+      lua_pop(L, 1);
+      job_free(job);
+      return luaL_error(L, "unknown proxy protocol");
+    }
+  }
+  lua_pop(L, 1);
   job->port = integer_field(L, "port", 443);
   job->proxy_port = integer_field(L, "proxy_port", 8080);
   job->timeout_ms = integer_field(L, "timeout_ms", 300000);

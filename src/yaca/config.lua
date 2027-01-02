@@ -100,7 +100,7 @@ end
 M.connection_fields = { protocol = "Protocol", endpoint = "Endpoint", model = "Name", api_key = "ApiKey", effort = "Effort",
     label = "Label", effort_levels = "EffortLevels", auto_endpoint = "AutoEndpoint",
     protected_key = "ProtectedKey", key_hint = "KeyHint", variant = "Variant",
-    max_tokens = "MaxTokens", context_window = "ContextWindow", timeout = "TimeoutSeconds", proxy = "ProxyUrl" }
+    max_tokens = "MaxTokens", context_window = "ContextWindow", timeout = "TimeoutSeconds" }
 
 -- Copy only fields belonging to one connection. No other private preference enters a model row.
 --@param source table Connection or complete settings record.
@@ -118,10 +118,10 @@ function M.connection(source)
 end
 
 local connection_order = { "label", "protocol", "endpoint", "model", "variant", "auto_endpoint", "effort",
-    "effort_levels", "context_window", "max_tokens", "timeout", "proxy", "protected_key", "key_hint", "api_key" }
+    "effort_levels", "context_window", "max_tokens", "timeout", "protected_key", "key_hint", "api_key" }
 local connection_defaults = { protocol = "openai", endpoint = "", model = "", variant = "", auto_endpoint = "1",
     effort = "default", effort_levels = "", context_window = 128000, max_tokens = 0, timeout = 300,
-    proxy = "", protected_key = "", key_hint = "", api_key = "", label = "" }
+    protected_key = "", key_hint = "", api_key = "", label = "" }
 
 -- Read every numbered connection through the same field map, including the first one.
 --@param document table Validated application INI.
@@ -161,6 +161,7 @@ local function write_connections(document, settings)
             if key == "api_key" and (row.protected_key or "") ~= "" then value = "" end
             ini.set(document, "Connection." .. index, M.connection_fields[key], value ~= "" and value or nil)
         end
+        ini.set(document, "Connection." .. index, "ProxyUrl", nil)
     end
 end
 
@@ -302,8 +303,14 @@ local function read_settings(data_dir, document, source)
         web_engine = engine,
         web_remote = remote,
         web_anysearch_key = util.trim(ini.get(document, "Web", "AnySearchKey") or ""),
+        web_anysearch_protected = util.trim(ini.get(document, "Web", "AnySearchProtectedKey") or ""),
+        web_anysearch_hint = util.trim(ini.get(document, "Web", "AnySearchKeyHint") or ""),
         web_tavily_key = util.trim(ini.get(document, "Web", "TavilyKey") or ""),
+        web_tavily_protected = util.trim(ini.get(document, "Web", "TavilyProtectedKey") or ""),
+        web_tavily_hint = util.trim(ini.get(document, "Web", "TavilyKeyHint") or ""),
         web_jina_key = util.trim(ini.get(document, "Web", "JinaKey") or ""),
+        web_jina_protected = util.trim(ini.get(document, "Web", "JinaProtectedKey") or ""),
+        web_jina_hint = util.trim(ini.get(document, "Web", "JinaKeyHint") or ""),
         automatic = ini.get(document, "Updates", "Automatic") ~= "0",
         logging = ini.get(document, "Log", "Enabled") ~= "0",
         log_mode = rotation,
@@ -361,6 +368,9 @@ local function read_settings(data_dir, document, source)
     for index = 2, ini.count(document, "Connection.", M.MAX_CONNECTIONS) or 0 do
         settings.alternatives[index - 1] = read_connection(document, index)
     end
+    local proxy = ini.get(document, "Network", "ProxyUrl")
+    if proxy == nil then proxy = ini.get(document, "Connection.1", "ProxyUrl") end
+    settings.proxy = util.trim(proxy or "")
     settings.prompt_rules = {}
     for _, rule in ipairs(require("yaca.agent.prompt").RULES) do
         local value = ini.get(document, "Prompt", sound.key(rule[1]))
@@ -376,7 +386,7 @@ end
 
 local sections = { Yaca = true, Updates = true, Agent = true, Interface = true, Input = true, Workspaces = true,
     Sound = true, Prompt = true, ["Permission.User"] = true, Lua = true, Web = true, Log = true,
-    Backup = true }
+    Network = true, Backup = true }
 local flags = { Agent = { "ApplicationModes", "ConfirmYolo" }, Lua = { "OfferTool", "Libraries" },
     Web = { "SearchTool", "FetchTool" },
     Updates = { "Automatic" }, Backup = { "Enabled" }, Log = { "Enabled" }, Input = { "ReverseEnter" },
@@ -403,6 +413,13 @@ local function validate(bytes)
             local value = ini.get(document, section, key)
             if value and value ~= "1" and value ~= "0" then return nil, "invalid switch" end
         end
+    end
+    for _, name in ipairs({ "AnySearch", "Tavily", "Jina" }) do
+        local plain = ini.get(document, "Web", name .. "Key") or ""
+        local protected = ini.get(document, "Web", name .. "ProtectedKey") or ""
+        if plain ~= "" and protected ~= "" then return nil, "ambiguous credentials" end
+        if protected ~= "" and (secret.mode({ protected_key = protected }) ~= "windows"
+            and secret.mode({ protected_key = protected }) ~= "password") then return nil, "invalid web key" end
     end
     local size = ini.count(document, "Connection.", M.MAX_CONNECTIONS)
     if not size then return nil, "invalid profile numbering" end
@@ -519,8 +536,15 @@ function M.save(settings, fill, preferences_only)
         ini.set(document, "Web", "SearchEngine", settings.web_engine or "auto")
         ini.set(document, "Web", "FetchRemote", settings.web_remote or "auto")
         ini.set(document, "Web", "AnySearchKey", settings.web_anysearch_key or "")
+        ini.set(document, "Web", "AnySearchProtectedKey", settings.web_anysearch_protected or "")
+        ini.set(document, "Web", "AnySearchKeyHint", settings.web_anysearch_hint or "")
         ini.set(document, "Web", "TavilyKey", settings.web_tavily_key or "")
+        ini.set(document, "Web", "TavilyProtectedKey", settings.web_tavily_protected or "")
+        ini.set(document, "Web", "TavilyKeyHint", settings.web_tavily_hint or "")
         ini.set(document, "Web", "JinaKey", settings.web_jina_key or "")
+        ini.set(document, "Web", "JinaProtectedKey", settings.web_jina_protected or "")
+        ini.set(document, "Web", "JinaKeyHint", settings.web_jina_hint or "")
+        ini.set(document, "Network", "ProxyUrl", (settings.proxy and settings.proxy ~= "") and settings.proxy or nil)
         write_connections(document, settings)
         ini.set(document, "Agent", "ModeOrder", table.concat(settings.mode_order or profiles.order, ","))
         local mode = settings.default_mode or "standard"

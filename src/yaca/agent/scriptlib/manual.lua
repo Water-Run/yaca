@@ -70,7 +70,7 @@ status is a response, so check r.status. get_all(urls[, options]) requests a lis
 same order, {url, error} for one that failed: use it to try several sites or to read several pages. A site that does not
 accept a connection is given up after 10 s. Options: file="x.zip" (get only) downloads to a file and returns {file, size, ...};
 the same call continues an interrupted download. headers={}, method, body, timeout (seconds without data, 20, for a file 60),
-limit (reads only that many bytes of a page and sets r.truncated; without it a page may have 16 MiB), proxy (the Windows setting; "host:port", or false for none). text(r) returns a page as
+ limit (reads only that many bytes of a page and sets r.truncated; without it a page may have 16 MiB), proxy (by default the shared proxy set in Settings > Network; "host:port" for another proxy, or false for none). text(r) returns a page as
 readable text; links(r) returns a list of {text, url}. Header names in r.headers are lower case.]=],
     net = [=[resolve(host) returns a list of addresses; tcp(host, port[, ms]) returns the elapsed ms and the address that answered. Both
 return nil and a message on failure.]=],

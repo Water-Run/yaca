@@ -2,14 +2,14 @@
 Author: WaterRun
 Date: 2027-01-02
 File: web.lua
-Description: Web tool preferences: switch the model's search and fetch tools on or off, choose the search provider and the remote extractor, and store the provider keys in config.ini.
+Description: Web tool preferences: switch the model's search and fetch tools on or off, choose the search provider and remote extractor, and manage encrypted or plain provider keys. Network requests use the shared proxy set in Settings > Network.
 ]]
 
 local native = require("yaca.native")
 local config = require("yaca.config")
 local kit = require("yaca.ui.kit")
-local util = require("yaca.util")
 local web = require("yaca.web")
+local webkey = require("yaca.ui.webkey")
 local t = require("yaca.i18n").t
 local M = {}
 
@@ -26,23 +26,24 @@ end
 --@param owner table Settings section that owns the form.
 --@param app table Application with shared preferences.
 --@param saved function Applies committed preferences to open pages.
---@return nil No return value.
---@effect Writes the configuration when a switch or provider changes, or shortly after a key is edited.
+--@return integer Form handle.
+--@effect Writes the configuration when a switch or provider changes; keys are edited in their own dialog.
 function M.show(owner, app, saved)
     local settings = app.settings
-    local form = kit.form(owner, { text = t("web_title"), resize = true, min_width = 560, min_height = 466 })
+    local form = kit.form(owner, { text = t("web_title"), resize = true, min_width = 560, min_height = 500 })
     local search_on = kit.create("check", form, { text = t("web_search_enable"), tip = t("web_search_hint") })
     local search_label = kit.create("label", form, { text = t("web_search_engine") })
     local search_combo = kit.create("combo", form, { tip = t("web_search_hint") })
     local fetch_on = kit.create("check", form, { text = t("web_fetch_enable"), tip = t("web_fetch_hint") })
     local remote_label = kit.create("label", form, { text = t("web_remote") })
     local remote_combo = kit.create("combo", form, { tip = t("web_remote_hint") })
-    local key_labels, key_edits = {}, {}
-    local keys = { { "web_anysearch_key", "web_anysearch_key" }, { "web_tavily_key", "web_tavily_key" },
-        { "web_jina_key", "web_jina_key" } }
+    local proxy_note = kit.create("label", form, { text = t("web_proxy_note"), small = true, muted = true })
+    local key_labels, key_buttons = {}, {}
+    local keys = { { "anysearch", "web_anysearch_key" }, { "tavily", "web_tavily_key" }, { "jina", "web_jina_key" } }
+    local refresh_keys
     for index, item in ipairs(keys) do
         key_labels[index] = kit.create("label", form, { text = t(item[2]) })
-        key_edits[index] = kit.create("edit", form, { text = settings[item[1]] or "", password = true, eye = true })
+        key_buttons[index] = kit.create("button", form, { text = t("web_key_edit") })
     end
     local keys_hint = kit.create("label", form, { text = t("web_keys_hint"), small = true, muted = true })
     local hint = kit.create("label", form, { text = t("web_hint"), small = true, muted = true })
@@ -53,32 +54,53 @@ function M.show(owner, app, saved)
     native.ui_checked(fetch_on, settings.web_fetch ~= false)
     kit.items(search_combo, engine_options, position(web.ENGINES, settings.web_engine))
     kit.items(remote_combo, remote_options, position(web.REMOTES, settings.web_remote))
-    -- Commit every control together so the advertised tools always match the stored values.
+    -- Show each provider's stored key state next to its configuration button.
+    --@param none Reads the live preferences.
+    --@return nil No return value.
+    --@effect Updates only label text.
+    refresh_keys = function()
+        for index, item in ipairs(keys) do
+            native.ui_text(key_labels[index], t(item[2]) .. " · " .. t("web_key_state_" .. web.key_state(settings, item[1])))
+        end
+    end
+    refresh_keys()
+    -- Commit switches and provider choices together so the advertised tools always match stored values.
     --@param event table|nil Control notification.
     --@return nil No return value.
-    --@effect Saves the configuration and refreshes the open chats.
+    --@effect Saves the configuration and refreshes open chats.
     local function commit(event)
         local changes = {
             web_search = native.ui_checked(search_on), web_fetch = native.ui_checked(fetch_on),
             web_engine = web.ENGINES[native.ui_index(search_combo)] or "auto",
             web_remote = web.REMOTES[native.ui_index(remote_combo)] or "auto",
         }
-        for index, item in ipairs(keys) do changes[item[1]] = util.trim(native.ui_text(key_edits[index])) end
         local ok, err = config.change(settings, changes)
         kit.verdict(hint, t("web_hint"), not ok and err or nil)
         if ok then saved() end
     end
-    -- Coalesce typing in a key field before writing the INI.
-    --@param event table Native text edit.
-    --@return nil No return value.
-    --@effect Replaces the previous delayed commit.
-    local function edit(event) kit.edited(owner, commit) end
     kit.on(search_on, "click", commit)
     kit.on(fetch_on, "click", commit)
     kit.on(search_combo, "select", commit)
     kit.on(remote_combo, "select", commit)
-    for _, id in ipairs(key_edits) do kit.on(id, "change", edit) end
-    -- Stack the switches, provider choices and key fields; long hints wrap within the width.
+    for index, item in ipairs(keys) do
+        local id = item[1]
+        -- Open the provider's key dialog and refresh this page after its settings commit.
+        --@param event table|nil Button click.
+        --@return nil No return value.
+        --@effect May change the provider key in shared preferences.
+        local function configure(event)
+            -- Refresh the key state and shared preferences after the key dialog closes.
+            --@param none No parameters.
+            --@return nil No return value.
+            --@effect Redraws the key rows and revalidates the page.
+            webkey.open(owner, settings, id, function()
+                refresh_keys()
+                saved()
+            end)
+        end
+        kit.on(key_buttons[index], "click", configure)
+    end
+    -- Stack the switches, provider choices, proxy note and key rows; long hints wrap within the width.
     --@param w integer Logical page width.
     --@param h integer Logical page height.
     --@return nil No return value.
@@ -94,12 +116,12 @@ function M.show(owner, app, saved)
         local function row(id, height) kit.place(id, x, y, span, height) y = y + height + 6 end
         -- Place a labelled provider choice on one row and advance the cursor.
         --@param label integer Label handle.
-        --@param combo integer Combo box handle.
+        --@param combo integer Combo box or edit handle placed to the right.
         --@return nil No return value.
         --@effect Updates the local layout cursor.
         local function choice(label, combo)
-            kit.place(label, x, y + 4, 196, 24)
-            kit.place(combo, x + 200, y, span - 200, 30)
+            kit.place(label, x, y + 4, 240, 24)
+            kit.place(combo, x + 244, y, span - 244, 30)
             y = y + 36
         end
         row(search_on, 26)
@@ -108,9 +130,11 @@ function M.show(owner, app, saved)
         row(fetch_on, 26)
         choice(remote_label, remote_combo)
         y = y + 8
+        row(proxy_note, 44)
         for index in ipairs(keys) do
-            row(key_labels[index], 22)
-            row(key_edits[index], 30)
+            kit.place(key_labels[index], x, y + 4, span - 136, 24)
+            kit.place(key_buttons[index], x + span - 128, y, 128, 30)
+            y = y + 36
         end
         row(keys_hint, 34)
         row(hint, 42)

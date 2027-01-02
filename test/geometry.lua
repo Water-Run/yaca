@@ -93,8 +93,8 @@ for _, language in ipairs({ "zh", "en" }) do
         end
         assert(failed == 0, "clipped actions " .. failed)
         op(f.control(page, "Edit"), "text", "synthetic-value")
+        op(f.control(page, "Edit", nil, 5), "text", "test-only")
         op(f.control(page, "Edit", nil, 6), "text", "test-only")
-        op(f.control(page, "Edit", nil, 7), "text", "test-only")
         press(page, t("save"))
         f.control(main, nil, t("connections"))
         assert(config.load(data).protected_key:match("^pw2:"))

@@ -1987,8 +1987,13 @@ end
 function M.script(context, source, timeout)
     local budget = math.min(1000, math.max(1, math.tointeger(context.lua_budget) or 200))
     local timeout = math.min(1800, math.max(1, math.tointeger(timeout) or math.tointeger(context.lua_timeout) or 30))
+    local proxy_header = type(context.proxy) == "string" and context.proxy ~= ""
+    if proxy_header then
+        source = "--yaca-proxy:" .. util.hex(context.proxy) .. "\n" .. source
+    end
     local command = '"' .. assert(native.fs_exe_path()) .. '" --lua-stdio ' .. budget ..
-        (context.lua_libraries == false and " standard " or " extended ") .. timeout
+        (context.lua_libraries == false and " standard " or " extended ") .. timeout ..
+        (proxy_header and " --proxy-header" or "")
     local text, code, reason = run_process(context, command, context.workspace, timeout, source)
     if reason == "timeout" then return text .. "\n[stopped after " .. timeout .. " s time limit]", true end
     if reason then return text .. "\n[" .. reason .. "]", true end
@@ -2546,7 +2551,7 @@ M.lua = {
             --@return string Canonical absolute path.
             --@error Raises on an empty path or one containing NUL.
             local load_module, bundled = scriptlib.loader(function(path) return (script_path(context, path)) end,
-                environment.print, note, remaining)
+                environment.print, note, remaining, context.proxy)
             -- Return a bundled module, or the file functions or help, which need no loading.
             --@param name string Module name.
             --@return any Module.
@@ -2698,7 +2703,7 @@ M.web_search = {
 M.web_fetch = {
     name = "web_fetch",
     kind = "read",
-    description = "Fetch one web page by absolute http:// or https:// URL and return readable Markdown (default), plain text or raw HTML. Static pages are read locally through the system proxy. Pages that need JavaScript may return only a thin shell; when remote extraction is enabled in Settings > Web (AnySearch Extract, Tavily Extract or Jina Reader), those pages are sent to the selected service. This does not sign in or bypass paywalls.",
+    description = "Fetch one web page by absolute http:// or https:// URL and return readable Markdown (default), plain text or raw HTML. Static pages are read locally through the proxy set in Settings > Network (Windows proxy settings when empty). Pages that need JavaScript may return only a thin shell; when remote extraction is enabled in Settings > Web (AnySearch Extract, Tavily Extract or Jina Reader), those pages are sent to the selected service. This does not sign in or bypass paywalls.",
     parameters = schema({
         url = { type = "string", description = "Absolute HTTP or HTTPS address of the page." },
         format = { type = "string", enum = json.array(web.FETCH_FORMATS),
@@ -2735,7 +2740,10 @@ M.web_fetch = {
         lines[#lines + 1] = ""
         local content = result.content or ""
         local text = table.concat(lines, "\n") .. "\n" .. content
-        if #text > M.RESULT_LIMIT then text = util.truncate(text, M.RESULT_LIMIT) end
+        if #text > M.RESULT_LIMIT then
+            local note = "\n\n[The result reached the " .. M.RESULT_LIMIT .. "-byte limit and was truncated.]"
+            text = util.truncate(text, M.RESULT_LIMIT - #note) .. note
+        end
         return text
     end,
 }

@@ -8,6 +8,7 @@ Description: Web search and page extraction for the agent tools. Local fetch rea
 local http = require("yaca.http")
 local json = require("yaca.json")
 local regex = require("yaca.agent.scriptlib.regex")
+local secret = require("yaca.secret")
 local text = require("yaca.text")
 local util = require("yaca.util")
 local M = {}
@@ -22,6 +23,16 @@ M.LOCAL_TIMEOUT = 25000
 M.MAX_PAGE_BYTES = 2097152
 M.MAX_API_BYTES = 4194304
 M.FALLBACK_CHARS = 300
+
+-- Web provider credential fields. Each service has its own origin so an envelope cannot be moved to another service.
+M.KEYS = {
+    anysearch = { key = "web_anysearch_key", protected = "web_anysearch_protected", hint = "web_anysearch_hint",
+        endpoint = "https://api.anysearch.com", label = "AnySearch" },
+    tavily = { key = "web_tavily_key", protected = "web_tavily_protected", hint = "web_tavily_hint",
+        endpoint = "https://api.tavily.com", label = "Tavily" },
+    jina = { key = "web_jina_key", protected = "web_jina_protected", hint = "web_jina_hint",
+        endpoint = "https://r.jina.ai", label = "Jina Reader" },
+}
 
 local named = {
     amp = "&", lt = "<", gt = ">", quot = "\"", apos = "'", nbsp = " ", ensp = " ", emsp = " ", thinsp = " ",
@@ -128,7 +139,7 @@ local function request(url, options)
         for index, item in ipairs(headers) do wire[index] = { item.name, item.value } end
         local response, err = http.request({ url = url, method = method, headers = wire, body = body,
             timeout_ms = options.timeout_ms or M.LOCAL_TIMEOUT, max_bytes = options.max_bytes or M.MAX_PAGE_BYTES,
-            truncate = options.truncate == true })
+            truncate = options.truncate == true, proxy = options.proxy })
         if not response then return nil, err or "network error" end
         local location = response.headers.location
         if (response.status == 301 or response.status == 302 or response.status == 303 or response.status == 307
@@ -208,12 +219,71 @@ local function failure(provider, response, data, hint)
     return label
 end
 
--- Read the configured remote provider key.
+-- Build a private credential record compatible with the existing key envelope implementation.
 --@param settings table Live preferences.
---@param name string Settings field name.
---@return string Trimmed key or an empty string.
-local function key(settings, name)
-    return util.trim(settings[name] or "")
+--@param id string Provider name from M.KEYS.
+--@return table Record bound to the provider origin.
+function M.secret_row(settings, id)
+    local item = M.KEYS[id]
+    local protected = util.trim(settings[item.protected] or "")
+    return { endpoint = item.endpoint, protected_key = protected, key_hint = util.trim(settings[item.hint] or ""),
+        api_key = protected == "" and util.trim(settings[item.key] or "") or "", model = item.label .. " API key" }
+end
+
+-- Tell whether a provider has any stored key, including one still locked.
+--@param settings table Live preferences.
+--@param id string Provider name from M.KEYS.
+--@return boolean True when a plain or protected key is present.
+function M.has_key(settings, id)
+    local item = M.KEYS[id]
+    return util.trim(settings[item.key] or "") ~= "" or util.trim(settings[item.protected] or "") ~= ""
+end
+
+-- Describe the stored state of one provider key for the settings page.
+--@param settings table Live preferences.
+--@param id string Provider name from M.KEYS.
+--@return string none, plain, windows, open, locked or invalid.
+function M.key_state(settings, id)
+    local row = M.secret_row(settings, id)
+    local mode = secret.mode(row)
+    if mode == "plain" then return row.api_key == "" and "none" or "plain" end
+    if mode == "password" then return secret.locked(row) and "locked" or "open" end
+    return mode
+end
+
+-- Resolve one provider key for a request without ever falling back from a protected record to plain text.
+--@param settings table Live preferences.
+--@param id string Provider name from M.KEYS.
+--@return string|nil Usable key, or an empty string when none is stored.
+--@return string|nil Diagnostic when a stored record is invalid or locked.
+--@effect May open a Windows-protected record for the current account, read the process-local unlocked cache or ask the user to unlock a password-protected record.
+function M.token(settings, id)
+    local item = M.KEYS[id]
+    local row = M.secret_row(settings, id)
+    local mode = secret.mode(row)
+    if mode == "invalid" then
+        return nil, item.label .. " API key uses an unsupported protected format. Replace it in Settings > Web."
+    end
+    if mode == "plain" then return row.api_key end
+    local value = secret.peek(row)
+    if value == nil and mode == "windows" and secret.windows(row) then value = secret.peek(row) end
+    if value == nil and mode == "password" and settings and type(settings.unlock) == "function" then
+        if settings.unlock(row) then value = secret.peek(row) end
+    end
+    if value == nil then
+        if mode == "windows" then
+            return nil, item.label .. " API key cannot be unlocked by this Windows account. Replace it in Settings > Web."
+        end
+        return nil, item.label .. " API key is locked. Unlock it in Settings > Web."
+    end
+    return value
+end
+
+-- Parse the shared network proxy with the same syntax as model requests.
+--@param settings table Live preferences, including the shared proxy.
+--@return table|boolean|nil Parsed proxy, a direct marker, false when invalid, or nil to follow Windows.
+local function configured_proxy(settings)
+    return http.parse_proxy(settings and settings.proxy)
 end
 
 -- Choose the search service from explicit selection or configured keys.
@@ -222,15 +292,15 @@ end
 function M.search_engine(settings)
     local engine = settings.web_engine or "auto"
     if engine == "anysearch" or engine == "tavily" then return engine end
-    if key(settings, "web_anysearch_key") ~= "" then return "anysearch" end
-    if key(settings, "web_tavily_key") ~= "" then return "tavily" end
+    if M.has_key(settings, "anysearch") then return "anysearch" end
+    if M.has_key(settings, "tavily") then return "tavily" end
     return "anysearch"
 end
 
--- Choose the remote extract service allowed by preferences.
+-- Choose the remote extract service allowed by preferences, using keyless Jina Reader as the auto fallback.
 --@param settings table Live preferences.
 --@param explicit boolean True only for a mode that names one service.
---@return string|nil Provider name, or nil when none is configured.
+--@return string|nil Provider name, or nil when auto fallback is disabled.
 function M.remote_engine(settings, explicit)
     local mode = settings.web_remote or "auto"
     if explicit then
@@ -238,9 +308,9 @@ function M.remote_engine(settings, explicit)
         return nil
     end
     if mode == "auto" then
-        if key(settings, "web_anysearch_key") ~= "" then return "anysearch" end
-        if key(settings, "web_tavily_key") ~= "" then return "tavily" end
-        if key(settings, "web_jina_key") ~= "" then return "jina" end
+        if M.has_key(settings, "anysearch") then return "anysearch" end
+        if M.has_key(settings, "tavily") then return "tavily" end
+        return "jina"
     end
 end
 
@@ -252,10 +322,12 @@ end
 --@return string|nil Error description.
 local function anysearch_search(settings, query, count)
     local headers = { { name = "Accept", value = "application/json" }, { name = "Content-Type", value = "application/json" } }
-    local token = key(settings, "web_anysearch_key")
+    local token, key_err = M.token(settings, "anysearch")
+    if token == nil then return nil, key_err end
     if token ~= "" then header_set(headers, "Authorization", "Bearer " .. token) end
     local response, err = request("https://api.anysearch.com/v1/search", { method = "POST", headers = headers,
-        body = json.encode({ query = query, max_results = count }), timeout_ms = M.REMOTE_TIMEOUT, max_bytes = M.MAX_API_BYTES })
+        body = json.encode({ query = query, max_results = count }), timeout_ms = M.REMOTE_TIMEOUT, max_bytes = M.MAX_API_BYTES,
+        proxy = configured_proxy(settings) })
     if not response then return nil, "AnySearch: " .. tostring(err) end
     local data, parse_err = decode_json(response.body)
     if response.status < 200 or response.status >= 300 then
@@ -283,13 +355,14 @@ end
 --@return table|nil Result with engine and results.
 --@return string|nil Error description.
 local function tavily_search(settings, query, count)
-    local token = key(settings, "web_tavily_key")
+    local token, key_err = M.token(settings, "tavily")
+    if token == nil then return nil, key_err end
     if token == "" then return nil, "Tavily is selected but no API key is configured in Settings > Web." end
     local headers = { { name = "Accept", value = "application/json" }, { name = "Content-Type", value = "application/json" },
         { name = "Authorization", value = "Bearer " .. token } }
     local response, err = request("https://api.tavily.com/search", { method = "POST", headers = headers,
         body = json.encode({ query = query, max_results = count, search_depth = "basic" }),
-        timeout_ms = M.REMOTE_TIMEOUT, max_bytes = M.MAX_API_BYTES })
+        timeout_ms = M.REMOTE_TIMEOUT, max_bytes = M.MAX_API_BYTES, proxy = configured_proxy(settings) })
     if not response then return nil, "Tavily: " .. tostring(err) end
     local data, parse_err = decode_json(response.body)
     if response.status < 200 or response.status >= 300 then return nil, failure("Tavily", response, data, parse_err) end
@@ -480,16 +553,18 @@ local function codec(charset)
 end
 
 -- Fetch and convert one page directly without any remote rendering.
+--@param settings table Live preferences, including the shared network proxy.
 --@param url string Absolute HTTP(S) address.
 --@param format string markdown, text or html.
 --@return table|nil Local result with title, content, status, kind and scripted fields.
 --@return string|nil Error description.
 --@effect Performs an HTTP GET through the shared worker.
-local function local_fetch(url, format)
+local function local_fetch(settings, url, format)
     if #url > 4000 then return nil, "URL is longer than 4000 characters." end
     if not http.parse_url(url) then return nil, "Invalid URL. Use an absolute http:// or https:// address." end
     if url:match("^%a[%w+.-]*://[^/?#]*@") then return nil, "URLs with embedded credentials are not supported." end
-    local response, err = request(url, { method = "GET", timeout_ms = M.LOCAL_TIMEOUT, max_bytes = M.MAX_PAGE_BYTES, truncate = true })
+    local response, err = request(url, { method = "GET", timeout_ms = M.LOCAL_TIMEOUT, max_bytes = M.MAX_PAGE_BYTES,
+        truncate = true, proxy = configured_proxy(settings) })
     if not response then return nil, "HTTP request failed: " .. tostring(err) end
     if response.status < 200 or response.status >= 300 then return nil, "HTTP " .. tostring(response.status) .. " from server." end
     local headers = response.headers
@@ -528,10 +603,11 @@ end
 --@return string|nil Error description.
 local function jina_fetch(settings, url)
     local headers = { { name = "Accept", value = "application/json" } }
-    local token = key(settings, "web_jina_key")
+    local token, key_err = M.token(settings, "jina")
+    if token == nil then return nil, "Jina Reader: " .. tostring(key_err) end
     if token ~= "" then header_set(headers, "Authorization", "Bearer " .. token) end
     local response, err = request("https://r.jina.ai/" .. url, { method = "GET", headers = headers,
-        timeout_ms = M.REMOTE_TIMEOUT, max_bytes = M.MAX_PAGE_BYTES })
+        timeout_ms = M.REMOTE_TIMEOUT, max_bytes = M.MAX_PAGE_BYTES, proxy = configured_proxy(settings) })
     if not response then return nil, "Jina Reader: " .. tostring(err) end
     if response.status < 200 or response.status >= 300 then
         local data = decode_json(response.body)
@@ -558,12 +634,14 @@ end
 --@return table|nil Remote result.
 --@return string|nil Error description.
 local function anysearch_fetch(settings, url)
-    local token = key(settings, "web_anysearch_key")
+    local token, key_err = M.token(settings, "anysearch")
+    if token == nil then return nil, "AnySearch Extract: " .. tostring(key_err) end
     if token == "" then return nil, "AnySearch Extract needs an API key in Settings > Web." end
     local headers = { { name = "Accept", value = "application/json" }, { name = "Content-Type", value = "application/json" },
         { name = "Authorization", value = "Bearer " .. token } }
     local response, err = request("https://api.anysearch.com/v1/extract", { method = "POST", headers = headers,
-        body = json.encode({ url = url }), timeout_ms = M.REMOTE_TIMEOUT, max_bytes = M.MAX_API_BYTES })
+        body = json.encode({ url = url }), timeout_ms = M.REMOTE_TIMEOUT, max_bytes = M.MAX_API_BYTES,
+        proxy = configured_proxy(settings) })
     if not response then return nil, "AnySearch Extract: " .. tostring(err) end
     local data, parse_err = decode_json(response.body)
     if response.status < 200 or response.status >= 300 then return nil, failure("AnySearch Extract", response, data, parse_err) end
@@ -582,13 +660,14 @@ end
 --@return table|nil Remote result.
 --@return string|nil Error description.
 local function tavily_fetch(settings, url)
-    local token = key(settings, "web_tavily_key")
+    local token, key_err = M.token(settings, "tavily")
+    if token == nil then return nil, "Tavily Extract: " .. tostring(key_err) end
     if token == "" then return nil, "Tavily Extract needs an API key in Settings > Web." end
     local headers = { { name = "Accept", value = "application/json" }, { name = "Content-Type", value = "application/json" },
         { name = "Authorization", value = "Bearer " .. token } }
     local response, err = request("https://api.tavily.com/extract", { method = "POST", headers = headers,
         body = json.encode({ urls = { url }, extract_depth = "basic", format = "markdown" }),
-        timeout_ms = M.REMOTE_TIMEOUT, max_bytes = M.MAX_API_BYTES })
+        timeout_ms = M.REMOTE_TIMEOUT, max_bytes = M.MAX_API_BYTES, proxy = configured_proxy(settings) })
     if not response then return nil, "Tavily Extract: " .. tostring(err) end
     local data, parse_err = decode_json(response.body)
     if response.status < 200 or response.status >= 300 then return nil, failure("Tavily Extract", response, data, parse_err) end
@@ -644,7 +723,7 @@ function M.fetch(settings, url, format)
         if result then result.requested = url end
         return result, err
     end
-    local local_result, local_err = local_fetch(url, format)
+    local local_result, local_err = local_fetch(settings, url, format)
     local provider = M.remote_engine(settings, false)
     if local_result then
         if format == "html" or mode == "off" or not provider or not thin(local_result) then return local_result end

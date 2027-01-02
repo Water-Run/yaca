@@ -146,7 +146,7 @@ local function join(base, link)
 end
 
 -- Read the proxy that a script asks for.
---@param choice string|boolean|nil "host:port", false for a direct connection, nil for the Windows setting.
+--@param choice string|boolean|nil "host:port", false for a direct connection, nil for the default of the tool.
 --@return table|nil Proxy for the client, or nil to follow Windows.
 --@error Raises for a malformed choice.
 local function proxy_for(choice)
@@ -202,11 +202,11 @@ local function exchange(url, options, guard, extra)
         if started then guard.requests[started] = nil end
         if not response then
             local wait
-            local route = failure:match(" %((through the proxy .+ set in Windows)%)$")
+            local route = failure:match(" %(through the proxy [^()]*%)$")
             if proxy and proxy.host then route = "through the proxy " .. proxy.host .. ":" .. proxy.port end
-            failure, wait = explain(parts.host, failure:gsub(" %(through the proxy .+ set in Windows%)$", ""), options.timeout)
+            failure, wait = explain(parts.host, failure:gsub(" %(through the proxy [^()]*%)$", ""), options.timeout)
             if partial then partial.expired = wait ~= nil end
-            if route and (wait == "unreached" or partial and partial.unsent) then 
+            if route and (wait == "unreached" or partial and partial.unsent) then
                 failure = failure .. " (" .. route .. "; proxy=false connects directly)"
             end
             return nil, failure, partial
@@ -514,10 +514,19 @@ end
 --@param note function Receives the name of a function and its results, and returns the results. A message beside a
 -- response is a remark on it.
 --@param remaining function|nil Returns the milliseconds until the script is stopped, or nil without a limit.
+--@param default_proxy string|nil Shared network proxy, or nil to follow the Windows setting.
 --@return table get, get_all, text, links and join.
-function M.new(resolve, print, decode, note, remaining)
+function M.new(resolve, print, decode, note, remaining, default_proxy)
+    if default_proxy == "" then default_proxy = nil end
     local api = { join = join }
     api.text, api.links = readers(decode)
+    -- Let a request without a proxy choice follow the proxy of the active connection.
+    --@param chosen table Checked options of a call.
+    --@return table The same options, with the default proxy filled in when none was given.
+    local function use_default_proxy(chosen)
+        if chosen.proxy == nil then chosen.proxy = default_proxy end
+        return chosen
+    end
     -- Let the result of the script name a page that it has received only in part.
     --@param response table|nil Response of a request.
     --@param limit integer|nil Limit in bytes.
@@ -537,7 +546,7 @@ function M.new(resolve, print, decode, note, remaining)
     --@error Raises for an unknown option, an invalid path or a malformed proxy.
     api.get = function(url, options)
         if type(url) ~= "string" then error("http.get expects an address, http.get_all a list of them", 2) end
-        local chosen = checked("http.get", options)
+        local chosen = use_default_proxy(checked("http.get", options))
         local path = chosen.file and resolve(chosen.file)
         -- Perform the request inside the scheduler.
         --@param none Uses the enclosing arguments.
@@ -568,7 +577,7 @@ function M.new(resolve, print, decode, note, remaining)
             if type(urls[index]) ~= "string" then error("http.get_all: entry " .. index .. " is not an address", 2) end
         end
         if type(options) == "table" and options.file then error("http.get_all reads pages only; use http.get for a file", 2) end
-        local chosen = checked("http.get_all", options)
+        local chosen = use_default_proxy(checked("http.get_all", options))
         -- Perform the requests inside the scheduler.
         --@param none Uses the enclosing arguments.
         --@return table Responses and failures.

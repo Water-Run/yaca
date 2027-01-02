@@ -245,7 +245,6 @@ function M.settings(owner, settings, on_saved, navigate)
         local input = property(f[1], f[2], "edit", { text = tostring(settings[f[1]]) })
         kit.number(form, input, f[1], t(f[2]), defaults[f[1]])
     end
-    local proxy = property("proxy", "proxy", "edit", { text = settings.proxy, tip = t("proxy_tip") })
     local password = property("password", "key_required", "edit", { password = true, eye = true })
     local repeat_key = property("confirmation", "key_repeat", "edit", { password = true, eye = true })
     local reminder = property("hint", "key_hint", "edit", { text = settings.key_hint or "" })
@@ -399,7 +398,7 @@ function M.settings(owner, settings, on_saved, navigate)
         end
         local available = w - 48 - labels_w[1] - labels_w[2] - labels_w[3] - 24
         local inline = w >= 737 and available >= 3 * 105
-        local block = inline and 94 or 116
+        local block = inline and 54 or 76
         native.ui_extent(form, top + block + 2)
         x, y, body = kit.group(form, 1, t("network_options"), 12, top, w - 24, block)
         local field_width = available // 3
@@ -411,9 +410,6 @@ function M.settings(owner, settings, on_saved, navigate)
             kit.place(inputs[f[1]], left + offset, y + (inline and 0 or 21), width, 30)
             left = left + offset + width + 12
         end
-        local proxy_y = y + (inline and 35 or 56)
-        kit.place(labels.proxy, x, proxy_y + 5, caption - 2, 22)
-        kit.place(proxy, x + caption, proxy_y, body - caption, 30)
     end
     kit.reflow(form, layout)
     -- Keep a secret associated with its scheme, host and port.
@@ -460,7 +456,7 @@ function M.settings(owner, settings, on_saved, navigate)
             effort_levels = ids_text, auto_endpoint = automatic and not native.ui_checked(automatic) and "0" or "1",
             effort = levels[native.ui_index(effort)] or "default",
             model = chosen or util.trim(native.ui_text(name)),
-            api_key = util.trim(native.ui_text(key)), proxy = util.trim(native.ui_text(proxy)), protected_key = "", key_hint = "" }
+            api_key = util.trim(native.ui_text(key)), protected_key = "", key_hint = "" }
         local host = origin(candidate.endpoint)
         if not host then return nil, t("bad_address"), endpoint end
         if locked then
@@ -474,7 +470,6 @@ function M.settings(owner, settings, on_saved, navigate)
         end
         authority = host
         local issue = config.missing(candidate)
-        if issue == "invalid_proxy" then return nil, t(issue), proxy end
         if issue then return nil, t(issue), issue == "missing_model" and name or locked and replace or key end
         for _, f in ipairs(fields) do
             local n = config.number(f[1], native.ui_text(inputs[f[1]]))

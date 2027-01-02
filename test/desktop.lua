@@ -132,7 +132,7 @@ test("settings and tool registries", function()
     local categories = require("yaca.ui.preferences").categories
     local names = {}
     for i, category in ipairs(categories) do names[i] = category[1] end
-    equal(table.concat(names, " "), "options connections modes prompts appearance sounds priorities shells lua web storage")
+    equal(table.concat(names, " "), "options connections modes prompts appearance sounds priorities shells lua web network storage")
     for _, language in ipairs({ "en", "zh" }) do
         local labels = require("yaca.i18n").diagnostic(language, "category_short")
         local _, separators = labels:gsub("|", "")

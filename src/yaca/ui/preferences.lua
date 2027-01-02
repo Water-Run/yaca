@@ -20,6 +20,7 @@ M.categories = {
     { "appearance", "appearance", "home" },
     { "sounds", "sounds_title", "light" }, { "priorities", "send_options", "keyboard" },
     { "shells", "shells_title", "monitor" }, { "lua", "lua_title", "file" }, { "web", "web_title", "monitor" },
+    { "network", "network_title", "monitor" },
     { "storage", "storage", "disk" },
 }
 

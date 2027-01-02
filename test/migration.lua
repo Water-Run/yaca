@@ -151,12 +151,22 @@ test("nonempty invalid proxy cannot become direct", function()
     assert(native.fs_write(path, base .. "127.0.0.1:7890"))
     local settings = assert(config.load(p.portable))
     equal(config.model(settings).proxy.port, 7890)
-    for _, bad in ipairs({"127.0.0.1:78900","https://127.0.0.1:90","socks5://example.invalid:80"}) do
+    for _, bad in ipairs({"127.0.0.1:78900","ftp://127.0.0.1:90","socks5://me@example.invalid:80","socks4://user@127.0.0.1:1080","http://example.invalid:70000"}) do
         assert(native.fs_write(path, base .. bad))
         assert(config.adopt(settings))
         for _, profile in ipairs({settings, (assert(config.load(p.portable, true)))}) do
             equal(config.missing(profile), "invalid_proxy")
             assert(not pcall(config.model, profile))
+        end
+    end
+    for _, good in ipairs({ {"https://127.0.0.1:443", "https", 443},
+        {"socks5://user:pass@127.0.0.1:1080", "socks5", 1080}, {"http://127.0.0.1", "http", 80} }) do
+        assert(native.fs_write(path, base .. good[1]))
+        assert(config.adopt(settings))
+        for _, profile in ipairs({settings, (assert(config.load(p.portable, true)))}) do
+            assert(not config.missing(profile))
+            local proxy = config.model(profile).proxy
+            assert(proxy and proxy.kind == good[2] and proxy.port == good[3])
         end
     end
     assert(native.fs_write(path, base))

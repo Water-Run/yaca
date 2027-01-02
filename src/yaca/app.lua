@@ -153,7 +153,7 @@ local function models(chat)
     local active = rows[index] or master
     if index == 0 then
         active = config.connection(master)
-        active.model, active.endpoint, active.api_key, active.protected_key, active.proxy = "", "", "", "", ""
+        active.model, active.endpoint, active.api_key, active.protected_key = "", "", "", ""
         active.variant, active.key_hint = "custom", ""
     elseif rows[index] and #chat.session.messages > 0 then chat.choice = active end
     if #rows == 0 then labels[1], images[1] = t("not_configured"), 0 end
@@ -656,6 +656,13 @@ local function agent_ui(app)
                     "access=" .. settings.control_mode }, "\n"), false
             end
             return require("yaca.ui.operations").perform(app, action, value)
+        end,
+        -- Open the shared credential prompt the first time a web service tool needs a locked key.
+        --@param row table Locked protected record.
+        --@return boolean True when the key is available.
+        --@effect May display a modal unlock dialog and suspend the calling tool coroutine.
+        unlock = function(row)
+            return keys.await(app.host.root, row)
         end,
         -- Bind the next queued task to the exact route selected at submission.
         --@param route table Saved connection object and private delivery fingerprint.
@@ -1589,7 +1596,10 @@ local function apply_settings(app)
                 if changed then reconsider(chat) end
                 for _, key in ipairs({ "shell_order", "control_mode", "control_modes", "prompt_style", "review_seconds", "compact_percent",
                     "lua_enabled", "lua_libraries", "lua_timeout", "lua_budget",
-                    "web_search", "web_fetch", "web_engine", "web_remote", "web_anysearch_key", "web_tavily_key", "web_jina_key" }) do
+                    "web_search", "web_fetch", "web_engine", "web_remote",
+                    "web_anysearch_key", "web_anysearch_protected", "web_anysearch_hint",
+                    "web_tavily_key", "web_tavily_protected", "web_tavily_hint",
+                    "web_jina_key", "web_jina_protected", "web_jina_hint" }) do
                     chat.settings[key] = app.settings[key]
                 end
                 chat.settings.order, chat.settings.reverse = app.settings.order, app.settings.reverse
@@ -1810,7 +1820,7 @@ local function on_menu(app, id, escape)
                     dialogs.providers(picker, function(index)
                         if not index then navigate("connections") return end
                         local fresh = catalog.defaults(index)
-                        fresh.preset, fresh.proxy, fresh.timeout, fresh.new = index, "", 300, true
+                        fresh.preset, fresh.timeout, fresh.new = index, 300, true
                         if #app.profiles == 0 then app.new_profile = fresh end
                         edit(fresh)
                     end)
@@ -1887,6 +1897,9 @@ local function on_menu(app, id, escape)
     elseif id == menu.web then
         local tab = utility(app, "web", t("web_title"), "monitor", true)
         if tab then require("yaca.ui.web").show(tab, app, saved) end
+    elseif id == menu.network then
+        local tab = utility(app, "network", t("network_title"), "monitor", true)
+        if tab then require("yaca.ui.network").show(tab, app, saved) end
     elseif id == menu.sounds then
         local tab = utility(app, "sounds", t("sounds_title"), "light", true)
         if tab then require("yaca.ui.sounds").show(tab, app, saved) end

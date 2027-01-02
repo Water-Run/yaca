@@ -196,7 +196,11 @@ test("url", function()
     equal(http.parse_proxy(" Direct ").direct, true)
     local named = http.parse_proxy("http://DOMAIN%5Cme:a:b@proxy.example:3128")
     assert(named.host == "proxy.example" and named.port == 3128 and named.auth == "RE9NQUlOXG1lOmE6Yg==", named.auth)
-    for _, bad in ipairs({ "me@proxy:1", ":x@proxy:1", "http://127.0.0.1:78900", "https://proxy:1", "proxy:1/path", "socks5://proxy:1" }) do
+    local schemes = http.parse_proxy("socks5://me:secret@proxy.example:1080")
+    assert(schemes.kind == "socks5" and schemes.user == "me" and schemes.pass == "secret" and not schemes.auth)
+    schemes = http.parse_proxy("https://proxy.example")
+    assert(schemes.kind == "https" and schemes.port == 443 and not schemes.auth)
+    for _, bad in ipairs({ "me@proxy:1", "socks5://me@proxy:1", ":x@proxy:1", "http://127.0.0.1:78900", "proxy:1/path", "socks4://user@proxy:1080", "ftp://proxy:1" }) do
         equal(http.parse_proxy(bad), false, bad)
     end
 end)
@@ -3388,10 +3392,13 @@ test("one numbered INI profile layout", function()
     assert(config.adopt(current))
     assert(current.model == "one" and current.timeout == 87 and current.proxy == "fixture-one")
     local alt = current.alternatives[1]
-    assert(alt.model == "two" and alt.timeout == 52 and alt.proxy == "fixture-two" and alt.protocol == "anthropic")
+    assert(alt.model == "two" and alt.timeout == 52 and alt.proxy == nil and alt.protocol == "anthropic")
     assert(config.change(current, { alternatives = {} }))
     assert(not current.source:find("[Connection.2]", 1, true))
     assert(not current.source:find("fixture-two", 1, true))
+    assert(current.source:find("%[Network%]%s+ProxyUrl%s*=%s*fixture%-one"))
+    assert(not current.source:find("%[Connection%.1%][^%[]*ProxyUrl%s*=%s*fixture%-one"))
+    equal(select(2, current.source:gsub("ProxyUrl%s*=", "")), 1, "old connection proxy removed")
     assert(config.load(directory).source == current.source)
 end)
 

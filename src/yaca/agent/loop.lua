@@ -101,6 +101,7 @@ local function tool_context(agent)
         isolated_lua = true,
         on_notice = agent.ui.on_notice,
         control = agent.ui.control,
+        unlock = agent.ui.unlock,
         kept = agent.kept,
         -- Tell a long-running tool that the user pressed Stop.
         --@param none No arguments.
@@ -461,8 +462,15 @@ local function contract(agent, context)
         and context.lua_timeout == settings.lua_timeout and context.prompt_style == style
         and context.web_search == settings.web_search and context.web_fetch == settings.web_fetch
         and context.web_engine == settings.web_engine and context.web_remote == settings.web_remote
+        and context.proxy == settings.proxy
         and context.web_anysearch_key == settings.web_anysearch_key and context.web_tavily_key == settings.web_tavily_key
         and context.web_jina_key == settings.web_jina_key
+        and context.web_anysearch_protected == settings.web_anysearch_protected
+        and context.web_anysearch_hint == settings.web_anysearch_hint
+        and context.web_tavily_protected == settings.web_tavily_protected
+        and context.web_tavily_hint == settings.web_tavily_hint
+        and context.web_jina_protected == settings.web_jina_protected
+        and context.web_jina_hint == settings.web_jina_hint
         and context.prompt_rules == standing and context.user_prompt == extra then return end
     context.user_rules, context.user_prompt = settings.user_rules, extra
     context.prompt_rules = standing
@@ -471,8 +479,13 @@ local function contract(agent, context)
     context.lua_libraries = settings.lua_libraries
     context.web_search, context.web_fetch = settings.web_search, settings.web_fetch
     context.web_engine, context.web_remote = settings.web_engine, settings.web_remote
+    context.proxy = settings.proxy
     context.web_anysearch_key, context.web_tavily_key, context.web_jina_key =
         settings.web_anysearch_key, settings.web_tavily_key, settings.web_jina_key
+    context.web_anysearch_protected, context.web_anysearch_hint =
+        settings.web_anysearch_protected, settings.web_anysearch_hint
+    context.web_tavily_protected, context.web_tavily_hint = settings.web_tavily_protected, settings.web_tavily_hint
+    context.web_jina_protected, context.web_jina_hint = settings.web_jina_protected, settings.web_jina_hint
     context.prompt_style = style
     context.control_mode, context.control_modes = settings.control_mode, settings.control_modes
     context.mode = settings.permission
