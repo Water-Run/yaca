@@ -9122,10 +9122,10 @@ static HBITMAP thumbnail(HWND window, HBITMAP image)
   int h = max(1, min(138, MulDiv(w, source.bmHeight, source.bmWidth)));
   HDC dest = GetDC(window);
   HDC dc = dest ? CreateCompatibleDC(dest) : NULL;
-  HBITMAP small = dc ? CreateCompatibleBitmap(dest, w, h) : NULL;
-  if (small) {
+  HBITMAP small_bitmap = dc ? CreateCompatibleBitmap(dest, w, h) : NULL;
+  if (small_bitmap) {
     RECT area = {0, 0, w, h};
-    HGDIOBJ old = SelectObject(dc, small);
+    HGDIOBJ old = SelectObject(dc, small_bitmap);
     fill_area(dc, &area, palette(GRAY10, COLOR_WINDOW));
     yaca_paint_picture(dc, area, image);
     SelectObject(dc, old);
@@ -9133,7 +9133,7 @@ static HBITMAP thumbnail(HWND window, HBITMAP image)
   if (dc) DeleteDC(dc);
   if (dest) ReleaseDC(window, dest);
   DeleteObject(image);
-  return small;
+  return small_bitmap;
 }
 
 /* Lua: ui_picture(control, image, reduce?) replaces the current preview or thumbnail.
