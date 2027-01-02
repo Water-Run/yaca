@@ -123,7 +123,10 @@ local function request(url, options)
     if not header_get(headers, "User-Agent") then header_set(headers, "User-Agent", M.USER_AGENT) end
     local method, body = options.method or "GET", options.body
     for _ = 1, 6 do
-        local response, err = http.request({ url = url, method = method, headers = headers, body = body,
+        -- The shared HTTP client expects positional {name, value} pairs in each header row.
+        local wire = {}
+        for index, item in ipairs(headers) do wire[index] = { item.name, item.value } end
+        local response, err = http.request({ url = url, method = method, headers = wire, body = body,
             timeout_ms = options.timeout_ms or M.LOCAL_TIMEOUT, max_bytes = options.max_bytes or M.MAX_PAGE_BYTES,
             truncate = options.truncate == true })
         if not response then return nil, err or "network error" end
