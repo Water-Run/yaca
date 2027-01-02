@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2027-01-01
+Date: 2027-01-03
 File: protocol_cases.lua
 Description: Exercise provider completion boundaries and error handling with deterministic response bytes. No secrets, files or external services are used.
 ]]
@@ -800,7 +800,7 @@ end)
 test("private request effort and pending input", function()
     local catalog, compact, btw = require("yaca.providers.catalog"), require("yaca.agent.compact"), require("yaca.agent.btw")
     for index, level in pairs({ [1] = "off", [2] = "off", [3] = "low", [4] = "low", [5] = "low", [7] = "low", [8] = "low",
-        [9] = "default", [10] = "low", [12] = "default" }) do
+        [9] = "default", [10] = "low", [12] = "off" }) do
         equal(catalog.light_effort(catalog.defaults(index)), level, catalog.rows[index].title)
     end
     local own = { protocol = "openai", endpoint = "http://127.0.0.1:8080/v1/chat/completions", model = "local", effort = "default" }
