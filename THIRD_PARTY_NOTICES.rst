@@ -11,7 +11,7 @@ yaca: Third-Party Notices
 :Platforms: Windows 2000 through Windows 11 (design target), one x86 program
 :License:   GNU General Public License v3.0 for yaca.
             See `LICENSE <LICENSE>`__.
-:Copyright: © 2026 WaterRun
+:Copyright: © 2027 WaterRun
 
 User guide: `English <README.rst>`__ | `简体中文 <README-zh.rst>`__
 

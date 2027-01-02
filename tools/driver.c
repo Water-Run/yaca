@@ -1,6 +1,6 @@
 /*
 Author: WaterRun
-Date: 2027-01-01
+Date: 2027-01-02
 File: driver.c
 Description: Test-host-only Win32 bridge for disposable yaca builds. Drives only the child started here and listens only on an ephemeral IPv4 loopback address. Not linked into the GUI.
 */
@@ -12,6 +12,7 @@ Description: Test-host-only Win32 bridge for disposable yaca builds. Drives only
 #include <zlib.h>
 #include <richedit.h>
 #include <commctrl.h>
+#include <oleacc.h>
 #include <tlhelp32.h>
 #include <winhttp.h>
 #include <mbedtls/ctr_drbg.h>
@@ -480,6 +481,62 @@ static LRESULT CALLBACK watch_choice(HWND window, UINT message, WPARAM wparam, L
  */
 typedef BOOL (WINAPI *query_reason_fn)(HWND window, LPWSTR buffer, DWORD *count);
 
+/* @struct accessible_iid Identifier of the IAccessible interface, which the XP-targeted headers only declare.
+ * @field Data1 unsigned_long First eight hexadecimal digits of the identifier.
+ * @field Data2 unsigned_short Next four hexadecimal digits.
+ * @field Data3 unsigned_short Next four hexadecimal digits.
+ * @field Data4 unsigned_char[8] Remaining eight bytes in order.
+ */
+static const IID accessible_iid = {0x618736e0, 0x3c3d, 0x11cf, {0x81, 0x0c, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71}};
+
+/* Signature of oleacc!AccessibleObjectFromWindow, loaded on first use so that the host needs no import library.
+ * @param window HWND Window that exposes the object.
+ * @param object DWORD Object identifier, OBJID_CLIENT for the menu itself.
+ * @param iid REFIID Requested interface, always IAccessible here.
+ * @param result void** Receives the interface pointer.
+ * @return HRESULT result S_OK on success.
+ */
+typedef HRESULT (WINAPI *accessible_fn)(HWND window, DWORD object, REFIID iid, void **result);
+
+/* Signature of oleaut32!SysFreeString.
+ * @param text BSTR String that an accessibility method returned.
+ * @return void result No return value.
+ */
+typedef void (WINAPI *free_bstr_fn)(BSTR text);
+
+/* Release a string that an accessibility method returned.
+ * @param text BSTR String to release, or NULL.
+ * @return void result No return value.
+ */
+static void free_bstr(BSTR text)
+{
+  static free_bstr_fn entry;
+  if (!entry) {
+    HMODULE library = GetModuleHandleW(L"oleaut32.dll");
+    entry = library ? (free_bstr_fn)(void *)GetProcAddress(library, "SysFreeString") : NULL;
+  }
+  if (entry) entry(text);
+}
+
+/* Open the accessibility object of a window, which lists the items of a menu.
+ * @param window HWND Open menu.
+ * @return IAccessible* result Interface to release, or NULL when the system exposes none.
+ * @ownership The caller releases the returned interface. The library stays loaded for the life of the host.
+ */
+static IAccessible *window_accessible(HWND window)
+{
+  static accessible_fn entry;
+  if (!entry) {
+    HMODULE library = LoadLibraryW(L"oleacc.dll");
+    entry = library ? (accessible_fn)(void *)GetProcAddress(library, "AccessibleObjectFromWindow") : NULL;
+  }
+  if (!entry) return NULL;
+  CoInitialize(NULL);
+  IAccessible *menu = NULL;
+  if (FAILED(entry(window, (DWORD)OBJID_CLIENT, &accessible_iid, (void **)&menu))) return NULL;
+  return menu;
+}
+
 /* Exercise a fixed set of control operations without system-wide keyboard or pointer input.
  * @param L lua_State* Owned handle, action and optional numeric or text argument.
  * @return int result A scalar or no value for ordinary actions. A sweep returns samples and the selected row.
@@ -494,7 +551,11 @@ typedef BOOL (WINAPI *query_reason_fn)(HWND window, LPWSTR buffer, DWORD *count)
  *   Replace enters Unicode text at the current selection through the ordinary edit message.
  *   End_session asks a window whether Windows may log off, passing the given reason flags. Zero refuses.
  *   End_reason returns the text that Windows would show for a refusal, or nil when none is registered.
- *   Context right-clicks a list row.
+ *   Context right-clicks a list row, a character of an edit or the center of another control, at a position or
+ *   with the keyboard menu key when the fourth argument is true.
+ *   Clipboard reads the text, the files of a drop list, its preferred effect and the bitmap formats of the private clipboard.
+ *   Char sends one character code to the window, such as the mnemonic of an open menu.
+ *   Items lists the items of an open menu with their accessible name and whether they can be chosen.
  *   Choice_watch starts observation and returns caption writes, paints and any unpainted change.
  * @effect Exercises only the child frame and measures synchronized pointer, CPU and GDI work.
  * @ownership Releases temporary text buffers.
@@ -657,12 +718,73 @@ static int operate(lua_State *L)
   else if (!strcmp(action, "end_session")) result = send_control(window, WM_QUERYENDSESSION, 0, (LPARAM)arg);
   else if (!strcmp(action, "menu")) result = PostMessageW(window, WM_COMMAND, arg, 0);
   else if (!strcmp(action, "context")) {
-    /* Right-click a visible list row. The menu runs its own loop, so the message is posted. */
-    RECT row;
-    if (SendMessageW(window, LB_GETITEMRECT, arg - 1, (LPARAM)&row) == LB_ERR) return luaL_error(L, "missing list row");
-    POINT at = { row.left + 20, (row.top + row.bottom) / 2 };
+    /* Right-click a visible control: a list at its one-based row, an edit at its zero-based character, anything
+       else at its center. The menu runs its own loop, so the message is posted. */
+    WCHAR kind[32];
+    luaL_argcheck(L, GetClassNameW(window, kind, 32), 1, "missing class name");
+    POINT at;
+    if (!lstrcmpiW(kind, L"ListBox")) {
+      RECT row;
+      if (SendMessageW(window, LB_GETITEMRECT, arg - 1, (LPARAM)&row) == LB_ERR) return luaL_error(L, "missing list row");
+      at.x = row.left + 20;
+      at.y = (row.top + row.bottom) / 2;
+    } else if (!lstrcmpiW(kind, L"Edit")) {
+      LRESULT origin = SendMessageW(window, EM_POSFROMCHAR, arg, 0);
+      at.x = (short)LOWORD(origin) + 2;
+      at.y = (short)HIWORD(origin) + 4;
+    } else {
+      RECT area;
+      luaL_argcheck(L, GetClientRect(window, &area), 1, "missing client area");
+      at.x = (area.left + area.right) / 2;
+      at.y = (area.top + area.bottom) / 2;
+    }
     ClientToScreen(window, &at);
-    result = PostMessageW(window, WM_CONTEXTMENU, (WPARAM)window, MAKELPARAM(at.x, at.y));
+    result = PostMessageW(window, WM_CONTEXTMENU, (WPARAM)window, lua_toboolean(L, 4) ? -1 : MAKELPARAM(at.x, at.y));
+  }
+  else if (!strcmp(action, "clipboard")) {
+    /* Read the clipboard of the private station only. Data written by the child is released with the fixture. */
+    if (!private_clipboard()) return luaL_error(L, "a private test window station is required");
+    HWND writer = GetClipboardOwner();
+    DWORD writer_process = 0;
+    if (writer) GetWindowThreadProcessId(writer, &writer_process);
+    if (writer_process == pid) fixture_sequence = GetClipboardSequenceNumber();
+    lua_newtable(L);
+    if (OpenClipboard(window)) {
+      HANDLE text = GetClipboardData(CF_UNICODETEXT);
+      const WCHAR *wide = text ? (const WCHAR *)GlobalLock(text) : NULL;
+      if (wide) {
+        yaca_push_wide(L, wide, (int)lstrlenW(wide));
+        lua_setfield(L, -2, "text");
+        GlobalUnlock(text);
+      }
+      UINT format = RegisterClipboardFormatW(L"Preferred DropEffect");
+      HANDLE effect = format ? GetClipboardData(format) : NULL;
+      const DWORD *mark = effect ? (const DWORD *)GlobalLock(effect) : NULL;
+      if (mark) {
+        lua_pushinteger(L, (lua_Integer)*mark);
+        lua_setfield(L, -2, "effect");
+        GlobalUnlock(effect);
+      }
+      HDROP files = (HDROP)GetClipboardData(CF_HDROP);
+      if (files) {
+        UINT count = DragQueryFileW(files, 0xffffffff, NULL, 0);
+        lua_createtable(L, (int)count, 0);
+        for (UINT i = 0; i < count; ++i) {
+          WCHAR path[32768];
+          UINT length = DragQueryFileW(files, i, path, 32768);
+          if (!length || length >= 32768) return luaL_error(L, "clipboard path unavailable");
+          yaca_push_wide(L, path, (int)length);
+          lua_rawseti(L, -2, i + 1);
+        }
+        lua_setfield(L, -2, "files");
+      }
+      lua_pushboolean(L, IsClipboardFormatAvailable(CF_DIB) != 0);
+      lua_setfield(L, -2, "dib");
+      lua_pushboolean(L, IsClipboardFormatAvailable(CF_BITMAP) != 0);
+      lua_setfield(L, -2, "bitmap");
+      CloseClipboard();
+    }
+    return 1;
   }
   else if (!strcmp(action, "pick") || !strcmp(action, "press") || !strcmp(action, "release")) {
     /* Click a list row as a person does, or only push or let go of the button. The list itself selects the row and
@@ -773,6 +895,35 @@ static int operate(lua_State *L)
   } else if (!strcmp(action, "first_line")) result = send_control(window, EM_GETFIRSTVISIBLELINE, 0, 0);
   else if (!strcmp(action, "scroll")) result = send_control(window, EM_LINESCROLL, 0, arg);
   else if (!strcmp(action, "key")) result = PostMessageW(window, WM_KEYDOWN, arg, 0);
+  else if (!strcmp(action, "char")) result = PostMessageW(window, WM_CHAR, arg, 0);
+  else if (!strcmp(action, "items")) {
+    /* Read what the system exposes about an open menu. Separators have no name. */
+    IAccessible *menu = window_accessible(window);
+    luaL_argcheck(L, menu != NULL, 1, "window without accessible items");
+    long count = 0;
+    menu->lpVtbl->get_accChildCount(menu, &count);
+    lua_createtable(L, (int)count, 0);
+    for (long i = 1; i <= count; ++i) {
+      VARIANT id;
+      id.vt = VT_I4;
+      id.lVal = i;
+      BSTR name = NULL;
+      VARIANT state;
+      state.vt = VT_EMPTY;
+      menu->lpVtbl->get_accName(menu, id, &name);
+      menu->lpVtbl->get_accState(menu, id, &state);
+      long flags = state.vt == VT_I4 ? state.lVal : 0;
+      lua_newtable(L);
+      yaca_push_wide(L, name ? name : L"", name ? (int)lstrlenW(name) : 0);
+      lua_setfield(L, -2, "name");
+      lua_pushboolean(L, !(flags & STATE_SYSTEM_UNAVAILABLE) && !(flags & STATE_SYSTEM_INVISIBLE));
+      lua_setfield(L, -2, "enabled");
+      lua_rawseti(L, -2, i);
+      if (name) free_bstr(name);
+    }
+    menu->lpVtbl->Release(menu);
+    return 1;
+  }
   else if (!strcmp(action, "double")) result = send_control(window, WM_LBUTTONDBLCLK, MK_LBUTTON, MAKELPARAM(25, 12));
   else if (!strcmp(action, "left")) {
     RECT rect;

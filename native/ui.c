@@ -1,8 +1,8 @@
 /*
 Author: WaterRun
-Date: 2026-12-30
+Date: 2027-01-02
 File: ui.c
-Description: Win32 UI binding, including DPI-scaled drawing for native buttons and history rows, keyboard navigation, Unicode clipboard access and RichEdit rendering.
+Description: Win32 UI binding, including DPI-scaled drawing for native buttons and history rows, keyboard navigation, Unicode clipboard access, attachment context menus and RichEdit rendering.
 */
 
 #include "yaca.h"
@@ -161,6 +161,7 @@ typedef struct ui_above {
  * @field detail WCHAR* Service preset caption, or owned tooltip for the current history row.
  * @field peer int Other half of a tab header for the shared hover surface.
  * @field tab int Button role in the strip: caption, close or command.
+ * @field context int Whether a right-click on this button is routed to Lua as a context event.
  * @field form HWND Optional settings form managed by a page viewport.
  * @field sizing int Guard against recursive scrollbar layout.
  * @field iconic int Last reported minimize state of the main window.
@@ -269,6 +270,7 @@ typedef struct ui_handle {
   WCHAR *detail;
   int peer;
   int tab, sizing, strip, iconic;
+  int context;
   DWORD resize_tick;
   int resize_queued;
   int paused, chat, code, wheel, magnification, zoom_wheel, theme_due;
@@ -3346,6 +3348,57 @@ static void scroll_input(ui_handle *input, int delta)
   if (move) SendMessageW(window, EM_LINESCROLL, 0, move);
 }
 
+/* Find the quoted path of an existing file or folder under a right-click in the composer.
+ * @param window HWND Chat input control.
+ * @param position LPARAM Screen coordinates of the pointer, or -1 for the keyboard menu key.
+ * @return WCHAR* result Newly allocated absolute path, or NULL when the nearest character is outside one.
+ * @ownership The caller frees the returned string.
+ * @effect Reads the draft and the file system without changing the selection or the draft.
+ */
+static WCHAR *input_path_at(HWND window, LPARAM position)
+{
+  int length = GetWindowTextLengthW(window);
+  /* EM_CHARFROMPOS reports the character index in the low word, which covers a draft of less than 64 KiB. */
+  if (length <= 0 || length >= 65535) return NULL;
+  WCHAR *text = (WCHAR *)malloc(((size_t)length + 1) * sizeof(WCHAR));
+  if (!text) return NULL;
+  if (GetWindowTextW(window, text, length + 1) != length) { free(text); return NULL; }
+  int index;
+  if (position == -1) {
+    DWORD start = 0;
+    SendMessageW(window, EM_GETSEL, (WPARAM)&start, 0);
+    index = (int)start;
+  } else {
+    POINT pt = {(short)LOWORD(position), (short)HIWORD(position)};
+    ScreenToClient(window, &pt);
+    LRESULT hit = SendMessageW(window, EM_CHARFROMPOS, 0, MAKELPARAM(pt.x, pt.y));
+    if (hit < 0) { free(text); return NULL; }
+    index = (int)LOWORD(hit);
+  }
+  WCHAR *found = NULL;
+  for (int open = 0; open < length && !found; ++open) {
+    if (text[open] != L'"') continue;
+    int close = open + 1;
+    while (close < length && text[close] != L'"' && text[close] != L'\r' && text[close] != L'\n') ++close;
+    int quoted = close < length && text[close] == L'"';
+    int size = close - open - 1;
+    int letter = (text[open + 1] >= L'A' && text[open + 1] <= L'Z') || (text[open + 1] >= L'a' && text[open + 1] <= L'z');
+    int absolute = (size >= 3 && letter && text[open + 2] == L':' && text[open + 3] == L'\\') ||
+                   (size >= 2 && text[open + 1] == L'\\' && text[open + 2] == L'\\');
+    if (quoted && absolute && index >= open && index <= close) {
+      found = (WCHAR *)malloc(((size_t)size + 1) * sizeof(WCHAR));
+      if (found) {
+        memcpy(found, text + open + 1, (size_t)size * sizeof(WCHAR));
+        found[size] = 0;
+        if (GetFileAttributesW(found) == INVALID_FILE_ATTRIBUTES) { free(found); found = NULL; }
+      }
+    }
+    if (quoted) open = close;
+  }
+  free(text);
+  return found;
+}
+
 /* Translate primary, Ctrl and Alt submission keys in the native multiline editor.
  * @param window HWND Input edit control.
  * @param message UINT Window message identifier.
@@ -3378,6 +3431,17 @@ static LRESULT CALLBACK input_proc(HWND window, UINT message, WPARAM wparam, LPA
   }
   if (id && (message == WM_IME_ENDCOMPOSITION || message == WM_KILLFOCUS)) g_handles[id].composing = 0;
   if (id && g_handles[id].composing) return CallWindowProcW(g_edit_proc, window, message, wparam, lparam);
+  if (id && g_handles[id].chat && message == WM_CONTEXTMENU) {
+    WCHAR *path = input_path_at(window, (LPARAM)lparam);
+    size_t bytes = 0;
+    char *utf8 = path ? yaca_utf8(path, -1, &bytes) : NULL;
+    free(path);
+    if (utf8) {
+      yaca_event_push("ui", id, "path_context", lparam == -1, utf8, bytes);
+      free(utf8);
+      return 0;
+    }
+  }
   if (id && g_handles[id].chat && message == WM_DROPFILES) {
     if (!insert_paths(window, (HDROP)wparam, NULL)) yaca_event_push("ui", id, "path_error", 0, NULL, 0);
     DragFinish((HDROP)wparam);
@@ -3879,8 +3943,31 @@ static LRESULT paint_page_action(const DRAWITEMSTRUCT *item)
   return TRUE;
 }
 
+/* Tell whether the placement options of a popup request gray one of its captions.
+ * @param L lua_State* Lua state whose third argument holds the placement table, or another value.
+ * @param index int One-based caption position.
+ * @return int result True when the options disable this entry.
+ */
+static int popup_disabled(lua_State *L, int index)
+{
+  if (!lua_istable(L, 3)) return 0;
+  int off = 0;
+  lua_getfield(L, 3, "disabled");
+  if (lua_istable(L, -1)) {
+    size_t count = lua_rawlen(L, -1);
+    for (size_t n = 1; n <= count && !off; ++n) {
+      lua_rawgeti(L, -1, (lua_Integer)n);
+      off = (int)lua_tointeger(L, -1) == index;
+      lua_pop(L, 1);
+    }
+  } else off = (int)lua_tointeger(L, -1) == index;
+  lua_pop(L, 1);
+  return off;
+}
+
 /* Lua: ui_popup(button, captions, pointer, symbols, firstExtra, extraTitle, fromTray) opens a native menu.
- * @param L lua_State* Anchor, captions, cursor flag or placement options, icons, submenu boundary and title, optional tray source.
+ * @param L lua_State* Anchor, captions, cursor flag or placement options with above, pointer and disabled entries,
+ * icons, submenu boundary and title, optional tray source.
  * @return int result One-based selection or zero when dismissed.
  * @effect Opens the popup at the anchor or cursor. Tray actions restore the frame before returning.
  * @ownership Destroys the native menu and releases converted captions.
@@ -3891,18 +3978,20 @@ static int l_ui_popup(lua_State *L)
   HWND button = check_handle(L, 1)->window;
   RECT r;
   GetWindowRect(button, &r);
-  int above = 0, disabled = 0;
+  int above = 0, pointer = lua_toboolean(L, 3);
   if (lua_istable(L, 3)) {
     lua_getfield(L, 3, "above");
     above = lua_toboolean(L, -1);
     lua_pop(L, 1);
-    lua_getfield(L, 3, "disabled");
-    disabled = (int)lua_tointeger(L, -1);
+    lua_getfield(L, 3, "pointer");
+    pointer = lua_toboolean(L, -1);
     lua_pop(L, 1);
-  } else if (lua_toboolean(L, 3)) {
+  }
+  if (pointer) {
     POINT pt;
     if (GetCursorPos(&pt)) { r.left = pt.x; r.bottom = pt.y; }
   }
+  above = above && !pointer;
   HMENU menu = CreatePopupMenu();
   HMENU target = menu;
   int extra = (int)luaL_optinteger(L, 5, 0);
@@ -3927,8 +4016,8 @@ static int l_ui_popup(lua_State *L)
       lua_rawgeti(L, 4, i);
       lstrcpynA(row->symbol, luaL_optstring(L, -1, ""), 16);
       lua_pop(L, 1);
-      AppendMenuW(target, MF_OWNERDRAW | (i == disabled ? MF_GRAYED : 0), i, (LPCWSTR)row);
-    } else AppendMenuW(target, caption[0] ? MF_STRING : MF_SEPARATOR, i, caption);
+      AppendMenuW(target, MF_OWNERDRAW | (popup_disabled(L, i) ? MF_GRAYED : 0), i, (LPCWSTR)row);
+    } else AppendMenuW(target, caption[0] ? MF_STRING | (popup_disabled(L, i) ? MF_GRAYED : 0) : MF_SEPARATOR, i, caption);
     free(caption);
     lua_pop(L, 1);
   }
@@ -3950,7 +4039,7 @@ static int l_ui_popup(lua_State *L)
 /* Route a right-click by the hit-tested item, without switching a chat or expanding a directory.
  * @param child int Registered child id.
  * @param position LPARAM Screen coordinates or -1 for a keyboard request.
- * @return int result Nonzero if the control offers a document context menu.
+ * @return int result Nonzero if the control offers a context menu that Lua handles.
  * @effect Enqueues the actual item index or the tree node key for the owning Lua controller.
  */
 static int context_target(int child, LPARAM position)
@@ -3983,26 +4072,43 @@ static int context_target(int child, LPARAM position)
     entry.mask = TVIF_PARAM;
     if (!entry.hItem || !SendMessageW(window, TVM_GETITEMW, 0, (LPARAM)&entry)) return 0;
     key = (int)entry.lParam;
-  } else if (control->kind != UI_BUTTON || control->tab != 1) return 0;
+  } else if (control->kind != UI_BUTTON || (control->tab != 1 && !control->context)) return 0;
   yaca_event_push("ui", child, "context", control->kind == UI_LIST ? row_number(key, control->fills) : key,
                   keyboard ? "key" : NULL, keyboard ? 3 : 0);
   return 1;
 }
 
-/* Lua: ui_file(owner, path, action) launches the Windows editor or Explorer for a user-selected path.
- * @param L lua_State* Owner id, absolute validated path and action edit, locate or folder.
+/* Lua: ui_file(owner, path, action) opens a user-selected path in the Windows editor, Explorer or its default program.
+ * @param L lua_State* Owner id, absolute validated path and action edit, locate, folder or open.
  * @return int result True, or nil and an error from Windows.
- * @effect Starts the known Windows program directly with a single quoted argument, without a command shell.
+ * @effect Starts the known Windows program directly with a single quoted argument, without a command shell. The open
+ * action hands the file to the program that Windows registered for it and reports a missing association as an error.
  * @ownership Releases the command buffer, wide path and both new process handles.
  * @error Raises for invalid argument types.
  */
 static int l_ui_file(lua_State *L)
 {
-  check_handle(L, 1);
+  HWND owner = check_handle(L, 1)->window;
   const char *action = luaL_checkstring(L, 3);
-  int edit = !strcmp(action, "edit"), locate = !strcmp(action, "locate");
-  luaL_argcheck(L, edit || locate || !strcmp(action, "folder"), 3, "unknown file action");
+  int edit = !strcmp(action, "edit"), locate = !strcmp(action, "locate"), open = !strcmp(action, "open");
+  luaL_argcheck(L, edit || locate || open || !strcmp(action, "folder"), 3, "unknown file action");
   WCHAR *path = yaca_check_wide(L, 2);
+  if (open) {
+    SHELLEXECUTEINFOW launch;
+    ZeroMemory(&launch, sizeof(launch));
+    launch.cbSize = sizeof(launch);
+    launch.hwnd = owner;
+    launch.fMask = SEE_MASK_FLAG_NO_UI;
+    launch.lpVerb = L"open";
+    launch.lpFile = path;
+    launch.nShow = SW_SHOWNORMAL;
+    BOOL started = ShellExecuteExW(&launch);
+    DWORD error = GetLastError();
+    free(path);
+    if (!started) return yaca_push_win_error(L, "file", error);
+    lua_pushboolean(L, 1);
+    return 1;
+  }
   WCHAR program[MAX_PATH];
   UINT length = edit ? GetSystemDirectoryW(program, MAX_PATH) : GetWindowsDirectoryW(program, MAX_PATH);
   if (!length || length >= MAX_PATH - 16 || wcspbrk(path, L"\"\r\n")) {
@@ -4137,6 +4243,21 @@ static int edit_command(HWND owner, int command, int perform)
   }
   if (enabled && perform) SendMessageW(target, action, 0, action == EM_SETSEL ? -1 : 0);
   return enabled;
+}
+
+/* Lua: ui_edit(owner, command, perform) evaluates or runs a traditional Edit command against the focused control.
+ * @param L lua_State* Main window id, menu command id 1401 to 1408 and true to run the command.
+ * @return int result 1 value: true when the command is usable in the current selection and focus state.
+ * @effect Uses the same native edit messages as the Edit menu of the frame.
+ * @error Raises for an invalid handle or an unknown command.
+ */
+static int l_ui_edit(lua_State *L)
+{
+  HWND owner = check_handle(L, 1)->window;
+  int command = (int)luaL_checkinteger(L, 2);
+  luaL_argcheck(L, command >= 1401 && command <= 1408, 2, "unknown edit command");
+  lua_pushboolean(L, edit_command(owner, command, lua_toboolean(L, 3)));
+  return 1;
 }
 
 /* @struct workspace_part Layout of TVGETITEMPARTRECTINFO for the XP-targeted headers.
@@ -6403,6 +6524,7 @@ static int l_ui_create(lua_State *L)
   g_handles[id].danger = option_flag(L, "danger");
   if (kind == UI_BUTTON) {
     g_handles[id].tab = option_int(L, "tab", 0);
+    g_handles[id].context = option_flag(L, "context");
     int peer = option_int(L, "peer", 0);
     if (peer >= UI_FIRST_ID && peer < UI_MAX_HANDLES && g_handles[peer].tab == 1) {
       g_handles[id].peer = peer;
@@ -7154,6 +7276,134 @@ static int l_ui_copy(lua_State *L)
     if (block && !copied) GlobalFree(block);
     free(wide);
   }
+  lua_pushboolean(L, copied);
+  return 1;
+}
+
+/* Lua: ui_copy_file(owner, path) places one file on the Windows clipboard as a shell drop list.
+ * @param L lua_State* Owning window id and absolute file path.
+ * @return int result 1 value: true on success or false when the path or the clipboard is unavailable.
+ * @effect Replaces the clipboard with a copy operation, so that pasting in Explorer copies the file instead of moving it.
+ * @ownership Windows owns both blocks after SetClipboardData succeeds; all failures release them.
+ * @error Raises for an invalid handle or missing path.
+ */
+static int l_ui_copy_file(lua_State *L)
+{
+  HWND owner = check_handle(L, 1)->window;
+  WCHAR *path = yaca_check_wide(L, 2);
+  size_t length = wcslen(path);
+  int copied = 0;
+  if (length > 0 && length < 32768) {
+    HGLOBAL drop = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, sizeof(DROPFILES) + (length + 2) * sizeof(WCHAR));
+    HGLOBAL effect = GlobalAlloc(GMEM_MOVEABLE, sizeof(DWORD));
+    DROPFILES *files = drop ? (DROPFILES *)GlobalLock(drop) : NULL;
+    DWORD *mark = effect ? (DWORD *)GlobalLock(effect) : NULL;
+    if (files) {
+      files->pFiles = sizeof(DROPFILES);
+      files->fWide = TRUE;
+      memcpy((BYTE *)files + sizeof(DROPFILES), path, (length + 1) * sizeof(WCHAR));
+      GlobalUnlock(drop);
+    }
+    if (mark) {
+      *mark = DROPEFFECT_COPY;
+      GlobalUnlock(effect);
+    }
+    UINT format = files && mark ? RegisterClipboardFormatW(L"Preferred DropEffect") : 0;
+    if (format && OpenClipboard(owner)) {
+      if (EmptyClipboard() && SetClipboardData(CF_HDROP, drop)) {
+        copied = 1;
+        drop = NULL;
+        if (SetClipboardData(format, effect)) effect = NULL;
+      }
+      CloseClipboard();
+    }
+    if (drop) GlobalFree(drop);
+    if (effect) GlobalFree(effect);
+  }
+  free(path);
+  lua_pushboolean(L, copied);
+  return 1;
+}
+
+/* Lua: ui_copy_image(owner, bytes) places one picture on the Windows clipboard as bitmap data.
+ * @param L lua_State* Owning window id and PNG or JPEG bytes of a bounded picture.
+ * @return int result 1 value: true on success or false when the picture or the clipboard is unavailable.
+ * @effect Replaces the clipboard with a device-independent bitmap and a device bitmap of the same picture.
+ * @ownership Windows owns the memory block and the bitmap after SetClipboardData succeeds; all failures release them.
+ * @error Raises for an invalid handle or missing bytes.
+ */
+static int l_ui_copy_image(lua_State *L)
+{
+  HWND owner = check_handle(L, 1)->window;
+  size_t length;
+  const char *bytes = luaL_checklstring(L, 2, &length);
+  HBITMAP image = yaca_picture_data(bytes, (DWORD)length);
+  BITMAP bitmap;
+  if (!image || !GetObjectW(image, sizeof(bitmap), &bitmap) || bitmap.bmWidth < 1 || bitmap.bmHeight < 1) {
+    if (image) DeleteObject(image);
+    lua_pushboolean(L, 0);
+    return 1;
+  }
+  int w = bitmap.bmWidth, h = bitmap.bmHeight;
+  size_t stride = ((size_t)w * 3 + 3) & ~(size_t)3;
+  HGLOBAL dib = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, sizeof(BITMAPINFOHEADER) + stride * (size_t)h);
+  HDC source = CreateCompatibleDC(NULL);
+  HDC target = CreateCompatibleDC(NULL);
+  HBITMAP copy = target ? CreateCompatibleBitmap(target, w, h) : NULL;
+  BYTE *pixels = (BYTE *)malloc((size_t)w * (size_t)h * 4);
+  BITMAPINFOHEADER *header = dib ? (BITMAPINFOHEADER *)GlobalLock(dib) : NULL;
+  int ready = 0, copied = 0;
+  if (header && source && copy && pixels) {
+    BITMAPINFO info = {0};
+    info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    info.bmiHeader.biWidth = w;
+    info.bmiHeader.biHeight = -h;
+    info.bmiHeader.biPlanes = 1;
+    info.bmiHeader.biBitCount = 32;
+    info.bmiHeader.biCompression = BI_RGB;
+    /* GetDIBits reads a bitmap that is not selected into a device context, in the row order of the requested header. */
+    if (GetDIBits(source, image, 0, h, pixels, &info, DIB_RGB_COLORS) == h) {
+      header->biSize = sizeof(*header);
+      header->biWidth = w;
+      header->biHeight = h;
+      header->biPlanes = 1;
+      header->biBitCount = 24;
+      header->biCompression = BI_RGB;
+      header->biSizeImage = stride * (size_t)h;
+      BYTE *rows = (BYTE *)(header + 1);
+      for (int y = 0; y < h; ++y) {
+        const BYTE *from = pixels + (size_t)y * (size_t)w * 4;
+        BYTE *to = rows + (size_t)(h - 1 - y) * stride;
+        for (int x = 0; x < w; ++x) {
+          to[x * 3] = from[x * 4];
+          to[x * 3 + 1] = from[x * 4 + 1];
+          to[x * 3 + 2] = from[x * 4 + 2];
+        }
+      }
+      HGDIOBJ was_source = SelectObject(source, image);
+      HGDIOBJ was_target = SelectObject(target, copy);
+      ready = BitBlt(target, 0, 0, w, h, source, 0, 0, SRCCOPY) != 0;
+      SelectObject(source, was_source);
+      SelectObject(target, was_target);
+    }
+  }
+  if (header) GlobalUnlock(dib);
+  if (source) DeleteDC(source);
+  if (target) DeleteDC(target);
+  free(pixels);
+  DeleteObject(image);
+  if (ready && OpenClipboard(owner)) {
+    if (EmptyClipboard()) {
+      int with_dib = SetClipboardData(CF_DIB, dib) != NULL;
+      int with_bitmap = SetClipboardData(CF_BITMAP, copy) != NULL;
+      if (with_dib) dib = NULL;
+      if (with_bitmap) copy = NULL;
+      copied = with_dib || with_bitmap;
+    }
+    CloseClipboard();
+  }
+  if (dib) GlobalFree(dib);
+  if (copy) DeleteObject(copy);
   lua_pushboolean(L, copied);
   return 1;
 }
@@ -9813,6 +10063,9 @@ static const luaL_Reg ui_functions[] = {
   {"ui_theme", l_ui_theme},
   {"ui_password", l_ui_password},
   {"ui_copy", l_ui_copy},
+  {"ui_copy_file", l_ui_copy_file},
+  {"ui_copy_image", l_ui_copy_image},
+  {"ui_edit", l_ui_edit},
   {"ui_destroy", l_ui_destroy},
   {"ui_move", l_ui_move},
   {"ui_layout", l_ui_layout},

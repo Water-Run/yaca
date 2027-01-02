@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2027-01-01
+Date: 2027-01-03
 File: dialogs.lua
 Description: Application property pages, model and connection settings with a live connection test, the searchable conversation picker and standalone settings dialogs.
 ]]
@@ -662,8 +662,9 @@ function M.settings(owner, settings, on_saved, navigate)
             if previous ~= next_size and tonumber(native.ui_text(context)) == previous then
                 native.ui_text(context, tostring(next_size))
             end
-            if service.title == "Poe" then
-                local row = { endpoint = settings.endpoint, protocol = settings.protocol, model = chosen }
+            if chosen then
+                local row = { endpoint = settings.endpoint, protocol = settings.protocol, model = chosen,
+                    variant = service.variant }
                 local mapped = catalog.map_effort(row, preferred)
                 levels, level_labels = catalog.efforts(row), {}
                 for i, level in ipairs(levels) do level_labels[i] = catalog.effort_label(level) end
@@ -2237,7 +2238,7 @@ function M.about(owner, version, directory, navigate, animate)
         { t("about_build"), t("about_source") },
         { t("about_runtime"), native.lua_release .. "  ·  " .. t("about_x86") },
         { t("about_system"), system },
-        { t("about_license_name"), "GNU GPL 3.0  ·  © 2026 WaterRun" },
+        { t("about_license_name"), "GNU GPL 3.0  ·  © 2027 WaterRun" },
         { t("about_data"), directory },
     }
     local rows = {}

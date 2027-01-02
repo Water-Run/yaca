@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-25
+Date: 2027-01-02
 File: poe.lua
 Description: Offline text and tool inventory from https://api.poe.com/v1/models. Recreate with tools/poe_catalog.lua.
 ]]
@@ -96,7 +96,6 @@ return {
     { "step-5-preview-el", "EmpirioLabs AI", 1024000, false, "reasoning_effort", "low medium high" },
     { "gemini-4-hydrogen", "Google", 1048576, false, "thinking_level", "low medium high xhigh" },
     { "gemma-4-31b-vercel", "Google", 262144, false, "", "" },
-    { "mercury-3-vercel", "Inception Labs", 1000000, false, "reasoning_effort", "instant low medium high" },
     { "muse-ember", "Meta", 1048576, false, "reasoning_effort", "minimal low medium high xhigh max" },
     { "muse-spark-1-1", "Meta", 1048576, false, "reasoning_effort", "low medium high" },
     { "muse-spark-open", "Meta", 1048576, false, "reasoning_effort", "low medium high xhigh" },
@@ -107,7 +106,6 @@ return {
     { "mistral-5-flash", "Mistral", 1048576, false, "reasoning_effort", "low high max" },
     { "mistral-5-nano", "Mistral", 1048576, false, "reasoning_effort", "low high max" },
     { "mistral-large-4", "Mistral", 524288, false, "reasoning_effort", "off high" },
-    { "kimi-k2.6", "Moonshot AI", 262000, false, "", "" },
     { "kimi-k3", "Moonshot AI", 1000000, false, "reasoning_effort", "low medium high" },
     { "kimi-k3.1-pro", "Moonshot AI", 1048576, false, "reasoning_effort", "low high max" },
     { "gpt-oss-120b", "OpenAI", 0, false, "", "" },

@@ -1,6 +1,49 @@
 # 当前状态
 
-更新日期：2027-01-02。版本 `1.0`（已发布）。接续开发先读[接手说明](HANDOVER.md)。
+更新日期：2027-01-03。版本 `1.0`（已发布）。接续开发先读[接手说明](HANDOVER.md)。
+
+## 2027-01-03　预设模型清单、思考等级与上下文长度
+
+按官方文档（2027-01-02 检索）对齐预设清单，Kimi 默认型号改为 `kimi-k3.2-flash`。承接 MiniMax 会话已完成的第一项提交 `e7076d5` 之后的剩余任务。
+
+- **型号**：Kimi 开放平台默认改为 `kimi-k3.2-flash`；Gemini 加 `gemini-helium`、MiniMax 加 `MiniMax-M3`、GLM 加 `glm-5.2`；Kimi 列表补 `kimi-k3.1-pro` 和 Kimi Code `k3-256k`。
+  百炼的 MiMo 线上 id 改为带前缀的 `xiaomi/mimo-v2.6-pro-ultraspeed`。服务选择页去掉 DeepSeek 与 Claude 的非官方示例 `example`，详情直接显示默认 id。
+- **思考等级**：按型号区分。GPT 的 `gpt-6-sol`、`gpt-6.1-terra`、`gpt-6-luna` 和 Grok 4.3 支持“关闭”（线上发 `reasoning_effort: "none"`）；Grok 4.5 去掉实际按高档处理的 `极高`；
+  Qwen4 为 `低/高/极高`、Qwen3.8 补“中”档并支持“关闭”（发 `enable_thinking: false`），`qwen3.8-2.4t-a95b` 不提供“关闭”，`qwen3.7-plus` 未记载 `reasoning_effort` 只留“默认”；
+  `glm-5.2` 提供 `关闭/高/最高`；`gemini-helium` 提供 `最低…极高`；MiniMax 非强制思考型号（M3 等）改为 `关闭/开启`；百炼各模型按官方 `reasoning_effort` 表给档，`默认` 均不发送字段。
+  连接编辑页切换型号时所有预设都会刷新思考等级下拉框（此前只有 Poe 刷新）。
+- **MiMo 结论**：Chat Completions 官方只支持 `thinking.type` 开关两档；Responses 的 `reasoning.effort` 除 `none` 外“各档行为一致”，官方明确不支持自定义推理强度。因此 MiMo 保持 `默认/关闭/开启`，未加不存在的档位。
+- **上下文**：Kimi K3 全系与 Gemini 改为 1,048,576；百炼按型号给值（K3、GLM 5.3+、MiniMax M4、MiMo v2.6 为 1,048,576，其余沿用行默认 1,000,000，修掉原先百炼 GLM 一律返回 200,000 的错误）。
+- **Grok 地址**：默认改为官方推理域名 `https://api.grok.com`（与 `api.x.ai` 均实测返回 401 在线），`M.resolve` 继续识别 `api.x.ai` 并保留原主机。
+- **Poe**：用 2027-01-02 抓取的公开 `/v1/models` 重生成 `poe.lua`，113 → 111 条，移除 `mercury-3-vercel`、`kimi-k2.6`。
+- **已知未改**：OpenAI 部分 GPT-6 型号在 Chat Completions 上限制函数调用（如 `gpt-6.1-terra` 要求 Responses，`gpt-6-luna`/`gpt-6-sol` 仅 `reasoning_effort=none` 时支持）；协议层未改。Kimi Code 的 `kimi-for-coding`、`kimi-for-coding-highspeed` 将于 2027-01-12 退役，暂保留在列表中。
+
+检查：构建通过（PE32 与 538 项 XP 导入审计通过），单元测试 306 项通过（含新增的型号/等级/上下文用例与 `test/providers.lua` 中切换型号刷新等级下拉框的断言），
+注释检查 `files=267 declarations=4520 violations=0 PASS`，五份 reStructuredText 渲染无警告。`providers.png` 中英文两张在 Server 2008 重拍，两组 21 幅插图自检均 PASS。
+按使用者要求（“不要过度测试”“不用完整测试”）未跑完整桌面回归、扩展组和 `--selftest-*`；`test/providers.lua` 的界面断言已补但未单独跑桌面驱动。
+
+常规打包 `yaca.exe` 7,220,224 字节，SHA-256 `07d486848a98d139b3f77bd079e16142919cf8dbe847c1466e63b4ead40917a5`。
+
+## 2027-01-02　词元、输入框的右键菜单、版权年份
+
+来自使用反馈的三项小改动，按使用者的要求只做了必要的验证。
+
+- **词元**：主窗口右上角的“令牌”改为“词元”，`README-zh.rst` 的“词元和文件大小”同步。
+- **右键菜单**：输入框里的文件路径和图片缩略图可以右键。文件和本地图片有“打开文件”“在资源管理器中打开目录”“复制文件”“复制路径”，
+  右键的是文件夹时“打开文件”不可用，“在资源管理器中打开目录”直接打开它；路径文本另带“编辑”子菜单；从剪贴板粘贴的图片只有“复制”。
+  只有引号内指向现有文件或文件夹的绝对路径才出现菜单，否则保留编辑框的系统菜单。图片来自本地文件时，路径只记在内存里，不写入对话。
+- **版权年份**：两份 README、`THIRD_PARTY_NOTICES.rst` 和关于页改为 2027。
+
+检查：新增 `attach-menu` 与 `attach-edit` 两个桌面用例，回归组由 63 项增至 65 项。单元测试 305 项通过，
+注释检查 `files=267 declarations=4515 violations=0 PASS`，五份 reStructuredText 文档渲染无警告。
+受影响的六张中文插图在 Server 2008 上重拍。
+
+常规打包 `yaca.exe` 7,219,712 字节，SHA-256 `7572dc9c019e8d033f32c196da304ab14d3d702d1b0e69eb0661362ff6de8118`：
+
+- Server 2008 完整组 65/65，报告 `7285513d4d9f2a51`。
+- Windows 10 只跑了 `package` 一项，通过；完整组进行到第 33 项时按使用者的要求停止。
+
+**未覆盖：** Server 2008 与 Windows 10 的扩展组没有跑，Windows 10 的完整组没有跑完。
 
 ## 2027-01-02　发布 1.0
 

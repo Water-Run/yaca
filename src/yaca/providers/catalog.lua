@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-29
+Date: 2027-01-03
 File: catalog.lua
 Description: Official model service templates, narrowly scoped base URL completion and the identity of an in-memory connection. No credentials are supplied by a template.
 ]]
@@ -11,25 +11,25 @@ local M = {}
 
 -- The order matches icon resources 201 through 212. Users may edit every example model.
 M.rows = {
-    { title = "DeepSeek", example = "deepseek-v4.1-flash", model = "deepseek-flash", context = 1000000, base = "https://api.deepseek.com",
+    { title = "DeepSeek", model = "deepseek-flash", context = 1000000, base = "https://api.deepseek.com",
         path = "/chat/completions", alternate = "/v1", simple = true },
     { title = "MiMo", model = "mimo-v2.6-pro", context = 1000000, base = "https://api.xiaomimimo.com",
         path = "/v1/chat/completions", simple = true },
     { title = "GPT", model = "gpt-6.3-astra", context = 1050000, base = "https://api.openai.com",
-        path = "/v1/chat/completions", completion_limit = true },
-    { title = "Claude", example = "claude-opus-5.6", model = "claude-opus-5-6", context = 1000000, base = "https://api.anthropic.com",
+        path = "/v1/chat/completions", completion_limit = true, off = "none" },
+    { title = "Claude", model = "claude-opus-5-6", context = 1000000, base = "https://api.anthropic.com",
         path = "/v1/messages", protocol = "anthropic" },
-    { title = "Gemini", model = "gemini-4-neon", context = 1000000, base = "https://generativelanguage.googleapis.com",
+    { title = "Gemini", model = "gemini-4-neon", context = 1048576, base = "https://generativelanguage.googleapis.com",
         path = "/v1beta/openai/chat/completions", alternate = "/v1beta", signed = true },
-    { title = "Grok", model = "grok-4.7", context = 500000, base = "https://api.x.ai",
-        path = "/v1/chat/completions" },
+    { title = "Grok", model = "grok-4.7", context = 500000, base = "https://api.grok.com",
+        path = "/v1/chat/completions", off = "none" },
     { title = "MiniMax", model = "MiniMax-M4", context = 1000000, base = "https://api.minimax.cn",
         path = "/v1/chat/completions", simple = true },
     { title = "GLM", model = "glm-5.4", context = 1000000, base = "https://open.bigmodel.cn",
         path = "/api/paas/v4/chat/completions", simple = true },
     { title = "Qwen", model = "qwen4-max", context = 1000000, base = "https://dashscope.aliyuncs.com",
         path = "/compatible-mode/v1/chat/completions" },
-    { title = "Kimi", model = "kimi-k3.1-pro", context = 1000000, base = "https://api.moonshot.cn",
+    { title = "Kimi", model = "kimi-k3.2-flash", context = 1048576, base = "https://api.moonshot.cn",
         path = "/v1/chat/completions" },
     { title = "Poe", model = "claude-sonnet-5.5", context = 1000000, base = "https://api.poe.com",
         path = "/v1/chat/completions" },
@@ -125,20 +125,20 @@ local other_models = {
     { "mimo-v2.6-pro-ultraspeed", "mimo-v2.6-flash" },
     { "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-luna", "gpt-6.2-astra", "gpt-6.1-sol", "gpt-6-astra", "gpt-6-sol" },
     { "claude-fable-5-2", "claude-sonnet-5-6", "claude-haiku-5-5", "claude-opus-5-5", "claude-sonnet-5-5" },
-    { "gemini-4-carbon", "gemini-4-hydrogen", "gemini-3.8-flash" },
+    { "gemini-helium", "gemini-4-carbon", "gemini-4-hydrogen", "gemini-3.8-flash" },
     { "grok-4.6", "grok-4.5", "grok-4.3" },
-    { "MiniMax-M4-Highspeed", "MiniMax-M3.1-Flash" },
-    { "glm-5.3", "glm-5.3-flash", "glm-5.3-flashx" },
+    { "MiniMax-M4-Highspeed", "MiniMax-M3.1-Flash", "MiniMax-M3" },
+    { "glm-5.3", "glm-5.3-flash", "glm-5.3-flashx", "glm-5.2" },
     { "qwen4-35b-a3b", "qwen3.8-max", "qwen3.8-flash", "qwen3.8-2.4t-a95b", "qwen3.8-27b", "qwen3.7-plus" },
-    { "kimi-k3.1-pro-highspeed", "kimi-k3", "k3.2-flash", "k3.1-pro", "k3.1-pro-highspeed", "kimi-for-coding" },
+    { "kimi-k3.1-pro", "kimi-k3.1-pro-highspeed", "kimi-k3", "k3.2-flash", "k3.1-pro", "k3.1-pro-highspeed", "k3-256k", "kimi-for-coding" },
     {},
     { "deepseek-v4.1-flash-1017", "deepseek-v4-pro-0813", "deepseek-v4-flash-0731", "qwen4-max", "qwen4-35b-a3b",
       "qwen3.8-max", "qwen3.8-flash", "qwen3.8-2.4t-a95b", "qwen3.8-27b", "qwen3.7-plus", "glm-5.4", "glm-5.3",
-      "kimi-k3.1-pro", "kimi-k3", "MiniMax/MiniMax-M4", "MiniMax/MiniMax-M3.1-Flash", "mimo-v2.6-pro-ultraspeed" },
+      "kimi-k3.1-pro", "kimi-k3", "MiniMax/MiniMax-M4", "MiniMax/MiniMax-M3.1-Flash", "xiaomi/mimo-v2.6-pro-ultraspeed" },
 }
 
 local poe, families = {}, {
-    deepseek = 1, mimo = 2, gpt = 3, claude = 4, gemini = 5, grok = 6, minimax = 7, glm = 8,
+    deepseek = 1, mimo = 2, xiaomi = 2, gpt = 3, claude = 4, gemini = 5, grok = 6, minimax = 7, glm = 8,
     qwen = 9, kimi = 10, ds = 1, gemma = 5,
 }
 local publishers = { OpenAI = 3, Anthropic = 4, Google = 5, DeepSeek = 1, XAI = 6,
@@ -195,7 +195,9 @@ end
 function M.context_size(index, id)
     if index == 11 then return poe[id] and poe[id].context or 128000 end
     local name = (id or ""):lower()
-    if index == 12 and name:match("^glm") then return 200000 end
+    if index == 12 and (name:find("kimi%-k3") or name:find("glm%-5%.[3-9]") or name:find("minimax%-m4") or name:find("mimo%-v2%.6")) then
+        return 1048576
+    end
     if index == 8 and name ~= "" and not name:match("^glm%-5%.[2-9]") and not name:match("^glm%-[6-9]") then return 200000 end
     if index == 6 and name == "grok-4.3" then return 1000000 end
     if index == 10 and (name == "k3-256k" or name == "kimi-for-coding-highspeed") then return 262144 end
@@ -258,6 +260,11 @@ function M.resolve(url, protocol)
                 if host == "https://" .. domain and (path == "" or path == suffix or path == suffix:gsub("/chat/completions$", "")) then
                     return host .. suffix, i
                 end
+            end
+            local grok_suffix = M.rows[6].path
+            if host == "https://api.x.ai"
+                and (path == "" or path == grok_suffix or path == grok_suffix:gsub("/chat/completions$", "")) then
+                return host .. grok_suffix, 6
             end
             local space = host:match("^https://([%w%-]+)%.[%w%-]+%.maas%.aliyuncs%.com$")
             if space and (path == "/compatible-mode/v1" or path == M.rows[9].path) then
@@ -493,33 +500,82 @@ function M.defaults(index)
         model = row and row.model or "", context_window = row and row.context or 128000, api_key = "", max_tokens = 0 }
 end
 
--- Enumerate controls for one service. Unknown compatible servers use their selected protocol.
---@param row table A saved profile or wire model with endpoint and protocol.
+-- Thinking levels of one model served through Alibaba Cloud's OpenAI-compatible endpoint, which mixes families.
+--@param name string Lower-case model identifier on the gateway.
+--@return table Ordered protocol effort choices.
+local function gateway_levels(name)
+    if name:find("^qwen4") then return { "default", "off", "low", "high", "xhigh" } end
+    if name == "qwen3.8-2.4t-a95b" then return { "default", "low", "medium", "high", "xhigh" } end
+    if name:find("^qwen3%.8") or name:find("^qwen3%.6") then
+        return { "default", "off", "low", "medium", "high", "xhigh" }
+    end
+    if name:find("^qwen") then return { "default" } end
+    if name:find("^kimi/") then return { "default", "max" } end
+    if name == "kimi-k3.1-pro" then return { "default", "low", "medium", "high", "max" } end
+    if name:find("^kimi%-k3") then return { "default", "low", "high", "max" } end
+    if name:find("glm%-5%.") then return { "default", "low", "high", "max" } end
+    if name:find("minimax%-m4") or name:find("minimax%-m3%.1") then
+        return { "default", "low", "medium", "high", "xhigh", "max" }
+    end
+    if name:find("^deepseek%-v4%.1%-flash") or name:find("^deepseek%-v4%-pro") then
+        return { "default", "off", "low", "high", "max" }
+    end
+    if name:find("^deepseek%-v4%-flash") then return { "default", "low", "high", "max" } end
+    return { "default" }
+end
+
+-- Enumerate controls for one service and model. Unknown compatible servers use their selected protocol.
+--@param row table A saved profile or wire model with endpoint, model and protocol.
 --@return table Stable identifiers in menu order. Default preserves the old wire behavior.
 function M.efforts(row)
     local index, id = M.index(row), row.model or row.name
+    local name = (id or ""):lower()
     if index == 1 then return { "default", "off", "low", "high", "max" } end
-    if index == 4 or index == 3 then return { "default", "low", "medium", "high", "xhigh", "max" } end
-    if index == 6 then return { "default", "low", "medium", "high", "xhigh" } end
-    if index == 7 then
-        if always_thinks(index, id) then return { "default", "low", "medium", "high", "xhigh", "max" } end
+    if index == 2 then return { "default", "off", "on" } end
+    if index == 3 then
+        if name == "gpt-6-sol" or name == "gpt-6.1-terra" or name == "gpt-6-luna" then
+            return { "default", "off", "low", "medium", "high", "xhigh", "max" }
+        end
+        return { "default", "low", "medium", "high", "xhigh", "max" }
+    end
+    if index == 4 then return { "default", "low", "medium", "high", "xhigh", "max" } end
+    if index == 5 then
+        if name == "gemini-helium" then return { "default", "minimal", "low", "medium", "high", "xhigh" } end
+        if name == "gemini-4-neon" or name == "gemini-4-hydrogen" then return { "default", "low", "medium", "high", "xhigh" } end
         return { "default", "low", "medium", "high" }
     end
-    if index == 9 then return { "default", "low", "high", "xhigh" } end
+    if index == 6 then
+        if name == "grok-4.3" then return { "default", "off", "low", "medium" } end
+        if name == "grok-4.5" then return { "default", "low", "medium", "high" } end
+        return { "default", "low", "medium", "high", "xhigh" }
+    end
+    if index == 7 then
+        if always_thinks(index, id) then return { "default", "low", "medium", "high", "xhigh", "max" } end
+        return { "default", "off", "on" }
+    end
+    if index == 8 then
+        if always_thinks(index, id) then return { "default", "low", "high", "max" } end
+        if name == "glm-5.2" then return { "default", "off", "high", "max" } end
+        return { "default", "off", "on" }
+    end
+    if index == 9 then
+        if name:find("^qwen4") then return { "default", "off", "low", "high", "xhigh" } end
+        if name == "qwen3.8-2.4t-a95b" then return { "default", "low", "medium", "high", "xhigh" } end
+        if name:find("^qwen3%.8") or name:find("^qwen3%.6") then
+            return { "default", "off", "low", "medium", "high", "xhigh" }
+        end
+        if name:find("^qwen3%.7") then return { "default" } end
+        return { "default", "low", "high", "xhigh" }
+    end
     if index == 10 then
-        if id == "kimi-for-coding-highspeed" then return { "default" } end
-        if id == "kimi-k3.2-flash" then return { "default", "low", "medium", "high", "xhigh", "max" } end
+        if name == "kimi-for-coding-highspeed" then return { "default" } end
+        if name == "kimi-k3.2-flash" then return { "default", "low", "medium", "high", "xhigh", "max" } end
         return { "default", "low", "high", "max" }
     end
     if index == 11 then
         return poe[id] and poe[id].levels or { "default" }
     end
-    if index == 8 and always_thinks(index, id) then return { "default", "low", "high", "max" } end
-    if index == 2 or index == 8 then return { "default", "off", "on" } end
-    if index == 5 then
-        if id == "gemini-4-neon" or id == "gemini-4-hydrogen" then return { "default", "low", "medium", "high", "xhigh" } end
-        return { "default", "low", "medium", "high" }
-    end
+    if index == 12 then return gateway_levels(name) end
     if index == M.custom then return M.custom_levels(row.effort_levels) or { "default" } end
     return { "default" }
 end
@@ -553,8 +609,11 @@ end
 function M.light_effort(row)
     local index = M.index(row)
     if index == M.custom and M.effort(row) == "default" then return "default" end
+    local name = (row.model or row.name or ""):lower()
+    local preset = M.rows[index]
+    local qwen = preset and (preset.title == "Qwen" or (preset.gateway and name:find("^qwen") ~= nil))
     -- Any level turns thinking on for Qwen, whose default leaves the choice to the model.
-    if M.rows[index] and M.rows[index].title == "Qwen" then return "default" end
+    if qwen then return "default" end
     local valid = {}
     for _, level in ipairs(M.efforts(row)) do valid[level] = true end
     return valid.off and "off" or valid.low and "low" or "default"
@@ -572,7 +631,7 @@ end
 --@param body table Request object before serialization.
 --@param model table Connection with endpoint, model name and optional token limit.
 --@return nil No return value.
---@effect Adjusts token limit names and disables optional thinking where tool rounds would require its replay.
+--@effect Adjusts token limit names and writes thinking levels or switches in each service's own fields.
 function M.adapt(body, model)
     local row = M.rows[M.index(model)]
     local effort = M.effort(model)
@@ -591,6 +650,14 @@ function M.adapt(body, model)
         else body[record.parameter] = effort == "off" and "none" or effort end
         return
     end
+    if row.gateway then
+        if effort == "off" then body.enable_thinking = false
+        elseif effort ~= "default" then
+            if (model.name or model.model or ""):lower():find("^qwen") then body.enable_thinking = true end
+            body.reasoning_effort = effort
+        end
+        return
+    end
     if always_thinks(M.index(model), model.name or model.model) then
         -- These services reject a disabled thinking field, so the default sends nothing at all.
         if effort ~= "default" then
@@ -600,9 +667,11 @@ function M.adapt(body, model)
         return
     end
     if effort ~= "default" then
-        if row.title == "Qwen" then body.enable_thinking = true end
+        if row.title == "Qwen" then body.enable_thinking = effort ~= "off" end
         if row.simple then body.thinking = { type = effort == "off" and "disabled" or "enabled" } end
-        if effort ~= "off" and effort ~= "on" then body.reasoning_effort = effort end
+        if effort == "off" then
+            if row.off then body.reasoning_effort = row.off end
+        elseif effort ~= "on" then body.reasoning_effort = effort end
     elseif row.simple and (row.title ~= "MiniMax" or model.name == "MiniMax-M3") then
         body.thinking = { type = "disabled" }
     end

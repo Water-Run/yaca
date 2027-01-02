@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2027-01-01
+Date: 2027-01-02
 File: regression.lua
 Description: Run isolated Win32 checks serially against a matched package and display host. Publish per-case logs, replay commands and a machine-readable verdict even if another case fails.
 ]]
@@ -103,6 +103,8 @@ for _, case in ipairs({"watch", "marks", "inserts", "removed", "spelling", "tria
 end
 add("winpe-text", "缺少 RichEdit 时的纯文本会话", "desktop", "conversation_state", "plain", "Controller plain PASS")
 add("clipboard", "隔离剪贴板的位图粘贴与模型投递", "private", "clipboard", "", "private bitmap paste and delivery PASS")
+add("attach-menu", "输入框里文件和图片的右键菜单", "private", "attach_menu", "", "attachment context menu PASS", 120)
+add("attach-edit", "文件菜单子菜单里的编辑命令", "desktop", "attach_edit", "", "editor commands of the file menu PASS")
 add("unit", "协议、权限、存储、提示音与报告判定", "unit", "run", "", "passed, 0 failed", 600)
 
 -- Scripts that need more time, or cover less common functions. They run with "extended" in place of a case, or by name.

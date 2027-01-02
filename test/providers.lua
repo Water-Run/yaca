@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2026-12-25
+Date: 2027-01-03
 File: providers.lua
 Description: Open every preset in the real editor without sending credentials. Verify gateway filtering, retention of custom limits and stable selection after save, reopen and cancellation.
 ]]
@@ -62,6 +62,23 @@ f.case("Preset catalog and filtered model editor", function(root, data)
         assert(op(models, "option", 1) == provider.model)
         assert(op(models, "option", #names + 1) == "Other model…")
         assert(op(f.control(edit, "Edit"), "masked") ~= 0)
+        if index == 6 then
+            local effort
+            for i = 1, 8 do
+                local candidate = f.find(edit, "ComboBox", nil, i)
+                if not candidate then break end
+                if op(candidate, "option", 1) == catalog.effort_label("default") then effort = candidate break end
+            end
+            assert(effort, "missing effort selector")
+            assert(op(effort, "choices") == 5, "initial Grok 4.7 levels")
+            op(models, "choose", position(models, "grok-4.3"))
+            f.wait(200)
+            assert(op(effort, "choices") == 4 and op(effort, "option", 2) == catalog.effort_label("off"),
+                "model switch did not refresh the effort list")
+            op(models, "choose", 1)
+            f.wait(200)
+            assert(op(effort, "choices") == 5, "switch back did not restore Grok 4.7 levels")
+        end
         local left, _, right = op(edit, "bounds")
         local back = f.control(edit, "Button", "Choose a service")
         assert(op(back, "left") > (left + right) // 2 and op(back, "point", 0) == 1)

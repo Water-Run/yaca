@@ -496,6 +496,7 @@ user32.dll PtInRect
 user32.dll RedrawWindow
 user32.dll RegisterClassExW
 user32.dll RegisterClassW
+user32.dll RegisterClipboardFormatW
 user32.dll RegisterWindowMessageW
 user32.dll ReleaseCapture
 user32.dll ReleaseDC

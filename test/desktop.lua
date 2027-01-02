@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2027-01-01
+Date: 2027-01-03
 File: desktop.lua
 Description: Offline desktop preference, command, provider, release catalog, append-only log and background XML mirror tests, using only disposable folders and the Lua host.
 ]]
@@ -674,12 +674,123 @@ test("regional providers and Kimi Code", function()
     end
     equal(catalog.filter(10, catalog.models(10), "K2.8")[1], row.model)
     -- The Flash model is offered through Kimi Code, whose names differ from the open platform's.
-    row.model = catalog.filter(10, catalog.models(10), "k3.2 flash")[1]
+    row.model = catalog.filter(10, catalog.models(10), "Kimi Code K3.2 Flash")[1]
     equal(row.model, "k3.2-flash")
     equal(catalog.destination(10, row.model, 1), catalog.coding_url)
     equal(catalog.destination(10, "kimi-k3.1-pro", 1), "https://api.moonshot.cn/v1/chat/completions")
-    equal(catalog.context_size(10, row.model), 1000000)
+    equal(catalog.context_size(10, row.model), 1048576)
     equal(catalog.context_size(10, "k3-256k"), 262144)
+end)
+
+-- Check the published model lists, per-model effort levels and context windows of the presets.
+--@param none Uses catalog functions and request builders without contacting any service.
+--@return nil No return value.
+--@error Raises when a model is missing or a level maps to a field its service rejects.
+test("current preset models, effort levels and contexts", function()
+    -- Build one preset form for a named model.
+    --@param provider integer Preset index.
+    --@param model string Model identifier.
+    --@return table Form values for the preset and model.
+    local function row_for(provider, model)
+        local row = catalog.defaults(provider)
+        row.model, row.timeout, row.proxy = model, 30, ""
+        return row
+    end
+    -- Decode the request body that a preset and level would send.
+    --@param provider integer Preset index.
+    --@param model string Model identifier.
+    --@param effort string Selected reasoning level.
+    --@return table Decoded request body.
+    local function fields(provider, model, effort)
+        local row = row_for(provider, model)
+        row.effort = effort
+        local body = json.decode(openai.build(config.model(row), "", {}, {}).body)
+        return body
+    end
+    -- Test membership in a string list.
+    --@param list table Ordered list of strings.
+    --@param wanted string Candidate item.
+    --@return boolean True when the list contains the item.
+    local function has(list, wanted)
+        for _, item in ipairs(list) do if item == wanted then return true end end
+        return false
+    end
+    equal(catalog.rows[1].example, nil)
+    equal(catalog.rows[4].example, nil)
+    -- MiMo Chat Completions documents only thinking.type; even Responses effort levels have identical behavior.
+    local mimo_levels = catalog.efforts(row_for(2, "mimo-v2.6-pro"))
+    equal(#mimo_levels, 3)
+    equal(mimo_levels[2], "off")
+    equal(mimo_levels[3], "on")
+
+    for _, model in ipairs({ "gpt-6-sol", "gpt-6.1-terra", "gpt-6-luna" }) do
+        assert(has(catalog.efforts(row_for(3, model)), "off"), model)
+        local body = fields(3, model, "off")
+        equal(body.reasoning_effort, "none")
+        equal(body.thinking, nil)
+    end
+    for _, model in ipairs({ "gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-sol", "gpt-6-astra" }) do
+        assert(not has(catalog.efforts(row_for(3, model)), "off"), model)
+        equal(fields(3, model, "off").reasoning_effort, nil)
+    end
+
+    local grok_default = catalog.defaults(6)
+    equal(grok_default.endpoint, "https://api.grok.com/v1/chat/completions")
+    equal(catalog.index(grok_default), 6)
+    local alias, alias_index = catalog.resolve("https://api.x.ai/v1", "openai")
+    equal(alias, "https://api.x.ai/v1/chat/completions")
+    equal(alias_index, 6)
+    equal(fields(6, "grok-4.3", "off").reasoning_effort, "none")
+    local grok45 = catalog.efforts(row_for(6, "grok-4.5"))
+    equal(#grok45, 4)
+    assert(not has(grok45, "xhigh"))
+
+    local gemini_models = catalog.models(5)
+    assert(has(gemini_models, "gemini-helium"))
+    assert(has(catalog.efforts(row_for(5, "gemini-helium")), "minimal"))
+    equal(fields(5, "gemini-helium", "minimal").reasoning_effort, "minimal")
+    equal(catalog.context_size(5, "gemini-helium"), 1048576)
+
+    assert(has(catalog.models(7), "MiniMax-M3"))
+    equal(fields(7, "MiniMax-M3", "off").thinking.type, "disabled")
+    equal(fields(7, "MiniMax-M3", "on").thinking.type, "enabled")
+    assert(has(catalog.models(8), "glm-5.2"))
+    equal(fields(8, "glm-5.2", "off").thinking.type, "disabled")
+    equal(fields(8, "glm-5.2", "max").reasoning_effort, "max")
+
+    local qwen4 = catalog.efforts(row_for(9, "qwen4-max"))
+    assert(has(qwen4, "off") and has(qwen4, "xhigh"))
+    equal(fields(9, "qwen4-max", "off").enable_thinking, false)
+    equal(fields(9, "qwen4-max", "off").reasoning_effort, nil)
+    equal(fields(9, "qwen4-max", "low").enable_thinking, true)
+    assert(has(catalog.efforts(row_for(9, "qwen3.8-max")), "medium"))
+    assert(not has(catalog.efforts(row_for(9, "qwen3.8-2.4t-a95b")), "off"))
+    equal(#catalog.efforts(row_for(9, "qwen3.7-plus")), 1)
+
+    local kimi = catalog.defaults(10)
+    equal(kimi.model, "kimi-k3.2-flash")
+    equal(kimi.context_window, 1048576)
+    equal(#catalog.efforts(row_for(10, "kimi-k3.2-flash")), 6)
+    equal(#catalog.efforts(row_for(10, "k3.2-flash")), 4)
+    assert(has(catalog.models(10), "k3-256k"))
+
+    equal(catalog.context_size(12, "glm-5.4"), 1048576)
+    equal(catalog.context_size(12, "MiniMax/MiniMax-M4"), 1048576)
+    equal(catalog.context_size(12, "MiniMax/MiniMax-M3.1-Flash"), 1000000)
+    equal(catalog.context_size(12, "xiaomi/mimo-v2.6-pro-ultraspeed"), 1048576)
+    equal(catalog.context_size(12, "kimi-k3"), 1048576)
+    assert(has(catalog.models(12), "xiaomi/mimo-v2.6-pro-ultraspeed"))
+    local k_levels = catalog.efforts(row_for(12, "kimi-k3.1-pro"))
+    equal(#k_levels, 5)
+    assert(has(k_levels, "medium") and not has(k_levels, "xhigh"))
+    equal(fields(12, "kimi-k3.1-pro", "medium").reasoning_effort, "medium")
+    equal(fields(12, "kimi-k3.1-pro", "medium").enable_thinking, nil)
+    equal(fields(12, "deepseek-v4.1-flash-1214", "off").enable_thinking, false)
+    equal(fields(12, "qwen4-max", "low").enable_thinking, true)
+    equal(fields(12, "qwen4-max", "low").reasoning_effort, "low")
+    equal(fields(12, "glm-5.4", "low").reasoning_effort, "low")
+    equal(fields(12, "glm-5.4", "low").enable_thinking, nil)
+    equal(#catalog.efforts(row_for(12, "MiniMax/MiniMax-M4")), 6)
 end)
 
 -- Follow each service's published reasoning controls, including models that cannot stop thinking.
