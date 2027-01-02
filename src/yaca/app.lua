@@ -1588,7 +1588,8 @@ local function apply_settings(app)
                 chat.settings.user_rules, chat.settings.user_prompt = app.settings.user_rules, app.settings.user_prompt
                 if changed then reconsider(chat) end
                 for _, key in ipairs({ "shell_order", "control_mode", "control_modes", "prompt_style", "review_seconds", "compact_percent",
-                    "lua_enabled", "lua_libraries", "lua_timeout", "lua_budget" }) do
+                    "lua_enabled", "lua_libraries", "lua_timeout", "lua_budget",
+                    "web_search", "web_fetch", "web_engine", "web_remote", "web_anysearch_key", "web_tavily_key", "web_jina_key" }) do
                     chat.settings[key] = app.settings[key]
                 end
                 chat.settings.order, chat.settings.reverse = app.settings.order, app.settings.reverse
@@ -1883,6 +1884,9 @@ local function on_menu(app, id, escape)
             local runtime = require("yaca.ui.runtime")
             if script then runtime.lua(tab, app, saved) else runtime.shells(tab, app, saved) end
         end
+    elseif id == menu.web then
+        local tab = utility(app, "web", t("web_title"), "monitor", true)
+        if tab then require("yaca.ui.web").show(tab, app, saved) end
     elseif id == menu.sounds then
         local tab = utility(app, "sounds", t("sounds_title"), "light", true)
         if tab then require("yaca.ui.sounds").show(tab, app, saved) end

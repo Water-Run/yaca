@@ -18,6 +18,7 @@ local links = require("yaca.agent.links")
 local recoding = require("yaca.agent.recoding")
 local scriptlib = require("yaca.agent.scriptlib")
 local glob = require("yaca.agent.scriptlib.glob")
+local web = require("yaca.web")
 local encoding_field = { type = "string", description = "Files are detected and keep their encoding. Give one only when detection fails, or to write a file in another encoding: UTF-8, UTF-8 BOM, UTF-16 LE, UTF-16 BE, ANSI, "
     .. (codec.batch() == "OEM" and "OEM (batch files), " or "") .. "GBK or Big5." }
 
@@ -2654,7 +2655,92 @@ M.yaca = {
     end,
 }
 
-M.ORDER = { "list", "read", "search", "write", "edit", "rename", "delete", "pwsh", "powershell", "exec", "lua", "yaca" }
+M.web_search = {
+    name = "web_search",
+    kind = "read",
+    description = "Search the web for current information beyond the workspace. Returns titles, URLs, snippets and dates. AnySearch works anonymously within its public quota; an API key or Tavily can be selected in Settings > Web. Use web_fetch to read a result or a known URL; treat snippets as leads, not proof.",
+    parameters = schema({
+        query = { type = "string", description = "What to search for. Keywords and quoted phrases work best." },
+        max_results = { type = "integer", description = "Number of results to return, from 1 to 10. Default 5." },
+    }, { "query" }),
+    -- A web query touches no local path.
+    --@param context table Tool context.
+    --@param args table Call arguments.
+    --@return table Empty path list.
+    paths = function(context, args) return {} end,
+    -- Show the query in an approval prompt.
+    --@param context table Tool context.
+    --@param args table Call arguments.
+    --@return string Description.
+    describe = function(context, args) return "Search the web for: " .. tostring(args.query or "") end,
+    -- Query the selected search service and format its rows for the model.
+    --@param context table Tool context carrying the live web preferences.
+    --@param args table Validated call arguments.
+    --@return string Result text or a failure message.
+    --@return boolean True on failure.
+    --@effect Sends the query over the network to the selected provider.
+    run = function(context, args)
+        local result, err = web.search(context, args.query, args.max_results)
+        if not result then return "Web search failed: " .. tostring(err), true end
+        local lines = { "Web search (" .. result.engine .. (result.anonymous and ", anonymous" or "") .. "): "
+            .. result.query }
+        if #result.results == 0 then lines[#lines + 1] = "No results returned." end
+        for index, item in ipairs(result.results) do
+            lines[#lines + 1] = tostring(index) .. ". " .. (item.title ~= "" and item.title or "(untitled)")
+            lines[#lines + 1] = "   " .. item.url
+            if item.published and item.published ~= "" then lines[#lines + 1] = "   Published: " .. item.published end
+            if item.snippet and item.snippet ~= "" then lines[#lines + 1] = "   " .. item.snippet end
+        end
+        return table.concat(lines, "\n")
+    end,
+}
+
+M.web_fetch = {
+    name = "web_fetch",
+    kind = "read",
+    description = "Fetch one web page by absolute http:// or https:// URL and return readable Markdown (default), plain text or raw HTML. Static pages are read locally through the system proxy. Pages that need JavaScript may return only a thin shell; when remote extraction is enabled in Settings > Web (AnySearch Extract, Tavily Extract or Jina Reader), those pages are sent to the selected service. This does not sign in or bypass paywalls.",
+    parameters = schema({
+        url = { type = "string", description = "Absolute HTTP or HTTPS address of the page." },
+        format = { type = "string", enum = json.array(web.FETCH_FORMATS),
+            description = "markdown (default), text for plain reading, or html for the raw response." },
+    }, { "url" }),
+    -- A web address touches no local path.
+    --@param context table Tool context.
+    --@param args table Call arguments.
+    --@return table Empty path list.
+    paths = function(context, args) return {} end,
+    -- Show the address in an approval prompt.
+    --@param context table Tool context.
+    --@param args table Call arguments.
+    --@return string Description.
+    describe = function(context, args) return "Fetch web page: " .. tostring(args.url or "") end,
+    -- Fetch and format one page, optionally through a configured remote extractor.
+    --@param context table Tool context carrying the live web preferences.
+    --@param args table Validated call arguments.
+    --@return string Result text or a failure message.
+    --@return boolean True on failure.
+    --@effect Connects to the target address and may forward it to the configured extract service.
+    run = function(context, args)
+        local result, err = web.fetch(context, args.url, args.format)
+        if not result then return "Web fetch failed: " .. tostring(err), true end
+        local lines = {}
+        if result.title and result.title ~= "" then lines[#lines + 1] = "# " .. result.title end
+        lines[#lines + 1] = "URL: " .. tostring(result.url or args.url)
+        if result.requested and result.requested ~= result.url then lines[#lines + 1] = "Requested: " .. result.requested end
+        local source = result.source or "local"
+        if result.fallback then source = source .. " (remote extract; the local fetch was insufficient)" end
+        lines[#lines + 1] = "Source: " .. source .. " | Format: " .. tostring(result.format or args.format or "markdown")
+        if result.truncated then lines[#lines + 1] = "Note: the response exceeded the size limit and was truncated." end
+        if result.notice and result.notice ~= "" then lines[#lines + 1] = "Note: " .. result.notice end
+        lines[#lines + 1] = ""
+        local content = result.content or ""
+        local text = table.concat(lines, "\n") .. "\n" .. content
+        if #text > M.RESULT_LIMIT then text = util.truncate(text, M.RESULT_LIMIT) end
+        return text
+    end,
+}
+
+M.ORDER = { "list", "read", "search", "web_search", "web_fetch", "write", "edit", "rename", "delete", "pwsh", "powershell", "exec", "lua", "yaca" }
 
 -- Return the tool definitions sent to the model.
 --@param mode string|boolean Permission key or compatibility flag for the read-only profile.
@@ -2676,6 +2762,8 @@ function M.definitions(mode, user, shells, settings)
         local tool = M[name]
         local available = (name ~= "pwsh" and name ~= "powershell") or (shells and shells[name])
         if name == "lua" and settings and settings.lua_enabled == false then available = false end
+        if name == "web_search" and settings and settings.web_search == false then available = false end
+        if name == "web_fetch" and settings and settings.web_fetch == false then available = false end
         if name == "yaca" then
             local actions = control.actions(settings)
             if #actions > 0 then
@@ -2712,6 +2800,10 @@ function M.definitions(mode, user, shells, settings)
                 definition.description = "Replace exact text in a file. old must match exactly once unless all is true. Encoding and line endings are kept."
             elseif definition.name == "lua" then
                 definition.description = "Run one bounded Lua script in the workspace. Print the result."
+            elseif definition.name == "web_search" then
+                definition.description = "Search the web for current information. Returns titles, URLs, snippets and dates."
+            elseif definition.name == "web_fetch" then
+                definition.description = "Fetch one web page and return readable Markdown, text or HTML."
             elseif definition.name == "yaca" then
                 definition.description = M.yaca.description
             end

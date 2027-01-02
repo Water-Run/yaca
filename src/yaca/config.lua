@@ -278,6 +278,10 @@ local function read_settings(data_dir, document, source)
     local rotation = ini.get(document, "Log", "Rotation")
     if rotation ~= "hourly" and rotation ~= "size" then rotation = "daily" end
     if theme ~= "light" and theme ~= "dark" then theme = "time" end
+    local engine = (ini.get(document, "Web", "SearchEngine") or "auto"):lower()
+    if engine ~= "anysearch" and engine ~= "tavily" then engine = "auto" end
+    local remote = (ini.get(document, "Web", "FetchRemote") or "auto"):lower()
+    if remote ~= "off" and remote ~= "jina" and remote ~= "anysearch" and remote ~= "tavily" then remote = "auto" end
     local light_start, light_end = appearance.schedule(ini.get(document, "Interface", "LightStart") or appearance.default_start,
         ini.get(document, "Interface", "LightEnd") or appearance.default_end)
     local settings = {
@@ -293,6 +297,13 @@ local function read_settings(data_dir, document, source)
         lua_libraries = ini.get(document, "Lua", "Libraries") ~= "0",
         lua_timeout = integer(document, "Lua", "TimeoutSeconds", 30, 1, 1800),
         lua_budget = integer(document, "Lua", "InstructionMillions", 200, 1, 1000),
+        web_search = ini.get(document, "Web", "SearchTool") ~= "0",
+        web_fetch = ini.get(document, "Web", "FetchTool") ~= "0",
+        web_engine = engine,
+        web_remote = remote,
+        web_anysearch_key = util.trim(ini.get(document, "Web", "AnySearchKey") or ""),
+        web_tavily_key = util.trim(ini.get(document, "Web", "TavilyKey") or ""),
+        web_jina_key = util.trim(ini.get(document, "Web", "JinaKey") or ""),
         automatic = ini.get(document, "Updates", "Automatic") ~= "0",
         logging = ini.get(document, "Log", "Enabled") ~= "0",
         log_mode = rotation,
@@ -364,9 +375,10 @@ local function read_settings(data_dir, document, source)
 end
 
 local sections = { Yaca = true, Updates = true, Agent = true, Interface = true, Input = true, Workspaces = true,
-    Sound = true, Prompt = true, ["Permission.User"] = true, Lua = true, Log = true,
+    Sound = true, Prompt = true, ["Permission.User"] = true, Lua = true, Web = true, Log = true,
     Backup = true }
 local flags = { Agent = { "ApplicationModes", "ConfirmYolo" }, Lua = { "OfferTool", "Libraries" },
+    Web = { "SearchTool", "FetchTool" },
     Updates = { "Automatic" }, Backup = { "Enabled" }, Log = { "Enabled" }, Input = { "ReverseEnter" },
     Interface = { "SystemTray", "CloseToTray", "ConfirmExit", "Navigation", "Animate",
         "HighContrast", "PreferSans", "PreferMono", "ViewerHighlight", "GuideAutoTurn" } }
@@ -502,6 +514,13 @@ function M.save(settings, fill, preferences_only)
         ini.set(document, "Lua", "Libraries", settings.lua_libraries == false and "0" or "1")
         ini.set(document, "Lua", "TimeoutSeconds", settings.lua_timeout or 30)
         ini.set(document, "Lua", "InstructionMillions", settings.lua_budget or 200)
+        ini.set(document, "Web", "SearchTool", settings.web_search == false and "0" or "1")
+        ini.set(document, "Web", "FetchTool", settings.web_fetch == false and "0" or "1")
+        ini.set(document, "Web", "SearchEngine", settings.web_engine or "auto")
+        ini.set(document, "Web", "FetchRemote", settings.web_remote or "auto")
+        ini.set(document, "Web", "AnySearchKey", settings.web_anysearch_key or "")
+        ini.set(document, "Web", "TavilyKey", settings.web_tavily_key or "")
+        ini.set(document, "Web", "JinaKey", settings.web_jina_key or "")
         write_connections(document, settings)
         ini.set(document, "Agent", "ModeOrder", table.concat(settings.mode_order or profiles.order, ","))
         local mode = settings.default_mode or "standard"

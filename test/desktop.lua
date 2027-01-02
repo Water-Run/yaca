@@ -132,14 +132,14 @@ test("settings and tool registries", function()
     local categories = require("yaca.ui.preferences").categories
     local names = {}
     for i, category in ipairs(categories) do names[i] = category[1] end
-    equal(table.concat(names, " "), "options connections modes prompts appearance sounds priorities shells lua storage")
+    equal(table.concat(names, " "), "options connections modes prompts appearance sounds priorities shells lua web storage")
     for _, language in ipairs({ "en", "zh" }) do
         local labels = require("yaca.i18n").diagnostic(language, "category_short")
         local _, separators = labels:gsub("|", "")
         equal(separators + 1, #categories)
     end
     local registry = require("yaca.agent.tools")
-    equal(table.concat(registry.ORDER, " "), "list read search write edit rename delete pwsh powershell exec lua yaca")
+    equal(table.concat(registry.ORDER, " "), "list read search web_search web_fetch write edit rename delete pwsh powershell exec lua yaca")
 end)
 
 -- Keep literal file paths distinct from mistyped commands, even with multiple similar choices.

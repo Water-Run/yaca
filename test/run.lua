@@ -3438,9 +3438,9 @@ test("four permission modes", function()
     equal(permission.decide("user", "lua", paths, scratch, rules), "ask")
     equal(permission.decide("readonly", "read", { "C:\\outside" }, scratch), "deny")
     equal(permission.decide("yolo", "write", { "C:\\outside" }, scratch, nil, "delete"), "allow")
-    equal(#tools.definitions("readonly", nil, tools.shells(true)), 3)
-    equal(#tools.definitions("standard", nil, tools.shells(false)), 9)
-    equal(#tools.definitions("standard", nil, { pwsh = "pwsh", powershell = "powershell" }), 11)
+    equal(#tools.definitions("readonly", nil, tools.shells(true)), 5)
+    equal(#tools.definitions("standard", nil, tools.shells(false)), 11)
+    equal(#tools.definitions("standard", nil, { pwsh = "pwsh", powershell = "powershell" }), 13)
     -- Return what the model reads about the command line tool.
     --@param shells table Shells found on this computer.
     --@return string|nil Description sent with a request, or nil when the tool is not offered.
@@ -3476,6 +3476,7 @@ assert(loadfile("test/migration.lua"))(test, equal, scratch)
 assert(loadfile("test/legacy.lua"))(test, equal, scratch)
 assert(loadfile("test/publication.lua"))(test, equal, scratch)
 assert(loadfile("test/media.lua"))(test, equal, scratch)
+assert(loadfile("test/web.lua"))(test, equal, scratch)
 
 print(string.format("tests: %d passed, %d failed", passed, failed))
 for _, line in ipairs(failures) do print("  FAIL " .. line) end

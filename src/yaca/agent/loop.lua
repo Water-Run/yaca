@@ -287,6 +287,8 @@ local function run_call(agent, call, context, result)
         if not kind or not context.control then return "Application control unavailable or denied.", true end
     end
     if call.name == "lua" and agent.settings.lua_enabled == false then return "Lua tool disabled.", true end
+    if call.name == "web_search" and agent.settings.web_search == false then return "Web search tool disabled.", true end
+    if call.name == "web_fetch" and agent.settings.web_fetch == false then return "Web fetch tool disabled.", true end
     local ok_paths, paths = pcall(tool.paths, context, args)
     if not ok_paths then return "Invalid arguments: " .. tostring(paths), true end
     for _, path in ipairs(paths) do
@@ -360,6 +362,8 @@ local function run_call(agent, call, context, result)
         return "Not allowed: " .. permission.REASONS[reason] .. ".", true
     end
     if call.name == "lua" and agent.settings.lua_enabled == false then return "Lua tool disabled.", true end
+    if call.name == "web_search" and agent.settings.web_search == false then return "Web search tool disabled.", true end
+    if call.name == "web_fetch" and agent.settings.web_fetch == false then return "Web fetch tool disabled.", true end
     agent.ui.on_tool(call, description, "running", result.decision)
     return tool.run(context, args)
 end
@@ -455,12 +459,20 @@ local function contract(agent, context)
         and context.lua_enabled == settings.lua_enabled and context.lua_budget == settings.lua_budget
         and context.lua_libraries == settings.lua_libraries
         and context.lua_timeout == settings.lua_timeout and context.prompt_style == style
+        and context.web_search == settings.web_search and context.web_fetch == settings.web_fetch
+        and context.web_engine == settings.web_engine and context.web_remote == settings.web_remote
+        and context.web_anysearch_key == settings.web_anysearch_key and context.web_tavily_key == settings.web_tavily_key
+        and context.web_jina_key == settings.web_jina_key
         and context.prompt_rules == standing and context.user_prompt == extra then return end
     context.user_rules, context.user_prompt = settings.user_rules, extra
     context.prompt_rules = standing
     context.shell_order = settings.shell_order
     context.lua_enabled, context.lua_budget, context.lua_timeout = settings.lua_enabled, settings.lua_budget, settings.lua_timeout
     context.lua_libraries = settings.lua_libraries
+    context.web_search, context.web_fetch = settings.web_search, settings.web_fetch
+    context.web_engine, context.web_remote = settings.web_engine, settings.web_remote
+    context.web_anysearch_key, context.web_tavily_key, context.web_jina_key =
+        settings.web_anysearch_key, settings.web_tavily_key, settings.web_jina_key
     context.prompt_style = style
     context.control_mode, context.control_modes = settings.control_mode, settings.control_modes
     context.mode = settings.permission
