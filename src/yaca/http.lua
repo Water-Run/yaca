@@ -44,28 +44,69 @@ function M.parse_url(url)
     return { scheme = scheme, host = host, port = port, path = path, tls = scheme == "https" }
 end
 
--- Parse an HTTP proxy setting such as http://127.0.0.1:7890, 127.0.0.1:7890 or name:password@proxy:8080.
+-- Parse a proxy setting such as http://127.0.0.1:7890, https://proxy:8443, socks5://name:password@proxy:1080,
+-- 127.0.0.1:7890 or name:password@proxy:8080.
 --@param value string|nil Proxy setting. Empty or nil follows Windows, the word direct uses no proxy.
---@return table|boolean|nil Host, port and auth, a table with only direct set, false for malformed settings, or nil to
--- follow Windows.
+--@return table|boolean|nil Host, port, kind, user, pass and auth, a table with only direct set, false for malformed
+-- settings, or nil to follow Windows.
 function M.parse_proxy(value)
     if not value or value:match("^%s*$") then return nil end
     value = value:match("^%s*(.-)%s*$")
     if value:lower() == "direct" then return { direct = true } end
-    if not value:find("://", 1, true) then value = "http://" .. value end
-    local user, rest = value:match("^[Hh][Tt][Tt][Pp]://(.*)@([^@]*)$")
-    if user then value = "http://" .. rest end
-    local parts = M.parse_url(value)
-    if not parts or parts.scheme ~= "http" or parts.path ~= "/" or value:find("[@#]") then return false end
-    local auth
-    if user then
-        if not user:find("^[^:]+:") or #user > 512 or user:find("%c") then return false end
-        -- Undo one percent escape.
-        --@param hex string Two hexadecimal digits.
-        --@return string The byte.
-        auth = native.base64((user:gsub("%%(%x%x)", function(hex) return string.char(tonumber(hex, 16)) end)))
+    if value:find("[%c%s]") then return false end
+    local scheme, rest = value:match("^([%a][%w+.-]*)://(.*)$")
+    if not scheme then scheme, rest = "http", value end
+    scheme = scheme:lower()
+    local defaults = { http = 80, https = 443, socks5 = 1080 }
+    if not defaults[scheme] then return false end
+    local userinfo, hostport = rest:match("^(.*)@([^@]+)$")
+    if not userinfo then
+        if rest:find("@", 1, true) then return false end
+        hostport = rest
     end
-    return { host = parts.host, port = parts.port, auth = auth }
+    if hostport:find("[/?#]") then return false end
+    local host, port
+    if hostport:sub(1, 1) == "[" then
+        host, port = hostport:match("^%[([^%[%]]+)%]:([0-9]+)$")
+        if not host or not host:match("^[%x%.]+$") then return false end
+    else
+        host, port = hostport:match("^([^:%[%]]+):([0-9]+)$")
+        if not host then
+            host = hostport:match("^([^:%[%]]+)$")
+            port = host and tostring(defaults[scheme])
+        end
+    end
+    port = tonumber(port)
+    if not host or host == "" or #host > 255 or not port or port < 1 or port > 65535 then return false end
+    local user, pass = "", ""
+    if userinfo then
+        if userinfo == "" then return false end
+        local decoded, at = {}, 1
+        while at <= #userinfo do
+            local char = userinfo:sub(at, at)
+            if char == "%" then
+                local hex = userinfo:sub(at + 1, at + 2)
+                if #hex ~= 2 or not hex:match("^%x%x$") then return false end
+                decoded[#decoded + 1] = string.char(tonumber(hex, 16))
+                at = at + 3
+            else
+                decoded[#decoded + 1] = char
+                at = at + 1
+            end
+        end
+        decoded = table.concat(decoded)
+        if decoded:find("%c") then return false end
+        local colon = decoded:find(":", 1, true)
+        if not colon then return false end
+        user, pass = decoded:sub(1, colon - 1), decoded:sub(colon + 1)
+        if (scheme == "socks5" and (#user > 255 or #pass > 255)) or #decoded > 512 or user == "" then return false end
+    end
+    local proxy = { kind = scheme, host = host, port = port }
+    if userinfo then proxy.user, proxy.pass = user, pass end
+    if scheme == "http" or scheme == "https" then
+        if userinfo then proxy.auth = native.base64(user .. ":" .. pass) end
+    end
+    return proxy
 end
 
 -- Build the raw bytes of an HTTP/1.1 request.
@@ -82,13 +123,14 @@ local function build_request(parts, method, headers, body, proxy, keep)
     if (parts.tls and parts.port ~= 443) or (not parts.tls and parts.port ~= 80) then
         host = host .. ":" .. parts.port
     end
+    local tunnel = proxy and proxy.kind ~= "socks5"
     local lines = {
-        method .. " " .. (proxy and not parts.tls and ("http://" .. host) or "") .. parts.path .. " HTTP/1.1",
+        method .. " " .. (tunnel and not parts.tls and ("http://" .. host) or "") .. parts.path .. " HTTP/1.1",
         "Host: " .. host,
         "Accept-Encoding: identity",
         "Connection: " .. (keep and "keep-alive" or "close"),
     }
-    if proxy and proxy.auth and not parts.tls then lines[#lines + 1] = "Proxy-Authorization: Basic " .. proxy.auth end
+    if tunnel and proxy.auth and not parts.tls then lines[#lines + 1] = "Proxy-Authorization: Basic " .. proxy.auth end
     local agent = false
     for _, pair in ipairs(headers or {}) do
         agent = agent or pair[1]:lower() == "user-agent"
@@ -156,6 +198,9 @@ function M.request(options)
         proxy_host = proxy and proxy.host or nil,
         proxy_port = proxy and proxy.port or nil,
         proxy_auth = proxy and proxy.auth or nil,
+        proxy_kind = proxy and proxy.kind or nil,
+        proxy_user = proxy and proxy.user or nil,
+        proxy_pass = proxy and proxy.pass or nil,
         proxy_auto = automatic,
     })
     if not id then return nil, start_err end

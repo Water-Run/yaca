@@ -792,6 +792,33 @@ An archive can be up to 64 MiB with up to 4,096 entries. The extracted
 files can be up to 32 MiB each and 256 MiB in total. Encrypted and split
 archives, ZIP64, links and some compression methods are not supported.
 
+6.7 Web search and page fetch
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The agent can search the web and read pages when the answer isn't on the
+computer. Both tools are on by default and can be switched off separately
+in **Settings > Web**. They follow the **Read** permission like the file
+reading tools, so they remain available in Readonly mode and are blocked
+when the **Read** rule is **Blocked**. Search returns a title, link,
+snippet and, when the service provides one, a date. Fetched pages are
+converted to Markdown, plain text or HTML.
+
+Local fetching handles static HTTP and HTTPS pages, including redirects
+and the encoding declared by the server or page, up to 2 MiB. Pages whose
+content depends on scripts may look empty locally. Configure a remote
+extractor in **Settings > Web** to render such pages when the local text
+is too short or the request fails. Remote extraction sends the address to
+a third party; leave the remote mode at **Off** for pages that must not
+leave the machine.
+
+Search uses AnySearch, which accepts an API key or a limited anonymous
+quota, or Tavily, which needs an API key. **Auto** selects AnySearch when
+both are configured. Remote extraction can use Jina Reader (optional
+key), AnySearch Extract or Tavily Extract (both need a key). In **Auto**,
+remote extraction runs only when a key is configured, preferring
+AnySearch, then Tavily, then Jina. API keys are stored in plain text in
+the ``[Web]`` section of the configuration file.
+
 
 7. Conversations and tasks
 --------------------------

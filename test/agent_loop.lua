@@ -1661,8 +1661,8 @@ test("live profile boundary", function()
     -- Installed PowerShell editions are always offered in the standard profile.
     local installed = 0
     for _ in pairs(tools.shells(true)) do installed = installed + 1 end
-    equal(requests[1].tools, 9 + installed)
-    equal(requests[2].tools, 3)
+    equal(requests[1].tools, 11 + installed)
+    equal(requests[2].tools, 5)
     assert(requests[1].system:find("Std:", 1, true) and requests[2].system:find("Readonly:", 1, true))
     assert(not native.fs_stat(util.join(root, "forbidden.txt")))
 end)

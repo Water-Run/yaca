@@ -12,6 +12,8 @@ M.tools = {
     list = { "列出名称、大小和修改时间，最多 3 层", "Names, sizes and dates, up to 3 levels" },
     read = { "按行读取文本，默认每次 400 行", "Reads text by line, 400 lines by default" },
     search = { "按内容或文件名查找", "Finds text in files, or file names" },
+    web_search = { "联网搜索，返回标题、链接和摘要", "Searches the web for titles, links and snippets" },
+    web_fetch = { "抓取网页并转为可读文本", "Fetches a web page as readable text" },
     write = { "新建或整体替换文本文件", "Creates or replaces a text file" },
     edit = { "精确替换文件中的一段文字", "Replaces an exact passage in a file" },
     rename = { "移动或改名，目标已存在时失败", "Moves or renames; fails if the target exists" },
@@ -163,6 +165,7 @@ commands".
 - `[Permission.User]`：User 模式的五项规则和附加提示词。
 - 模型连接从 `[Connection.1]` 起连续编号，每项包含自己的代理和超时。
 - `[Lua]`：Lua 工具、扩展库和运行限制。
+- `[Web]`：网页搜索与抓取工具的开关、搜索引擎、远端提取服务和对应密钥（明文）。
 - `[Backup]`、`[Log]`：对话备份和运行日志。
 - `[Sound]`：提示音。
 - `[Workspaces]`：最近使用的工作目录。
@@ -204,6 +207,7 @@ file directly when preparing several USB copies or checking a value.
 - `[Connection.1]` starts the list of models, each with its own proxy
   and timeout. Number the connections consecutively from 1.
 - `[Lua]`: the Lua tool, extension libraries and run limits.
+- `[Web]`: switches for the web search and fetch tools, the search engine, the remote extractor and its keys (plain text).
 - `[Backup]`, `[Log]`: conversation backups and the activity log.
 - `[Sound]`: notification sounds.
 - `[Workspaces]`: recently used workspaces.

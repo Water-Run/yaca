@@ -282,8 +282,10 @@ service receives the model name. You can also define the
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 You can set up several connections for the same model, for instance one
-direct and one through a proxy. Each keeps its own model name, endpoint,
-key, HTTP proxy and the options in section 3.5.
+for everyday work and one for testing. Each keeps its own model name,
+endpoint, key and the options in section 3.5. The proxy is not stored
+per connection: configure it once under **Settings > Network**, where
+model requests, web tools and Lua ``http`` requests all share it.
 
 .. image:: ../images/en/connections.png
    :alt: The second row is selected while local-chat remains first
@@ -314,22 +316,29 @@ Max output       Token limit for one reply, including reasoning. With 0,
                  Anthropic protocol uses 64,000 for Claude 4.5 and later
                  and 8,192 for other models.
 Timeout          Seconds to wait for a response. The default is 300.
-HTTP proxy       For example ``127.0.0.1:7890``. Leave blank to use the
-                 proxy settings of Windows, or enter ``direct`` to connect
-                 without a proxy.
 ===============  ===========================================================
 
 .. image:: ../screens/en/options.png
-   :alt: Context length, maximum output, timeout and HTTP proxy settings
+   :alt: Context length, maximum output and timeout settings
    :align: center
 
-The proxy settings of Windows may include an automatic configuration script.
-Addresses on this computer and in the local network are always reached
-directly. If the proxy named in those settings does not answer, yaca connects
-without it. A company proxy that accepts the Windows account needs no further
-entry. For one that wants an account of its own, write
-``name:password@host:port``; the password is stored as plain text in the
-configuration file. SOCKS proxies are not supported.
+Set the shared proxy under **Settings > Network**. Choose the **System
+default**, **HTTP**, **HTTPS** or **SOCKS5** template and the
+editor receives a sample address of that kind; replace the host and port
+with your own values and click **Apply**. Leave it empty to follow the
+proxy settings of Windows, enter ``direct`` to connect without a proxy,
+or enter just ``host:port`` for an HTTP proxy. With credentials, write
+``scheme://user:password@host:port`` for HTTP, HTTPS or SOCKS5. The account and password are
+stored as plain text in the configuration file.
+
+The proxy settings of Windows may include an automatic configuration
+script. Addresses on this computer and in the local network are always
+reached directly. If the proxy named in those settings does not answer,
+yaca connects without it; a proxy you entered yourself never falls back
+to a direct connection. A company proxy that accepts the Windows account
+needs no further entry. An HTTPS proxy uses TLS to the proxy itself and
+is verified against the root certificates bundled with yaca. SOCKS5
+user name and password authentication is supported.
 
 **Default reasoning** applies to new chats. A level selected in a chat
 is saved with that chat. If you change the model, yaca picks a
@@ -781,6 +790,51 @@ garbled, change the encoding to **GBK** or **Big5**.
 An archive can be up to 64 MiB with up to 4,096 entries. The extracted
 files can be up to 32 MiB each and 256 MiB in total. Encrypted and split
 archives, ZIP64, links and some compression methods are not supported.
+
+6.7 Web search and page fetch
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The agent can search the web and read pages when the answer isn't on the
+computer. Both tools are on by default and can be switched off separately
+in **Settings > Web**. They follow the **Read** permission like the file
+reading tools, so they remain available in Readonly mode and are blocked
+when the **Read** rule is **Blocked**. Search returns a title, link,
+snippet and, when the service provides one, a date. Fetched pages are
+converted to Markdown, plain text or HTML.
+
+Local fetching handles static HTTP and HTTPS pages, including redirects
+and the encoding declared by the server or page, up to 2 MiB. Pages whose
+content depends on scripts may look empty locally. Configure a remote
+extractor in **Settings > Web** to render such pages when the local text
+is too short or the request fails. Remote extraction sends the address to
+a third party; leave the remote mode at **Off** for pages that must not
+leave the machine.
+
+Search uses AnySearch, which accepts an API key or a limited anonymous
+quota, or Tavily, which needs an API key. **Auto** selects AnySearch when
+both are configured. Remote extraction can use Jina Reader (optional
+key), AnySearch Extract or Tavily Extract (both need a key). In **Auto**,
+when local fetching fails or a scripted page has almost no readable
+text, remote extraction prefers AnySearch or Tavily when a key is
+configured and otherwise tries the keyless Jina Reader; choosing a named
+service sends pages straight to that service. API keys are set in the
+key dialog under **Settings > Web**. Each key may be stored as plain
+text or protected with the current Windows account or a password; a
+protected key is not used when locked or under another account, and
+never falls back to plain text. A password-protected web key opens an
+unlock dialog the first time a tool needs it in the current run;
+cancelling the dialog sends no request.
+
+Model requests, web search, web fetch, their remote extraction requests
+and ``http`` requests from Lua scripts all use the shared proxy under
+**Settings > Network**; when it is empty they follow the Windows proxy
+settings. That page offers **System default**, **HTTP**, **HTTPS**,
+**SOCKS5** and **Direct** templates; replace the sample address and click
+**Apply**. A Lua script can still pass ``proxy=false`` to ``http.get``
+or ``http.get_all`` for a direct connection, or ``proxy="host:port"``,
+``proxy="socks5://host:port"`` and similar forms for another proxy. Raw
+sockets in Lua (``net.tcp``, ``net.resolve``) and programs run through
+the shell tools do not use this proxy.
 
 
 7. Conversations and tasks

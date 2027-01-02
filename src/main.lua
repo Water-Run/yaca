@@ -56,6 +56,16 @@ if argv[1] == "--lua-stdio" then
     local source = io.stdin:read(2097153) or ""
     if #source > 2097152 or source:find("%z") then os.exit(2) end
     local budget = math.tointeger(tonumber(argv[2]) or 200)
+    local proxy
+    if argv[5] == "--proxy-header" then
+        local header, body = source:match("^([^\r\n]*)\r?\n(.*)$")
+        local encoded = header and header:match("^%-%-yaca%-proxy:([%x]*)$")
+        if not encoded or #encoded % 2 ~= 0 then os.exit(2) end
+        source = body
+        local bytes = {}
+        for pair in encoded:gmatch("..") do bytes[#bytes + 1] = string.char(tonumber(pair, 16)) end
+        proxy = table.concat(bytes)
+    end
     local flushed = native.now_ms()
     -- Pass printed lines on while the script runs.
     --@param line string Text without a line end.
@@ -70,7 +80,7 @@ if argv[1] == "--lua-stdio" then
     end
     local ok, output, failed = pcall(require("yaca.agent.tools").lua.run,
         { workspace = native.fs_cwd(), lua_budget = budget, lua_libraries = argv[3] == "extended",
-            lua_seconds = math.tointeger(tonumber(argv[4])), on_print = on_print },
+            lua_seconds = math.tointeger(tonumber(argv[4])), proxy = proxy, on_print = on_print },
         { code = source })
     io.stdout:write(tostring(output))
     io.stdout:flush()

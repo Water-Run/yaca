@@ -8,6 +8,7 @@ Description: On-demand unlocking of one password-protected connection. A cancell
 local kit = require("yaca.ui.kit")
 local native = require("yaca.native")
 local secret = require("yaca.secret")
+local sched = require("yaca.sched")
 local t = require("yaca.i18n").t
 local M = {}
 
@@ -15,9 +16,10 @@ local M = {}
 --@param owner integer Root window or embedded control owner.
 --@param row table Immutable locked profile.
 --@param complete function Called after the dialog has closed, only on successful authentication.
+--@param dismissed function|nil Called when the user closes the dialog without unlocking.
 --@return nil No return value.
 --@effect Opens a modal editor, runs the key derivation in the background and cancels the listener on dismissal.
-local function unlock(owner, row, complete)
+local function unlock(owner, row, complete, dismissed)
     local root = kit.root(owner)
     local height = 245
     local dialog = kit.create("dialog", root, { text = t("key_unlock"), width = 474, height = height })
@@ -43,7 +45,7 @@ local function unlock(owner, row, complete)
     local status = field("label", { danger = true }, 18, height - 99, 438, 43)
     local submit = field("button", { text = t("key_ok"), primary = true }, 346, height - 46, 108, 33)
     local cancel = field("button", { text = t("key_cancel") }, 230, height - 46, 108, 33)
-    local detach, closed
+    local detach, closed, succeeded
     -- Clear masked controls and detach the job before closing the window.
     --@param event table|nil Cancel, Escape or completed operation.
     --@return nil No return value.
@@ -54,6 +56,7 @@ local function unlock(owner, row, complete)
         if detach then detach() end
         native.ui_text(password, "")
         kit.close_modal(dialog)
+        if not succeeded and dismissed then dismissed() end
     end
     -- Keep a failed unlock open so the user can retry or cancel.
     --@param success boolean Whether authentication and key derivation succeeded.
@@ -63,7 +66,7 @@ local function unlock(owner, row, complete)
     local function finished(success, reason)
         detach = nil
         if closed then return end
-        if success then close() complete() return end
+        if success then succeeded = true close() complete() return end
         for _, id in ipairs({ submit, password }) do kit.enable(id, true) end
         native.ui_text(status, t(reason == "password" and "key_wrong_password" or reason == "damaged" and "key_damaged" or "key_wrong"))
         native.ui_focus(password)
@@ -109,6 +112,43 @@ function M.ready(owner, row, resume)
         native.ui_message(owner, t("key_unlock"), t("key_unavailable"), "error")
     else native.ui_message(owner, t("key_unlock"), t("key_invalid"), "error") end
     return false
+end
+
+-- Let a tool wait for a locked password record, opening the same prompt as model requests.
+--@param owner integer Root window or embedded control owner.
+--@param row table Immutable locked record.
+--@return boolean True once the key is available, or false when it stays locked or the dialog is dismissed.
+--@effect May open a modal dialog and suspend the calling scheduled coroutine until it closes.
+function M.await(owner, row)
+    if secret.peek(row) ~= nil then return true end
+    -- Accept a successful immediate unlock without a continuation.
+    --@param none No arguments are used.
+    --@return nil No return value.
+    local function nothing() end
+    if secret.mode(row) ~= "password" then return M.ready(owner, row, nothing) end
+    if not owner or not coroutine.isyieldable() then return M.ready(owner, row, nothing) end
+    local gate, settled, outcome = {}, false, false
+    -- Resume the waiting tool after the dialog reports success or dismissal.
+    --@param ok boolean True when the key was unlocked.
+    --@return nil No return value.
+    --@effect Wakes the suspended tool coroutine.
+    local function finish(ok)
+        settled, outcome = true, ok
+        sched.wake(gate)
+    end
+    -- Resume the waiting tool after a successful unlock.
+    --@param none No arguments are used.
+    --@return nil No return value.
+    --@effect Finishes the wait with success.
+    local function unlocked() finish(true) end
+    -- Resume the waiting tool when the prompt is dismissed without unlocking.
+    --@param none No arguments are used.
+    --@return nil No return value.
+    --@effect Finishes the wait without a key.
+    local function dismissed() finish(false) end
+    unlock(owner, row, unlocked, dismissed)
+    if not settled then sched.wait(gate) end
+    return outcome
 end
 
 return M

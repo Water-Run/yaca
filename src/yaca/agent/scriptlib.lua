@@ -716,9 +716,10 @@ end
 --@param print function|nil Script output for re debugging, absent during enumeration.
 --@param note function|nil Learns the reason when a function returns nil, absent during enumeration.
 --@param remaining function|nil Returns the milliseconds until the script is stopped, or nil without a limit.
+--@param proxy string|nil Shared network proxy, or nil to follow the Windows setting.
 --@return function Loader returning a bundled module by name.
 --@return table Factories that the loader actually accepts.
-local function registry(resolve, print, note, remaining)
+local function registry(resolve, print, note, remaining, proxy)
     local loaded, factories = {}, {}
     -- Return a bundled module, creating it once per run.
     --@param name string Public module name.
@@ -1035,7 +1036,7 @@ local function registry(resolve, print, note, remaining)
         --@param none No arguments.
         --@return table get, get_all, text, links and join.
         http = function()
-            return require("yaca.agent.scriptlib.http").new(resolve, print, load_module("text").decode, note, remaining)
+            return require("yaca.agent.scriptlib.http").new(resolve, print, load_module("text").decode, note, remaining, proxy)
         end,
         -- Base64 text for binary data.
         --@param none No arguments.
@@ -1163,10 +1164,11 @@ end
 --@param print function Captures output from the script.
 --@param note function|nil Receives the name of a function and its results, and returns the results.
 --@param remaining function|nil Returns the milliseconds until the script is stopped, or nil without a limit.
+--@param proxy string|nil Shared network proxy, or nil to follow the Windows setting.
 --@return function Loader with a per-run cache.
 --@return function Tells whether a name belongs to a bundled module.
-function M.loader(resolve, print, note, remaining)
-    local load_module, factories = registry(resolve, print, note, remaining)
+function M.loader(resolve, print, note, remaining, proxy)
+    local load_module, factories = registry(resolve, print, note, remaining, proxy)
     -- Look a name up without loading anything.
     --@param name any Name used by the script.
     --@return boolean True for a bundled module.
