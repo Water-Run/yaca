@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2027-01-01
+Date: 2027-01-02
 File: i18n.lua
 Description: User interface strings in Simplified Chinese and English. The language follows the Windows UI language unless config.ini sets one.
 ]]
@@ -290,6 +290,10 @@ local STRINGS = {
         image_note = "图片将发给所选模型并存入对话。请先确认模型支持图片。",
         image_remove = "移除图片",
         image_preview = "预览图片",
+        attach_open = "打开文件(&O)",
+        attach_locate = "在资源管理器中打开目录(&X)",
+        attach_copy_file = "复制文件(&F)",
+        attach_copy_path = "复制路径(&P)",
         image_close = "单击图片或按 Esc 返回",
         image_caption = "图片  %d × %d    %s",
         image_invalid = "无法读取图片。请选择有效的 PNG 或 JPEG 文件，或重新复制截图。",
@@ -448,7 +452,7 @@ local STRINGS = {
         status_running = "进行中",
         started_at = "开始", ended_at = "结束", updated_at = "更新",
         facts_duration = "用时", facts_steps = "步骤", facts_context = "上下文",
-        facts_tokens = "令牌", facts_tokens_tip = "整段对话：输入 %s，输出 %s", facts_xml = "XML",
+        facts_tokens = "词元", facts_tokens_tip = "整段对话：输入 %s，输出 %s", facts_xml = "XML",
         facts_xml_tip = "此对话的 XML 文件大小",
         facts_steps_tip = "模型共调用工具 %d 次，对话共 %d 条消息。",
         facts_context_tip = "上次请求输入 %s 令牌，上下文窗口 %s 令牌。用到 %d%% 时自动压缩早期消息。",
@@ -1285,6 +1289,10 @@ local STRINGS = {
         image_note = "Pictures go to the selected model and are saved in the chat. Check image support first.",
         image_remove = "Remove image",
         image_preview = "Preview image",
+        attach_open = "&Open file",
+        attach_locate = "Open folder in E&xplorer",
+        attach_copy_file = "Copy &file",
+        attach_copy_path = "Copy &path",
         image_close = "Click the image or press Esc to return",
         image_caption = "Image  %d × %d    %s",
         image_invalid = "Cannot read this picture. Select a valid PNG or JPEG, or copy the screenshot again.",

@@ -966,6 +966,11 @@ with ``Ctrl+V``. A file copied in Explorer is pasted as a path, and the
 agent reads it under the current permissions. A pasted screenshot is
 sent as a picture.
 
+Right-click a file path in the editor, or the thumbnail of a picture
+that came from a file, to **Open file**, **Open folder in Explorer**,
+**Copy file** or **Copy path**. A pasted screenshot offers only
+**Copy**, which puts the picture back on the clipboard.
+
 .. image:: ../screens/en/attachment.png
    :alt: A screenshot attached to a draft question
    :align: center

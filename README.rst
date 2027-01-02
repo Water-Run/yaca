@@ -11,7 +11,7 @@ yaca
 :Platforms: Windows 2000 through Windows 11, one 32-bit executable
 :Size:      About 7.2 MB
 :License:   GNU General Public License v3.0 (GPL-3.0)
-:Copyright: © 2026 WaterRun
+:Copyright: © 2027 WaterRun
 
 English | `简体中文 <README-zh.rst>`__
 
@@ -975,6 +975,11 @@ Add files and pictures with the **+** below the editor or paste them
 with ``Ctrl+V``. A file copied in Explorer is pasted as a path, and the
 agent reads it under the current permissions. A pasted screenshot is
 sent as a picture.
+
+Right-click a file path in the editor, or the thumbnail of a picture
+that came from a file, to **Open file**, **Open folder in Explorer**,
+**Copy file** or **Copy path**. A pasted screenshot offers only
+**Copy**, which puts the picture back on the clipboard.
 
 .. image:: docs/screens/en/attachment.png
    :alt: A screenshot attached to a draft question

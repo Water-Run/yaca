@@ -1,8 +1,8 @@
 --[[
 Author: WaterRun
-Date: 2026-12-25
+Date: 2027-01-02
 File: attachments.lua
-Description: Per-conversation picture drafts, file and clipboard intake, previews and bounded static illustrations in saved chat history.
+Description: Per-conversation picture drafts, file and clipboard intake, attachment context menus, previews and bounded static illustrations in saved chat history.
 ]]
 
 local native = require("yaca.native")
@@ -11,6 +11,13 @@ local images = require("yaca.images")
 local util = require("yaca.util")
 local t = require("yaca.i18n").t
 local M = {}
+
+--@metatable sources Absolute paths of the local files that pictures were read from, by picture.
+--@field __mode string Weak keys release the path together with the picture that no longer exists.
+local sources = setmetatable({}, { __mode = "k" })
+
+-- Editor commands of the main menu, in the order of their native command numbers.
+local EDIT = { "edit_undo", "edit_cut", "edit_copy", "edit_paste", "edit_delete", "edit_all" }
 
 -- Show one local picture without launching an external viewer or writing a temporary file.
 --@param view table Owning conversation window.
@@ -41,13 +48,76 @@ local function preview(view, picture)
     native.ui_focus(image)
 end
 
+-- Say why an action on an attachment did not happen.
+--@param view table Owning conversation window.
+--@param key string Name of the action among the interface strings.
+--@param err any|nil Windows message, or nil when the clipboard could not be used.
+--@return nil No return value.
+--@effect Opens one message box above the conversation, titled without the mnemonic of the menu.
+local function refuse(view, key, err)
+    local title = t(key):gsub("&", "")
+    if err then kit.failed(view.window, title, err)
+    else native.ui_message(view.window, title, t("copy_failed"), "error") end
+end
+
+-- Carry out one chosen action on the file of an attachment.
+--@param view table Owning conversation window.
+--@param path string Absolute path of an existing file or folder.
+--@param choice integer One-based position in the file menu.
+--@param folder boolean The path names a folder rather than a file.
+--@return nil No return value.
+--@effect Opens, locates or copies the file and reports a failure of Windows.
+local function act(view, path, choice, folder)
+    if choice == 1 or choice == 2 then
+        local ok, err = native.ui_file(view.window, path, choice == 1 and "open" or folder and "folder" or "locate")
+        if not ok then refuse(view, choice == 1 and "attach_open" or "attach_locate", err) end
+    elseif choice == 3 then
+        if not native.ui_copy_file(view.window, path) then refuse(view, "attach_copy_file") end
+    elseif choice == 4 then
+        if not native.ui_copy(view.window, path) then refuse(view, "attach_copy_path") end
+    end
+end
+
+-- Offer the actions of one attachment and carry out the choice.
+--@param view table Owning conversation window.
+--@param anchor integer Control that the menu belongs to.
+--@param path string|nil Absolute path of the attachment's file, nil for a picture without one.
+--@param picture table|nil Picture to put back on the clipboard, nil for a path in the composer.
+--@param pointer boolean Open the menu at the pointer instead of below the control.
+--@return nil No return value.
+--@effect Opens a file menu with the editor's commands in a submenu, or a single Copy for a clipboard picture, and acts only on a choice.
+local function offer(view, anchor, path, picture, pointer)
+    local captions, disabled = { t("action_copy") }, {}
+    local folder = false
+    if path then
+        local info = native.fs_stat(path)
+        folder = info and info.dir or false
+        captions = { t("attach_open"), t("attach_locate"), t("attach_copy_file"), t("attach_copy_path") }
+        if folder then disabled[1] = 1 end
+        if not picture then
+            captions[5] = ""
+            for id, key in ipairs(EDIT) do
+                captions[5 + id] = t(key)
+                if not native.ui_edit(view.window, 1400 + id, false) then disabled[#disabled + 1] = 5 + id end
+            end
+        end
+    end
+    local choice = native.ui_popup(anchor, captions, { pointer = pointer, disabled = disabled }, nil,
+        path and not picture and 6 or 0, t("menu_edit"))
+    if choice == 0 then return end
+    if not path then
+        if not native.ui_copy_image(view.window, picture.bytes) then refuse(view, "action_copy") end
+    elseif choice <= 4 then act(view, path, choice, folder)
+    elseif choice > 5 then native.ui_edit(view.window, 1400 + choice - 5, true) end
+end
+
 -- Create a pair of accessible controls for a single picture on first use.
 --@param view table Conversation view with a picture strip.
 --@param index integer Slot in the current immutable draft list.
 --@return table Thumbnail and remove button.
 --@effect Routes clicks to the current contents of the slot.
 local function slot(view, index)
-    local thumb = kit.create("button", view.page, { text = t("image_preview") .. " " .. index, flat = true })
+    local thumb = kit.create("button", view.page, { text = t("image_preview") .. " " .. index, flat = true, context = true })
     local remove = kit.create("button", view.page, { text = t("image_remove") .. " " .. index, symbol = "close", tab = 3 })
     -- Open the image currently assigned to this slot.
     --@param event table Thumbnail click.
@@ -55,6 +125,14 @@ local function slot(view, index)
     --@effect Opens a preview without consuming the draft.
     kit.on(thumb, "click", function(event)
         if view.images and view.images[index] then preview(view, view.images[index]) end
+    end)
+    -- Offer the actions of the picture currently assigned to this slot.
+    --@param event table Right-click on the thumbnail.
+    --@return nil No return value.
+    --@effect Opens the file menu of a local picture, or a single Copy for a picture that came from the clipboard.
+    kit.on(thumb, "context", function(event)
+        local picture = view.images and view.images[index]
+        if picture then offer(view, thumb, sources[picture], picture, event.data ~= "key") end
     end)
     -- Copy the remaining references so an already queued message cannot be changed.
     --@param event table Remove button activation.
@@ -147,11 +225,14 @@ end
 -- Add a picture without sending it.
 --@param view table Conversation owning this draft.
 --@param data string|nil Bounded file, desktop snapshot or clipboard PNG.
+--@param path string|nil Absolute path of the local file the picture was read from, nil for the clipboard.
 --@return boolean True if the user can now inspect the new thumbnail.
---@effect Reports unsupported input without changing the previous draft or network state.
-function M.add(view, data)
+--@effect Reports unsupported input without changing the previous draft or network state. The path is remembered only
+-- while the picture exists in memory and is never saved with the conversation.
+function M.add(view, data, path)
     local list, problem = M.prepare(view, data)
     if list and not M.set(view, list) then problem = "image_invalid" end
+    if list and not problem and path then sources[list[#list]] = path end
     if problem then native.ui_message(view.window, t("image_add"), t(problem), "error") end
     native.ui_focus(view.input)
     return problem == nil
@@ -202,7 +283,14 @@ function M.mount(view, tab, arrange)
             native.ui_message(view.window, t("image_add"), t(info and "image_large" or "image_invalid"), "error")
             return
         end
-        M.add(view, native.fs_read(path, images.bytes + 1))
+        M.add(view, native.fs_read(path, images.bytes + 1), path)
+    end)
+    -- Offer the file actions of a path in the composer, keeping the editor's own commands in a submenu.
+    --@param event table Right-click on a quoted path of an existing file or folder, with the path as its data.
+    --@return nil No return value.
+    --@effect Opens the menu at the pointer, or below the composer for the keyboard menu key.
+    kit.on(view.input, "path_context", function(event)
+        offer(view, view.input, event.data, nil, event.number == 0)
     end)
     -- A native paste event carries the sequence number, never the shared clipboard handle.
     --@param event table User paste request from this composer.

@@ -1,6 +1,6 @@
 --[[
 Author: WaterRun
-Date: 2027-01-01
+Date: 2027-01-02
 File: run.lua
 Description: Unit tests for the pure-Lua parts of yaca and the file-system native functions. Run with the 32-bit interpreter the build produces: build\host\lua.exe test\run.lua
 ]]
@@ -3476,6 +3476,7 @@ assert(loadfile("test/migration.lua"))(test, equal, scratch)
 assert(loadfile("test/legacy.lua"))(test, equal, scratch)
 assert(loadfile("test/publication.lua"))(test, equal, scratch)
 assert(loadfile("test/media.lua"))(test, equal, scratch)
+assert(loadfile("test/attachments.lua"))(test, equal, scratch)
 
 print(string.format("tests: %d passed, %d failed", passed, failed))
 for _, line in ipairs(failures) do print("  FAIL " .. line) end

@@ -2242,7 +2242,7 @@ function M.about(owner, version, directory, navigate, animate)
         { t("about_build"), t("about_source") },
         { t("about_runtime"), native.lua_release .. "  ·  " .. t("about_x86") },
         { t("about_system"), system },
-        { t("about_license_name"), "GNU GPL 3.0  ·  © 2026 WaterRun" },
+        { t("about_license_name"), "GNU GPL 3.0  ·  © 2027 WaterRun" },
         { t("about_data"), directory },
     }
     local rows = {}
