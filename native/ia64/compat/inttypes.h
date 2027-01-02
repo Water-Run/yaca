@@ -1,3 +1,9 @@
+/*
+Author: WaterRun
+Date: 2027-01-02
+File: inttypes.h
+Description: Integer formatting macros for the IA64 legacy Microsoft C runtime.
+*/
 #ifndef YACA_IA64_INTTYPES_H
 #define YACA_IA64_INTTYPES_H
 #include <stdint.h>

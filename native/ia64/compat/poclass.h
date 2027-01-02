@@ -48,4 +48,3 @@ typedef struct _BATTERY_STATUS {
   LONG Rate;
 } BATTERY_STATUS, *PBATTERY_STATUS;
 #endif
-

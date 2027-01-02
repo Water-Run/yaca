@@ -1,3 +1,7 @@
+# Author: WaterRun
+# Date: 2027-01-02
+# File: embed-ia64.py
+# Description: Generate the embedded Lua modules with IA64-specific display labels.
 from pathlib import Path
 import re
 r=Path(__file__).resolve().parents[2]
@@ -15,7 +19,7 @@ def port_text(data,name):
  s=s+'\r\n'
  return s.encode('utf-8')
 
-with p.open('w') as f:
+with p.open('w', encoding='ascii', newline='\n') as f:
  f.write('#include <stddef.h>\nstruct module {const char *name; const char *source; size_t size;};\n')
  files=sorted((r/'src').rglob('*.lua'))
  for i,x in enumerate(files):

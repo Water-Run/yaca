@@ -1,4 +1,8 @@
 @echo off
+rem Author: WaterRun
+rem Date: 2027-01-02
+rem File: link-ia64.cmd
+rem Description: Link the experimental IA64 console executable.
 call "C:\Program Files (x86)\Microsoft Visual Studio 10.0\VC\bin\vcvars32.bat"
 set "VC=C:\Program Files (x86)\Microsoft Visual Studio 10.0\VC"
 set "SDK=C:\Program Files (x86)\Microsoft SDKs\Windows\v7.0A"

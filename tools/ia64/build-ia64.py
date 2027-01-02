@@ -1,8 +1,12 @@
+# Author: WaterRun
+# Date: 2027-01-02
+# File: build-ia64.py
+# Description: Build the isolated, experimental IA64 native and pinned dependency objects.
 from pathlib import Path
 import re,shutil,subprocess,concurrent.futures,os,sys
 r=Path(__file__).resolve().parents[2]; b=r/'build/ia64'; d=b/'deps'; g=b/'gen'; o=b/'obj'; l=b/'logs'
 for x in (g,o,l,g/'pcre2/include',g/'pcre2/build',g/'yaml',g/'compat'):x.mkdir(parents=True,exist_ok=True)
-for h in (r/'ports/ia64/compat').glob('*.h'):shutil.copy2(h,g/'compat'/h.name)
+for h in (r/'native/ia64/compat').glob('*.h'):shutil.copy2(h,g/'compat'/h.name)
 lua=d/'lua-5.5.1/src'; tls=d/'mbedtls-3.6.8'; z=d/'zlib-1.4'; md=d/'md4c-0.6.0/src'; exp=d/'expat-2.11.0/lib'; ar=d/'libarchive-3.8.12/libarchive'; sql=d/'sqlite-amalgamation-3530400'; lpeg=d/'lpeg-1.1.0'; pcre=d/'pcre2-10.50/src'; yaml=d/'yaml-0.2.7'
 # mirrors build.lua generated sources, exact source values
 def embed(src,out,n,subtract=False):
@@ -59,5 +63,3 @@ with concurrent.futures.ThreadPoolExecutor(3) as pool:
   print(('PASS' if k==0 else 'FAIL'),n,f,flush=True)
   failed += k!=0
 if failed: sys.exit(1)
-
-

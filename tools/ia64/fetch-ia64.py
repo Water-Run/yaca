@@ -1,3 +1,7 @@
+# Author: WaterRun
+# Date: 2027-01-02
+# File: fetch-ia64.py
+# Description: Verify and unpack the pinned source inputs for the experimental IA64 build.
 from pathlib import Path
 import re,hashlib,subprocess,concurrent.futures
 r=Path(__file__).resolve().parents[2]; b=r/'build'/'ia64'; c=b/'cache'; c.mkdir(parents=True,exist_ok=True)
@@ -23,4 +27,3 @@ with concurrent.futures.ThreadPoolExecutor(4) as pool:
   try:f.result()
   except Exception as e:print('FAIL',e,flush=True);failed=True
 if failed: raise SystemExit(1)
-
